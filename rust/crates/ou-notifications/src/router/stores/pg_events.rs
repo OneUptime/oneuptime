@@ -3,11 +3,11 @@
 
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
+use ou_delivery_ledger::DeliveryConfig;
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::delivery_health::ServerDeliveryReport;
-use crate::email_log::clip_text;
+use crate::delivery_reports::{count_email_event, ReportedMessage};
 use crate::notification_records::KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM;
 use crate::sending_health::record_server_delivery;
 use crate::server_delivery_reports::email_report;
@@ -131,29 +131,67 @@ impl PgNotificationDataStore {
         }
     }
 
-    /// Whether there is a log of the email that its mail service calls one of `message_ids`.
-    async fn is_email_logged(
-        &self,
-        message_ids: &[String],
-        recipient: Option<&str>,
-    ) -> Result<bool, DbError> {
-        sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM "EmailLog"
-                   WHERE "deletedAt" IS NULL
-                     AND "providerMessageId" = ANY($1)
-                     AND ($2::text IS NULL OR LOWER("toEmail") = LOWER($2))
-               )"#,
+    /// Writes what `event` says into the logs of its email (`EmailEventRecorder.recordOnce`): an
+    /// email that went out arrived, and one of either bounced or was marked as spam. Never back:
+    /// a bounced email is not delivered again. An event of a copy, or of an address that the
+    /// recipient's mail server passed the email on to, is not the log's.
+    async fn move_email_logs(&self, event: &EmailEvent) -> Result<Vec<ReportedEmail>, DbError> {
+        let db = |e: sqlx::Error| DbError::Database(e.to_string());
+        let (next, from): (&str, &[&str]) = match event.kind {
+            EmailDeliveryEventKind::Delivered => ("Delivered", &["Success"]),
+            EmailDeliveryEventKind::Bounced => ("Bounced", &["Success", "Delivered"]),
+            EmailDeliveryEventKind::Spam => ("Marked as Spam", &["Success", "Delivered"]),
+        };
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let logs = sqlx::query(
+            r#"SELECT "_id", "projectId", "toEmail", "status", "statusMessage", "createdAt",
+                      "projectSmtpConfigId", "userOnCallLogTimelineId"
+               FROM "EmailLog"
+               WHERE "deletedAt" IS NULL
+                 AND "providerMessageId" = ANY($1)
+                 AND ($2::text IS NULL OR LOWER("toEmail") = LOWER($2))
+               ORDER BY "_id"
+               FOR UPDATE"#,
         )
-        .bind(message_ids)
-        .bind(recipient)
-        .fetch_one(&self.pool)
+        .bind(&event.message_ids)
+        .bind(event.recipient.as_deref())
+        .fetch_all(&mut *tx)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))
+        .map_err(db)?;
+        let mut emails = Vec::with_capacity(logs.len());
+        for log in &logs {
+            let status = log.get::<Option<&str>, _>("status").unwrap_or_default();
+            let has_moved = from.contains(&status);
+            if has_moved {
+                let before: Option<&str> = log.get("statusMessage");
+                sqlx::query(
+                    r#"UPDATE "EmailLog"
+                       SET "status" = $2, "statusMessage" = $3, "updatedAt" = NOW()
+                       WHERE "_id" = $1"#,
+                )
+                .bind(log.get::<Uuid, _>("_id"))
+                .bind(next)
+                .bind(event.log_message(before.unwrap_or_default()))
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            }
+            emails.push(ReportedEmail {
+                has_moved,
+                has_bounced: status == "Bounced" || (has_moved && next == "Bounced"),
+                to: log.get("toEmail"),
+                project: log.get("projectId"),
+                page: log.get("userOnCallLogTimelineId"),
+                is_of_the_server: log.get::<Option<Uuid>, _>("projectSmtpConfigId").is_none(),
+                written_at: log.get("createdAt"),
+            });
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(emails)
     }
 
-    async fn note_email_health(&self, report: Option<ServerDeliveryReport>) {
-        let Some(report) = report else {
+    async fn note_email_health(&self, event: &EmailEvent, to: Option<&str>) {
+        let Some(report) = email_report(event, to) else {
             return;
         };
         if let Err(error) = record_server_delivery(&self.pool, &report).await {
@@ -161,141 +199,72 @@ impl PgNotificationDataStore {
         }
     }
 
+    /// Writes down what a mail service says became of an email (`EmailEventRecorder`): in its log,
+    /// for OneUptime Health and with the addresses that the server's email does not reach, once,
+    /// and on the on-call page that it was sent for.
     pub(super) async fn record_email_delivery_event_impl(
         &self,
-        provider: &str,
-        kind: EmailDeliveryEventKind,
-        message_ids: &[String],
-        recipient: Option<&str>,
-        detail: Option<&str>,
-        code: Option<&str>,
+        event: &EmailEvent,
     ) -> Result<u64, DbError> {
-        let mut normalized_ids: Vec<String> = Vec::new();
-        for raw in message_ids {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            normalized_ids.push(trimmed.to_owned());
-            let bare = trimmed.trim_start_matches('<').trim_end_matches('>');
-            if !bare.is_empty() && bare != trimmed {
-                normalized_ids.push(bare.to_owned());
-            }
-            if let Some((prefix, _)) = bare.split_once('.') {
-                if !prefix.is_empty() && !normalized_ids.iter().any(|x| x == prefix) {
-                    normalized_ids.push(prefix.to_owned());
-                }
-            }
-        }
-        if normalized_ids.is_empty() {
-            return Ok(0);
-        }
-        let target_status = match kind {
-            EmailDeliveryEventKind::Delivered => "Delivered",
-            EmailDeliveryEventKind::Bounced => "Bounced",
-            EmailDeliveryEventKind::Spam => "Marked as Spam",
-        };
-        let allowed_prev: &[&str] = match kind {
-            EmailDeliveryEventKind::Delivered => &["Success"],
-            EmailDeliveryEventKind::Bounced | EmailDeliveryEventKind::Spam => {
-                &["Success", "Delivered"]
-            }
-        };
-        let status_msg = match (detail, code) {
-            (Some(d), Some(c)) if !d.is_empty() && !c.is_empty() => {
-                format!("{provider}: {d} ({c})")
-            }
-            (Some(d), _) if !d.is_empty() => format!("{provider}: {d}"),
-            (_, Some(c)) if !c.is_empty() => format!("{provider}: {target_status} ({c})"),
-            _ => format!("{provider}: {target_status}"),
-        };
-        let clipped_msg = clip_text(&status_msg, 500);
-        let recip = recipient.map(str::trim).filter(|s| !s.is_empty());
-
-        let updated_rows = sqlx::query(
-            r#"
-            UPDATE "EmailLog"
-            SET "status" = $2,
-                "statusMessage" = $3,
-                "updatedAt" = NOW()
-            WHERE "deletedAt" IS NULL
-              AND "providerMessageId" = ANY($1)
-              AND ($4::text IS NULL OR LOWER("toEmail") = LOWER($4))
-              AND COALESCE("status", '') = ANY($5)
-            RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId", "projectId",
-                      "toEmail", "createdAt"
-            "#,
-        )
-        .bind(&normalized_ids)
-        .bind(target_status)
-        .bind(&clipped_msg)
-        .bind(recip)
-        .bind(allowed_prev)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        let count = updated_rows.len() as u64;
-        for row in &updated_rows {
-            // How the mail service said it ended, for OneUptime Health > Delivery: counted as an
-            // email of the server's own settings, as only theirs keep the mail service's id,
-            // once, by the event that moved its log (`EmailEventRecorder.count`).
-            let project_id = row
-                .get::<Option<Uuid>, _>("projectId")
-                .map(|id| id.to_string());
-            crate::delivery_reports::count_email_event(
-                kind == EmailDeliveryEventKind::Delivered,
-                kind == EmailDeliveryEventKind::Spam,
-                crate::delivery_reports::ReportedMessage {
-                    provider: crate::delivery_reports::email_event_provider(provider),
-                    config: ou_delivery_ledger::DeliveryConfig::Server,
-                    is_on_call_page: row
-                        .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
-                        .is_some(),
-                    project_id: project_id.as_deref(),
-                    written_at: row
-                        .try_get::<Option<DateTime<Utc>>, _>("createdAt")
-                        .ok()
-                        .flatten(),
+        let emails = self.move_email_logs(event).await?;
+        let mut moved = 0;
+        for email in emails.iter().filter(|email| email.has_moved) {
+            moved += 1;
+            let project = email.project.map(|id| id.to_string());
+            let message = ReportedMessage {
+                provider: event.service,
+                config: if email.is_of_the_server {
+                    DeliveryConfig::Server
+                } else {
+                    DeliveryConfig::Project
                 },
-                crate::delivery_reports::bounce_reason(code, detail),
-            );
-            let is_server_email = row.get::<Option<Uuid>, _>("projectSmtpConfigId").is_none();
-            if is_server_email {
-                let to: Option<String> = row.get("toEmail");
-                let report = email_report(kind, recip.or(to.as_deref()), detail, code);
-                self.note_email_health(report).await;
+                is_on_call_page: email.page.is_some(),
+                project_id: project.as_deref(),
+                written_at: Some(email.written_at),
+            };
+            count_email_event(event, message);
+            if email.is_of_the_server {
+                let to = event.recipient.as_deref().or(email.to.as_deref());
+                self.note_email_health(event, to).await;
             }
         }
-        if updated_rows.is_empty() && !self.is_email_logged(&normalized_ids, recip).await? {
-            // One of the server's own, which no project's log has.
-            let report = email_report(kind, recip, detail, code);
-            self.note_email_health(report).await;
+        if emails.is_empty() {
+            // One of the server's own, which no project's log has: only its mail service is read.
+            let message = ReportedMessage {
+                provider: event.service,
+                config: DeliveryConfig::Server,
+                is_on_call_page: false,
+                project_id: None,
+                written_at: None,
+            };
+            count_email_event(event, message);
+            self.note_email_health(event, event.recipient.as_deref())
+                .await;
         }
-        if kind == EmailDeliveryEventKind::Bounced {
+        if event.kind == EmailDeliveryEventKind::Bounced {
             // Every one that says so, also from before: the event may come again because this
             // could not be written.
-            let pages: Vec<Uuid> = sqlx::query_scalar(
-                r#"
-                SELECT DISTINCT "userOnCallLogTimelineId" FROM "EmailLog"
-                WHERE "deletedAt" IS NULL
-                  AND "providerMessageId" = ANY($1)
-                  AND ($2::text IS NULL OR LOWER("toEmail") = LOWER($2))
-                  AND "status" = 'Bounced'
-                  AND "userOnCallLogTimelineId" IS NOT NULL
-                "#,
-            )
-            .bind(&normalized_ids)
-            .bind(recip)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            let line = page_bounce_line(detail, code);
-            for page in pages {
+            let line = page_bounce_line(event.answer.as_deref(), event.code.as_deref());
+            let bounced = emails.iter().filter(|email| email.has_bounced);
+            for page in bounced.filter_map(|email| email.page) {
                 self.record_on_call_timeline_provider_report(&page.to_string(), "Error", &line)
                     .await?;
             }
         }
-        Ok(count)
+        Ok(moved)
     }
+}
+
+/// An email that an event is of, as its log has it.
+struct ReportedEmail {
+    /// Whether the event was news.
+    has_moved: bool,
+    has_bounced: bool,
+    to: Option<String>,
+    project: Option<Uuid>,
+    /// The notification of an on-call page that it was sent for.
+    page: Option<Uuid>,
+    /// Whether it went out through the server's own mail service.
+    is_of_the_server: bool,
+    written_at: DateTime<Utc>,
 }
