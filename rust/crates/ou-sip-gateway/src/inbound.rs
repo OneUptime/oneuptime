@@ -35,17 +35,15 @@ use crate::calls::CallsInProgress;
 use crate::client::{
     random_branch, random_tag, BridgeStatus, SipBridgeLegInput, SipBridgeLegResult, SipClient,
 };
+use crate::in_call::{InCall, Reply, ALLOW};
 use crate::js;
 use crate::rtp::RtpSession;
-use crate::sdp::{
-    format_sdp_crypto_line, generate_sdp_crypto_attribute, parse_sdp_answer, NegotiatedCodec,
-    ParsedSdpAnswer, SdpCryptoAttribute,
-};
 use crate::sip_message::{
-    extract_sip_stream_messages, parse_cseq_header, parse_sip_message, serialize_sip_request,
-    serialize_sip_response, SipMessage, MAX_SIP_STREAM_BUFFER_BYTES,
+    extract_sip_stream_messages, extract_tag_from_header, parse_cseq_header, parse_sip_message,
+    serialize_sip_request, serialize_sip_response, SipMessage, MAX_SIP_STREAM_BUFFER_BYTES,
 };
-use crate::srtp::{SipSrtpMode, SrtpContext};
+use crate::sound::Sound;
+use crate::srtp::SipSrtpMode;
 use crate::transaction::{AnswersGiven, Repeats, RequestId, SipTimers};
 use crate::transport::{detect_local_ip, SipEndpointConfig};
 use crate::tts::TtsEngine;
@@ -250,54 +248,6 @@ fn peer_ip_of(addr: &SocketAddr) -> String {
     }
 }
 
-/// The SDP answer to an inbound offer (`buildNegotiatedSdpAnswer`): the
-/// codec the offer chose, its telephone-event, and our key when SRTP was agreed.
-fn build_negotiated_sdp_answer(
-    local_ip: &str,
-    local_rtp_port: u16,
-    offer: &ParsedSdpAnswer,
-    local_crypto: Option<&SdpCryptoAttribute>,
-) -> String {
-    let sid = crate::sdp::unix_seconds();
-    let mut payload_types = vec![offer.codec_payload_type.to_string()];
-    if let Some(te) = offer.telephone_event_payload_type {
-        payload_types.push(te.to_string());
-    }
-    let media_profile = match local_crypto {
-        Some(_) if offer.media_protocol == "RTP/SAVP" || offer.media_protocol == "RTP/SAVPF" => {
-            offer.media_protocol.as_str()
-        }
-        _ => "RTP/AVP",
-    };
-    let mut lines = vec![
-        "v=0".to_string(),
-        format!("o=oneuptime {sid} {sid} IN IP4 {local_ip}"),
-        "s=OneUptime Inbound SIP Gateway".to_string(),
-        format!("c=IN IP4 {local_ip}"),
-        "t=0 0".to_string(),
-        format!(
-            "m=audio {local_rtp_port} {media_profile} {}",
-            payload_types.join(" ")
-        ),
-        if offer.codec == NegotiatedCodec::Pcma {
-            "a=rtpmap:8 PCMA/8000".to_string()
-        } else {
-            "a=rtpmap:0 PCMU/8000".to_string()
-        },
-    ];
-    if let Some(te) = offer.telephone_event_payload_type {
-        lines.push(format!("a=rtpmap:{te} telephone-event/8000"));
-        lines.push(format!("a=fmtp:{te} 0-15"));
-    }
-    if let Some(crypto) = local_crypto {
-        lines.push(format_sdp_crypto_line(crypto));
-    }
-    lines.push("a=ptime:20".to_string());
-    lines.push("a=sendrecv".to_string());
-    lines.push(String::new());
-    lines.join("\r\n")
-}
-
 const MAX_ACTION_ROUNDS: u32 = 25;
 
 /// How long a gateway that stops waits for the telephone systems to hear that their calls are over.
@@ -381,8 +331,11 @@ struct ActiveInboundDialog {
     via_transport: &'static str,
     local_ip: String,
     local_sip_port: u16,
+    /// Where the gateway takes the caller's requests.
+    contact: String,
     sender: PacketSender,
-    rtp: RtpSession,
+    rtp: Arc<RtpSession>,
+    in_call: tokio::sync::Mutex<InCall>,
     /// Cancelled when the caller hangs up.
     hung_up: CancellationToken,
     /// Cancelled when the call is over: the caller hung up, or the gateway stops.
@@ -420,7 +373,8 @@ struct InboundInner {
     udp_port: AtomicU16,
     tcp_port: AtomicU16,
     dialogs: Mutex<HashMap<String, Arc<ActiveInboundDialog>>>,
-    in_progress_invites: Mutex<HashSet<String>>,
+    /// The INVITEs that are being answered, by their Call-ID.
+    in_progress_invites: Mutex<HashMap<String, RequestId>>,
     /// What requests that come again are answered.
     given: AnswersGiven,
     /// What is sent until the telephone system has heard it. Cancelled then.
@@ -529,7 +483,7 @@ impl SipInboundServer {
                 udp_port: AtomicU16::new(0),
                 tcp_port: AtomicU16::new(0),
                 dialogs: Mutex::new(HashMap::new()),
-                in_progress_invites: Mutex::new(HashSet::new()),
+                in_progress_invites: Mutex::default(),
             }),
         }
     }
@@ -725,9 +679,16 @@ impl SipRequest {
         (self.call_id.clone(), number, "INVITE")
     }
 
-    /// Its To, with a tag of the gateway's.
+    /// Its To, with a tag of the gateway's unless it is inside of a call and has one.
     fn tagged_to(&self) -> String {
+        if self.is_in_a_call() {
+            return self.to.clone();
+        }
         format!("{};tag={}", self.to, random_tag())
+    }
+
+    fn is_in_a_call(&self) -> bool {
+        !extract_tag_from_header(Some(&self.to)).is_empty()
     }
 
     /// Words an answer to it.
@@ -752,6 +713,8 @@ impl SipRequest {
 
 type Status = (u16, &'static str);
 const OK: Status = (200, "OK");
+/// The same call came by two ways (RFC 3261, 8.2.2.2).
+const LOOP_DETECTED: Status = (482, "Loop Detected");
 const NOT_ACCEPTABLE_HERE: Status = (488, "Not Acceptable Here");
 /// Without a Retry-After: the PBX would not ask again before that time, also once a new gateway
 /// answers.
@@ -848,6 +811,9 @@ impl InboundInner {
         }
         if method == "ACK" {
             self.is_heard(&msg, "INVITE");
+            if let Some(dialog) = self.dialog_of(&request) {
+                dialog.in_call.lock().await.confirmed(&msg).await;
+            }
             return;
         }
         if let Some(answer) = self.given.to(&request.id) {
@@ -858,15 +824,6 @@ impl InboundInner {
         }
 
         match method.as_str() {
-            // A PBX that asks sends its calls elsewhere while the gateway stops.
-            "OPTIONS" if self.calls.are_ending() => {
-                let to = request.tagged_to();
-                self.give(&request, SERVICE_UNAVAILABLE, &to, &[]).await;
-            }
-            "OPTIONS" => {
-                let allow = [("Allow", "INVITE, ACK, BYE, CANCEL, OPTIONS")];
-                self.give(&request, OK, &request.tagged_to(), &allow).await;
-            }
             "BYE" | "CANCEL" => {
                 let existing = lock(&self.dialogs).get(&request.call_id).cloned();
                 if let Some(existing) = existing.as_ref() {
@@ -878,22 +835,78 @@ impl InboundInner {
                     .map_or(request.to.as_str(), |dialog| &dialog.to_header_with_tag);
                 self.give(&request, OK, to, &[]).await;
             }
+            _ if request.is_in_a_call() => self.answer_in_call(&msg, &request).await,
+            // A PBX that asks sends its calls elsewhere while the gateway stops.
+            "OPTIONS" if self.calls.are_ending() => {
+                let to = request.tagged_to();
+                self.give(&request, SERVICE_UNAVAILABLE, &to, &[]).await;
+            }
+            "OPTIONS" => {
+                let to = request.tagged_to();
+                self.give(&request, OK, &to, &[("Allow", ALLOW)]).await;
+            }
             "INVITE" => {
-                let Some(_reservation) = self.reserve(&request.call_id) else {
-                    return;
+                let taken = match self.reserve(&request) {
+                    Ok(_reservation) => {
+                        self.take_call(&msg, &request, &peer_ip, transport, local_sip_port)
+                            .await
+                    }
+                    Err(Some(status)) => Err(status),
+                    Err(None) => return,
                 };
-                let taken = self
-                    .take_call(&msg, &request, &peer_ip, transport, local_sip_port)
-                    .await;
                 if let Err(status) = taken {
                     self.refuse_call(&request, status).await;
                 }
             }
             _ => {
-                let to = request.tagged_to();
-                self.give(&request, (405, "Method Not Allowed"), &to, &[])
-                    .await;
+                let (status, to) = ((405, "Method Not Allowed"), request.tagged_to());
+                self.give(&request, status, &to, &[("Allow", ALLOW)]).await;
             }
+        }
+    }
+
+    /// The call `request` is inside of, for as long as it lasts.
+    fn dialog_of(&self, request: &SipRequest) -> Option<Arc<ActiveInboundDialog>> {
+        let dialog = lock(&self.dialogs).get(&request.call_id).cloned()?;
+        let is_its_tag = extract_tag_from_header(Some(&dialog.to_header_with_tag))
+            == extract_tag_from_header(Some(&request.to));
+        (is_its_tag && !dialog.has_ended()).then_some(dialog)
+    }
+
+    /// Answers a request of the caller's telephone system inside a call, and does what it asks
+    /// for.
+    async fn answer_in_call(&self, msg: &SipMessage, request: &SipRequest) {
+        let Some(dialog) = self.dialog_of(request) else {
+            let status = Reply::NO_CALL.status;
+            if msg.method.as_deref() == Some("INVITE") {
+                self.refuse_call(request, status).await;
+            } else {
+                self.give(request, status, &request.to, &[]).await;
+            }
+            return;
+        };
+        let mut in_call = dialog.in_call.lock().await;
+        // It may have come twice at once.
+        if let Some(answer) = self.given.to(&request.id) {
+            request.sender.send(&answer).await;
+            return;
+        }
+        let reply = in_call.reply(msg).await;
+        let answer = request.answer(
+            reply.status,
+            &request.to,
+            &reply.headers(&dialog.contact),
+            reply.sound.as_deref(),
+        );
+        self.given.keep(&request.id, &answer);
+        drop(in_call);
+        if msg.method.as_deref() == Some("INVITE") {
+            // The call goes on, also when this is never confirmed.
+            let is_over = dialog.abort.cancelled();
+            self.send_until_heard(&request.sender, &answer, request.invite(), is_over)
+                .await;
+        } else {
+            request.sender.send(&answer).await;
         }
     }
 
@@ -958,19 +971,24 @@ impl InboundInner {
         is_in_time
     }
 
-    /// Reserves `call_id`, before anything is waited for, so that an INVITE that comes twice at
-    /// once does not become two calls. `None` when there is such a call.
-    fn reserve(&self, call_id: &str) -> Option<InviteReservation<'_>> {
+    /// Reserves the Call-ID of an INVITE, before anything is waited for, so that one that comes
+    /// twice does not become two calls. When there is such a call, it is what the INVITE is
+    /// answered, which is nothing when it is the one that is being answered.
+    fn reserve(&self, invite: &SipRequest) -> Result<InviteReservation<'_>, Option<Status>> {
+        let (id, call_id) = (&invite.id, &invite.call_id);
         let dialogs = lock(&self.dialogs);
-        if dialogs.contains_key(call_id) {
-            return None;
+        let mut in_progress = lock(&self.in_progress_invites);
+        if in_progress.get(call_id) == Some(id) {
+            return Err(None);
         }
-        lock(&self.in_progress_invites)
-            .insert(call_id.to_string())
-            .then(|| InviteReservation {
-                inner: self,
-                call_id: call_id.to_string(),
-            })
+        if in_progress.contains_key(call_id) || dialogs.contains_key(call_id) {
+            return Err(Some(LOOP_DETECTED));
+        }
+        in_progress.insert(call_id.clone(), id.clone());
+        Ok(InviteReservation {
+            inner: self,
+            call_id: call_id.clone(),
+        })
     }
 
     /// Answers an INVITE, and runs the called number's policy on the call.
@@ -990,57 +1008,14 @@ impl InboundInner {
         let trying = request.answer((100, "Trying"), to, &[], None);
         request.sender.send(&trying).await;
 
-        let sdp_offer = parse_sdp_answer(&msg.body).map_err(|_| NOT_ACCEPTABLE_HERE)?;
-
-        // SDES-SRTP for the caller's leg, as SIP_SRTP_MODE says.
-        let srtp_mode = self
-            .config
-            .srtp_mode
-            .or(self
-                .config
-                .outbound_sip
-                .as_ref()
-                .and_then(|sip| sip.srtp_mode))
-            .unwrap_or_default();
-        let remote_crypto = sdp_offer.crypto_attributes.first();
-        let offer_requires_srtp =
-            sdp_offer.media_protocol == "RTP/SAVP" || sdp_offer.media_protocol == "RTP/SAVPF";
-
-        let mut local_answer_crypto: Option<SdpCryptoAttribute> = None;
-        let mut inbound_srtp: Option<(SrtpContext, SrtpContext)> = None;
-        let not_acceptable = match (srtp_mode, remote_crypto) {
-            (SipSrtpMode::Off, _) => offer_requires_srtp,
-            (_, Some(remote)) => {
-                let local = generate_sdp_crypto_attribute(remote.tag, remote.suite);
-                match (
-                    SrtpContext::new(local.suite, &local.master_key, &local.master_salt, None),
-                    SrtpContext::new(remote.suite, &remote.master_key, &remote.master_salt, None),
-                ) {
-                    (Ok(send), Ok(receive)) => {
-                        inbound_srtp = Some((send, receive));
-                        local_answer_crypto = Some(local);
-                        false
-                    }
-                    _ => true,
-                }
-            }
-            (mode, None) => mode == SipSrtpMode::Required || offer_requires_srtp,
-        };
-        if not_acceptable {
-            return Err(NOT_ACCEPTABLE_HERE);
-        }
-
         let local_ip = match self.config.local_ip.as_deref().filter(|ip| !ip.is_empty()) {
             Some(ip) => ip.to_string(),
             None => detect_local_ip(peer_ip).await,
         };
-        let to_with_tag = if to.contains(";tag=") {
-            to.clone()
-        } else {
-            format!("{to};tag={}", random_tag())
-        };
+        let to_with_tag = request.tagged_to();
 
-        let rtp = RtpSession::new();
+        let rtp = Arc::new(RtpSession::new());
+        rtp.belongs_to(call_id, peer_ip.parse().ok());
         let bind_ip = if peer_ip == "127.0.0.1" {
             "127.0.0.1"
         } else {
@@ -1053,17 +1028,21 @@ impl InboundInner {
                 tracing::warn!("Inbound call {call_id}: no RTP port could be opened: {error}");
                 SERVICE_UNAVAILABLE
             })?;
-        if let Some((send, receive)) = inbound_srtp {
-            rtp.configure_srtp(send, receive);
-        }
-        rtp.configure_remote(
-            &sdp_offer.remote_ip,
-            sdp_offer.remote_rtp_port,
-            sdp_offer.codec,
-            sdp_offer.codec_payload_type,
-            sdp_offer.telephone_event_payload_type,
-        )
-        .await;
+        // SDES-SRTP for the caller's leg, as SIP_SRTP_MODE says.
+        let srtp_mode = self
+            .config
+            .srtp_mode
+            .or(self
+                .config
+                .outbound_sip
+                .as_ref()
+                .and_then(|sip| sip.srtp_mode))
+            .unwrap_or_default();
+        let mut sound = Sound::on(Arc::clone(&rtp), local_rtp_port, &local_ip, srtp_mode);
+        let sdp_answer = sound.answer_to(&msg.body).await.map_err(|why| {
+            tracing::warn!("Inbound call {call_id} is refused: {why}");
+            NOT_ACCEPTABLE_HERE
+        })?;
 
         let caller_user = Some(extract_sip_user(from))
             .filter(|user| !user.is_empty())
@@ -1079,6 +1058,8 @@ impl InboundInner {
             .find(|uri| !uri.is_empty())
             .unwrap_or_else(|| format!("sip:{caller_user}@{peer_ip}"));
 
+        let contact = format!("<sip:{called_user}@{local_ip}:{local_sip_port}>");
+        let (_, invite, _) = request.invite();
         let hung_up = CancellationToken::new();
         let dialog = Arc::new(ActiveInboundDialog {
             call_id: call_id.clone(),
@@ -1088,8 +1069,10 @@ impl InboundInner {
             via_transport: transport,
             local_ip: local_ip.clone(),
             local_sip_port,
+            contact: contact.clone(),
             sender: request.sender.clone(),
             rtp,
+            in_call: tokio::sync::Mutex::new(InCall::taken(sound, invite)),
             abort: hung_up.child_token(),
             hung_up,
             told: OnceCell::new(),
@@ -1100,13 +1083,6 @@ impl InboundInner {
         // 2. 180 Ringing, then 200 OK with the SDP answer.
         let ringing = request.answer((180, "Ringing"), &to_with_tag, &[], None);
         request.sender.send(&ringing).await;
-        let sdp_answer = build_negotiated_sdp_answer(
-            &local_ip,
-            local_rtp_port,
-            &sdp_offer,
-            local_answer_crypto.as_ref(),
-        );
-        let contact = format!("<sip:{called_user}@{local_ip}:{local_sip_port}>");
         let ok_headers = [
             ("Contact", contact.as_str()),
             ("Content-Type", "application/sdp"),
