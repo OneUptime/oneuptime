@@ -35,6 +35,7 @@ pub use mattermost_action_context::{
     verify_mattermost_action_press, verify_mattermost_dialog_state, MattermostAction,
     MattermostPressedAction, MattermostSignedActions, MAX_MATTERMOST_ACTIONS_PER_CONTEXT,
 };
+pub use mattermost_matrix::CheckedMattermostServer;
 pub(crate) use mattermost_matrix::*;
 
 pub(super) use chrono::Utc;
