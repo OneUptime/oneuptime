@@ -113,22 +113,30 @@ impl StoredJobs {
     /// how each ended. Jobs of other names keep waiting.
     pub async fn run(&self, name: &str) -> TestResult<Vec<Ended>> {
         let mut ends = Vec::new();
-        loop {
-            sqlx::query(
-                r#"UPDATE "ou_jobs"
-                   SET "available_at" = CASE WHEN "payload"->>'jobName' = $1 THEN NOW()
-                                             ELSE NOW() + interval '1 day' END
-                   WHERE "status" = 'queued'"#,
-            )
-            .bind(name)
-            .execute(&self.pool)
-            .await?;
-            let Some(outcome) = self.runtime.process_next_job(QueueName::Worker).await? else {
-                return Ok(ends);
-            };
-            let ended = self.ended.lock().take();
-            ends.push(ended.unwrap_or_else(|| Err(format!("no executor ran it: {outcome:?}"))));
+        while let Some(end) = self.run_next(name).await? {
+            ends.push(end);
         }
+        Ok(ends)
+    }
+
+    /// Runs the next waiting job named `name`, due or not: how it ended, or none when none waits.
+    pub async fn run_next(&self, name: &str) -> TestResult<Option<Ended>> {
+        sqlx::query(
+            r#"UPDATE "ou_jobs"
+               SET "available_at" = CASE WHEN "payload"->>'jobName' = $1 THEN NOW()
+                                         ELSE NOW() + interval '1 day' END
+               WHERE "status" = 'queued'"#,
+        )
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        let Some(outcome) = self.runtime.process_next_job(QueueName::Worker).await? else {
+            return Ok(None);
+        };
+        let ended = self.ended.lock().take();
+        Ok(Some(ended.unwrap_or_else(|| {
+            Err(format!("no executor ran it: {outcome:?}"))
+        })))
     }
 
     /// Runs the job that lies in the queue as `entry`, tried once and nothing waiting beside it:
