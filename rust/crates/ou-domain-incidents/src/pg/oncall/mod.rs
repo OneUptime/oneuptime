@@ -589,6 +589,13 @@ impl OnCallStore for PgOnCallStore {
         self.list_policies_impl(project_id).await
     }
 
+    async fn list_policies_in_service(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallPolicyRecord>, DomainError> {
+        self.list_policies_in_service_impl(project_id).await
+    }
+
     async fn upsert_policy(&self, policy: OnCallPolicyRecord) -> Result<(), DomainError> {
         self.upsert_policy_impl(policy).await
     }
