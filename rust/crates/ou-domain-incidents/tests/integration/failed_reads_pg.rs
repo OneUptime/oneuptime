@@ -4,7 +4,7 @@
 
 use crate::failed_starts_pg::{hide, looking_away_first, open, run_sql, show, world};
 use crate::on_call_world::{
-    signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, PROJECT,
+    signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, PROJECT,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_incidents::escalation::EscalationEngine;
@@ -91,6 +91,7 @@ async fn a_held_page_ends_only_when_its_policy_is_known_to_have_no_level() -> Te
             ReviewAiHoldsDeps {
                 pool: &away,
                 service: &w.service,
+                cache: w.cache.as_ref(),
                 oncall_store: Arc::clone(&w.store),
                 dispatcher: pager(&w),
                 run_message_config: &RunMessageConfig::default(),
@@ -427,6 +428,86 @@ async fn a_policy_that_could_not_be_started_is_started_by_the_next_try() -> Test
             runs,
             expected.map(|(policy, status)| (policy.to_string(), status.to_string()))
         );
+    }
+    Ok(())
+}
+
+/// Bob cannot be paged for a moment, and the level that names him second of three stops there.
+/// Whoever started the level - somebody who escalated their page, or OneUptime AI as it gave a
+/// page back - the job of the next minute pages Bob and Cat, and nobody twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_level_that_stopped_part_way_goes_on_a_minute_later_whoever_started_it() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let level: &[Uuid] = &[ADA, BOB, CAT];
+    let escalated = w.policy("Escalated", &[(&[DAN], 30), (level, 30)]).await?;
+    let held = w.policy("Held", &[(level, 30)]).await?;
+    run_sql(
+        &w,
+        &format!(
+            r#"CREATE SEQUENCE away.pages_of_bob;
+               CREATE FUNCTION away.refuse_the_first() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN
+                   IF nextval('away.pages_of_bob') = 1 THEN
+                       RAISE EXCEPTION 'the connection was lost';
+                   END IF;
+                   RETURN NEW;
+               END $$;
+               CREATE TRIGGER refuse_the_first BEFORE INSERT ON "UserOnCallLog"
+               FOR EACH ROW WHEN (NEW."userId" = '{BOB}')
+               EXECUTE FUNCTION away.refuse_the_first()"#
+        ),
+    )
+    .await?;
+
+    for is_held in [false, true] {
+        let what = if is_held { "held" } else { "escalated" };
+        run_sql(&w, "ALTER SEQUENCE away.pages_of_bob RESTART").await?;
+        let incident = if is_held {
+            let incident = w.open(Kind::Incident, Severity::Critical, &[]).await?;
+            hold_for_ai(&w, Kind::Incident, incident, held).await?;
+            let long_ago = format!(
+                r#"UPDATE "Incident" SET "createdAt" = now() - interval '3 minutes'
+                   WHERE "_id" = '{incident}'"#
+            );
+            run_sql(&w, &long_ago).await?;
+            let reviewed = review_ai_first_responder_holds(
+                ReviewAiHoldsDeps {
+                    pool: &w.pool,
+                    service: &w.service,
+                    cache: w.cache.as_ref(),
+                    oncall_store: Arc::clone(&w.store),
+                    dispatcher: pager(&w),
+                    run_message_config: &RunMessageConfig::default(),
+                },
+                Utc::now(),
+                &|| false,
+            )
+            .await?;
+            assert_eq!(reviewed.handed_off, 1, "{reviewed:?}");
+            incident
+        } else {
+            let incident = open(&w, Kind::Incident, escalated).await?;
+            w.settle().await;
+            let run = w.runs(Kind::Incident, incident).await?.remove(0).id;
+            // His page is escalated, whatever he hears of the level that stopped.
+            let _ = w
+                .state()
+                .escalation_engine
+                .pass_on_execution(&run.to_string(), &DAN.to_string(), None)
+                .await;
+            incident
+        };
+        on_their_way::finish().await;
+        let mut paged = vec!["Ada"];
+        let notified = w.people_notified(Kind::Incident, incident).await?;
+        assert_eq!(notified, paged, "{what}");
+
+        paged.extend(["Bob", "Cat"]);
+        for _ in 0..2 {
+            w.run_job(1).await?;
+            let notified = w.people_notified(Kind::Incident, incident).await?;
+            assert_eq!(notified, paged, "{what}");
+        }
     }
     Ok(())
 }

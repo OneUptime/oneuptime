@@ -273,6 +273,7 @@ fn build_worker_paging_runtime(
 pub fn paging_engine(deps: &ExecutorDeps) -> EscalationEngine {
     let (oncall_store, dispatcher, _) = build_worker_paging_runtime(deps);
     EscalationEngine::new(oncall_store, dispatcher, Arc::new(SystemClock))
+        .with_cache(Arc::clone(&deps.cache))
 }
 
 /// What moves a run on from a level whose every page was reported undelivered, paging as the
@@ -494,6 +495,7 @@ impl DomainJobExecutor for ReviewAiFirstResponderHolds {
         let deps = ReviewAiHoldsDeps {
             pool: &self.deps.pool,
             service: &self.deps.service,
+            cache: self.deps.cache.as_ref(),
             oncall_store,
             dispatcher,
             run_message_config: &run_message_config,
