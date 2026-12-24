@@ -1844,6 +1844,100 @@ async fn reminder_rules_schedule_order_stop_state_target_and_message() -> TestRe
     Ok(())
 }
 
+/// A reminder comes when its rule says, whoever acknowledges the record until then. It stops
+/// once the record is resolved, and starts again when the row that resolved it is deleted, which
+/// is how a record is opened again.
+#[test]
+fn a_state_change_does_not_put_off_a_reminder_pg() -> TestResult {
+    on_a_deep_stack(a_state_change_does_not_put_off_a_reminder)
+}
+
+async fn a_state_change_does_not_put_off_a_reminder() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let p = seed_project(&pool).await?;
+    let service = &build_service(&pool)?;
+    let root = &InteractionProps::root();
+    let create = |name: &'static str, data: Value| {
+        let mut data = obj(data);
+        data.insert("projectId".to_string(), json!(p.project_id));
+        async move {
+            let created = service.create(table(name)?, data, root, Vec::new()).await?;
+            id_of(&created.record)
+        }
+    };
+    for (record, rule, data, [timeline, record_key, state_key], open, over) in [
+        (
+            "Incident",
+            "IncidentReminderRule",
+            json!({ "title": "Checkout is down", "incidentSeverityId": p.sev_high }),
+            ["IncidentStateTimeline", "incidentId", "incidentStateId"],
+            vec![p.inc_ack, p.inc_investigating],
+            p.inc_resolved,
+        ),
+        (
+            "Alert",
+            "AlertReminderRule",
+            json!({ "title": "Disk is full", "alertSeverityId": p.alert_sev_high }),
+            ["AlertStateTimeline", "alertId", "alertStateId"],
+            vec![p.alert_ack],
+            p.alert_resolved,
+        ),
+        (
+            "ScheduledMaintenance",
+            "ScheduledMaintenanceReminderRule",
+            json!({
+                "title": "New switches",
+                "startsAt": Utc::now() - Duration::minutes(10),
+                "endsAt": Utc::now() + Duration::hours(2),
+            }),
+            [
+                "ScheduledMaintenanceStateTimeline",
+                "scheduledMaintenanceId",
+                "scheduledMaintenanceStateId",
+            ],
+            vec![p.maint_ongoing],
+            p.maint_ended,
+        ),
+    ] {
+        let hourly =
+            json!({ "name": "Hourly", "reminderIntervalInMinutes": 60, "isEnabled": true });
+        create(rule, hourly).await?;
+        let id = create(record, data).await?;
+        // As if it had been created four minutes ago.
+        let due: chrono::DateTime<Utc> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{record}" SET "nextReminderNotificationAt" = "nextReminderNotificationAt" - INTERVAL '4 minutes'
+               WHERE "_id" = $1 RETURNING "nextReminderNotificationAt""#
+        )))
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        let pool = &pool;
+        let next_reminder = || async move {
+            sqlx::query_scalar::<_, Option<chrono::DateTime<Utc>>>(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "nextReminderNotificationAt" FROM "{record}" WHERE "_id" = $1"#
+            )))
+            .bind(id)
+            .fetch_one(pool)
+            .await
+        };
+
+        for state in open {
+            create(timeline, json!({ record_key: id, state_key: state })).await?;
+            assert_eq!(next_reminder().await?, Some(due), "{record}");
+        }
+        let resolving = create(timeline, json!({ record_key: id, state_key: over })).await?;
+        assert_eq!(next_reminder().await?, None, "{record}");
+
+        let delete = DeleteBy::by_id(resolving, InteractionProps::root());
+        service.delete_by(table(timeline)?, delete).await?;
+        let reopened = next_reminder().await?;
+        let reopened = reopened.ok_or("a record that is open again is reminded of again")?;
+        let after = reopened - Utc::now() - Duration::minutes(60);
+        assert_eq!(after.num_minutes(), 0, "{record}");
+    }
+    Ok(())
+}
+
 // ============================================================================
 // #14419: Node-parity grouping (waiting buffer, criteria, suppress) & member hooks
 // ============================================================================

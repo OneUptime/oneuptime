@@ -558,6 +558,13 @@ impl ModelHooks for TimelineHooks {
                         );
                     }
                 }
+                if let Some(pool) = &self.postgres {
+                    let kind = match self.record {
+                        Record::Incident => ReminderRecordKind::Incident,
+                        Record::Alert => ReminderRecordKind::Alert,
+                    };
+                    stop_or_restart_reminders(pool, kind, (proj_uuid, rec_uuid)).await;
+                }
                 let measured_kind = match self.record {
                     Record::Incident => MeasuredRecordKind::Incident,
                     Record::Alert => MeasuredRecordKind::Alert,
@@ -971,6 +978,8 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
                 (Uuid::parse_str(&project_id), Uuid::parse_str(&event_id))
             {
                 if let Some(pool) = self.postgres.as_ref() {
+                    let kind = ReminderRecordKind::ScheduledMaintenance;
+                    stop_or_restart_reminders(pool, kind, (proj_uuid, ev_uuid)).await;
                     request_network_site_rollups_for_event(pool, proj_uuid, ev_uuid).await;
                 }
                 self.analytics

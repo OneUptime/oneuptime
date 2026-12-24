@@ -21,7 +21,7 @@ pub(super) use crate::monitor_pause::{
 pub(super) use crate::record_locks::{LockName, LockTimes, RecordLock};
 pub(super) use crate::rules::{
     load_maintenance_states, load_state_definitions, on_incident_state_changed_sla,
-    refresh_open_records_for_reminder_rule, refresh_reminder_schedule, ReminderRecordKind,
+    refresh_open_records_for_reminder_rule, stop_or_restart_reminders, ReminderRecordKind,
 };
 pub(super) use crate::state::{
     is_acknowledged_among, is_resolved_among, StateDefinition, StateTimelineRecordKind,
@@ -353,7 +353,7 @@ impl ResolveGrading {
 /// 2. Auto-assigns Incident Commander (primary `IncidentRole`) to the acting user if none set.
 /// 3. Marks open `IncidentSla` records responded and/or resolved.
 /// 4. Releases held monitors (`holdsMonitors`, pause flag, operational status) on resolve.
-/// 5. Refreshes `nextReminderNotificationAt`.
+/// 5. Stops its reminders, or starts them again.
 ///
 /// Context for [`run_incident_state_change_follow_ups`].
 pub(crate) struct IncidentStateFollowUp<'a> {
@@ -494,23 +494,9 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         is_resolved,
     );
 
-    // 5. Refresh unresolved reminder schedule.
-    if let Err(err) = refresh_reminder_schedule(
-        pool,
-        ReminderRecordKind::Incident,
-        project_id,
-        incident_id,
-        Utc::now(),
-    )
-    .await
-    {
-        tracing::error!(
-            project_id = %project_id,
-            incident_id = %incident_id,
-            error = %err,
-            "Failed refreshing incident reminder schedule on state change"
-        );
-    }
+    // 5. Its reminders stop, or start again.
+    let record = (project_id, incident_id);
+    stop_or_restart_reminders(pool, ReminderRecordKind::Incident, record).await;
     (moved, is_resolved)
 }
 
@@ -559,7 +545,7 @@ pub(crate) async fn is_incident_resolved(
 /// Runs all post-lock follow-ups when an `Alert`'s current state changes:
 /// 1. Auto-resolves linked incidents when `resolveIncidentWhenAllLinkedAlertsResolved` is on
 ///    and every linked alert of the incident is now resolved (by state order).
-/// 2. Refreshes `nextReminderNotificationAt`.
+/// 2. Stops its reminders, or starts them again.
 pub(crate) async fn run_alert_state_change_follow_ups(
     ctx: HookContext<'_>,
     pool: &PgPool,
@@ -601,22 +587,7 @@ pub(crate) async fn run_alert_state_change_follow_ups(
         is_resolved,
     );
 
-    if let Err(err) = refresh_reminder_schedule(
-        pool,
-        ReminderRecordKind::Alert,
-        project_id,
-        alert_id,
-        Utc::now(),
-    )
-    .await
-    {
-        tracing::error!(
-            project_id = %project_id,
-            alert_id = %alert_id,
-            error = %err,
-            "Failed refreshing alert reminder schedule on state change"
-        );
-    }
+    stop_or_restart_reminders(pool, ReminderRecordKind::Alert, (project_id, alert_id)).await;
 }
 
 /// Cascades an `IncidentEpisode` or `AlertEpisode` state change down to all member
@@ -779,7 +750,7 @@ pub(crate) struct MaintenanceMove {
 /// - On its end, gives its monitors back: the move into Ended or Completed, or - while it holds
 ///   them - into a state of the project's own after Ended. One moved on from Ended let go of
 ///   them already, and giving them back again would show one that went down since as up.
-/// - Refreshes unresolved reminder schedule (`nextReminderNotificationAt`).
+/// - Stops its reminders, or starts them again.
 pub(crate) async fn run_maintenance_state_change_follow_ups(
     ctx: HookContext<'_>,
     pool: &PgPool,
@@ -873,22 +844,8 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
         }
     }
 
-    if let Err(err) = refresh_reminder_schedule(
-        pool,
-        ReminderRecordKind::ScheduledMaintenance,
-        project_id,
-        event_id,
-        Utc::now(),
-    )
-    .await
-    {
-        tracing::error!(
-            event_id = %event_id,
-            project_id = %project_id,
-            error = %err,
-            "Failed refreshing scheduled maintenance reminder schedule"
-        );
-    }
+    let kind = ReminderRecordKind::ScheduledMaintenance;
+    stop_or_restart_reminders(pool, kind, (project_id, event_id)).await;
 }
 
 async fn cascade_incident_state_to_linked_alerts(
