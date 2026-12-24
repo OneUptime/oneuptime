@@ -914,6 +914,21 @@ pub fn workflow_hook_deps(env: &EnvSource, postgres: &PgPool) -> WorkflowHookDep
     )
 }
 
+/// When the projects' telemetry configuration last changed: every write of it that goes through
+/// `hooks` is announced to every server's ingest.
+fn announced_telemetry_config(
+    datastores: &Datastores,
+    hooks: &mut PgHookRegistry,
+) -> Result<Arc<TelemetryConfigVersions>, HookRegistryError> {
+    let versions = Arc::new(TelemetryConfigVersions::new(
+        Some(datastores.cache_backend()),
+        Some(datastores.pubsub_backend()),
+        Arc::new(SystemClock) as Arc<dyn CacheClock>,
+    ));
+    telemetry_config::announce_writes(hooks, &versions)?;
+    Ok(versions)
+}
+
 /// The app's database layer: the config every `PgService` is built from,
 /// and the service the app's stores share.
 #[derive(Debug, Clone)]
@@ -1082,13 +1097,7 @@ impl AppDatabase {
             crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
-        // Every write of what ingest reads of a project is announced to every server's ingest.
-        let telemetry_config = Arc::new(TelemetryConfigVersions::new(
-            Some(datastores.cache_backend()),
-            Some(datastores.pubsub_backend()),
-            Arc::new(SystemClock) as Arc<dyn CacheClock>,
-        ));
-        telemetry_config::announce_writes(&mut hooks, &telemetry_config)?;
+        let telemetry_config = announced_telemetry_config(datastores, &mut hooks)?;
         let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
             Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
