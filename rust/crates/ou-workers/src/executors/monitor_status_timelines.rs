@@ -16,12 +16,15 @@
 //!    one open row ([`restore_missing_status_timelines`]): from its last status change in
 //!    its feed, or else from when it was created; never one created in the last hour, which
 //!    may still be writing its first row.
+//! 4. Every monitor whose create came to no end has the rest of it done by the follow-up job of
+//!    a new record.
 //!
 //! A failure in one step does not keep the other from running, and the run ends failed.
 
 use crate::catalog::JobExecutionResult;
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::support::{root, table, ExecutorDeps};
+use crate::executors::unfinished_monitors::go_on_with_unfinished_monitors;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_model_hooks::network_device_status::follow_monitor_status;
 use serde_json::{json, Map};
@@ -346,7 +349,8 @@ pub async fn restore_missing_status_timelines(
 }
 
 /// `Monitor:KeepCurrentStateConsistent`: the repair, the refresh of what it repaired, then
-/// the restore. Each step's failure is logged and fails the run once the others have run.
+/// the restore, then the creates left unfinished. Each step's failure is logged and fails the run
+/// once the others have run.
 pub async fn keep_current_state_consistent(
     deps: &ExecutorDeps,
     ctx: &WorkerJobContext,
@@ -458,10 +462,22 @@ pub async fn keep_current_state_consistent(
         }
     }
 
+    let mut unfinished = 0_u64;
+    match go_on_with_unfinished_monitors(deps).await {
+        Ok(found) => unfinished = found,
+        Err(error) => {
+            tracing::error!(
+                error = %error,
+                "Error in {JOB} job while looking for monitors whose create came to no end"
+            );
+            ctx.report.failed(error.to_string());
+        }
+    }
+
     Ok(JobExecutionResult {
-        records_processed: repaired + restored,
+        records_processed: repaired + restored + unfinished,
         summary: format!(
-            "{JOB}: closed {repaired} stale open status timeline row(s) and restored the status timeline of {restored} monitor(s)."
+            "{JOB}: closed {repaired} stale open status timeline row(s), restored the status timeline of {restored} monitor(s) and queued the rest of the create of {unfinished} monitor(s)."
         ),
     })
 }
