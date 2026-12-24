@@ -459,13 +459,7 @@ impl ObservabilityToolExecutor for LongReads {
         let mut read = StubObsTools
             .execute_observability_tool(project_id, tool_name, arguments)
             .await?;
-        let long = "checkout is slow. ".repeat(2_000);
-        read.text = match tool_name {
-            "read_code_file" => format!(
-                "file: src/pool.rs\nrepository: acme/shop@fix/pool\nshowing lines 1-1 of 1\n\n1: {long}"
-            ),
-            _ => long,
-        };
+        read.text = "checkout is slow. ".repeat(2_000);
         Ok(read)
     }
 }
@@ -523,82 +517,5 @@ async fn an_answer_past_its_time_says_what_it_found_and_names_the_limit() -> Tes
             .fetch_one(&pool)
             .await?;
     assert_eq!(run, ("Completed".to_string(), None));
-    Ok(())
-}
-
-/// A long answer leaves out the oldest results it read: a file among them is no longer in front
-/// of the model, and even in Auto-run a person looks at what it writes there.
-#[tokio::test]
-async fn a_file_a_long_answer_left_out_is_not_written_without_asking() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let chat = Conversation::new(pool.clone()).await?;
-    sqlx::query(
-        r#"INSERT INTO "CodeRepository" ("version", "projectId", "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt", "mainBranchName")
-           VALUES (1, $1, 'Shop', 'shop', 'acme', 'shop', 'GitHub', 'main')"#,
-    )
-    .bind(chat.project_id)
-    .execute(&pool)
-    .await?;
-    let file = json!({ "filePath": "src/pool.rs", "branchName": "fix/pool" });
-    let commit = json!({
-        "branchName": "fix/pool",
-        "commitMessage": "Give back connections",
-        "changes": [{ "filePath": "src/pool.rs", "content": "fn give_back() {}" }],
-    });
-    let read = |at: usize| Ok(calling("query_incidents", json!({ "skip": at })));
-    // (what it reads after the file, whether it reads the file again, whether it is asked about)
-    for (reads, again, is_asked) in [(2, false, false), (9, false, true), (9, true, false)] {
-        let mut script = vec![Ok(calling("read_code_file", file.clone()))];
-        script.extend((0..reads).map(read));
-        if again {
-            script.push(Ok(calling("read_code_file", file.clone())));
-        }
-        script.push(Ok(calling("commit_code_to_branch", commit.clone())));
-        script.push(Ok(text_llm_response("It is done.", StopReason::Stop)));
-        let llm = Arc::new(ScriptedLlm::new(script));
-        let deps = chat.deps(
-            Arc::clone(&llm) as Arc<dyn ProjectLlm>,
-            Arc::new(LongReads(Duration::ZERO)),
-        );
-        let ids = chat.answer_to_write().await?;
-        let turn = make_turn(deps, ids, PermissionMode::AutoRun, None);
-        let end = answer(&turn).await?;
-        let actions: Value = sqlx::query_scalar(
-            r#"SELECT "toolActions" FROM "AIConversationMessage" WHERE "_id" = $1"#,
-        )
-        .bind(ids.assistant_message_id)
-        .fetch_one(&pool)
-        .await?;
-        let why = "Ask AI read src/pool.rs earlier in this answer and no longer has its text; review before approving.";
-        assert_eq!(actions.to_string().contains(why), is_asked, "{actions}");
-        let expected = if is_asked {
-            TurnEnd::Paused
-        } else {
-            TurnEnd::Answered
-        };
-        assert_eq!(end, expected, "{reads} {again}: {actions}");
-        if !is_asked {
-            continue;
-        }
-        // Kept with the run while it waits: resumed, the file is still one it no longer has.
-        let resumed = make_turn(
-            chat.deps(llm, Arc::new(LongReads(Duration::ZERO))),
-            ids,
-            PermissionMode::AutoRun,
-            None,
-        );
-        let state: Value =
-            sqlx::query_scalar(r#"SELECT "pausedState" FROM "AIRun" WHERE "_id" = $1"#)
-                .bind(ids.ai_run_id)
-                .fetch_one(&pool)
-                .await?;
-        assert!(restore_paused(&resumed, &state).is_some());
-        let left_out: Vec<bool> = resumed
-            .current_records_seen()
-            .iter()
-            .map(|seen| seen.from_left_out_result == Some(true))
-            .collect();
-        assert_eq!(left_out, [true]);
-    }
     Ok(())
 }

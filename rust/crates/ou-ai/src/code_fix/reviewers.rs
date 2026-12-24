@@ -78,14 +78,14 @@ pub async fn ask_on_github(
         Err(error) => return not_asked(number, &error),
     };
     for path in code_owners_search_paths(CodeRepositoryType::GitHub) {
-        let text = match reader.file_text(pull_request.base_ref_name, path).await {
-            Ok(Some(text)) => text,
+        let file = match reader.file_content(pull_request.base_ref_name, path).await {
+            Ok(Some(file)) => file,
             Ok(None) => continue,
             Err(error) => return not_asked(number, &error),
         };
         // It opened the pull request as the App, whose account is a bot's.
         let asked = reviewers_of_paths(
-            &parse_code_owners(&text),
+            &parse_code_owners(&file.content),
             &ReviewersAsk {
                 kind: CodeRepositoryType::GitHub,
                 organization_name: repository.organization_name,
@@ -116,26 +116,13 @@ pub async fn ask_on_code_host(
     }
     let number = pull_request.number;
     for path in code_owners_search_paths(kind) {
-        let read = match (&api.gitlab, &api.forgejo) {
-            (Some(gitlab), _) => {
-                gitlab
-                    .file_text(&api.gitlab_project, pull_request.base_ref_name, path)
-                    .await
-            }
-            (None, Some(forgejo)) => {
-                forgejo
-                    .file_text(&api.owner, &api.name, pull_request.base_ref_name, path)
-                    .await
-            }
-            (None, None) => return CodeOwnerReviewers::default(),
-        };
-        let text = match api.settle(read).await {
-            Ok(Some(text)) => text,
+        let file = match api.file_content(pull_request.base_ref_name, path).await {
+            Ok(Some(file)) => file,
             Ok(None) => continue,
             Err(error) => return not_asked(number, &error),
         };
         let asked = reviewers_of_paths(
-            &parse_code_owners(&text),
+            &parse_code_owners(&file.content),
             &ReviewersAsk {
                 kind,
                 organization_name: &api.owner,
