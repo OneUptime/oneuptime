@@ -1,4 +1,4 @@
-//! Startup wiring verification for `ou-ai`'s three `OnceLock` toolbox backends (`#16084`)
+//! Startup wiring verification for `ou-ai`'s docs and code backends (`#16084`)
 //! and Enterprise seat-limit enforcement through `ModelHookDeps` & `CoreDomainState` (`#16133`).
 
 use std::collections::BTreeMap;
@@ -9,13 +9,10 @@ use async_trait::async_trait;
 use ou_ai::code_fix::pull_request_opener::GITHUB_APP_NOT_CONFIGURED_MESSAGE;
 use ou_ai::docs_tool_reads::{installed_docs_tool_reader, DocsToolReader};
 use ou_ai::toolbox::{
-    installed_code_write_backend, installed_data_store_response_backend, CodeFileWrite,
-    CodeWriteBackend, CommitToBranchRequest, DataStoreResponseBackend, DataStoreResponseRequest,
+    installed_code_write_backend, CodeFileWrite, CodeWriteBackend, CommitToBranchRequest,
     OpenPullRequestRequest,
 };
-use ou_app::ai_startup_backends::{
-    install_ai_toolbox_backends, AppCodeWriteBackend, AppDataStoreResponseBackend,
-};
+use ou_app::ai_startup_backends::{install_ai_toolbox_backends, AppCodeWriteBackend};
 use ou_app::core_domain;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
@@ -28,7 +25,7 @@ use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
     CodeHostTransport,
 };
-use ou_config::{AppConfig, EnvSource};
+use ou_config::AppConfig;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Map};
 use uuid::Uuid;
@@ -151,7 +148,7 @@ impl CodeHostTransport for MockForgejoTransport {
 }
 
 #[tokio::test]
-async fn install_ai_toolbox_backends_wires_docs_code_write_and_data_store_backends() -> TestResult {
+async fn install_ai_toolbox_backends_wires_docs_and_code_write_backends() -> TestResult {
     let Some(db) = ou_db_pg::testing::fresh_database().await? else {
         return Ok(());
     };
@@ -183,13 +180,11 @@ async fn install_ai_toolbox_backends_wires_docs_code_write_and_data_store_backen
         "FeatureSet/Docs/Locales/en.json",
         json!({ "navGroups": { "Notifications": "Notifications" }, "navLinks": { "Notification Methods": "Notification Methods" } }).to_string(),
     )?;
-    let env = EnvSource::default();
 
     install_ai_toolbox_backends(
         app_dir.path(),
         pool.clone(),
         Arc::clone(&service),
-        &env,
         false,
         None,
     );
@@ -378,50 +373,6 @@ async fn install_ai_toolbox_backends_wires_docs_code_write_and_data_store_backen
         "cccccccccccccccccccccccccccccccccccccccc"
     );
 
-    // 3. DataStoreResponseBackend installed & reaches real ou-domain-platform responder.
-    let responder: Arc<dyn DataStoreResponseBackend> =
-        installed_data_store_response_backend().ok_or("DataStoreResponseBackend installed")?;
-    let bad_action = responder
-        .execute_response(DataStoreResponseRequest {
-            project_id,
-            data_store_id: Uuid::new_v4(),
-            data_store_name: "orders-bucket".to_string(),
-            data_store_kind: "AwsS3Bucket".to_string(),
-            action: "drop-database".to_string(),
-            user_id: None,
-            data_security_issue_id: None,
-            cloud_connection_id: None,
-            cloud_account_id: None,
-        })
-        .await
-        .err()
-        .ok_or("unsupported action should fail")?;
-    assert!(
-        bad_action.contains("Unsupported Data Security"),
-        "{bad_action}"
-    );
-
-    // Directly test with the live test DB pool (OnceLock may hold an earlier test's pool).
-    let live_responder = AppDataStoreResponseBackend::from_env(pool, service, &env)?;
-    let missing_store = live_responder
-        .execute_response(DataStoreResponseRequest {
-            project_id,
-            data_store_id: Uuid::new_v4(),
-            data_store_name: "orders-bucket".to_string(),
-            data_store_kind: "AwsS3Bucket".to_string(),
-            action: "Block public access".to_string(),
-            user_id: None,
-            data_security_issue_id: None,
-            cloud_connection_id: Some(Uuid::new_v4()),
-            cloud_account_id: None,
-        })
-        .await
-        .err()
-        .ok_or("missing store should fail via real domain responder")?;
-    assert!(
-        missing_store.contains("Data store not found"),
-        "{missing_store}"
-    );
     Ok(())
 }
 

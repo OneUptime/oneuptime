@@ -848,48 +848,6 @@ impl CodeTaskApiState {
         .await
     }
 
-    /// Starts a `FixSensitiveDataInTelemetry` Code task for a telemetry leak issue
-    /// (`TelemetryLeakFix.start` -> `SubjectCodeFixRun.enqueueSubjectCodeFixRun`).
-    pub async fn enqueue_telemetry_leak_fix(
-        &self,
-        props: &InteractionProps,
-        project_id: Uuid,
-        repository_id: Uuid,
-        task_context: Map<String, Value>,
-    ) -> Result<(Uuid, String), DbError> {
-        self.enqueue_telemetry_leak_fix_with_options(
-            props,
-            project_id,
-            repository_id,
-            task_context,
-            None,
-            None,
-        )
-        .await
-    }
-
-    /// Same as [`Self::enqueue_telemetry_leak_fix`], passing an optional rule-selected LLM provider.
-    pub async fn enqueue_telemetry_leak_fix_with_provider(
-        &self,
-        props: &InteractionProps,
-        project_id: Uuid,
-        repository_id: Uuid,
-        task_context: Map<String, Value>,
-        llm_provider_id: Option<Uuid>,
-    ) -> Result<(Uuid, String), DbError> {
-        writes::enqueue_data_security_subject_fix(
-            self,
-            props,
-            project_id,
-            repository_id,
-            ou_code_host::task_type::CodeFixTaskType::FixSensitiveDataInTelemetry,
-            task_context,
-            llm_provider_id,
-            None,
-        )
-        .await
-    }
-
     /// Starts a `FixSensitiveDataInTelemetry` Code task with optional LLM provider & security case
     /// (`DataSecurityCodeTask.requestTelemetryLeakFix`).
     pub async fn enqueue_telemetry_leak_fix_with_options(

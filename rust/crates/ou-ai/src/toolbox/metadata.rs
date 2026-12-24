@@ -1,7 +1,9 @@
 //! Complete OneUptime AI tool metadata catalog (106 catalog tools + 7 run-only tools).
 
-use super::data_security_writes::{MAX_OWNER_CHANGES, RESPONSE_ACTION_NAMES};
 use super::*;
+use crate::data_security_actions::{
+    DATA_SECURITY_ACTIONS, DRAFT_RULE_DESCRIPTION, QUERY_PROPOSALS_DESCRIPTION,
+};
 use crate::llm::LLMToolDefinition;
 use crate::record_actions::RECORD_ACTIONS;
 use crate::setup_actions::workflow::{connections_schema, steps_schema};
@@ -257,13 +259,13 @@ fn security_data_and_telemetry_read_tools() -> Vec<AiToolMetadata> {
             "externalOnly": {"type": "boolean"},
             "limit": {"type": "integer"}
         }), &[]),
-        read_tool("query_data_security_proposals", "List pending or recent AI remediation proposals in Data Security.", json!({
-            "which": {"type": "string"},
-            "dataSecurityIssueId": {"type": "string"},
-            "limit": {"type": "integer"}
+        read_tool("query_data_security_proposals", QUERY_PROPOSALS_DESCRIPTION, json!({
+            "which": {"type": "string", "enum": ["waiting", "data-types"], "description": "Which proposals: \"waiting\" (default) or \"data-types\" (the data types found that scans do not look for yet)."},
+            "dataSecurityIssueId": {"type": "string", "description": "Only the proposals of this issue."},
+            "limit": {"type": "number", "description": "Maximum proposals to list (default 10, max 25)."}
         }), &[]),
-        read_tool("draft_data_security_rule", "Draft a structured Data Security residency, label, or owner rule from plain English.", json!({
-            "sentence": {"type": "string"}
+        read_tool("draft_data_security_rule", DRAFT_RULE_DESCRIPTION, json!({
+            "sentence": {"type": "string", "description": "The rule, in the person's own words (required)."}
         }), &["sentence"]),
         read_tool("get_data_table_freshness", "Check data warehouse/database table freshness vs learned schedule and open data alerts.", json!({
             "table": {"type": "string"}
@@ -437,56 +439,12 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
         .iter()
         .map(|action| setup_tool(action))
         .collect();
+    tools.extend(
+        DATA_SECURITY_ACTIONS
+            .iter()
+            .map(|action| setup_tool(action)),
+    );
     tools.extend([
-        write_tool("scrub_data_security_finding", "Create a telemetry scrub rule from a Data Security finding.", false, true, json!({
-            "dataStoreFindingId": {"type": "string"}
-        }), &["dataStoreFindingId"]),
-        write_tool("judge_data_security_finding", "Confirm or mark a Data Security finding as Not Sensitive.", false, true, json!({
-            "dataStoreFindingId": {"type": "string"},
-            "decision": {"type": "string"},
-            "reason": {"type": "string"},
-            "alsoSimilar": {"type": "boolean"}
-        }), &["dataStoreFindingId", "decision"]),
-        write_tool("change_data_security_issue", "Accept risk, dismiss, reopen, or assign a Data Security issue.", false, true, json!({
-            "dataSecurityIssueId": {"type": "string"},
-            "change": {"type": "string"},
-            "reason": {"type": "string"},
-            "acceptedUntil": {"type": "string"},
-            "assignee": {"type": "string"}
-        }), &["dataSecurityIssueId", "change"]),
-        write_tool("set_data_store_owners", "Add or remove user/team owners on a Data Security data store.", false, true, json!({
-            "dataStoreId": {"type": "string"},
-            "add": {"type": "array", "items": {"type": "string"}, "description": format!("Members (by name or email) and teams (by name) to add as owners, at most {MAX_OWNER_CHANGES}.")},
-            "remove": {"type": "array", "items": {"type": "string"}, "description": format!("Owners to remove, by name, email or team name, at most {MAX_OWNER_CHANGES}.")}
-        }), &["dataStoreId"]),
-        write_tool("save_data_security_rule", "Save a drafted Data Security residency, label, or owner rule.", false, true, json!({
-            "kind": {"type": "string", "enum": ["residency", "owner", "label"]},
-            "name": {"type": "string"},
-            "description": {"type": "string"},
-            "dataCategories": {"type": "array", "items": {"type": "string"}},
-            "subjectCountries": {"type": "array", "items": {"type": "string"}},
-            "allowedRegions": {"type": "array", "items": {"type": "string"}},
-            "nameRegexPattern": {"type": "string"},
-            "descriptionRegexPattern": {"type": "string"},
-            "cloudTagPattern": {"type": "string"},
-            "matchLabels": {"type": "array", "items": {"type": "string"}},
-            "owners": {"type": "array", "items": {"type": "string"}},
-            "labelsToAdd": {"type": "array", "items": {"type": "string"}}
-        }), &["kind", "name"]),
-        write_tool("respond_on_data_store", "Execute a cloud remediation response action on a Data Security data store.", false, true, json!({
-            "dataStoreId": {"type": "string"},
-            "action": {"type": "string", "enum": RESPONSE_ACTION_NAMES},
-            "dataSecurityIssueId": {"type": "string", "description": "The store's issue it is run from, if any."}
-        }), &["dataStoreId", "action"]),
-        write_tool("fix_data_security_issue_with_ai", "Launch an AI Code Fix task for a Data Security issue.", false, true, json!({
-            "dataSecurityIssueId": {"type": "string"},
-            "codeRepositoryId": {"type": "string"}
-        }), &["dataSecurityIssueId"]),
-        write_tool("decide_data_security_proposal", "Approve or dismiss a pending Data Security AI proposal.", false, true, json!({
-            "dataSecurityAiProposalId": {"type": "string"},
-            "decision": {"type": "string"},
-            "reason": {"type": "string"}
-        }), &["dataSecurityAiProposalId", "decision"]),
         write_tool("open_code_pull_request", "Create a branch, commit code changes, and open a pull request on a connected repository.", false, false, json!({
             "title": {"type": "string"},
             "description": {"type": "string"},
