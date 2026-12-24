@@ -918,7 +918,9 @@ mod tests {
             })
             .await;
         let _ = store.get_subscriber_full(&Uuid::new_v4().to_string()).await;
-        let _ = store.list_subscribers_full(page_id).await;
+        let _ = store
+            .list_subscribers_with(page_id, "subscriberEmail", "twin@example.test")
+            .await;
         let _ = store
             .soft_delete_subscriber(&Uuid::new_v4().to_string())
             .await;

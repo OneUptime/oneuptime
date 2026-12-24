@@ -387,7 +387,10 @@ async fn make_subscription(
     // The contact is subscribed to the page once: a subscription of it that was cancelled, or
     // whose link to confirm has run out, is replaced, and any other refuses this one.
     let now = state.config.now();
-    let subscribers = state.store.list_subscribers_full(&page.id).await?;
+    let subscribers = state
+        .store
+        .list_subscribers_with(&page.id, contact.column(), contact.text())
+        .await?;
     let of_contact: Vec<&StatusPageSubscriberFull> = subscribers
         .iter()
         .filter(|sub| contact.matches_existing(sub))
@@ -854,7 +857,10 @@ pub(crate) async fn manage_subscription(
     // Include unsubscribed rows (so visitors can manage/resubscribe), sort oldest-first,
     // and cap to 1 for single-contact channels (email/phone/webhook) or 20 for Slack/Teams
     // workspace names (`StatusPageAPI.ts:4706-4725`, `A4-T3-20`).
-    let mut subscribers = state.store.list_subscribers_full(&page.id).await?;
+    let mut subscribers = state
+        .store
+        .list_subscribers_with(&page.id, ident_key, raw_ident_str)
+        .await?;
     subscribers.sort_by(|a, b| {
         a.created_at
             .cmp(&b.created_at)
@@ -1508,8 +1514,11 @@ async fn assert_may_subscribe_again(
     cancelled: &StatusPageSubscriberFull,
 ) -> Result<(), PlatformError> {
     let page_id = &cancelled.record.status_page_id;
-    let subscribers = state.store.list_subscribers_full(page_id).await?;
     for contact in SubscriberContact::all_of(cancelled) {
+        let subscribers = state
+            .store
+            .list_subscribers_with(page_id, contact.column(), contact.text())
+            .await?;
         let others: Vec<&StatusPageSubscriberFull> = subscribers
             .iter()
             .filter(|sub| sub.record.id != cancelled.record.id && contact.matches_existing(sub))
