@@ -21,6 +21,7 @@ use crate::who_is_told::resolve::{
     resolve_monitor_card, ResolvedCardCriteria, ResolvedCardEvent, ResolvedMonitorCard,
 };
 use ou_config::EnvSource;
+use ou_model_hooks::service_references::monitor_depends_on_sql;
 use ou_notifications::rules::{does_condition_value_match, ConditionType, ConditionValue};
 use sqlx::{PgPool, Row};
 
@@ -1146,6 +1147,8 @@ fn match_triggered_workflows(
     out
 }
 
+/// The monitors that `monitor_uuid` depends on, but for those in a circle with it, which hold
+/// nothing of it back.
 async fn read_monitor_dependencies(
     pool: &PgPool,
     project_uuid: Uuid,
@@ -1158,7 +1161,8 @@ async fn read_monitor_dependencies(
         Option<String>,
         Option<bool>,
     );
-    let rows: Vec<DependencyRow> = sqlx::query_as(
+    let depends_on_it = monitor_depends_on_sql(r#"p."_id""#, "$1");
+    let parents = format!(
         r#"SELECT p."_id",
                       p."name",
                       ms."_id",
@@ -1172,20 +1176,17 @@ async fn read_monitor_dependencies(
                  AND md."dependsOnMonitorId" <> $1
                  AND p."projectId" = $2
                  AND p."deletedAt" IS NULL
-                 AND NOT EXISTS (
-                   SELECT 1 FROM "MonitorDependency" rev
-                   WHERE rev."monitorId" = p."_id"
-                     AND rev."dependsOnMonitorId" = $1
-                 )
+                 AND NOT {depends_on_it}
                ORDER BY p."createdAt" ASC, p."_id" ASC
-               LIMIT $3"#,
-    )
-    .bind(monitor_uuid)
-    .bind(project_uuid)
-    .bind(MAX_CARD_ROWS)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DomainError::Internal(format!("Could not read monitor dependencies: {e}")))?;
+               LIMIT $3"#
+    );
+    let rows: Vec<DependencyRow> = sqlx::query_as(sqlx::AssertSqlSafe(parents))
+        .bind(monitor_uuid)
+        .bind(project_uuid)
+        .bind(MAX_CARD_ROWS)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| DomainError::Internal(format!("Could not read monitor dependencies: {e}")))?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }

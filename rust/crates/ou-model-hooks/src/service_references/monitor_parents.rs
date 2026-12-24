@@ -16,6 +16,26 @@ const CIRCLE_MESSAGE: &str = "This dependency would create a cycle: one of the s
 const LEVEL_TOO_WIDE_MESSAGE: &str = "This dependency graph is too large to verify for cycles. Please reduce the number of monitors sharing one dependency level.";
 const TOO_DEEP_MESSAGE: &str = "Monitor dependency chains deeper than 32 levels are not supported.";
 
+/// Whether the monitor `monitor` depends on the monitor `on`, itself or through others, as a
+/// condition of SQL. Both are SQL too, such as a column and a parameter. A parent of which this
+/// is true is in a circle with its child, and holds nothing of it back: one saved before circles
+/// were refused, or by two people at the same moment. A deleted monitor breaks a circle.
+pub fn monitor_depends_on_sql(monitor: &str, on: &str) -> String {
+    format!(
+        r#"EXISTS (
+               WITH RECURSIVE above("_id") AS (
+                   SELECT {monitor}
+                 UNION
+                   SELECT link."dependsOnMonitorId" FROM above
+                   INNER JOIN "Monitor" child ON child."_id" = above."_id" AND child."deletedAt" IS NULL
+                   INNER JOIN "MonitorDependency" link ON link."monitorId" = child."_id"
+                   WHERE above."_id" <> {on}
+               )
+               SELECT 1 FROM above WHERE above."_id" = {on}
+           )"#
+    )
+}
+
 /// The monitors an update writes the parents of, by the parents it leaves them with.
 pub(super) struct NewParents(BTreeMap<BTreeSet<String>, BTreeSet<String>>);
 

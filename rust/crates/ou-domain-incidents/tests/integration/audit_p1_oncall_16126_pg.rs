@@ -3619,5 +3619,27 @@ async fn r3_t7_09_who_is_told_real_fields_channels_monitor_group_and_label_rbac_
         missing_grp_body["message"],
         json!("Monitor group not found.")
     );
+
+    // 5. A parent in a circle with the monitor holds nothing of it back (#17731).
+    for (monitor, parent) in [(mon_upstream, mon_prod), (mon_prod, mon_stg)] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorDependency" ("monitorId", "dependsOnMonitorId") VALUES ($1, $2)"#,
+        )
+        .bind(monitor)
+        .bind(parent)
+        .execute(&pool)
+        .await?;
+    }
+    let (st_circle, circle_body) = send_router_json(
+        &app,
+        Method::GET,
+        &format!("/who-is-told/monitor/{mon_stg}?refresh=true"),
+        &staging_jwt,
+        project_id,
+        None,
+    )
+    .await?;
+    assert_eq!(st_circle, StatusCode::OK, "{circle_body}");
+    assert_eq!(circle_body["dependencies"], json!([]));
     Ok(())
 }

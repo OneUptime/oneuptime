@@ -43,6 +43,7 @@ mod service_checks;
 #[cfg(test)]
 mod tests;
 
+pub use monitor_parents::monitor_depends_on_sql;
 use scoped_services::*;
 pub use service_checks::*;
 

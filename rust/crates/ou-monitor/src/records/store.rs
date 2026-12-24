@@ -2,6 +2,7 @@ use super::series_pass::{after_recoveries, fingerprint_of_a_series, About, After
 use super::series_rollup::{new_rollup_fingerprint, resolved_root_cause};
 use super::*;
 use crate::stored_check::CheckToKeep;
+use ou_model_hooks::service_references::monitor_depends_on_sql;
 use ou_workers::executors::monitor_status_follow_up::STATUS_DECIDED_BY_CHECK_OF;
 
 /// The monitor types whose records each describe the one check that opened them, even when the
@@ -1213,26 +1214,28 @@ impl MonitorRecords {
         Ok(usable)
     }
 
-    /// The parents whose status keeps the monitor from opening records.
+    /// The parents whose status keeps the monitor from opening records. In a circle each monitor
+    /// would wait for the next one, and nobody would be told while all of them are down (#17731).
     pub async fn dependency_suppression(
         &self,
         monitor_id: Uuid,
     ) -> Result<DependencySuppression, RecordsError> {
-        let parents = sqlx::query(
+        let depends_on_it = monitor_depends_on_sql(r#"m."_id""#, "$1");
+        let parents = format!(
             r#"SELECT m."_id", m."name", s."_id" AS "statusId", s."name" AS "statusName",
                       COALESCE(s."isOfflineState", false) AS "isOfflineState",
-                      EXISTS (SELECT 1 FROM "MonitorDependency" back
-                              WHERE back."monitorId" = m."_id" AND back."dependsOnMonitorId" = $1) AS "isMutualCycle"
+                      {depends_on_it} AS "isInACircle"
                FROM "Monitor" m
                LEFT JOIN "MonitorStatus" s ON s."_id" = m."currentMonitorStatusId" AND s."deletedAt" IS NULL
                WHERE m."deletedAt" IS NULL AND m."_id" <> $1
                  AND m."_id" IN (SELECT "dependsOnMonitorId" FROM "MonitorDependency" WHERE "monitorId" = $1)
-               ORDER BY m."createdAt" DESC LIMIT $2"#,
-        )
-        .bind(monitor_id)
-        .bind(OPEN_RECORDS_READ)
-        .fetch_all(&self.pool)
-        .await?;
+               ORDER BY m."createdAt" DESC LIMIT $2"#
+        );
+        let parents = sqlx::query(sqlx::AssertSqlSafe(parents))
+            .bind(monitor_id)
+            .bind(OPEN_RECORDS_READ)
+            .fetch_all(&self.pool)
+            .await?;
         let configured: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT d."monitorStatusId" FROM "MonitorDependencySuppressionStatus" d
                JOIN "MonitorStatus" s ON s."_id" = d."monitorStatusId" AND s."deletedAt" IS NULL
@@ -1245,10 +1248,10 @@ impl MonitorRecords {
         for parent in parents {
             let parent_id: Uuid = parent.try_get("_id")?;
             let name: Option<String> = parent.try_get("name")?;
-            if parent.try_get::<bool, _>("isMutualCycle")? {
+            if parent.try_get::<bool, _>("isInACircle")? {
                 let name = name.as_deref().unwrap_or("undefined");
                 tracing::warn!(
-                    "{monitor_id} - Monitor dependency cycle detected at evaluation time with parent {parent_id} (\"{name}\"). The parent is ignored for suppression so alerts still fire. Remove one side of the cycle."
+                    "{monitor_id} - Monitor dependency cycle detected at evaluation time with parent {parent_id} (\"{name}\"). The parent is ignored for suppression so alerts still fire. Remove one dependency of the cycle."
                 );
                 continue;
             }

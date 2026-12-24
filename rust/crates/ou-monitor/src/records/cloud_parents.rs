@@ -9,6 +9,7 @@
 //! parent reads as down a little longer.
 
 use super::*;
+use ou_model_hooks::service_references::monitor_depends_on_sql;
 
 /// How long what stood on a parent can still read as down after the parent is back
 /// (`OPENSTACK_DEPENDENCY_SETTLE_MINUTES`).
@@ -153,14 +154,15 @@ impl MonitorRecords {
         Ok((!places.is_empty()).then_some(series))
     }
 
-    /// The parents that were offline until a few minutes ago (`holdWhileSettling`). Two monitors
-    /// that depend on each other do not wait for each other: nobody would be told of either.
+    /// The parents that were offline until a few minutes ago (`holdWhileSettling`), but for those
+    /// in a circle with the monitor.
     async fn parents_just_back(
         &self,
         monitor_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<Vec<SuppressingParent>, RecordsError> {
-        let parents: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+        let depends_on_it = monitor_depends_on_sql(r#"parent."_id""#, "$1");
+        let parents = format!(
             r#"SELECT DISTINCT ON (parent."_id") parent."_id", parent."name", status."name"
                FROM "MonitorDependency" link
                INNER JOIN "Monitor" parent ON parent."_id" = link."dependsOnMonitorId"
@@ -173,16 +175,15 @@ impl MonitorRecords {
                  AND was."deletedAt" IS NULL
                  AND status."isOfflineState"
                  AND status."deletedAt" IS NULL
-                 AND NOT EXISTS (
-                     SELECT 1 FROM "MonitorDependency" back
-                     WHERE back."monitorId" = parent."_id" AND back."dependsOnMonitorId" = $1
-                 )
-               ORDER BY parent."_id", was."endsAt" DESC"#,
-        )
-        .bind(monitor_id)
-        .bind(now - ChronoDuration::minutes(MINUTES_TO_SETTLE))
-        .fetch_all(&self.pool)
-        .await?;
+                 AND NOT {depends_on_it}
+               ORDER BY parent."_id", was."endsAt" DESC"#
+        );
+        let parents: Vec<(Uuid, Option<String>, Option<String>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(parents))
+                .bind(monitor_id)
+                .bind(now - ChronoDuration::minutes(MINUTES_TO_SETTLE))
+                .fetch_all(&self.pool)
+                .await?;
         let or = |name: Option<String>, otherwise: &str| {
             name.filter(|name| !name.is_empty())
                 .unwrap_or_else(|| otherwise.to_string())
