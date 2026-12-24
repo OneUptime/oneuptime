@@ -18,8 +18,10 @@ pub use values::{MessageValue, TemplateValues};
 /// gave reads as written. A name is one of OneUptime's only in its own list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefaultNames {
+    /// Also of alerts and of episodes.
     IncidentStates,
     IncidentSeverities,
+    AlertSeverities,
     MaintenanceStates,
 }
 
@@ -28,6 +30,7 @@ impl DefaultNames {
         match self {
             Self::IncidentStates => &["Identified", "Acknowledged", "Resolved"],
             Self::IncidentSeverities => &["Critical Incident", "Major Incident", "Minor Incident"],
+            Self::AlertSeverities => &["High", "Low"],
             Self::MaintenanceStates => &["Scheduled", "Ongoing", "Ended", "Completed"],
         }
     }
@@ -282,9 +285,10 @@ mod tests {
     use super::*;
     use ou_i18n::SUPPORTED_LOCALES;
 
-    const LISTS: [DefaultNames; 3] = [
+    const LISTS: [DefaultNames; 4] = [
         DefaultNames::IncidentStates,
         DefaultNames::IncidentSeverities,
+        DefaultNames::AlertSeverities,
         DefaultNames::MaintenanceStates,
     ];
 

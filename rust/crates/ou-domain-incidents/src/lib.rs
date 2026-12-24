@@ -29,6 +29,7 @@ pub mod oncall_api;
 pub mod owner_reminders;
 pub mod owner_rule_preview;
 pub mod page_links;
+mod page_words;
 pub mod paging_feed;
 pub mod pg;
 pub mod policy_runs;
