@@ -1,10 +1,12 @@
 //! Pure-Rust MQTT v3.1.1 broker (TCP and WebSocket).
 
 mod client_sessions;
+mod readings;
 
 use super::*;
 use axum::serve::Listener;
 use client_sessions::{turns_true, ClientKey, ClientSession, ClientSessions};
+use readings::read_publish;
 use socket2::SockRef;
 use std::future::{pending, Future};
 use tokio::sync::watch;
@@ -734,9 +736,6 @@ impl std::fmt::Debug for MqttBroker {
     }
 }
 
-/// Whether Node's key guard refuses `policy` over MQTT
-/// (`TelemetryIngestionKeyGuard.getRefusal`): a key that is off or expired,
-/// and a browser or mobile key, which MQTT is not a surface of.
 /// A client counted in `oneuptime.telemetry.mqtt.active_connections` from its accepted CONNECT
 /// until its connection ends, as Node counted it (aedes' `clientReady` and `clientDisconnect`).
 #[derive(Debug, Default)]
@@ -783,7 +782,6 @@ pub(super) fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> b
     true
 }
 
-/// Counts a publish MQTT refuses (`telemetry.ingest.rejected.count`): it carries metrics.
 /// What became of a PUBLISH the broker read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PublishOutcome {
@@ -814,6 +812,7 @@ impl PublishOutcome {
     }
 }
 
+/// Counts a publish MQTT refuses (`telemetry.ingest.rejected.count`): it carries metrics.
 pub(super) fn count_mqtt_rejected(reason: &str) {
     telemetry_ingest::count_rejected("metrics", TelemetryIngestSurface::Mqtt.as_slug(), reason);
 }
@@ -1110,7 +1109,7 @@ impl MqttBroker {
             }
         }
 
-        let (project_id, source_id, allowed_scope) = match auth {
+        let (project_id, source_id, own_device) = match auth {
             MqttSessionAuth::ServerKey {
                 project_id, key_id, ..
             } => (project_id.as_str(), key_id.as_str(), None),
@@ -1127,30 +1126,28 @@ impl MqttBroker {
             ),
         };
 
-        let parts: Vec<&str> = topic.split('/').collect();
-        let stored_fleet = if let Some((fleet, device)) = allowed_scope {
-            // Must publish under `oneuptime/<fleet>/<device>/...`
-            if parts.len() < 4
-                || parts[0] != "oneuptime"
-                || !parts[1].eq_ignore_ascii_case(fleet)
-                || parts[2] != device
-            {
-                // Drop out-of-scope publish without disconnecting (no MQTT NACK)
-                counted("rejected");
-                count_mqtt_rejected("device_scope_violation");
-                return PublishOutcome::Taken;
-            }
-            Some(fleet)
-        } else {
-            None
-        };
-
-        let otlp_req = mqtt_payload_to_otlp_metrics(topic, payload, stored_fleet, Utc::now());
-        if otlp_req.resource_metrics.is_empty() {
-            // Nothing to read in it: dropped, as MQTT has no NACK.
+        // MQTT 3.1.1 has no answer that says no to one publish, so what is dropped is confirmed
+        // all the same. The log says why.
+        let dropped = |counted_as: &str, why: String| {
+            let topic = for_log(topic);
+            tracing::warn!(project_id, "MQTT: dropped publish to {topic}: {why}");
             counted("rejected");
-            count_mqtt_rejected("malformed_payload");
-            return PublishOutcome::Taken;
+            count_mqtt_rejected(counted_as);
+            PublishOutcome::Taken
+        };
+        let published = match read_publish(topic, payload, Utc::now()) {
+            Ok(published) => published,
+            Err(why) => return dropped("malformed_payload", why),
+        };
+        if let Some((fleet, device)) = own_device {
+            if !published.is_of(fleet, device) {
+                let why = format!(
+                    "The credential is scoped to fleet {}, device {}.",
+                    for_log(fleet),
+                    for_log(device)
+                );
+                return dropped("device_scope_violation", why);
+            }
         }
         // Ingestion switched off: taken and dropped, as every ingest path takes it, and not
         // counted as a request taken in.
@@ -1158,6 +1155,7 @@ impl MqttBroker {
             count_mqtt_rejected("disabled");
             return PublishOutcome::Taken;
         }
+        let otlp_req = published.into_metrics(own_device.map(|(fleet, _)| fleet));
         let taken = ingest_otlp_metrics_raw(
             self.ingest_buffer.as_ref(),
             self.otlp_service.as_deref(),
