@@ -97,12 +97,14 @@ pub struct RunbookStepApprovals {
 
 impl RunbookStepApprovals {
     /// Reads runs through `service`, as the caller may read them, and decides their steps
-    /// through `engine`, which writes them to `store` and queues their resume.
+    /// through `engine`, which writes them to `store`, tells the audit log through `service` who
+    /// decided, and queues their resume.
     pub fn new(
         service: Arc<PgService>,
         store: Arc<PgRunbookStore>,
         engine: Arc<RunbookExecutionEngine>,
     ) -> Self {
+        engine.set_records(Arc::clone(&service));
         Self {
             service,
             store,
@@ -553,7 +555,7 @@ impl ApprovalSource for RunbookStepApprovals {
                 &step_id,
                 action,
                 Some(version),
-                Uuid::parse_str(&context.user_id).ok(),
+                &context.props,
                 clean_reason(request.reason.as_deref()),
                 now,
             )

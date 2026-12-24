@@ -208,10 +208,10 @@ pub fn compute_approval_step(
 // Runbook Execution & Approved Plan Execution on PostgreSQL
 // ============================================================================
 
-/// Starts the runbook `runbook_id` of the project ([`start_runbook`]): its run, or why there is
-/// none.
+/// Starts the runbook `runbook_id` of the project ([`start_runbook`]), telling the audit log
+/// through `records`: its run, or why there is none.
 pub async fn start_runbook_execution_in_pg(
-    pool: &PgPool,
+    (pool, records): (&PgPool, Option<&PgService>),
     project_id: Uuid,
     runbook_id: Uuid,
     incident_id: Option<Uuid>,
@@ -228,6 +228,7 @@ pub async fn start_runbook_execution_in_pg(
         trigger_details: Map::new(),
         triggered_by_user_id,
         inputs: Map::new(),
+        records,
     };
     match start_runbook(pool, None, start, Utc::now()).await {
         Ok(Ok(started)) => Ok(started.execution_id),
@@ -474,7 +475,7 @@ pub async fn approve_and_execute_suggestion_pg(
     .await?;
 
     dispatch_approved_remediation_execution(
-        pool,
+        (pool, approver.records()),
         project_id,
         suggestion_id,
         &suggestion_type,
@@ -651,7 +652,7 @@ async fn record_final_approval_in_pg(
 
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_approved_remediation_execution(
-    pool: &PgPool,
+    (pool, records): (&PgPool, Option<&PgService>),
     project_id: Uuid,
     suggestion_id: Uuid,
     suggestion_type: &str,
@@ -670,7 +671,7 @@ async fn dispatch_approved_remediation_execution(
         "Runbook" => {
             if let Some(rb_id) = runbook_id {
                 let started = start_runbook_execution_in_pg(
-                    pool,
+                    (pool, records),
                     project_id,
                     rb_id,
                     incident_id,

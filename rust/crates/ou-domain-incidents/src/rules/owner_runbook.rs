@@ -2,6 +2,7 @@
 
 use super::*;
 use ou_jobs::{runbook_execution_job, PgJobQueue};
+use ou_model_hooks::runbook_execution::record_run_started;
 
 // ============================================================================
 // 2. Owner Rule Engine
@@ -790,6 +791,7 @@ async fn add_owners_of_plan(
 /// `Runbook:Execute` onto `ou_jobs` (the `Runbook` queue).
 pub async fn apply_runbook_rules(
     pool: &PgPool,
+    service: &PgService,
     kind: RuleRecordKind,
     project_id: Uuid,
     record_id: Uuid,
@@ -941,7 +943,15 @@ pub async fn apply_runbook_rules(
         return Ok(0);
     }
 
-    finish_runbook_rule_starts(pool, project_id, kind, record_id, &runbooks_to_start).await
+    finish_runbook_rule_starts(
+        pool,
+        service,
+        project_id,
+        kind,
+        record_id,
+        &runbooks_to_start,
+    )
+    .await
 }
 
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
@@ -1080,9 +1090,9 @@ pub(crate) fn build_runbook_step_executions_json(steps: Option<&Value>) -> Optio
     Some(Value::Array(step_execs))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn finish_runbook_rule_starts(
     pool: &PgPool,
+    service: &PgService,
     project_id: Uuid,
     kind: RuleRecordKind,
     record_id: Uuid,
@@ -1174,6 +1184,8 @@ pub(super) async fn finish_runbook_rule_starts(
         .execute(pool)
         .await
         .map_err(|e| pg_failed("RunbookExecution.insert", e))?;
+        let by_oneuptime = InteractionProps::root();
+        record_run_started(service, (exec_id, project_id), &by_oneuptime).await;
 
         let queued = PgJobQueue::new(pool.clone())
             .enqueue(&runbook_execution_job(

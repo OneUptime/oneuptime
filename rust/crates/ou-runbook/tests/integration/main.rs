@@ -52,6 +52,7 @@ mod pg_stores_and_code_fix;
 mod private_record_runs_pg_tests;
 mod resource_ai_agent_resource_tests;
 mod run_access_pg_tests;
+mod run_audit_tests;
 mod run_trigger_tests;
 mod runbook_inputs_tests;
 mod runbook_variables_claim_tests;
