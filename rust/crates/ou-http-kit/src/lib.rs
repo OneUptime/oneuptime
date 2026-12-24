@@ -9,10 +9,10 @@ mod connect;
 pub mod content_negotiation;
 mod database_answers;
 pub mod egress;
+mod form;
 pub mod guarded;
 mod header_texts;
 pub mod metrics;
-mod multipart;
 mod outbound_target;
 pub mod proxy;
 pub mod request_host;
@@ -42,10 +42,12 @@ pub use cluster_key::{
 };
 pub use connect::{connect_in_turn, connect_to_one_of, connecting_within};
 pub use database_answers::{behind_a_port, AnswerSize, CountedAnswers};
+pub use form::{
+    multipart_form, url_encoded_form, FormTooLarge, MultipartForm, UrlEncodedForm, MAX_FORM_MB,
+};
 pub use guarded::{GuardedClient, NoAnswer};
 pub use header_texts::header_texts;
 pub use metrics::MeasuredRequestExt;
-pub use multipart::{multipart_form, MultipartForm};
 pub use ou_connect::{
     given_up_after, in_nodes_order, most_telling, NotConnected, TunnelRefused, Unreached,
 };

@@ -23,8 +23,9 @@ use chrono::Utc;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use ou_config::js_json;
 use ou_http_kit::{
-    causes, classify_ip, given_up_after, header_texts, most_telling, pinned_client_direct,
-    trusting_process_roots, unanswered_reason, AddressTier, NotConnected, SsrfError, SsrfPolicy,
+    causes, classify_ip, given_up_after, header_texts, most_telling, multipart_form,
+    pinned_client_direct, trusting_process_roots, unanswered_reason, AddressTier, NotConnected,
+    SsrfError, SsrfPolicy,
 };
 use ou_tls::{Check, Connector, Identity, Options, TlsError, Watcher};
 use parking_lot::Mutex;
@@ -42,7 +43,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use url::{form_urlencoded, Url};
 
-mod form;
 mod ssrf_and_errors;
 mod timings;
 mod tls;
@@ -52,7 +52,6 @@ mod coverage_tests;
 #[cfg(test)]
 mod several_addresses_tests;
 
-use form::form_of;
 pub(crate) use ssrf_and_errors::*;
 use timings::{ConnectClock, FirstAnswer};
 use tls::*;
@@ -1016,7 +1015,10 @@ async fn prepare_http_attempt_request(
                         encode_object_as_urlencoded(obj)
                     }
                     (Value::Object(_), Some("multipart/form-data")) => {
-                        let form = form_of(&strict_json_text).map_err(|_| {
+                        // Read anew, for its fields in the order they are written in.
+                        let object = js_json::parse(&strict_json_text);
+                        let form = object.and_then(|object| multipart_form(&object).ok());
+                        let form = form.ok_or_else(|| {
                             body_not_sent("REQUEST_FORM_TOO_LARGE", REQUEST_FORM_TOO_LARGE_CAUSE)
                         })?;
                         // In place of the one that the monitor has: it names the boundary.
