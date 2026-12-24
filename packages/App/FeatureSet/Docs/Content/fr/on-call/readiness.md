@@ -3,7 +3,7 @@
 La disponibilité répond à une question avant qu'un incident ne le fasse : si quelque chose se déclenchait maintenant, chaque personne que vos politiques d'astreinte alertent serait-elle vraiment jointe ? Elle liste chaque intervenant du projet, indique qui est prêt et qui ne l'est pas, et vous permet de rappeler aux gens de terminer leur configuration. Le rapport **Temps d'astreinte de l'utilisateur** montre ensuite combien de temps chaque personne a été d'astreinte.
 
 :::cards
-- [Comment un statut est déterminé](#comment-un-statut-est-déterminé): Prêt, À configurer ou Unreachable, et pourquoi.
+- [Comment un statut est déterminé](#comment-un-statut-est-déterminé): Prêt, À configurer ou Injoignable, et pourquoi.
 - [La page Disponibilité](#la-page-disponibilité): Chaque intervenant du projet, dans une seule liste.
 - [Rappeler aux gens de terminer leur configuration](#rappeler-aux-gens-de-terminer-leur-configuration): Un e-mail qui nomme ce qui manque.
 - [Appliquer la séquence par défaut](#appliquer-la-séquence-par-défaut): La séquence par défaut du projet, pour les personnes que vous choisissez.
@@ -15,7 +15,7 @@ La disponibilité répond à une question avant qu'un incident ne le fasse : si 
 ```mermaid title="Comment le statut d'un intervenant est déterminé"
 flowchart TB
     who["Quelqu'un qu'une<br/>politique peut alerter"] --> member{"Membre du<br/>projet ?"}
-    member -->|"Non"| unreachable["Unreachable"]
+    member -->|"Non"| unreachable["Injoignable"]
     member -->|"Oui"| usable{"Une méthode vérifiée<br/>sur un canal activé ?"}
     usable -->|"Non"| unreachable
     usable -->|"Oui"| delivered{"Leurs dernières alertes<br/>ont-elles été livrées ?"}

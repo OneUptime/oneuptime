@@ -3,7 +3,7 @@
 Beredskap svarer på et spørsmål før en hendelse gjør det: hvis noe gikk av akkurat nå, ville alle som vaktpolicyene dine tilkaller, faktisk bli nådd? Siden viser hver mottaker i prosjektet, sier hvem som er klar og hvem som ikke er det, og lar deg minne folk på å gjøre ferdig oppsettet sitt. Rapporten **Brukerens vakttid** viser deretter hvor lenge hver person hadde vakt.
 
 :::cards
-- [Slik fastsettes en status](#slik-fastsettes-en-status): Klar, Needs setup eller Unreachable, og hvorfor.
+- [Slik fastsettes en status](#slik-fastsettes-en-status): Klar, Må settes opp eller Utilgjengelig, og hvorfor.
 - [Siden Beredskap](#siden-beredskap): Hver mottaker i prosjektet, i én liste.
 - [Minn folk på å gjøre ferdig oppsettet](#minn-folk-på-å-gjøre-ferdig-oppsettet): En e-post som sier hva som mangler.
 - [Bruk standardrekkefølgen](#bruk-standardrekkefølgen): Prosjektets standardrekkefølge, for personene du velger.
@@ -15,14 +15,14 @@ Beredskap svarer på et spørsmål før en hendelse gjør det: hvis noe gikk av 
 ```mermaid title="Slik fastsettes statusen til en mottaker"
 flowchart TB
     who["Noen en policy<br/>kan tilkalle"] --> member{"Medlem av<br/>prosjektet?"}
-    member -->|"Nei"| unreachable["Unreachable"]
+    member -->|"Nei"| unreachable["Utilgjengelig"]
     member -->|"Ja"| usable{"En verifisert metode<br/>på en aktiv kanal?"}
     usable -->|"Nei"| unreachable
     usable -->|"Ja"| delivered{"Ble de siste<br/>tilkallingene levert?"}
     delivered -->|"Ikke på noen metode"| unreachable
     delivered -->|"Ikke på én metode"| setup
     delivered -->|"Ja"| rules{"En regel som virker for<br/>hver alvorlighetsgrad?"}
-    rules -->|"Nei"| setup["Needs setup"]
+    rules -->|"Nei"| setup["Må settes opp"]
     rules -->|"Ja"| ready["Klar"]
 ```
 
