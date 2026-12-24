@@ -244,6 +244,11 @@ impl MonitorExecutor {
         self.browser_runner.sync_runner_concurrency().await
     }
 
+    /// How many synthetic checks the probe starts at once.
+    pub(crate) fn synthetic_checks_at_once(&self) -> usize {
+        self.browser_runner.checks_at_once()
+    }
+
     /// Asks the browser runner how many runs it makes at once, and one that does not answer again
     /// every `interval`: until it does the probe takes no synthetic monitors. Runs until dropped.
     pub async fn watch_browser_runner(&self, interval: Duration) {
