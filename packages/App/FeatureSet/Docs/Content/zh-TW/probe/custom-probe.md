@@ -664,11 +664,11 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 :::steps
 #### 閱讀啟動時印出的環境資訊區塊
 
-每個探測器在啟動時都會印出一個 JSON 區塊，其中包含它使用的 OneUptime URL、其請求期限、其 Proxy 設定、它繼承的 DNS 解析器、Node/OS 版本，以及是否已停用 TLS 驗證。它的頁面會在 **啟動設定** 下顯示它。回報問題時，請一併附上這個區塊。
+每個探測器在啟動時都會把自己的設定印成一行，以 `Settings of this probe` 開頭，其中包含它使用的 OneUptime URL、其請求期限、其 Proxy 設定、它繼承的 DNS 解析器、它的版本以及它執行所在的作業系統。它的頁面會在 **啟動設定** 下顯示它們。回報問題時，請一併附上這些設定。
 
 #### 找到失敗報告
 
-每個送往 OneUptime 的失敗請求都會記錄一個包含 `stalledAt` 和 `whatThisMeans` 的區塊。`stalledAt` 是請求始終沒能通過的階段：
+每個送往 OneUptime 的失敗請求都會記錄一行，其中包含 `stalledAt` 及其含義。`stalledAt` 是請求始終沒能通過的階段：
 
 | `stalledAt` | 意義 |
 | --- | --- |
@@ -679,8 +679,6 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 | `WaitingForServerResponse` | 請求已送達，伺服器卻沒有傳回任何內容。 **探測器的網路沒有問題** ：請檢查 OneUptime 伺服器、它的負載平衡器和反向 Proxy。 |
 | `ResponseBody` | 伺服器開始回應，卻在中途停住了。 |
 | `Unknown` | 探測器無法判斷請求停在了哪裡。接下來請閱讀下方的連線自我測試。 |
-
-同一個區塊也會回報 `deadlineOverrunInMs`。如果 45000ms 的期限在實際時間上用了遠超過 45000ms，表示是探測器處理程序本身被阻塞了：在排查網路之前，請先檢查區塊中的 `probeProcess.eventLoopMaxDriftInMs`。
 
 #### 閱讀連線自我測試
 

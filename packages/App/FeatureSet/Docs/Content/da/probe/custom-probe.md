@@ -664,11 +664,11 @@ Når sonden når OneUptime igen, kan du læse det samme på dens side uden en sh
 :::steps
 #### Læs miljøblokken, der udskrives ved start
 
-Hver sonde udskriver én JSON-blok ved opstart med den OneUptime-URL, den bruger, dens frist for forespørgsler, dens proxyindstillinger, de DNS-resolvere, den har arvet, Node/OS-versionen, og om TLS-verifikation er slået fra. Dens side viser den under **Opstartsindstillinger**. Tag blokken med, hver gang du rapporterer et problem.
+Hver sonde udskriver sine indstillinger ved opstart på en linje, der begynder med `Settings of this probe`: den OneUptime-URL, den bruger, dens frist for forespørgsler, dens proxyindstillinger, de DNS-resolvere, den har arvet, dens version og det operativsystem, den kører på. Dens side viser dem under **Opstartsindstillinger**. Tag dem med, hver gang du rapporterer et problem.
 
 #### Find fejlrapporten
 
-Hver mislykket forespørgsel til OneUptime logger en blok med `stalledAt` og `whatThisMeans`. `stalledAt` er den fase, forespørgslen aldrig kom forbi:
+Hver mislykket forespørgsel til OneUptime logger en linje med `stalledAt` og hvad det betyder. `stalledAt` er den fase, forespørgslen aldrig kom forbi:
 
 | `stalledAt` | Hvad det betyder |
 | --- | --- |
@@ -679,8 +679,6 @@ Hver mislykket forespørgsel til OneUptime logger en blok med `stalledAt` og `wh
 | `WaitingForServerResponse` | Forespørgslen blev leveret, og serveren sendte intet tilbage. **Sondens netværk er i orden**: tjek OneUptime-serveren, dens load balancer og dens reverse proxy. |
 | `ResponseBody` | Serveren begyndte at svare og gik i stå undervejs. |
 | `Unknown` | Sonden kunne ikke se, hvor forespørgslen gik i stå. Forbindelsens selvtest nedenfor er det næste, du skal læse. |
-
-Den samme blok rapporterer også `deadlineOverrunInMs`. Tog en frist på 45000ms meget længere end 45000ms i virkelig tid, var selve sondeprocessen blokeret: tjek `probeProcess.eventLoopMaxDriftInMs` i blokken, før du undersøger netværket.
 
 #### Læs forbindelsens selvtest
 

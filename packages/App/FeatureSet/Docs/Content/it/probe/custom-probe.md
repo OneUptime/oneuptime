@@ -664,11 +664,11 @@ Quando la sonda raggiunge di nuovo OneUptime, puoi leggere le stesse informazion
 :::steps
 #### Leggere il blocco dell'ambiente stampato all'avvio
 
-Ogni sonda stampa all'avvio un blocco JSON con l'URL di OneUptime che usa, la scadenza delle sue richieste, le sue impostazioni del proxy, i resolver DNS che ha ereditato, la versione di Node e del sistema operativo, e se la verifica TLS è stata disattivata. La sua pagina lo mostra in **Impostazioni di avvio**. Includi questo blocco ogni volta che segnali un problema.
+Ogni sonda stampa le sue impostazioni all'avvio, in una riga che inizia con `Settings of this probe`: l'URL di OneUptime che usa, la scadenza delle sue richieste, le sue impostazioni del proxy, i resolver DNS che ha ereditato, la sua versione e il sistema operativo su cui gira. La sua pagina le mostra in **Impostazioni di avvio**. Includile ogni volta che segnali un problema.
 
 #### Trovare il rapporto di errore
 
-Ogni richiesta fallita a OneUptime registra un blocco con `stalledAt` e `whatThisMeans`. `stalledAt` è la fase che la richiesta non ha mai superato:
+Ogni richiesta fallita a OneUptime registra una riga con `stalledAt` e ciò che significa. `stalledAt` è la fase che la richiesta non ha mai superato:
 
 | `stalledAt` | Cosa significa |
 | --- | --- |
@@ -679,8 +679,6 @@ Ogni richiesta fallita a OneUptime registra un blocco con `stalledAt` e `whatThi
 | `WaitingForServerResponse` | La richiesta è stata consegnata e il server non ha restituito nulla. **La rete della sonda va bene**: controlla il server OneUptime, il suo bilanciatore di carico e il suo reverse proxy. |
 | `ResponseBody` | Il server ha iniziato a rispondere e si è bloccato a metà. |
 | `Unknown` | La sonda non è riuscita a capire dove si è fermata la richiesta. Leggi poi l'autotest di connettività, più sotto. |
-
-Lo stesso blocco riporta anche `deadlineOverrunInMs`. Se una scadenza di 45000ms ha richiesto molto più di 45000ms di tempo reale, era bloccato il processo stesso della sonda: controlla `probeProcess.eventLoopMaxDriftInMs` nel blocco prima di indagare sulla rete.
 
 #### Leggere l'autotest di connettività
 

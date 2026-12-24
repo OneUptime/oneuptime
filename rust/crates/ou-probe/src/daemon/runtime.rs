@@ -43,6 +43,12 @@ impl ProbeDaemon {
         for warning in &self.config.packet_capture.warnings {
             tracing::warn!("{warning}");
         }
+        // What to send with a report, as the docs ask (Custom Probes, Diagnosing a Disconnected
+        // Probe).
+        tracing::info!(
+            "Settings of this probe: {}",
+            self.config.startup_settings_json()
+        );
 
         // `/status/ready` says the probe is not ready until it is registered, nor while its
         // last three heartbeats failed (`ProbeReadiness`).
