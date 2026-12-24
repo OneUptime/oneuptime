@@ -166,7 +166,7 @@ flowchart TB
 
 探测器用一个 `fping` 进程 Ping 轮询同时开始的 IPv4 设备，并像 `ping` 一样给每台设备发送间隔一秒的两个回显请求。两个都没有回应的设备会再用操作系统的 `ping` Ping 一次，由它报告原因。以主机名或 IPv6 地址指定的设备，以及没有 `fping` 的探测器上的所有设备，都用 `ping` 来 Ping，这会占用探测器更多的 CPU。
 
-A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+无法发送 Ping 的探测器会改为连接设备的 TCP 端口 `80`。接受或拒绝连接的设备为**正常**；以前在该端口有过响应、现在没有任何响应的设备为**宕机**。从未在该端口响应过的设备没有响应并不说明什么，因为没有人对它执行过 Ping：有 SNMP 凭据时，仅由遍历决定；没有凭据时，设备保持原有状态，它的监视器不会被评估，15 分钟后会通知其所有者。没有 Ping 时，不测量往返时间和丢包率。请参阅[探测器执行 Ping 需要什么](/docs/probe/custom-probe#what-a-probe-needs-to-ping)。
 
 | 结果 | 仅 Ping 设备 | 有 SNMP 凭据的设备 |
 | --- | --- | --- |
@@ -1243,7 +1243,7 @@ PDF 包含：
 - **无监视器**：设备使用[绑定监视器覆盖](#绑定监视器覆盖)，但没有绑定任何监视器。绑定一个监视器，或使用 **Switch to Probe Polling** 让其探测器 Ping 它。
 - 完全没有限定标记：设备有探测器，正在等待首次轮询。在大型设备群中，探测器每个周期只分发有限数量的设备，所以首次轮询可能比设备的间隔时间更久。
 
-A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
+如果探测器无法发送 Ping，而设备在 TCP 端口 `80` 上也没有响应，仅 Ping 的设备同样会一直处于待处理状态。探测器页面的**自检**下会说明它能否发送 Ping，以及不能的原因。
 
 如果同一个探测器上有凭据的设备都正常，而仅 Ping 设备却持续数小时处于待处理状态，请检查该探测器的版本。Ping 优先轮询之前的探测器无法 Ping 设备，把没有凭据的设备交给它，会让它用默认团体字符串遍历，并把健康的设备报告为 Down。所以服务器不会把仅 Ping 设备分配给旧探测器，并为每批记录一条警告，写明探测器以及它扣留了多少台设备。这些设备会一直处于待处理状态（明显是在等待，而绝不会被错误地标记为 Down），直到探测器升级；之后它们会在下一个周期报告，无需其他操作。
 :::
