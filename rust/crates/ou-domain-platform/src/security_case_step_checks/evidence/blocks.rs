@@ -262,17 +262,20 @@ pub async fn read_address_blocks(
         return Ok(Vec::new());
     };
 
-    // 1. Blocklist source (`SecurityBlocklistAddressBlockSource`)
+    // 1. Blocklist source (`SecurityBlocklistAddressBlockSource`): the blocks that hold the
+    // address, asked for by the one way their values are written, so that no number of other
+    // ranges hides one. Its own first, then the newest range.
     let rows = sqlx::query(
         r#"SELECT "_id", "value", "action", "state", "expiresAt", "createdAt"
            FROM "SecurityBlock"
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
              AND "state" = 'Active'
-             AND ("value" = $2 OR "indicatorType" = 'IpRange')
-           LIMIT 500"#,
+             AND "value" = ANY($2)
+           ORDER BY ("value" = $3) DESC, "createdAt" DESC"#,
     )
     .bind(project_id)
+    .bind(network_address_block::texts_holding(&addr_block))
     .bind(&parsed_addr.value)
     .fetch_all(pool)
     .await
@@ -303,17 +306,7 @@ pub async fn read_address_blocks(
             .and_then(Action::from_name)
             .unwrap_or(Action::Block);
 
-        if !is_block_in_force(&state, expires_at, now) {
-            continue;
-        }
-        let Some(block_val) = read_security_block_value(&value) else {
-            continue;
-        };
-        let holds = block_val.value == parsed_addr.value
-            || block_val
-                .block
-                .is_some_and(|b| network_address_block::contains_block(&b, &addr_block));
-        if holds {
+        if is_block_in_force(&state, expires_at, now) {
             holding_blocks.push(BlockRow {
                 id,
                 value,

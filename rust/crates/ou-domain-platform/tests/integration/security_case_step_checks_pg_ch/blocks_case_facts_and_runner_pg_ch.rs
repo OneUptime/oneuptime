@@ -43,7 +43,7 @@ use ou_domain_platform::security_case_step_checks::response_plan::{
     ResponsePlan, RESPONSE_STEP_KINDS,
 };
 use ou_domain_platform::security_case_step_checks::types::{
-    plain_sentence, read_route_fix_state_from_pg, route_fix_step_key, words,
+    plain_sentence, read_route_fix_state_from_pg, route_fix_step_key, words, ResponseLink,
     SecurityCaseStepCheckEvidence, SecurityCaseStepCheckState, StepCheck, StepCheckCase,
     StepCheckContext, StepCheckEvidence, StepCheckResult,
 };
@@ -403,6 +403,53 @@ async fn blocks_reader_covers_cidr_challenge_cloudflare_sampled_aws_waf_and_indi
         Some("rate limited")
     );
     assert!(ind_reading.last_ended_at.is_some());
+    Ok(())
+}
+
+/// The blocks that hold an address are found among hundreds of blocked ranges (#17565): its own,
+/// the last range, one of IPv6 - and none for an address no block holds.
+#[tokio::test]
+async fn an_address_s_blocks_are_found_among_hundreds_of_ranges() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let project = seed_project_with_statuses(&pool, false).await?.project_id;
+    let now = Utc::now();
+    let mut values: Vec<String> = (0..600)
+        .map(|number| format!("10.{}.{}.0/24", number / 256, number % 256))
+        .collect();
+    values.push("2001:db8::/32".to_string());
+    values.push("203.0.113.9".to_string());
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock" ("_id", "version", "projectId", "indicatorType", "value",
+               "action", "state", "reach", "source", "reason", "createdAt", "updatedAt")
+           SELECT gen_random_uuid(), 1, $1,
+                  CASE WHEN b."value" LIKE '%/%' THEN 'IpRange' ELSE 'IpAddress' END, b."value",
+                  'Block', 'Active', 'Edge', 'Person', 'Known bad', $3, $3
+           FROM UNNEST($2::text[]) AS b("value")"#,
+    )
+    .bind(project)
+    .bind(&values)
+    .bind(now - Duration::minutes(20))
+    .execute(&pool)
+    .await?;
+
+    for (address, held_by) in [
+        ("203.0.113.9", vec!["203.0.113.9"]),
+        ("10.2.87.5", vec!["10.2.87.0/24"]),
+        ("2001:DB8:0:1::7", vec!["2001:db8::/32"]),
+        ("203.0.113.10", vec![]),
+    ] {
+        let evidence = read_address_blocks(&pool, None, None, None, None, project, address, now)
+            .await
+            .map_err(|e| e.to_string())?;
+        let blocks: Vec<&str> = evidence
+            .iter()
+            .filter_map(|block| match &block.link {
+                Some(ResponseLink::OpenBlocklist { value }) => Some(value.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blocks, held_by, "{address}");
+    }
     Ok(())
 }
 

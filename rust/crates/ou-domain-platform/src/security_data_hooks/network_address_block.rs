@@ -141,6 +141,17 @@ fn compressed_ipv6(groups: &[u16]) -> String {
     }
 }
 
+/// The block of the first `prefix_length` bits of `groups`, as it is kept and shown: an address, or
+/// a subnet as its first address and its length.
+fn block_text(family: AddressFamily, groups: &[u16], prefix_length: u32) -> String {
+    let address = groups_text(family, &mask_groups(groups, prefix_length));
+    if prefix_length == family.bits() {
+        address
+    } else {
+        format!("{address}/{prefix_length}")
+    }
+}
+
 /// The first `prefix_length` bits of the groups kept, the rest cleared (Node's `maskGroups`).
 fn mask_groups(groups: &[u16], prefix_length: u32) -> Vec<u16> {
     groups
@@ -196,17 +207,11 @@ pub fn parse(value: &str) -> Option<NetworkAddressBlock> {
             length
         }
     };
-    let groups = mask_groups(&groups, prefix_length);
-    let address = groups_text(family, &groups);
     Some(NetworkAddressBlock {
         family,
-        groups,
+        groups: mask_groups(&groups, prefix_length),
         prefix_length,
-        text: if prefix_length == max_prefix {
-            address
-        } else {
-            format!("{address}/{prefix_length}")
-        },
+        text: block_text(family, &groups, prefix_length),
     })
 }
 
@@ -236,20 +241,22 @@ pub fn subnets_holding(address: &str, v4: &[u32], v6: &[u32]) -> Vec<NetworkAddr
             continue;
         }
         seen.push(prefix_length);
-        let masked = mask_groups(&groups, prefix_length);
-        let address = groups_text(family, &masked);
         blocks.push(NetworkAddressBlock {
             family,
-            groups: masked,
+            groups: mask_groups(&groups, prefix_length),
             prefix_length,
-            text: if prefix_length == max_prefix {
-                address
-            } else {
-                format!("{address}/{prefix_length}")
-            },
+            text: block_text(family, &groups, prefix_length),
         });
     }
     blocks
+}
+
+/// The text of every block that holds `block`: each subnet around it, the widest first, and
+/// itself. What the blocks a project keeps by their text are asked for by, however many they are.
+pub fn texts_holding(block: &NetworkAddressBlock) -> Vec<String> {
+    (0..=block.prefix_length)
+        .map(|prefix_length| block_text(block.family, &block.groups, prefix_length))
+        .collect()
 }
 
 /// Whether every address of `inner` is in `outer`: the same family, a subnet at least as long,
@@ -290,6 +297,47 @@ mod tests {
 
     fn text(value: &str) -> Option<String> {
         parse(value).map(|block| block.text)
+    }
+
+    /// The texts name the blocks that hold it and no other: an address, a subnet, an IPv6 one, an
+    /// IPv4 address written as an IPv6 one.
+    #[test]
+    fn the_blocks_that_hold_one_are_named_by_their_texts() -> Result<(), String> {
+        for (value, count, some) in [
+            (
+                "198.51.100.77",
+                33,
+                ["0.0.0.0/0", "198.51.100.64/26", "198.51.100.77"],
+            ),
+            (
+                "10.18.167.0/24",
+                25,
+                ["0.0.0.0/0", "10.0.0.0/8", "10.18.167.0/24"],
+            ),
+            (
+                "2001:db8:1::9",
+                129,
+                ["::/0", "2001:db8::/32", "2001:db8:1::9"],
+            ),
+            (
+                "::ffff:10.0.0.5",
+                33,
+                ["0.0.0.0/0", "10.0.0.0/8", "10.0.0.5"],
+            ),
+        ] {
+            let block = parse(value).ok_or(format!("{value} is a block"))?;
+            let texts = texts_holding(&block);
+            assert_eq!(texts.len(), count, "{value}");
+            for text in some {
+                assert!(texts.contains(&text.to_string()), "{text} holds {value}");
+            }
+            for text in &texts {
+                let outer = parse(text).ok_or(format!("{text} is a block"))?;
+                assert_eq!(&outer.text, text, "a block is written as it is kept");
+                assert!(contains_block(&outer, &block), "{text} holds {value}");
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -7,6 +7,7 @@ use chrono::{Duration, Utc};
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
+use ou_domain_platform::detection_rule_exceptions::load_exceptions_for_project;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -422,5 +423,80 @@ async fn a_note_on_a_case_is_a_line_on_its_timeline_credited_to_its_author() -> 
         "📝 Added a note:\n\nWatching **web-01** for now."
     );
     assert_eq!(line.get::<Option<Uuid>, _>("userId"), Some(author));
+    Ok(())
+}
+
+/// The API keys an exception names are found by their names, however many keys the project has
+/// (#17565): typed in another case, with spaces around the name, by a pattern, and with characters
+/// that mean something to a database.
+#[tokio::test]
+async fn an_exception_finds_the_api_keys_it_names_among_hundreds() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, rule) = seed_rule(&pool).await?;
+    // The keys an exception names come after 300 others, in the order of their ids too.
+    let key = |number: u128| Uuid::from_u128(0x0199_0000_0000_7000_8000_0000_0000_0000 + number);
+    let mut names: Vec<String> = (0..300).map(|number| format!("Service {number}")).collect();
+    names.extend(
+        [
+            "Nightly export",
+            " Weekly export ",
+            "ÉTÉ_1 100%",
+            "ÉTÉx1 100%",
+            "ci-build",
+            "ci-deploy",
+        ]
+        .map(str::to_string),
+    );
+    let ids: Vec<Uuid> = (0..).map(key).take(names.len()).collect();
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt",
+               "apiKey", "createdAt", "updatedAt")
+           SELECT k."id", 1, $1, k."name", k."id"::text, NOW() + INTERVAL '1 year', k."id"::text,
+                  NOW(), NOW()
+           FROM UNNEST($2::uuid[], $3::text[]) AS k("id", "name")"#,
+    )
+    .bind(project)
+    .bind(&ids)
+    .bind(&names)
+    .execute(&pool)
+    .await?;
+    let named = [
+        ("Nightly export", vec![300]),
+        ("weekly EXPORT", vec![301]),
+        ("été_1 100%", vec![302]),
+        ("CI-*", vec![304, 305]),
+        ("Service 299", vec![299]),
+        ("nobody", vec![]),
+    ];
+    for (value, _) in &named {
+        sqlx::query(
+            r#"INSERT INTO "DetectionRuleException" ("_id", "version", "projectId",
+                   "detectionRuleId", "kind", "entityType", "value", "reason", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Entity', 'User', $4, 'Expected', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(rule)
+        .bind(*value)
+        .execute(&pool)
+        .await?;
+    }
+
+    let now = Utc::now();
+    let from = now - Duration::minutes(5);
+    let loaded = load_exceptions_for_project(&pool, project, &[rule], from, now, now).await?;
+    let loaded = loaded.get(&rule).ok_or("the rule has exceptions")?;
+    assert_eq!(loaded.len(), named.len());
+    for (value, keys) in named {
+        let exception = loaded
+            .iter()
+            .find(|exception| exception.value.as_deref() == Some(value))
+            .ok_or("an exception was left out")?;
+        let principals: Vec<String> = keys
+            .into_iter()
+            .map(|number| format!("api-key:{}", key(number)))
+            .collect();
+        assert_eq!(exception.api_key_principals, principals, "{value}");
+    }
     Ok(())
 }
