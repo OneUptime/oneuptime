@@ -563,7 +563,7 @@ async fn get_and_delete_of_a_missing_record_point_at_list() -> TestResult {
     assert_refused(
         &out,
         CliExitCode::GeneralError,
-        "API error (400): Invalid UUID \"gone\". Expected a UUID such as 550e8400-e29b-41d4-a716-446655440000.",
+        "API error (400): Invalid ID format: \"gone\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
     );
     assert_eq!(
         server
@@ -727,7 +727,9 @@ async fn what_the_server_refuses_or_leaves_out_points_at_fields() -> TestResult 
     assert_refused(
         &out,
         CliExitCode::GeneralError,
-        &format!("API error (400): incidentSeverityId is required. Fill in Incident Severity ID, then try again.\n{FIELDS_HINT}"),
+        &format!(
+            "API error (400): title is required. Fill in Title, then try again.\n{FIELDS_HINT}"
+        ),
     );
 
     let out = server
@@ -742,7 +744,7 @@ async fn what_the_server_refuses_or_leaves_out_points_at_fields() -> TestResult 
     assert_refused(
         &out,
         CliExitCode::GeneralError,
-        &format!("API error (400): This incident references records that are not in this project: Incident Severity \"nope\". Please pick values from this project and try again.\n{FIELDS_HINT}"),
+        &format!("API error (400): Invalid ID for \"incidentSeverityId\" in the data: \"nope\". An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\".\n{FIELDS_HINT}"),
     );
 
     let out = server

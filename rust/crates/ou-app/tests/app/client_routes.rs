@@ -122,16 +122,6 @@ const SAMPLE_ID: &str = "7b0e3a52-5c3f-4d6e-9f1a-2b3c4d5e6f70";
 /// not show.
 const ANY_METHOD: [Method; 4] = [Method::GET, Method::POST, Method::PUT, Method::DELETE];
 
-/// The methods the server's "Page not found" answers with a body; any other
-/// gets an empty 404 (`ou_app::http::not_found`).
-const NODE_METHODS: [Method; 5] = [
-    Method::GET,
-    Method::HEAD,
-    Method::POST,
-    Method::PUT,
-    Method::DELETE,
-];
-
 /// What the server answers a request no route of it takes.
 const PAGE_NOT_FOUND: &str = "Page not found - ";
 
@@ -264,10 +254,8 @@ async fn answer(
 }
 
 /// Whether `answer` is the server's own, to a request no route takes.
-fn is_unrouted(method: &Method, answer: &Answer) -> bool {
-    answer.status == StatusCode::NOT_FOUND
-        && (answer.body.contains(PAGE_NOT_FOUND)
-            || (answer.body.is_empty() && !NODE_METHODS.contains(method)))
+fn is_unrouted(answer: &Answer) -> bool {
+    answer.status == StatusCode::NOT_FOUND && answer.body.contains(PAGE_NOT_FOUND)
 }
 
 /// What `answer` says, when it says that this server does not serve it yet.
@@ -311,7 +299,7 @@ async fn verdict(
         let Some(first) = answer(router, &method, &uri, callers.anonymous).await? else {
             return Ok(Verdict::Served);
         };
-        if is_unrouted(&method, &first) {
+        if is_unrouted(&first) {
             continue;
         }
         if let Some(words) = not_served_yet(&first) {
@@ -328,7 +316,7 @@ async fn verdict(
             said = Some(words);
             continue;
         }
-        if is_unrouted(&method, &second) {
+        if is_unrouted(&second) {
             continue;
         }
         return Ok(Verdict::Served);
@@ -542,7 +530,7 @@ async fn the_routes_the_clients_call_are_served() -> TestResult {
     )
     .await?
     .ok_or("the server did not answer")?;
-    assert!(is_unrouted(&Method::GET, &nowhere), "{nowhere:?}");
+    assert!(is_unrouted(&nowhere), "{nowhere:?}");
 
     let manifest: Manifest = serde_json::from_str(CLIENT_ROUTES)?;
     let rewrites = ingress_rewrites(INGRESS);

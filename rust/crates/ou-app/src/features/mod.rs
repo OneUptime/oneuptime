@@ -1386,7 +1386,7 @@ async fn answer_unrouted(frontend: Option<&FrontendHost>, request: Request) -> R
             return response;
         }
     }
-    http::not_found(&parts.method, &parts.uri)
+    http::not_found(&parts.uri)
 }
 
 /// A feature set's mounting.

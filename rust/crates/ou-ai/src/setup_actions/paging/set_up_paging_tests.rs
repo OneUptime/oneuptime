@@ -108,6 +108,13 @@ async fn set_up_paging_covers_metadata_prepare_check_and_execute() -> TestResult
         .map_err(|e| format!("execute set_up_paging: {e:?}"))?;
     assert_eq!(res.row_count, 1);
     assert!(res.card.is_some());
+    // Nobody else and no team is paged, so neither is told.
+    assert!(
+        res.text_for_llm
+            .contains(" | pagesThePersonAsking=true | runsFor=every new incident and alert"),
+        "{}",
+        res.text_for_llm
+    );
 
     // Second check & execute refuse because project pages people already
     assert!(action.check(&prep.arguments, &ctx).await.is_some());
