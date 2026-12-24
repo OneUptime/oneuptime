@@ -22,6 +22,9 @@ use super::NotificationRouterState;
 use crate::delivery_reports::with_provider_config;
 use crate::email_settings::{js_text, js_truthy};
 use crate::installation_brand::installation_brand;
+use crate::project_sending::{
+    record_project_sending_outcome, ProjectFailure, ProjectMessage, ProjectSendingOutcome,
+};
 use crate::twilio_numbers::{twilio_refusal, TwilioUse};
 use crate::voice_sms::{
     telephony_failure_reason, OutgoingMessage, ProviderDispatchResult, Sender, TakenMessage,
@@ -32,6 +35,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use chrono::Utc;
 use ou_db_pg::typed_values::phone;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
@@ -300,6 +304,7 @@ impl TestSend<'_> {
             dispatch.set_failure_reason(telephony_failure_reason(error));
         }
         dispatch.end_as_sent(sent.is_ok());
+        self.note_sending(sent.as_ref().err()).await;
         let (store, id) = (self.store, log.id.as_str());
         let error = match sent {
             Ok(taken) => {
@@ -326,6 +331,31 @@ impl TestSend<'_> {
             tracing::error!(%error, log_id = id, "a test send's log could not be finished");
         }
         store.tell_of_log(self.calls, id).await;
+    }
+
+    /// A test says how the configuration does, as every message through it. `failed` is why it
+    /// was not taken.
+    async fn note_sending(&self, failed: Option<&TelephonyError>) {
+        let id = |id: &str| Uuid::try_parse(id).ok();
+        let ids = id(&self.project_id).zip(id(&self.config.id));
+        let (Some(pool), Some((project_id, sender_id))) = (self.store.pg_pool(), ids) else {
+            return;
+        };
+        let outcome = ProjectSendingOutcome {
+            project_id,
+            sender_id,
+            message: if self.calls {
+                ProjectMessage::Call
+            } else {
+                ProjectMessage::Sms
+            },
+            failed: failed.map(ProjectFailure::of_telephony),
+            at: Utc::now(),
+        };
+        let mail = self.state.mail_service.as_deref();
+        if let Err(error) = record_project_sending_outcome(pool, &outcome, mail).await {
+            tracing::warn!(%error, "It could not be written down how a project's own phone account did");
+        }
     }
 
     /// The test went out, from this number.

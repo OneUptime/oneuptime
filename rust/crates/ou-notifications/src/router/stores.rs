@@ -22,7 +22,7 @@ use crate::email_settings::js_text;
 use crate::on_call_answers::OnCallKeypadAnswersRelay;
 use crate::push_support::VapidKeyPair;
 use crate::router::EmailEventSecrets;
-use crate::sending_health::{ProjectSendingOutcome, ServerSendingOutcome};
+use crate::sending_health::ServerSendingOutcome;
 use crate::telegram_updates::TelegramVerificationOutcome;
 use crate::telephony_config::ServerTelephonyConfig;
 use crate::voice_sms::TelephonyProviderKind;
@@ -689,16 +689,6 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
     /// Records on `GlobalConfig.serverSendingHealth` whether a message that the server's own
     /// account sent arrived.
     async fn record_server_delivery(&self, _report: &ServerDeliveryReport) -> Result<(), DbError> {
-        Ok(())
-    }
-
-    /// Records a project telephony provider outcome on `ProjectCallSMSConfig.sendingHealth`.
-    async fn record_project_call_sms_sending_health(
-        &self,
-        _project_id: &str,
-        _config_id: &str,
-        _outcome: &ProjectSendingOutcome,
-    ) -> Result<(), DbError> {
         Ok(())
     }
 

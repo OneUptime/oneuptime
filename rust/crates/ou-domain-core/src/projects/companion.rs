@@ -4,6 +4,7 @@ use super::*;
 use crate::files_settings::is_channel_failing;
 use ou_db_pg::metadata::SCHEMA_TABLE_BILLING_GATES;
 use ou_db_pg::product_usage::{main_records, readable_usage, ProductUsage};
+use ou_notifications::project_sending::{cannot_send, ProjectMessage};
 
 // ============================================================================
 // Companion Project Routers (`ProjectCanSendAPI`, `ProjectProductsAPI`, ...)
@@ -70,22 +71,6 @@ fn twilio_config_usable_for_kind(row: &ProjectTwilioConfigRow, kind: ProjectTwil
         ProjectTwilioKind::Sms => used_for != "Calls only",
         ProjectTwilioKind::Call => true,
     }
-}
-
-fn project_twilio_health_failing(health: Option<&Value>, kind: ProjectTwilioKind) -> bool {
-    let kind_part = match kind {
-        ProjectTwilioKind::Sms => "sms",
-        ProjectTwilioKind::Call => "call",
-    };
-    let part_failing = |part: &str| {
-        health
-            .and_then(|h| h.get(part))
-            .and_then(Value::as_object)
-            .and_then(|obj| obj.get("failingSince"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    part_failing("account") || part_failing(kind_part)
 }
 
 /// Evaluates Node's `ProjectCallSMSConfigService.getProjectDefaultTwilioConfigHealth` for
@@ -185,10 +170,11 @@ async fn read_project_default_twilio_can_send(
         if !twilio_config_usable_for_kind(chosen, kind) {
             return None;
         }
-        Some(!project_twilio_health_failing(
-            chosen.sending_health.as_ref(),
-            kind,
-        ))
+        let message = match kind {
+            ProjectTwilioKind::Sms => ProjectMessage::Sms,
+            ProjectTwilioKind::Call => ProjectMessage::Call,
+        };
+        Some(!cannot_send(chosen.sending_health.as_ref(), message))
     };
 
     (
