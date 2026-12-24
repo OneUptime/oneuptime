@@ -22,8 +22,7 @@ use crate::metadata::{
 use crate::owned_scope::{narrows_records, owned_records_condition, owned_through};
 use crate::pending_invitee_profiles;
 use crate::props::{
-    DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission,
-    UserTenantAccessPermission, UserType,
+    DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission, UserType,
 };
 use crate::query::{
     extract_uuid, is_selected, sanitize_retired_query, validate_uuid, ScopePredicate,
@@ -1068,6 +1067,23 @@ fn master_admin_member_project_ids(
     }
     projects.sort();
     projects
+}
+
+/// The projects a read across projects asks, by their IDs in order: those a request across
+/// projects holds the caller's permissions in, or, of a person who names no project, every
+/// project they are in.
+fn projects_read_across(props: &InteractionProps) -> BTreeSet<&str> {
+    if props.is_multi_tenant_request {
+        return props
+            .user_tenant_access_permission
+            .keys()
+            .map(String::as_str)
+            .collect();
+    }
+    let global = props.user_global_access_permission.as_ref();
+    global
+        .map(|global| global.project_ids.iter().map(String::as_str).collect())
+        .unwrap_or_default()
 }
 
 /// What a read across projects asks of the tenant column, worked out on each project's id as the
