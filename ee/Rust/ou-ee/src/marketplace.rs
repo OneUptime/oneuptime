@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use aws_lc_rs::{digest, hmac};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{AppendHeaders, Html, IntoResponse, Response};
-use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Timelike, Utc};
+use ou_app::licensing::EnterpriseMarketplaceBillingState;
 use ou_auth::crypto_tokens::BuiltCookie;
 use ou_auth::HttpProtocol;
 use ou_config::EnvSource;
@@ -549,82 +550,89 @@ fn is_aws_region(value: &str) -> bool {
         })
 }
 
-/// Classifies a self-hosted Kubernetes marketplace license (`MarketplaceLicense.ts`):
-/// - Immediate `Expired` (`reason = "marketplace-refused"`) when `refused_at >= verified_at` (or refused with no verification).
-/// - `Valid` until `72h` after `verified_at` (not at it), then `30d` `Grace`, then `Expired`.
-pub fn classify_marketplace_license(
-    state: &SelfHostedUsageState,
+/// The license a cloud marketplace gives a self-hosted installation, going by `state`, and what an
+/// administrator reads of it (`MarketplaceLicense.classify`):
+/// - `Valid` until 72 hours after the usage report the marketplace last accepted, then 30 days of
+///   `Grace`, then `Expired`.
+/// - `Expired` at once (`reason = "marketplace-refused"`) when its latest word is that the
+///   installation is not subscribed.
+/// - `Missing`, which never takes a license key's place, before it accepted or refused anything.
+pub(crate) fn classify_marketplace_license(
+    state: &EnterpriseMarketplaceBillingState,
     now: DateTime<Utc>,
 ) -> LicenseSnapshot {
-    let now_ms = now.timestamp_millis();
-    if let Some(refused) = state.refused_at {
-        if state.verified_at.is_none_or(|ver| refused >= ver) {
-            return LicenseSnapshot {
-                status: LicenseStatus::Expired,
-                verification: LicenseVerification::None,
-                source: LicenseTokenSource::None,
-                reason: Some("marketplace-refused".to_string()),
-                company_name: Some("Marketplace Subscription".to_string()),
-                user_limit: None,
-                is_evaluation: false,
-                features: BTreeSet::new(),
-                expires_at: Some(refused),
-                grace_ends_at: Some(refused),
-                can_be_white_labelled: false,
-                environment: None,
-                valid_until_ms: now_ms + LICENSE_SNAPSHOT_REUSE_MS,
-            };
-        }
-    }
-
-    let Some(verified) = state.verified_at else {
+    let marketplace = state.marketplace().display_name();
+    let unlicensed = LicenseSnapshot {
+        status: LicenseStatus::Missing,
+        // The marketplace's word, not a license key: nothing was verified.
+        verification: LicenseVerification::None,
+        source: LicenseTokenSource::None,
+        reason: Some("marketplace-unverified".to_string()),
+        message: None,
+        company_name: None,
+        user_limit: None,
+        is_evaluation: false,
+        features: BTreeSet::new(),
+        expires_at: None,
+        grace_ends_at: None,
+        can_be_white_labelled: false,
+        environment: None,
+        valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
+    };
+    let (verified, refused) = (state.verified_at(), state.refused_at());
+    if let Some(refused) = refused.filter(|at| verified.is_none_or(|verified| *at >= verified)) {
+        let answer = state.refusal().map(|answer| format!(" ({answer})"));
         return LicenseSnapshot {
-            status: LicenseStatus::Missing,
-            verification: LicenseVerification::None,
-            source: LicenseTokenSource::None,
-            reason: Some("marketplace-unverified".to_string()),
-            company_name: None,
-            user_limit: None,
-            is_evaluation: false,
-            features: BTreeSet::new(),
-            expires_at: None,
-            grace_ends_at: None,
-            can_be_white_labelled: false,
-            environment: None,
-            valid_until_ms: now_ms + LICENSE_SNAPSHOT_REUSE_MS,
+            status: LicenseStatus::Expired,
+            reason: Some("marketplace-refused".to_string()),
+            message: Some(format!(
+                "{marketplace} says this installation is not subscribed to OneUptime Enterprise{}. Subscribe again on {marketplace}, or activate a license key.",
+                answer.unwrap_or_default()
+            )),
+            expires_at: Some(refused),
+            grace_ends_at: Some(refused),
+            ..unlicensed
         };
+    }
+    let Some(verified) = verified else {
+        return unlicensed;
     };
 
     let expires_at = verified + ChronoDuration::hours(MARKETPLACE_LICENSE_RENEWAL_HOURS);
     let grace_ends_at = expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
+    let written = |at: DateTime<Utc>| at.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let not_accepted = format!(
+        "{marketplace} has not accepted this installation's usage reports since {}",
+        written(verified)
+    );
     // Valid before the renewal deadline, not at it; grace through its last instant.
-    let status = if now < expires_at {
-        LicenseStatus::Valid
+    let (status, message) = if now < expires_at {
+        let billed = format!(
+            "Licensed through {marketplace}: every user is billed by the hour on your {marketplace} account."
+        );
+        (LicenseStatus::Valid, billed)
     } else if now <= grace_ends_at {
-        LicenseStatus::Grace
+        let ends = format!(
+            "{not_accepted}. Enterprise features keep working until {}; fix the reporting (see the server logs) before then.",
+            written(grace_ends_at)
+        );
+        (LicenseStatus::Grace, ends)
     } else {
-        LicenseStatus::Expired
+        let over = format!("{not_accepted}, and the grace period is over.");
+        (LicenseStatus::Expired, over)
     };
     let mut features = BTreeSet::new();
     if status.is_usable() {
         features.insert(EnterpriseFeature::All);
     }
-
     LicenseSnapshot {
         status,
-        // The marketplace's word, not a license key: nothing was verified.
-        verification: LicenseVerification::None,
-        source: LicenseTokenSource::None,
         reason: Some("marketplace".to_string()),
-        company_name: Some("Marketplace Subscription".to_string()),
-        user_limit: None,
-        is_evaluation: false,
+        message: Some(message),
         features,
         expires_at: Some(expires_at),
         grace_ends_at: Some(grace_ends_at),
-        can_be_white_labelled: false,
-        environment: None,
-        valid_until_ms: now_ms + LICENSE_SNAPSHOT_REUSE_MS,
+        ..unlicensed
     }
 }
 
@@ -921,6 +929,7 @@ pub(crate) const CHOOSE_A_PROJECT: &str = "Choose a project first.";
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+    use serde_json::json;
 
     #[test]
     fn cloud_marketplace_kind_uses_node_db_names_and_accepts_legacy_aliases() {
@@ -988,6 +997,61 @@ mod tests {
         };
         assert_eq!(aws.gcp_metric_name(), None);
         assert_eq!(aws.marketplace_name(), "AWS");
+    }
+
+    /// The administrator reads which marketplace it is, what it answered, since when it accepted no
+    /// report, and what helps.
+    #[test]
+    fn a_marketplaces_license_says_where_it_stands() -> Result<(), Box<dyn std::error::Error>> {
+        let now = DateTime::parse_from_rfc3339("2026-12-25T12:00:00Z")?.to_utc();
+        let billed = "Licensed through AWS Marketplace: every user is billed by the hour on your AWS Marketplace account.";
+        let grace = "AWS Marketplace has not accepted this installation's usage reports since 2026-12-20T12:00:00.000Z. Enterprise features keep working until 2027-01-22T12:00:00.000Z; fix the reporting (see the server logs) before then.";
+        let over = "AWS Marketplace has not accepted this installation's usage reports since 2026-11-20T12:00:00.000Z, and the grace period is over.";
+        let answered = "AWS Marketplace says this installation is not subscribed to OneUptime Enterprise (CustomerNotEntitledException). Subscribe again on AWS Marketplace, or activate a license key.";
+        let refused = "AWS Marketplace says this installation is not subscribed to OneUptime Enterprise. Subscribe again on AWS Marketplace, or activate a license key.";
+        for (stored, status, said) in [
+            (json!({}), LicenseStatus::Missing, None),
+            // Accepted again after it was refused.
+            (
+                json!({ "refusedAt": "2026-12-25T10:00:00Z", "verifiedAt": "2026-12-25T11:00:00Z" }),
+                LicenseStatus::Valid,
+                Some(billed),
+            ),
+            (
+                json!({ "verifiedAt": "2026-12-20T12:00:00Z" }),
+                LicenseStatus::Grace,
+                Some(grace),
+            ),
+            (
+                json!({ "verifiedAt": "2026-11-20T12:00:00Z" }),
+                LicenseStatus::Expired,
+                Some(over),
+            ),
+            (
+                json!({
+                    "verifiedAt": "2026-12-25T10:00:00Z",
+                    "refusedAt": "2026-12-25T11:00:00Z",
+                    "refusal": "CustomerNotEntitledException",
+                }),
+                LicenseStatus::Expired,
+                Some(answered),
+            ),
+            (
+                json!({ "refusedAt": "2026-12-25T11:00:00Z" }),
+                LicenseStatus::Expired,
+                Some(refused),
+            ),
+        ] {
+            let mut stored = stored;
+            stored["version"] = json!(1);
+            stored["marketplace"] = json!("AWS");
+            let state = EnterpriseMarketplaceBillingState::from_json(&stored).ok_or("no state")?;
+            let license = classify_marketplace_license(&state, now);
+            assert_eq!((license.status, license.message.as_deref()), (status, said));
+            let is_licensed = license.features.contains(&EnterpriseFeature::All);
+            assert_eq!(is_licensed, status.is_usable(), "{stored}");
+        }
+        Ok(())
     }
 
     #[test]
@@ -1096,50 +1160,6 @@ mod tests {
         let gcp_debug = format!("{gcp_cfg:?}");
         assert!(gcp_debug.contains("ent-1"));
         assert!(!gcp_debug.contains("PRIVATE KEY"));
-
-        // classify_marketplace_license across unverified, refused, Valid (including re-verified
-        // after refusal), Grace, and Expired.
-        let now = Utc::now();
-        assert_eq!(
-            classify_marketplace_license(&SelfHostedUsageState::default(), now).status,
-            LicenseStatus::Missing
-        );
-        let refused_state = SelfHostedUsageState {
-            refused_at: Some(now - ChronoDuration::minutes(5)),
-            ..SelfHostedUsageState::default()
-        };
-        assert_eq!(
-            classify_marketplace_license(&refused_state, now).status,
-            LicenseStatus::Expired
-        );
-        let valid_state = SelfHostedUsageState {
-            verified_at: Some(now - ChronoDuration::hours(1)),
-            refused_at: Some(now - ChronoDuration::hours(2)),
-            ..SelfHostedUsageState::default()
-        };
-        assert_eq!(
-            classify_marketplace_license(&valid_state, now).status,
-            LicenseStatus::Valid
-        );
-        let grace_state = SelfHostedUsageState {
-            verified_at: Some(now - ChronoDuration::hours(MARKETPLACE_LICENSE_RENEWAL_HOURS + 1)),
-            ..SelfHostedUsageState::default()
-        };
-        assert_eq!(
-            classify_marketplace_license(&grace_state, now).status,
-            LicenseStatus::Grace
-        );
-        let expired_state = SelfHostedUsageState {
-            verified_at: Some(
-                now - ChronoDuration::hours(MARKETPLACE_LICENSE_RENEWAL_HOURS)
-                    - ChronoDuration::days(GRACE_PERIOD_DAYS + 1),
-            ),
-            ..SelfHostedUsageState::default()
-        };
-        assert_eq!(
-            classify_marketplace_license(&expired_state, now).status,
-            LicenseStatus::Expired
-        );
 
         // is_foreign_page_request across sec-fetch-site, empty origin, matching/mismatched/bad origin.
         let mut cross_site = HeaderMap::new();
