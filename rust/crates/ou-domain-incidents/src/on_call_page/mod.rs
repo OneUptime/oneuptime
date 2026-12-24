@@ -257,6 +257,14 @@ impl OnCallPages for DomainOnCallPages {
             .unwrap_or_else(|_| Err(could_not_be_sent(&"it was cut off")))
     }
 
+    async fn on_call_now(
+        &self,
+        project_id: Uuid,
+        schedule_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, String>, PageError> {
+        self.pager.on_call_now(project_id, schedule_ids).await
+    }
+
     async fn show_run(&self, run_id: Uuid) {
         let pool = &self.pager.pool;
         if let Err(error) =
