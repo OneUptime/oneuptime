@@ -6,15 +6,12 @@
 //! - `DomainMonitor`: domain normalization, RDAP JSON parser (RFC 9083), WHOIS text parser
 //!   + live TCP WHOIS / HTTP RDAP client.
 
-use crate::monitors::network::{
-    describe_attempts, wildcard_bind_addr, HostResolver, SystemResolver,
-};
+use crate::monitors::network::{wildcard_bind_addr, HostResolver, SystemResolver};
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
 use crate::monitors::website_api::{
-    read_bounded_bytes, resolve_and_validate_ssrf, validate_target_host, PinnedRequest,
-    TargetHostCheck, OPAQUE_TARGET_FAILURE, RESPONSE_TOO_LARGE,
+    read_bounded_bytes, resolve_and_validate_ssrf, PinnedRequest, RESPONSE_TOO_LARGE,
 };
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
@@ -25,8 +22,8 @@ use crate::wire::{
     ProbeAttempt,
 };
 use bytes::Bytes;
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
-use ou_http_kit::{connect_in_turn, in_nodes_order, SsrfPolicy};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeDelta, Utc};
+use ou_http_kit::SsrfPolicy;
 use parking_lot::Mutex;
 use rand::Rng;
 use reqwest::Client;
@@ -41,16 +38,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
 mod domain_lookup;
+mod whois;
 
 #[cfg(test)]
 mod coverage_tests;
 
 pub use domain_lookup::{
     domain_suffix_candidates, is_valid_domain, normalize_domain, normalize_domain_date,
-    normalize_domain_status, parse_rdap_bootstrap_document, parse_rdap_json, parse_whois_text,
-    query_rdap_url, query_whois_server, query_whois_with_referrals, DomainLookupFailure,
+    normalize_domain_status, parse_rdap_bootstrap_document, parse_rdap_json, query_rdap_url,
+    DomainLookupFailure,
 };
 pub(crate) use domain_lookup::{lookup_domain, RdapEgress};
+pub use whois::{parse_whois_text, query_whois_with_referrals};
 
 /// Default IANA WHOIS server (`whois.iana.org:43`) for WHOIS referral lookups.
 pub const DEFAULT_WHOIS_SERVER: &str = "whois.iana.org:43";
@@ -70,12 +69,6 @@ const RDAP_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const RDAP_BOOTSTRAP_MAX_BYTES: usize = 5 * 1024 * 1024;
 /// Label used in RDAP SSRF refusal messages.
 const RDAP_TARGET_LABEL: &str = "RDAP server";
-/// Label used in WHOIS SSRF refusal messages.
-const WHOIS_TARGET_LABEL: &str = "WHOIS server";
-/// Standard WHOIS TCP port (RFC 3912).
-const WHOIS_PORT: u16 = 43;
-/// Maximum WHOIS referral hops followed (`WhoisLookup.ts`: `follow: 2`).
-const MAX_WHOIS_REFERRALS: usize = 2;
 /// Overall DNSSEC attempt timeout multiplier (`DNSSEC_TOTAL_TIMEOUT_MULTIPLIER` in `DnssecMonitor.ts`).
 const DNSSEC_TOTAL_TIMEOUT_MULTIPLIER: u32 = 3;
 /// Maximum authoritative nameservers queried for consistency per sweep.

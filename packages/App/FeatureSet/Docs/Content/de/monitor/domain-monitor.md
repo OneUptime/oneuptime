@@ -39,7 +39,7 @@ Internationalisierte Domainnamen werden in beiden Formen angenommen: `münchen.d
 | --- | --- | --- |
 | `https://data.iana.org/rdap/dns.json` | HTTPS, Port 443 | Das IANA-RDAP-Bootstrap-Verzeichnis, das sagt, wo der RDAP-Server jeder TLD ist. Einmal abgerufen und 24 Stunden zwischengespeichert. |
 | Die RDAP-Server der Registries | HTTPS, Port 443 | RDAP-Abfragen. |
-| WHOIS-Server | TCP-Port 43 | WHOIS-Abfragen. |
+| `whois.iana.org` und die WHOIS-Server der Registries | TCP-Port 43 | WHOIS-Abfragen. IANA nennt den Server, der für eine TLD antwortet. |
 
 RDAP-Anfragen beachten die Einstellungen `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY` der Sonde. WHOIS läuft über einen rohen Socket und tut das nicht. Erreicht eine Sonde `data.iana.org` nicht, weicht **Auto** auf WHOIS aus und versucht es nach fünf Minuten erneut bei IANA.
 
@@ -96,7 +96,7 @@ Registrierungsdaten lassen sich über zwei Protokolle lesen, und welches funktio
 
 **RDAP** ([RFC 9083](https://www.rfc-editor.org/rfc/rfc9083)) ist der von der ICANN vorgeschriebene Nachfolger von WHOIS. Der autoritative Server jeder TLD wird über das [Bootstrap-Verzeichnis der IANA](https://www.rfc-editor.org/rfc/rfc9224) ermittelt, sodass er auch dann stimmt, wenn Registries umziehen. Jede gTLD veröffentlicht einen. Sagt der RDAP-Server der TLD, dass die Domain nicht registriert ist, nimmt **Auto** das als Antwort und fragt WHOIS nicht.
 
-**WHOIS** hat keinen vergleichbaren Ermittlungsmechanismus — Clients liefern eine feste Zuordnung von TLD zu WHOIS-Host mit, und diese Zuordnungen veralten. Jede TLD von Identity Digital (`.digital`, `.email`, `.life`, `.today`, `.zone` und rund 290 weitere) ist noch einem stillgelegten Host zugeordnet, der jede Anfrage mit dem wörtlichen Text `TLD is not supported.` statt eines Eintrags beantwortet. WHOIS bleibt die einzige Möglichkeit für die vielen ccTLDs, die überhaupt keinen RDAP-Dienst veröffentlichen, etwa `.io`, `.co`, `.de`, `.ch` und `.jp`.
+**WHOIS**-Server werden über IANA gefunden: Die Sonde fragt `whois.iana.org`, welcher Server für die TLD antwortet, und fragt dann diesen. Eine Registry, die ihren WHOIS-Server abgeschaltet hat, hat dort keinen: `.app`, `.dev`, `.uk` und jede TLD von Identity Digital (`.digital`, `.email`, `.life`, `.today`, `.zone` und rund 290 weitere) lassen sich nur über RDAP lesen. Umgekehrt bleibt WHOIS die einzige Möglichkeit für die vielen ccTLDs, die überhaupt keinen RDAP-Dienst veröffentlichen, etwa `.io`, `.co`, `.de`, `.eu` und `.jp`.
 
 ## Überwachungskriterien
 
@@ -163,11 +163,15 @@ Monitore, die erstellt wurden, bevor OneUptime diese Warnung eingeführt hat, ha
 ## Fehlerbehebung
 
 :::details Der WHOIS-Server „answered without any registration data“
-Der WHOIS-Host der TLD ist stillgelegt, drosselt die Sonde oder ist kurz gestört. Ein stillgelegter Host, etwa der, der für Identity-Digital-TLDs noch eingetragen ist, antwortet jedes Mal `TLD is not supported.`. Bleibt der Fehler mit **Abfragemethode** auf **WHOIS** bestehen, wechseln Sie zu **Auto**, sodass die Sonde den RDAP-Dienst der TLD liest, wo es einen gibt.
+Der WHOIS-Server der Registry weist die Sonde ab, begrenzt, wie oft sie fragen darf, oder ist kurz gestört. Bleibt der Fehler mit **Abfragemethode** auf **WHOIS** bestehen, wechseln Sie zu **Auto**, sodass die Sonde den RDAP-Dienst der TLD liest, wo es einen gibt.
 :::
 
 :::details Die Prüfung schlägt mit „No RDAP service is published“ fehl
 Der Monitor verwendet **RDAP**, und die TLD veröffentlicht keinen RDAP-Dienst, wie viele ccTLDs. Stellen Sie **Abfragemethode** auf **Auto** um, das auf WHOIS ausweicht.
+:::
+
+:::details Die Prüfung schlägt mit „No WHOIS server is published“ fehl
+Die Registry hat keinen WHOIS-Server oder hat ihn abgeschaltet. Steht **Abfragemethode** auf **WHOIS**, wechseln Sie zu **Auto**, sodass die Sonde den RDAP-Dienst der TLD liest. Steht sie bereits auf **Auto**, veröffentlicht die TLD wie `.gr` keines von beidem, und ihre Registrierungen lassen sich nicht überwachen.
 :::
 
 :::details Die Domain wird als nicht registriert gemeldet

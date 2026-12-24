@@ -1,4 +1,5 @@
 use super::domain_lookup::*;
+use super::whois::*;
 use super::*;
 use crate::monitors::website_api::GuardedHostResolver;
 use crate::test_support::{
@@ -1274,6 +1275,19 @@ async fn query_rdap_url_parses_the_registry_answer() -> TestResult {
 async fn query_rdap_url_reports_http_json_and_transport_failures() -> TestResult {
     let err_app = Router::new()
         .route("/404", get(|| async { http::StatusCode::NOT_FOUND }))
+        .route(
+            "/429",
+            get(|| async { http::StatusCode::TOO_MANY_REQUESTS }),
+        )
+        .route("/empty", get(|| async { "{}" }))
+        .route(
+            "/notice",
+            get(|| async { r#"{"notices":[{"title":"Terms"}]}"# }),
+        )
+        .route(
+            "/free",
+            get(|| async { r#"{"ldhName":"e.com","status":["free"]}"# }),
+        )
         .route("/badjson", get(|| async { "not json" }));
     let err_addr = start_http(err_app).await?;
 
@@ -1290,11 +1304,54 @@ async fn query_rdap_url_reports_http_json_and_transport_failures() -> TestResult
         )
         .await,
         Err(DomainLookupFailure {
-            message: "RDAP returned HTTP 404 Not Found".to_string(),
+            message: format!("The registry's RDAP service reports that this domain is not registered (HTTP 404 from http://{err_addr}/404)."),
             is_timeout: false,
             is_retryable: false,
         })
     );
+    // An answer without a registration is no good answer: neither one that has nothing to say
+    // about the domain, nor one that calls it free.
+    for (path, message) in [
+        (
+            "429",
+            format!("RDAP server returned HTTP 429 for http://{err_addr}/429."),
+        ),
+        (
+            "empty",
+            format!(
+                "RDAP server at http://{err_addr}/empty answered without any registration data."
+            ),
+        ),
+        (
+            "notice",
+            format!(
+                "RDAP server at http://{err_addr}/notice answered without any registration data."
+            ),
+        ),
+        (
+            "free",
+            format!(
+                "RDAP server at http://{err_addr}/free answered without any registration data."
+            ),
+        ),
+    ] {
+        let answered = query_rdap_url_with_policy(
+            "e.com",
+            &format!("http://{err_addr}/{path}"),
+            Duration::from_secs(5),
+            &TrustedCas::default(),
+            &ProbeProxy::default(),
+            &policy,
+            None,
+        )
+        .await;
+        let failure = DomainLookupFailure {
+            message,
+            is_timeout: false,
+            is_retryable: true,
+        };
+        assert_eq!(answered, Err(failure), "{path}");
+    }
     let bad_json = query_rdap_url_with_policy(
         "e.com",
         &format!("http://{err_addr}/badjson"),
@@ -1368,8 +1425,30 @@ async fn start_whois(
     ))
 }
 
+/// Asks a mock server the way a lookup asks a registry.
+async fn ask_whois(
+    domain_name: &str,
+    server: SocketAddr,
+    timeout: Duration,
+) -> Result<String, DomainLookupFailure> {
+    query_whois_raw(domain_name, &[server], timeout).await
+}
+
+/// An IANA that names `registry` as the server of every ending. As the real one it goes on with
+/// what it knows about the ending itself.
+async fn start_iana(
+    registry: SocketAddr,
+) -> std::io::Result<(SocketAddr, JoinHandle<std::io::Result<String>>)> {
+    let answer = format!(
+        "% IANA WHOIS server\r\n\r\nrefer:        {registry}\r\n\r\ndomain:       ENDING\r\n\
+         nserver:      NS1.NIC.ENDING 192.0.2.1\r\nstatus:       ACTIVE\r\n\
+         created:      1997-09-16\r\nchanged:      2026-11-03\r\nsource:       IANA\r\n"
+    );
+    start_whois(answer.as_bytes(), false).await
+}
+
 #[tokio::test]
-async fn query_whois_server_parses_the_registry_answer() -> TestResult {
+async fn a_whois_answer_is_read_to_its_end() -> TestResult {
     let reply = "Domain Name: EXAMPLE.COM\r\n\
                  Registrar: Test Registrar LLC\r\n\
                  Registrar URL: https://whois.registrar.test\r\n\
@@ -1382,9 +1461,11 @@ async fn query_whois_server_parses_the_registry_answer() -> TestResult {
                  Domain Status: clientDeleteProhibited https://icann.org/epp\r\n";
     let (addr, server) = start_whois(reply.as_bytes(), false).await?;
 
-    let whois_res = query_whois_server("Example.COM.", addr, Duration::from_secs(5)).await?;
+    let answer = ask_whois("example.com", addr, Duration::from_secs(5)).await?;
+    let whois_res = parse_whois_text("Example.COM.", &answer, 1.0);
 
     assert!(whois_res.is_online);
+    assert_eq!(whois_res.domain_name, "example.com");
     assert_eq!(whois_res.registrar.as_deref(), Some("Test Registrar LLC"));
     assert_eq!(
         whois_res.registrar_url.as_deref(),
@@ -1408,19 +1489,20 @@ async fn query_whois_server_parses_the_registry_answer() -> TestResult {
         Some(vec!["clientDeleteProhibited".to_string()])
     );
     assert_eq!(whois_res.lookup_method, Some(DomainLookupMethod::Whois));
-    // The query is the normalized domain terminated by CRLF.
+    // The question ends with CRLF.
     assert_eq!(joined(server).await??, "example.com\r\n");
     Ok(())
 }
 
 #[tokio::test]
-async fn query_whois_server_stops_reading_at_the_response_cap() -> TestResult {
+async fn a_whois_answer_is_read_up_to_the_response_cap() -> TestResult {
     // The server never closes: the cap alone must end the read.
     let mut reply = b"Registrar: Capped Registrar\r\n".to_vec();
     reply.resize(WHOIS_MAX_RESPONSE_BYTES, b'%');
     let (addr, server) = start_whois(&reply, true).await?;
 
-    let res = query_whois_server("example.com", addr, Duration::from_secs(10)).await?;
+    let answer = ask_whois("example.com", addr, Duration::from_secs(10)).await?;
+    let res = parse_whois_text("example.com", &answer, 1.0);
 
     assert_eq!(res.registrar.as_deref(), Some("Capped Registrar"));
     joined(server).await??;
@@ -1428,25 +1510,27 @@ async fn query_whois_server_stops_reading_at_the_response_cap() -> TestResult {
 }
 
 #[tokio::test]
-async fn query_whois_server_times_out_when_the_server_stays_silent() -> TestResult {
+async fn a_whois_server_that_stays_silent_times_out() -> TestResult {
     let (addr, server) = start_whois(&[], true).await?;
-    let res = query_whois_server("example.com", addr, Duration::from_millis(100)).await;
-    assert_eq!(res, Err("WHOIS read timed out".to_string()));
+    let res = ask_whois("example.com", addr, Duration::from_millis(100)).await;
+    let failure = res.err().ok_or("expected a read timeout")?;
+    assert_eq!(failure.message, "WHOIS read timed out");
+    assert!(failure.is_timeout);
     joined(server).await??;
     Ok(())
 }
 
 #[tokio::test]
-async fn query_whois_server_reports_reset_connections() -> TestResult {
+async fn a_reset_whois_connection_is_reported() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(serve_whois_reset(listener));
 
-    let res = query_whois_server("example.com", addr, Duration::from_secs(5)).await;
+    let res = ask_whois("example.com", addr, Duration::from_secs(5)).await;
 
     assert!(
         res.as_ref()
-            .is_err_and(|e| e.starts_with("WHOIS read failed: ")),
+            .is_err_and(|e| e.message.starts_with("WHOIS read failed: ")),
         "{res:?}"
     );
     assert_eq!(joined(server).await??, "example.com\r\n");
@@ -1454,8 +1538,8 @@ async fn query_whois_server_reports_reset_connections() -> TestResult {
 }
 
 #[tokio::test]
-async fn query_whois_server_reports_connection_failures() -> TestResult {
-    let refused = query_whois_server(
+async fn whois_connection_failures_are_reported() -> TestResult {
+    let refused = ask_whois(
         "e.com",
         SocketAddr::from(([127, 0, 0, 1], 1)),
         Duration::from_secs(5),
@@ -1464,15 +1548,16 @@ async fn query_whois_server_reports_connection_failures() -> TestResult {
     assert!(
         refused
             .as_ref()
-            .is_err_and(|e| e.starts_with("WHOIS connect failed: ")),
+            .is_err_and(|e| e.message.starts_with("WHOIS connect failed: ")),
         "{refused:?}"
     );
 
     let (listener, _queued) = saturated_listener().await?;
     let addr = listener.local_addr()?;
+    let silent = ask_whois("e.com", addr, Duration::from_millis(200)).await;
     assert_eq!(
-        query_whois_server("e.com", addr, Duration::from_millis(200)).await,
-        Err(format!("WHOIS connect to {addr} timed out"))
+        silent.map_err(|e| (e.message, e.is_timeout)),
+        Err((format!("WHOIS connect to {addr} timed out"), true))
     );
     Ok(())
 }
@@ -1548,7 +1633,10 @@ async fn domain_lookup_auto_falls_back_to_whois_with_referrals_and_combines_fail
     .await
     .ok_or("expected missing domain response")?;
     assert!(!missing.is_online);
-    assert_eq!(missing.failure_cause, "RDAP returned HTTP 404 Not Found");
+    assert_eq!(
+        missing.failure_cause,
+        format!("The registry's RDAP service reports that this domain is not registered (HTTP 404 from {rdap_missing_url}).")
+    );
 
     // When both RDAP and WHOIS fail, Auto combines both errors in Node's exact sentence.
     let closed_whois = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
@@ -1848,6 +1936,15 @@ async fn a_shared_probe_says_nothing_of_nameservers_in_its_own_network() -> Test
     Ok(())
 }
 
+/// .ch and .li have an RDAP service that IANA's list leaves out, and a WHOIS server that turns
+/// every question away.
+#[test]
+fn rdap_services_that_iana_does_not_list_are_known() {
+    assert_eq!(unlisted_rdap_services("ch"), ["https://rdap.nic.ch/"]);
+    assert_eq!(unlisted_rdap_services("li"), ["https://rdap.nic.li/"]);
+    assert!(unlisted_rdap_services("io").is_empty());
+}
+
 #[tokio::test]
 async fn rdap_bootstrap_routes_known_tlds_and_falls_back_to_whois_for_unsupported_tlds(
 ) -> TestResult {
@@ -1879,9 +1976,10 @@ async fn rdap_bootstrap_routes_known_tlds_and_falls_back_to_whois_for_unsupporte
     let bootstrap_addr = start_http(bootstrap_app).await?;
     let bootstrap_url = format!("http://{bootstrap_addr}/dns.json");
 
-    // WHOIS mock for .io (not in bootstrap).
+    // The .io registry (not in bootstrap), and the IANA that names it.
     let whois_body = b"Domain Name: example.io\r\nRegistrar: IO Registrar\r\nExpiry Date: 14-Feb-2029\r\nDomain Status: ok\r\n";
-    let (whois_addr, whois_srv) = start_whois(whois_body, false).await?;
+    let (registry_addr, registry_srv) = start_whois(whois_body, false).await?;
+    let (whois_addr, whois_srv) = start_iana(registry_addr).await?;
     let whois_spec = whois_addr.to_string();
 
     let cas = TrustedCas::default();
@@ -1933,6 +2031,7 @@ async fn rdap_bootstrap_routes_known_tlds_and_falls_back_to_whois_for_unsupporte
     assert_eq!(io.registrar.as_deref(), Some("IO Registrar"));
     assert_eq!(io.expires_date.as_deref(), Some("2029-02-14T00:00:00Z"));
     joined(whois_srv).await??;
+    joined(registry_srv).await??;
 
     // .io with explicit Rdap method fails permanently with clear guidance.
     let io_rdap = lookup_domain(
@@ -1947,12 +2046,9 @@ async fn rdap_bootstrap_routes_known_tlds_and_falls_back_to_whois_for_unsupporte
     .await
     .ok_or("expected .io rdap-only response")?;
     assert!(!io_rdap.is_online);
-    assert!(
-        io_rdap
-            .failure_cause
-            .contains("does not publish an RDAP service"),
-        "{}",
-        io_rdap.failure_cause
+    assert_eq!(
+        io_rdap.failure_cause,
+        "No RDAP service is published for .io in the IANA RDAP bootstrap registry. Use the WHOIS or Auto lookup method for this domain."
     );
     Ok(())
 }
@@ -2285,7 +2381,8 @@ async fn domain_lookup_retries_non_retryable_registry_errors_like_node_and_whois
     // 2. Multi-address WHOIS fallback: first resolved address refuses (::1), second (127.0.0.1)
     // answers on the live mock WHOIS TCP listener.
     let whois_body = b"Domain Name: FALLBACK.COM\r\nRegistrar: Multi-Addr Registrar\r\nRegistry Expiry Date: 2032-03-01T00:00:00Z\r\n";
-    let (live_addr, whois_srv) = start_whois(whois_body, false).await?;
+    let (registry_addr, registry_srv) = start_whois(whois_body, false).await?;
+    let (live_addr, whois_srv) = start_iana(registry_addr).await?;
     let resolver = crate::test_support::FakeResolver::answering(&[
         IpAddr::V6(Ipv6Addr::LOCALHOST),
         IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -2297,11 +2394,12 @@ async fn domain_lookup_retries_non_retryable_registry_errors_like_node_and_whois
         Duration::from_secs(5),
         &policy,
         None,
-        WhoisPortPolicy::AllowEphemeralInitial,
+        WhoisPortPolicy::AllowEphemeralAll,
         &resolver,
     )
     .await?;
     joined(whois_srv).await??;
+    joined(registry_srv).await??;
     assert!(whois_res.is_online);
     assert_eq!(whois_res.registrar.as_deref(), Some("Multi-Addr Registrar"));
     Ok(())
@@ -2503,9 +2601,10 @@ async fn rdap_bootstrap_failure_cache_expiry_stale_fallback_and_redirect_limits(
         }
     });
 
-    let whois_spec = whois_addr.to_string();
+    let (iana_addr, iana_task) = start_iana(whois_addr).await?;
+    let whois_spec = iana_addr.to_string();
     let mut egress = RdapEgress::new(&cas, &proxy, &policy, None, Some(&whois_spec), None);
-    egress.whois_port_policy = WhoisPortPolicy::AllowEphemeralInitial;
+    egress.whois_port_policy = WhoisPortPolicy::AllowEphemeralAll;
 
     let nf_err = lookup_domain_once(
         "missing.com",
@@ -2535,6 +2634,7 @@ async fn rdap_bootstrap_failure_cache_expiry_stale_fallback_and_redirect_limits(
     assert_eq!(fallback_ok.registrar.as_deref(), Some("Whois Fallback Co"));
     assert_eq!(fallback_ok.lookup_method, Some(DomainLookupMethod::Whois));
     assert_eq!(whois_hits.load(Ordering::SeqCst), 1);
+    joined(iana_task).await??;
     whois_task.abort();
     Ok(())
 }
@@ -2543,8 +2643,8 @@ async fn rdap_bootstrap_failure_cache_expiry_stale_fallback_and_redirect_limits(
 async fn whois_referral_cycle_max_hops_timeout_unregistered_and_bad_specs() -> TestResult {
     let policy = loopback_ssrf_policy();
 
-    // 1. Two-node cyclic WHOIS referral (A -> B -> A): visited set breaks loop cleanly and
-    //    returns registration data collected along the path!
+    // 1. Two-node cyclic WHOIS referral (A -> B -> A): no server is asked twice, and what the
+    //    first one says beside the referral is not taken for the domain's.
     let l_a = TcpListener::bind("127.0.0.1:0").await?;
     let l_b = TcpListener::bind("127.0.0.1:0").await?;
     let addr_a = l_a.local_addr()?;
@@ -2584,7 +2684,7 @@ async fn whois_referral_cycle_max_hops_timeout_unregistered_and_bad_specs() -> T
         WhoisPortPolicy::AllowEphemeralAll,
     )
     .await?;
-    assert_eq!(cycle_res.registrar.as_deref(), Some("HopA Registrar"));
+    assert_eq!(cycle_res.registrar, None);
     assert!(cycle_res.expires_date.is_some());
     assert_eq!(hits_a.load(Ordering::SeqCst), 1, "must not re-visit A");
     assert_eq!(hits_b.load(Ordering::SeqCst), 1, "must visit B once");
@@ -2617,17 +2717,19 @@ async fn whois_referral_cycle_max_hops_timeout_unregistered_and_bad_specs() -> T
     // 3. Unregistered domain status (`available`) returns non-retryable error; empty response
     //    returns retryable error.
     let (avail_addr, avail_srv) = start_whois(b"Status: available\r\n", false).await?;
+    let (iana_addr, iana_srv) = start_iana(avail_addr).await?;
     let avail_err = query_whois_with_referrals_with_policy(
         "free.example",
-        &avail_addr.to_string(),
+        &iana_addr.to_string(),
         Duration::from_secs(2),
         &policy,
         None,
-        WhoisPortPolicy::AllowEphemeralInitial,
+        WhoisPortPolicy::AllowEphemeralAll,
     )
     .await
     .err()
     .ok_or("expected unregistered error")?;
+    joined(iana_srv).await??;
     joined(avail_srv).await??;
     assert!(
         avail_err.message.contains("not registered") && !avail_err.is_retryable,
