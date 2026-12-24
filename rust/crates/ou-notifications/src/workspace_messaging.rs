@@ -1136,7 +1136,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             state.insert(key.clone(), false);
         }
         let engine = self.clone();
-        runtime.spawn(async move {
+        ou_runtime::requests::spawn_on(&runtime, async move {
             loop {
                 if let Err(error) = engine.refresh_on_call_run(&key).await {
                     tracing::error!(

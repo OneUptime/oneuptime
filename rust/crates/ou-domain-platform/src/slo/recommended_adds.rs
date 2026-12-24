@@ -235,7 +235,7 @@ pub(super) fn store_failure(error: PlatformError) -> DbError {
 pub(super) async fn to_its_end<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, DbError> {
-    tokio::spawn(work).await.map_err(|stopped| {
+    ou_runtime::requests::spawn(work).await.map_err(|stopped| {
         DbError::Database(format!(
             "adding what is recommended for an SLO stopped: {stopped}"
         ))

@@ -79,6 +79,8 @@ ou-http-kit = { workspace = true, features = ["testing"] }
 ou-schema-ir.workspace = true
 # The SIP voice gateway the image runs: the app's client is tested against it.
 ou-sip-gateway.workspace = true
+# What the server prints to its log.
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # The job that tells a status page's subscribers: a preview is compared with what it sends.
 ou-workers = { version = "18.8.0", path = "../ou-workers" }

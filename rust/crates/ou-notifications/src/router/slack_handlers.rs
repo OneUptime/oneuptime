@@ -91,7 +91,7 @@ pub(crate) async fn handle_slack_events(
                         (store.pg_pool().cloned(), store.pg_service().cloned())
                     {
                         let slack = slack.clone();
-                        tokio::spawn(async move {
+                        ou_runtime::requests::spawn(async move {
                             organization::refresh_organization(
                                 &pool,
                                 &service,
@@ -235,7 +235,7 @@ pub(crate) async fn handle_slack_events(
                             let message_ts =
                                 event.get("ts").and_then(Value::as_str).map(str::to_owned);
                             let slack_cloned = slack.clone();
-                            tokio::spawn(async move {
+                            ou_runtime::requests::spawn(async move {
                                 answer_slack_event_question(
                                     state_cloned,
                                     pool_cloned,
@@ -1731,7 +1731,7 @@ async fn respond_to_slack_slash_question(
 
     if let Some(url) = response_url {
         let slack = slack_client_for_state(state);
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             let payload = run_slack_slash_question(
                 chat_ai.as_ref(),
                 member,
