@@ -177,6 +177,9 @@ fn native_member_special_property(handle: &NativeHandle, name: &str) -> Option<J
             _ => JsValue::Undefined,
         });
     }
+    if let NativeHandle::IntlFormat(object) = handle {
+        return intl::property_of(object, name);
+    }
     if let NativeHandle::GlobalThis(weak) = handle {
         return Some(
             weak.upgrade()
@@ -321,6 +324,8 @@ fn native_member_prototype(handle: &NativeHandle, proto: BuiltinProto, name: &st
             "concat",
             "localeCompare",
             "normalize",
+            "toLocaleLowerCase",
+            "toLocaleUpperCase",
         ],
         BuiltinProto::Function => &["call", "apply", "bind", "toString"],
         BuiltinProto::Promise => &["then", "catch", "finally"],
@@ -340,9 +345,8 @@ fn native_member_prototype(handle: &NativeHandle, proto: BuiltinProto, name: &st
         BuiltinProto::Set => &[
             "add", "has", "delete", "clear", "keys", "values", "entries", "forEach",
         ],
-        BuiltinProto::Boolean | BuiltinProto::Symbol | BuiltinProto::BigInt => {
-            &["toString", "valueOf"]
-        }
+        BuiltinProto::BigInt => &["toString", "toLocaleString", "valueOf"],
+        BuiltinProto::Boolean | BuiltinProto::Symbol => &["toString", "valueOf"],
         BuiltinProto::Error(_) => &["toString"],
     };
     if proto_methods.contains(&name) {
@@ -507,8 +511,13 @@ fn native_member_methods(handle: &NativeHandle, name: &str) -> JsValue {
             "preventExtensions",
         ],
         NativeHandle::ProxyNs => &["revocable"],
-        NativeHandle::IntlNs => &["DateTimeFormat", "NumberFormat"],
-        NativeHandle::IntlFormat(_) => &["format", "resolvedOptions"],
+        NativeHandle::IntlNs if intl::is_member_of_intl(name) => {
+            return JsValue::Native(NativeHandle::method(handle.clone(), name));
+        }
+        NativeHandle::IntlFormat(object) => intl::methods_of(object.service),
+        NativeHandle::NativeMethod(pair) if matches!(pair.0, NativeHandle::IntlNs) => {
+            &["supportedLocalesOf", "call", "apply", "bind", "toString"]
+        }
         NativeHandle::ArrayBufferNs => &["isView"],
         NativeHandle::ArrayBuffer(_) => &["slice"],
         NativeHandle::TypedArrayNs(_) => &["from", "of"],
@@ -545,7 +554,8 @@ fn native_member_methods(handle: &NativeHandle, name: &str) -> JsValue {
         NativeHandle::NativeMethod(_)
         | NativeHandle::ValueMethod(_)
         | NativeHandle::BuiltinFn(_) => &["call", "apply", "bind", "toString"],
-        NativeHandle::GlobalThis(_)
+        NativeHandle::IntlNs
+        | NativeHandle::GlobalThis(_)
         | NativeHandle::RegExpNs
         | NativeHandle::FunctionNs
         | NativeHandle::MapNs
@@ -656,7 +666,7 @@ impl Callee<'_> {
     pub(super) fn not_a_function(self) -> SandboxError {
         match self {
             Self::Method(object, method) => {
-                not_a_function(&format!("{}.{method}", source_text(object)))
+                not_a_function(&format!("{}.{}", source_text(object), written_key(method)))
             }
             Self::Value(callee) => not_a_function(&source_text(callee)),
             Self::Callback(value) => not_a_function(&typed_text(value)),
@@ -689,7 +699,7 @@ fn text_within(expr: &Expr, levels: usize) -> String {
         Expr::Super => "super".to_string(),
         Expr::Member {
             object, property, ..
-        } => format!("{}.{property}", text_within(object, below)),
+        } => format!("{}.{}", text_within(object, below), written_key(property)),
         Expr::Index { object, index, .. } => match index.as_ref() {
             Expr::String(key) => format!("{}.{key}", text_within(object, below)),
             index => format!(
@@ -1126,123 +1136,6 @@ pub(super) fn append_string_replacement(
         i = next;
     }
     Ok(())
-}
-
-impl Evaluator {
-    /// A formatter as `new Intl.DateTimeFormat(locale, options)` gives it. None if `Intl` has
-    /// none of that name.
-    pub(super) fn construct_intl_format(
-        &self,
-        name: &str,
-        args: &[JsValue],
-    ) -> Result<Option<JsValue>, SandboxError> {
-        let locale = match args.first() {
-            None | Some(JsValue::Undefined) => "en-US".to_string(),
-            Some(locale) => locale.to_js_string(),
-        };
-        let formatter = match name {
-            "DateTimeFormat" => self.build_intl_date_time_format(locale, args.get(1))?,
-            "NumberFormat" => build_intl_number_format(locale, args.get(1)),
-            _ => return Ok(None),
-        };
-        let formatter = NativeHandle::IntlFormat(Arc::new(formatter));
-        Ok(Some(JsValue::Native(formatter)))
-    }
-
-    fn build_intl_date_time_format(
-        &self,
-        locale: String,
-        opts: Option<&JsValue>,
-    ) -> Result<IntlFormatter, SandboxError> {
-        let mut charged = Charged::new(size_of::<IntlFormatter>().saturating_add(locale.len()));
-        let mut time_zone = None;
-        let mut date_style = None;
-        let mut time_style = None;
-        let mut options = BTreeMap::new();
-        if let Some(JsValue::Object(cell)) = opts {
-            // The text of a value can lead back to this object, so its lock is not kept.
-            let entries = cell.lock().enumerable_entries_cloned();
-            for (k, v) in entries {
-                if matches!(v, JsValue::Undefined) {
-                    continue;
-                }
-                let s = v.to_js_string();
-                charged.add(
-                    OBJECT_ENTRY_BYTES
-                        .saturating_add(k.len())
-                        .saturating_add(s.len()),
-                );
-                self.host.memory.check()?;
-                match k.as_str() {
-                    "timeZone" => time_zone = Some(s),
-                    "dateStyle" => date_style = Some(s),
-                    "timeStyle" => time_style = Some(s),
-                    _ => {
-                        options.insert(k, s);
-                    }
-                }
-            }
-        }
-        Ok(IntlFormatter::DateTimeFormat {
-            locale,
-            time_zone,
-            date_style,
-            time_style,
-            options,
-            charged,
-        })
-    }
-}
-
-pub(super) fn build_intl_number_format(locale: String, opts: Option<&JsValue>) -> IntlFormatter {
-    let mut style = "decimal".to_string();
-    let mut currency = None;
-    let mut minimum_fraction_digits = None;
-    let mut maximum_fraction_digits = None;
-    let mut use_grouping = true;
-    if let Some(JsValue::Object(cell)) = opts {
-        if let Some(v) = cell
-            .get("style")
-            .filter(|v| !matches!(v, JsValue::Undefined))
-        {
-            style = v.to_js_string();
-        }
-        if let Some(v) = cell
-            .get("currency")
-            .filter(|v| !matches!(v, JsValue::Undefined))
-        {
-            currency = Some(v.to_js_string());
-        }
-        if let Some(v) = cell
-            .get("minimumFractionDigits")
-            .filter(|v| !matches!(v, JsValue::Undefined))
-        {
-            minimum_fraction_digits = Some(v.to_number().clamp(0.0, 20.0) as usize);
-        }
-        if let Some(v) = cell
-            .get("maximumFractionDigits")
-            .filter(|v| !matches!(v, JsValue::Undefined))
-        {
-            maximum_fraction_digits = Some(v.to_number().clamp(0.0, 20.0) as usize);
-        }
-        if let Some(v) = cell
-            .get("useGrouping")
-            .filter(|v| !matches!(v, JsValue::Undefined))
-        {
-            use_grouping = v.is_truthy();
-        }
-    }
-    let texts = [Some(&locale), Some(&style), currency.as_ref()];
-    let bytes: usize = texts.into_iter().flatten().map(String::len).sum();
-    IntlFormatter::NumberFormat {
-        charged: Charged::new(size_of::<IntlFormatter>().saturating_add(bytes)),
-        locale,
-        style,
-        currency,
-        minimum_fraction_digits,
-        maximum_fraction_digits,
-        use_grouping,
-    }
 }
 
 impl Evaluator {

@@ -6,11 +6,13 @@ mod calls;
 mod collections;
 mod event_loop;
 mod expressions;
+mod intl;
 mod iteration;
 mod iterator_methods;
 mod member_and_web;
 mod native_methods;
 mod native_runtime;
+mod private_names;
 mod promises;
 mod properties;
 mod statements;
@@ -20,9 +22,11 @@ pub(crate) use properties::{invalid_assignment_target, is_valid_assignment_targe
 
 use array_methods::JsonPrepareOptions;
 use event_loop::{Microtask, PendingRequest, ScheduledTimer};
+use intl::KeptFormatter;
 use iteration::GeneratorBody;
 use iterator_methods::{is_iterator_method, method_of_symbol};
 use member_and_web::*;
+use private_names::define_field;
 use properties::*;
 
 use crate::crypto_host::{
@@ -57,12 +61,13 @@ use crate::js::utf16::{
     utf16_last_index_of, utf16_len, utf16_slice, utf16_starts_with, utf16_units_as_strings,
 };
 use crate::js::value::{
-    check_nesting_at, is_symbol_property_key, push_within, string_to_number, AsyncGenerator,
-    AsyncGeneratorState, Builtin, BuiltinProto, Code, Combined, CombinedKind, Coroutine, Cursor,
-    DataViewData, EntryTable, EnvFrame, Exchange, Generator, GeneratorState, HashData, HashInput,
-    HashState, IntlFormatter, JsClass, JsFunction, JsPromise, JsSymbol, JsValue, ListIterator,
-    NativeHandle, Part, PromiseReaction, ProxyData, ReactionKind, Rejection, Request, Resolver,
-    Sent, Settled, SuperClass, TypedArrayData, TypedArrayKind, Waiter, MAX_VALUE_DEPTH,
+    check_nesting_at, is_symbol_property_key, private_name, push_within, string_to_number,
+    written_key, AsyncGenerator, AsyncGeneratorState, Builtin, BuiltinProto, Code, Combined,
+    CombinedKind, Coroutine, Cursor, DataViewData, EntryTable, EnvFrame, Exchange, Generator,
+    GeneratorState, HashData, HashInput, HashState, JsClass, JsFunction, JsPromise, JsSymbol,
+    JsValue, ListIterator, NativeHandle, Part, PromiseReaction, ProxyData, ReactionKind, Rejection,
+    Request, Resolver, Sent, Settled, SuperClass, TypedArrayData, TypedArrayKind, Waiter,
+    MAX_VALUE_DEPTH,
 };
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -149,6 +154,8 @@ pub struct Evaluator {
     is_first_turn: AtomicBool,
     /// Promises rejected in the first turn while nothing waited for them.
     rejected: Mutex<Vec<Arc<JsPromise>>>,
+    /// The formatters of `toLocaleString` and its like, the one used last at the end.
+    formatters: Mutex<Vec<KeptFormatter>>,
 }
 
 type ChainFuture<'a> =
@@ -176,6 +183,7 @@ impl Evaluator {
             generators: Mutex::new(Vec::new()),
             is_first_turn: AtomicBool::new(true),
             rejected: Mutex::new(Vec::new()),
+            formatters: Mutex::new(Vec::new()),
         })
     }
 
@@ -240,9 +248,30 @@ impl Evaluator {
         env: &Arc<Mutex<EnvFrame>>,
         super_class: Option<SuperClass>,
     ) -> Arc<JsFunction> {
+        Arc::new(self.function_of(def, env, super_class))
+    }
+
+    /// A function expression with a name, which its own code knows it by. It holds itself weakly,
+    /// so that it goes with the last one who uses it.
+    fn make_named_function(&self, def: &FnDef, env: &Arc<Mutex<EnvFrame>>) -> Arc<JsFunction> {
+        let mut func = self.function_of(def, env, None);
+        Arc::new_cyclic(|me| {
+            func.me = Some(Weak::clone(me));
+            func
+        })
+    }
+
+    fn function_of(
+        &self,
+        def: &FnDef,
+        env: &Arc<Mutex<EnvFrame>>,
+        super_class: Option<SuperClass>,
+    ) -> JsFunction {
         let prototype_obj = (!def.is_arrow).then(|| SharedCell::new_object(JsObjectData::new()));
-        Arc::new(JsFunction {
+        JsFunction {
             name: def.name.clone(),
+            me: None,
+            bound_from: None,
             code: Arc::clone(&def.code),
             closure: self.closure_over(env),
             is_arrow: def.is_arrow,
@@ -254,7 +283,7 @@ impl Evaluator {
             prototype_obj,
             props: Arc::new(OnceLock::new()),
             charged: JsFunction::charge(def.name.as_ref().map_or(0, String::len)),
-        })
+        }
     }
 
     /// Populates the root lexical environment with allowed host globals and `args`.
