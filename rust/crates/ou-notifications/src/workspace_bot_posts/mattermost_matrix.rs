@@ -1,4 +1,5 @@
 use super::*;
+use crate::another_try::{AnotherTry, NotSent};
 use crate::smtp_egress::SystemResolver;
 use crate::webhook_target::{
     allowed_webhook_target, MATRIX_HOMESERVER_ADDRESS, MATTERMOST_SERVER_ADDRESS,
@@ -147,14 +148,14 @@ impl CheckedMattermostServer {
     ///
     /// # Errors
     ///
-    /// Why it failed, worded as for a post in a channel.
+    /// Why it failed, worded as for a post in a channel, and whether it may work another time.
     pub async fn call(
         &self,
         policy: &SsrfPolicy,
         method: Method,
         path: &str,
         body: Option<&Value>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, NotSent> {
         call_pinned_server(
             policy,
             PinnedServerCall {
@@ -168,7 +169,12 @@ impl CheckedMattermostServer {
             },
         )
         .await
-        .map_err(|refusal| refusal.message)
+        .map_err(|refusal| NotSent {
+            another_try: refusal
+                .status
+                .map_or(AnotherTry::Seldom, AnotherTry::after_status),
+            why: refusal.message,
+        })
     }
 }
 
@@ -200,7 +206,7 @@ impl WorkspaceBotPosts {
         let (_, resolved_ips) =
             allowed_webhook_target(&self.ssrf_policy, &SystemResolver, called, &full_url)
                 .await
-                .map_err(refused)?;
+                .map_err(|refusal| refused(refusal.words))?;
         call_pinned_server(
             &self.ssrf_policy,
             PinnedServerCall {

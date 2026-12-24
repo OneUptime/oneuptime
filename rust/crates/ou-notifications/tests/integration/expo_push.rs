@@ -246,7 +246,7 @@ async fn unreachable_expo_is_a_transport_error_without_tokens() -> TestResult {
         .await
         .err()
         .ok_or("unreachable")?;
-    assert!(matches!(&error, MessagingError::Transport(m) if !m.contains("abcDEF123")));
+    assert!(matches!(&error, MessagingError::NotReached(m) if !m.contains("abcDEF123")));
     Ok(())
 }
 
@@ -322,7 +322,7 @@ async fn unreachable_receipts_are_a_transport_error() -> TestResult {
     let client = ExpoPushClient::new(refused.to_string(), refused.to_string(), None);
     assert!(matches!(
         client.poll_receipts(&["r-1".to_owned()]).await,
-        Err(MessagingError::Transport(_))
+        Err(MessagingError::NotReached(_))
     ));
     Ok(())
 }
