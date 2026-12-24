@@ -167,7 +167,10 @@ Klicken Sie auf **Testereignis senden**: Ein informatives Ereignis geht mit den 
 :::
 
 - Die **HEC-URL** muss `https` verwenden, mit einem Zertifikat, dem OneUptime vertraut: Zertifikatsprüfungen werden nie übersprungen.
-- Ereignisse gehen in Stapeln von bis zu 500. Ein Ereignis, das Splunk ablehnt, wird ausgelassen und in **Fehler anzeigen** genannt, ein ausgelasteter Collector (`503`) wird erneut versucht, und ein abgelehntes Token oder ein abgelehnter Index stoppt das Senden, bis Sie es beheben.
+- Ereignisse gehen in Stapeln von bis zu 500, und ein ausgelasteter Collector (`503`) wird erneut versucht.
+- Ein Ereignis, das Splunk ablehnt, wird in **Fehler anzeigen** genannt, und der **Status** lautet **Einige Ereignisse nicht gesendet**. OneUptime sendet es nach fünf Minuten erneut, dann seltener, bis zu 7 Tage lang; bis zu 200 Ereignisse warten gleichzeitig.
+- Antwortet Splunk nicht oder lehnt es die Einstellungen oder jedes Ereignis ab, behält das Ziel seine Stelle und versucht es beim nächsten Lauf erneut. Sein **Status** lautet dann **Fehlerhaft**, und **Fehler anzeigen** zeigt, was Splunk geantwortet hat. Nach einer Stunde erhalten Ihre Sicherheits-Administratoren, oder Ihre Projektinhaber, wo es keinen gibt, eine E-Mail.
+- Was vor mehr als einem Tag eingetroffen ist und noch nicht gesendet werden konnte, wird nicht mehr gesendet. **Fehler anzeigen** nennt, wie viele Ereignisse das waren und wann sie eingetroffen sind.
 - Notable Events, die OneUptime aus Splunk importiert hat, werden nie an Splunk zurückgesendet.
 
 ## Fehlerbehebung

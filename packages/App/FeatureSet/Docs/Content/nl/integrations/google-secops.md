@@ -260,7 +260,9 @@ Houd onder **Wat te verzenden** de keuze **Alleen detecties**, dus wat uw regels
 
 - Een bestemming verstuurt de gebeurtenissen die binnenkomen vanaf het moment dat ze is opgeslagen, nooit de geschiedenis van het project, en verstuurt nieuwe elke minuut.
 - Waarschuwingen die OneUptime uit Google SecOps heeft geïmporteerd, worden er nooit naar teruggestuurd.
-- Als Google SecOps niet antwoordt of een batch weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Google SecOps antwoordde.
+- Een gebeurtenis die Google SecOps weigert, wordt genoemd in **Fout bekijken**, en de **Status** staat op **Sommige gebeurtenissen niet verzonden**. OneUptime verzendt haar na vijf minuten opnieuw, daarna minder vaak, maximaal 7 dagen lang; er wachten maximaal 200 gebeurtenissen tegelijk.
+- Als Google SecOps niet antwoordt, of de instellingen of elke gebeurtenis weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Google SecOps antwoordde. Na een uur krijgen je Beveiligingsbeheerders, of je Projecteigenaren als die er niet zijn, een e-mail.
+- Wat meer dan een dag geleden is binnengekomen en nog niet verzonden kon worden, wordt niet meer verzonden. **Fout bekijken** zegt hoeveel gebeurtenissen dat waren en wanneer ze binnenkwamen.
 
 ## Problemen oplossen
 

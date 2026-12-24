@@ -3865,6 +3865,13 @@ describe("fleet health findings (#11670)", () => {
               lastError: "401 Unauthorized",
             },
             {
+              kind: SetupHealthRecordKind.SecurityEventDestination,
+              id: "11670000-0000-4000-8000-000000000009",
+              name: "Splunk",
+              isEnabled: true,
+              lastError: "Splunk refused 1 event",
+            },
+            {
               kind: SetupHealthRecordKind.DataBiConnection,
               id: DATA_ID,
               name: "Snowflake",
@@ -3898,6 +3905,7 @@ describe("fleet health findings (#11670)", () => {
     expect(checks).toContain(SetupHealthCheck.DockerHostDisconnected);
     expect(checks).toContain(SetupHealthCheck.CloudConnectionFailed);
     expect(checks).toContain(SetupHealthCheck.SecurityEventConnectionFailed);
+    expect(checks).toContain(SetupHealthCheck.SecurityEventDestinationFailed);
     expect(checks).toContain(SetupHealthCheck.DataConnectionFailed);
     expect(
       findings.filter((f: SetupHealthFinding): boolean => {

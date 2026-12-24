@@ -148,6 +148,7 @@ const SecurityEventDestinationsTable: FunctionComponent = (): ReactElement => {
           lastAttemptAt: true,
           lastSentAt: true,
           lastError: true,
+          lastSendResult: true,
         }}
         query={{
           projectId: ProjectUtil.getCurrentProjectId()!,
@@ -400,7 +401,7 @@ const SecurityEventDestinationsTable: FunctionComponent = (): ReactElement => {
       {viewingError ? (
         <Modal
           title="Last Error"
-          description="What the SIEM answered the last time OneUptime sent to it. Keys are never shown."
+          description="What OneUptime could not send to your SIEM, and why. Keys are never shown."
           modalWidth={ModalWidth.Large}
           onClose={(): void => {
             setViewingError(null);

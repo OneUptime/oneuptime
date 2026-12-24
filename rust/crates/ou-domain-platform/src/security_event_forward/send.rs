@@ -1,7 +1,7 @@
 //! Sending events to a SIEM in batches (`Destinations/BatchSender.ts`, `Types.ts`): as many as a
 //! request may hold, tried again when the SIEM is busy, split when it refuses a batch for one of
 //! its events - so one bad event never stops the rest - and stopped where the SIEM stopped taking
-//! them, for the next run to go on from.
+//! them, for the next run to go on from. Each event it refused is named with its reason.
 
 use crate::live_data_source::resolve_and_validate_url;
 use async_trait::async_trait;
@@ -11,7 +11,7 @@ use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_log_redaction::redact_log_string;
 use serde_json::Value;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::time::Duration;
 
@@ -149,43 +149,75 @@ pub struct OutgoingEvent {
 pub struct BatchOutcome {
     /// What the SIEM answered.
     pub answer: DestinationAnswer,
-    /// The events of it the SIEM refused for good.
-    pub rejected: BTreeSet<usize>,
-    /// Why the first of them.
-    pub rejection_reason: String,
+    /// The events of it the SIEM refused, each with why.
+    pub refused: BTreeMap<usize, String>,
+    /// The first event of it refused for the key, its rights or the place it is sent to, and why:
+    /// no event after it would be taken either.
+    pub shut_at: Option<(usize, String)>,
     /// The events of it the SIEM asks for again.
     pub retry: BTreeSet<usize>,
     /// How many it took before the one it refused the batch for, when it says.
     pub accepted_before_refusal: Option<usize>,
 }
 
+/// An event a SIEM refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// Its place among the events sent.
+    pub index: usize,
+    /// Why, in the SIEM's words.
+    pub reason: String,
+}
+
 /// What a send did (`SecurityEventSendResult`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SendResult {
-    /// The events dealt with, from the first: taken, or refused for good.
+    /// The events the SIEM answered for, from the first: taken, or refused one by one.
     pub processed: usize,
     /// The events taken.
     pub sent: u64,
-    /// The events refused for good.
-    pub rejected: u64,
-    /// Why the first of them.
-    pub rejection_reason: String,
+    /// The events refused, in their order.
+    pub refused: Vec<Refusal>,
     /// Why the send stopped before the end; empty when it did not.
     pub failure: String,
 }
 
 impl SendResult {
-    fn reject(&mut self, count: usize, reason: &str) {
-        self.rejected += count as u64;
+    /// The next `count` events are answered for: taken, but for those `refused` names by their
+    /// place among them.
+    fn answered(&mut self, count: usize, refused: BTreeMap<usize, String>) {
+        let first = self.processed;
+        self.sent += count.saturating_sub(refused.len()) as u64;
         self.processed += count;
-        if self.rejection_reason.is_empty() {
-            self.rejection_reason = reason.to_string();
-        }
+        self.refused
+            .extend(refused.into_iter().map(|(index, reason)| Refusal {
+                index: first + index,
+                reason,
+            }));
     }
 
-    fn accept(&mut self, count: usize) {
-        self.sent += count as u64;
-        self.processed += count;
+    /// The next event is refused.
+    fn refused_one(&mut self, reason: String) {
+        self.answered(1, BTreeMap::from([(0, reason)]));
+    }
+
+    /// How many events there are up to the last one taken; none when none was.
+    pub fn taken_through(&self) -> usize {
+        self.refused
+            .iter()
+            .rev()
+            .fold(self.processed, |through, refusal| {
+                if refusal.index + 1 == through {
+                    refusal.index
+                } else {
+                    through
+                }
+            })
+    }
+
+    /// How many events were refused one after the other, up to where the send got to.
+    fn refused_in_a_row(&self) -> usize {
+        self.processed - self.taken_through()
     }
 }
 
@@ -198,6 +230,11 @@ pub trait BatchPoster: Send + Sync {
     async fn post(&self, batch: &[OutgoingEvent]) -> Result<BatchOutcome, String>;
     /// Whether a refusal is for what the batch holds, so a part of it may be taken.
     fn is_splittable(&self, outcome: &BatchOutcome) -> bool;
+    /// A plainer form of an event refused alone, by its place among those sent: tried before the
+    /// event counts as refused.
+    fn plainer(&self, _index: usize) -> Option<OutgoingEvent> {
+        None
+    }
     /// A refusal, in words.
     fn describe_failure(&self, answer: &DestinationAnswer) -> String;
     /// No answer, in words.
@@ -239,7 +276,8 @@ async fn post_with_retries(
 }
 
 /// Settles a batch the SIEM took, with those of its events it refused or asks for again
-/// (`settleAccepted`).
+/// (`settleAccepted`). An error is why the send stops: at the first event that is asked for again
+/// and again, or that no event after would do better than.
 async fn settle_accepted(
     poster: &dyn BatchPoster,
     batch: &[OutgoingEvent],
@@ -247,10 +285,13 @@ async fn settle_accepted(
     delays: &[Duration],
     result: &mut SendResult,
 ) -> Result<(), String> {
-    let mut rejected = outcome.rejected;
-    let mut reason = outcome.rejection_reason;
-    let mut waiting: BTreeSet<usize> = outcome.retry.difference(&rejected).copied().collect();
+    let mut refused = outcome.refused;
+    let mut waiting = outcome.retry;
+    let mut stop = outcome.shut_at;
     for attempt in 0..SEND_ATTEMPTS - 1 {
+        if let Some((at, _)) = &stop {
+            waiting.retain(|index| index < at);
+        }
         if waiting.is_empty() {
             break;
         }
@@ -264,39 +305,35 @@ async fn settle_accepted(
         if !second.answer.is_ok() {
             return Err(poster.describe_failure(&second.answer));
         }
-        let in_batch = |indexes: &BTreeSet<usize>| -> BTreeSet<usize> {
-            indexes
-                .iter()
-                .filter_map(|index| again.get(*index).copied())
-                .collect()
+        let in_batch = |index: usize| again.get(index).copied();
+        refused.extend(
+            second
+                .refused
+                .into_iter()
+                .filter_map(|(index, reason)| Some((in_batch(index)?, reason))),
+        );
+        if let Some((at, reason)) = second.shut_at {
+            stop = in_batch(at).map(|at| (at, reason)).or(stop);
+        }
+        waiting = second.retry.into_iter().filter_map(in_batch).collect();
+    }
+    let first_waiting = waiting
+        .first()
+        .copied()
+        .filter(|at| stop.as_ref().is_none_or(|(stop, _)| at < stop));
+    if let Some(at) = first_waiting {
+        let busy = DestinationAnswer {
+            status: 429,
+            ..outcome.answer
         };
-        rejected.extend(in_batch(&second.rejected));
-        if reason.is_empty() {
-            reason = second.rejection_reason;
-        }
-        waiting = in_batch(&second.retry)
-            .difference(&rejected)
-            .copied()
-            .collect();
+        stop = Some((at, poster.describe_failure(&busy)));
     }
-    let Some(first_waiting) = waiting.first().copied() else {
-        result.accept(batch.len() - rejected.len());
-        if !rejected.is_empty() {
-            result.reject(rejected.len(), &reason);
-        }
-        return Ok(());
-    };
-    // The events before the first one still waiting are dealt with: the next run goes on from
-    // it, and a SIEM that keeps ids takes those after it that it has already once.
-    let refused_before = rejected.range(..first_waiting).count();
-    result.accept(first_waiting - refused_before);
-    if refused_before > 0 {
-        result.reject(refused_before, &reason);
-    }
-    Err(poster.describe_failure(&DestinationAnswer {
-        status: 429,
-        ..outcome.answer
-    }))
+    // The next run goes on from there, and a SIEM that keeps ids takes those after it that it has
+    // already once.
+    let answered_for = stop.as_ref().map_or(batch.len(), |(at, _)| *at);
+    refused.retain(|index, _| *index < answered_for);
+    result.answered(answered_for, refused);
+    stop.map_or(Ok(()), |(_, reason)| Err(reason))
 }
 
 /// The events in requests of at most `max_items` and `max_bytes` (`toBatches`).
@@ -318,50 +355,66 @@ fn batches(events: &[OutgoingEvent], max_items: usize, max_bytes: usize) -> Vec<
     batches
 }
 
-/// Sends `events` to a SIEM (`sendInBatches`), in order, until they are all dealt with or the SIEM
-/// stops taking them. `delays` are the waits before a request is tried again.
+/// Sends one batch, and puts the parts of it that are still to be sent back at the front of
+/// `left`. An error is why the send stops.
+async fn send_batch<'a>(
+    poster: &dyn BatchPoster,
+    batch: &'a [OutgoingEvent],
+    delays: &[Duration],
+    left: &mut VecDeque<&'a [OutgoingEvent]>,
+    result: &mut SendResult,
+) -> Result<(), String> {
+    let mut outcome = post_with_retries(poster, batch, delays).await?;
+    if batch.len() == 1 && !outcome.answer.is_ok() && poster.is_splittable(&outcome) {
+        if let Some(plainer) = poster.plainer(result.processed) {
+            outcome = post_with_retries(poster, &[plainer], delays).await?;
+        }
+    }
+    if outcome.answer.is_ok() {
+        return settle_accepted(poster, batch, outcome, delays, result).await;
+    }
+    let reason = poster.describe_failure(&outcome.answer);
+    if !poster.is_splittable(&outcome) {
+        return Err(reason);
+    }
+    let accepted = outcome
+        .accepted_before_refusal
+        .filter(|accepted| *accepted < batch.len());
+    if let Some(accepted) = accepted {
+        result.answered(accepted, BTreeMap::new());
+        result.refused_one(reason);
+        if accepted + 1 < batch.len() {
+            left.push_front(&batch[accepted + 1..]);
+        }
+    } else if batch.len() > 1 {
+        let (first, second) = batch.split_at(batch.len().div_ceil(2));
+        left.push_front(second);
+        left.push_front(first);
+    } else {
+        result.refused_one(reason);
+    }
+    Ok(())
+}
+
+/// Sends `events` to a SIEM (`sendInBatches`), in order, until it has answered for all of them, it
+/// stops taking them, or it refused `in_a_row` of them one after the other. `delays` are the waits
+/// before a request is tried again.
 pub async fn send_in_batches(
     poster: &dyn BatchPoster,
     events: &[OutgoingEvent],
     delays: &[Duration],
+    in_a_row: usize,
 ) -> SendResult {
     let mut result = SendResult::default();
     let (max_items, max_bytes) = poster.limits();
     let mut left: VecDeque<&[OutgoingEvent]> = batches(events, max_items, max_bytes).into();
     while let Some(batch) = left.pop_front() {
-        let sent = async {
-            let outcome = post_with_retries(poster, batch, delays).await?;
-            if outcome.answer.is_ok() {
-                settle_accepted(poster, batch, outcome, delays, &mut result).await?;
-                return Ok(());
-            }
-            let reason = poster.describe_failure(&outcome.answer);
-            if !poster.is_splittable(&outcome) {
-                return Err(reason);
-            }
-            if let Some(accepted) = outcome
-                .accepted_before_refusal
-                .filter(|accepted| *accepted < batch.len())
-            {
-                result.accept(accepted);
-                result.reject(1, &reason);
-                left.push_front(&batch[accepted + 1..]);
-            } else if batch.len() > 1 {
-                let (first, second) = batch.split_at(batch.len().div_ceil(2));
-                left.push_front(second);
-                left.push_front(first);
-            } else {
-                result.reject(1, &reason);
-            }
-            Ok(())
-        }
-        .await;
-        if let Err(failure) = sent {
+        if let Err(failure) = send_batch(poster, batch, delays, &mut left, &mut result).await {
             result.failure = failure;
-            return result;
+            break;
         }
-        if left.front().is_some_and(|batch| batch.is_empty()) {
-            left.pop_front();
+        if result.refused_in_a_row() >= in_a_row {
+            break;
         }
     }
     result
@@ -375,7 +428,7 @@ mod tests {
 
     const NO_DELAYS: [Duration; 1] = [Duration::ZERO];
 
-    /// Answers each batch by the ids in it.
+    /// Answers each batch by the ids in it, and has a plainer form of the seventh event.
     struct Siem<F> {
         answer: F,
         posted: Mutex<Vec<Vec<String>>>,
@@ -400,6 +453,12 @@ mod tests {
         }
         fn is_splittable(&self, outcome: &BatchOutcome) -> bool {
             outcome.answer.status == 400
+        }
+        fn plainer(&self, index: usize) -> Option<OutgoingEvent> {
+            (index == 6).then(|| OutgoingEvent {
+                id: "plain 6".to_string(),
+                body: json!({}),
+            })
         }
         fn describe_failure(&self, answer: &DestinationAnswer) -> String {
             format!("HTTP {}", answer.status)
@@ -438,6 +497,17 @@ mod tests {
             .collect()
     }
 
+    async fn send(siem: &dyn BatchPoster, count: usize) -> SendResult {
+        send_in_batches(siem, &events(count), &NO_DELAYS, usize::MAX).await
+    }
+
+    fn refusal(index: usize, reason: &str) -> Refusal {
+        Refusal {
+            index,
+            reason: reason.to_string(),
+        }
+    }
+
     #[tokio::test]
     async fn one_event_a_siem_refuses_never_stops_the_rest() {
         let siem = siem(|_, ids| {
@@ -447,17 +517,17 @@ mod tests {
                 200
             }))
         });
-        let result = send_in_batches(&siem, &events(8), &NO_DELAYS).await;
+        let result = send(&siem, 8).await;
         assert_eq!(
             result,
             SendResult {
                 processed: 8,
                 sent: 7,
-                rejected: 1,
-                rejection_reason: "HTTP 400".to_string(),
+                refused: vec![refusal(5, "HTTP 400")],
                 failure: String::new(),
             }
         );
+        assert_eq!(result.taken_through(), 8);
         assert_eq!(
             *siem.posted.lock(),
             [
@@ -482,18 +552,66 @@ mod tests {
                 _ => status(200),
             })
         });
-        let result = send_in_batches(&siem, &events(4), &NO_DELAYS).await;
-        assert_eq!((result.processed, result.sent, result.rejected), (4, 3, 1));
+        let result = send(&siem, 4).await;
+        assert_eq!((result.processed, result.sent), (4, 3));
+        assert_eq!(result.refused, [refusal(1, "HTTP 400")]);
         assert_eq!(
             *siem.posted.lock(),
             [vec!["0", "1", "2", "3"], vec!["2", "3"]]
         );
     }
 
+    /// The next run goes on after the last event that was taken, so where the row begins matters.
+    #[tokio::test]
+    async fn a_siem_that_refuses_every_event_is_asked_for_a_few_only() {
+        let refuses_from = |first: usize| {
+            siem(move |_, ids| {
+                let refused = |id: &String| id.parse::<usize>().is_ok_and(|id| id >= first);
+                Ok(status(if ids.iter().any(refused) { 400 } else { 200 }))
+            })
+        };
+        let every = refuses_from(0);
+        let result = send_in_batches(&every, &events(40), &NO_DELAYS, 3).await;
+        assert_eq!((result.processed, result.sent), (3, 0));
+        assert_eq!(result.refused, [0, 1, 2].map(|at| refusal(at, "HTTP 400")));
+        assert_eq!((result.taken_through(), result.failure.as_str()), (0, ""));
+        assert_eq!(every.posted.lock().len(), 6);
+
+        let from_the_second = refuses_from(1);
+        let result = send_in_batches(&from_the_second, &events(40), &NO_DELAYS, 2).await;
+        assert_eq!((result.processed, result.sent), (3, 1));
+        assert_eq!(result.taken_through(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_event_refused_alone_is_tried_in_its_plainer_form() {
+        let siem = siem(|_, ids| {
+            Ok(status(if ids.iter().any(|id| id == "6" || id == "7") {
+                400
+            } else {
+                200
+            }))
+        });
+        let result = send(&siem, 8).await;
+        assert_eq!((result.processed, result.sent), (8, 7));
+        assert_eq!(result.refused, [refusal(7, "HTTP 400")]);
+        assert_eq!(
+            siem.posted.lock()[1..],
+            [
+                vec!["4", "5", "6", "7"],
+                vec!["4", "5"],
+                vec!["6", "7"],
+                vec!["6"],
+                vec!["plain 6"],
+                vec!["7"],
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn a_busy_siem_is_tried_again_and_then_the_send_stops_where_it_stopped() {
         let busy_twice = siem(|posted, _| Ok(status(if posted < 3 { 503 } else { 200 })));
-        let result = send_in_batches(&busy_twice, &events(2), &NO_DELAYS).await;
+        let result = send(&busy_twice, 2).await;
         assert_eq!((result.sent, result.failure.as_str()), (2, ""));
 
         let gone = siem(|posted, _| {
@@ -503,14 +621,14 @@ mod tests {
                 Err("connection refused".to_string())
             }
         });
-        let result = send_in_batches(&gone, &events(8), &NO_DELAYS).await;
+        let result = send(&gone, 8).await;
         assert_eq!((result.processed, result.sent), (4, 4));
         assert_eq!(result.failure, "unreachable: connection refused");
         assert_eq!(gone.posted.lock().len(), 4);
 
         // Refused for who is asking: no part of it would be taken.
         let refused = siem(|_, _| Ok(status(401)));
-        let result = send_in_batches(&refused, &events(8), &NO_DELAYS).await;
+        let result = send(&refused, 8).await;
         assert_eq!((result.processed, result.failure.as_str()), (0, "HTTP 401"));
         assert_eq!(refused.posted.lock().len(), 1);
     }
@@ -520,17 +638,16 @@ mod tests {
         let siem = siem(|posted, _| {
             Ok(match posted {
                 1 => BatchOutcome {
-                    rejected: [0].into(),
-                    rejection_reason: "mapping".to_string(),
+                    refused: [(0, "mapping".to_string())].into(),
                     retry: [2, 3].into(),
                     ..status(200)
                 },
                 _ => status(200),
             })
         });
-        let result = send_in_batches(&siem, &events(4), &NO_DELAYS).await;
-        assert_eq!((result.processed, result.sent, result.rejected), (4, 3, 1));
-        assert_eq!(result.rejection_reason, "mapping");
+        let result = send(&siem, 4).await;
+        assert_eq!((result.processed, result.sent), (4, 3));
+        assert_eq!(result.refused, [refusal(0, "mapping")]);
         assert_eq!(
             *siem.posted.lock(),
             [vec!["0", "1", "2", "3"], vec!["2", "3"]]
@@ -545,9 +662,31 @@ mod tests {
                 ..status(200)
             })
         });
-        let result = send_in_batches(&siem, &events(4), &NO_DELAYS).await;
+        let result = send(&siem, 4).await;
         assert_eq!((result.processed, result.sent), (2, 2));
         assert_eq!(result.failure, "HTTP 429");
+    }
+
+    /// An answer that is about the key or the place events are sent to stops the send at the event
+    /// it came for, and what the SIEM asked for again before that is still sent again.
+    #[tokio::test]
+    async fn an_answer_no_event_would_change_stops_the_send_where_it_came() {
+        let siem = siem(|posted, _| {
+            Ok(match posted {
+                1 => BatchOutcome {
+                    refused: [(0, "mapping".to_string())].into(),
+                    retry: [1, 3].into(),
+                    shut_at: Some((2, "closed".to_string())),
+                    ..status(200)
+                },
+                _ => status(200),
+            })
+        });
+        let result = send(&siem, 8).await;
+        assert_eq!((result.processed, result.sent), (2, 1));
+        assert_eq!(result.refused, [refusal(0, "mapping")]);
+        assert_eq!(result.failure, "closed");
+        assert_eq!(*siem.posted.lock(), [vec!["0", "1", "2", "3"], vec!["1"]]);
     }
 
     #[test]

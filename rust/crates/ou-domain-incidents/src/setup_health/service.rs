@@ -262,6 +262,7 @@ fn table_of(kind: RecordKind) -> Option<&'static str> {
         RecordKind::DockerHost => "DockerHost",
         RecordKind::CloudConnection => "CloudConnection",
         RecordKind::SecurityEventConnection => "SecurityEventConnection",
+        RecordKind::SecurityEventDestination => "SecurityEventDestination",
         RecordKind::DataBiConnection => "DataBiConnection",
         _ => return None,
     })

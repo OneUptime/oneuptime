@@ -167,7 +167,10 @@ Klik op **Testgebeurtenis verzenden**: één informatieve gebeurtenis gaat met d
 :::
 
 - De **HEC-URL** moet `https` gebruiken, met een certificaat dat OneUptime vertrouwt: certificaatcontroles worden nooit overgeslagen.
-- Gebeurtenissen gaan in batches van maximaal 500. Een gebeurtenis die Splunk weigert, wordt weggelaten en genoemd in **Fout bekijken**, een drukke collector (`503`) wordt opnieuw geprobeerd, en een geweigerd token of een geweigerde index stopt het verzenden totdat je het oplost.
+- Gebeurtenissen gaan in batches van maximaal 500, en een drukke collector (`503`) wordt opnieuw geprobeerd.
+- Een gebeurtenis die Splunk weigert, wordt genoemd in **Fout bekijken**, en de **Status** staat op **Sommige gebeurtenissen niet verzonden**. OneUptime verzendt haar na vijf minuten opnieuw, daarna minder vaak, maximaal 7 dagen lang; er wachten maximaal 200 gebeurtenissen tegelijk.
+- Als Splunk niet antwoordt, of de instellingen of elke gebeurtenis weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Splunk antwoordde. Na een uur krijgen je Beveiligingsbeheerders, of je Projecteigenaren als die er niet zijn, een e-mail.
+- Wat meer dan een dag geleden is binnengekomen en nog niet verzonden kon worden, wordt niet meer verzonden. **Fout bekijken** zegt hoeveel gebeurtenissen dat waren en wanneer ze binnenkwamen.
 - Notable events die OneUptime uit Splunk heeft geïmporteerd, worden nooit naar Splunk teruggestuurd.
 
 ## Problemen oplossen
