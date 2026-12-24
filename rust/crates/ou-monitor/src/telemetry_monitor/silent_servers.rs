@@ -13,7 +13,9 @@ use super::{
 use crate::criteria::check_on;
 use crate::criteria_types::monitor_type;
 use crate::evaluator::PgMonitorEvaluator;
-use crate::heartbeat_state::{HeartbeatArrivalKind, MonitorHeartbeatState};
+use crate::heartbeat_state::{
+    HeartbeatArrivalKind, MonitorHeartbeatState, SERVER_REPORT_WRITE_EVERY_SECONDS,
+};
 use crate::incoming_jobs::MonitorIngestQueueSink;
 use crate::incoming_request::{iso_time, object_id_json};
 use crate::lock_renewal::LockLeaseRenewer;
@@ -35,7 +37,7 @@ use sqlx::{PgPool, Row};
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const JOB: &str = SERVER_MONITOR_CHECK_ONLINE_STATUS_JOB;
@@ -320,10 +322,16 @@ impl CheckServerOnlineStatusExecutor {
             .get_latest_arrivals(HeartbeatArrivalKind::ServerReport, &ids)
             .await;
         let latest = |server: &SilentServer| latest.get(&server.monitor_id).copied();
+        // The row says when the server last reported, or up to two minutes earlier. The reports
+        // since are forgotten with a restart, of this server or of its Valkey.
+        let unwritten = Duration::from_secs(SERVER_REPORT_WRITE_EVERY_SECONDS);
+        let may_have_reported_at = |server: &SilentServer| {
+            latest(server).or_else(|| server.received_at.map(|written| written + unwritten))
+        };
         let now = clock.now();
         let due = servers
             .iter()
-            .filter(|server| latest(server).is_none_or(|report| report <= silent_since))
+            .filter(|server| may_have_reported_at(server).is_none_or(|at| at <= silent_since))
             .map(|server| DueMonitor {
                 monitor_id: server.monitor_id,
                 project_id: server.project_id,

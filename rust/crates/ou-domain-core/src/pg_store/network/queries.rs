@@ -375,7 +375,6 @@ pub(super) fn device_of(row: &PgRow) -> Result<NetworkDeviceRecord, sqlx::Error>
         ip_address: text(row, "hostname")?,
         site_id: uuid_text(row, "siteId")?,
         status: status_of(row.try_get("isReachable")?).to_string(),
-        latency_ms: 0.0,
         neighbor_device_ids: row
             .try_get::<Vec<Uuid>, _>("neighborDeviceIds")?
             .iter()
@@ -635,56 +634,6 @@ pub(super) fn unknown_resource_type() -> DomainError {
     ))
 }
 
-/// Extracts `(responseTimeInMs, isOnline, monitoredAt)` from the latest entry in
-/// `MonitorProbe.lastMonitoringLog` JSONB (`#14156`).
-pub(super) fn extract_matrix_cell(
-    last_log: Option<&Value>,
-) -> (Option<f64>, Option<bool>, Option<String>) {
-    let Some(map) = last_log.and_then(Value::as_object) else {
-        return (None, None, None);
-    };
-    let mut best_ts = i64::MIN;
-    let mut best_rt: Option<f64> = None;
-    let mut best_online: Option<bool> = None;
-    let mut best_at: Option<String> = None;
-    for entry in map.values() {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let at_str = obj.get("monitoredAt").and_then(Value::as_str);
-        let ts = at_str
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.timestamp_millis())
-            .unwrap_or(0);
-        if ts >= best_ts {
-            best_ts = ts;
-            best_rt = obj
-                .get("responseTimeInMs")
-                .and_then(Value::as_f64)
-                .or_else(|| {
-                    obj.get("pingResponse")
-                        .and_then(Value::as_object)
-                        .and_then(|p| p.get("responseTimeInMs"))
-                        .and_then(Value::as_f64)
-                })
-                .or_else(|| {
-                    obj.get("websiteResponse")
-                        .and_then(Value::as_object)
-                        .and_then(|w| w.get("responseTimeInMs"))
-                        .and_then(Value::as_f64)
-                });
-            best_online = obj.get("isOnline").and_then(Value::as_bool).or_else(|| {
-                obj.get("pingResponse")
-                    .and_then(Value::as_object)
-                    .and_then(|p| p.get("isOnline"))
-                    .and_then(Value::as_bool)
-            });
-            best_at = at_str.map(str::to_string);
-        }
-    }
-    (best_rt, best_online, best_at)
-}
-
 /// The columns a host is linked by (Node's `CloudHostLinks` `HOST_SELECT`).
 pub(super) const HOST_LINK_COLUMNS: &str = r#""_id", COALESCE("name", "hostIdentifier", '')::text AS "name",
        COALESCE("hostIdentifier", '')::text AS "hostIdentifier",
@@ -906,40 +855,11 @@ pub(super) fn collect_host_attention_reasons(row: &PgRow) -> Result<Vec<String>,
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
-    use serde_json::json;
 
     #[tokio::test]
     async fn pg_store_network_queries_probe_metrics_and_host_attention_coverage_push(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // 1. extract_probe_metrics: pingResponse, websiteResponse, direct fields, non-object entry
-        let summary = json!({
-            "non_obj": "skip",
-            "p1": {
-                "monitoredAt": "2026-12-18T10:00:00Z",
-                "pingResponse": { "responseTimeInMs": 12.5, "isOnline": true }
-            },
-            "p2": {
-                "monitoredAt": "2026-12-18T10:05:00Z",
-                "websiteResponse": { "responseTimeInMs": 45.0 },
-                "isOnline": false
-            }
-        });
-        let (rt, online, at) = extract_matrix_cell(Some(&summary));
-        assert_eq!(rt, Some(45.0));
-        assert_eq!(online, Some(false));
-        assert_eq!(at.as_deref(), Some("2026-12-18T10:05:00Z"));
-        let ping_only = json!({
-            "p1": {
-                "monitoredAt": "2026-12-18T10:00:00Z",
-                "pingResponse": { "responseTimeInMs": 8.0, "isOnline": true }
-            }
-        });
-        assert_eq!(
-            extract_matrix_cell(Some(&ping_only)),
-            (Some(8.0), Some(true), Some("2026-12-18T10:00:00Z".into()))
-        );
-
-        // 2. Real PG: collect_host_attention_reasons hitting all 10 conditions + host/vm link loaders
+        // Real PG: collect_host_attention_reasons hitting all 10 conditions + host/vm link loaders
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };

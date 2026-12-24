@@ -38,6 +38,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{McpApiClient, McpApiResponse, PgMcpAuditStore};
+use ou_monitor::incoming_jobs::{queue_jobs_of_left_waiting, PgMonitorIngestQueueSink};
 use ou_notifications::router::EmailEventSecrets;
 use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
@@ -249,7 +250,7 @@ pub struct Started {
     log_levels: OnceCell<Arc<DynamicLogLevelController>>,
     /// Shared cache-generation Pub/Sub subscriber (`oneuptime:cache-generations:bump`, #14065).
     cache_generations_pubsub: OnceCell<()>,
-    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    /// What this process keeps of incoming requests (`#14207`).
     incoming_request_stores: OnceCell<ingest::IncomingRequestStores>,
 }
 
@@ -262,6 +263,7 @@ impl Composition {
         let hooked = self.database.config().hooks.table_names();
         tracing::info!(tables = ?hooked, "the models' hooks are registered");
         workers::ensure_queue(&self.datastores.postgres).await?;
+        self.datastores.take_over_kept_values().await;
         self.started
             .custom_roles_synced
             .get_or_init(|| async {
@@ -410,13 +412,7 @@ impl Composition {
                 }
             })
             .await?;
-        let incoming_request_stores = self
-            .started
-            .incoming_request_stores
-            .get_or_init(|| async {
-                ingest::IncomingRequestStores::for_datastores(&self.datastores)
-            })
-            .await;
+        let incoming_request_stores = self.incoming_request_stores().await;
         // What the models' hooks, the jobs and OneUptime AI reach: the same in every role, and in
         // place before a job runs.
         let shared = self
@@ -518,7 +514,7 @@ impl Composition {
             email_event_secrets,
             log_levels,
             migrations: self.migrations.as_ref(),
-            incoming_request_stores: Some(incoming_request_stores),
+            incoming_request_stores: Some(&incoming_request_stores),
         };
         let _mqtt_broker = self
             .started
@@ -543,12 +539,24 @@ impl Composition {
         log_level_controller(&self.config, &self.env)
     }
 
-    /// Shared incoming-request Valkey/in-memory stores (`#14207`).
+    /// What this process keeps of incoming requests (`#14207`). Requests an earlier one left
+    /// waiting get a job before the first new one is taken.
     pub(crate) async fn incoming_request_stores(&self) -> ingest::IncomingRequestStores {
         self.started
             .incoming_request_stores
             .get_or_init(|| async {
-                ingest::IncomingRequestStores::for_datastores(&self.datastores)
+                let stores = ingest::IncomingRequestStores::for_datastores(&self.datastores);
+                let pool = &self.datastores.postgres;
+                let queue = PgMonitorIngestQueueSink::new(pool.clone());
+                if let Err(error) =
+                    queue_jobs_of_left_waiting(&stores.pending, pool, &queue).await
+                {
+                    tracing::error!(
+                        %error,
+                        "Could not look for incoming requests that wait without a job. The next check of the heartbeats looks again."
+                    );
+                }
+                stores
             })
             .await
             .clone()

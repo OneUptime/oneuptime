@@ -412,21 +412,23 @@ async fn the_queues_services_use_are_found_made_and_seen_from_spans_and_broker_m
 
     let mut emails = row("emails", "rabbitmq", "broker-metrics");
     emails.broker_seen_at = Some(broker_at);
-    let invoices = row("invoices", "kafka", "traces");
-    let mut orders_topic = row("orders", "kafka", "traces");
-    orders_topic.broker_address = Some("kafka-1:9092".to_string());
     let mut orders_queue = row("orders", "activemq", "traces");
     orders_queue.broker_seen_at = Some(broker_at);
-    let mut refunds = row("refunds", "kafka", "traces");
+    // The spans say which broker a queue is on, also of one that had a row without it.
+    let on_kafka = |destination, source| Row {
+        broker_address: Some("kafka-1:9092".to_string()),
+        ..row(destination, "kafka", source)
+    };
+    let mut refunds = on_kafka("refunds", "traces");
     refunds.archived = true;
     assert_eq!(
         rows(&pool, project).await?,
         vec![
             emails,
-            invoices,
+            on_kafka("invoices", "traces"),
             orders_queue,
-            orders_topic,
-            row("payments", "kafka", "manual"),
+            on_kafka("orders", "traces"),
+            on_kafka("payments", "manual"),
             refunds,
         ]
     );

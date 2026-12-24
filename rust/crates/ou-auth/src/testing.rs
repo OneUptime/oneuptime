@@ -22,12 +22,13 @@ use crate::pg_store::PgIdentityStore;
 use crate::saml::SsoTeamMembershipOutcome;
 use crate::server_sending::ServerEmailConfig;
 use crate::store::{
-    CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
-    GlobalAuthSettings, IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
-    PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord,
-    PrivateSsoBinding, PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig,
-    SamlSessionSignIn, SessionRenewal, SessionTimes, SignUpInvitationDetails, SsoDomainRecord,
-    TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject, BACKUP_CODES_UNCOUNTED,
+    ConfirmedEmailChange, CreateSessionInput, DiscoveredProtocol, DiscoveredProvider,
+    EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InMemoryIdentityStore,
+    InvitationRecord, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
+    PrivateResourceKind, PrivateSessionRecord, PrivateSsoBinding, PrivateUserRecord,
+    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
+    SessionTimes, SignUpInvitationDetails, SsoDomainRecord, TotpAuthenticatorRecord, UserRecord,
+    UserSessionRecord, UserSsoProject, BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
@@ -627,7 +628,7 @@ impl IdentityStore for TwinStore {
         &self,
         user_id: &str,
         new_email: &str,
-    ) -> Result<Option<(String, UserRecord)>, AuthError> {
+    ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
         self.ready()
             .await?
             .confirm_user_email_change(user_id, new_email)

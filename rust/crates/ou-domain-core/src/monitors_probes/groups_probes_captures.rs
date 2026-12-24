@@ -1,6 +1,8 @@
 //! MonitorGroupAPI, ProbeAPI, and PacketCaptureAPI handlers.
 
 use super::*;
+use ou_base_api::wire_response::encode_row_for_wire;
+use ou_db_pg::FindBy;
 
 // ============================================================================
 // MonitorGroupAPI Handlers
@@ -115,14 +117,7 @@ pub(super) async fn monitor_group_timeline(
     } else {
         parse_json_object(&body)?
     };
-    let props = authenticate(
-        &state,
-        &headers,
-        HashMap::new(),
-        qp.clone(),
-        Some(payload.clone()),
-    )
-    .await?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), Some(payload)).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let monitors: Vec<MonitorRecord> =
@@ -131,31 +126,120 @@ pub(super) async fn monitor_group_timeline(
             .into_iter()
             .filter(|m| !m.is_archived)
             .collect();
-    let skip = payload
-        .get("skip")
-        .and_then(Value::as_u64)
-        .or_else(|| qp.get("skip").and_then(|s| s.parse::<u64>().ok()))
-        .unwrap_or(0) as usize;
-    let limit = payload
-        .get("limit")
-        .and_then(Value::as_u64)
-        .or_else(|| qp.get("limit").and_then(|s| s.parse::<u64>().ok()))
-        .unwrap_or(100)
-        .min(500) as usize;
-    let mut all_rows = Vec::new();
-    for m in monitors {
-        let mut rows = state.store.list_monitor_timeline(&m.id).await?;
-        all_rows.append(&mut rows);
-    }
-    all_rows.sort_by_key(|r| r.starts_at_ms);
-    let count = all_rows.len();
-    let page: Vec<MonitorStatusTimelineRow> = all_rows.into_iter().skip(skip).take(limit).collect();
+    let events = status_events(&state, &project_id, &monitors).await?;
+    // Every event is served, whatever these two say (Node's `Response.sendJsonArrayResponse`).
+    let of_query = |name: &str| qp.get(name).and_then(|number| number.parse::<u64>().ok());
     Ok(Json(json!({
-        "data": page,
-        "count": count,
-        "skip": skip,
-        "limit": limit,
+        "count": events.len(),
+        "data": events,
+        "skip": of_query("skip").unwrap_or(0),
+        "limit": of_query("limit").unwrap_or(10),
     })))
+}
+
+/// The status events of `monitors` that touch the last 90 days, oldest first, as the API's list of
+/// `MonitorStatusTimeline` answers them (Node's `MonitorGroupService.getStatusTimeline`).
+async fn status_events(
+    state: &CoreDomainState,
+    project_id: &str,
+    monitors: &[MonitorRecord],
+) -> Result<Vec<Value>, DomainError> {
+    let table = find_table("MonitorStatusTimeline").ok_or_else(|| {
+        DomainError::Internal("MonitorStatusTimeline table missing from schema.".to_string())
+    })?;
+    let now = DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+    let from = now - chrono::Duration::days(90);
+    let Some(pool) = state.store.pg_pool() else {
+        let rows = status_events_in_memory(state, project_id, monitors, from).await?;
+        let rows = rows.into_iter();
+        return Ok(rows
+            .map(|row| encode_row_for_wire(table, row).into())
+            .collect());
+    };
+    if monitors.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<&str> = monitors.iter().map(|monitor| monitor.id.as_str()).collect();
+    let query = Map::from_iter([
+        (
+            "monitorId".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        ),
+        (
+            "startsAt".to_string(),
+            json!({ "_type": "LessThanOrEqual", "value": now }),
+        ),
+        (
+            "endsAt".to_string(),
+            json!({ "_type": "GreaterThanOrNull", "value": from }),
+        ),
+    ]);
+    let status = json!({
+        "_id": true, "name": true, "color": true, "isOperationalState": true, "priority": true,
+    });
+    let mut find_by = FindBy::new(query, InteractionProps::root());
+    find_by.select = Some(Map::from_iter([
+        ("_id".to_string(), json!(true)),
+        ("createdAt".to_string(), json!(true)),
+        ("monitorId".to_string(), json!(true)),
+        ("startsAt".to_string(), json!(true)),
+        ("endsAt".to_string(), json!(true)),
+        ("isMonitoringOff".to_string(), json!(true)),
+        ("monitorStatus".to_string(), status),
+    ]));
+    find_by.sort = Some(Map::from_iter([("startsAt".to_string(), json!("ASC"))]));
+    let service = pg_service_for_monitors(state, pool);
+    let rows = service.find_with(table, find_by).await?.rows.into_iter();
+    Ok(rows
+        .map(|row| encode_row_for_wire(table, row).into())
+        .collect())
+}
+
+/// What [`status_events`] reads, of a store without PostgreSQL.
+async fn status_events_in_memory(
+    state: &CoreDomainState,
+    project_id: &str,
+    monitors: &[MonitorRecord],
+    from: DateTime<Utc>,
+) -> Result<Vec<Map<String, Value>>, DomainError> {
+    let statuses = state.store.list_monitor_statuses(project_id).await?;
+    let mut events = Vec::new();
+    for monitor in monitors {
+        let mut rows = state.store.list_monitor_timeline(&monitor.id).await?;
+        rows.retain(|row| {
+            let is_over = |ends_at: i64| ends_at < from.timestamp_millis();
+            row.starts_at_ms <= state.now_ms() && !row.ends_at_ms.is_some_and(is_over)
+        });
+        events.append(&mut rows);
+    }
+    events.sort_by_key(|row| row.starts_at_ms);
+    let moment = |ms: i64| json!(DateTime::from_timestamp_millis(ms));
+    Ok(events
+        .into_iter()
+        .map(|row| {
+            let status = statuses
+                .iter()
+                .find(|status| status.id.eq_ignore_ascii_case(&row.monitor_status_id))
+                .map(|status| {
+                    json!({
+                        "_id": status.id,
+                        "name": status.name,
+                        "color": status.color,
+                        "isOperationalState": status.is_operational_state,
+                        "priority": status.priority,
+                    })
+                });
+            Map::from_iter([
+                ("_id".to_string(), json!(row.id)),
+                ("createdAt".to_string(), moment(row.starts_at_ms)),
+                ("monitorId".to_string(), json!(row.monitor_id)),
+                ("startsAt".to_string(), moment(row.starts_at_ms)),
+                ("endsAt".to_string(), json!(row.ends_at_ms.map(moment))),
+                ("isMonitoringOff".to_string(), json!(row.is_monitoring_off)),
+                ("monitorStatus".to_string(), json!(status)),
+            ])
+        })
+        .collect())
 }
 
 pub(super) async fn monitor_group_monitoring_summary(
@@ -437,31 +521,17 @@ pub(super) async fn monitor_group_uptime_summary(
         &MONITOR_STATUS_TIMELINE,
         READ_GROUP_HISTORY_REFUSED_MESSAGE,
     )?;
-    let (tz, tz_name) = parse_iana_timezone(qp.get("timezone").map(String::as_str))?;
-    let monitors: Vec<MonitorRecord> =
-        require_monitor_group_monitors(&state, &props, &project_id, &gid)
-            .await?
-            .into_iter()
-            .filter(|m| !m.is_archived)
-            .collect();
-    let statuses = state.store.list_monitor_statuses(&project_id).await?;
-    let mut timelines = Vec::with_capacity(monitors.len());
-    for m in monitors {
-        timelines.push(state.store.list_monitor_timeline(&m.id).await?);
-    }
-    let operational_status_ids: HashSet<String> = statuses
-        .iter()
-        .filter(|s| s.is_operational_state)
-        .map(|s| s.id.to_ascii_lowercase())
+    let zone = parse_iana_timezone(qp.get("timezone").map(String::as_str))?;
+    let monitors: Vec<String> = require_monitor_group_monitors(&state, &props, &project_id, &gid)
+        .await?
+        .into_iter()
+        .filter(|m| !m.is_archived)
+        .map(|m| m.id)
         .collect();
-    let summary = build_group_uptime_summary(
-        &gid,
-        tz,
-        &tz_name,
-        state.now_ms(),
-        &timelines,
-        &operational_status_ids,
-    );
+    let history = Span::history(state.now_ms(), zone);
+    let periods = state.store.list_status_periods(&monitors, history).await?;
+    let statuses = state.store.list_monitor_statuses(&project_id).await?;
+    let summary = group_summary(&gid, zone, history, &periods, &statuses);
     Ok(no_cache_json(summary))
 }
 

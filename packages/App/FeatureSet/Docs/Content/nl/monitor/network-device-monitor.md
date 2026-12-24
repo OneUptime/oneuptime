@@ -984,7 +984,7 @@ Met hostnetwerk, dat elke opzet op de pagina [Aangepaste sondes](/docs/probe/cus
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
-Buiten Docker heeft een poort onder 1024 verhoogde rechten nodig: draai de sonde daarmee, of zet `PROBE_SNMP_TRAP_RECEIVER_PORT` op een poort boven 1024 en stuur de traps van je apparaten daarheen. Een mislukte bind wordt gelogd en heeft nooit invloed op het pollen.
+Buiten Docker heeft een poort onder 1024 verhoogde rechten nodig: draai de sonde daarmee, of zet `PROBE_SNMP_TRAP_RECEIVER_PORT` op een poort boven 1024 en stuur de traps van je apparaten daarheen. Een mislukte bind wordt gelogd en heeft nooit invloed op het pollen. De pagina van de sonde noemt een poort die ze niet kan openen, en de sonde probeert het elke 30 seconden opnieuw.
 
 `probe-1`, de sonde die een zelf gehoste OneUptime met Docker Compose draait, gebruikt het eigen netwerk van de server en heeft geen rechten voor poort 162. Stel `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env` in, voer `npm start` uit, en stuur de traps van je apparaten naar poort 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` zet haar trap-ontvanger uit.
 
@@ -1300,7 +1300,7 @@ Als de apparaten er allemaal zijn maar de monitors niet: apparaten en monitors z
 :::details Traps komen niet aan
 - Publiceer en sta UDP 162 toe tot aan de sonde, of de poort in `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Controleer of de hostnaam van het apparaat, of een van zijn **Overige adressen**, het adres is waarvandaan het traps stuurt: zo worden traps aan apparaten gekoppeld.
-- Controleer de logs van de sonde op bindfouten: de poort al in gebruik, of geen rechten voor een poort onder 1024.
+- Controleer de pagina en de logs van de sonde op bindfouten: de poort al in gebruik, of geen rechten voor een poort onder 1024.
 :::
 
 :::details SNMPv3-traps worden geweigerd

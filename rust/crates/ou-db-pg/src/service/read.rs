@@ -854,7 +854,7 @@ impl PgService {
     /// The count `count_by`, as the table's hooks leave it (`ModelHooks::on_before_count`): run
     /// with `ignore_hooks` too, as a Node service's own `countBy` runs for every count, but for
     /// no caller a read refuses whatever it asks.
-    async fn count_as_hooks_leave_it(
+    pub(super) async fn count_as_hooks_leave_it(
         &self,
         table: &'static PgTableDescriptor,
         count_by: CountBy,

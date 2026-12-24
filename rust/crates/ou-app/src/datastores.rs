@@ -22,17 +22,25 @@ use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, DistributedLock,
     FailedSignInBound, FailedSignInCount, LocalCacheBackend, LockLease, LockWhileAwayToo,
-    PacedAttempt, PubSubBackend, PubSubEvent, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
+    PacedAttempt, PubSubBackend, PubSubEvent, ServerCache, ValkeyCacheBackend, ValkeyTimeouts,
+    ValkeyTls,
 };
 use ou_config::{
     ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, PostgresSessionSettings,
     PostgresSettings,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
+use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::{PgPoolWaiters, ReadReplicaStats, ReplicaReads};
+use ou_domain_incidents::policy_runs::in_flight::{
+    LEVELS_IN_FLIGHT_NAMESPACE, MOVE_ONS_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_NAMESPACE,
+    STARTED_FEEDS_PENDING_NAMESPACE,
+};
 use ou_http_kit::process_extra_certificates_pem;
+use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
 use ou_runtime::app_metrics::database::{observe_postgres_pools, DbPoolRole};
+use ou_telemetry::openstack_log_defaults;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -49,6 +57,19 @@ pub const CLICKHOUSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Default maximum entry capacity of the in-process cache in single-node mode.
 pub const LOCAL_CACHE_CAPACITY: u64 = 100_000;
+
+/// What a server without Valkey keeps in PostgreSQL and not in its memory, by the namespace of its
+/// keys: what the next server needs to finish the pages this one is killed in the middle of
+/// (#17552), and which projects were given OpenStack's log filters, so that nobody who deleted
+/// them gets them back (#17567).
+const KEPT_IN_POSTGRES: &[&str] = &[
+    LEVELS_IN_FLIGHT_NAMESPACE,
+    MOVE_ONS_IN_FLIGHT_NAMESPACE,
+    PAGES_AGAIN_IN_FLIGHT_NAMESPACE,
+    STARTED_FEEDS_PENDING_NAMESPACE,
+    ON_CALL_RULE_CLAIM_CACHE_NAMESPACE,
+    openstack_log_defaults::CACHE_NAMESPACE,
+];
 
 /// Unified cache, atomic counter, distributed lock, and pub/sub backend active
 /// for this process: Valkey in multi-replica HA mode (`VALKEY_HOST` / `REDIS_HOST`),
@@ -92,6 +113,13 @@ impl CacheBackend for AppCache {
         match self {
             Self::Valkey(v) => v.delete(key).await,
             Self::Local(l) => l.delete(key).await,
+        }
+    }
+
+    async fn keys_starting_with(&self, prefix: &str) -> Result<Vec<String>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.keys_starting_with(prefix).await,
+            Self::Local(l) => l.keys_starting_with(prefix).await,
         }
     }
 
@@ -421,7 +449,14 @@ impl Datastores {
                     max_capacity,
                     "running in single-node in-process cache/pubsub mode (zero Valkey: VALKEY_HOST/REDIS_HOST unset)"
                 );
-                (None, Arc::new(LocalCacheBackend::new(max_capacity)))
+                let kept = Arc::new(PgKeptValues::new(postgres.clone()));
+                (
+                    None,
+                    Arc::new(
+                        LocalCacheBackend::in_place_of_valkey(max_capacity)
+                            .keeping_in(kept, KEPT_IN_POSTGRES),
+                    ),
+                )
             }
             CacheMode::Valkey { url, tls } => (
                 Some(Arc::new(
@@ -443,11 +478,41 @@ impl Datastores {
         })
     }
 
+    /// Goes on in a Valkey with what the server kept in PostgreSQL before it was given one
+    /// (#17552). What cannot be handed over is tried again at the next start.
+    pub async fn take_over_kept_values(&self) {
+        let Some(valkey) = &self.cache else {
+            return;
+        };
+        let kept = PgKeptValues::new(self.postgres.clone());
+        match kept.hand_over_to(valkey.as_ref()).await {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(
+                count,
+                "Valkey has what this server kept in PostgreSQL while it had none"
+            ),
+            Err(error) => tracing::error!(
+                %error,
+                "Could not hand over to Valkey what this server kept in PostgreSQL while it had none, so a page that was cut short may not be finished"
+            ),
+        }
+    }
+
     /// How this process shares its PostgreSQL pool between its queue jobs, the
     /// probes' requests for work and everything else (#14723).
     pub fn connection_shares(&self, env: &EnvSource) -> ConnectionShares {
         let pool_size = self.postgres.options().get_max_connections();
         ConnectionShares::from_env(env, pool_size, &mut Vec::new())
+    }
+
+    /// The server's cache, whichever it is: Valkey when one is configured, otherwise the
+    /// process's own [`LocalCacheBackend`]. What a part of the server keeps for a while, counts,
+    /// locks or tells other parts goes here, so that it works without Valkey too (#17502).
+    pub fn server_cache(&self) -> Arc<dyn ServerCache> {
+        match &self.cache {
+            Some(valkey) => Arc::clone(valkey) as Arc<dyn ServerCache>,
+            None => Arc::clone(&self.local_cache) as Arc<dyn ServerCache>,
+        }
     }
 
     /// Unified cache/lock/pubsub handle: Valkey when configured, otherwise
@@ -572,6 +637,8 @@ pub fn blob_store_with_fallbacks(
 /// The options of the server's own pool: at most `pool_size` connections,
 /// waiting `DATABASE_CONNECTION_TIMEOUT_MS` for one, and keeping them as
 /// `session` says (`DATABASE_IDLE_TIMEOUT_MS`, `DATABASE_CONNECTION_MAX_LIFETIME_MS`).
+/// Every statement on it is given up when PostgreSQL does not answer it within
+/// `DATABASE_QUERY_TIMEOUT_MS` (#17633).
 pub fn server_pool_options(
     pool_size: u32,
     settings: &PostgresSettings,
@@ -579,7 +646,8 @@ pub fn server_pool_options(
 ) -> PgPoolOptions {
     let pool = PgPoolOptions::new()
         .max_connections(pool_size)
-        .acquire_timeout(Duration::from_millis(settings.connect_timeout_ms.max(1)));
+        .acquire_timeout(Duration::from_millis(settings.connect_timeout_ms.max(1)))
+        .answer_within(session.query_timeout());
     ou_db_pg::session::with_pool_timings(pool, session)
 }
 

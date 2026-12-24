@@ -171,7 +171,7 @@ pub(crate) fn not_reached(system: &str, code: &str, time: Duration) -> String {
 /// Why `system` refused a message sent to `webhook_url`: its own reason, as Node reads one out
 /// of an answer (`HTTPErrorResponse.message`), or that it gave none.
 pub(crate) fn refused(system: &str, status: u16, body: &[u8], webhook_url: &Url) -> String {
-    let said = refusal_message(&read_answer(body));
+    let said = read_answer(body).map_or_else(|_| String::new(), |body| refusal_message(&body));
     // A web page is no reason: it comes from something in between, and says so at length.
     let reason = if said.trim_start().starts_with('<') {
         String::new()

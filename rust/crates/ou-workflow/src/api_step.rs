@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_config::{TextRoom, TextTooLong};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
     header_texts, BoundedResponse, PinnedRequest, RetryConfig, StepCertificateCheck, StepFailure,
@@ -69,6 +70,12 @@ const MAX_ID_LENGTH: usize = 200;
 const ALLOW_SELF_SIGNED_CERTIFICATES_ARG: &str = "allow-self-signed-certificates";
 const CA_CERTIFICATE_ARG: &str = "ca-certificate";
 const CA_CERTIFICATE_MAX_UTF16_LEN: usize = 64 * 1024;
+
+/// How much memory the values of an answer may take, in MB. Ten megabytes of ordinary records
+/// take a hundred, as many of nearly empty ones nine hundred.
+const ANSWER_VALUES_MB: usize = 256;
+/// What a character takes as a field of its own ([`deserialize_item`]).
+const CHARACTER_BYTES: usize = 128;
 
 const MAX_RETRY_COUNT: f64 = 5.0;
 const DEFAULT_RETRY_DELAY_MS: u64 = 1_000;
@@ -791,7 +798,12 @@ fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
         Err(error) => return ComponentRunOutcome::ok("error", json!({ "error": error })),
     };
     let status = answer.status.as_u16();
-    let body = read_answer(&answer.body);
+    let Ok(body) = read_answer(&answer.body) else {
+        let error = format!(
+            "The values of the answer take more than {ANSWER_VALUES_MB}\u{a0}MB of memory, so it was not read."
+        );
+        return ComponentRunOutcome::ok("error", json!({ "error": error }));
+    };
     let headers: Map<String, Value> = header_texts(&answer.headers)
         .map(|(name, value)| (name, Value::String(value)))
         .collect();
@@ -827,22 +839,31 @@ fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
 /// byte order mark taken off, as JSON when it is JSON; then text becomes
 /// `{"data": text}`, a list (or a page of one) its items as objects, an
 /// object itself, and anything else `{}`.
-pub(crate) fn read_answer(bytes: &[u8]) -> Value {
+///
+/// # Errors
+/// When its values take more memory than a step may give them.
+pub(crate) fn read_answer(bytes: &[u8]) -> Result<Value, TextTooLong> {
+    let room = TextRoom::of_megabytes(ANSWER_VALUES_MB);
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    room.take_value_of(text)?;
     let parsed = if text.is_empty() {
         None
     } else {
         serde_json::from_str::<Value>(text).ok()
     };
+    let list = |items: &[Value]| {
+        let items = items.iter().map(|item| deserialize_item(item, &room));
+        items.collect::<Result<_, _>>().map(Value::Array)
+    };
     match parsed.unwrap_or_else(|| Value::String(text.to_string())) {
-        Value::String(text) => json!({ "data": text }),
-        Value::Array(items) => Value::Array(items.iter().map(deserialize_item).collect()),
+        Value::String(text) => Ok(json!({ "data": text })),
+        Value::Array(items) => list(&items),
         Value::Object(object) => match list_items(&object) {
-            Some(items) => Value::Array(items.iter().map(deserialize_item).collect()),
-            None => Value::Object(deserialize_object(&object, false)),
+            Some(items) => list(items),
+            None => Ok(Value::Object(deserialize_object(&object, false))),
         },
-        _ => json!({}),
+        _ => Ok(json!({})),
     }
 }
 
@@ -858,22 +879,23 @@ fn list_items(object: &Map<String, Value>) -> Option<&Vec<Value>> {
 
 /// `deserializeArray`'s item: `deserializeObject` of whatever it is - a
 /// text or a list by its indexes, a number, true, false or null as `{}`.
-fn deserialize_item(item: &Value) -> Value {
-    let fields: Map<String, Value> = match item {
-        Value::Object(object) => object.clone(),
-        Value::String(text) => text
-            .chars()
-            .enumerate()
-            .map(|(index, c)| (index.to_string(), Value::String(c.to_string())))
-            .collect(),
+fn deserialize_item(item: &Value, room: &TextRoom) -> Result<Value, TextTooLong> {
+    Ok(Value::Object(match item {
+        Value::Object(object) => deserialize_object(object, false),
+        Value::String(text) => {
+            room.take(text.len().saturating_mul(CHARACTER_BYTES))?;
+            text.chars()
+                .enumerate()
+                .map(|(index, c)| (index.to_string(), Value::String(c.to_string())))
+                .collect()
+        }
         Value::Array(items) => items
             .iter()
             .enumerate()
-            .map(|(index, item)| (index.to_string(), item.clone()))
+            .map(|(index, item)| (index.to_string(), deserialize_value(item)))
             .collect(),
         _ => Map::new(),
-    };
-    Value::Object(deserialize_object(&fields, false))
+    }))
 }
 
 /// `deserializeObject`: every field copied but `__proto__`, which is kept
@@ -1070,6 +1092,12 @@ mod tests {
         answer(StatusCode::OK, Some("text/plain"), body)
     }
 
+    /// `/records`: less than a step reads, of values that take more memory than they may.
+    async fn records() -> Response {
+        let body = format!("[{}]", vec![r#"{"a":1}"#; 500_000].join(","));
+        answer(StatusCode::OK, Some("application/json"), body)
+    }
+
     /// A local server, reached as `TEST_HOST`; its address.
     async fn serve() -> std::io::Result<String> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -1079,6 +1107,7 @@ mod tests {
             .route("/reply", any(reply))
             .route("/flaky/{key}", any(flaky))
             .route("/big", any(big))
+            .route("/records", any(records))
             .with_state(Tries::default());
         tokio::spawn(axum::serve(listener, app).into_future());
         Ok(format!("http://{TEST_HOST}:{port}"))
@@ -2041,6 +2070,17 @@ mod tests {
                 "HTTP GET request failed ({too_large}). Retrying (1/1) in 2ms."
             )]
         );
+        // Nor one whose values take too much memory, which the server would only send again.
+        let mut harness = StepHarness::new();
+        let args =
+            json!({ "url": format!("{base}/records"), "retry-count": 1, "retry-delay-ms": 2 });
+        let (port, values) = seen(run(&mut harness, "api-get", args).await?);
+        let too_many =
+            "The values of the answer take more than 256\u{a0}MB of memory, so it was not read.";
+        assert_eq!(
+            (port.as_str(), values, harness.logs),
+            ("error", json!({ "error": too_many }), vec![])
+        );
 
         // A server that is not there: the request fails, and with too little
         // time left it is not tried again.
@@ -2090,6 +2130,16 @@ mod tests {
             assert!(!told.contains("a-token"), "{told}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_answer_whose_values_take_too_much_memory_is_not_read() {
+        let text = json!(["x".repeat(3 << 20)]).to_string();
+        let page = format!(r#"{{"data":{text},"count":1,"skip":0,"limit":1}}"#);
+        let records = format!("[{}]", vec![r#"{"a":1}"#; 500_000].join(","));
+        for answer in [text, page, records] {
+            assert!(read_answer(answer.as_bytes()).is_err(), "{}", &answer[..20]);
+        }
     }
 
     #[test]

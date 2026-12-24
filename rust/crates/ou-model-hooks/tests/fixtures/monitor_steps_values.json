@@ -1,0 +1,3536 @@
+{
+  "read": {
+    "checkOn": {
+      "Response Time (in ms)": [
+        "Response Time (in ms)",
+        "response time (in ms)",
+        "ResponseTime(inms)",
+        "RESPONSE_TIME_(IN_MS)",
+        "  Response-Time-(in-ms)\t"
+      ],
+      "Packet Loss (in %)": [
+        "Packet Loss (in %)",
+        "packet loss (in %)",
+        "PacketLoss(in%)",
+        "PACKET_LOSS_(IN_%)",
+        "  Packet-Loss-(in-%)\t"
+      ],
+      "Jitter (in ms)": [
+        "Jitter (in ms)",
+        "jitter (in ms)",
+        "Jitter(inms)",
+        "JITTER_(IN_MS)",
+        "  Jitter-(in-ms)\t"
+      ],
+      "Port DNS Lookup Time (in ms)": [
+        "Port DNS Lookup Time (in ms)",
+        "port dns lookup time (in ms)",
+        "PortDNSLookupTime(inms)",
+        "PORT_DNS_LOOKUP_TIME_(IN_MS)",
+        "  Port-DNS-Lookup-Time-(in-ms)\t"
+      ],
+      "Port TCP Connect Time (in ms)": [
+        "Port TCP Connect Time (in ms)",
+        "port tcp connect time (in ms)",
+        "PortTCPConnectTime(inms)",
+        "PORT_TCP_CONNECT_TIME_(IN_MS)",
+        "  Port-TCP-Connect-Time-(in-ms)\t"
+      ],
+      "Response Status Code": [
+        "Response Status Code",
+        "response status code",
+        "ResponseStatusCode",
+        "RESPONSE_STATUS_CODE",
+        "  Response-Status-Code\t"
+      ],
+      "Response Header": [
+        "Response Header",
+        "response header",
+        "ResponseHeader",
+        "RESPONSE_HEADER",
+        "  Response-Header\t"
+      ],
+      "Response Header Value": [
+        "Response Header Value",
+        "response header value",
+        "ResponseHeaderValue",
+        "RESPONSE_HEADER_VALUE",
+        "  Response-Header-Value\t"
+      ],
+      "Response Body": [
+        "Response Body",
+        "response body",
+        "ResponseBody",
+        "RESPONSE_BODY",
+        "  Response-Body\t"
+      ],
+      "Is Online": [
+        "Is Online",
+        "is online",
+        "IsOnline",
+        "IS_ONLINE",
+        "  Is-Online\t"
+      ],
+      "Incoming Request": [
+        "Incoming Request",
+        "incoming request",
+        "IncomingRequest",
+        "INCOMING_REQUEST",
+        "  Incoming-Request\t"
+      ],
+      "Server Process Name": [
+        "Server Process Name",
+        "server process name",
+        "ServerProcessName",
+        "SERVER_PROCESS_NAME",
+        "  Server-Process-Name\t"
+      ],
+      "Server Process Command": [
+        "Server Process Command",
+        "server process command",
+        "ServerProcessCommand",
+        "SERVER_PROCESS_COMMAND",
+        "  Server-Process-Command\t"
+      ],
+      "Server Process PID": [
+        "Server Process PID",
+        "server process pid",
+        "ServerProcessPID",
+        "SERVER_PROCESS_PID",
+        "  Server-Process-PID\t"
+      ],
+      "Request Body": [
+        "Request Body",
+        "request body",
+        "RequestBody",
+        "REQUEST_BODY",
+        "  Request-Body\t"
+      ],
+      "Request Header": [
+        "Request Header",
+        "request header",
+        "RequestHeader",
+        "REQUEST_HEADER",
+        "  Request-Header\t"
+      ],
+      "Request Header Value": [
+        "Request Header Value",
+        "request header value",
+        "RequestHeaderValue",
+        "REQUEST_HEADER_VALUE",
+        "  Request-Header-Value\t"
+      ],
+      "JavaScript Expression": [
+        "JavaScript Expression",
+        "javascript expression",
+        "JavaScriptExpression",
+        "JAVASCRIPT_EXPRESSION",
+        "  JavaScript-Expression\t"
+      ],
+      "Disk Usage (in %)": [
+        "Disk Usage (in %)",
+        "disk usage (in %)",
+        "DiskUsage(in%)",
+        "DISK_USAGE_(IN_%)",
+        "  Disk-Usage-(in-%)\t"
+      ],
+      "CPU Usage (in %)": [
+        "CPU Usage (in %)",
+        "cpu usage (in %)",
+        "CPUUsage(in%)",
+        "CPU_USAGE_(IN_%)",
+        "  CPU-Usage-(in-%)\t"
+      ],
+      "Memory Usage (in %)": [
+        "Memory Usage (in %)",
+        "memory usage (in %)",
+        "MemoryUsage(in%)",
+        "MEMORY_USAGE_(IN_%)",
+        "  Memory-Usage-(in-%)\t"
+      ],
+      "Load Average (1 minute)": [
+        "Load Average (1 minute)",
+        "load average (1 minute)",
+        "LoadAverage(1minute)",
+        "LOAD_AVERAGE_(1_MINUTE)",
+        "  Load-Average-(1-minute)\t"
+      ],
+      "Load Average (5 minute)": [
+        "Load Average (5 minute)",
+        "load average (5 minute)",
+        "LoadAverage(5minute)",
+        "LOAD_AVERAGE_(5_MINUTE)",
+        "  Load-Average-(5-minute)\t"
+      ],
+      "Load Average (15 minute)": [
+        "Load Average (15 minute)",
+        "load average (15 minute)",
+        "LoadAverage(15minute)",
+        "LOAD_AVERAGE_(15_MINUTE)",
+        "  Load-Average-(15-minute)\t"
+      ],
+      "Swap Usage (in %)": [
+        "Swap Usage (in %)",
+        "swap usage (in %)",
+        "SwapUsage(in%)",
+        "SWAP_USAGE_(IN_%)",
+        "  Swap-Usage-(in-%)\t"
+      ],
+      "CPU IO Wait (in %)": [
+        "CPU IO Wait (in %)",
+        "cpu io wait (in %)",
+        "CPUIOWait(in%)",
+        "CPU_IO_WAIT_(IN_%)",
+        "  CPU-IO-Wait-(in-%)\t"
+      ],
+      "Expires In Hours": [
+        "Expires In Hours",
+        "expires in hours",
+        "ExpiresInHours",
+        "EXPIRES_IN_HOURS",
+        "  Expires-In-Hours\t"
+      ],
+      "Expires In Days": [
+        "Expires In Days",
+        "expires in days",
+        "ExpiresInDays",
+        "EXPIRES_IN_DAYS",
+        "  Expires-In-Days\t"
+      ],
+      "Is Self Signed Certificate": [
+        "Is Self Signed Certificate",
+        "is self signed certificate",
+        "IsSelfSignedCertificate",
+        "IS_SELF_SIGNED_CERTIFICATE",
+        "  Is-Self-Signed-Certificate\t"
+      ],
+      "Is Expired Certificate": [
+        "Is Expired Certificate",
+        "is expired certificate",
+        "IsExpiredCertificate",
+        "IS_EXPIRED_CERTIFICATE",
+        "  Is-Expired-Certificate\t"
+      ],
+      "Is Valid Certificate": [
+        "Is Valid Certificate",
+        "is valid certificate",
+        "IsValidCertificate",
+        "IS_VALID_CERTIFICATE",
+        "  Is-Valid-Certificate\t"
+      ],
+      "Is Not A Valid Certificate": [
+        "Is Not A Valid Certificate",
+        "is not a valid certificate",
+        "IsNotAValidCertificate",
+        "IS_NOT_A_VALID_CERTIFICATE",
+        "  Is-Not-A-Valid-Certificate\t"
+      ],
+      "Is Revoked Certificate": [
+        "Is Revoked Certificate",
+        "is revoked certificate",
+        "IsRevokedCertificate",
+        "IS_REVOKED_CERTIFICATE",
+        "  Is-Revoked-Certificate\t"
+      ],
+      "Supports Post-Quantum Key Exchange": [
+        "Supports Post-Quantum Key Exchange",
+        "supports post-quantum key exchange",
+        "SupportsPost-QuantumKeyExchange",
+        "SUPPORTS_POST-QUANTUM_KEY_EXCHANGE",
+        "  Supports-Post-Quantum-Key-Exchange\t"
+      ],
+      "Is Request Timeout": [
+        "Is Request Timeout",
+        "is request timeout",
+        "IsRequestTimeout",
+        "IS_REQUEST_TIMEOUT",
+        "  Is-Request-Timeout\t"
+      ],
+      "Result Value": [
+        "Result Value",
+        "result value",
+        "ResultValue",
+        "RESULT_VALUE",
+        "  Result-Value\t"
+      ],
+      "Error": [
+        "Error",
+        "error",
+        "ERROR",
+        "  Error\t"
+      ],
+      "Execution Time (in ms)": [
+        "Execution Time (in ms)",
+        "execution time (in ms)",
+        "ExecutionTime(inms)",
+        "EXECUTION_TIME_(IN_MS)",
+        "  Execution-Time-(in-ms)\t"
+      ],
+      "Screen Size": [
+        "Screen Size",
+        "screen size",
+        "ScreenSize",
+        "SCREEN_SIZE",
+        "  Screen-Size\t"
+      ],
+      "Browser Type": [
+        "Browser Type",
+        "browser type",
+        "BrowserType",
+        "BROWSER_TYPE",
+        "  Browser-Type\t"
+      ],
+      "Log Count": [
+        "Log Count",
+        "log count",
+        "LogCount",
+        "LOG_COUNT",
+        "  Log-Count\t"
+      ],
+      "Security Event Count": [
+        "Security Event Count",
+        "security event count",
+        "SecurityEventCount",
+        "SECURITY_EVENT_COUNT",
+        "  Security-Event-Count\t"
+      ],
+      "Span Count": [
+        "Span Count",
+        "span count",
+        "SpanCount",
+        "SPAN_COUNT",
+        "  Span-Count\t"
+      ],
+      "Bad AI Answers (in %)": [
+        "Bad AI Answers (in %)",
+        "bad ai answers (in %)",
+        "BadAIAnswers(in%)",
+        "BAD_AI_ANSWERS_(IN_%)",
+        "  Bad-AI-Answers-(in-%)\t"
+      ],
+      "Bad AI Answers": [
+        "Bad AI Answers",
+        "bad ai answers",
+        "BadAIAnswers",
+        "BAD_AI_ANSWERS",
+        "  Bad-AI-Answers\t"
+      ],
+      "AI Answers": [
+        "AI Answers",
+        "ai answers",
+        "AIAnswers",
+        "AI_ANSWERS",
+        "  AI-Answers\t"
+      ],
+      "Exception Count": [
+        "Exception Count",
+        "exception count",
+        "ExceptionCount",
+        "EXCEPTION_COUNT",
+        "  Exception-Count\t"
+      ],
+      "New Exceptions": [
+        "New Exceptions",
+        "new exceptions",
+        "NewExceptions",
+        "NEW_EXCEPTIONS",
+        "  New-Exceptions\t"
+      ],
+      "Regressed Exceptions": [
+        "Regressed Exceptions",
+        "regressed exceptions",
+        "RegressedExceptions",
+        "REGRESSED_EXCEPTIONS",
+        "  Regressed-Exceptions\t"
+      ],
+      "Exception Increase (in %)": [
+        "Exception Increase (in %)",
+        "exception increase (in %)",
+        "ExceptionIncrease(in%)",
+        "EXCEPTION_INCREASE_(IN_%)",
+        "  Exception-Increase-(in-%)\t"
+      ],
+      "Sessions With Exceptions (in %)": [
+        "Sessions With Exceptions (in %)",
+        "sessions with exceptions (in %)",
+        "SessionsWithExceptions(in%)",
+        "SESSIONS_WITH_EXCEPTIONS_(IN_%)",
+        "  Sessions-With-Exceptions-(in-%)\t"
+      ],
+      "Sessions": [
+        "Sessions",
+        "sessions",
+        "SESSIONS",
+        "  Sessions\t"
+      ],
+      "Installs With Exceptions (in %)": [
+        "Installs With Exceptions (in %)",
+        "installs with exceptions (in %)",
+        "InstallsWithExceptions(in%)",
+        "INSTALLS_WITH_EXCEPTIONS_(IN_%)",
+        "  Installs-With-Exceptions-(in-%)\t"
+      ],
+      "Installs": [
+        "Installs",
+        "installs",
+        "INSTALLS",
+        "  Installs\t"
+      ],
+      "Profile Count": [
+        "Profile Count",
+        "profile count",
+        "ProfileCount",
+        "PROFILE_COUNT",
+        "  Profile-Count\t"
+      ],
+      "Function Share (in %)": [
+        "Function Share (in %)",
+        "function share (in %)",
+        "FunctionShare(in%)",
+        "FUNCTION_SHARE_(IN_%)",
+        "  Function-Share-(in-%)\t"
+      ],
+      "Metric Value": [
+        "Metric Value",
+        "metric value",
+        "MetricValue",
+        "METRIC_VALUE",
+        "  Metric-Value\t"
+      ],
+      "Email Subject": [
+        "Email Subject",
+        "email subject",
+        "EmailSubject",
+        "EMAIL_SUBJECT",
+        "  Email-Subject\t"
+      ],
+      "Email From Address": [
+        "Email From Address",
+        "email from address",
+        "EmailFromAddress",
+        "EMAIL_FROM_ADDRESS",
+        "  Email-From-Address\t"
+      ],
+      "Email Body": [
+        "Email Body",
+        "email body",
+        "EmailBody",
+        "EMAIL_BODY",
+        "  Email-Body\t"
+      ],
+      "Email To Address": [
+        "Email To Address",
+        "email to address",
+        "EmailToAddress",
+        "EMAIL_TO_ADDRESS",
+        "  Email-To-Address\t"
+      ],
+      "Email Received": [
+        "Email Received",
+        "email received",
+        "EmailReceived",
+        "EMAIL_RECEIVED",
+        "  Email-Received\t"
+      ],
+      "SNMP OID Value": [
+        "SNMP OID Value",
+        "snmp oid value",
+        "SNMPOIDValue",
+        "SNMP_OID_VALUE",
+        "  SNMP-OID-Value\t"
+      ],
+      "SNMP OID Exists": [
+        "SNMP OID Exists",
+        "snmp oid exists",
+        "SNMPOIDExists",
+        "SNMP_OID_EXISTS",
+        "  SNMP-OID-Exists\t"
+      ],
+      "SNMP OID Rate (per second)": [
+        "SNMP OID Rate (per second)",
+        "snmp oid rate (per second)",
+        "SNMPOIDRate(persecond)",
+        "SNMP_OID_RATE_(PER_SECOND)",
+        "  SNMP-OID-Rate-(per-second)\t"
+      ],
+      "SNMP Response Time (in ms)": [
+        "SNMP Response Time (in ms)",
+        "snmp response time (in ms)",
+        "SNMPResponseTime(inms)",
+        "SNMP_RESPONSE_TIME_(IN_MS)",
+        "  SNMP-Response-Time-(in-ms)\t"
+      ],
+      "SNMP Device Is Online": [
+        "SNMP Device Is Online",
+        "snmp device is online",
+        "SNMPDeviceIsOnline",
+        "SNMP_DEVICE_IS_ONLINE",
+        "  SNMP-Device-Is-Online\t"
+      ],
+      "Device Is Reachable (ICMP)": [
+        "Device Is Reachable (ICMP)",
+        "device is reachable (icmp)",
+        "DeviceIsReachable(ICMP)",
+        "DEVICE_IS_REACHABLE_(ICMP)",
+        "  Device-Is-Reachable-(ICMP)\t"
+      ],
+      "ICMP Response Time (in ms)": [
+        "ICMP Response Time (in ms)",
+        "icmp response time (in ms)",
+        "ICMPResponseTime(inms)",
+        "ICMP_RESPONSE_TIME_(IN_MS)",
+        "  ICMP-Response-Time-(in-ms)\t"
+      ],
+      "ICMP Packet Loss (in %)": [
+        "ICMP Packet Loss (in %)",
+        "icmp packet loss (in %)",
+        "ICMPPacketLoss(in%)",
+        "ICMP_PACKET_LOSS_(IN_%)",
+        "  ICMP-Packet-Loss-(in-%)\t"
+      ],
+      "SNMP Walk Is Succeeding": [
+        "SNMP Walk Is Succeeding",
+        "snmp walk is succeeding",
+        "SNMPWalkIsSucceeding",
+        "SNMP_WALK_IS_SUCCEEDING",
+        "  SNMP-Walk-Is-Succeeding\t"
+      ],
+      "SNMP Interface Is Down": [
+        "SNMP Interface Is Down",
+        "snmp interface is down",
+        "SNMPInterfaceIsDown",
+        "SNMP_INTERFACE_IS_DOWN",
+        "  SNMP-Interface-Is-Down\t"
+      ],
+      "SNMP Trap Received (Trap OID)": [
+        "SNMP Trap Received (Trap OID)",
+        "snmp trap received (trap oid)",
+        "SNMPTrapReceived(TrapOID)",
+        "SNMP_TRAP_RECEIVED_(TRAP_OID)",
+        "  SNMP-Trap-Received-(Trap-OID)\t"
+      ],
+      "SNMP Interface Utilization (in %)": [
+        "SNMP Interface Utilization (in %)",
+        "snmp interface utilization (in %)",
+        "SNMPInterfaceUtilization(in%)",
+        "SNMP_INTERFACE_UTILIZATION_(IN_%)",
+        "  SNMP-Interface-Utilization-(in-%)\t"
+      ],
+      "SNMP Interface Errors (per second)": [
+        "SNMP Interface Errors (per second)",
+        "snmp interface errors (per second)",
+        "SNMPInterfaceErrors(persecond)",
+        "SNMP_INTERFACE_ERRORS_(PER_SECOND)",
+        "  SNMP-Interface-Errors-(per-second)\t"
+      ],
+      "SNMP Table Value": [
+        "SNMP Table Value",
+        "snmp table value",
+        "SNMPTableValue",
+        "SNMP_TABLE_VALUE",
+        "  SNMP-Table-Value\t"
+      ],
+      "SNMP Table Row Count": [
+        "SNMP Table Row Count",
+        "snmp table row count",
+        "SNMPTableRowCount",
+        "SNMP_TABLE_ROW_COUNT",
+        "  SNMP-Table-Row-Count\t"
+      ],
+      "SNMP Table Row Is Unhealthy": [
+        "SNMP Table Row Is Unhealthy",
+        "snmp table row is unhealthy",
+        "SNMPTableRowIsUnhealthy",
+        "SNMP_TABLE_ROW_IS_UNHEALTHY",
+        "  SNMP-Table-Row-Is-Unhealthy\t"
+      ],
+      "SNMP Trap Varbind Value": [
+        "SNMP Trap Varbind Value",
+        "snmp trap varbind value",
+        "SNMPTrapVarbindValue",
+        "SNMP_TRAP_VARBIND_VALUE",
+        "  SNMP-Trap-Varbind-Value\t"
+      ],
+      "SNMP Transceiver Not Detected": [
+        "SNMP Transceiver Not Detected",
+        "snmp transceiver not detected",
+        "SNMPTransceiverNotDetected",
+        "SNMP_TRANSCEIVER_NOT_DETECTED",
+        "  SNMP-Transceiver-Not-Detected\t"
+      ],
+      "SNMP Transceiver Past Alarm Threshold": [
+        "SNMP Transceiver Past Alarm Threshold",
+        "snmp transceiver past alarm threshold",
+        "SNMPTransceiverPastAlarmThreshold",
+        "SNMP_TRANSCEIVER_PAST_ALARM_THRESHOLD",
+        "  SNMP-Transceiver-Past-Alarm-Threshold\t"
+      ],
+      "SNMP Transceiver Past Warning Threshold": [
+        "SNMP Transceiver Past Warning Threshold",
+        "snmp transceiver past warning threshold",
+        "SNMPTransceiverPastWarningThreshold",
+        "SNMP_TRANSCEIVER_PAST_WARNING_THRESHOLD",
+        "  SNMP-Transceiver-Past-Warning-Threshold\t"
+      ],
+      "SNMP Transceiver Reading": [
+        "SNMP Transceiver Reading",
+        "snmp transceiver reading",
+        "SNMPTransceiverReading",
+        "SNMP_TRANSCEIVER_READING",
+        "  SNMP-Transceiver-Reading\t"
+      ],
+      "SNMP Transceiver RX Power Drop (in dB)": [
+        "SNMP Transceiver RX Power Drop (in dB)",
+        "snmp transceiver rx power drop (in db)",
+        "SNMPTransceiverRXPowerDrop(indB)",
+        "SNMP_TRANSCEIVER_RX_POWER_DROP_(IN_DB)",
+        "  SNMP-Transceiver-RX-Power-Drop-(in-dB)\t"
+      ],
+      "SNMP Fibre Channel Counter (per second)": [
+        "SNMP Fibre Channel Counter (per second)",
+        "snmp fibre channel counter (per second)",
+        "SNMPFibreChannelCounter(persecond)",
+        "SNMP_FIBRE_CHANNEL_COUNTER_(PER_SECOND)",
+        "  SNMP-Fibre-Channel-Counter-(per-second)\t"
+      ],
+      "DNS Response Time (in ms)": [
+        "DNS Response Time (in ms)",
+        "dns response time (in ms)",
+        "DNSResponseTime(inms)",
+        "DNS_RESPONSE_TIME_(IN_MS)",
+        "  DNS-Response-Time-(in-ms)\t"
+      ],
+      "DNS Is Online": [
+        "DNS Is Online",
+        "dns is online",
+        "DNSIsOnline",
+        "DNS_IS_ONLINE",
+        "  DNS-Is-Online\t"
+      ],
+      "DNS Record Value": [
+        "DNS Record Value",
+        "dns record value",
+        "DNSRecordValue",
+        "DNS_RECORD_VALUE",
+        "  DNS-Record-Value\t"
+      ],
+      "DNSSEC Is Valid": [
+        "DNSSEC Is Valid",
+        "dnssec is valid",
+        "DNSSECIsValid",
+        "DNSSEC_IS_VALID",
+        "  DNSSEC-Is-Valid\t"
+      ],
+      "DNS Record Exists": [
+        "DNS Record Exists",
+        "dns record exists",
+        "DNSRecordExists",
+        "DNS_RECORD_EXISTS",
+        "  DNS-Record-Exists\t"
+      ],
+      "Domain Expires In Days": [
+        "Domain Expires In Days",
+        "domain expires in days",
+        "DomainExpiresInDays",
+        "DOMAIN_EXPIRES_IN_DAYS",
+        "  Domain-Expires-In-Days\t"
+      ],
+      "Domain Registrar": [
+        "Domain Registrar",
+        "domain registrar",
+        "DomainRegistrar",
+        "DOMAIN_REGISTRAR",
+        "  Domain-Registrar\t"
+      ],
+      "Domain Name Server": [
+        "Domain Name Server",
+        "domain name server",
+        "DomainNameServer",
+        "DOMAIN_NAME_SERVER",
+        "  Domain-Name-Server\t"
+      ],
+      "Domain Status Code": [
+        "Domain Status Code",
+        "domain status code",
+        "DomainStatusCode",
+        "DOMAIN_STATUS_CODE",
+        "  Domain-Status-Code\t"
+      ],
+      "Domain Is Expired": [
+        "Domain Is Expired",
+        "domain is expired",
+        "DomainIsExpired",
+        "DOMAIN_IS_EXPIRED",
+        "  Domain-Is-Expired\t"
+      ],
+      "DNSSEC Chain Is Valid": [
+        "DNSSEC Chain Is Valid",
+        "dnssec chain is valid",
+        "DNSSECChainIsValid",
+        "DNSSEC_CHAIN_IS_VALID",
+        "  DNSSEC-Chain-Is-Valid\t"
+      ],
+      "DNSSEC DNSKEY Record Exists": [
+        "DNSSEC DNSKEY Record Exists",
+        "dnssec dnskey record exists",
+        "DNSSECDNSKEYRecordExists",
+        "DNSSEC_DNSKEY_RECORD_EXISTS",
+        "  DNSSEC-DNSKEY-Record-Exists\t"
+      ],
+      "DNSSEC DS Record Exists At Parent": [
+        "DNSSEC DS Record Exists At Parent",
+        "dnssec ds record exists at parent",
+        "DNSSECDSRecordExistsAtParent",
+        "DNSSEC_DS_RECORD_EXISTS_AT_PARENT",
+        "  DNSSEC-DS-Record-Exists-At-Parent\t"
+      ],
+      "DNSSEC Signature Expires In Days": [
+        "DNSSEC Signature Expires In Days",
+        "dnssec signature expires in days",
+        "DNSSECSignatureExpiresInDays",
+        "DNSSEC_SIGNATURE_EXPIRES_IN_DAYS",
+        "  DNSSEC-Signature-Expires-In-Days\t"
+      ],
+      "DNSSEC Resolver Consensus (AD Flag)": [
+        "DNSSEC Resolver Consensus (AD Flag)",
+        "dnssec resolver consensus (ad flag)",
+        "DNSSECResolverConsensus(ADFlag)",
+        "DNSSEC_RESOLVER_CONSENSUS_(AD_FLAG)",
+        "  DNSSEC-Resolver-Consensus-(AD-Flag)\t"
+      ],
+      "DNSSEC Nameservers Are Consistent": [
+        "DNSSEC Nameservers Are Consistent",
+        "dnssec nameservers are consistent",
+        "DNSSECNameserversAreConsistent",
+        "DNSSEC_NAMESERVERS_ARE_CONSISTENT",
+        "  DNSSEC-Nameservers-Are-Consistent\t"
+      ],
+      "NTP Is Online": [
+        "NTP Is Online",
+        "ntp is online",
+        "NTPIsOnline",
+        "NTP_IS_ONLINE",
+        "  NTP-Is-Online\t"
+      ],
+      "NTP Is Synchronized": [
+        "NTP Is Synchronized",
+        "ntp is synchronized",
+        "NTPIsSynchronized",
+        "NTP_IS_SYNCHRONIZED",
+        "  NTP-Is-Synchronized\t"
+      ],
+      "NTP Stratum": [
+        "NTP Stratum",
+        "ntp stratum",
+        "NTPStratum",
+        "NTP_STRATUM",
+        "  NTP-Stratum\t"
+      ],
+      "NTP Clock Offset (in ms)": [
+        "NTP Clock Offset (in ms)",
+        "ntp clock offset (in ms)",
+        "NTPClockOffset(inms)",
+        "NTP_CLOCK_OFFSET_(IN_MS)",
+        "  NTP-Clock-Offset-(in-ms)\t"
+      ],
+      "NTP Response Time (in ms)": [
+        "NTP Response Time (in ms)",
+        "ntp response time (in ms)",
+        "NTPResponseTime(inms)",
+        "NTP_RESPONSE_TIME_(IN_MS)",
+        "  NTP-Response-Time-(in-ms)\t"
+      ],
+      "NTP Root Dispersion (in ms)": [
+        "NTP Root Dispersion (in ms)",
+        "ntp root dispersion (in ms)",
+        "NTPRootDispersion(inms)",
+        "NTP_ROOT_DISPERSION_(IN_MS)",
+        "  NTP-Root-Dispersion-(in-ms)\t"
+      ],
+      "SQL Is Online": [
+        "SQL Is Online",
+        "sql is online",
+        "SQLIsOnline",
+        "SQL_IS_ONLINE",
+        "  SQL-Is-Online\t"
+      ],
+      "SQL Query Row Count": [
+        "SQL Query Row Count",
+        "sql query row count",
+        "SQLQueryRowCount",
+        "SQL_QUERY_ROW_COUNT",
+        "  SQL-Query-Row-Count\t"
+      ],
+      "SQL Query Scalar Value": [
+        "SQL Query Scalar Value",
+        "sql query scalar value",
+        "SQLQueryScalarValue",
+        "SQL_QUERY_SCALAR_VALUE",
+        "  SQL-Query-Scalar-Value\t"
+      ],
+      "SQL Query Execution Time (in ms)": [
+        "SQL Query Execution Time (in ms)",
+        "sql query execution time (in ms)",
+        "SQLQueryExecutionTime(inms)",
+        "SQL_QUERY_EXECUTION_TIME_(IN_MS)",
+        "  SQL-Query-Execution-Time-(in-ms)\t"
+      ],
+      "SQL Query Error": [
+        "SQL Query Error",
+        "sql query error",
+        "SQLQueryError",
+        "SQL_QUERY_ERROR",
+        "  SQL-Query-Error\t"
+      ],
+      "Database Is Online": [
+        "Database Is Online",
+        "database is online",
+        "DatabaseIsOnline",
+        "DATABASE_IS_ONLINE",
+        "  Database-Is-Online\t"
+      ],
+      "Database Metric": [
+        "Database Metric",
+        "database metric",
+        "DatabaseMetric",
+        "DATABASE_METRIC",
+        "  Database-Metric\t"
+      ],
+      "Database Collection Error": [
+        "Database Collection Error",
+        "database collection error",
+        "DatabaseCollectionError",
+        "DATABASE_COLLECTION_ERROR",
+        "  Database-Collection-Error\t"
+      ],
+      "External Status Page Is Online": [
+        "External Status Page Is Online",
+        "external status page is online",
+        "ExternalStatusPageIsOnline",
+        "EXTERNAL_STATUS_PAGE_IS_ONLINE",
+        "  External-Status-Page-Is-Online\t"
+      ],
+      "External Status Page Overall Status": [
+        "External Status Page Overall Status",
+        "external status page overall status",
+        "ExternalStatusPageOverallStatus",
+        "EXTERNAL_STATUS_PAGE_OVERALL_STATUS",
+        "  External-Status-Page-Overall-Status\t"
+      ],
+      "External Status Page Component Status": [
+        "External Status Page Component Status",
+        "external status page component status",
+        "ExternalStatusPageComponentStatus",
+        "EXTERNAL_STATUS_PAGE_COMPONENT_STATUS",
+        "  External-Status-Page-Component-Status\t"
+      ],
+      "External Status Page Active Incidents": [
+        "External Status Page Active Incidents",
+        "external status page active incidents",
+        "ExternalStatusPageActiveIncidents",
+        "EXTERNAL_STATUS_PAGE_ACTIVE_INCIDENTS",
+        "  External-Status-Page-Active-Incidents\t"
+      ],
+      "External Status Page Response Time (in ms)": [
+        "External Status Page Response Time (in ms)",
+        "external status page response time (in ms)",
+        "ExternalStatusPageResponseTime(inms)",
+        "EXTERNAL_STATUS_PAGE_RESPONSE_TIME_(IN_MS)",
+        "  External-Status-Page-Response-Time-(in-ms)\t"
+      ],
+      "Connected Probes": [
+        "Connected Probes",
+        "connected probes",
+        "ConnectedProbes",
+        "CONNECTED_PROBES",
+        "  Connected-Probes\t"
+      ],
+      "Disconnected Probes": [
+        "Disconnected Probes",
+        "disconnected probes",
+        "DisconnectedProbes",
+        "DISCONNECTED_PROBES",
+        "  Disconnected-Probes\t"
+      ],
+      "Probes Behind": [
+        "Probes Behind",
+        "probes behind",
+        "ProbesBehind",
+        "PROBES_BEHIND",
+        "  Probes-Behind\t"
+      ],
+      "": [
+        "",
+        " ",
+        "_",
+        "x",
+        "Is Equal",
+        "Not Received In Minutes",
+        "Status Code",
+        "XOR",
+        "> 5",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        15,
+        true,
+        null,
+        [
+          "All"
+        ],
+        {}
+      ]
+    },
+    "filterType": {
+      "Equal To": [
+        "Equal To",
+        "equal to",
+        "EqualTo",
+        "EQUAL_TO",
+        "  Equal-To\t",
+        "eq",
+        "EQ",
+        "  eq\t",
+        "equal",
+        "EQUAL",
+        "  equal\t",
+        "equals",
+        "EQUALS",
+        "  equals\t",
+        "exactly",
+        "EXACTLY",
+        "  exactly\t",
+        "=",
+        "  =\t",
+        "==",
+        "  ==\t",
+        "===",
+        "  ===\t"
+      ],
+      "Not Equal To": [
+        "Not Equal To",
+        "not equal to",
+        "NotEqualTo",
+        "NOT_EQUAL_TO",
+        "  Not-Equal-To\t",
+        "ne",
+        "NE",
+        "  ne\t",
+        "neq",
+        "NEQ",
+        "  neq\t",
+        "not equal",
+        "notequal",
+        "NOT_EQUAL",
+        "  not-equal\t",
+        "not equals",
+        "notequals",
+        "NOT_EQUALS",
+        "  not-equals\t",
+        "anything but",
+        "anythingbut",
+        "ANYTHING_BUT",
+        "  anything-but\t",
+        "!=",
+        "  !=\t",
+        "!==",
+        "  !==\t",
+        "<>",
+        "  <>\t",
+        "≠",
+        "  ≠\t"
+      ],
+      "Greater Than": [
+        "Greater Than",
+        "greater than",
+        "GreaterThan",
+        "GREATER_THAN",
+        "  Greater-Than\t",
+        "gt",
+        "GT",
+        "  gt\t",
+        "above",
+        "ABOVE",
+        "  above\t",
+        "more than",
+        "morethan",
+        "MORE_THAN",
+        "  more-than\t",
+        ">",
+        "  >\t"
+      ],
+      "Less Than": [
+        "Less Than",
+        "less than",
+        "LessThan",
+        "LESS_THAN",
+        "  Less-Than\t",
+        "lt",
+        "LT",
+        "  lt\t",
+        "below",
+        "BELOW",
+        "  below\t",
+        "fewer than",
+        "fewerthan",
+        "FEWER_THAN",
+        "  fewer-than\t",
+        "<",
+        "  <\t"
+      ],
+      "Greater Than Or Equal To": [
+        "Greater Than Or Equal To",
+        "greater than or equal to",
+        "GreaterThanOrEqualTo",
+        "GREATER_THAN_OR_EQUAL_TO",
+        "  Greater-Than-Or-Equal-To\t",
+        "gte",
+        "GTE",
+        "  gte\t",
+        "ge",
+        "GE",
+        "  ge\t",
+        "greater than or equal",
+        "greaterthanorequal",
+        "GREATER_THAN_OR_EQUAL",
+        "  greater-than-or-equal\t",
+        "greater or equal",
+        "greaterorequal",
+        "GREATER_OR_EQUAL",
+        "  greater-or-equal\t",
+        "at least",
+        "atleast",
+        "AT_LEAST",
+        "  at-least\t",
+        ">=",
+        "  >=\t",
+        "≥",
+        "  ≥\t"
+      ],
+      "Less Than Or Equal To": [
+        "Less Than Or Equal To",
+        "less than or equal to",
+        "LessThanOrEqualTo",
+        "LESS_THAN_OR_EQUAL_TO",
+        "  Less-Than-Or-Equal-To\t",
+        "lte",
+        "LTE",
+        "  lte\t",
+        "le",
+        "LE",
+        "  le\t",
+        "less than or equal",
+        "lessthanorequal",
+        "LESS_THAN_OR_EQUAL",
+        "  less-than-or-equal\t",
+        "less or equal",
+        "lessorequal",
+        "LESS_OR_EQUAL",
+        "  less-or-equal\t",
+        "at most",
+        "atmost",
+        "AT_MOST",
+        "  at-most\t",
+        "<=",
+        "  <=\t",
+        "≤",
+        "  ≤\t"
+      ],
+      "Contains": [
+        "Contains",
+        "contains",
+        "CONTAINS",
+        "  Contains\t"
+      ],
+      "Not Contains": [
+        "Not Contains",
+        "not contains",
+        "NotContains",
+        "NOT_CONTAINS",
+        "  Not-Contains\t",
+        "does not contain",
+        "doesnotcontain",
+        "DOES_NOT_CONTAIN",
+        "  does-not-contain\t"
+      ],
+      "Starts With": [
+        "Starts With",
+        "starts with",
+        "StartsWith",
+        "STARTS_WITH",
+        "  Starts-With\t"
+      ],
+      "Ends With": [
+        "Ends With",
+        "ends with",
+        "EndsWith",
+        "ENDS_WITH",
+        "  Ends-With\t"
+      ],
+      "Is Empty": [
+        "Is Empty",
+        "is empty",
+        "IsEmpty",
+        "IS_EMPTY",
+        "  Is-Empty\t"
+      ],
+      "Is Not Empty": [
+        "Is Not Empty",
+        "is not empty",
+        "IsNotEmpty",
+        "IS_NOT_EMPTY",
+        "  Is-Not-Empty\t"
+      ],
+      "True": [
+        "True",
+        "true",
+        "TRUE",
+        "  True\t"
+      ],
+      "False": [
+        "False",
+        "false",
+        "FALSE",
+        "  False\t"
+      ],
+      "Not Recieved In Minutes": [
+        "Not Recieved In Minutes",
+        "not recieved in minutes",
+        "NotRecievedInMinutes",
+        "NOT_RECIEVED_IN_MINUTES",
+        "  Not-Recieved-In-Minutes\t"
+      ],
+      "Recieved In Minutes": [
+        "Recieved In Minutes",
+        "recieved in minutes",
+        "RecievedInMinutes",
+        "RECIEVED_IN_MINUTES",
+        "  Recieved-In-Minutes\t"
+      ],
+      "Evaluates To True": [
+        "Evaluates To True",
+        "evaluates to true",
+        "EvaluatesToTrue",
+        "EVALUATES_TO_TRUE",
+        "  Evaluates-To-True\t"
+      ],
+      "Is Executing": [
+        "Is Executing",
+        "is executing",
+        "IsExecuting",
+        "IS_EXECUTING",
+        "  Is-Executing\t"
+      ],
+      "Is Not Executing": [
+        "Is Not Executing",
+        "is not executing",
+        "IsNotExecuting",
+        "IS_NOT_EXECUTING",
+        "  Is-Not-Executing\t"
+      ],
+      "Anomalously High": [
+        "Anomalously High",
+        "anomalously high",
+        "AnomalouslyHigh",
+        "ANOMALOUSLY_HIGH",
+        "  Anomalously-High\t"
+      ],
+      "Anomalously Low": [
+        "Anomalously Low",
+        "anomalously low",
+        "AnomalouslyLow",
+        "ANOMALOUSLY_LOW",
+        "  Anomalously-Low\t"
+      ],
+      "Anomalous": [
+        "Anomalous",
+        "anomalous",
+        "ANOMALOUS",
+        "  Anomalous\t"
+      ],
+      "Forecast Above": [
+        "Forecast Above",
+        "forecast above",
+        "ForecastAbove",
+        "FORECAST_ABOVE",
+        "  Forecast-Above\t"
+      ],
+      "Forecast Below": [
+        "Forecast Below",
+        "forecast below",
+        "ForecastBelow",
+        "FORECAST_BELOW",
+        "  Forecast-Below\t"
+      ],
+      "": [
+        "",
+        " ",
+        "_",
+        "x",
+        "Is Equal",
+        "Not Received In Minutes",
+        "Status Code",
+        "XOR",
+        "> 5",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        15,
+        true,
+        null,
+        [
+          "All"
+        ],
+        {}
+      ]
+    },
+    "filterCondition": {
+      "All": [
+        "All",
+        "all",
+        "ALL",
+        "  All\t",
+        "and",
+        "AND",
+        "  and\t"
+      ],
+      "Any": [
+        "Any",
+        "any",
+        "ANY",
+        "  Any\t",
+        "or",
+        "OR",
+        "  or\t"
+      ],
+      "": [
+        "",
+        " ",
+        "_",
+        "x",
+        "Is Equal",
+        "Not Received In Minutes",
+        "Status Code",
+        "XOR",
+        "> 5",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        15,
+        true,
+        null,
+        [
+          "All"
+        ],
+        {}
+      ]
+    },
+    "evaluateOverTimeType": {
+      "Average": [
+        "Average",
+        "average",
+        "AVERAGE",
+        "  Average\t",
+        "avg",
+        "AVG",
+        "  avg\t",
+        "mean",
+        "MEAN",
+        "  mean\t"
+      ],
+      "Sum": [
+        "Sum",
+        "sum",
+        "SUM",
+        "  Sum\t"
+      ],
+      "Maximum Value": [
+        "Maximum Value",
+        "maximum value",
+        "MaximumValue",
+        "MAXIMUM_VALUE",
+        "  Maximum-Value\t",
+        "max",
+        "MAX",
+        "  max\t",
+        "maximum",
+        "MAXIMUM",
+        "  maximum\t"
+      ],
+      "Minimum Value": [
+        "Minimum Value",
+        "minimum value",
+        "MinimumValue",
+        "MINIMUM_VALUE",
+        "  Minimum-Value\t",
+        "min",
+        "MIN",
+        "  min\t",
+        "minimum",
+        "MINIMUM",
+        "  minimum\t"
+      ],
+      "All Values": [
+        "All Values",
+        "all values",
+        "AllValues",
+        "ALL_VALUES",
+        "  All-Values\t",
+        "all",
+        "ALL",
+        "  all\t"
+      ],
+      "Any Value": [
+        "Any Value",
+        "any value",
+        "AnyValue",
+        "ANY_VALUE",
+        "  Any-Value\t",
+        "any",
+        "ANY",
+        "  any\t"
+      ],
+      "Percentile": [
+        "Percentile",
+        "percentile",
+        "PERCENTILE",
+        "  Percentile\t"
+      ],
+      "Count": [
+        "Count",
+        "count",
+        "COUNT",
+        "  Count\t"
+      ],
+      "Percentage": [
+        "Percentage",
+        "percentage",
+        "PERCENTAGE",
+        "  Percentage\t",
+        "percent",
+        "PERCENT",
+        "  percent\t"
+      ],
+      "Status Changes": [
+        "Status Changes",
+        "status changes",
+        "StatusChanges",
+        "STATUS_CHANGES",
+        "  Status-Changes\t",
+        "flapping",
+        "FLAPPING",
+        "  flapping\t"
+      ],
+      "Previous Check": [
+        "Previous Check",
+        "previous check",
+        "PreviousCheck",
+        "PREVIOUS_CHECK",
+        "  Previous-Check\t"
+      ],
+      "": [
+        "",
+        " ",
+        "_",
+        "x",
+        "Is Equal",
+        "Not Received In Minutes",
+        "Status Code",
+        "XOR",
+        "> 5",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        15,
+        true,
+        null,
+        [
+          "All"
+        ],
+        {}
+      ]
+    },
+    "onNoDataPolicy": {
+      "Ignore": [
+        "Ignore",
+        "ignore",
+        "IGNORE",
+        "  Ignore\t"
+      ],
+      "Treat As Zero": [
+        "Treat As Zero",
+        "treat as zero",
+        "TreatAsZero",
+        "TREAT_AS_ZERO",
+        "  Treat-As-Zero\t"
+      ],
+      "Trigger": [
+        "Trigger",
+        "trigger",
+        "TRIGGER",
+        "  Trigger\t"
+      ],
+      "": [
+        "",
+        " ",
+        "_",
+        "x",
+        "Is Equal",
+        "Not Received In Minutes",
+        "Status Code",
+        "XOR",
+        "> 5",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        15,
+        true,
+        null,
+        [
+          "All"
+        ],
+        {}
+      ]
+    },
+    "changeType": {
+      "Amount": [
+        "Amount",
+        "amount",
+        "AMOUNT",
+        "  Amount\t"
+      ],
+      "Percentage": [
+        "Percentage",
+        "percentage",
+        "PERCENTAGE",
+        "  Percentage\t",
+        "percent",
+        "PERCENT",
+        "  percent\t",
+        "%",
+        "  %\t"
+      ],
+      "": [
+        "",
+        " ",
+        "_",
+        "x",
+        "Is Equal",
+        "Not Received In Minutes",
+        "Status Code",
+        "XOR",
+        "> 5",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        15,
+        true,
+        null,
+        [
+          "All"
+        ],
+        {}
+      ]
+    },
+    "rollingTime": {
+      "Past 1 Minute": [
+        "Past 1 Minute",
+        "past 1 minute",
+        "Past1Minute",
+        "PAST_1_MINUTE",
+        "  Past-1-Minute\t"
+      ],
+      "Past 5 Minutes": [
+        "Past 5 Minutes",
+        "past 5 minutes",
+        "Past5Minutes",
+        "PAST_5_MINUTES",
+        "  Past-5-Minutes\t"
+      ],
+      "Past 10 Minutes": [
+        "Past 10 Minutes",
+        "past 10 minutes",
+        "Past10Minutes",
+        "PAST_10_MINUTES",
+        "  Past-10-Minutes\t"
+      ],
+      "Past 15 Minutes": [
+        "Past 15 Minutes",
+        "past 15 minutes",
+        "Past15Minutes",
+        "PAST_15_MINUTES",
+        "  Past-15-Minutes\t",
+        "15 mins",
+        "15m",
+        "Last 15 Minutes",
+        "15-minute",
+        "PT15M",
+        "pt900s",
+        "0.25 hours",
+        "﻿15 minutes",
+        "15 minutes",
+        "-15 minutes",
+        "15                                                       minutes"
+      ],
+      "Past 30 Minutes": [
+        "Past 30 Minutes",
+        "past 30 minutes",
+        "Past30Minutes",
+        "PAST_30_MINUTES",
+        "  Past-30-Minutes\t"
+      ],
+      "Past 1 Hour": [
+        "Past 1 Hour",
+        "past 1 hour",
+        "Past1Hour",
+        "PAST_1_HOUR",
+        "  Past-1-Hour\t",
+        "past hour"
+      ],
+      "Past 2 Hours": [
+        "Past 2 Hours",
+        "past 2 hours",
+        "Past2Hours",
+        "PAST_2_HOURS",
+        "  Past-2-Hours\t"
+      ],
+      "Past 3 Hours": [
+        "Past 3 Hours",
+        "past 3 hours",
+        "Past3Hours",
+        "PAST_3_HOURS",
+        "  Past-3-Hours\t"
+      ],
+      "Past 6 Hours": [
+        "Past 6 Hours",
+        "past 6 hours",
+        "Past6Hours",
+        "PAST_6_HOURS",
+        "  Past-6-Hours\t"
+      ],
+      "Past 12 Hours": [
+        "Past 12 Hours",
+        "past 12 hours",
+        "Past12Hours",
+        "PAST_12_HOURS",
+        "  Past-12-Hours\t"
+      ],
+      "Past 1 Day": [
+        "Past 1 Day",
+        "past 1 day",
+        "Past1Day",
+        "PAST_1_DAY",
+        "  Past-1-Day\t",
+        "previous day",
+        "P1DT0H0M0S",
+        "24h"
+      ],
+      "Past 2 Days": [
+        "Past 2 Days",
+        "past 2 days",
+        "Past2Days",
+        "PAST_2_DAYS",
+        "  Past-2-Days\t"
+      ],
+      "Past 3 Days": [
+        "Past 3 Days",
+        "past 3 days",
+        "Past3Days",
+        "PAST_3_DAYS",
+        "  Past-3-Days\t"
+      ],
+      "Past 7 Days": [
+        "Past 7 Days",
+        "past 7 days",
+        "Past7Days",
+        "PAST_7_DAYS",
+        "  Past-7-Days\t",
+        "1 week",
+        "P1W"
+      ],
+      "Past 14 Days": [
+        "Past 14 Days",
+        "past 14 days",
+        "Past14Days",
+        "PAST_14_DAYS",
+        "  Past-14-Days\t"
+      ],
+      "Past 30 Days": [
+        "Past 30 Days",
+        "past 30 days",
+        "Past30Days",
+        "PAST_30_DAYS",
+        "  Past-30-Days\t"
+      ],
+      "Past 60 Days": [
+        "Past 60 Days",
+        "past 60 days",
+        "Past60Days",
+        "PAST_60_DAYS",
+        "  Past-60-Days\t"
+      ],
+      "Past 90 Days": [
+        "Past 90 Days",
+        "past 90 days",
+        "Past90Days",
+        "PAST_90_DAYS",
+        "  Past-90-Days\t"
+      ],
+      "Past 180 Days": [
+        "Past 180 Days",
+        "past 180 days",
+        "Past180Days",
+        "PAST_180_DAYS",
+        "  Past-180-Days\t"
+      ],
+      "Past 365 Days": [
+        "Past 365 Days",
+        "past 365 days",
+        "Past365Days",
+        "PAST_365_DAYS",
+        "  Past-365-Days\t",
+        "31536000 seconds"
+      ],
+      "": [
+        "20 minutes",
+        "hour",
+        "past h",
+        "15",
+        "PT",
+        "P1DT",
+        "1h30m",
+        "1..5 hours",
+        "1 month",
+        "P1M",
+        "Past1Hours",
+        "1234567890 minutes",
+        "15                                                        minutes",
+        "",
+        " ",
+        "_",
+        "x",
+        "Is Equal",
+        "Not Received In Minutes",
+        "Status Code",
+        "XOR",
+        "> 5",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        15,
+        true,
+        null,
+        [
+          "All"
+        ],
+        {}
+      ]
+    }
+  },
+  "numbers": [
+    [
+      "30",
+      30
+    ],
+    [
+      "99.5",
+      99.5
+    ],
+    [
+      " 7 ",
+      7
+    ],
+    [
+      "1e3",
+      "1e3"
+    ],
+    [
+      "-1",
+      "-1"
+    ],
+    [
+      ".5",
+      ".5"
+    ],
+    [
+      12,
+      12
+    ]
+  ],
+  "bodies": [
+    [
+      "plain text",
+      "plain text"
+    ],
+    [
+      {
+        "a": [
+          1,
+          {
+            "b": null
+          }
+        ],
+        "c": {}
+      },
+      "{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": {}\n}"
+    ],
+    [
+      [],
+      "[]"
+    ],
+    [
+      42,
+      "42"
+    ],
+    [
+      true,
+      "true"
+    ],
+    [
+      null,
+      null
+    ]
+  ],
+  "step": {
+    "id": "step",
+    "requestType": "GET"
+  },
+  "criteria": {
+    "id": "criteria",
+    "name": "Over \"5s\"",
+    "filterCondition": "All",
+    "filters": [
+      {
+        "checkOn": "Response Time (in ms)",
+        "filterType": "Greater Than",
+        "value": 5000
+      }
+    ],
+    "incidents": [],
+    "alerts": []
+  },
+  "cases": [
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filterCondition": "XOR"
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filterCondition \"XOR\" is not a value OneUptime reads there. Use one of \"All\" or \"Any\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filterCondition": null
+      },
+      "refusal": "json.filterCondition is null"
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": null
+      },
+      "refusal": "json.filters is null"
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": {}
+      },
+      "refusal": "json.filters should be an array"
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": "all"
+      },
+      "refusal": "json.filters should be an array"
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "incidents": {}
+      },
+      "refusal": "json.incidents should be an array"
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "alerts": "one"
+      },
+      "refusal": "json.alerts should be an array"
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "name": "",
+        "filterCondition": "XOR"
+      },
+      "refusal": "Criteria \"\": filterCondition \"XOR\" is not a value OneUptime reads there. Use one of \"All\" or \"Any\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Is Equal",
+            "value": 5000
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].filterType \"Is Equal\" is not a value OneUptime reads there. Use one of \"Equal To\", \"Not Equal To\", \"Greater Than\", \"Less Than\", \"Greater Than Or Equal To\", \"Less Than Or Equal To\", \"Contains\", \"Not Contains\", \"Starts With\", \"Ends With\", \"Is Empty\", \"Is Not Empty\", \"True\", \"False\", \"Not Recieved In Minutes\", \"Recieved In Minutes\", \"Evaluates To True\", \"Is Executing\", \"Is Not Executing\", \"Anomalously High\", \"Anomalously Low\", \"Anomalous\", \"Forecast Above\" or \"Forecast Below\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000
+          },
+          {
+            "checkOn": "Status Code",
+            "filterType": "Greater Than",
+            "value": 5000
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[1].checkOn \"Status Code\" is not a value OneUptime reads there. Use one of \"Response Time (in ms)\", \"Packet Loss (in %)\", \"Jitter (in ms)\", \"Port DNS Lookup Time (in ms)\", \"Port TCP Connect Time (in ms)\", \"Response Status Code\", \"Response Header\", \"Response Header Value\", \"Response Body\", \"Is Online\", \"Incoming Request\", \"Server Process Name\", \"Server Process Command\", \"Server Process PID\", \"Request Body\", \"Request Header\", \"Request Header Value\", \"JavaScript Expression\", \"Disk Usage (in %)\", \"CPU Usage (in %)\", \"Memory Usage (in %)\", \"Load Average (1 minute)\", \"Load Average (5 minute)\", \"Load Average (15 minute)\", \"Swap Usage (in %)\", \"CPU IO Wait (in %)\", \"Expires In Hours\", \"Expires In Days\", \"Is Self Signed Certificate\", \"Is Expired Certificate\", \"Is Valid Certificate\", \"Is Not A Valid Certificate\", \"Is Revoked Certificate\", \"Supports Post-Quantum Key Exchange\", \"Is Request Timeout\", \"Result Value\", \"Error\", \"Execution Time (in ms)\", \"Screen Size\", \"Browser Type\", \"Log Count\", \"Security Event Count\", \"Span Count\", \"Bad AI Answers (in %)\", \"Bad AI Answers\", \"AI Answers\", \"Exception Count\", \"New Exceptions\", \"Regressed Exceptions\", \"Exception Increase (in %)\", \"Sessions With Exceptions (in %)\", \"Sessions\", \"Installs With Exceptions (in %)\", \"Installs\", \"Profile Count\", \"Function Share (in %)\", \"Metric Value\", \"Email Subject\", \"Email From Address\", \"Email Body\", \"Email To Address\", \"Email Received\", \"SNMP OID Value\", \"SNMP OID Exists\", \"SNMP OID Rate (per second)\", \"SNMP Response Time (in ms)\", \"SNMP Device Is Online\", \"Device Is Reachable (ICMP)\", \"ICMP Response Time (in ms)\", \"ICMP Packet Loss (in %)\", \"SNMP Walk Is Succeeding\", \"SNMP Interface Is Down\", \"SNMP Trap Received (Trap OID)\", \"SNMP Interface Utilization (in %)\", \"SNMP Interface Errors (per second)\", \"SNMP Table Value\", \"SNMP Table Row Count\", \"SNMP Table Row Is Unhealthy\", \"SNMP Trap Varbind Value\", \"SNMP Transceiver Not Detected\", \"SNMP Transceiver Past Alarm Threshold\", \"SNMP Transceiver Past Warning Threshold\", \"SNMP Transceiver Reading\", \"SNMP Transceiver RX Power Drop (in dB)\", \"SNMP Fibre Channel Counter (per second)\", \"DNS Response Time (in ms)\", \"DNS Is Online\", \"DNS Record Value\", \"DNSSEC Is Valid\", \"DNS Record Exists\", \"Domain Expires In Days\", \"Domain Registrar\", \"Domain Name Server\", \"Domain Status Code\", \"Domain Is Expired\", \"DNSSEC Chain Is Valid\", \"DNSSEC DNSKEY Record Exists\", \"DNSSEC DS Record Exists At Parent\", \"DNSSEC Signature Expires In Days\", \"DNSSEC Resolver Consensus (AD Flag)\", \"DNSSEC Nameservers Are Consistent\", \"NTP Is Online\", \"NTP Is Synchronized\", \"NTP Stratum\", \"NTP Clock Offset (in ms)\", \"NTP Response Time (in ms)\", \"NTP Root Dispersion (in ms)\", \"SQL Is Online\", \"SQL Query Row Count\", \"SQL Query Scalar Value\", \"SQL Query Execution Time (in ms)\", \"SQL Query Error\", \"Database Is Online\", \"Database Metric\", \"Database Collection Error\", \"External Status Page Is Online\", \"External Status Page Overall Status\", \"External Status Page Component Status\", \"External Status Page Active Incidents\", \"External Status Page Response Time (in ms)\", \"Connected Probes\", \"Disconnected Probes\" or \"Probes Behind\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": 15,
+            "filterType": "Greater Than",
+            "value": 5000
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].checkOn 15 is not a value OneUptime reads there. Use one of \"Response Time (in ms)\", \"Packet Loss (in %)\", \"Jitter (in ms)\", \"Port DNS Lookup Time (in ms)\", \"Port TCP Connect Time (in ms)\", \"Response Status Code\", \"Response Header\", \"Response Header Value\", \"Response Body\", \"Is Online\", \"Incoming Request\", \"Server Process Name\", \"Server Process Command\", \"Server Process PID\", \"Request Body\", \"Request Header\", \"Request Header Value\", \"JavaScript Expression\", \"Disk Usage (in %)\", \"CPU Usage (in %)\", \"Memory Usage (in %)\", \"Load Average (1 minute)\", \"Load Average (5 minute)\", \"Load Average (15 minute)\", \"Swap Usage (in %)\", \"CPU IO Wait (in %)\", \"Expires In Hours\", \"Expires In Days\", \"Is Self Signed Certificate\", \"Is Expired Certificate\", \"Is Valid Certificate\", \"Is Not A Valid Certificate\", \"Is Revoked Certificate\", \"Supports Post-Quantum Key Exchange\", \"Is Request Timeout\", \"Result Value\", \"Error\", \"Execution Time (in ms)\", \"Screen Size\", \"Browser Type\", \"Log Count\", \"Security Event Count\", \"Span Count\", \"Bad AI Answers (in %)\", \"Bad AI Answers\", \"AI Answers\", \"Exception Count\", \"New Exceptions\", \"Regressed Exceptions\", \"Exception Increase (in %)\", \"Sessions With Exceptions (in %)\", \"Sessions\", \"Installs With Exceptions (in %)\", \"Installs\", \"Profile Count\", \"Function Share (in %)\", \"Metric Value\", \"Email Subject\", \"Email From Address\", \"Email Body\", \"Email To Address\", \"Email Received\", \"SNMP OID Value\", \"SNMP OID Exists\", \"SNMP OID Rate (per second)\", \"SNMP Response Time (in ms)\", \"SNMP Device Is Online\", \"Device Is Reachable (ICMP)\", \"ICMP Response Time (in ms)\", \"ICMP Packet Loss (in %)\", \"SNMP Walk Is Succeeding\", \"SNMP Interface Is Down\", \"SNMP Trap Received (Trap OID)\", \"SNMP Interface Utilization (in %)\", \"SNMP Interface Errors (per second)\", \"SNMP Table Value\", \"SNMP Table Row Count\", \"SNMP Table Row Is Unhealthy\", \"SNMP Trap Varbind Value\", \"SNMP Transceiver Not Detected\", \"SNMP Transceiver Past Alarm Threshold\", \"SNMP Transceiver Past Warning Threshold\", \"SNMP Transceiver Reading\", \"SNMP Transceiver RX Power Drop (in dB)\", \"SNMP Fibre Channel Counter (per second)\", \"DNS Response Time (in ms)\", \"DNS Is Online\", \"DNS Record Value\", \"DNSSEC Is Valid\", \"DNS Record Exists\", \"Domain Expires In Days\", \"Domain Registrar\", \"Domain Name Server\", \"Domain Status Code\", \"Domain Is Expired\", \"DNSSEC Chain Is Valid\", \"DNSSEC DNSKEY Record Exists\", \"DNSSEC DS Record Exists At Parent\", \"DNSSEC Signature Expires In Days\", \"DNSSEC Resolver Consensus (AD Flag)\", \"DNSSEC Nameservers Are Consistent\", \"NTP Is Online\", \"NTP Is Synchronized\", \"NTP Stratum\", \"NTP Clock Offset (in ms)\", \"NTP Response Time (in ms)\", \"NTP Root Dispersion (in ms)\", \"SQL Is Online\", \"SQL Query Row Count\", \"SQL Query Scalar Value\", \"SQL Query Execution Time (in ms)\", \"SQL Query Error\", \"Database Is Online\", \"Database Metric\", \"Database Collection Error\", \"External Status Page Is Online\", \"External Status Page Overall Status\", \"External Status Page Component Status\", \"External Status Page Active Incidents\", \"External Status Page Response Time (in ms)\", \"Connected Probes\", \"Disconnected Probes\" or \"Probes Behind\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": [],
+            "filterType": "Greater Than",
+            "value": 5000
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].checkOn a list is not a value OneUptime reads there. Use one of \"Response Time (in ms)\", \"Packet Loss (in %)\", \"Jitter (in ms)\", \"Port DNS Lookup Time (in ms)\", \"Port TCP Connect Time (in ms)\", \"Response Status Code\", \"Response Header\", \"Response Header Value\", \"Response Body\", \"Is Online\", \"Incoming Request\", \"Server Process Name\", \"Server Process Command\", \"Server Process PID\", \"Request Body\", \"Request Header\", \"Request Header Value\", \"JavaScript Expression\", \"Disk Usage (in %)\", \"CPU Usage (in %)\", \"Memory Usage (in %)\", \"Load Average (1 minute)\", \"Load Average (5 minute)\", \"Load Average (15 minute)\", \"Swap Usage (in %)\", \"CPU IO Wait (in %)\", \"Expires In Hours\", \"Expires In Days\", \"Is Self Signed Certificate\", \"Is Expired Certificate\", \"Is Valid Certificate\", \"Is Not A Valid Certificate\", \"Is Revoked Certificate\", \"Supports Post-Quantum Key Exchange\", \"Is Request Timeout\", \"Result Value\", \"Error\", \"Execution Time (in ms)\", \"Screen Size\", \"Browser Type\", \"Log Count\", \"Security Event Count\", \"Span Count\", \"Bad AI Answers (in %)\", \"Bad AI Answers\", \"AI Answers\", \"Exception Count\", \"New Exceptions\", \"Regressed Exceptions\", \"Exception Increase (in %)\", \"Sessions With Exceptions (in %)\", \"Sessions\", \"Installs With Exceptions (in %)\", \"Installs\", \"Profile Count\", \"Function Share (in %)\", \"Metric Value\", \"Email Subject\", \"Email From Address\", \"Email Body\", \"Email To Address\", \"Email Received\", \"SNMP OID Value\", \"SNMP OID Exists\", \"SNMP OID Rate (per second)\", \"SNMP Response Time (in ms)\", \"SNMP Device Is Online\", \"Device Is Reachable (ICMP)\", \"ICMP Response Time (in ms)\", \"ICMP Packet Loss (in %)\", \"SNMP Walk Is Succeeding\", \"SNMP Interface Is Down\", \"SNMP Trap Received (Trap OID)\", \"SNMP Interface Utilization (in %)\", \"SNMP Interface Errors (per second)\", \"SNMP Table Value\", \"SNMP Table Row Count\", \"SNMP Table Row Is Unhealthy\", \"SNMP Trap Varbind Value\", \"SNMP Transceiver Not Detected\", \"SNMP Transceiver Past Alarm Threshold\", \"SNMP Transceiver Past Warning Threshold\", \"SNMP Transceiver Reading\", \"SNMP Transceiver RX Power Drop (in dB)\", \"SNMP Fibre Channel Counter (per second)\", \"DNS Response Time (in ms)\", \"DNS Is Online\", \"DNS Record Value\", \"DNSSEC Is Valid\", \"DNS Record Exists\", \"Domain Expires In Days\", \"Domain Registrar\", \"Domain Name Server\", \"Domain Status Code\", \"Domain Is Expired\", \"DNSSEC Chain Is Valid\", \"DNSSEC DNSKEY Record Exists\", \"DNSSEC DS Record Exists At Parent\", \"DNSSEC Signature Expires In Days\", \"DNSSEC Resolver Consensus (AD Flag)\", \"DNSSEC Nameservers Are Consistent\", \"NTP Is Online\", \"NTP Is Synchronized\", \"NTP Stratum\", \"NTP Clock Offset (in ms)\", \"NTP Response Time (in ms)\", \"NTP Root Dispersion (in ms)\", \"SQL Is Online\", \"SQL Query Row Count\", \"SQL Query Scalar Value\", \"SQL Query Execution Time (in ms)\", \"SQL Query Error\", \"Database Is Online\", \"Database Metric\", \"Database Collection Error\", \"External Status Page Is Online\", \"External Status Page Overall Status\", \"External Status Page Component Status\", \"External Status Page Active Incidents\", \"External Status Page Response Time (in ms)\", \"Connected Probes\", \"Disconnected Probes\" or \"Probes Behind\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": {},
+            "value": 5000
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].filterType a value of type object is not a value OneUptime reads there. Use one of \"Equal To\", \"Not Equal To\", \"Greater Than\", \"Less Than\", \"Greater Than Or Equal To\", \"Less Than Or Equal To\", \"Contains\", \"Not Contains\", \"Starts With\", \"Ends With\", \"Is Empty\", \"Is Not Empty\", \"True\", \"False\", \"Not Recieved In Minutes\", \"Recieved In Minutes\", \"Evaluates To True\", \"Is Executing\", \"Is Not Executing\", \"Anomalously High\", \"Anomalously Low\", \"Anomalous\", \"Forecast Above\" or \"Forecast Below\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+            "value": 5000
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].filterType \"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…\" is not a value OneUptime reads there. Use one of \"Equal To\", \"Not Equal To\", \"Greater Than\", \"Less Than\", \"Greater Than Or Equal To\", \"Less Than Or Equal To\", \"Contains\", \"Not Contains\", \"Starts With\", \"Ends With\", \"Is Empty\", \"Is Not Empty\", \"True\", \"False\", \"Not Recieved In Minutes\", \"Recieved In Minutes\", \"Evaluates To True\", \"Is Executing\", \"Is Not Executing\", \"Anomalously High\", \"Anomalously Low\", \"Anomalous\", \"Forecast Above\" or \"Forecast Below\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "metricMonitorOptions": {
+              "metricAggregationType": "Median"
+            }
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].metricMonitorOptions.metricAggregationType \"Median\" is not a value OneUptime reads there. Use one of \"Average\", \"Sum\", \"Maximum Value\", \"Minimum Value\", \"All Values\", \"Any Value\", \"Percentile\", \"Count\", \"Percentage\", \"Status Changes\" or \"Previous Check\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "metricMonitorOptions": {
+              "onNoDataPolicy": "Page Me"
+            }
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].metricMonitorOptions.onNoDataPolicy \"Page Me\" is not a value OneUptime reads there. Use one of \"Ignore\", \"Treat As Zero\" or \"Trigger\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Mode"
+            }
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].evaluateOverTimeOptions.evaluateOverTimeType \"Mode\" is not a value OneUptime reads there. Use one of \"Average\", \"Sum\", \"Maximum Value\", \"Minimum Value\", \"All Values\", \"Any Value\", \"Percentile\", \"Count\", \"Percentage\", \"Status Changes\" or \"Previous Check\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTimeOptions": {
+              "onNoDataPolicy": "Page Me"
+            }
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].evaluateOverTimeOptions.onNoDataPolicy \"Page Me\" is not a value OneUptime reads there. Use one of \"Ignore\", \"Treat As Zero\" or \"Trigger\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTimeOptions": {
+              "countFilterType": "About"
+            }
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].evaluateOverTimeOptions.countFilterType \"About\" is not a value OneUptime reads there. Use one of \"Equal To\", \"Not Equal To\", \"Greater Than\", \"Less Than\", \"Greater Than Or Equal To\", \"Less Than Or Equal To\", \"Contains\", \"Not Contains\", \"Starts With\", \"Ends With\", \"Is Empty\", \"Is Not Empty\", \"True\", \"False\", \"Not Recieved In Minutes\", \"Recieved In Minutes\", \"Evaluates To True\", \"Is Executing\", \"Is Not Executing\", \"Anomalously High\", \"Anomalously Low\", \"Anomalous\", \"Forecast Above\" or \"Forecast Below\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTimeOptions": {
+              "changeType": "Twice"
+            }
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": filters[0].evaluateOverTimeOptions.changeType \"Twice\" is not a value OneUptime reads there. Use one of \"Amount\" or \"Percentage\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count"
+            }
+          }
+        ]
+      },
+      "refusal": "Count of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a window: how many minutes of checks to count."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count",
+              "timeValueInMinutes": "soon"
+            }
+          }
+        ]
+      },
+      "refusal": "Count of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a window: how many minutes of checks to count."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count",
+              "timeValueInMinutes": 10081
+            }
+          }
+        ]
+      },
+      "refusal": "Count of criteria \"Over \"5s\"\" on filter type Response Time (in ms) counts at most 10080 minutes (7 days) of checks."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count",
+              "timeValueInMinutes": 10080
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count",
+              "timeValueInMinutes": 30,
+              "countFilterType": "Contains"
+            }
+          }
+        ]
+      },
+      "refusal": "Count of criteria \"Over \"5s\"\" on filter type Response Time (in ms) is compared with Greater Than, Greater Than Or Equal To, Less Than, Less Than Or Equal To, Equal To or Not Equal To, not Contains."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count",
+              "timeValueInMinutes": 30,
+              "countValue": "many"
+            }
+          }
+        ]
+      },
+      "refusal": "Count of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a number to compare with, 0 or more."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count",
+              "timeValueInMinutes": 30,
+              "countValue": -1
+            }
+          }
+        ]
+      },
+      "refusal": "Count of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a number to compare with, 0 or more."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count",
+              "timeValueInMinutes": 30,
+              "countValue": "101"
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count",
+              "timeValueInMinutes": 30,
+              "changeValue": -1
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentage"
+            }
+          }
+        ]
+      },
+      "refusal": "Percentage of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a window: how many minutes of checks to count."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentage",
+              "timeValueInMinutes": "soon"
+            }
+          }
+        ]
+      },
+      "refusal": "Percentage of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a window: how many minutes of checks to count."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentage",
+              "timeValueInMinutes": 10081
+            }
+          }
+        ]
+      },
+      "refusal": "Percentage of criteria \"Over \"5s\"\" on filter type Response Time (in ms) counts at most 10080 minutes (7 days) of checks."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentage",
+              "timeValueInMinutes": 10080
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentage",
+              "timeValueInMinutes": 30,
+              "countFilterType": "Contains"
+            }
+          }
+        ]
+      },
+      "refusal": "Percentage of criteria \"Over \"5s\"\" on filter type Response Time (in ms) is compared with Greater Than, Greater Than Or Equal To, Less Than, Less Than Or Equal To, Equal To or Not Equal To, not Contains."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentage",
+              "timeValueInMinutes": 30,
+              "countValue": "many"
+            }
+          }
+        ]
+      },
+      "refusal": "Percentage of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a number to compare with, 0 or more."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentage",
+              "timeValueInMinutes": 30,
+              "countValue": -1
+            }
+          }
+        ]
+      },
+      "refusal": "Percentage of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a number to compare with, 0 or more."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentage",
+              "timeValueInMinutes": 30,
+              "countValue": "101"
+            }
+          }
+        ]
+      },
+      "refusal": "Percentage of criteria \"Over \"5s\"\" on filter type Response Time (in ms) is a share of the checks, from 0 to 100."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentage",
+              "timeValueInMinutes": 30,
+              "changeValue": -1
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Status Changes"
+            }
+          }
+        ]
+      },
+      "refusal": "Status Changes of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a window: how many minutes of checks to count."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Status Changes",
+              "timeValueInMinutes": "soon"
+            }
+          }
+        ]
+      },
+      "refusal": "Status Changes of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a window: how many minutes of checks to count."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Status Changes",
+              "timeValueInMinutes": 10081
+            }
+          }
+        ]
+      },
+      "refusal": "Status Changes of criteria \"Over \"5s\"\" on filter type Response Time (in ms) counts at most 10080 minutes (7 days) of checks."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Status Changes",
+              "timeValueInMinutes": 10080
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Status Changes",
+              "timeValueInMinutes": 30,
+              "countFilterType": "Contains"
+            }
+          }
+        ]
+      },
+      "refusal": "Status Changes of criteria \"Over \"5s\"\" on filter type Response Time (in ms) is compared with Greater Than, Greater Than Or Equal To, Less Than, Less Than Or Equal To, Equal To or Not Equal To, not Contains."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Status Changes",
+              "timeValueInMinutes": 30,
+              "countValue": "many"
+            }
+          }
+        ]
+      },
+      "refusal": "Status Changes of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a number to compare with, 0 or more."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Status Changes",
+              "timeValueInMinutes": 30,
+              "countValue": -1
+            }
+          }
+        ]
+      },
+      "refusal": "Status Changes of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a number to compare with, 0 or more."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Status Changes",
+              "timeValueInMinutes": 30,
+              "countValue": "101"
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Status Changes",
+              "timeValueInMinutes": 30,
+              "changeValue": -1
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check"
+            }
+          }
+        ]
+      },
+      "refusal": "Previous Check of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a window: how many minutes ago the previous check may be."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": "soon"
+            }
+          }
+        ]
+      },
+      "refusal": "Previous Check of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a window: how many minutes ago the previous check may be."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 10081
+            }
+          }
+        ]
+      },
+      "refusal": "Previous Check of criteria \"Over \"5s\"\" on filter type Response Time (in ms) looks back at most 10080 minutes (7 days) for the previous check."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 10080
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30,
+              "countFilterType": "Contains"
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30,
+              "countValue": "many"
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30,
+              "countValue": -1
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30,
+              "countValue": "101"
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30,
+              "changeValue": -1
+            }
+          }
+        ]
+      },
+      "refusal": "Previous Check of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a change of 0 or more: how far above or below the previous check this one must be."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentile",
+              "percentile": 0,
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": "The percentile of criteria \"Over \"5s\"\" on filter type Response Time (in ms) must be a number above 0 and below 100."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentile",
+              "percentile": 100,
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": "The percentile of criteria \"Over \"5s\"\" on filter type Response Time (in ms) must be a number above 0 and below 100."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentile",
+              "percentile": 101,
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": "The percentile of criteria \"Over \"5s\"\" on filter type Response Time (in ms) must be a number above 0 and below 100."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentile",
+              "percentile": 99.9,
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentile",
+              "percentile": "95",
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentile",
+              "percentile": "most",
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": "The percentile of criteria \"Over \"5s\"\" on filter type Response Time (in ms) must be a number above 0 and below 100."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Percentile",
+              "percentile": null,
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "DNS Record Value",
+            "filterType": "Contains",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": "Previous Check of criteria \"Over \"5s\"\" on filter type DNS Record Value compares the whole DNS answer with the previous check's, with Not Equal To or Equal To, not Contains."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "DNS Record Value",
+            "filterType": "Not Equal To",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Is Online",
+            "filterType": "Contains",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Is Online",
+            "filterType": "Not Equal To",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count"
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "recoveryFilters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "under",
+            "value": 5000
+          }
+        ]
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": recoveryFilters[0].filterType \"under\" is not a value OneUptime reads there. Use one of \"Equal To\", \"Not Equal To\", \"Greater Than\", \"Less Than\", \"Greater Than Or Equal To\", \"Less Than Or Equal To\", \"Contains\", \"Not Contains\", \"Starts With\", \"Ends With\", \"Is Empty\", \"Is Not Empty\", \"True\", \"False\", \"Not Recieved In Minutes\", \"Recieved In Minutes\", \"Evaluates To True\", \"Is Executing\", \"Is Not Executing\", \"Anomalously High\", \"Anomalously Low\", \"Anomalous\", \"Forecast Above\" or \"Forecast Below\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "recoveryFilters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000
+          }
+        ],
+        "recoveryFilterCondition": "XOR"
+      },
+      "refusal": "Criteria \"Over \\\"5s\\\"\": recoveryFilterCondition \"XOR\" is not a value OneUptime reads there. Use one of \"All\" or \"Any\"."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "recoveryFilters": [],
+        "recoveryFilterCondition": "XOR"
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "recoveryFilters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Greater Than",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Count"
+            }
+          }
+        ]
+      },
+      "refusal": "Count of the recovery condition of criteria \"Over \"5s\"\" on filter type Response Time (in ms) needs a window: how many minutes of checks to count."
+    },
+    {
+      "monitorType": "Incoming Request",
+      "step": {},
+      "criteria": {
+        "filters": [
+          {
+            "checkOn": "Response Time (in ms)",
+            "filterType": "Contains",
+            "value": 5000,
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": {
+              "evaluateOverTimeType": "Previous Check",
+              "timeValueInMinutes": 30
+            }
+          }
+        ]
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "activeHours": {}
+      },
+      "refusal": "Active hours of criteria \"Over \"5s\"\": pick the days and the times the criteria is judged in."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "activeHours": {
+          "_type": "RestrictionTimes",
+          "value": {}
+        },
+        "activeHoursTimezone": "Europe/London"
+      },
+      "refusal": "Active hours of criteria \"Over \"5s\"\": pick the days and the times the criteria is judged in."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "activeHours": {
+          "_type": "RestrictionTimes",
+          "value": {
+            "restrictionType": "None"
+          }
+        },
+        "activeHoursTimezone": "Europe/London"
+      },
+      "refusal": "Active hours of criteria \"Over \"5s\"\": pick the days and the times the criteria is judged in."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "activeHours": {
+          "_type": "RestrictionTimes",
+          "value": {
+            "restrictionType": "Daily"
+          }
+        },
+        "activeHoursTimezone": "Europe/London"
+      },
+      "refusal": "Active hours of criteria \"Over \"5s\"\": pick the days and the times the criteria is judged in."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "activeHours": {
+          "_type": "RestrictionTimes",
+          "value": {
+            "restrictionType": "Weekly"
+          }
+        },
+        "activeHoursTimezone": "Europe/London"
+      },
+      "refusal": "Active hours of criteria \"Over \"5s\"\": pick at least one day."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "activeHours": {
+          "_type": "RestrictionTimes",
+          "value": {
+            "restrictionType": "Daily",
+            "dayRestrictionTimes": {
+              "startTime": {
+                "_type": "DateTime",
+                "value": "2026-01-05T09:00:00.000Z"
+              },
+              "endTime": {
+                "_type": "DateTime",
+                "value": "2026-01-05T09:00:00.000Z"
+              }
+            }
+          }
+        },
+        "activeHoursTimezone": "Europe/London"
+      },
+      "refusal": "Active hours of criteria \"Over \"5s\"\": the hours must end at a different time than they start."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "activeHours": {
+          "_type": "RestrictionTimes",
+          "value": {
+            "restrictionType": "Weekly",
+            "weeklyRestrictionTimes": [
+              {
+                "startDay": "Monday",
+                "startTime": {
+                  "_type": "DateTime",
+                  "value": "2026-01-05T09:00:00.000Z"
+                },
+                "endDay": "Monday",
+                "endTime": {
+                  "_type": "DateTime",
+                  "value": "2026-01-05T09:00:00.000Z"
+                }
+              }
+            ]
+          }
+        },
+        "activeHoursTimezone": "Europe/London"
+      },
+      "refusal": "Active hours of criteria \"Over \"5s\"\": the hours must end at a different time than they start."
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "activeHours": {
+          "_type": "RestrictionTimes",
+          "value": {
+            "restrictionType": "Weekly",
+            "weeklyRestrictionTimes": [
+              {
+                "startDay": "Monday",
+                "startTime": {
+                  "_type": "DateTime",
+                  "value": "2026-01-05T09:00:00.000Z"
+                },
+                "endDay": "Monday",
+                "endTime": {
+                  "_type": "DateTime",
+                  "value": "2026-01-05T17:00:00.000Z"
+                }
+              }
+            ]
+          }
+        },
+        "activeHoursTimezone": "Europe/London"
+      },
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {},
+      "criteria": {
+        "activeHours": {
+          "_type": "RestrictionTimes",
+          "value": {
+            "restrictionType": "Weekly",
+            "weeklyRestrictionTimes": [
+              {
+                "startDay": "Monday",
+                "startTime": {
+                  "_type": "DateTime",
+                  "value": "2026-01-05T09:00:00.000Z"
+                },
+                "endDay": "Monday",
+                "endTime": {
+                  "_type": "DateTime",
+                  "value": "2026-01-05T17:00:00.000Z"
+                }
+              }
+            ]
+          }
+        },
+        "activeHoursTimezone": "Mars/Base"
+      },
+      "refusal": "Active hours of criteria \"Over \"5s\"\": choose the time zone the hours are in."
+    },
+    {
+      "monitorType": "Metrics",
+      "step": {
+        "metricMonitor": {
+          "rollingTime": "20 minutes"
+        }
+      },
+      "criteria": {},
+      "refusal": "metricMonitor.rollingTime \"20 minutes\" is not a rolling time. Use one of \"Past 1 Minute\", \"Past 5 Minutes\", \"Past 10 Minutes\", \"Past 15 Minutes\", \"Past 30 Minutes\", \"Past 1 Hour\", \"Past 2 Hours\", \"Past 3 Hours\", \"Past 6 Hours\", \"Past 12 Hours\", \"Past 1 Day\", \"Past 2 Days\", \"Past 3 Days\", \"Past 7 Days\", \"Past 14 Days\", \"Past 30 Days\", \"Past 60 Days\", \"Past 90 Days\", \"Past 180 Days\" or \"Past 365 Days\" - or a length exactly as long as one of them, such as \"15 minutes\", \"1h\" or \"PT15M\"."
+    },
+    {
+      "monitorType": "Kubernetes",
+      "step": {
+        "kubernetesMonitor": {
+          "rollingTime": 15
+        }
+      },
+      "criteria": {},
+      "refusal": "kubernetesMonitor.rollingTime 15 is not a rolling time. Use one of \"Past 1 Minute\", \"Past 5 Minutes\", \"Past 10 Minutes\", \"Past 15 Minutes\", \"Past 30 Minutes\", \"Past 1 Hour\", \"Past 2 Hours\", \"Past 3 Hours\", \"Past 6 Hours\", \"Past 12 Hours\", \"Past 1 Day\", \"Past 2 Days\", \"Past 3 Days\", \"Past 7 Days\", \"Past 14 Days\", \"Past 30 Days\", \"Past 60 Days\", \"Past 90 Days\", \"Past 180 Days\" or \"Past 365 Days\" - or a length exactly as long as one of them, such as \"15 minutes\", \"1h\" or \"PT15M\"."
+    },
+    {
+      "monitorType": "Kubernetes",
+      "step": {
+        "metricMonitor": {
+          "rollingTime": "20 minutes"
+        }
+      },
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "{\"a\": }"
+      },
+      "criteria": {},
+      "refusal": "This API monitor's request body is not valid JSON. Use an object, an array or a single value such as a string or a number, or leave the body empty."
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "{a: 'JSON5', /* too */}"
+      },
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "{\"id\": {{runId}}, \"{{key}}\": \"{{text}}\"}"
+      },
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "{{body}}"
+      },
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "{\"id\": {{runId}"
+      },
+      "criteria": {},
+      "refusal": "This API monitor's request body is not valid JSON. Use an object, an array or a single value such as a string or a number, or leave the body empty."
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "{\"id\": {{\n}}}"
+      },
+      "criteria": {},
+      "refusal": "This API monitor's request body is not valid JSON. Use an object, an array or a single value such as a string or a number, or leave the body empty."
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "{{#each items}}{{this}},{{/each}}"
+      },
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "42"
+      },
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": " "
+      },
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "plain text"
+      },
+      "criteria": {},
+      "refusal": "This API monitor's request body is not valid JSON. Use an object, an array or a single value such as a string or a number, or leave the body empty."
+    },
+    {
+      "monitorType": "API",
+      "step": {
+        "requestBody": "plain text",
+        "requestBodyFormat": "text"
+      },
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "Website",
+      "step": {
+        "requestBody": "plain text"
+      },
+      "criteria": {},
+      "refusal": null
+    },
+    {
+      "monitorType": "Synthetic Monitor",
+      "step": {},
+      "criteria": {},
+      "refusal": "A Synthetic monitor step needs at least one browser in browserTypes (Chromium or Firefox). With none, its script never runs."
+    },
+    {
+      "monitorType": "Synthetic Monitor",
+      "step": {
+        "browserTypes": [
+          "Chromium"
+        ],
+        "screenSizeTypes": []
+      },
+      "criteria": {},
+      "refusal": "A Synthetic monitor step needs at least one screen size in screenSizeTypes (Mobile, Tablet, Desktop). With none, its script never runs."
+    },
+    {
+      "monitorType": "Synthetic Monitor",
+      "step": {
+        "browserTypes": [
+          "Chromium"
+        ],
+        "screenSizeTypes": [
+          "Desktop"
+        ]
+      },
+      "criteria": {},
+      "refusal": null
+    }
+  ],
+  "shapes": [
+    {
+      "steps": {},
+      "refusal": "Invalid monitor steps"
+    },
+    {
+      "steps": [],
+      "refusal": "Invalid monitor steps"
+    },
+    {
+      "steps": "steps",
+      "refusal": "Invalid monitor steps"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps"
+      },
+      "refusal": "Invalid monitor steps"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {}
+      },
+      "refusal": "Invalid monitor steps"
+    },
+    {
+      "steps": {
+        "monitorStepsInstanceArray": []
+      },
+      "refusal": "Invalid monitor steps"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": []
+        }
+      },
+      "refusal": null
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {}
+          ]
+        }
+      },
+      "refusal": "Invalid monitor step"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep"
+            }
+          ]
+        }
+      },
+      "refusal": "Invalid monitor step"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {}
+            }
+          ]
+        }
+      },
+      "refusal": "Invalid monitor criteria"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refusal": "Invalid monitor criteria"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {}
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refusal": "Invalid monitor criteria"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      null
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refusal": "json is null"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {}
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refusal": "json._type is null"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorStep"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refusal": "json._type should be MonitorCriteriaInstance"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refusal": "json.value is null"
+    },
+    {
+      "steps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {}
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refusal": "json.filterCondition is null"
+    }
+  ]
+}

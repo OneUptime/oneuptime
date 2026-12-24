@@ -18,9 +18,9 @@
 //! only match shapes that are a secret whatever wrote them.
 
 use crate::inventory::heartbeat;
+use crate::server_cache::server_cache;
 use crate::telemetry_config::{TelemetryConfigKind, TelemetryConfigVersions};
 use crate::ttl_cache::SystemClock;
-use ou_cache::{CacheBackend, PubSubBackend};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -94,15 +94,17 @@ pub const OPENSTACK_DEFAULT_SCRUB_RULES: [OpenStackDefaultScrubRule; 4] = [
     },
 ];
 
-/// What says a project was given its defaults (`openstack-log-defaults-<projectId>`).
-const CACHE_KEY_PREFIX: &str = "openstack-log-defaults-";
+/// The namespace of what says a project was given its defaults
+/// (`openstack-log-defaults-<projectId>`). It has to outlive the server: whoever deleted the
+/// defaults would get them back.
+pub const CACHE_NAMESPACE: &str = "openstack-log-defaults";
 
 /// Until the cache is flushed: a project with these never needs asking again.
 const REMEMBERED_FOR: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
 /// The cache key that says `project_id` was given its defaults.
 pub fn remembered_key(project_id: &str) -> String {
-    format!("{CACHE_KEY_PREFIX}{project_id}")
+    format!("{CACHE_NAMESPACE}-{project_id}")
 }
 
 /// Gives `project_id` its OpenStack defaults the first time its OpenStack logs arrive
@@ -143,7 +145,7 @@ pub async fn ensure_for_project(pool: &PgPool, project_id: &str) {
         }
         Err(error) => {
             // Asked again with the next batch, rather than left without them for ten years.
-            heartbeat::release_claim(&key).await;
+            heartbeat::release_claims(&[&key]).await;
             tracing::warn!(
                 "OpenStack's default log filters could not be added to project {project}: {error}"
             );
@@ -154,10 +156,11 @@ pub async fn ensure_for_project(pool: &PgPool, project_id: &str) {
 /// Where a change of a project's telemetry configuration is said: the cache every server reads,
 /// and the channel that has them read it at once.
 fn config_versions() -> TelemetryConfigVersions {
-    let valkey = heartbeat::valkey();
-    let cache = valkey.clone().map(|valkey| valkey as Arc<dyn CacheBackend>);
-    let pubsub = valkey.map(|valkey| valkey as Arc<dyn PubSubBackend>);
-    TelemetryConfigVersions::new(cache, pubsub, Arc::new(SystemClock))
+    TelemetryConfigVersions::new(
+        Some(server_cache()),
+        Some(server_cache()),
+        Arc::new(SystemClock),
+    )
 }
 
 /// Whether `table` of `project` holds a row named as a default is.

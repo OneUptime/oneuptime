@@ -108,8 +108,10 @@ async fn is_twilio_status_callback_signed(
 ) -> Result<bool, Response> {
     if let Some(checks) = &state.twilio_status_callback_checks {
         // As posted, in order: Twilio signs every value of a parameter posted twice.
-        let posted: Vec<(String, String)> =
-            url::form_urlencoded::parse(body).into_owned().collect();
+        let posted: Vec<(String, String)> = url::form_urlencoded::parse(body)
+            .into_owned()
+            .take(FORM_FIELD_LIMIT)
+            .collect();
         return checks
             .is_signed(TwilioStatusCallbackRequest {
                 callback,

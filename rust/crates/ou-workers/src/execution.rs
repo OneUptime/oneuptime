@@ -3,6 +3,7 @@
 //! rolling-upgrade `UnknownWorkerJob` handling, and boot/migration gating.
 
 use crate::cron::{run_handler, CronExpression, HandlerError, WorkerJobContext, WorkerJobHandler};
+use crate::queue_backends::{QUICK_ANSWER_LIMIT, RENEWED_AGAIN_AFTER};
 use crate::queues::QueueName;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -15,6 +16,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -693,7 +695,8 @@ impl HeldCronLock {
         if self.released.send_replace(true) {
             return;
         }
-        if let Err(err) = self.store.release(&self.job_name, &self.owner_id).await {
+        let releasing = self.store.release(&self.job_name, &self.owner_id);
+        if let Err(err) = soon_answered(releasing).await {
             tracing::error!(
                 "{}: could not give back the run's lock ({err}); it lapses within a lease.",
                 self.job_name
@@ -701,16 +704,16 @@ impl HeldCronLock {
         }
     }
 
-    /// Renews the lease once; `false` once it is gone. A lease gone while the
-    /// run still holds it ends the run's deadline, as another run may hold it
-    /// now; one the run gave back meanwhile just stops the keeping.
-    async fn keep(&self, deadline: &JobDeadline, lease: Duration) -> bool {
-        match self
+    /// Renews the lease once: how long until the next renewal, or `None` once it is gone. A
+    /// lease gone while the run still holds it ends the run's deadline, as another run may hold
+    /// it now; one the run gave back meanwhile just stops the keeping. A renewal that got no
+    /// answer is tried again a moment later, before the lease lapses.
+    async fn keep(&self, deadline: &JobDeadline, config: &CronLockConfig) -> Option<Duration> {
+        let renewing = self
             .store
-            .renew(&self.job_name, &self.owner_id, lease)
-            .await
-        {
-            Ok(true) => true,
+            .renew(&self.job_name, &self.owner_id, config.lease_duration);
+        match soon_answered(renewing).await {
+            Ok(true) => Some(config.renew_interval),
             Ok(false) => {
                 if !*self.released.borrow() {
                     tracing::warn!(
@@ -722,17 +725,29 @@ impl HeldCronLock {
                         self.job_name
                     )));
                 }
-                false
+                None
             }
             Err(err) => {
-                // The store could not be reached: nobody else can take the lease either.
                 tracing::error!(
-                    "{}: could not keep the run's lock ({err}); trying again at the next renewal.",
+                    "{}: could not keep the run's lock ({err}); trying again in a moment.",
                     self.job_name
                 );
-                true
+                Some(config.renew_interval.min(RENEWED_AGAIN_AFTER))
             }
         }
+    }
+}
+
+/// What the lease store answers, or an error once it has taken [`QUICK_ANSWER_LIMIT`].
+async fn soon_answered<T>(
+    asked: impl Future<Output = Result<T, CronLeaseError>>,
+) -> Result<T, CronLeaseError> {
+    match tokio::time::timeout(QUICK_ANSWER_LIMIT, asked).await {
+        Ok(answer) => answer,
+        Err(_) => Err(CronLeaseError::Backend(format!(
+            "no answer within {} seconds",
+            QUICK_ANSWER_LIMIT.as_secs()
+        ))),
     }
 }
 
@@ -752,6 +767,7 @@ async fn keep_cron_lock(
         tokio::time::sleep(config.grace_duration).await;
     };
     tokio::pin!(grace_over);
+    let mut wait = config.renew_interval;
     loop {
         tokio::select! {
             biased;
@@ -760,10 +776,11 @@ async fn keep_cron_lock(
                 lock.give_back().await;
                 break;
             }
-            () = tokio::time::sleep(config.renew_interval) => {
-                if !lock.keep(&deadline, config.lease_duration).await {
+            () = tokio::time::sleep(wait) => {
+                let Some(next) = lock.keep(&deadline, &config).await else {
                     break;
-                }
+                };
+                wait = next;
             }
         }
     }
@@ -811,10 +828,13 @@ pub async fn take_cron_lock(
     deadline: JobDeadline,
     config: CronLockConfig,
 ) -> CronLockTakeResult {
-    match store
-        .try_acquire(job_name, owner_id, config.lease_duration)
-        .await
-    {
+    // Asked a second time, over another connection, should the first have fallen silent.
+    let taking = || soon_answered(store.try_acquire(job_name, owner_id, config.lease_duration));
+    let taken = match taking().await {
+        Err(_) => taking().await,
+        taken => taken,
+    };
+    match taken {
         Ok(true) => {}
         Ok(false) => return CronLockTakeResult::HeldByAnotherRun,
         Err(err) => {

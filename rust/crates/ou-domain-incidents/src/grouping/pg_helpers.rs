@@ -1103,12 +1103,14 @@ pub(super) async fn announce(service: &PgService, table_name: &str, id: Uuid, cr
 /// added at once (`EpisodeMembersBatch`).
 pub const EPISODE_MEMBERS_ADDED_TOGETHER: &str = "episodeMembersAddedTogether";
 
-/// Announces the members the engine put in an episode as their creates would have, then lets the
-/// one entry that names them all be written (`addIncidentsGroupedByRule`).
+/// Announces the members the engine put in an episode as their creates would have, tells open
+/// pages of their records, which it pointed at the episode with a statement of its own, then lets
+/// the one entry that names them all be written (`addIncidentsGroupedByRule`).
 pub(super) async fn announce_members(
     service: &PgService,
     pool: &PgPool,
     meta: PgEpisodeMeta,
+    project_id: Uuid,
     member_ids: &[Uuid],
     post: Option<JobWithRecord>,
 ) {
@@ -1119,6 +1121,7 @@ pub(super) async fn announce_members(
             .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
         announce(service, meta.member_table, member_id, create_by).await;
     }
+    tell_open_pages_of_records(service, pool, meta, project_id, member_ids).await;
     let Some(post) = post else {
         return;
     };
@@ -1128,6 +1131,43 @@ pub(super) async fn announce_members(
             error = %error,
             "the entry that names the records a grouping rule added to an episode is written later"
         );
+    }
+}
+
+/// Tells open pages of the records of these members of an episode.
+async fn tell_open_pages_of_records(
+    service: &PgService,
+    pool: &PgPool,
+    meta: PgEpisodeMeta,
+    project_id: Uuid,
+    member_ids: &[Uuid],
+) {
+    let Some(records) = find_table(meta.rec_table) else {
+        return;
+    };
+    let record_ids: Result<Vec<Uuid>, sqlx::Error> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{rec_col}" FROM "{members}"
+               WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            rec_col = meta.rec_col,
+            members = meta.member_table,
+        )))
+        .bind(member_ids)
+        .bind(project_id)
+        .fetch_all(pool)
+        .await;
+    match record_ids {
+        Ok(ids) => {
+            for record_id in ids {
+                service
+                    .tell_open_pages_of_update(records, record_id, project_id)
+                    .await;
+            }
+        }
+        Err(error) => tracing::warn!(
+            error = %error,
+            "open pages could not be told of the records a grouping rule added to an episode"
+        ),
     }
 }
 

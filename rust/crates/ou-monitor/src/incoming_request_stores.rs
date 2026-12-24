@@ -1,5 +1,5 @@
-//! Valkey-backed stores and bounded settings for Incoming Request monitors
-//! (`#14207`, `#14216`):
+//! Stores and bounded settings for Incoming Request monitors (`#14207`, `#14216`), in Valkey
+//! where the server has one:
 //!
 //! - [`IncomingRequestReceivedAtStore`] (Node's `IncomingRequestReceivedAtStore.ts`):
 //!   records monotonic arrival timestamps at the ingest edge (`advance_if_tracked`),
@@ -10,9 +10,12 @@
 //!   upgrade-compatibility store read by queued jobs carrying `coalescedPayloadId`.
 //! - [`IncomingRequestPendingStore`] (Node's `IncomingRequestPendingStore.ts`):
 //!   bounded FIFO per-monitor waiting list in Valkey (`incoming-request:pending:<hash>` and
-//!   `incoming-request:pending-requests:<hash>`) with request-count and byte-size caps,
-//!   skipped-request accounting (`skippedOverLimit`, `skippedOverRequestLimit`,
-//!   `skippedOverByteLimit`, `skippedAfterFailures`), and per-request failure counting.
+//!   `incoming-request:pending-requests:<hash>`), or in PostgreSQL ([`postgres`]), with
+//!   request-count and byte-size caps, skipped-request accounting (`skippedOverLimit`,
+//!   `skippedOverRequestLimit`, `skippedOverByteLimit`, `skippedAfterFailures`), and per-request
+//!   failure counting.
+
+mod postgres;
 
 use crate::incoming_request::{from_kept_text, to_kept_text};
 use chrono::{DateTime, Utc};
@@ -22,9 +25,11 @@ use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::Value as FredValue;
 use ou_config::{ConfigWarning, EnvSource};
 use parking_lot::Mutex;
+use postgres::{without_a_job, WaitingLists, WaitingRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use sqlx::PgPool;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -501,6 +506,12 @@ impl IncomingRequestReceivedAtStore {
                 out
             }
         }
+    }
+
+    /// Whether the requests that wait for their turn are lost with the arrivals: they are in the
+    /// same Valkey. A server without one keeps them in PostgreSQL (#17510).
+    pub(crate) fn is_lost_with_waiting_requests(&self) -> bool {
+        matches!(self.backend, ReceivedAtBackend::Valkey(_))
     }
 
     /// Since when the arrival store has kept every arrival, or `None` when Valkey
@@ -1039,53 +1050,10 @@ deleteWhenDone()
 return 1
 "#;
 
-#[derive(Debug, Default)]
-struct MemoryPendingMonitor {
-    ids: VecDeque<String>,
-    payloads: HashMap<String, String>,
-    failures: HashMap<String, u64>,
-    bytes: usize,
-    skipped_over_limit: u64,
-    skipped_after_failures: u64,
-    skipped_over_request_limit: u64,
-    skipped_over_byte_limit: u64,
-    request_limit: Option<u64>,
-    byte_limit: Option<u64>,
-    expires_at: Option<Instant>,
-}
-
-impl MemoryPendingMonitor {
-    fn is_expired(&self, now: Instant) -> bool {
-        self.expires_at.is_some_and(|exp| exp <= now)
-    }
-
-    fn forget_request(&mut self, id: &str) {
-        if let Some(payload) = self.payloads.remove(id) {
-            self.bytes = self.bytes.saturating_sub(payload.len());
-        }
-        self.failures.remove(id);
-    }
-
-    fn skipped(&self) -> SkippedIncomingRequests {
-        normalize_skipped(
-            self.skipped_over_limit,
-            self.skipped_after_failures,
-            self.skipped_over_request_limit,
-            self.skipped_over_byte_limit,
-            self.request_limit.unwrap_or(0),
-            self.byte_limit.unwrap_or(0),
-        )
-    }
-
-    fn is_empty_and_clean(&self) -> bool {
-        self.ids.is_empty() && self.skipped_over_limit == 0 && self.skipped_after_failures == 0
-    }
-}
-
 #[derive(Clone)]
 enum PendingBackend {
     Valkey(Client),
-    Memory(Arc<Mutex<HashMap<String, MemoryPendingMonitor>>>),
+    Postgres(WaitingLists),
 }
 
 /// Bounded FIFO per-monitor waiting list for incoming requests
@@ -1105,9 +1073,9 @@ impl fmt::Debug for IncomingRequestPendingStore {
                 .field("connected", &client.is_connected())
                 .field("default_limits", &self.default_limits)
                 .finish(),
-            PendingBackend::Memory(_) => f
+            PendingBackend::Postgres(_) => f
                 .debug_struct("IncomingRequestPendingStore")
-                .field("backend", &"memory")
+                .field("backend", &"postgres")
                 .field("default_limits", &self.default_limits)
                 .finish(),
         }
@@ -1123,10 +1091,11 @@ impl IncomingRequestPendingStore {
         }
     }
 
-    /// Creates an in-process pending store (for single-node mode and unit tests).
-    pub fn in_memory(default_limits: PendingRequestLimits) -> Self {
+    /// The store of a server without Valkey: what a sender was told is received is not in the
+    /// server's memory alone (#17510).
+    pub fn postgres(pool: PgPool, default_limits: PendingRequestLimits) -> Self {
         Self {
-            backend: PendingBackend::Memory(Arc::new(Mutex::new(HashMap::new()))),
+            backend: PendingBackend::Postgres(WaitingLists::new(pool)),
             default_limits,
         }
     }
@@ -1160,9 +1129,19 @@ impl IncomingRequestPendingStore {
         payload: &Value,
         limits: Option<PendingRequestLimits>,
     ) -> Result<PushedIncomingRequest, String> {
+        let kept = to_kept_text(payload).map_err(|err| err.to_string())?;
         let hash = Self::get_secret_key_hash(secret_key);
         let limits = limits.unwrap_or(self.default_limits);
-        let serialized = to_kept_text(payload).map_err(|err| err.to_string())?;
+        self.push_kept(&hash, request_id, kept, limits).await
+    }
+
+    async fn push_kept(
+        &self,
+        hash: &str,
+        request_id: &str,
+        kept: String,
+        limits: PendingRequestLimits,
+    ) -> Result<PushedIncomingRequest, String> {
         match &self.backend {
             PendingBackend::Valkey(client) => {
                 if !client.is_connected() {
@@ -1174,10 +1153,10 @@ impl IncomingRequestPendingStore {
                 let reply: FredValue = client
                     .eval(
                         PENDING_PUSH_LUA,
-                        vec![Self::get_list_key(&hash), Self::get_requests_key(&hash)],
+                        vec![Self::get_list_key(hash), Self::get_requests_key(hash)],
                         vec![
                             request_id.to_string(),
-                            serialized,
+                            kept,
                             limits.max_requests.to_string(),
                             limits.max_bytes.to_string(),
                             PENDING_TTL_SECONDS.to_string(),
@@ -1196,63 +1175,10 @@ impl IncomingRequestPendingStore {
                     skipped_over_byte_limit: fred_value_to_count(items.get(3)),
                 })
             }
-            PendingBackend::Memory(map) => {
-                let now = Instant::now();
-                let mut guard = map.lock();
-                let entry = guard.entry(hash).or_default();
-                if entry.is_expired(now) {
-                    *entry = MemoryPendingMonitor::default();
-                }
-                entry.ids.push_back(request_id.to_string());
-                entry.bytes = entry.bytes.saturating_add(serialized.len());
-                entry.payloads.insert(request_id.to_string(), serialized);
-
-                let mut skipped: u64 = 0;
-                let mut over_req: u64 = 0;
-                let mut over_bytes: u64 = 0;
-                while entry.ids.len() > 2
-                    && (entry.ids.len() > limits.max_requests || entry.bytes > limits.max_bytes)
-                {
-                    if entry.ids.len() > limits.max_requests {
-                        over_req += 1;
-                    } else {
-                        over_bytes += 1;
-                    }
-                    if let (Some(oldest), Some(skipped_id)) =
-                        (entry.ids.pop_front(), entry.ids.pop_front())
-                    {
-                        entry.ids.push_front(oldest);
-                        entry.forget_request(&skipped_id);
-                        skipped += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if skipped > 0 {
-                    if entry.skipped_over_limit == 0 {
-                        entry.skipped_over_request_limit = 0;
-                        entry.skipped_over_byte_limit = 0;
-                        entry.request_limit = None;
-                        entry.byte_limit = None;
-                    }
-                    entry.skipped_over_limit += skipped;
-                }
-                if over_req > 0 {
-                    entry.skipped_over_request_limit += over_req;
-                    entry.request_limit = Some(limits.max_requests as u64);
-                }
-                if over_bytes > 0 {
-                    entry.skipped_over_byte_limit += over_bytes;
-                    entry.byte_limit = Some(limits.max_bytes as u64);
-                }
-                entry.expires_at = Some(now + Duration::from_secs(PENDING_TTL_SECONDS));
-                Ok(PushedIncomingRequest {
-                    waiting: entry.ids.len() as u64,
-                    skipped,
-                    skipped_over_request_limit: over_req,
-                    skipped_over_byte_limit: over_bytes,
-                })
-            }
+            PendingBackend::Postgres(lists) => lists
+                .push(hash, request_id, &kept, limits)
+                .await
+                .map_err(|err| err.to_string()),
         }
     }
 
@@ -1309,17 +1235,10 @@ impl IncomingRequestPendingStore {
                     fred_value_to_count(notes.get(5)),
                 ))
             }
-            PendingBackend::Memory(map) => {
-                let now = Instant::now();
-                let mut guard = map.lock();
-                if let Some(entry) = guard.get(secret_key_hash) {
-                    if !entry.is_expired(now) {
-                        return Ok(entry.skipped());
-                    }
-                    guard.remove(secret_key_hash);
-                }
-                Ok(SkippedIncomingRequests::default())
-            }
+            PendingBackend::Postgres(lists) => lists
+                .skipped(secret_key_hash)
+                .await
+                .map_err(|err| err.to_string()),
         }
     }
 
@@ -1365,30 +1284,10 @@ impl IncomingRequestPendingStore {
                     .map_err(|err| err.to_string())?;
                 Ok(u64::try_from(removed).unwrap_or(0))
             }
-            PendingBackend::Memory(map) => {
-                let now = Instant::now();
-                let mut guard = map.lock();
-                let Some(entry) = guard.get_mut(secret_key_hash) else {
-                    return Ok(0);
-                };
-                if entry.is_expired(now) {
-                    guard.remove(secret_key_hash);
-                    return Ok(0);
-                }
-                let Some(pos) = entry.ids.iter().position(|id| id == request_id) else {
-                    return Ok(0);
-                };
-                let count = pos + 1;
-                for _ in 0..count {
-                    if let Some(id) = entry.ids.pop_front() {
-                        entry.forget_request(&id);
-                    }
-                }
-                if entry.is_empty_and_clean() {
-                    guard.remove(secret_key_hash);
-                }
-                Ok(count as u64)
-            }
+            PendingBackend::Postgres(lists) => lists
+                .remove_through(secret_key_hash, request_id)
+                .await
+                .map_err(|err| err.to_string()),
         }
     }
 
@@ -1419,23 +1318,10 @@ impl IncomingRequestPendingStore {
                     .map_err(|err| err.to_string())?;
                 Ok(u64::try_from(count).unwrap_or(0))
             }
-            PendingBackend::Memory(map) => {
-                let now = Instant::now();
-                let mut guard = map.lock();
-                let Some(entry) = guard.get_mut(secret_key_hash) else {
-                    return Ok(0);
-                };
-                if entry.is_expired(now) {
-                    guard.remove(secret_key_hash);
-                    return Ok(0);
-                }
-                if !entry.payloads.contains_key(request_id) {
-                    return Ok(0);
-                }
-                let next = entry.failures.entry(request_id.to_string()).or_insert(0);
-                *next += 1;
-                Ok(*next)
-            }
+            PendingBackend::Postgres(lists) => lists
+                .count_failure(secret_key_hash, request_id)
+                .await
+                .map_err(|err| err.to_string()),
         }
     }
 
@@ -1448,13 +1334,13 @@ impl IncomingRequestPendingStore {
         if !skipped.has_any() {
             return;
         }
-        match &self.backend {
+        let acknowledged = match &self.backend {
             PendingBackend::Valkey(client) => {
                 if !client.is_connected() {
                     return;
                 }
-                let res: Result<i64, _> = client
-                    .eval(
+                client
+                    .eval::<i64, _, _, _>(
                         PENDING_ACKNOWLEDGE_SKIPPED_LUA,
                         vec![
                             Self::get_list_key(secret_key_hash),
@@ -1467,45 +1353,82 @@ impl IncomingRequestPendingStore {
                             skipped.over_byte_limit.unwrap_or(0).to_string(),
                         ],
                     )
-                    .await;
-                if let Err(err) = res {
-                    tracing::warn!(
-                        error = %err,
-                        "IncomingRequestPendingStore: could not mark skipped incoming requests as reported. They are reported again."
-                    );
-                }
+                    .await
+                    .map(|_| ())
+                    .map_err(|err| err.to_string())
             }
-            PendingBackend::Memory(map) => {
-                let mut guard = map.lock();
-                let Some(entry) = guard.get_mut(secret_key_hash) else {
-                    return;
-                };
-                entry.skipped_over_limit =
-                    entry.skipped_over_limit.saturating_sub(skipped.over_limit);
-                entry.skipped_after_failures = entry
-                    .skipped_after_failures
-                    .saturating_sub(skipped.after_failures);
-                entry.skipped_over_request_limit = entry
-                    .skipped_over_request_limit
-                    .saturating_sub(skipped.over_request_limit.unwrap_or(0));
-                entry.skipped_over_byte_limit = entry
-                    .skipped_over_byte_limit
-                    .saturating_sub(skipped.over_byte_limit.unwrap_or(0));
-                if entry.skipped_over_limit == 0 {
-                    entry.skipped_over_request_limit = 0;
-                    entry.skipped_over_byte_limit = 0;
-                }
-                if entry.skipped_over_request_limit == 0 {
-                    entry.request_limit = None;
-                }
-                if entry.skipped_over_byte_limit == 0 {
-                    entry.byte_limit = None;
-                }
-                if entry.is_empty_and_clean() {
-                    guard.remove(secret_key_hash);
-                }
+            PendingBackend::Postgres(lists) => lists
+                .acknowledge_skipped(secret_key_hash, skipped)
+                .await
+                .map_err(|err| err.to_string()),
+        };
+        if let Err(error) = acknowledged {
+            tracing::warn!(
+                %error,
+                "IncomingRequestPendingStore: could not mark skipped incoming requests as reported. They are reported again."
+            );
+        }
+    }
+
+    /// The monitors, by their key's hash, whose requests wait in PostgreSQL with no job to work
+    /// through them: the server was killed before it queued one, or PostgreSQL was away when the
+    /// last attempt of one failed. A server that has a Valkey since they came has them there first.
+    pub(crate) async fn left_waiting(&self, pool: &PgPool) -> Result<Vec<String>, String> {
+        let lists = match &self.backend {
+            PendingBackend::Postgres(lists) => lists.clone(),
+            PendingBackend::Valkey(_) => WaitingLists::new(pool.clone()),
+        };
+        let monitors = lists.waiting().await.map_err(|err| err.to_string())?;
+        if matches!(self.backend, PendingBackend::Valkey(_)) {
+            for hash in &monitors {
+                self.move_to_valkey(&lists, hash).await?;
             }
         }
+        without_a_job(pool, monitors)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    async fn move_to_valkey(&self, lists: &WaitingLists, hash: &str) -> Result<(), String> {
+        while let Some(oldest) = lists
+            .peek(hash, false)
+            .await
+            .map_err(|err| err.to_string())?
+        {
+            let limits = self.default_limits;
+            self.push_kept(hash, &oldest.request_id, oldest.payload, limits)
+                .await?;
+            lists
+                .remove(hash, &oldest.request_id, false)
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Of the monitors with the `hashes`, those whose requests wait in Valkey with no job, for the
+    /// same reasons (#17511). [`Self::left_waiting`] finds all that wait in PostgreSQL.
+    pub(crate) async fn left_waiting_in_valkey(
+        &self,
+        hashes: &[String],
+        pool: &PgPool,
+    ) -> Result<Vec<String>, String> {
+        if !matches!(&self.backend, PendingBackend::Valkey(client) if client.is_connected()) {
+            return Ok(Vec::new());
+        }
+        let asked = hashes.iter().cloned().map(|hash| {
+            let store = self.clone();
+            async move { (store.has_pending(&hash).await, hash) }
+        });
+        let mut monitors = Vec::new();
+        for (has_waiting, hash) in futures_join_all(asked).await {
+            if has_waiting? {
+                monitors.push(hash);
+            }
+        }
+        without_a_job(pool, monitors)
+            .await
+            .map_err(|err| err.to_string())
     }
 
     /// Returns whether at least one request is still waiting (`hasPending`).
@@ -1524,17 +1447,10 @@ impl IncomingRequestPendingStore {
                     .map_err(|err| err.to_string())?;
                 Ok(len > 0)
             }
-            PendingBackend::Memory(map) => {
-                let now = Instant::now();
-                let mut guard = map.lock();
-                if let Some(entry) = guard.get(secret_key_hash) {
-                    if !entry.is_expired(now) {
-                        return Ok(!entry.ids.is_empty());
-                    }
-                    guard.remove(secret_key_hash);
-                }
-                Ok(false)
-            }
+            PendingBackend::Postgres(lists) => lists
+                .has_waiting(secret_key_hash)
+                .await
+                .map_err(|err| err.to_string()),
         }
     }
 
@@ -1568,31 +1484,10 @@ impl IncomingRequestPendingStore {
                     .map_err(|err| err.to_string())?;
                 Ok(removed == 1)
             }
-            PendingBackend::Memory(map) => {
-                let now = Instant::now();
-                let mut guard = map.lock();
-                let Some(entry) = guard.get_mut(secret_key_hash) else {
-                    return Ok(false);
-                };
-                if entry.is_expired(now) {
-                    guard.remove(secret_key_hash);
-                    return Ok(false);
-                }
-                let removed = if let Some(pos) = entry.ids.iter().position(|id| id == request_id) {
-                    entry.ids.remove(pos);
-                    true
-                } else {
-                    false
-                };
-                entry.forget_request(request_id);
-                if removed && count_as_skipped {
-                    entry.skipped_after_failures += 1;
-                }
-                if entry.is_empty_and_clean() {
-                    guard.remove(secret_key_hash);
-                }
-                Ok(removed)
-            }
+            PendingBackend::Postgres(lists) => lists
+                .remove(secret_key_hash, request_id, count_as_skipped)
+                .await
+                .map_err(|err| err.to_string()),
         }
     }
 
@@ -1602,9 +1497,7 @@ impl IncomingRequestPendingStore {
         index: i64,
     ) -> Result<Option<PendingIncomingRequest>, String> {
         loop {
-            let candidate: Option<(String, String, u64, u64, SkippedIncomingRequests)> = match &self
-                .backend
-            {
+            let found = match &self.backend {
                 PendingBackend::Valkey(client) => {
                     if !client.is_connected() {
                         return Err(
@@ -1647,66 +1540,41 @@ impl IncomingRequestPendingStore {
                                 fred_value_to_count(items.get(9)),
                                 fred_value_to_count(items.get(10)),
                             );
-                            Some((id, payload_json, failures, waiting, skipped))
+                            Some(WaitingRequest {
+                                request_id: id,
+                                payload: payload_json,
+                                failures,
+                                waiting,
+                                skipped,
+                            })
                         }
                         _ => None,
                     }
                 }
-                PendingBackend::Memory(map) => {
-                    let now = Instant::now();
-                    let mut guard = map.lock();
-                    let Some(entry) = guard.get_mut(secret_key_hash) else {
-                        return Ok(None);
-                    };
-                    if entry.is_expired(now) {
-                        guard.remove(secret_key_hash);
-                        return Ok(None);
-                    }
-                    let mut found = None;
-                    while !entry.ids.is_empty() {
-                        let id = if index < 0 {
-                            entry.ids.back().cloned()
-                        } else {
-                            entry.ids.front().cloned()
-                        };
-                        let Some(id) = id else {
-                            break;
-                        };
-                        if let Some(payload_json) = entry.payloads.get(&id).cloned() {
-                            let failures = entry.failures.get(&id).copied().unwrap_or(0);
-                            let waiting = entry.ids.len() as u64;
-                            let skipped = entry.skipped();
-                            found = Some((id, payload_json, failures, waiting, skipped));
-                            break;
-                        }
-                        if let Some(pos) = entry.ids.iter().position(|x| x == &id) {
-                            entry.ids.remove(pos);
-                        }
-                        entry.failures.remove(&id);
-                    }
-                    if entry.is_empty_and_clean() {
-                        guard.remove(secret_key_hash);
-                    }
-                    found
-                }
+                PendingBackend::Postgres(lists) => lists
+                    .peek(secret_key_hash, index < 0)
+                    .await
+                    .map_err(|err| err.to_string())?,
             };
 
-            let Some((request_id, payload_json, failures, waiting, skipped)) = candidate else {
+            let Some(found) = found else {
                 return Ok(None);
             };
-            if let Some(payload) = from_kept_text(&payload_json) {
+            if let Some(payload) = from_kept_text(&found.payload) {
                 return Ok(Some(PendingIncomingRequest {
-                    request_id,
+                    request_id: found.request_id,
                     payload,
-                    failures,
-                    waiting,
-                    skipped,
+                    failures: found.failures,
+                    waiting: found.waiting,
+                    skipped: found.skipped,
                 }));
             }
             tracing::error!(
                 "IncomingRequestPendingStore: a waiting incoming request is not a JSON object. It is skipped."
             );
-            let _ = self.skip_after_failures(secret_key_hash, &request_id).await;
+            let _ = self
+                .skip_after_failures(secret_key_hash, &found.request_id)
+                .await;
         }
     }
 }
@@ -2030,12 +1898,17 @@ mod tests {
     #[tokio::test]
     async fn in_memory_stores_match_node_semantics() -> TestResult {
         exercise_received_at_store(IncomingRequestReceivedAtStore::in_memory()).await?;
-        exercise_latest_payload_store(IncomingRequestLatestPayloadStore::in_memory()).await?;
-        exercise_pending_store(IncomingRequestPendingStore::in_memory(
+        exercise_latest_payload_store(IncomingRequestLatestPayloadStore::in_memory()).await
+    }
+
+    #[tokio::test]
+    async fn requests_wait_in_postgresql_as_they_do_in_valkey() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        exercise_pending_store(IncomingRequestPendingStore::postgres(
+            pool,
             PendingRequestLimits::default(),
         ))
-        .await?;
-        Ok(())
+        .await
     }
 
     #[tokio::test]
@@ -2104,14 +1977,6 @@ mod tests {
         );
         let batch = mem.track_batch(&[(None, now)]).await;
         assert_eq!(batch.len(), 1);
-
-        let pend = IncomingRequestPendingStore::in_memory(PendingRequestLimits::default());
-        let h = IncomingRequestPendingStore::get_secret_key_hash("k-rm");
-        let _ = pend.push("k-rm", "id1", &json!({"a":1}), None).await;
-        let _ = pend.push("k-rm", "id2", &json!({"a":2}), None).await;
-        let _ = pend.count_failure(&h, "id2").await;
-        let _ = pend.remove(&h, "id2").await;
-        let _ = pend.remove_through(&h, "missing").await;
 
         // Expired in-memory entries on ReceivedAtStore
         if let ReceivedAtBackend::Memory(ref state) = mem.backend {

@@ -376,10 +376,41 @@ fn set_white_label_gate(edition: &Edition) {
     }));
 }
 
-/// The inventories' settings and Valkey, which a worker reads too: its reads of a connected
-/// cloud account stop adding resources at `CLOUD_RESOURCE_AUTO_CREATE_BUDGET`, and write what a
-/// resource says of itself when it changed since any process wrote it last.
+/// The inventories' settings and the server's cache, which a worker reads too: its reads of a
+/// connected cloud account stop adding resources at `CLOUD_RESOURCE_AUTO_CREATE_BUDGET`, and
+/// write what a resource says of itself when it changed since any process wrote it last.
 fn configure_inventories(env: &EnvSource, datastores: &Datastores) {
     inventory::settings::configure(inventory::settings::InventorySettings::from_env(env));
-    inventory::heartbeat::configure(datastores.cache.clone());
+    ou_telemetry::server_cache::configure(datastores.server_cache());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_server::TestServer;
+    use inventory::heartbeat::{write_extras, HOST};
+    use ou_cache::CacheBackend;
+
+    /// That a host was written a moment ago is kept in the server's cache: in its own process,
+    /// and not nowhere, on a server without `VALKEY_HOST` (#17502).
+    #[tokio::test]
+    async fn a_server_without_valkey_hands_its_own_cache_to_the_inventories(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let Some(server) = TestServer::start(&[]).await? else {
+            return Ok(());
+        };
+        let parts = server.parts();
+        assert!(parts.datastores.cache.is_none());
+        let _wiring = SharedWiring::build(parts);
+
+        let host = uuid::Uuid::new_v4().to_string();
+        write_extras(&server.pool, &HOST, &host, &Vec::new()).await;
+        let kept = parts
+            .datastores
+            .local_cache
+            .get(&format!("{}-{host}", HOST.cache_namespace))
+            .await?;
+        assert!(kept.is_some());
+        Ok(())
+    }
 }

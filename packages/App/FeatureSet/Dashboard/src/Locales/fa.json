@@ -70265,5 +70265,13 @@
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "اختیاری. برای اتصال هر مانیتور به دستگاه خودش هنگام واردکردن یا همگام‌سازی سیاست هشدار، این فیلد را خالی بگذارید.",
   "Hides whole values": "مقدارها را کامل پنهان می‌کند",
   "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime نمی‌تواند الگوی این قاعده را اجرا کند، بنابراین قاعده هر مقداری را که می‌خواند به‌طور کامل پنهان می‌کند. الگو را ویرایش کنید یا قاعده را حذف کنید.",
-  "Why No Probe Can Check This Monitor": "چرا هیچ پرابی نمی‌تواند این مانیتور را بررسی کند"
+  "Why No Probe Can Check This Monitor": "چرا هیچ پرابی نمی‌تواند این مانیتور را بررسی کند",
+  "A port below 1024 needs privileges the probe does not have. Run the probe with them, or choose a port above 1024.": "پورت زیر 1024 دسترسی‌هایی می‌خواهد که پراب ندارد. پراب را با آن دسترسی‌ها اجرا کنید، یا پورتی بالای 1024 انتخاب کنید.",
+  "Another program on the probe's host already listens on it. Stop that program, or choose another port.": "برنامه دیگری روی میزبان پراب همین حالا روی آن گوش می‌دهد. آن برنامه را متوقف کنید، یا پورت دیگری انتخاب کنید.",
+  "Devices send syslog and network flows to this probe. What they send to these ports is lost. The probe tries to open them again every 30 seconds.": "دستگاه‌ها syslog و جریان‌های شبکه را به این پراب می‌فرستند. هر چه به این پورت‌ها بفرستند از دست می‌رود. پراب هر 30 ثانیه دوباره سعی می‌کند آن‌ها را باز کند.",
+  "Network flows, UDP port {{port}}": "جریان‌های شبکه، پورت UDP {{port}}",
+  "Ports This Probe Cannot Listen On": "پورت‌هایی که این پراب نمی‌تواند روی آن‌ها گوش بدهد",
+  "Syslog, TCP port {{port}}": "Syslog، پورت TCP {{port}}",
+  "Syslog, UDP port {{port}}": "Syslog، پورت UDP {{port}}",
+  "The probe's system gave this reason: {{code}}.": "سیستم پراب این دلیل را داد: {{code}}."
 }

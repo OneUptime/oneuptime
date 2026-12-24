@@ -1,4 +1,7 @@
+use super::alert_policy_checks::{check_create, check_update};
+use super::deleted_devices::delete_monitors_made_for_devices;
 use super::*;
+use std::collections::BTreeMap;
 
 // ============================================================================
 // #14429 — ModelHooks for NetworkSite, NetworkDevice, NetworkAlertPolicy, Scan
@@ -7,7 +10,7 @@ use super::*;
 /// Registers all Wave 4 `#14429` network lifecycle `ModelHooks`:
 /// - `NetworkSiteHooks` (materializedPath, depth, cycle/self-parent/cross-project/type validation, subtree move)
 /// - `NetworkDeviceHooks` (MAC normalization, site default probe, OID limits, monitor-backed guard, policy sync/cleanup)
-/// - `NetworkAlertPolicyHooks` (scope normalization, reconcile on create/update/pause, cleanup on delete)
+/// - `NetworkAlertPolicyHooks` (template, scope and caller checks, reconcile on create/update/pause, cleanup on delete)
 /// - `NetworkDiscoveryScanHooks` (reset `status = 'Pending'` on target change).
 ///
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
@@ -852,6 +855,8 @@ impl ModelHooks for NetworkDeviceHooks {
         Ok(())
     }
 
+    /// The monitors made for a device go before it does: the database keeps a device while one is
+    /// there ([`delete_monitors_made_for_devices`]).
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
@@ -875,6 +880,20 @@ impl ModelHooks for NetworkDeviceHooks {
                 ))
             })
             .collect();
+        if let Some(pool) = ctx.service.primary_pool() {
+            let mut device_ids: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+            for (device_id, project_id, _) in &devices {
+                device_ids.entry(*project_id).or_default().push(*device_id);
+            }
+            let policies = PolicyEngine::new(ctx.service, pool, &self.plans);
+            delete_monitors_made_for_devices(
+                (ctx.service, pool),
+                &policies,
+                &delete_by.props,
+                &device_ids,
+            )
+            .await?;
+        }
         Ok(OnDelete::with_carry_forward(
             delete_by,
             CarryForward::new(NetworkDeviceDeleteCarry { devices }),
@@ -893,21 +912,7 @@ impl ModelHooks for NetworkDeviceHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
-        for (device_id, project_id, site_id) in carry.devices {
-            // Delete policy-owned monitors belonging to the deleted device.
-            let _ = sqlx::query(
-                r#"UPDATE "Monitor"
-                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
-                   WHERE "projectId" = $1
-                     AND "autoProvisionedNetworkDeviceId" = $2
-                     AND "networkAlertPolicyId" IS NOT NULL
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .bind(device_id)
-            .execute(pool)
-            .await;
-
+        for (_, project_id, site_id) in carry.devices {
             if let Some(sid) = site_id {
                 request_network_site_rollup(pool, project_id, sid).await;
             }
@@ -952,11 +957,10 @@ impl NetworkAlertPolicyHooks {
 impl ModelHooks for NetworkAlertPolicyHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let scope = NormalizedAlertPolicyScope::from_json(create_by.data.get("scope"));
-        create_by.data.insert("scope".to_string(), scope.to_json());
+        check_create(ctx, &mut create_by).await?;
         Ok(OnCreate::new(create_by))
     }
 
@@ -989,13 +993,10 @@ impl ModelHooks for NetworkAlertPolicyHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if update_by.data.contains_key("scope") {
-            let scope = NormalizedAlertPolicyScope::from_json(update_by.data.get("scope"));
-            update_by.data.insert("scope".to_string(), scope.to_json());
-        }
+        check_update(ctx, &mut update_by).await?;
         Ok(OnUpdate::new(update_by))
     }
 

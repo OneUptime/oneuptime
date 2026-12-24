@@ -142,11 +142,20 @@ export interface SnmpTrapRefusal {
   deviceIds?: Array<string> | undefined;
 }
 
+// A port of the probe's syslog receiver or flow collector that does not open.
+export interface ClosedReceiverPort {
+  receiver: "syslog" | "flows";
+  protocol: "udp" | "tcp";
+  port: number;
+  // Why, as the system said it (EACCES, EADDRINUSE).
+  listenError: string;
+}
+
 export interface SnmpTrapReceiverReport {
   /*
    * Whether whoever runs the probe left the receiver on
-   * (PROBE_SNMP_TRAP_RECEIVER_ENABLED). A receiver that is off reports
-   * nothing else.
+   * (PROBE_SNMP_TRAP_RECEIVER_ENABLED). One that is off reports only the
+   * other receivers' closed ports.
    */
   isEnabled: boolean;
   // The UDP port it listens on (PROBE_SNMP_TRAP_RECEIVER_PORT).
@@ -165,6 +174,8 @@ export interface SnmpTrapReceiverReport {
   lastReceivedAt?: string | undefined;
   // The SNMPv3 traps it refused, the most recent first.
   refusals: Array<SnmpTrapRefusal>;
+  // The ports the probe's other receivers cannot listen on. Absent when all are open.
+  closedPorts?: Array<ClosedReceiverPort> | undefined;
 }
 
 /*
@@ -300,8 +311,15 @@ export default class SnmpTrapReceiverUtil {
       return null;
     }
 
+    const closedPorts: Array<ClosedReceiverPort> =
+      SnmpTrapReceiverUtil.readClosedPorts(value["closedPorts"]);
+
     if (!value["isEnabled"]) {
-      return { isEnabled: false, refusals: [] };
+      return {
+        isEnabled: false,
+        refusals: [],
+        ...(closedPorts.length > 0 ? { closedPorts } : {}),
+      };
     }
 
     const report: SnmpTrapReceiverReport = {
@@ -312,14 +330,13 @@ export default class SnmpTrapReceiverUtil {
       ),
     };
 
+    if (closedPorts.length > 0) {
+      report.closedPorts = closedPorts;
+    }
+
     const port: unknown = value["port"];
 
-    if (
-      typeof port === "number" &&
-      Number.isInteger(port) &&
-      port >= 1 &&
-      port <= 65535
-    ) {
+    if (SnmpTrapReceiverUtil.isPort(port)) {
       report.port = port;
     }
 
@@ -357,6 +374,30 @@ export default class SnmpTrapReceiverUtil {
     }
 
     return report;
+  }
+
+  private static isPort(value: unknown): value is number {
+    return (
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= 1 &&
+      value <= 65535
+    );
+  }
+
+  private static readClosedPorts(value: unknown): Array<ClosedReceiverPort> {
+    const entries: Array<unknown> = Array.isArray(value) ? value : [];
+
+    return entries.filter((entry: unknown): entry is ClosedReceiverPort => {
+      return (
+        SnmpTrapReceiverUtil.isObject(entry) &&
+        (entry["receiver"] === "syslog" || entry["receiver"] === "flows") &&
+        (entry["protocol"] === "udp" || entry["protocol"] === "tcp") &&
+        SnmpTrapReceiverUtil.isPort(entry["port"]) &&
+        typeof entry["listenError"] === "string" &&
+        LISTEN_ERROR.test(entry["listenError"])
+      );
+    });
   }
 
   /*

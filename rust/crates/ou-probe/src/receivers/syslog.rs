@@ -4,8 +4,8 @@
 
 use crate::client::ProbeApiClient;
 use crate::receivers::{
-    accept_any, bind_tcp, bind_udp, forward_with_retries, normalize_source_ip, recv_from_any,
-    ListenAddresses, MinuteLimiter,
+    accept_any, forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any,
+    RateLimiter,
 };
 use crate::wire::SyslogMessage;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -16,11 +16,12 @@ use parking_lot::Mutex;
 use socket2::{SockRef, TcpKeepalive};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 /// Maximum `raw` line length preserved on `SyslogMessage` (`65536`).
 pub const MAX_SYSLOG_RAW_LENGTH: usize = 65_536;
@@ -446,8 +447,9 @@ fn char_cost(msg: &SyslogMessage) -> usize {
 #[derive(Debug, Clone)]
 pub struct SyslogReceiver {
     client: ProbeApiClient,
-    limiter: Arc<MinuteLimiter>,
+    limiter: Arc<RateLimiter>,
     buffer: Arc<Mutex<SyslogBuffer>>,
+    batch_is_full: Arc<Notify>,
     /// Held while a flush runs: a flush asked for meanwhile has nothing to add (`isFlushing`).
     flushing: Arc<tokio::sync::Mutex<()>>,
     /// A slot for each TCP connection open from an IPv4 address, [`MAX_SYSLOG_TCP_CONNECTIONS`]
@@ -474,8 +476,9 @@ impl SyslogReceiver {
     pub fn new(client: ProbeApiClient, rate_limit_per_minute: u32) -> Self {
         Self {
             client,
-            limiter: Arc::new(MinuteLimiter::new(rate_limit_per_minute)),
+            limiter: Arc::new(RateLimiter::per_minute(rate_limit_per_minute)),
             buffer: Arc::new(Mutex::new(SyslogBuffer::default())),
+            batch_is_full: Arc::default(),
             flushing: Arc::new(tokio::sync::Mutex::new(())),
             ipv4_tcp_connections: Arc::new(Semaphore::new(MAX_SYSLOG_TCP_CONNECTIONS)),
             ipv6_tcp_connections: Arc::new(Semaphore::new(MAX_SYSLOG_TCP_CONNECTIONS)),
@@ -511,13 +514,13 @@ impl SyslogReceiver {
         // allowance of the same size: the link that just went down is not shed as readily as
         // the thousand connection lines a firewall logs beside it.
         let admission = self.limiter.take_or_past_limit(|| is_network_event(&msg));
-        if admission.dropped_last_minute > 0 {
+        if admission.dropped_before > 0 {
             tracing::warn!(
                 "{}",
                 dropped_warning(
-                    admission.dropped_last_minute,
-                    self.limiter.limit_per_minute(),
-                    admission.kept_past_limit_last_minute,
+                    admission.dropped_before,
+                    self.limiter.limit(),
+                    admission.kept_past_limit_before,
                 )
             );
         }
@@ -526,13 +529,17 @@ impl SyslogReceiver {
         }
         let cost = char_cost(&msg);
         let mut overflow = 0usize;
-        {
+        let waiting = {
             let mut guard = self.buffer.lock();
             while guard.is_full_for(cost) && guard.evict_oldest().is_some() {
                 overflow += 1;
             }
             guard.buffered_chars = guard.buffered_chars.saturating_add(cost);
             guard.messages.push_back(msg);
+            guard.messages.len()
+        };
+        if waiting >= SYSLOG_FLUSH_BATCH_SIZE {
+            self.batch_is_full.notify_one();
         }
         if overflow > 0 {
             tracing::warn!(
@@ -593,8 +600,8 @@ impl SyslogReceiver {
             .await;
     }
 
-    /// Runs the receiver on `udp` and `tcp` (a port's IPv4 and IPv6 sockets and listeners) plus
-    /// a periodic batch flush, until `shutdown` fires.
+    /// Runs the receiver on `udp` and `tcp` (a port's IPv4 and IPv6 sockets and listeners) and a
+    /// periodic batch flush beside it, until `shutdown` fires.
     pub async fn run_on(
         self,
         udp: Vec<UdpSocket>,
@@ -602,37 +609,28 @@ impl SyslogReceiver {
         flush_interval: Duration,
         shutdown: ShutdownSignal,
     ) {
-        let mut udp_buf = [0u8; 65535];
-        let mut tick = tokio::time::interval(flush_interval);
-        let mut shutdown_fut = Box::pin(shutdown.wait());
-
-        loop {
-            tokio::select! {
-                _ = &mut shutdown_fut => {
-                    let _ = self.flush().await;
-                    return;
-                }
-                _ = tick.tick() => {
-                    if self.buffered_count() > 0 {
-                        let _ = self.flush().await;
+        let receive = async {
+            let mut datagram = vec![0u8; 65_535];
+            let mut shutdown = pin!(shutdown.wait());
+            loop {
+                tokio::select! {
+                    () = &mut shutdown => return,
+                    (_, received) = recv_from_any(&udp, &mut datagram) => {
+                        // A failed receive is skipped.
+                        if let Ok((length, peer)) = received {
+                            let line = String::from_utf8_lossy(&datagram[..length]);
+                            self.ingest_line(&line, peer);
+                        }
                     }
+                    accepted = accept_any(&tcp) => self.on_tcp_accept(accepted),
                 }
-                (_, res) = recv_from_any(&udp, &mut udp_buf) => self.on_udp_recv(res, &udp_buf).await,
-                res = accept_any(&tcp) => self.on_tcp_accept(res),
             }
-        }
-    }
-
-    /// Handles one UDP `recv_from` result, flushing early once a full batch is
-    /// buffered. A failed receive is skipped.
-    async fn on_udp_recv(&self, res: std::io::Result<(usize, SocketAddr)>, buf: &[u8]) {
-        if let Ok((len, peer)) = res {
-            let line = String::from_utf8_lossy(&buf[..len]);
-            self.ingest_line(&line, peer);
-            if self.buffered_count() >= SYSLOG_FLUSH_BATCH_SIZE {
-                let _ = self.flush().await;
-            }
-        }
+        };
+        receive_and_forward(receive, flush_interval, &self.batch_is_full, || async {
+            // What is lost is logged there.
+            let _ = self.flush().await;
+        })
+        .await;
     }
 
     /// Serves an accepted TCP syslog connection on its own task. A failed accept
@@ -676,42 +674,6 @@ impl SyslogReceiver {
     }
 }
 
-/// The receiver's UDP sockets and TCP listeners on `port`, each half on its own, as the Node
-/// probe opened them: `BIND_HOST`'s, and IPv6 beside them when that is every IPv4 address. Says
-/// in the log why IPv6 did not open.
-pub async fn bind_syslog_port(
-    bind_host: &str,
-    port: u16,
-) -> (
-    std::io::Result<Vec<UdpSocket>>,
-    std::io::Result<Vec<TcpListener>>,
-) {
-    let addresses = match ListenAddresses::of(bind_host, port) {
-        Ok(addresses) => addresses,
-        Err(error) => {
-            let again = std::io::Error::new(error.kind(), error.to_string());
-            return (Err(error), Err(again));
-        }
-    };
-    let udp = bind_udp(addresses).await.map(|(udp, ipv6_error)| {
-        if let Some(error) = ipv6_error {
-            tracing::warn!(
-                "Syslog receiver could not bind udp6 port {port} ({error}); this host may not have IPv6. Syslog over UDP is still received over IPv4."
-            );
-        }
-        udp
-    });
-    let tcp = bind_tcp(addresses).await.map(|(tcp, ipv6_error)| {
-        if let Some(error) = ipv6_error {
-            tracing::warn!(
-                "Syslog receiver could not listen on IPv6 TCP port {port} ({error}); this host may not have IPv6. Syslog over TCP is still received over IPv4."
-            );
-        }
-        tcp
-    });
-    (udp, tcp)
-}
-
 async fn handle_tcp_syslog_connection(
     receiver: SyslogReceiver,
     mut stream: TcpStream,
@@ -741,7 +703,10 @@ async fn handle_tcp_syslog_connection(
 mod tests {
     use super::*;
     use crate::config::ProbeConfig;
-    use crate::test_support::{joined, probe_client, spawn_ingest_collector, wait_until};
+    use crate::receivers::{bind_tcp, bind_udp, ListenAddresses};
+    use crate::test_support::{
+        failing_socket, joined, probe_client, spawn_ingest_collector, wait_until,
+    };
     use axum::http::StatusCode;
     use ou_config::EnvSource;
     use ou_runtime::ShutdownController;
@@ -1024,20 +989,30 @@ mod tests {
             spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
         let receiver = SyslogReceiver::new(probe_client(&base_url)?, u32::MAX);
         let peer: SocketAddr = "10.0.0.1:514".parse()?;
+        // One is missing, and the first flush by the clock would be an hour later.
         for i in 1..SYSLOG_FLUSH_BATCH_SIZE {
             assert!(receiver.ingest_line(&format!("<14>message {i}"), peer));
         }
-        receiver
-            .on_udp_recv(Err(std::io::Error::other("recv failed")), &[])
-            .await;
-        receiver.on_tcp_accept(Err(std::io::Error::other("accept failed")));
         assert_eq!(receiver.buffered_count(), SYSLOG_FLUSH_BATCH_SIZE - 1);
-        assert!(received.lock().is_empty());
+        let (udp, address, refused_at) = failing_socket().await?;
+        let tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let shutdown = ShutdownController::new();
+        let running = receiver.clone().run_udp_and_tcp(
+            udp,
+            tcp,
+            Duration::from_secs(3_600),
+            shutdown.subscribe(),
+        );
+        let running = tokio::spawn(running);
+        receiver.on_tcp_accept(Err(std::io::Error::other("accept failed")));
 
+        let sender = UdpSocket::bind(refused_at).await?;
         let last = b"<14>the batch-completing message";
-        receiver.on_udp_recv(Ok((last.len(), peer)), last).await;
+        sender.send_to(last, address).await?;
+        wait_until(&|| received.lock().len() == SYSLOG_FLUSH_BATCH_SIZE).await?;
         assert_eq!(receiver.buffered_count(), 0);
-        assert_eq!(received.lock().len(), SYSLOG_FLUSH_BATCH_SIZE);
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(running).await?;
         Ok(())
     }
 
@@ -1067,8 +1042,8 @@ mod tests {
         let (base_url, received) =
             spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
         let receiver = SyslogReceiver::new(probe_client(&base_url)?, 100);
-        let (udp, tcp) = bind_syslog_port("0.0.0.0", port).await;
-        let (udp, tcp) = (udp?, tcp?);
+        let addresses = ListenAddresses::of("0.0.0.0", port)?;
+        let ((udp, _), (tcp, _)) = (bind_udp(addresses).await?, bind_tcp(addresses).await?);
         assert_eq!((udp.len(), tcp.len()), (2, 2));
         let shutdown = ShutdownController::new();
         let sig = shutdown.subscribe();
@@ -1257,8 +1232,8 @@ mod tests {
             SyslogReceiver::new(probe_client(&base_url)?, 100).with_max_tcp_connections(1);
         let ipv4_slots = Arc::clone(&receiver.ipv4_tcp_connections);
         let ipv6_slots = Arc::clone(&receiver.ipv6_tcp_connections);
-        let (udp, tcp) = bind_syslog_port("0.0.0.0", port).await;
-        let (udp, tcp) = (udp?, tcp?);
+        let addresses = ListenAddresses::of("0.0.0.0", port)?;
+        let ((udp, _), (tcp, _)) = (bind_udp(addresses).await?, bind_tcp(addresses).await?);
         let shutdown = ShutdownController::new();
         let sig = shutdown.subscribe();
         let task = tokio::spawn(async move {

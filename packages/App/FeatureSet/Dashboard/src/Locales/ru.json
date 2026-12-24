@@ -70265,5 +70265,13 @@
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
   "Hides whole values": "Скрывает значения целиком",
   "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime не может выполнить шаблон этого правила, поэтому правило целиком скрывает каждое значение, которое читает. Отредактируйте шаблон или удалите правило.",
-  "Why No Probe Can Check This Monitor": "Почему ни один зонд не может проверить этот монитор"
+  "Why No Probe Can Check This Monitor": "Почему ни один зонд не может проверить этот монитор",
+  "A port below 1024 needs privileges the probe does not have. Run the probe with them, or choose a port above 1024.": "Порту ниже 1024 нужны права, которых у зонда нет. Запустите зонд с этими правами или выберите порт выше 1024.",
+  "Another program on the probe's host already listens on it. Stop that program, or choose another port.": "Его уже слушает другая программа на хосте зонда. Остановите эту программу или выберите другой порт.",
+  "Devices send syslog and network flows to this probe. What they send to these ports is lost. The probe tries to open them again every 30 seconds.": "Устройства отправляют этому зонду syslog и сетевые потоки. Всё, что они отправляют на эти порты, теряется. Зонд пробует открыть их снова каждые 30 секунд.",
+  "Network flows, UDP port {{port}}": "Сетевые потоки, UDP-порт {{port}}",
+  "Ports This Probe Cannot Listen On": "Порты, которые этот зонд не может слушать",
+  "Syslog, TCP port {{port}}": "Syslog, TCP-порт {{port}}",
+  "Syslog, UDP port {{port}}": "Syslog, UDP-порт {{port}}",
+  "The probe's system gave this reason: {{code}}.": "Система зонда назвала такую причину: {{code}}."
 }

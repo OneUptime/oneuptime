@@ -903,7 +903,7 @@ async fn cloud_parity_connection_and_notification_hooks_reconcile_secrets_and_de
     c1.insert("projectId".to_string(), json!(project_id.to_string()));
     c1.insert("name".to_string(), json!("Gateway SMS"));
     c1.insert("providerType".to_string(), json!("Gateway"));
-    c1.insert("usedFor".to_string(), json!("SMS"));
+    c1.insert("usedFor".to_string(), json!("SMS only"));
     c1.insert("isProjectDefault".to_string(), json!(true));
     c1.insert(
         "providerConfig".to_string(),
@@ -916,7 +916,7 @@ async fn cloud_parity_connection_and_notification_hooks_reconcile_secrets_and_de
     c2.insert("projectId".to_string(), json!(project_id.to_string()));
     c2.insert("name".to_string(), json!("Twilio Calls"));
     c2.insert("providerType".to_string(), json!("Twilio"));
-    c2.insert("usedFor".to_string(), json!("Calls"));
+    c2.insert("usedFor".to_string(), json!("Calls only"));
     c2.insert("isProjectDefault".to_string(), json!(true));
     let r2 = service.create(sms_table, c2, &root, Vec::new()).await?;
     let id2 = Uuid::parse_str(r2.record.get("_id").and_then(Value::as_str).unwrap_or(""))?;

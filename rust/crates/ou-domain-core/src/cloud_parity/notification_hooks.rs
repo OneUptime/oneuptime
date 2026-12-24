@@ -1,8 +1,15 @@
+use super::call_sms_providers::{
+    default_use, secrets_to_store, settle_settings, use_of, use_problem,
+};
 use super::*;
+use ou_model_hooks::global_config::{project_provider_type_error, used_for_error};
 
 // ---------- 9. ProjectCallSMSConfigHooks ----------
 
 pub(super) struct ProjectCallSMSConfigHooks;
+
+/// The provider of settings that name none.
+const TWILIO: &str = "Twilio";
 
 pub(super) struct CallSmsCreateCarry {
     pub(super) project_id: Option<Uuid>,
@@ -183,35 +190,62 @@ pub async fn repair_project_call_sms_defaults(pool: &PgPool) -> Result<u64, DbEr
     Ok(repaired)
 }
 
-pub(super) fn validate_call_sms_provider(
-    provider_type: &str,
-    used_for: &str,
-    cfg: &mut Map<String, Value>,
-    sec: &mut Map<String, Value>,
-) -> Result<(), DbError> {
-    if !matches!(
-        used_for,
-        "" | "Calls" | "Calls only" | "SMS" | "SMS only" | "Calls and SMS"
-    ) {
-        return Err(DbError::BadData(
-            "usedFor must be \"Calls\", \"SMS\", or \"Calls and SMS\".".to_string(),
-        ));
+/// Refuses a provider and a "Used For" that are not on their lists.
+fn refuse_unknown_provider_and_use(data: &PgRow) -> Result<(), DbError> {
+    let error = data
+        .get("providerType")
+        .and_then(project_provider_type_error)
+        .or_else(|| data.get("usedFor").and_then(used_for_error));
+    error.map_or(Ok(()), |error| Err(DbError::BadData(error)))
+}
+
+/// Judges the settings `row` has once `written` is saved: the settings as they are sent, the
+/// credentials laid over the stored ones. What is to be saved of them, as it is to be saved.
+async fn settled_provider(
+    ctx: HookContext<'_>,
+    written: &PgRow,
+    row: &PgRow,
+) -> Result<PgRow, DbError> {
+    let mut settled = PgRow::new();
+    let Some(id) = extract_uuid_value(row.get("_id")) else {
+        return Ok(settled);
+    };
+    // The caller may write the row, but credentials are read by the server alone.
+    let stored = ctx
+        .service
+        .find_one_by_id(ctx.table, id, None, &InteractionProps::root())
+        .await?
+        .unwrap_or_else(|| row.clone());
+    let after = |column: &str| written.get(column).or_else(|| stored.get(column));
+    let provider = after("providerType")
+        .and_then(Value::as_str)
+        .unwrap_or(TWILIO);
+    let used_for = use_of(after("usedFor").and_then(Value::as_str).unwrap_or(""));
+    if let Some(problem) = use_problem(provider, used_for) {
+        return Err(DbError::BadData(problem));
     }
-    if provider_type != "Twilio" {
-        validate_config_urls(cfg, true)?;
-        if row_str(cfg, "authenticationType").eq_ignore_ascii_case("IAM Role") {
-            sec.remove("accessKeyId");
-            sec.remove("secretAccessKey");
-            cfg.remove("accessKeyId");
-        }
-        if provider_type.eq_ignore_ascii_case("Gateway")
-            && !row_str(cfg, "url").is_empty()
-            && row_str(sec, "secret").is_empty()
-        {
-            sec.insert("secret".to_string(), json!(random_hex_secret_32()));
-        }
+    if provider == TWILIO {
+        return Ok(settled);
     }
-    Ok(())
+
+    let mut config = parse_json_object(after("providerConfig"), "providerConfig")?;
+    let stored_secrets = parse_json_object(stored.get("providerSecrets"), "providerSecrets")?;
+    let mut secrets = match written.get("providerSecrets") {
+        None => stored_secrets.clone(),
+        Some(Value::Null) => Map::new(),
+        sent => {
+            let sent = parse_json_object(sent, "providerSecrets")?;
+            merge_flat_provider_secrets(&stored_secrets, &sent)?
+        }
+    };
+    settle_settings(provider, used_for, &mut config, &mut secrets)?;
+    if written.contains_key("providerConfig") {
+        settled.insert("providerConfig".to_string(), Value::Object(config));
+    }
+    if written.contains_key("providerSecrets") || secrets != stored_secrets {
+        settled.insert("providerSecrets".to_string(), secrets_to_store(&secrets));
+    }
+    Ok(settled)
 }
 
 #[async_trait]
@@ -221,42 +255,31 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let provider_type = {
-            let p = row_str(&create_by.data, "providerType");
-            if p.is_empty() {
-                "Twilio".to_string()
-            } else {
-                p.to_string()
-            }
-        };
+        refuse_unknown_provider_and_use(&create_by.data)?;
+        let named = |column: &str| create_by.data.get(column).and_then(Value::as_str);
+        let provider = named("providerType").unwrap_or(TWILIO).to_string();
+        let used_for = named("usedFor").map_or_else(|| default_use(&provider), use_of);
+        if let Some(problem) = use_problem(&provider, used_for) {
+            return Err(DbError::BadData(problem));
+        }
         create_by
             .data
-            .insert("providerType".to_string(), json!(provider_type));
-
-        let used_for = {
-            let u = row_str(&create_by.data, "usedFor");
-            if u.is_empty() {
-                "Calls and SMS".to_string()
-            } else {
-                u.to_string()
-            }
-        };
+            .insert("providerType".to_string(), json!(provider));
         create_by
             .data
             .insert("usedFor".to_string(), json!(used_for));
-
-        let mut cfg = parse_json_object(create_by.data.get("providerConfig"), "providerConfig")?;
-        let mut sec = parse_json_object(create_by.data.get("providerSecrets"), "providerSecrets")?;
-        validate_call_sms_provider(&provider_type, &used_for, &mut cfg, &mut sec)?;
-        if create_by.data.contains_key("providerConfig") || !cfg.is_empty() {
+        if provider != TWILIO {
+            let mut config =
+                parse_json_object(create_by.data.get("providerConfig"), "providerConfig")?;
+            let mut secrets =
+                parse_json_object(create_by.data.get("providerSecrets"), "providerSecrets")?;
+            settle_settings(&provider, used_for, &mut config, &mut secrets)?;
             create_by
                 .data
-                .insert("providerConfig".to_string(), Value::Object(cfg));
-        }
-        if create_by.data.contains_key("providerSecrets") || !sec.is_empty() {
+                .insert("providerConfig".to_string(), Value::Object(config));
             create_by
                 .data
-                .insert("providerSecrets".to_string(), row_to_json_string(&sec));
+                .insert("providerSecrets".to_string(), secrets_to_store(&secrets));
         }
 
         let project_id = extract_uuid_value(create_by.data.get("projectId"));
@@ -340,18 +363,17 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let touches_cfg = update_by.data.contains_key("providerConfig");
-        let touches_sec = update_by.data.contains_key("providerSecrets");
-        let touches_default = update_by.data.contains_key("isProjectDefault")
-            || update_by.data.contains_key("usedFor");
-        let reset_health = PROJECT_CALL_SMS_SENDING_COLUMNS
-            .iter()
-            .any(|c| update_by.data.contains_key(*c));
+        refuse_unknown_provider_and_use(&update_by.data)?;
+        let writes = |columns: &[&str]| columns.iter().any(|c| update_by.data.contains_key(*c));
+        let writes_settings = writes(&["providerConfig", "providerSecrets"]);
+        let writes_provider = writes_settings || writes(&["providerType", "usedFor"]);
+        let reset_health = writes(PROJECT_CALL_SMS_SENDING_COLUMNS);
+        let needs_rows = writes_provider || reset_health || writes(&["isProjectDefault"]);
 
         let mut project_ids: Vec<Uuid> = Vec::new();
         let mut made_default_ids: Vec<Uuid> = Vec::new();
 
-        if touches_cfg || touches_sec || touches_default || reset_health {
+        if needs_rows {
             let select: Map<String, Value> = ["_id", "projectId", "providerType", "usedFor"]
                 .iter()
                 .map(|c| ((*c).to_string(), Value::Bool(true)))
@@ -360,7 +382,7 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            if (touches_cfg || touches_sec) && rows.len() > 1 {
+            if writes_settings && rows.len() > 1 {
                 return Err(DbError::BadData(
                     "Settings and credentials can only be updated one provider config at a time."
                         .to_string(),
@@ -379,76 +401,13 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
                 }
             }
 
-            if let Some(current_id) = rows.first().and_then(|r| extract_uuid_value(r.get("_id"))) {
-                let full_current = ctx
-                    .service
-                    .find_one_by_id(ctx.table, current_id, None, &InteractionProps::root())
-                    .await?;
-                let current = full_current.as_ref().unwrap_or(&rows[0]);
-                let provider_type = {
-                    let inc = row_str(&update_by.data, "providerType");
-                    if !inc.is_empty() {
-                        inc.to_string()
-                    } else {
-                        let stored = row_str(current, "providerType");
-                        if stored.is_empty() {
-                            "Twilio".to_string()
-                        } else {
-                            stored.to_string()
-                        }
+            if writes_provider {
+                for row in &rows {
+                    let settled = settled_provider(ctx, &update_by.data, row).await?;
+                    // One row's credentials are never another's.
+                    if rows.len() == 1 {
+                        update_by.data.extend(settled);
                     }
-                };
-                let used_for = {
-                    let inc = row_str(&update_by.data, "usedFor");
-                    if !inc.is_empty() {
-                        inc.to_string()
-                    } else {
-                        let stored = row_str(current, "usedFor");
-                        if stored.is_empty() {
-                            "Calls and SMS".to_string()
-                        } else {
-                            stored.to_string()
-                        }
-                    }
-                };
-                let stored_cfg =
-                    parse_json_object(current.get("providerConfig"), "providerConfig")?;
-                let stored_sec =
-                    parse_json_object(current.get("providerSecrets"), "providerSecrets")?;
-
-                let mut merged_cfg = if touches_cfg {
-                    let inc =
-                        parse_json_object(update_by.data.get("providerConfig"), "providerConfig")?;
-                    merge_settings_json(&stored_cfg, &inc)
-                } else {
-                    stored_cfg
-                };
-                let mut merged_sec = if touches_sec {
-                    let inc = parse_json_object(
-                        update_by.data.get("providerSecrets"),
-                        "providerSecrets",
-                    )?;
-                    merge_flat_provider_secrets(&stored_sec, &inc)?
-                } else {
-                    stored_sec
-                };
-
-                validate_call_sms_provider(
-                    &provider_type,
-                    &used_for,
-                    &mut merged_cfg,
-                    &mut merged_sec,
-                )?;
-                if touches_cfg {
-                    update_by
-                        .data
-                        .insert("providerConfig".to_string(), Value::Object(merged_cfg));
-                }
-                if touches_sec {
-                    update_by.data.insert(
-                        "providerSecrets".to_string(),
-                        row_to_json_string(&merged_sec),
-                    );
                 }
             }
         }
@@ -950,23 +909,24 @@ mod coverage_push_tests {
         assert!(!is_gcp_project_id("ends-with-dash-"));
         assert_eq!(get_cloud_stream_suffix("AB-cd-1234-5678"), "abcd1234");
 
-        // 2. validate_call_sms_provider edge cases
+        // 2. An AWS role needs no access key, and a gateway without a secret gets one.
         let mut cfg = Map::from_iter([
+            ("region".into(), json!("eu-west-1")),
             ("authenticationType".into(), json!("IAM Role")),
+            (
+                "roleArn".into(),
+                json!("arn:aws:iam::123456789012:role/OneUptimeSns"),
+            ),
             ("accessKeyId".into(), json!("AKIA")),
         ]);
-        let mut sec = Map::from_iter([
-            ("accessKeyId".into(), json!("AKIA")),
-            ("secretAccessKey".into(), json!("sec")),
-        ]);
-        assert!(validate_call_sms_provider("Amazon SNS", "Invalid", &mut cfg, &mut sec).is_err());
-        validate_call_sms_provider("Amazon SNS", "SMS", &mut cfg, &mut sec)?;
-        assert!(!sec.contains_key("secretAccessKey"));
+        let mut sec = Map::from_iter([("secretAccessKey".into(), json!("sec"))]);
+        settle_settings("Amazon SNS", "SMS only", &mut cfg, &mut sec)?;
+        assert!(sec.is_empty());
         assert!(!cfg.contains_key("accessKeyId"));
 
         let mut gw_cfg = Map::from_iter([("url".into(), json!("https://sms.example.com/send"))]);
         let mut gw_sec = Map::new();
-        validate_call_sms_provider("Gateway", "Calls and SMS", &mut gw_cfg, &mut gw_sec)?;
+        settle_settings("Gateway", "Calls and SMS", &mut gw_cfg, &mut gw_sec)?;
         assert_eq!(
             gw_sec.get("secret").and_then(Value::as_str).map(str::len),
             Some(64)

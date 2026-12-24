@@ -70265,5 +70265,13 @@
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
   "Hides whole values": "隱藏整個值",
   "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime 無法執行此規則的模式，因此該規則會將其讀取的每個值整個隱藏。請編輯模式，或刪除該規則。",
-  "Why No Probe Can Check This Monitor": "沒有探測器可以檢查此監測器的原因"
+  "Why No Probe Can Check This Monitor": "沒有探測器可以檢查此監測器的原因",
+  "A port below 1024 needs privileges the probe does not have. Run the probe with them, or choose a port above 1024.": "低於 1024 的連接埠需要探測器所沒有的權限。請以這些權限執行探測器，或選擇高於 1024 的連接埠。",
+  "Another program on the probe's host already listens on it. Stop that program, or choose another port.": "探測器主機上的另一個程式已經在接聽該連接埠。請停止該程式，或選擇另一個連接埠。",
+  "Devices send syslog and network flows to this probe. What they send to these ports is lost. The probe tries to open them again every 30 seconds.": "裝置會向此探測器傳送 syslog 和網路流量。傳送到以下連接埠的資料都會遺失。探測器每 30 秒會重新嘗試開啟這些連接埠。",
+  "Network flows, UDP port {{port}}": "網路流量，UDP 連接埠 {{port}}",
+  "Ports This Probe Cannot Listen On": "此探測器無法接聽的連接埠",
+  "Syslog, TCP port {{port}}": "Syslog，TCP 連接埠 {{port}}",
+  "Syslog, UDP port {{port}}": "Syslog，UDP 連接埠 {{port}}",
+  "The probe's system gave this reason: {{code}}.": "探測器的系統給出的原因：{{code}}。"
 }

@@ -6,7 +6,10 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
+use chrono::Utc;
 use http_body_util::BodyExt;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::auth::MemoryJobEnqueuer;
@@ -17,7 +20,13 @@ use ou_ingest::probe_ingest::{
     WRONG_PROBE_KEYS_MESSAGE, WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
 };
 use ou_monitor::probe_store::PgProbeStore;
+use ou_probe::client::ProbeApiClient;
+use ou_probe::config::ProbeConfig;
+use ou_probe::wire::ProbeMonitorResponse;
 use ou_testkit::TestPgDatabase;
+use ou_workers::execution::JobDeadline;
+use ou_workers::executors::probe_major_release::notify_probes_major_release_behind;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::error::Error;
@@ -182,6 +191,90 @@ async fn due_monitor(pool: &PgPool, probe_id: Uuid, case: &Value) -> Result<Uuid
     .execute(pool)
     .await?;
     Ok(project_id)
+}
+
+/// #17364: a probe sends its key in the headers and names its release in the body. The release is
+/// kept from its first request on, whichever that is, also over the one kept before the probe
+/// was updated, and its owners are not told that it is behind.
+#[tokio::test]
+async fn the_release_a_probe_runs_is_kept_from_its_first_request() -> TestResult {
+    const RELEASE: &str = "18.8.0";
+    let Some(api) = api().await? else {
+        return Ok(());
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let app = api.router.clone();
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+        listener, app,
+    )));
+
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'P', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("p-{project}"))
+    .execute(&api.pool)
+    .await?;
+    let monitor = Uuid::new_v4().to_string();
+    for (request, kept_before) in [
+        ("alive", Some("17.9.0")),
+        ("monitor/list", None),
+        ("a check's result", None),
+    ] {
+        let key = Uuid::new_v4().to_string();
+        let id = probe(&api.pool, &key).await?;
+        sqlx::query(
+            r#"UPDATE "Probe"
+               SET "projectId" = $2, "isGlobalProbe" = FALSE, "connectionStatus" = 'connected',
+                   "lastAlive" = NOW(), "reportedVersion" = $3
+               WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(kept_before)
+        .execute(&api.pool)
+        .await?;
+        let client = ProbeApiClient::new(&ProbeConfig::from_env(
+            &EnvSource::from_pairs([
+                ("ONEUPTIME_URL", url.as_str()),
+                ("PROBE_ID", &id.to_string()),
+                ("PROBE_KEY", &key),
+                ("APP_VERSION", RELEASE),
+            ]),
+            None,
+        )?)?;
+        match request {
+            "alive" => drop(client.register_or_validate().await?),
+            "monitor/list" => drop(client.fetch_monitor_list(10, None).await?),
+            _ => {
+                let result = ProbeMonitorResponse::new(project, &monitor, &monitor, id);
+                client.ingest_response_batch(&[result]).await?;
+            }
+        }
+        let is_kept = eventually(|| async {
+            let version: Option<String> =
+                sqlx::query_scalar(r#"SELECT "reportedVersion" FROM "Probe" WHERE "_id" = $1"#)
+                    .bind(id)
+                    .fetch_one(&api.pool)
+                    .await?;
+            Ok(version.as_deref() == Some(RELEASE))
+        });
+        assert!(is_kept.await?, "after its first request, {request}");
+    }
+
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(api.pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let deps = ExecutorDeps::new(api.pool.clone(), Arc::new(service), cache);
+    let deadline = JobDeadline::none();
+    let run = notify_probes_major_release_behind(&deps, RELEASE, Utc::now(), &deadline).await?;
+    assert_eq!((run.read, run.told), (3, 0), "{run:?}");
+    Ok(())
 }
 
 fn node_case(name: &str) -> Result<Value, Box<dyn Error>> {

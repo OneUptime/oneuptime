@@ -17,7 +17,7 @@ use crate::redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
     redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, SensitiveValues,
 };
-use crate::step_trace::redact_stored_step;
+use crate::step_trace::{kept_step, redact_stored_step};
 use crate::template::{
     refresh_referenced_oauth_variables, unresolved_references, EmptyValueOptions, StorageMap,
     TemplateEngine, UnreadableJsonArgument,
@@ -28,6 +28,7 @@ use crate::types::{
     WorkflowStepTraceWarning, WorkflowVariable,
 };
 use chrono::{DateTime, Utc};
+use ou_config::TextRoom;
 use ou_db_pg::trial_features::{workflow_component_calls_out, TrialHeldBackFeature};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -74,6 +75,7 @@ struct WorkflowRunState<'a> {
     unhandled_step_failures: Vec<UnhandledStepFailure>,
     raw_logs: Vec<String>,
     step_trace: Vec<WorkflowStepTraceEntry>,
+    kept: TextRoom,
     log_record: WorkflowLogRecord,
     final_status: WorkflowStatus,
     suspended: bool,
@@ -451,6 +453,7 @@ impl<'a> WorkflowRunState<'a> {
             unhandled_step_failures: Vec::new(),
             raw_logs,
             step_trace,
+            kept: TextRoom::of_megabytes(engine.config.max_values_mb),
             log_record,
             final_status: WorkflowStatus::Success,
             suspended: false,
@@ -687,7 +690,7 @@ impl<'a> WorkflowRunState<'a> {
                 break;
             }
 
-            match outcome_res {
+            match outcome_res.and_then(|outcome| self.kept_outcome(outcome, &step_logs)) {
                 Ok(outcome) => {
                     let should_stop = self
                         .handle_step_outcome(node, desc, resolved, step_logs, outcome)
@@ -711,6 +714,30 @@ impl<'a> WorkflowRunState<'a> {
             }
         }
         Ok(())
+    }
+
+    /// What a step came to, once there is room for what it returned and logged.
+    fn kept_outcome(
+        &self,
+        outcome: ComponentRunOutcome,
+        step_logs: &[String],
+    ) -> Result<ComponentRunOutcome, WorkflowError> {
+        let logged = step_logs.iter().map(String::len).sum();
+        self.kept
+            .take(logged)
+            .and_then(|()| self.kept.take_value(&outcome.return_values))
+            .map(|()| outcome)
+            .map_err(|_| {
+                let max_mb = self.engine.config.max_values_mb;
+                WorkflowError::BadData(format!(
+                    "What the steps of this run returned and logged takes more than {max_mb} MB of memory. Let them return less, such as fewer records at a time."
+                ))
+            })
+    }
+
+    /// Adds a step to the run's trace.
+    fn trace(&mut self, entry: WorkflowStepTraceEntry) {
+        self.step_trace.push(kept_step(entry));
     }
 
     async fn resolve_step_arguments(
@@ -808,7 +835,7 @@ impl<'a> WorkflowRunState<'a> {
         if let Some(message) = unreadable_argument {
             let all_redaction_texts =
                 combine_redaction_texts(&self.secrets, &self.sensitive_values);
-            self.step_trace.push(WorkflowStepTraceEntry {
+            self.trace(WorkflowStepTraceEntry {
                 node_id: node.id.clone(),
                 component_id: node.component_id.clone(),
                 status: "Error".to_string(),
@@ -827,10 +854,8 @@ impl<'a> WorkflowRunState<'a> {
         // A trigger's values are handed to it as they came, over its own
         // arguments: they are never read as templates (as in Node).
         if node.is_trigger {
-            if let Value::Object(trigger_map) = &self.req.data {
-                for (k, v) in trigger_map {
-                    resolved_args.insert(k.clone(), v.clone());
-                }
+            if let Value::Object(trigger_map) = std::mem::take(&mut self.req.data) {
+                resolved_args.extend(trigger_map);
             }
         }
 
@@ -941,24 +966,16 @@ impl<'a> WorkflowRunState<'a> {
             .carry(&outcome.return_values, &sens_ret_ids);
 
         let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let redacted_args = redact_secrets_from_json(
-            &self
-                .sensitive_values
-                .redact_carried_values(&redact_sensitive_fields(
-                    &Value::Object(resolved.resolved_args),
-                    &sens_arg_ids,
-                )),
-            &all_redaction_texts,
-        );
-        let redacted_rv = redact_secrets_from_json(
-            &self
-                .sensitive_values
-                .redact_carried_values(&redact_sensitive_fields(
-                    &outcome.return_values,
-                    &sens_ret_ids,
-                )),
-            &all_redaction_texts,
-        );
+        let args = Value::Object(resolved.resolved_args);
+        let redacted_args = self.redacted(&args, &sens_arg_ids, &all_redaction_texts);
+        drop(args);
+        let redacted_rv =
+            self.redacted(&outcome.return_values, &sens_ret_ids, &all_redaction_texts);
+        let error_msg = outcome
+            .return_values
+            .get("error")
+            .and_then(Value::as_str)
+            .map(|m| redact_secrets_from_string(m, &all_redaction_texts));
 
         // RequestApproval waits to run this step again; any other
         // step is done, and the run goes on along its port.
@@ -968,7 +985,7 @@ impl<'a> WorkflowRunState<'a> {
             self.executed_components.insert(node.id.clone());
             self.storage
                 .components
-                .insert(node.id.clone(), outcome.return_values.clone());
+                .insert(node.id.clone(), outcome.return_values);
             // A test of one step runs nothing after it (Node takes its
             // ports away), so a failure there is not handled.
             let effective_port = self.effective_outgoing_port(node, &outcome.execute_port);
@@ -1018,13 +1035,7 @@ impl<'a> WorkflowRunState<'a> {
             "Success"
         };
 
-        let error_msg = outcome
-            .return_values
-            .get("error")
-            .and_then(Value::as_str)
-            .map(|m| redact_secrets_from_string(m, &all_redaction_texts));
-
-        self.step_trace.push(WorkflowStepTraceEntry {
+        self.trace(WorkflowStepTraceEntry {
             node_id: node.id.clone(),
             component_id: node.component_id.clone(),
             status: step_status.to_string(),
@@ -1041,6 +1052,14 @@ impl<'a> WorkflowRunState<'a> {
             stored: None,
         });
         Ok(false)
+    }
+
+    /// A step's arguments, or what it returned, as the run writes them down.
+    fn redacted(&self, values: &Value, sensitive_ids: &[&str], texts: &[String]) -> Value {
+        let without_fields = redact_sensitive_fields(values, sensitive_ids);
+        let without_carried = self.sensitive_values.redact_carried_values(&without_fields);
+        drop(without_fields);
+        redact_secrets_from_json(&without_carried, texts)
     }
 
     fn effective_outgoing_port(&self, node: &WorkflowNode, execute_port: &str) -> String {
@@ -1097,7 +1116,7 @@ impl<'a> WorkflowRunState<'a> {
                 }
             };
 
-        self.step_trace.push(WorkflowStepTraceEntry {
+        self.trace(WorkflowStepTraceEntry {
             node_id: node.id.clone(),
             component_id: node.component_id.clone(),
             status: "Waiting".to_string(),
@@ -1186,19 +1205,13 @@ impl<'a> WorkflowRunState<'a> {
             .map(String::as_str)
             .collect();
         let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
-        let redacted_args = redact_secrets_from_json(
-            &self
-                .sensitive_values
-                .redact_carried_values(&redact_sensitive_fields(
-                    &Value::Object(resolved_args),
-                    &sens_arg_ids,
-                )),
-            &all_redaction_texts,
-        );
+        let args = Value::Object(resolved_args);
+        let redacted_args = self.redacted(&args, &sens_arg_ids, &all_redaction_texts);
+        drop(args);
         let redacted_err = redact_secrets_from_string(&err.to_string(), &all_redaction_texts);
         self.raw_logs
             .push(format!("Step '{}' failed: {redacted_err}", node.id));
-        self.step_trace.push(WorkflowStepTraceEntry {
+        self.trace(WorkflowStepTraceEntry {
             node_id: node.id.clone(),
             component_id: node.component_id.clone(),
             status: "Error".to_string(),

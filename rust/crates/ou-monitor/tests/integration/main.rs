@@ -53,6 +53,7 @@ mod series_records;
 mod silent_devices;
 mod silent_series;
 mod silent_servers;
+mod snmp_trap_history;
 mod snmp_trap_order;
 mod snmp_traps;
 mod split_probes;

@@ -318,7 +318,11 @@ async fn ping_template(conn: &mut PgConnection, project: Uuid) -> Result<Uuid, s
     .bind(json!({
         "_type": "MonitorSteps",
         "value": { "monitorStepsInstanceArray": [
-            { "_type": "MonitorStep", "value": { "id": "s1", "monitorDestination": { "_type": "Hostname", "value": "device" } } }
+            { "_type": "MonitorStep", "value": {
+                "id": "s1",
+                "monitorDestination": { "_type": "Hostname", "value": "device" },
+                "monitorCriteria": { "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [] } }
+            } }
         ] }
     }))
     .fetch_one(conn)

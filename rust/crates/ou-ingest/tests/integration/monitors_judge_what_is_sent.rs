@@ -32,8 +32,8 @@ use ou_monitor::evaluator::{
     EvaluationError, MonitorStatusWriter, PgMonitorEvaluator, StatusChange, StatusWrite,
 };
 use ou_monitor::incoming_jobs::{
-    CheckHeartbeat, IncomingRequestJob, IncomingRequestPendingJob, PgMonitorIngestQueueSink,
-    CHECK_HEARTBEAT,
+    queue_jobs_of_left_waiting, CheckHeartbeat, IncomingRequestJob, IncomingRequestPendingJob,
+    PgMonitorIngestQueueSink, CHECK_HEARTBEAT,
 };
 use ou_monitor::incoming_request_stores::{IncomingRequestPendingStore, PendingRequestLimits};
 use ou_monitor::incoming_secrets::SecretGate;
@@ -226,6 +226,8 @@ impl Project {
             MonitorRecords::new(pool.clone(), Arc::new(service), &EnvSource::new()),
             Arc::new(LocalCacheBackend::new(100)),
         );
+        let waiting =
+            IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default());
         Ok(Self {
             pool,
             id,
@@ -234,7 +236,7 @@ impl Project {
             severity,
             alert_severity,
             evaluator,
-            waiting: IncomingRequestPendingStore::in_memory(PendingRequestLimits::default()),
+            waiting,
         })
     }
 
@@ -927,6 +929,47 @@ async fn a_heartbeat_is_judged_with_its_fields_in_the_order_they_were_sent() -> 
     assert_eq!(sweep.sweep(&ctx, Utc::now()).await?.judged, 4);
     assert_eq!(project.offline_monitors().await?, 2);
     assert_eq!(project.incidents().await?, 2);
+    Ok(())
+}
+
+/// Without Valkey a request that was answered with 200 is judged by the next server when this one
+/// is stopped or killed before its turn, and judged once (#17510).
+#[tokio::test]
+async fn a_request_is_judged_after_a_restart_that_came_before_its_turn() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let mut project = Project::new(pool.clone()).await?;
+    let probe = project.probe().await?;
+    let queue = PgMonitorIngestQueueSink::new(pool.clone());
+    for (has_no_job, incidents) in [(false, 1), (true, 2)] {
+        let monitor = project
+            .monitor(
+                "Incoming Request",
+                json!({}),
+                json!([{ "checkOn": "Request Body", "filterType": "Contains", "value": "down" }]),
+            )
+            .await?;
+        let key = project
+            .give_key(monitor, "incomingRequestSecretKey")
+            .await?;
+        let app = project.report_routes(probe, true).await?;
+        let uri = format!("/monitors/incoming-request/{key}");
+        let (status, _) = posted(&app, &uri, r#"{ "web-1": "down" }"#.to_string()).await?;
+        assert_eq!(status, StatusCode::OK);
+        if has_no_job {
+            // Killed between keeping the request and queueing its job.
+            sqlx::query(r#"DELETE FROM "ou_jobs" WHERE "status" = 'queued'"#)
+                .execute(&pool)
+                .await?;
+        }
+
+        project.waiting =
+            IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default());
+        queue_jobs_of_left_waiting(&project.waiting, &pool, &queue).await?;
+        assert_eq!(project.judge_reports().await?, 1);
+        assert_eq!(project.incidents().await?, incidents);
+        queue_jobs_of_left_waiting(&project.waiting, &pool, &queue).await?;
+        assert_eq!(project.judge_reports().await?, 0, "nothing is left");
+    }
     Ok(())
 }
 

@@ -984,7 +984,7 @@ Mit Host-Networking, das jede Einrichtung auf der Seite [Benutzerdefinierte Sond
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
-Außerhalb von Docker braucht ein Port unter 1024 erhöhte Rechte: Führen Sie die Sonde mit ihnen aus, oder setzen Sie `PROBE_SNMP_TRAP_RECEIVER_PORT` auf einen Port über 1024 und senden Sie die Traps Ihrer Geräte dorthin. Ein fehlgeschlagenes Binden wird protokolliert und beeinträchtigt die Abfrage nie.
+Außerhalb von Docker braucht ein Port unter 1024 erhöhte Rechte: Führen Sie die Sonde mit ihnen aus, oder setzen Sie `PROBE_SNMP_TRAP_RECEIVER_PORT` auf einen Port über 1024 und senden Sie die Traps Ihrer Geräte dorthin. Ein fehlgeschlagenes Binden wird protokolliert und beeinträchtigt die Abfrage nie. Die Seite der Sonde nennt einen Port, den sie nicht öffnen kann, und die Sonde versucht es alle 30 Sekunden erneut.
 
 `probe-1`, die Sonde, die ein selbst gehostetes OneUptime mit Docker Compose betreibt, nutzt das eigene Netzwerk des Servers und hat keine Rechte für Port 162. Setzen Sie `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, führen Sie `npm start` aus, und senden Sie die Traps Ihrer Geräte an Port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` schaltet ihren Trap-Empfänger aus.
 
@@ -1300,7 +1300,7 @@ Wenn die Geräte alle da sind, die Monitore aber nicht: Geräte und Monitore sin
 :::details Traps kommen nicht an
 - Veröffentlichen und erlauben Sie UDP 162 bis zur Sonde, oder den Port in `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Prüfen Sie, ob der Hostname des Geräts, oder eine seiner **Weitere Adressen**, die Adresse ist, von der es Traps sendet: So werden Traps Geräten zugeordnet.
-- Prüfen Sie die Protokolle der Sonde auf Bind-Fehler: Port belegt oder keine Rechte für einen Port unter 1024.
+- Prüfen Sie die Seite und die Protokolle der Sonde auf Bind-Fehler: Port belegt oder keine Rechte für einen Port unter 1024.
 :::
 
 :::details SNMPv3-Traps werden abgelehnt

@@ -769,9 +769,12 @@ async fn hand_off_record_runs(
         let run_id: Uuid = row
             .try_get("_id")
             .map_err(pg_err("review_ai_first_responder_holds"))?;
-        let policy_id: Option<Uuid> = row.try_get("onCallDutyPolicyId").ok().flatten();
-        let original_paging_starts_at: Option<DateTime<Utc>> =
-            row.try_get("pagingStartsAt").ok().flatten();
+        let policy_id: Option<Uuid> = row
+            .try_get("onCallDutyPolicyId")
+            .map_err(pg_err("review_ai_first_responder_holds"))?;
+        let original_paging_starts_at: Option<DateTime<Utc>> = row
+            .try_get("pagingStartsAt")
+            .map_err(pg_err("review_ai_first_responder_holds"))?;
 
         // Step 1: Atomic CAS claim Waiting -> Started.
         let claimed = sqlx::query(
@@ -811,147 +814,120 @@ async fn hand_off_record_runs(
             .tell_run_feed(&run_id_str, RunFeedNews::StartedFromWaiting)
             .await;
 
-        // Step 4: Start first escalation rule (or fail cleanly if policy has none).
-        let Some(pid) = policy_id else {
-            match sqlx::query(
-                r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                   SET "status" = 'Error',
-                       "statusMessage" = $2,
-                       "version" = "version" + 1,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $1 AND "status" = 'Started' AND "deletedAt" IS NULL"#,
-            )
-            .bind(run_id)
-            .bind(NO_ESCALATION_RULES_MESSAGE)
-            .execute(deps.pool)
-            .await
-            {
-                Ok(done) if done.rows_affected() > 0 => {
-                    deps.oncall_store
-                        .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
-                        .await;
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(
-                        run_id = %run_id,
-                        error = %err,
-                        "Failed marking missing-policy execution log as Error"
-                    );
-                }
-            }
-            continue;
-        };
-
-        let has_rule: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "OnCallDutyPolicyEscalationRule"
-                   WHERE "onCallDutyPolicyId" = $1 AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(pid)
-        .fetch_one(deps.pool)
-        .await
-        .unwrap_or(false);
-
-        if !has_rule {
-            match sqlx::query(
-                r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                   SET "status" = 'Error',
-                       "statusMessage" = $2,
-                       "version" = "version" + 1,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $1 AND "status" = 'Started' AND "deletedAt" IS NULL"#,
-            )
-            .bind(run_id)
-            .bind(NO_ESCALATION_RULES_MESSAGE)
-            .execute(deps.pool)
-            .await
-            {
-                Ok(done) if done.rows_affected() > 0 => {
-                    deps.oncall_store
-                        .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
-                        .await;
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(
-                        run_id = %run_id,
-                        error = %err,
-                        "Failed marking no-escalation-rule execution log as Error"
-                    );
-                }
-            }
-            refresh_in_background(deps.pool, deps.run_message_config, run_id);
-            continue;
-        }
-
-        // Advance first rule via EscalationEngine (promote Started -> Executing first so
-        // EscalationEngine::advance_execution claims and executes rule #1 cleanly).
-        let promoted = sqlx::query(
-            r#"UPDATE "OnCallDutyPolicyExecutionLog"
-               SET "status" = 'Executing',
-                   "version" = "version" + 1,
-                   "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $1 AND "status" = 'Started' AND "deletedAt" IS NULL"#,
-        )
-        .bind(run_id)
-        .execute(deps.pool)
-        .await;
-
+        // Step 4: page its first level, as any run does whose wait is over. Only a policy known to
+        // have no level ends the run.
         let due_at = original_paging_starts_at.map_or(now, |orig| orig.min(now));
-        match promoted {
-            Ok(res) if res.rows_affected() > 0 => {
-                let engine = EscalationEngine::new(
-                    Arc::clone(&deps.oncall_store),
-                    Arc::clone(&deps.dispatcher),
-                    Arc::new(ManualClock::new(now)),
-                );
-                let page_start = PageStartMoment {
-                    started_at: due_at,
-                    start: PageStartKind::PageStarted,
-                };
-                if let Err(err) = timing::run_in_page_start(
-                    page_start,
-                    engine.advance_execution(&run_id_str, None, true),
-                )
-                .await
-                {
-                    tracing::error!(
-                        run_id = %run_id,
-                        error = %err,
-                        "Hand-off escalation advance failed; handing back for ExecutePendingExecutions retry"
-                    );
-                    if let Err(err) = sqlx::query(
-                        r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                           SET "lastEscalationRuleExecutedAt" = COALESCE("lastEscalationRuleExecutedAt", $2),
-                               "executeNextEscalationRuleInMinutes" = COALESCE("executeNextEscalationRuleInMinutes", 0),
-                               "updatedAt" = CURRENT_TIMESTAMP
-                           WHERE "_id" = $1 AND "status" = 'Executing' AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(run_id)
-                    .bind(due_at)
-                    .execute(deps.pool)
-                    .await
-                    {
-                        tracing::error!(
-                            run_id = %run_id,
-                            error = %err,
-                            "Failed scheduling hand-off retry on OnCallDutyPolicyExecutionLog"
-                        );
-                    }
-                }
-            }
-            _ => {
-                let _ = hand_started_run_to_escalation(deps.pool, run_id, due_at, StuckIn::Started)
-                    .await;
+        let has_level = match policy_id {
+            Some(policy_id) => has_escalation_rule(deps.pool, policy_id).await,
+            None => Ok(false),
+        };
+        match has_level {
+            Ok(true) => page_first_level(deps, run_id, due_at, now).await,
+            Ok(false) => end_without_levels(deps, run_id).await,
+            Err(error) => {
+                tracing::error!(%run_id, %error, "Could not read whether the policy of a run handed off by OneUptime AI has a level; handing the run to its escalation, which reads it again");
+                hand_started_run_to_escalation(deps.pool, run_id, due_at, StuckIn::Started).await;
             }
         }
-
         refresh_in_background(deps.pool, deps.run_message_config, run_id);
     }
 
     Ok(handed)
+}
+
+/// Whether the policy has a level to page.
+async fn has_escalation_rule(pool: &PgPool, policy_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "OnCallDutyPolicyEscalationRule"
+               WHERE "onCallDutyPolicyId" = $1 AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(policy_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Ends a run whose policy has no level, saying so.
+async fn end_without_levels(deps: &ReviewAiHoldsDeps<'_>, run_id: Uuid) {
+    let ended = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "status" = 'Error',
+               "statusMessage" = $2,
+               "version" = "version" + 1,
+               "updatedAt" = CURRENT_TIMESTAMP
+           WHERE "_id" = $1 AND "status" = 'Started' AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .bind(NO_ESCALATION_RULES_MESSAGE)
+    .execute(deps.pool)
+    .await;
+    match ended {
+        Ok(done) if done.rows_affected() > 0 => {
+            deps.oncall_store
+                .tell_run_feed(&run_id.to_string(), RunFeedNews::StatusWritten)
+                .await;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::error!(%run_id, %error, "Failed marking no-escalation-rule execution log as Error");
+        }
+    }
+}
+
+/// Pages the first level of a run just claimed as Started, as due at `due_at`. A run whose start
+/// fails is left to the job that moves runs on.
+async fn page_first_level(
+    deps: &ReviewAiHoldsDeps<'_>,
+    run_id: Uuid,
+    due_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) {
+    // Promote Started -> Executing first, so that the engine claims and pages the level cleanly.
+    let promoted = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "status" = 'Executing',
+               "version" = "version" + 1,
+               "updatedAt" = CURRENT_TIMESTAMP
+           WHERE "_id" = $1 AND "status" = 'Started' AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .execute(deps.pool)
+    .await;
+    if !promoted.is_ok_and(|done| done.rows_affected() > 0) {
+        hand_started_run_to_escalation(deps.pool, run_id, due_at, StuckIn::Started).await;
+        return;
+    }
+    let engine = EscalationEngine::new(
+        Arc::clone(&deps.oncall_store),
+        Arc::clone(&deps.dispatcher),
+        Arc::new(ManualClock::new(now)),
+    );
+    let page_start = PageStartMoment {
+        started_at: due_at,
+        start: PageStartKind::PageStarted,
+    };
+    let run = run_id.to_string();
+    let paged =
+        timing::run_in_page_start(page_start, engine.advance_execution(&run, None, true)).await;
+    let Err(error) = paged else {
+        return;
+    };
+    tracing::error!(%run_id, %error, "Hand-off escalation advance failed; handing back for ExecutePendingExecutions retry");
+    let handed_back = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "lastEscalationRuleExecutedAt" = COALESCE("lastEscalationRuleExecutedAt", $2),
+               "executeNextEscalationRuleInMinutes" = COALESCE("executeNextEscalationRuleInMinutes", 0),
+               "updatedAt" = CURRENT_TIMESTAMP
+           WHERE "_id" = $1 AND "status" = 'Executing' AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .bind(due_at)
+    .execute(deps.pool)
+    .await;
+    if let Err(error) = handed_back {
+        tracing::error!(%run_id, %error, "Failed scheduling hand-off retry on OnCallDutyPolicyExecutionLog");
+    }
 }
 
 /// Releases any active AI first-responder holds (`status = 'Waiting' AND aiHoldOutcome = 'Holding'`)

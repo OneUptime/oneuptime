@@ -353,16 +353,54 @@ pub(crate) async fn update_record_episode_pointer_via_service(
     Ok(())
 }
 
+/// Points a record that left an episode at the latest episode it is still in, or at none (Node's
+/// `onDeleteSuccess`), through [`update_record_episode_pointer_via_service`]: open pages of the
+/// record are told.
+async fn point_record_at_latest_episode(
+    pool: &PgPool,
+    service: &PgService,
+    is_incident: bool,
+    project_id: &str,
+    record_id: Uuid,
+    caller: &InteractionProps,
+) -> Result<(), DbError> {
+    let (member_table, ep_col, rec_col) = if is_incident {
+        ("IncidentEpisodeMember", "incidentEpisodeId", "incidentId")
+    } else {
+        ("AlertEpisodeMember", "alertEpisodeId", "alertId")
+    };
+    let latest: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{ep_col}"
+           FROM "{member_table}"
+           WHERE "{rec_col}" = $1
+             AND "deletedAt" IS NULL
+           ORDER BY "addedAt" DESC, "createdAt" DESC
+           LIMIT 1"#
+    )))
+    .bind(record_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+    update_record_episode_pointer_via_service(
+        service,
+        is_incident,
+        project_id,
+        record_id,
+        latest,
+        caller,
+    )
+    .await
+}
+
 /// Synchronizes episode member pointer (`incidentEpisodeId`/`alertEpisodeId`), member count,
 /// `last*AddedAt`, episode severity elevation, and count-based title/description templates after
-/// adding or removing a member (`#14419` Finding 8).
+/// adding a member (`#14419` Finding 8), for a server without a record service.
 pub(crate) async fn sync_episode_after_member_change(
     pool: &PgPool,
     is_incident: bool,
     project_id: Uuid,
     episode_id: Uuid,
-    record_id: Option<Uuid>,
-    added: bool,
+    record_id: Uuid,
 ) -> Result<(), DbError> {
     let (
         ep_table,
@@ -404,44 +442,16 @@ pub(crate) async fn sync_episode_after_member_change(
     };
 
     // 1. Update record's direct episode pointer (`incidentEpisodeId` / `alertEpisodeId`).
-    if let Some(rec_uuid) = record_id {
-        if added {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{rec_table}"
-                   SET "{ep_col}" = $1, "updatedAt" = NOW(), "version" = "version" + 1
-                   WHERE "_id" = $2 AND "deletedAt" IS NULL"#
-            )))
-            .bind(episode_id)
-            .bind(rec_uuid)
-            .execute(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        } else {
-            let fallback_ep: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "{ep_col}"
-                   FROM "{member_table}"
-                   WHERE "{rec_col}" = $1
-                     AND "deletedAt" IS NULL
-                   ORDER BY "addedAt" DESC, "createdAt" DESC
-                   LIMIT 1"#
-            )))
-            .bind(rec_uuid)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{rec_table}"
-                   SET "{ep_col}" = $1, "updatedAt" = NOW(), "version" = "version" + 1
-                   WHERE "_id" = $2 AND "deletedAt" IS NULL"#
-            )))
-            .bind(fallback_ep)
-            .bind(rec_uuid)
-            .execute(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        }
-    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{rec_table}"
+           SET "{ep_col}" = $1, "updatedAt" = NOW(), "version" = "version" + 1
+           WHERE "_id" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(episode_id)
+    .bind(record_id)
+    .execute(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
 
     // 2. Recount live members.
     let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -479,38 +489,33 @@ pub(crate) async fn sync_episode_after_member_change(
 
     // 4. Raise episode severity if the newly added member has a higher severity (lower `order`).
     let mut new_sev = current_sev;
-    if added {
-        if let Some(rec_uuid) = record_id {
-            let rec_sev: Option<(Uuid, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                r#"SELECT s."_id", COALESCE(s."order", 1000)::int
-                   FROM "{rec_table}" r
-                   JOIN "{sev_table}" s ON s."_id" = r."{sev_col}" AND s."deletedAt" IS NULL
-                   WHERE r."_id" = $1 AND r."deletedAt" IS NULL"#
-            )))
-            .bind(rec_uuid)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-
-            if let Some((rec_sev_id, rec_order)) = rec_sev {
-                let should_raise = match current_sev {
-                    None => true,
-                    Some(cur_id) if cur_id == rec_sev_id => false,
-                    Some(cur_id) => {
-                        let cur_order: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                            r#"SELECT COALESCE("order", 1000)::int FROM "{sev_table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                        )))
-                        .bind(cur_id)
-                        .fetch_optional(pool)
-                        .await
-                        .map_err(|e| DbError::Database(e.to_string()))?;
-                        cur_order.is_none_or(|co| rec_order < co)
-                    }
-                };
-                if should_raise {
-                    new_sev = Some(rec_sev_id);
-                }
+    let rec_sev: Option<(Uuid, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT s."_id", COALESCE(s."order", 1000)::int
+           FROM "{rec_table}" r
+           JOIN "{sev_table}" s ON s."_id" = r."{sev_col}" AND s."deletedAt" IS NULL
+           WHERE r."_id" = $1 AND r."deletedAt" IS NULL"#
+    )))
+    .bind(record_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+    if let Some((rec_sev_id, rec_order)) = rec_sev {
+        let should_raise = match current_sev {
+            None => true,
+            Some(cur_id) if cur_id == rec_sev_id => false,
+            Some(cur_id) => {
+                let cur_order: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    r#"SELECT COALESCE("order", 1000)::int FROM "{sev_table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                )))
+                .bind(cur_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+                cur_order.is_none_or(|co| rec_order < co)
             }
+        };
+        if should_raise {
+            new_sev = Some(rec_sev_id);
         }
     }
 
@@ -528,46 +533,26 @@ pub(crate) async fn sync_episode_after_member_change(
         .filter(|s| !s.trim().is_empty())
         .map(|tpl| EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize.max(1)));
 
-    let now = Utc::now();
-    if added {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "{ep_table}"
-               SET "{count_col}" = $2,
-                   "{last_col}" = GREATEST(COALESCE("{last_col}", $3), $3),
-                   "{sev_col}" = COALESCE($4, "{sev_col}"),
-                   "title" = COALESCE($5, "title"),
-                   "description" = COALESCE($6, "description"),
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        )))
-        .bind(episode_id)
-        .bind(count_i32)
-        .bind(now)
-        .bind(new_sev)
-        .bind(rendered_title)
-        .bind(rendered_desc)
-        .execute(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    } else {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "{ep_table}"
-               SET "{count_col}" = $2,
-                   "title" = COALESCE($3, "title"),
-                   "description" = COALESCE($4, "description"),
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        )))
-        .bind(episode_id)
-        .bind(count_i32)
-        .bind(rendered_title)
-        .bind(rendered_desc)
-        .execute(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{ep_table}"
+           SET "{count_col}" = $2,
+               "{last_col}" = GREATEST(COALESCE("{last_col}", $3), $3),
+               "{sev_col}" = COALESCE($4, "{sev_col}"),
+               "title" = COALESCE($5, "title"),
+               "description" = COALESCE($6, "description"),
+               "updatedAt" = NOW(),
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+    )))
+    .bind(episode_id)
+    .bind(count_i32)
+    .bind(Utc::now())
+    .bind(new_sev)
+    .bind(rendered_title)
+    .bind(rendered_desc)
+    .execute(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
 
     Ok(())
 }
@@ -865,13 +850,30 @@ impl ModelHooks for EpisodeMemberFeedHooks {
                 Uuid::parse_str(&project_id),
                 Uuid::parse_str(&ep_id),
             ) {
-                let rec_uuid = Uuid::parse_str(&rec_id).ok();
-                if let Err(err) = sync_episode_after_member_change(
+                if let Ok(rec_uuid) = Uuid::parse_str(&rec_id) {
+                    if let Err(err) = point_record_at_latest_episode(
+                        pool,
+                        ctx.service,
+                        self.is_incident,
+                        &project_id,
+                        rec_uuid,
+                        &on_delete.delete_by.props,
+                    )
+                    .await
+                    {
+                        error!(
+                            episode_id = %ep_uuid,
+                            record_id = %rec_uuid,
+                            error = %err,
+                            "Failed updating record episode pointer after member delete"
+                        );
+                    }
+                }
+                if let Err(err) = sync_episode_count_and_templates(
                     pool,
                     self.is_incident,
                     proj_uuid,
                     ep_uuid,
-                    rec_uuid,
                     false,
                 )
                 .await
@@ -880,7 +882,7 @@ impl ModelHooks for EpisodeMemberFeedHooks {
                         episode_id = %ep_uuid,
                         record_id = %rec_id,
                         error = %err,
-                        "Failed syncing episode after member delete"
+                        "Failed syncing episode count/templates after member delete"
                     );
                 }
             }

@@ -268,7 +268,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         let post = queue_members_added_post_in_tx(&mut tx, meta, project_id, ep_id, &added).await?;
         tx.commit().await.map_err(pg_err("grouping"))?;
         locks.release().await;
-        announce_members(service, pool, meta, &added, post).await;
+        announce_members(service, pool, meta, project_id, &added, post).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
         let suppress = rule.suppress_alert_notifications && !added.is_empty();
         return Ok((
@@ -330,7 +330,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
             .await;
         }
         locks.release().await;
-        announce_members(service, pool, meta, &added, post).await;
+        announce_members(service, pool, meta, project_id, &added, post).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
         let suppress = rule.suppress_alert_notifications && !added.is_empty();
         return Ok((
@@ -436,7 +436,7 @@ async fn open_episode(
     locks.release().await;
 
     announce(service, meta.ep_table, new_episode_id, create_by).await;
-    announce_members(service, pool, meta, &added, post).await;
+    announce_members(service, pool, meta, project_id, &added, post).await;
 
     Ok((
         GroupingOutcome::CreatedEpisode {

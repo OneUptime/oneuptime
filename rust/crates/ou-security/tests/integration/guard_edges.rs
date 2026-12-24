@@ -334,9 +334,71 @@ async fn an_uncompressed_json_body_is_counted_before_its_route_reads_it() -> Tes
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 
     // Text is not counted: the route reads it.
-    let text = send("text/plain", arrays(1_000)).await?;
+    let text = send(
+        "text/plain",
+        "[12:00:01] 3 of 4 nodes answered\n".repeat(1_000),
+    )
+    .await?;
     assert_eq!(text.status(), StatusCode::OK);
     assert_eq!(reads.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+/// The values of a body are counted whatever kind its request names, or if it names none.
+#[tokio::test]
+async fn json_that_names_another_kind_is_counted_before_its_route_reads_it() -> TestResult {
+    let guard = GzipRequestBody::new(RequestBodyLimit {
+        bytes: 64 * 1024,
+        values: 1_000,
+        objects_arrays_and_strings: 1_000,
+    });
+    let app = Router::new()
+        .route("/api/monitor", post(|body: Bytes| async move { body }))
+        .layer(from_fn(move |req, next| guard.handle(req, next)));
+    let numbers = format!("{{\"a\": [{}]}}", vec!["-1"; 1_000].join(", "));
+    let marked = format!("\u{feff}\u{a0}\n{}", arrays(1_000));
+    let within = arrays(999);
+    let log = "[12:00:01] 3 of 4 nodes answered\n".repeat(1_000);
+    let form = "a[]=1&".repeat(1_000);
+    let read = StatusCode::OK;
+    let refused = StatusCode::PAYLOAD_TOO_LARGE;
+
+    for content_type in [
+        None,
+        Some("text/plain"),
+        Some("application/x-www-form-urlencoded"),
+        Some("application/octet-stream"),
+    ] {
+        for (body, expected) in [
+            (&arrays(1_000), refused),
+            (&numbers, refused),
+            (&marked, refused),
+            (&within, read),
+            (&log, read),
+            (&form, read),
+        ] {
+            for is_gzip in [false, true] {
+                let mut request = Request::post("/api/monitor");
+                if let Some(content_type) = content_type {
+                    request = request.header(header::CONTENT_TYPE, content_type);
+                }
+                let sent = if is_gzip {
+                    request = request.header(header::CONTENT_ENCODING, "gzip");
+                    gzip(body.as_bytes())?
+                } else {
+                    body.clone().into_bytes()
+                };
+                let answer = app.clone().oneshot(request.body(Body::from(sent))?).await?;
+                let start: String = body.chars().take(20).collect();
+                let named = format!("{content_type:?} gzip={is_gzip} {start}");
+                assert_eq!(answer.status(), expected, "{named}");
+                if expected == read {
+                    let as_read = to_bytes(answer.into_body(), 64 * 1024).await?;
+                    assert_eq!(as_read, body.as_bytes(), "{named}");
+                }
+            }
+        }
+    }
     Ok(())
 }
 

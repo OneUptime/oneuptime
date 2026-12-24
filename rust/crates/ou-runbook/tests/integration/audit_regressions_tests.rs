@@ -489,6 +489,18 @@ async fn gzip_ingest_body_inflation_across_runner_and_ai_agent_routes() -> TestR
         .ok_or("expected 413 for oversized decompressed gzip body")?;
     assert_eq!(err_bomb.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
+    // More JSON values than are read -> 413, packed or not.
+    let many = format!("{{\"data\":[{}]}}", vec!["[]"; 1_000_000].join(","));
+    for (headers, sent) in [
+        (&gzip_hdrs, gzip_bytes(many.as_bytes())?),
+        (&HeaderMap::new(), many.into_bytes()),
+    ] {
+        let refused = inflate_ingest_json_body(headers, &sent, MAX_INGEST_DECOMPRESSED_BODY_BYTES)
+            .err()
+            .ok_or("expected 413 for more JSON values than are read")?;
+        assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
     // 2. End-to-end HTTP route checks with gzipped bodies across runner, k8s AI, and resource AI ingest!
     let (engine, _queue) = RunbookExecutionEngine::in_memory();
     let engine = Arc::new(engine);

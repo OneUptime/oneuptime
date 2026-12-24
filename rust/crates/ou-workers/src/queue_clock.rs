@@ -6,6 +6,7 @@
 //! queue's clock before it queues runs, and counts on from there by a clock that nobody sets.
 //! It asks its own only to say in the log how far off it is.
 
+use crate::queue_backends::{answered_within, QUICK_ANSWER_LIMIT};
 use crate::{WorkerError, WorkerQueueBackend};
 use chrono::{DateTime, TimeDelta, Utc};
 use parking_lot::Mutex;
@@ -92,7 +93,7 @@ impl QueueClock {
             return Ok(());
         }
         let (asked, before) = (Instant::now(), (self.server)());
-        let said = queue.now().await?;
+        let said = answered_within(QUICK_ANSWER_LIMIT, queue.now()).await?;
         let (heard, after) = (Instant::now(), (self.server)());
         // However long the answer took, it is from after the question.
         let is_set_back = last.is_some_and(|last| said + SET_BACK < counted_on(last, asked));

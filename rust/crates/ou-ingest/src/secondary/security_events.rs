@@ -186,6 +186,7 @@ async fn service_named(
     };
     let project_id = project.to_string();
     let service = otlp
+        .service_resolver
         .telemetry_service_from_name(&project_id, name, now)
         .await
         .map_err(|error| not_stored(error.to_string()))?;

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::command_switches;
+use crate::judged_command::JudgedCommand;
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -237,8 +238,6 @@ pub struct EnqueueKubectlJobRequest {
     pub command: String,
     /// Origin (`"AiInvestigation"` or `"AiRemediation"`).
     pub origin: String,
-    /// Policy tier (`"Read"`, `"SafeWrite"`, `"RiskyWrite"`).
-    pub tier: String,
     /// Optional `AIRun` UUID.
     pub ai_run_id: Option<Uuid>,
     /// Optional `AutoRemediationSuggestion` UUID.
@@ -262,8 +261,6 @@ pub struct EnqueueResourceCommandJobRequest {
     pub command: String,
     /// Origin (`"AiInvestigation"` or `"AiRemediation"`).
     pub origin: String,
-    /// Policy tier (`"Read"`, `"SafeWrite"`, `"RiskyWrite"`).
-    pub tier: String,
     /// Optional `AIRun` UUID.
     pub ai_run_id: Option<Uuid>,
     /// Optional `AutoRemediationSuggestion` UUID.
@@ -298,83 +295,6 @@ pub struct ResourceAiAccessTestResult {
     pub agent_version: Option<String>,
     /// Human-readable status or refusal message.
     pub message: String,
-}
-
-pub(super) const READ_ONLY_KUBECTL_VERBS: &[&str] = &[
-    "get",
-    "describe",
-    "logs",
-    "events",
-    "top",
-    "explain",
-    "api-resources",
-    "cluster-info",
-    "version",
-    "rollout",
-    "auth",
-];
-
-pub(crate) fn validate_command_tokens(command: &str) -> Result<Vec<String>, String> {
-    let trimmed = command.trim();
-    if trimmed.is_empty() {
-        return Err("Command cannot be empty.".to_string());
-    }
-    for forbidden in ["|", ";", "&&", "||", "$(", "`", "\n", "\r", ">", "<"] {
-        if trimmed.contains(forbidden) {
-            return Err(format!(
-                "Shell operator '{forbidden}' is not allowed in AI agent commands."
-            ));
-        }
-    }
-    let tokens: Vec<String> = trimmed
-        .split_whitespace()
-        .map(ToString::to_string)
-        .collect();
-    if tokens.is_empty() {
-        return Err("Command cannot be empty.".to_string());
-    }
-    if tokens[0].eq_ignore_ascii_case("sudo") || tokens[0].eq_ignore_ascii_case("su") {
-        return Err("Privilege escalation commands are refused.".to_string());
-    }
-    Ok(tokens)
-}
-
-pub(super) fn validate_kubectl_command(
-    command: &str,
-    allow_writes: bool,
-) -> Result<(String, Vec<String>), String> {
-    let tokens = validate_command_tokens(command)?;
-    let (program, args) = if tokens[0] == "kubectl" {
-        ("kubectl".to_string(), tokens[1..].to_vec())
-    } else {
-        ("kubectl".to_string(), tokens)
-    };
-    let Some(verb) = args.first().map(String::as_str) else {
-        return Err("kubectl command requires a subcommand.".to_string());
-    };
-    let lower_joined = args.join(" ").to_ascii_lowercase();
-    if lower_joined.contains("secret") || lower_joined.contains("kubeconfig") {
-        return Err("Accessing Kubernetes Secrets via AI kubectl is refused.".to_string());
-    }
-    if !allow_writes {
-        if !READ_ONLY_KUBECTL_VERBS.contains(&verb) {
-            return Err(format!(
-                "kubectl subcommand '{verb}' is not allowed in read-only mode."
-            ));
-        }
-        if verb == "rollout" {
-            let sub = args.get(1).map(String::as_str).unwrap_or("");
-            if !matches!(sub, "status" | "history") {
-                return Err(format!(
-                    "kubectl rollout '{sub}' requires write permission."
-                ));
-            }
-        }
-        if verb == "auth" && args.get(1).map(String::as_str) != Some("can-i") {
-            return Err("Only 'kubectl auth can-i' is allowed in read-only mode.".to_string());
-        }
-    }
-    Ok((program, args))
 }
 
 /// Why an AI command was not queued: Enable AI is off for its project (Node's
@@ -430,7 +350,13 @@ pub async fn enqueue_kubectl_job(
     req: EnqueueKubectlJobRequest,
 ) -> Result<EnqueuedAgentJob, String> {
     assert_project_ai_enabled_and_quota(pool, req.project_id, req.ai_run_id).await?;
-    let (program, args) = validate_kubectl_command(&req.command, req.allow_writes)?;
+    let judged = JudgedCommand::of_kubectl_typed_for_a_shell(&req.command)
+        .map_err(|reason| format!("Refused by the kubectl policy: {reason}. Nothing was run."))?;
+    let judged = if req.allow_writes {
+        judged
+    } else {
+        judged.that_only_reads("the cluster")?
+    };
     let switch = command_switches::needed(pool, req.project_id, &req.origin, req.ai_run_id).await?;
     command_switches::check_cluster(pool, req.project_id, req.cluster_id, switch).await?;
     let now = Utc::now();
@@ -474,14 +400,10 @@ pub async fn enqueue_kubectl_job(
         .timeout_in_ms
         .unwrap_or(DEFAULT_AI_COMMAND_TIMEOUT_MS)
         .clamp(1_000, MAX_AI_COMMAND_TIMEOUT_MS);
-    let payload = json!({
+    let payload = judged.into_payload(json!({
         "clusterId": req.cluster_id.to_string(),
         "clusterIdentifier": cluster_identifier,
-        "program": program,
-        "args": args,
-        "command": req.command,
-        "tier": req.tier,
-    });
+    }));
 
     let step_id = format!("ai-kubectl-{job_id}");
     sqlx::query(
@@ -526,69 +448,14 @@ pub async fn enqueue_kubectl_job(
     })
 }
 
-/// A resource command as it is queued: the policy's tier, and the argv the agent runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct JudgedResourceCommand {
-    pub(super) tier: String,
-    /// The policy's program and arguments, the form its own grammar writes (a cloud command's
-    /// canonical words): what the job carries, so the agent reads exactly what was judged.
-    pub(super) argv: Option<(String, Vec<String>, String)>,
-}
-
-/// The tier a resource command is queued with, judged as the resource's agent will judge it
-/// (Node's chokepoint: `InfrastructureInvestigationToolkit` and `ResourceCommandJobRunner` asked
-/// `ResourceCommandPolicy` before a job was queued, and the agent asks it again): a command its
-/// policy denies, or one that would change something when the request may only read, is never
-/// queued, and the tier is the policy's, never the caller's. A type whose policy the agent alone
-/// carries (`has_tool_policy` false) is left to the agent. Like Node's job payload
-/// (`RunnerJobService`: `program: policy.program, args: policy.args`), the job carries the argv
-/// as the policy read it.
-pub(super) fn judge_resource_command(
-    resource_type: &str,
-    command: &str,
-    requested_tier: &str,
-    allow_writes: bool,
-) -> Result<JudgedResourceCommand, String> {
-    let Some(resource_type) = ou_resource_policy::AiResourceType::parse(resource_type)
-        .filter(|resource_type| ou_resource_policy::has_tool_policy(*resource_type))
-    else {
-        return Ok(JudgedResourceCommand {
-            tier: requested_tier.to_string(),
-            argv: None,
-        });
-    };
-    let policy = ou_resource_policy::evaluate_command(resource_type, command);
-    let noun = resource_type.info().sentence_name;
-    if policy.tier == ou_resource_policy::ResourceCommandTier::Denied {
-        return Err(format!(
-            "Refused by the {noun} command policy: {}. Nothing was run.",
-            policy.reason
-        ));
-    }
-    if !allow_writes && policy.tier != ou_resource_policy::ResourceCommandTier::Read {
-        return Err(format!(
-            "\"{}\" would change this {noun} ({}) and this is a read-only investigation, so it was NOT run. If a change is the fix, put it in your Suggested next steps for a human.",
-            policy.display_command,
-            policy.tier.as_str()
-        ));
-    }
-    Ok(JudgedResourceCommand {
-        tier: policy.tier.as_str().to_string(),
-        argv: Some((policy.program, policy.args, policy.display_command)),
-    })
-}
-
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"ResourceAiAgent"`,
-/// enforcing the project AI kill switch, per-run quota, command token policy, the resource's
+/// enforcing the project AI kill switch, per-run quota, the resource's command policy, its
 /// own AI settings (`command_switches`), and 2-minute `claimDeadlineAt` (`#14463` Finding 3).
 pub async fn enqueue_resource_command_job(
     pool: &PgPool,
     req: EnqueueResourceCommandJobRequest,
 ) -> Result<EnqueuedAgentJob, String> {
     assert_project_ai_enabled_and_quota(pool, req.project_id, req.ai_run_id).await?;
-    let tokens = validate_command_tokens(&req.command)?;
-    let program = tokens[0].clone();
-    let args = tokens[1..].to_vec();
     let now = Utc::now();
     let alive_cutoff = now - ChronoDuration::minutes(5);
 
@@ -635,11 +502,20 @@ pub async fn enqueue_resource_command_job(
         switch,
     )
     .await?;
-    let judged = judge_resource_command(&resolved_type, &req.command, &req.tier, req.allow_writes)?;
-    let tier = judged.tier;
-    let (program, args, command) = judged
-        .argv
-        .unwrap_or_else(|| (program, args, req.command.clone()));
+    let kind = ou_resource_policy::AiResourceType::parse(&resolved_type).ok_or_else(|| {
+        format!("A resource command needs a resource type; \"{resolved_type}\" is not one.")
+    })?;
+    let noun = kind.info().sentence_name;
+    // What the policy denies is never queued, and nothing is changed for an investigation (Node's
+    // `InfrastructureInvestigationToolkit`).
+    let judged = JudgedCommand::of_resource(kind, &req.command).map_err(|reason| {
+        format!("Refused by the {noun} command policy: {reason}. Nothing was run.")
+    })?;
+    let judged = if req.allow_writes {
+        judged
+    } else {
+        judged.that_only_reads(&format!("this {noun}"))?
+    };
 
     let job_id = Uuid::new_v4();
     let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
@@ -647,15 +523,11 @@ pub async fn enqueue_resource_command_job(
         .timeout_in_ms
         .unwrap_or(DEFAULT_AI_COMMAND_TIMEOUT_MS)
         .clamp(1_000, MAX_AI_COMMAND_TIMEOUT_MS);
-    let payload = json!({
+    let payload = judged.into_payload(json!({
         "resourceType": resolved_type,
         "resourceId": req.resource_id.to_string(),
         "resourceIdentifier": resource_identifier.unwrap_or_default(),
-        "program": program,
-        "args": args,
-        "command": command,
-        "tier": tier,
-    });
+    }));
 
     let step_id = format!("ai-resource-{job_id}");
     sqlx::query(

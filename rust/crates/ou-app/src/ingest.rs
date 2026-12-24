@@ -328,7 +328,7 @@ fn build_otlp_runtime_parts(
     let wal_config = WalBatcherConfig::new(WalConfig::new(telemetry_wal_dir(env)));
     let mut config = ProductionOtlpConfig::new(
         datastores.postgres.clone(),
-        datastores.cache.clone(),
+        datastores.server_cache(),
         wal_config,
         db_config.encryption_secret,
         db_config.previous_encryption_secret,
@@ -1504,9 +1504,8 @@ pub fn rum_metrics(datastores: &Datastores, runtime: &ProductionOtlpRuntime) -> 
     )))
 }
 
-/// Shared incoming-request Valkey/in-memory stores used by both the ingest
-/// endpoint (`ou-ingest`) and the monitor workers (`ou-monitor`) so single-node
-/// zero-Valkey processes share the exact same in-process maps (#14207).
+/// What the ingest endpoint (`ou-ingest`) and the monitor workers (`ou-monitor`) keep of
+/// incoming requests: made once, since both use the same maps on a server without Valkey (#14207).
 #[derive(Debug, Clone)]
 pub struct IncomingRequestStores {
     /// Per-monitor waiting-request list (`IncomingRequestPendingStore`).
@@ -1518,8 +1517,8 @@ pub struct IncomingRequestStores {
 }
 
 impl IncomingRequestStores {
-    /// Builds Valkey-backed stores when Valkey is configured, or shared
-    /// in-memory stores for single-node zero-Valkey mode.
+    /// The stores in Valkey, where there is one. Without, the requests that wait for their turn
+    /// are kept in PostgreSQL, and the rest in this process.
     pub fn for_datastores(datastores: &Datastores) -> Self {
         match &datastores.cache {
             Some(valkey) => Self {
@@ -1531,7 +1530,10 @@ impl IncomingRequestStores {
                 latest_payload: IncomingRequestLatestPayloadStore::valkey(valkey.client().clone()),
             },
             None => Self {
-                pending: IncomingRequestPendingStore::in_memory(PendingRequestLimits::default()),
+                pending: IncomingRequestPendingStore::postgres(
+                    datastores.postgres.clone(),
+                    PendingRequestLimits::default(),
+                ),
                 received_at: IncomingRequestReceivedAtStore::in_memory(),
                 latest_payload: IncomingRequestLatestPayloadStore::in_memory(),
             },

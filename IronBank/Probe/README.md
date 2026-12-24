@@ -16,10 +16,11 @@ image runs every other kind of monitor.
 
 ## How it is built
 
-The Dockerfile copies three things out of the release's image, which
+The Dockerfile copies four things out of the release's image, which
 `hardening_manifest.yaml` pins by digest:
 - the probe, `/usr/local/bin/oneuptime`, one Rust binary;
 - its health check, `/usr/local/bin/oneuptime-healthcheck`;
+- `/usr/local/bin/oneuptime-open-port`, which opens ports below 1024 for it;
 - the CA certificates the release trusts, `/usr/local/share/ca-certificates`.
 
 These go onto Iron Bank's Debian 12 image, the Debian the release is built on.
@@ -36,7 +37,8 @@ in OneUptime's repository.
 
 The container runs as user and group 65532 (`nonroot`), as the release's does.
 `ping` keeps the `cap_net_raw` file capability, so ping monitors work without
-root.
+root. `oneuptime-open-port` keeps `cap_net_bind_service`, so the probe receives
+SNMP traps on UDP port 162.
 
 ## Running it
 

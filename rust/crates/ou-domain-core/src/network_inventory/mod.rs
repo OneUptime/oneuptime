@@ -12,12 +12,18 @@ mod ai_logs_insights;
 mod cloud;
 mod devices_and_sites;
 mod discovery_and_rules;
+mod fleet;
 mod hosts_and_k8s;
+mod latency_matrix;
 mod openstack_cloud;
 mod openstack_notices;
 mod openstack_projects;
+mod overview;
 mod rbac;
+mod reads;
 mod rule_runners;
+mod site_hierarchy;
+mod topology;
 
 use openstack_cloud::*;
 use openstack_projects::*;
@@ -158,6 +164,11 @@ pub(crate) async fn auth_project_request(
     require_write: bool,
 ) -> Result<ProjectRequest, DomainError> {
     auth_request(state, headers, qp, body, require_write, false).await
+}
+
+/// The time by the server's clock.
+fn now_of(state: &CoreDomainState) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now)
 }
 
 /// The id a path names, once [`parse_uuid`] read it.

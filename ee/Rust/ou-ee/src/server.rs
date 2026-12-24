@@ -38,7 +38,6 @@ use ou_auth::session_length::SessionLengthSource;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_billing::BillingProvider;
 use ou_cache::redis_semaphore::Semaphore;
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::{EnvSource, FreePlanLimits};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry, PgService};
@@ -447,10 +446,7 @@ impl OneUptimeEnterprise {
 
     fn governance_store_for(&self, datastores: &Datastores) -> &Arc<PgGovernanceStore> {
         self.governance_store.get_or_init(|| {
-            let cache = datastores
-                .cache
-                .as_ref()
-                .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+            let cache = Some(datastores.cache_backend());
             Arc::new(PgGovernanceStore::new(
                 datastores.postgres.clone(),
                 datastores.clickhouse.clone(),
@@ -511,10 +507,7 @@ impl OneUptimeEnterprise {
         self.stripe
             .get_or_init(|| {
                 let raw = stripe_client(env)?;
-                let cache = datastores
-                    .cache
-                    .as_ref()
-                    .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+                let cache = Some(datastores.cache_backend());
                 let public_url = public_url_from_env(env);
                 let mailer: Arc<dyn BillingMailer> =
                     Arc::new(NotificationBillingMailer::from_service(
@@ -553,10 +546,7 @@ impl OneUptimeEnterprise {
         enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
     ) {
         let billing = is_billing_enabled(env);
-        let cache = datastores
-            .cache
-            .as_ref()
-            .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        let cache = Some(datastores.cache_backend());
         let semaphore = Arc::new(Semaphore::from_backend(datastores.cache.as_deref()));
         let provider = self.stripe_for(
             env,
@@ -593,10 +583,7 @@ impl OneUptimeEnterprise {
                 mailer: Some(Arc::new(NotificationBillingMailer::from_service(
                     pg_service,
                     env,
-                    datastores
-                        .cache
-                        .as_ref()
-                        .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>),
+                    Some(datastores.cache_backend()),
                     &public_url,
                     enterprise_features,
                 ))),
@@ -691,11 +678,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         self.configure_governance_store(governance_store, license_provider, context.env);
 
         let public_url = public_url_from_env(context.env);
-        let shared_cache = context
-            .datastores
-            .cache
-            .as_ref()
-            .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        let shared_cache = Some(context.datastores.cache_backend());
         let shared_mailer: Arc<dyn BillingMailer> =
             Arc::new(NotificationBillingMailer::from_service(
                 context.database.service(),
@@ -723,7 +706,8 @@ impl EnterpriseModule for OneUptimeEnterprise {
             ),
         });
 
-        let rate_limiter = Arc::new(build_rate_limiter(context.datastores, context.env));
+        let counted_in = context.datastores.app_cache();
+        let rate_limiter = Arc::new(LicenseServerRateLimiter::from_env(counted_in, context.env));
         let license_signing_key = parse_license_signing_key_logged(context.env, billing);
         let license_state = Arc::new(PgLicenseApiState {
             is_billing_enabled: billing,
@@ -751,11 +735,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         // A purchase is completed one at a time across the server's pods.
         marketplace.semaphore =
             Arc::new(Semaphore::from_backend(context.datastores.cache.as_deref()));
-        marketplace.cache = context
-            .datastores
-            .cache
-            .as_ref()
-            .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        marketplace.cache = Some(context.datastores.cache_backend());
         let marketplace_state = Arc::new(marketplace);
 
         let mut out = Vec::new();
@@ -801,11 +781,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
                     build_pg_help_and_support_router(Arc::clone(&gov_state), auth.clone())
                 }
                 EnterpriseRouterKind::Billing => {
-                    let cache = context
-                        .datastores
-                        .cache
-                        .as_ref()
-                        .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+                    let cache = Some(context.datastores.cache_backend());
                     let semaphore =
                         Arc::new(Semaphore::from_backend(context.datastores.cache.as_deref()));
                     let dashboard_url = public_url_from_env(context.env);
@@ -993,15 +969,9 @@ impl EnterpriseModule for OneUptimeEnterprise {
             enterprise_features.clone(),
         );
         let tables_provider = billing_provider.clone();
-        let cache = datastores
-            .cache
-            .as_ref()
-            .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        let cache = Some(datastores.cache_backend());
         let tables_cache = cache.clone();
-        let lock = datastores
-            .cache
-            .as_ref()
-            .map(|c| Arc::clone(c) as Arc<dyn DistributedLock>);
+        let lock = Some(datastores.distributed_lock());
         let semaphore = Arc::new(Semaphore::from_backend(datastores.cache.as_deref()));
         let dashboard_url = public_url_from_env(env);
         let mailer: Arc<dyn BillingMailer> = Arc::new(NotificationBillingMailer::from_service(
@@ -1054,15 +1024,12 @@ fn resolve_ee_auth(context: &EnterpriseContext<'_>) -> EeAuth {
 /// hooks, make a resource's status page, and add and take out a project's members, as the
 /// Dashboard does.
 fn vercel_provider(context: &EnterpriseContext<'_>) -> VercelProvider {
-    let cache = context.datastores.cache.as_ref();
+    let datastores = context.datastores;
     VercelProvider::from_env(
-        context.datastores.postgres.clone(),
+        datastores.postgres.clone(),
         context.env,
-        Arc::new(Semaphore::from_backend(cache.map(Arc::as_ref))),
-        match cache {
-            Some(cache) => Arc::clone(cache) as Arc<dyn CacheBackend>,
-            None => Arc::new(LocalCacheBackend::new(64)),
-        },
+        Arc::new(Semaphore::from_backend(datastores.cache.as_deref())),
+        datastores.cache_backend(),
     )
     .with_records(context.database.service(), context.database.permissions())
 }
@@ -1075,13 +1042,6 @@ fn public_url_from_env(env: &EnvSource) -> String {
         .get_non_empty("HTTP_PROTOCOL")
         .unwrap_or_else(|| "https".to_string());
     format!("{}://{}", protocol.trim_end_matches("://"), host)
-}
-
-fn build_rate_limiter(datastores: &Datastores, env: &EnvSource) -> LicenseServerRateLimiter {
-    match &datastores.cache {
-        Some(valkey) => LicenseServerRateLimiter::from_env(Arc::clone(valkey), env),
-        None => LicenseServerRateLimiter::from_env(Arc::new(LocalCacheBackend::new(1024)), env),
-    }
 }
 
 /// Stripe, with `BILLING_PRIVATE_KEY` (Node's `BillingPrivateKey`, empty when
@@ -1134,8 +1094,12 @@ fn parse_license_signing_key_logged(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::restore_runner::clear_cached_permissions;
     use base64::engine::general_purpose::STANDARD as BASE64_STD;
     use base64::Engine as _;
+    use ou_cache::CacheBackend;
+    use std::time::Duration;
+    use uuid::Uuid;
 
     #[test]
     fn what_cannot_be_built_is_nothing_and_said_in_the_log(
@@ -1158,6 +1122,27 @@ mod tests {
         );
         let good = EnvSource::from_pairs([("ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY", pem)]);
         assert!(parse_license_signing_key_logged(&good, true).is_some());
+        Ok(())
+    }
+
+    /// Without Valkey, what a restore clears is in the server's own memory, where the sign-ins
+    /// keep it (#17587).
+    #[tokio::test]
+    async fn a_restore_clears_the_permissions_the_server_keeps_itself(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs([("BLOB_STORE_BACKEND", "memory")]);
+        let datastores = Datastores::connect(&env, Duration::ZERO).await?;
+        assert!(datastores.cache.is_none());
+        let kept = datastores.app_cache();
+        let key = format!("user-{}", Uuid::new_v4());
+        kept.set(&key, "{}".to_string(), Duration::from_secs(60))
+            .await?;
+
+        let module = OneUptimeEnterprise::default();
+        let store = module.governance_store_for(&datastores);
+        let cleared = clear_cached_permissions(store.cache().ok_or("no cache")?, "").await?;
+        assert_eq!(cleared, "Cleared 1 cached permission.");
+        assert_eq!(kept.get(&key).await?, None);
         Ok(())
     }
 }

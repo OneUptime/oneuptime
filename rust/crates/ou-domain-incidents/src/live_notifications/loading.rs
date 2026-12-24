@@ -5,8 +5,6 @@ use super::{
     DispatchChannel, DispatchTargetMethod, ExecutionMetaRow, LiveNotificationDispatcher,
     LoadedPageRow, PageContent, UserPushRow, GLOBAL_CONFIG_ID, PAGE_RULE_TYPES,
 };
-use crate::pg::pg_err;
-use crate::state::DomainError;
 use ou_db_pg::enterprise_features::custom_channels_are_active;
 use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
 use ou_notifications::custom_channel::{
@@ -33,7 +31,7 @@ struct MethodQueryContext<'a> {
 async fn load_push_methods(
     ctx: &MethodQueryContext<'_>,
     out: &mut Vec<DispatchTargetMethod>,
-) -> Result<(), DomainError> {
+) -> Result<(), sqlx::Error> {
     // Push (includes criticalAlertSound, criticalAlertVolume, deviceName for #14415 Finding 3)
     let pushes: Vec<UserPushRow> = sqlx::query_as(
         r#"SELECT "_id", "deviceToken", "deviceType", "deviceName", "isVerified",
@@ -45,8 +43,7 @@ async fn load_push_methods(
     .bind(ctx.project_id)
     .bind(ctx.user_id)
     .fetch_all(ctx.pool)
-    .await
-    .map_err(pg_err("live_notifications.loading"))?;
+    .await?;
 
     for (id, token, device_type, device_name, is_verified, is_critical, sound, volume) in pushes {
         let method = UserNotificationMethod {
@@ -86,7 +83,7 @@ async fn load_admin_capable_methods(
     dest_col: &str,
     channel: DispatchChannel,
     out: &mut Vec<DispatchTargetMethod>,
-) -> Result<(), DomainError> {
+) -> Result<(), sqlx::Error> {
     let sql = format!(
         r#"SELECT "_id", "{dest_col}", "isVerified", "isAddedByAdmin"
            FROM "{table}"
@@ -97,8 +94,7 @@ async fn load_admin_capable_methods(
         .bind(ctx.project_id)
         .bind(ctx.user_id)
         .fetch_all(ctx.pool)
-        .await
-        .map_err(pg_err("live_notifications.loading"))?;
+        .await?;
 
     for (id, destination, is_verified, added_by_admin) in rows {
         let method = UserNotificationMethod {
@@ -138,7 +134,7 @@ async fn load_optional_dest_methods(
     dest_col: &str,
     channel: DispatchChannel,
     out: &mut Vec<DispatchTargetMethod>,
-) -> Result<(), DomainError> {
+) -> Result<(), sqlx::Error> {
     let sql = format!(
         r#"SELECT "_id", "{dest_col}", "isVerified"
            FROM "{table}"
@@ -149,8 +145,7 @@ async fn load_optional_dest_methods(
         .bind(ctx.project_id)
         .bind(ctx.user_id)
         .fetch_all(ctx.pool)
-        .await
-        .map_err(pg_err("live_notifications.loading"))?;
+        .await?;
 
     for (id, dest, is_verified) in rows {
         let Some(destination) = dest.filter(|s| !s.trim().is_empty()) else {
@@ -236,7 +231,7 @@ impl LiveNotificationDispatcher {
         project_id: Uuid,
         user_id: Uuid,
         out: &mut Vec<DispatchTargetMethod>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), sqlx::Error> {
         // Webhook (always verified)
         let webhooks: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
             r#"SELECT "_id", "webhookUrl", "secret"
@@ -247,8 +242,7 @@ impl LiveNotificationDispatcher {
         .bind(project_id)
         .bind(user_id)
         .fetch_all(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications.loading"))?;
+        .await?;
         for (id, url, secret) in webhooks {
             // The address is kept encrypted at rest, as the secret is.
             let Some(url) = self.decrypt_secret(Some(url)) else {
@@ -288,13 +282,10 @@ impl LiveNotificationDispatcher {
                ORDER BY "name" ASC, "_id" ASC"#,
         )
         .fetch_all(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications.loading"))?;
+        .await?;
 
         for row in custom_rows {
-            let id: Uuid = row
-                .try_get("_id")
-                .map_err(pg_err("live_notifications.loading"))?;
+            let id: Uuid = row.try_get("_id")?;
             let name_opt: Option<String> = row.try_get("name").ok().flatten();
             let name = name_opt.clone().unwrap_or_default();
             let transport_raw: String = row
@@ -421,7 +412,7 @@ impl LiveNotificationDispatcher {
         project_id: Uuid,
         user_id: Uuid,
         policy: UserRuleEvaluationPolicy,
-    ) -> Result<Vec<DispatchTargetMethod>, DomainError> {
+    ) -> Result<Vec<DispatchTargetMethod>, sqlx::Error> {
         let ctx = MethodQueryContext {
             pool: &self.pool,
             project_id,
@@ -481,9 +472,13 @@ impl LiveNotificationDispatcher {
         Ok(out)
     }
 
-    async fn load_record_content(&self, page: &LoadedPageRow, content: &mut PageContent) {
+    async fn load_record_content(
+        &self,
+        page: &LoadedPageRow,
+        content: &mut PageContent,
+    ) -> Result<(), sqlx::Error> {
         if let Some(inc_id) = page.incident_id {
-            if let Ok(Some(row)) = sqlx::query(
+            let row = sqlx::query(
                 r#"SELECT i."title", i."description", i."rootCause",
                           COALESCE(NULLIF(BTRIM(i."incidentNumberWithPrefix"), ''), '#' || i."incidentNumber"::text) AS "num",
                           s."name" AS "sevName", s."color" AS "sevColor",
@@ -495,11 +490,11 @@ impl LiveNotificationDispatcher {
             )
             .bind(inc_id)
             .fetch_optional(&self.pool)
-            .await
-            {
+            .await?;
+            if let Some(row) = row {
                 apply_record_content_row(&row, content);
             }
-            if let Ok(monitors) = sqlx::query_scalar::<_, String>(
+            let monitors: Vec<String> = sqlx::query_scalar(
                 r#"SELECT m."name"
                    FROM "IncidentMonitor" im
                    JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
@@ -508,14 +503,12 @@ impl LiveNotificationDispatcher {
             )
             .bind(inc_id)
             .fetch_all(&self.pool)
-            .await
-            {
-                if !monitors.is_empty() {
-                    content.resources_affected = monitors.join(", ");
-                }
+            .await?;
+            if !monitors.is_empty() {
+                content.resources_affected = monitors.join(", ");
             }
         } else if let Some(alert_id) = page.alert_id {
-            if let Ok(Some(row)) = sqlx::query(
+            let row = sqlx::query(
                 r#"SELECT a."title", a."description", a."rootCause",
                           COALESCE(NULLIF(BTRIM(a."alertNumberWithPrefix"), ''), '#' || a."alertNumber"::text) AS "num",
                           s."name" AS "sevName", s."color" AS "sevColor",
@@ -529,8 +522,8 @@ impl LiveNotificationDispatcher {
             )
             .bind(alert_id)
             .fetch_optional(&self.pool)
-            .await
-            {
+            .await?;
+            if let Some(row) = row {
                 apply_record_content_row(&row, content);
                 content.resources_affected = row
                     .try_get::<Option<String>, _>("monName")
@@ -539,7 +532,7 @@ impl LiveNotificationDispatcher {
                     .unwrap_or_default();
             }
         } else if let Some(ep_id) = page.incident_episode_id {
-            if let Ok(Some(row)) = sqlx::query(
+            let row = sqlx::query(
                 r#"SELECT e."title", e."description", e."rootCause",
                           COALESCE(NULLIF(BTRIM(e."episodeNumberWithPrefix"), ''), '#' || e."episodeNumber"::text) AS "num",
                           s."name" AS "sevName", s."color" AS "sevColor",
@@ -551,12 +544,12 @@ impl LiveNotificationDispatcher {
             )
             .bind(ep_id)
             .fetch_optional(&self.pool)
-            .await
-            {
+            .await?;
+            if let Some(row) = row {
                 apply_record_content_row(&row, content);
             }
         } else if let Some(ep_id) = page.alert_episode_id {
-            if let Ok(Some(row)) = sqlx::query(
+            let row = sqlx::query(
                 r#"SELECT e."title", e."description", e."rootCause",
                           COALESCE(NULLIF(BTRIM(e."episodeNumberWithPrefix"), ''), '#' || e."episodeNumber"::text) AS "num",
                           s."name" AS "sevName", s."color" AS "sevColor",
@@ -568,27 +561,26 @@ impl LiveNotificationDispatcher {
             )
             .bind(ep_id)
             .fetch_optional(&self.pool)
-            .await
-            {
+            .await?;
+            if let Some(row) = row {
                 apply_record_content_row(&row, content);
             }
         }
+        Ok(())
     }
 
     pub(super) async fn load_page_content(
         &self,
         page: &LoadedPageRow,
         message: &str,
-    ) -> PageContent {
+    ) -> Result<PageContent, sqlx::Error> {
         let project_row: Option<(String, Option<String>)> = sqlx::query_as(
             r#"SELECT "name", "callVoice" FROM "Project"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(page.project_id)
         .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
+        .await?;
         let (project_name, project_call_voice) =
             project_row.unwrap_or_else(|| ("OneUptime".to_string(), None));
 
@@ -598,9 +590,7 @@ impl LiveNotificationDispatcher {
         )
         .bind(page.user_id)
         .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten()
+        .await?
         .flatten();
         let user_language = user_lang_raw
             .as_deref()
@@ -615,9 +605,7 @@ impl LiveNotificationDispatcher {
         )
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
+        .await?;
         let (global_call_voice, let_projects_choose) = gc_voice_row.unwrap_or((None, true));
         let chosen_voice = if let_projects_choose {
             project_call_voice
@@ -646,9 +634,7 @@ impl LiveNotificationDispatcher {
         )
         .bind(page.execution_log_id)
         .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
+        .await?;
         let (page_again_number, page_message, is_observer_page, triggered_by_user_id) =
             exec_meta.unwrap_or((None, None, false, None));
 
@@ -660,9 +646,7 @@ impl LiveNotificationDispatcher {
             )
             .bind(uid)
             .fetch_optional(&self.pool)
-            .await
-            .ok()
-            .flatten()
+            .await?
             .flatten()
         } else {
             None
@@ -686,8 +670,8 @@ impl LiveNotificationDispatcher {
             is_observer_page,
             triggered_by_name,
         };
-        self.load_record_content(page, &mut content).await;
-        content
+        self.load_record_content(page, &mut content).await?;
+        Ok(content)
     }
 
     /// Loads `GlobalConfig` + `Project` fallback policy (`FallbackChannelPolicy`)
@@ -700,7 +684,7 @@ impl LiveNotificationDispatcher {
         user_id: Uuid,
         available_methods: &'a [DispatchTargetMethod],
         eval_policy: UserRuleEvaluationPolicy,
-    ) -> Result<Vec<&'a DispatchTargetMethod>, DomainError> {
+    ) -> Result<Vec<&'a DispatchTargetMethod>, sqlx::Error> {
         let push_turned_off: bool = sqlx::query_scalar(
             r#"SELECT COALESCE("disablePushNotifications", FALSE)
                FROM "GlobalConfig"
@@ -708,8 +692,7 @@ impl LiveNotificationDispatcher {
         )
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications.loading"))?
+        .await?
         .unwrap_or(false);
 
         let proj_flags: Option<(bool, bool, bool, bool)> = sqlx::query_as(
@@ -722,8 +705,7 @@ impl LiveNotificationDispatcher {
         )
         .bind(project_id)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications.loading"))?;
+        .await?;
 
         let broken_workspace_rows: Vec<String> = sqlx::query_scalar(
             r#"SELECT DISTINCT "workspaceType"
@@ -734,8 +716,7 @@ impl LiveNotificationDispatcher {
         )
         .bind(project_id)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        .await?;
         let mut not_working_workspaces = HashSet::new();
         for ws in broken_workspace_rows {
             match ws.trim() {
@@ -811,7 +792,7 @@ impl LiveNotificationDispatcher {
     pub(super) async fn resolve_rule_scope(
         &self,
         page: &LoadedPageRow,
-    ) -> Result<(Vec<&'static str>, bool, Option<Uuid>), DomainError> {
+    ) -> Result<(Vec<&'static str>, bool, Option<Uuid>), sqlx::Error> {
         if let Some(inc_id) = page.incident_id {
             let sev: Option<Uuid> = sqlx::query_scalar(
                 r#"SELECT "incidentSeverityId" FROM "Incident"
@@ -819,8 +800,7 @@ impl LiveNotificationDispatcher {
             )
             .bind(inc_id)
             .fetch_optional(&self.pool)
-            .await
-            .map_err(pg_err("live_notifications.loading"))?
+            .await?
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[0]], true, sev));
         }
@@ -831,8 +811,7 @@ impl LiveNotificationDispatcher {
             )
             .bind(ep_id)
             .fetch_optional(&self.pool)
-            .await
-            .map_err(pg_err("live_notifications.loading"))?
+            .await?
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[1]], true, sev));
         }
@@ -843,8 +822,7 @@ impl LiveNotificationDispatcher {
             )
             .bind(alert_id)
             .fetch_optional(&self.pool)
-            .await
-            .map_err(pg_err("live_notifications.loading"))?
+            .await?
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[2]], false, sev));
         }
@@ -855,8 +833,7 @@ impl LiveNotificationDispatcher {
             )
             .bind(ep_id)
             .fetch_optional(&self.pool)
-            .await
-            .map_err(pg_err("live_notifications.loading"))?
+            .await?
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[3]], false, sev));
         }

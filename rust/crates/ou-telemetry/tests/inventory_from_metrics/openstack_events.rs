@@ -2,7 +2,7 @@
 //! sends, as Node's ingest read them (`OpenStackNotifications.readOpenStackNotification`
 //! in `stampOpenStackLogRecord`).
 
-use crate::harness::{attributes, harness, nanos, Harness, TestResult};
+use crate::harness::{attributes, harness, nanos, on_each_server, Harness, TestResult};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use ou_telemetry::otlp_codec::TABLE_LOG_V3;
 use ou_telemetry::otlp_http::{InMemoryPipelineConfigProvider, ProjectPipelineConfig};
@@ -54,8 +54,8 @@ impl Harness {
             .collect())
     }
 
-    /// Forgets what the recorder kept in Valkey for each cloud of the project: what it
-    /// knows of each cloud, and the feed lines of each batch, by the ids of its changes.
+    /// Forgets what the recorder kept in the server's cache for each cloud of the project: what
+    /// it knows of each cloud, and the feed lines of each batch, by the ids of its changes.
     async fn forget_recorded(&self, batches: &[&[&str]]) -> TestResult {
         let clouds = self
             .rows(r#"SELECT "_id" FROM "OpenStackCloud" WHERE "projectId" = $1"#)
@@ -329,7 +329,10 @@ fn time_of(row: &Value, column: &str) -> Option<DateTime<Utc>> {
 #[tokio::test]
 async fn a_cloud_s_notifications_reach_its_feed_its_change_events_and_its_parts_state_dates(
 ) -> TestResult {
-    let h = ou_testkit::or_skip!(harness().await?);
+    on_each_server(a_cloud_s_notifications).await
+}
+
+async fn a_cloud_s_notifications(h: Harness) -> TestResult {
     let web_1 = [
         REGION,
         ("uuid", "i-1"),
@@ -482,7 +485,10 @@ async fn a_cloud_s_notifications_reach_its_feed_its_change_events_and_its_parts_
 
 #[tokio::test]
 async fn what_a_cloud_says_twice_is_on_its_feed_once() -> TestResult {
-    let h = ou_testkit::or_skip!(harness().await?);
+    on_each_server(what_a_cloud_says_twice).await
+}
+
+async fn what_a_cloud_says_twice(h: Harness) -> TestResult {
     let at = (Utc::now() - Duration::minutes(1)).trunc_subsecs(3);
     let created = json!({ "uuid": "i-3", "display_name": "web-3" });
     // Nova with notification_format = both: the newer form is read, the older left out.

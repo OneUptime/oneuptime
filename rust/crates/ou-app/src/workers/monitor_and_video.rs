@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::features::Composition;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
@@ -11,13 +12,16 @@ use ou_db_ch::ClickHouseClient;
 use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::state::DomainError;
 use ou_jobs::EnqueueJob;
+use ou_model_hooks::DashboardUrl;
 use ou_monitor::evaluator::PgMonitorEvaluator;
 use ou_monitor::ingest_jobs::{IngestError, IngestJob};
 use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::snmp_trap_queue::WaitingSnmpTraps;
+use ou_monitor::snmp_trap_routing::SnmpTrapHistory;
 use ou_monitor::telemetry_monitor::{IncomingEmailIngestJob, ServerMonitorIngestJob};
+use ou_telemetry::named_logs::NamedLogFiler;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
@@ -93,9 +97,28 @@ impl DomainJobExecutor for NetworkDeviceStalePollsExecutor {
     }
 }
 
+/// Where SNMP traps are kept as logs: nowhere while this server takes no telemetry.
+pub(super) fn snmp_trap_history(composition: &Composition) -> Option<SnmpTrapHistory> {
+    let env = &composition.env;
+    if crate::ingest::telemetry_ingestion_disabled(env) {
+        return None;
+    }
+    let stores = &composition.datastores;
+    let filer = match composition.otlp_service() {
+        Some(ingest) => NamedLogFiler::of(&ingest),
+        None => NamedLogFiler::new(
+            stores.postgres.clone(),
+            stores.cache.clone(),
+            DashboardUrl::from_env(env),
+        ),
+    };
+    Some(SnmpTrapHistory::new(stores.clickhouse.clone(), filer))
+}
+
 pub(super) struct MonitorRawIngestConsumers {
     pub(super) pool: PgPool,
     pub(super) clickhouse: ClickHouseClient,
+    pub(super) snmp_trap_history: Option<SnmpTrapHistory>,
     pub(super) evaluator: PgMonitorEvaluator,
     pub(super) server_monitor_job: Arc<ServerMonitorIngestJob>,
     pub(super) incoming_email_job: Arc<IncomingEmailIngestJob>,
@@ -112,6 +135,7 @@ pub(super) fn register_monitor_raw_ingest_consumers(
     let MonitorRawIngestConsumers {
         pool,
         clickhouse,
+        snmp_trap_history,
         evaluator,
         server_monitor_job,
         incoming_email_job,
@@ -147,8 +171,7 @@ pub(super) fn register_monitor_raw_ingest_consumers(
         "probe-monitor-test",
     );
 
-    WaitingSnmpTraps::new(pool.clone(), Some(clickhouse.clone()), evaluator.clone())
-        .register(runtime);
+    WaitingSnmpTraps::new(pool.clone(), snmp_trap_history, evaluator.clone()).register(runtime);
 
     let device_poll_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeNetworkDevicePollConsumer {
         pool: pool.clone(),

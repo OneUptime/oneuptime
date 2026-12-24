@@ -32,7 +32,7 @@ use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{AccessChangeAnnouncer, AuditEmitter, RehashOnUse};
+use ou_db_pg::{AccessChangeAnnouncer, AuditEmitter, PgService, RehashOnUse};
 use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -92,6 +92,9 @@ pub struct PgCoreStore {
     /// Where the sessions this store ends are announced to every server
     /// (Node's `RealtimeAccessChanges`): none, and none is announced.
     access_changes: Option<Arc<dyn AccessChangeAnnouncer>>,
+    /// The server's records, which tell open pages of a monitor this store
+    /// puts in another status: none, and no page is told.
+    records: Option<Arc<PgService>>,
     /// Shared cache (Valkey) where GitHub connect states are kept across
     /// replicas with TTL. When `None`, falls back to the in-process map below.
     cache: Option<Arc<dyn CacheBackend>>,
@@ -124,6 +127,7 @@ impl PgCoreStore {
             env: None,
             rehash_on_use: None,
             access_changes: None,
+            records: None,
             cache: None,
             atomic_cache: None,
             clickhouse: None,
@@ -219,6 +223,15 @@ impl PgCoreStore {
     #[must_use]
     pub fn with_access_changes(mut self, announcer: Arc<dyn AccessChangeAnnouncer>) -> Self {
         self.access_changes = Some(announcer);
+        self
+    }
+
+    /// This store, telling open pages through `records`, the server's own, of
+    /// each monitor it puts in another status, as every other write of a
+    /// record tells them.
+    #[must_use]
+    pub fn with_records(mut self, records: Arc<PgService>) -> Self {
+        self.records = Some(records);
         self
     }
 

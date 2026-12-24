@@ -17,9 +17,9 @@ use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_pg::testing::fresh_pool;
 use ou_monitor::edge::{
     kept_labels_key, kept_monitor_key, kept_policy_key, key_digest, known_key, EdgeKeys,
-    MonitorAtEdge, KNOWN_KEY_NAMESPACE, KNOWN_KEY_TTL, LABELS_NAMESPACE, LABELS_TTL,
-    MONITOR_SECRET_KEY_NAMESPACE, MONITOR_SECRET_KEY_TTL, POLICY_NAMESPACE, POLICY_TTL, SERVER,
-    SIGNING_VALUES_KEEP_FOR, SIGNING_VALUES_MAX_PROJECTS,
+    MonitorAtEdge, SignatureMemory, KNOWN_KEY_NAMESPACE, KNOWN_KEY_TTL, LABELS_NAMESPACE,
+    LABELS_TTL, MONITOR_SECRET_KEY_NAMESPACE, MONITOR_SECRET_KEY_TTL, POLICY_NAMESPACE, POLICY_TTL,
+    SERVER, SIGNING_VALUES_KEEP_FOR, SIGNING_VALUES_MAX_PROJECTS,
 };
 use ou_monitor::incoming_request::INCOMING_REQUEST;
 use ou_monitor::incoming_secrets::{
@@ -747,8 +747,10 @@ async fn without_valkey_nothing_is_kept_or_known_as_in_node() -> TestResult {
         digest: "0b".repeat(32),
         has_timestamp: false,
     };
-    assert!(edge.remember_accepted(&signature).await);
-    assert!(edge.remember_accepted(&signature).await);
+    for _ in 0..2 {
+        let remembered = edge.remember_accepted(&signature).await;
+        assert_eq!(remembered, SignatureMemory::NotKept);
+    }
     assert!(edge.policy(project).await?.is_required);
     Ok(())
 }
@@ -794,8 +796,10 @@ async fn a_failing_cache_is_read_past_as_node_reads_past_it() -> TestResult {
         digest: "0a".repeat(32),
         has_timestamp: true,
     };
-    assert!(edge.remember_accepted(&signature).await);
-    assert!(edge.remember_accepted(&signature).await);
+    for _ in 0..2 {
+        let remembered = edge.remember_accepted(&signature).await;
+        assert_eq!(remembered, SignatureMemory::NotKept);
+    }
     // A known key that is no monitor's cannot be forgotten: it is looked
     // up again next time.
     let gone = Uuid::new_v4().to_string();
@@ -1075,7 +1079,8 @@ async fn keeps_a_projects_secret_values_in_the_process_as_node_does() -> TestRes
 }
 
 #[tokio::test]
-async fn remembers_an_accepted_signature_once_under_nodes_key() -> TestResult {
+async fn remembers_an_accepted_signature_once_under_nodes_key_until_it_is_forgotten() -> TestResult
+{
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -1087,14 +1092,24 @@ async fn remembers_an_accepted_signature_once_under_nodes_key() -> TestResult {
         digest: "0c".repeat(32),
         has_timestamp: true,
     };
-    assert!(edge.remember_accepted(&timed).await);
-    assert!(!edge.remember_accepted(&timed).await);
+    for _ in 0..2 {
+        let remembered = edge.remember_accepted(&timed).await;
+        let SignatureMemory::Kept(lease) = remembered else {
+            return Err(format!("{remembered:?}").into());
+        };
+        let again = edge.remember_accepted(&timed).await;
+        assert_eq!(again, SignatureMemory::SeenBefore);
+        // Its request was not taken: it may come again.
+        edge.forget_accepted(&lease).await;
+    }
+    edge.remember_accepted(&timed).await;
     // In any case: one signature.
     let shouted = MatchedSignature {
         digest: timed.digest.to_uppercase(),
         ..timed.clone()
     };
-    assert!(!edge.remember_accepted(&shouted).await);
+    let again = edge.remember_accepted(&shouted).await;
+    assert_eq!(again, SignatureMemory::SeenBefore);
     // Under Node's key: whoever holds it, Node or Rust, accepts it once.
     let untimed = MatchedSignature {
         scheme: SignatureScheme::GitHub,
@@ -1106,7 +1121,8 @@ async fn remembers_an_accepted_signature_once_under_nodes_key() -> TestResult {
         .acquire(&seen_key(&untimed), seen_for(&untimed))
         .await?;
     assert!(node_took.is_some());
-    assert!(!edge.remember_accepted(&untimed).await);
+    let again = edge.remember_accepted(&untimed).await;
+    assert_eq!(again, SignatureMemory::SeenBefore);
     Ok(())
 }
 

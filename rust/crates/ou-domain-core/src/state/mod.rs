@@ -29,6 +29,7 @@ use crate::custom_domain_certificates::CustomDomainServices;
 use crate::custom_domains::LiveDomainVerifier;
 use crate::github::LiveGitHubClient;
 use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
+use crate::monitor_uptime::{Span, StatusPeriod};
 #[cfg(any(test, feature = "testkit"))]
 use crate::not_served::NotServed;
 #[cfg(any(test, feature = "testkit"))]
@@ -41,10 +42,12 @@ use async_trait::async_trait;
 #[cfg(any(test, feature = "testkit"))]
 use ou_auth::account_mail::InMemoryAccountMailer;
 use ou_auth::account_mail::{AccountMailer, UndeliveredAccountMailer};
+use ou_auth::after_answer::AfterAnswer;
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 #[cfg(any(test, feature = "testkit"))]
 use ou_auth::passkeys::InMemoryChallengeStore;
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore};
+use ou_auth::request_origin::{EmailReader, RequestOriginReader};
 use ou_auth::server_sending::{NoSeatLimit, SeatLimitChecker};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
@@ -431,6 +434,10 @@ pub struct CoreDomainState {
     pub message_limits: Arc<MessageLimits>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
+    /// Reads where a request came from, for the emails that tell an account's owner.
+    pub request_origins: RequestOriginReader,
+    /// What a route does once its answer has gone, an email about it above all.
+    pub after_answer: AfterAnswer,
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
     /// (the IAM role way of connecting AWS). `None` on a server that reaches none.
     pub clouds: Option<crate::cloud_savings::clouds::Clouds>,
@@ -528,6 +535,8 @@ impl CoreDomainState {
                 ClientIpResolver::default(),
             )),
             client_ip: ClientIpResolver::default(),
+            request_origins: RequestOriginReader::default(),
+            after_answer: AfterAnswer::default(),
             clouds: None,
             savings_mail: None,
             records: None,
@@ -712,6 +721,8 @@ impl CoreDomainState {
                 ClientIpResolver::from_env(env),
             )),
             client_ip: ClientIpResolver::from_env(env),
+            request_origins: RequestOriginReader::from_env(env),
+            after_answer: AfterAnswer::default(),
             monitor_locks: cache,
             clouds,
             savings_mail: None,

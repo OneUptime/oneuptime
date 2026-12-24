@@ -4,7 +4,7 @@ use ou_cache::{
     AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, LockLease, PubSubBackend,
 };
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -40,6 +40,59 @@ async fn cached_value_is_gone_once_its_ttl_passes() -> TestResult {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(cache.get("short").await?, None);
     assert_eq!(cache.get("long").await?.as_deref(), Some("stays"));
+    Ok(())
+}
+
+/// What the next server needs is where this one was told to keep it, however it is written, and
+/// not in this one's memory.
+#[tokio::test]
+async fn the_values_of_some_namespaces_outlive_the_process() -> TestResult {
+    let outside = Arc::new(LocalCacheBackend::new(100));
+    let server = || LocalCacheBackend::new(100).keeping_in(outside.clone(), &["levels", "moves"]);
+    let ttl = Duration::from_secs(60);
+    let cache = server();
+    for key in [
+        "levels-1",
+        "levels-2",
+        "levels-3",
+        "levels",
+        "levelsets-1",
+        "my-levels-1",
+    ] {
+        cache.set(key, "alice".to_string(), ttl).await?;
+        assert_eq!(cache.get(key).await?.as_deref(), Some("alice"), "{key}");
+    }
+    assert!(
+        cache
+            .set_if_absent("moves-1", "bob".to_string(), ttl)
+            .await?
+    );
+    assert!(
+        !cache
+            .set_if_absent("moves-1", "carol".to_string(), ttl)
+            .await?
+    );
+    assert_eq!(cache.increment_with_expiry("moves-2", ttl).await?, 1);
+
+    let next = server();
+    for (key, kept) in [
+        ("levels-1", Some("alice")),
+        ("moves-1", Some("bob")),
+        ("moves-2", Some("1")),
+        ("levels", None),
+        ("levelsets-1", None),
+        ("my-levels-1", None),
+    ] {
+        assert_eq!(next.get(key).await?.as_deref(), kept, "{key}");
+        assert_eq!(outside.get(key).await?.as_deref(), kept, "{key}");
+    }
+    next.delete("levels-1").await?;
+    assert_eq!(cache.get("levels-1").await?, None);
+    assert_eq!(next.take("levels-2").await?.as_deref(), Some("alice"));
+    assert_eq!(cache.get("levels-2").await?, None);
+    assert!(!next.delete_if_value("levels-3", "bob").await?);
+    assert!(next.delete_if_value("levels-3", "alice").await?);
+    assert_eq!(cache.get("levels-3").await?, None);
     Ok(())
 }
 
@@ -119,6 +172,64 @@ async fn a_value_is_deleted_only_by_a_caller_naming_it() -> TestResult {
         .await?;
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(!cache.delete_if_value("short", "ours").await?);
+    Ok(())
+}
+
+/// A store that is full takes in what is new and forgets what nobody used for the longest time:
+/// a sign-in's challenge, or the mark that a message was sent, is there a moment later (#17694).
+#[tokio::test]
+async fn a_full_store_takes_in_what_is_new_and_forgets_the_oldest() -> TestResult {
+    let cache = LocalCacheBackend::new(100);
+    let ttl = Duration::from_secs(60);
+    for i in 0..100 {
+        let key = format!("old-{i}");
+        cache.set(&key, "v".to_string(), ttl).await?;
+        // Asked for again and again, as a counter or a mark is.
+        for _ in 0..3 {
+            assert!(cache.get(&key).await?.is_some());
+        }
+    }
+    cache.run_pending_tasks().await;
+    for i in 0..20 {
+        assert!(
+            cache
+                .set_if_absent(&format!("new-{i}"), "v".to_string(), ttl)
+                .await?
+        );
+        cache.run_pending_tasks().await;
+    }
+    for i in 0..20 {
+        assert!(cache.get(&format!("new-{i}")).await?.is_some(), "new-{i}");
+        assert!(cache.get(&format!("old-{i}")).await?.is_none(), "old-{i}");
+    }
+    Ok(())
+}
+
+/// What has expired leaves on its own, also where nobody asks for it again: a server runs for
+/// months, and what it kept for a minute takes no room after it.
+#[tokio::test]
+async fn what_has_expired_leaves_also_where_nobody_asks_for_it() -> TestResult {
+    let cache = LocalCacheBackend::new(100);
+    cache
+        .set("kept", "v".to_string(), Duration::from_secs(60))
+        .await?;
+    for i in 0..99 {
+        cache
+            .set(
+                &format!("short-{i}"),
+                "v".to_string(),
+                Duration::from_millis(15),
+            )
+            .await?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let only_the_kept = "LocalCacheBackend { entry_count: 1 }";
+    while format!("{cache:?}") != only_the_kept && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cache.run_pending_tasks().await;
+    }
+    assert_eq!(format!("{cache:?}"), only_the_kept);
+    assert_eq!(cache.get("kept").await?.as_deref(), Some("v"));
     Ok(())
 }
 

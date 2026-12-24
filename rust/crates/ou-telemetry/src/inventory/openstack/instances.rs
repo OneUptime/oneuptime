@@ -4,7 +4,7 @@
 //! (`openstack.instance.*`) and every hypervisor (`openstack.hypervisor.instances.*`).
 //!
 //! Both sources send counters, and a counter says nothing on its own: what each one held
-//! last is kept in Valkey for an hour, by exporter. Ceilometer is polled more often than it
+//! last is kept in the server's cache for an hour, by exporter. Ceilometer is polled more often than it
 //! measures, so a value that has not changed says nothing until it has not for as long as
 //! Ceilometer takes to measure again.
 
@@ -12,14 +12,14 @@ use super::control_plane::EXPORTER_HOST_LABEL;
 use super::large_clouds::{self, CloudChoice};
 use super::{kind, regional, REGION_ATTRIBUTE};
 use crate::inventory::container_host::{parse_id, InventoryWriteError};
-use crate::inventory::heartbeat;
 use crate::inventory::snapshot::text_label;
 use crate::otlp_codec::{
     AnyValue, InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpMetric,
     OtlpMetricData, ResourceMetrics, ScopeMetrics,
 };
+use crate::server_cache::server_cache;
 use crate::ttl_cache::TtlCache;
-use ou_cache::{CacheBackend, CacheError};
+use ou_cache::CacheError;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1317,8 +1317,6 @@ fn has_instance_metrics(resource_metrics: &ResourceMetrics) -> bool {
 /// Why the instances' readings were not worked out.
 #[derive(Debug, thiserror::Error)]
 enum InstanceReadingsError {
-    #[error("Valkey, which keeps what each counter last held, is not there")]
-    NoValkey,
     #[error(transparent)]
     Cache(#[from] CacheError),
     #[error(transparent)]
@@ -1357,7 +1355,7 @@ async fn work_out(
     samples: Vec<Sample>,
     resource_metrics: &mut std::borrow::Cow<'_, ResourceMetrics>,
 ) -> Result<(), InstanceReadingsError> {
-    let valkey = heartbeat::valkey().ok_or(InstanceReadingsError::NoValkey)?;
+    let cache = server_cache();
     let cache_key = |(source, exporter_host): &StateKey| {
         format!(
             "{STATE_NAMESPACE}-{cloud_id}:{}|{exporter_host}",
@@ -1370,7 +1368,7 @@ async fn work_out(
         .map(Sample::state_key)
         .collect::<BTreeSet<_>>()
     {
-        let stored = valkey.get(&cache_key(&key)).await?;
+        let stored = cache.get(&cache_key(&key)).await?;
         // What cannot be read is begun again.
         let state = stored
             .and_then(|stored| serde_json::from_str::<HostState>(&stored).ok())
@@ -1407,7 +1405,7 @@ async fn work_out(
         });
     }
     for (key, state) in &states {
-        valkey
+        cache
             .set(&cache_key(key), serde_json::to_string(state)?, STATE_TTL)
             .await?;
     }

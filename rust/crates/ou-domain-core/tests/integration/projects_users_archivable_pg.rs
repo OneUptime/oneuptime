@@ -44,6 +44,7 @@ use ou_testkit::or_skip;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -237,6 +238,7 @@ struct TestHarness {
     owner_jwt: String,
     editor_jwt: String,
     scoped_remover_jwt: String,
+    monitor_reader_jwt: String,
 }
 
 async fn seed_and_build(
@@ -419,6 +421,7 @@ async fn seed_and_build_with(
     let owner_jwt = sign(OWNER, false)?;
     let editor_jwt = sign(EDITOR, false)?;
     let scoped_remover_jwt = sign(SCOPED_REMOVER, false)?;
+    let monitor_reader_jwt = sign(NO_READ_USER, false)?;
 
     resolver.set_user_tenant_permissions(
         OWNER,
@@ -488,6 +491,7 @@ async fn seed_and_build_with(
         owner_jwt,
         editor_jwt,
         scoped_remover_jwt,
+        monitor_reader_jwt,
     })
 }
 
@@ -884,6 +888,221 @@ async fn the_starting_value_of_server_products_holds_until_an_admin_saves() -> T
     let (st, answer) = project_products(&h).await?;
     assert_eq!(st, StatusCode::OK, "{answer}");
     assert_eq!(answer["offOnServer"], json!({}), "{answer}");
+    Ok(())
+}
+
+/// Adds a row to `table` in `PROJECT_A`, with something in every column that must have a value.
+/// `with` names further columns, their values written as SQL.
+async fn add_record(pool: &PgPool, table: &str, with: &[(&str, &str)]) -> TestResult {
+    let needed: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "column_name"::text, "udt_name"::text FROM information_schema.columns
+           WHERE "table_schema" = 'public' AND "table_name" = $1
+             AND "is_nullable" = 'NO' AND "column_default" IS NULL"#,
+    )
+    .bind(table)
+    .fetch_all(pool)
+    .await?;
+    let mut row: BTreeMap<String, String> = needed
+        .into_iter()
+        .map(|(column, kind)| {
+            let value = match kind.as_str() {
+                "uuid" => "gen_random_uuid()",
+                "bool" => "false",
+                "timestamptz" => "now()",
+                "int2" | "int4" | "int8" | "numeric" | "float4" | "float8" => "0",
+                "json" | "jsonb" => "'{}'",
+                // Its own in each row, as a key has to be.
+                _ => "gen_random_uuid()::text",
+            };
+            (column, value.to_string())
+        })
+        .collect();
+    row.insert("projectId".to_string(), format!("'{PROJECT_A}'"));
+    for (column, value) in with {
+        row.insert((*column).to_string(), (*value).to_string());
+    }
+    let columns: Vec<String> = row.keys().map(|column| format!("\"{column}\"")).collect();
+    let values: Vec<String> = row.into_values().collect();
+    let mut tx = pool.begin().await?;
+    // What the row points at is no matter here.
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{table}" ({}) VALUES ({})"#,
+        columns.join(", "),
+        values.join(", ")
+    )))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("{table}: {error}"))?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The products `bearer` hears are in use, not set up or without anything yet.
+async fn usage_for(h: &TestHarness, bearer: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let (status, answer) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/project-products",
+        Some(bearer),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(answer["usage"].clone())
+}
+
+/// What a project uses is said for every product and in the Dashboard's own words, as Node says
+/// it (`fixtures/node_project_usage.json`, which a test in `packages/Common` holds to the rules
+/// the Dashboard still reads): with another word Search, Home and the header leave the product
+/// out (#17103).
+#[tokio::test]
+async fn what_a_project_uses_is_said_in_the_dashboards_words() -> TestResult {
+    let node: Value = serde_json::from_str(include_str!("../fixtures/node_project_usage.json"))?;
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    assert_eq!(usage_for(&h, &h.owner_jwt).await?, node["empty"]);
+
+    // Records a product's first page does not count.
+    let uncounted: [(&str, &[(&str, &str)]); 5] = [
+        ("Monitor", &[("deletedAt", "now()")]),
+        ("InventoryItem", &[("isArchived", "true")]),
+        ("CloudResource", &[("cloudResourceKind", "'resource'")]),
+        ("DataStore", &[("kind", "'Security Events'")]),
+        ("SecurityLogSource", &[("isEnabled", "false")]),
+    ];
+    for (table, with) in uncounted {
+        add_record(&pool, table, with).await?;
+    }
+    assert_eq!(usage_for(&h, &h.owner_jwt).await?, node["empty"]);
+
+    for milestone in [
+        "first_logs_received",
+        "first_metrics_received",
+        "first_traces_received",
+        "first_profiles_received",
+        "first_exceptions_received",
+        "first_llm_calls_received",
+    ] {
+        let milestone = format!("'{milestone}'");
+        add_record(&pool, "ProjectMilestone", &[("milestone", &milestone)]).await?;
+    }
+    assert_eq!(usage_for(&h, &h.owner_jwt).await?, node["firstData"]);
+
+    // A bucket is a store of data; it is watched once its paths are named.
+    add_record(&pool, "DataStore", &[("kind", "'AWS S3 Bucket'")]).await?;
+    let usage = usage_for(&h, &h.owner_jwt).await?;
+    assert_eq!(usage["data-security"], "in_use");
+    assert_eq!(usage["data-observability"], "not_set_up");
+    sqlx::query(r#"UPDATE "DataStore" SET "watchedPaths" = 'orders/' WHERE "kind" = $1"#)
+        .bind("AWS S3 Bucket")
+        .execute(&pool)
+        .await?;
+    let usage = usage_for(&h, &h.owner_jwt).await?;
+    assert_eq!(usage["data-observability"], "in_use");
+
+    for table in [
+        "Monitor",
+        "Incident",
+        "Alert",
+        "OnCallDutyPolicy",
+        "StatusPage",
+        "ScheduledMaintenance",
+        "ServiceLevelObjective",
+        "AIInsight",
+        "CodeRepository",
+        "InventoryItem",
+        "Service",
+        "DatabaseServer",
+        "MessageQueue",
+        "RumApplication",
+        "Host",
+        "KubernetesCluster",
+        "DockerHost",
+        "DockerSwarmCluster",
+        "PodmanHost",
+        "ProxmoxCluster",
+        "OpenStackCloud",
+        "VMwareVCenter",
+        "XcpNgPool",
+        "CephCluster",
+        "StorageArray",
+        "NetworkDevice",
+        "IoTFleet",
+        "CloudConnection",
+        "ServerlessFunction",
+        "Dashboard",
+        "Workflow",
+        "Runbook",
+        "Form",
+    ] {
+        add_record(&pool, table, &[]).await?;
+    }
+    add_record(
+        &pool,
+        "CloudResource",
+        &[("cloudResourceKind", "'environment'")],
+    )
+    .await?;
+    add_record(&pool, "SecurityTelemetrySource", &[("isEnabled", "true")]).await?;
+    assert_eq!(usage_for(&h, &h.owner_jwt).await?, node["everything"]);
+
+    // Who may not read a product's records does not learn here that it has any.
+    let first_data = [
+        "logs",
+        "metrics",
+        "traces",
+        "profiles",
+        "exceptions",
+        "llm",
+        "topology",
+    ];
+    let heard = |usage: Value| -> Result<BTreeSet<String>, &'static str> {
+        Ok(usage
+            .as_object()
+            .ok_or("no usage")?
+            .keys()
+            .cloned()
+            .collect())
+    };
+    let mut allowed: BTreeSet<String> = first_data.into_iter().map(str::to_string).collect();
+    let usage = usage_for(&h, &h.scoped_remover_jwt).await?;
+    assert_eq!(heard(usage)?, allowed);
+    allowed.insert("monitors".to_string());
+    let usage = usage_for(&h, &h.monitor_reader_jwt).await?;
+    assert_eq!(heard(usage)?, allowed);
+    Ok(())
+}
+
+/// Home offers to show a hidden product that got data, but not one the server has switched off,
+/// which nobody in the project could show.
+#[tokio::test]
+async fn home_does_not_offer_a_hidden_product_that_the_server_has_off() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    sqlx::query(r#"UPDATE "Project" SET "productSettings" = $2 WHERE "_id" = $1"#)
+        .bind(parse_id(PROJECT_A)?)
+        .bind(json!({ "hidden": ["monitors", "hosts", "forms"], "chosenBy": "member" }))
+        .execute(&pool)
+        .await?;
+    for table in ["Monitor", "Host"] {
+        add_record(&pool, table, &[]).await?;
+    }
+    let (_, answer) = project_products(&h).await?;
+    assert_eq!(answer["hiddenWithData"], json!(["monitors", "hosts"]));
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "serverProducts") VALUES ($1, 1, $2)
+           ON CONFLICT ("_id") DO UPDATE SET "serverProducts" = EXCLUDED."serverProducts""#,
+    )
+    .bind(Uuid::nil())
+    .bind(json!({ "off": ["hosts"], "changedAt": "2026-12-19T08:00:00.000Z" }))
+    .execute(&pool)
+    .await?;
+    let (_, answer) = project_products(&h).await?;
+    assert_eq!(answer["hiddenWithData"], json!(["monitors"]), "{answer}");
     Ok(())
 }
 

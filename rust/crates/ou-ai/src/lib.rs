@@ -97,6 +97,7 @@ pub mod investigation_references;
 pub mod investigation_report;
 pub mod investigation_start;
 pub mod investigation_thread;
+mod judged_command;
 pub mod labelled_answer_lines;
 pub mod llm;
 pub mod llm_connections;
