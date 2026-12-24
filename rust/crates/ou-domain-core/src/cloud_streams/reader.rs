@@ -59,7 +59,8 @@ const NAMESPACES_TTL: Duration = Duration::from_secs(5 * 60);
 const RESOURCES_TTL: Duration = Duration::from_secs(10 * 60);
 /// The most connections whose namespaces and resources are kept.
 const MAX_CACHED_CONNECTIONS: usize = 1000;
-/// The most resources of one connection read for linking events.
+/// How many of a connection's archived resources events are linked to, the last archived first;
+/// its live ones all are.
 const MAX_RESOURCES: i64 = 10_000;
 /// Where the shared cache keeps the offsets a read reached before it wrote them.
 const CACHED_OFFSET_PREFIX: &str = "cloudstream:eventhub:";
@@ -232,6 +233,7 @@ pub fn read_definitions(
 }
 
 /// The connection's resources, as its reads wrote them: what an event names is linked to it.
+/// Archived ones too: one that was only silent is named again when it speaks.
 async fn resources_of(
     pool: &PgPool,
     connection_id: Uuid,
@@ -250,7 +252,12 @@ async fn resources_of(
                   COALESCE("cloudAccountId", '') AS "cloudAccountId"
            FROM "CloudResource"
            WHERE "cloudConnectionId" = $1 AND "cloudProvider" = 'azure' AND "deletedAt" IS NULL
-           LIMIT $2"#,
+             AND ("isArchived" = FALSE OR "_id" IN (
+                 SELECT "_id" FROM "CloudResource"
+                 WHERE "cloudConnectionId" = $1 AND "cloudProvider" = 'azure'
+                   AND "deletedAt" IS NULL AND "isArchived" = TRUE
+                 ORDER BY "archivedAt" DESC NULLS LAST
+                 LIMIT $2))"#,
     )
     .bind(connection_id)
     .bind(MAX_RESOURCES)
