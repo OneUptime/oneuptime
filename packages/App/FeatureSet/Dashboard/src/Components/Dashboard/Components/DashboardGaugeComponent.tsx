@@ -18,7 +18,7 @@ import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
-import MetricType from "Common/Models/DatabaseModels/MetricType";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import GaugeWidgetView from "./GaugeWidgetView";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
@@ -179,9 +179,7 @@ const DashboardGaugeComponentElement: FunctionComponent<ComponentProps> = (
     props.component.arguments.metricQueryConfig?.metricQueryData.filterData.metricName?.toString() ||
     "";
   const rawUnit: string =
-    props.metricTypes?.find((item: MetricType) => {
-      return item.name?.toString() === metricName;
-    })?.unit || "";
+    findMetricType(props.metricTypes, metricName)?.unit || "";
 
   const isConfigured: boolean = isMetricWidgetQuerySet(
     props.component.arguments.metricQueryConfig,

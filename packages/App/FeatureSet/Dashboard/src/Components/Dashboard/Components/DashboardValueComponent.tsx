@@ -17,7 +17,7 @@ import DashboardValueComponentType from "Common/Types/Dashboard/DashboardCompone
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import JSONFunctions from "Common/Types/JSONFunctions";
-import MetricType from "Common/Models/DatabaseModels/MetricType";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
 import {
@@ -265,9 +265,7 @@ const DashboardValueComponentElement: FunctionComponent<ComponentProps> = (
     "";
 
   const rawUnit: string =
-    props.metricTypes?.find((item: MetricType) => {
-      return item.name?.toString() === metricName;
-    })?.unit || "";
+    findMetricType(props.metricTypes, metricName)?.unit || "";
 
   const isConfigured: boolean = isMetricWidgetQuerySet(
     props.component.arguments.metricQueryConfig,

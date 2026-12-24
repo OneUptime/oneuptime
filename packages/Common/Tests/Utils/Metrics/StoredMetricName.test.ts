@@ -3,7 +3,7 @@ import { describe, expect, test } from "@jest/globals";
 
 /*
  * The name a metric is stored under. The server's own test of the same
- * (ou-model-hooks, stored_metric_name.rs) has these cases too.
+ * (ou-model-hooks, metric_name.rs) has these cases too.
  */
 describe("the name a metric is stored under", () => {
   test.each([
