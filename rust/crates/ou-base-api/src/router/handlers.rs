@@ -242,6 +242,9 @@ pub(super) fn fault_of_db_error(err: &DbError) -> (FaultClass, &'static str) {
         DbError::SsoRequired(_) => (FaultClass::ExpectedDenial, "SsoAuthorizationException"),
         DbError::Conflict(_) => (FaultClass::ExpectedDenial, "ConflictException"),
         DbError::NotAuthorized(_) => (FaultClass::ExpectedDenial, "NotAuthorizedException"),
+        DbError::TooManyRequestsWithRetryAfter { .. } => {
+            (FaultClass::ExpectedDenial, "TooManyRequestsException")
+        }
         DbError::TooManyRequests(_) => (FaultClass::ExpectedDenial, "TooManyRequestsException"),
         DbError::Database(_) | DbError::Failed(_) => (FaultClass::CodeFault, "ServerException"),
         DbError::ServiceUnavailable(_) => {

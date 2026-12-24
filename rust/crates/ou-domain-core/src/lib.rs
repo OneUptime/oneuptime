@@ -361,6 +361,13 @@ impl From<DbError> for DomainError {
             DbError::SsoRequired(m) => Self::SsoRequired(m),
             DbError::Conflict(m) => Self::Conflict(m),
             DbError::NotAuthorized(m) => Self::NotAuthorized(m),
+            DbError::TooManyRequestsWithRetryAfter {
+                message,
+                retry_after_secs,
+            } => Self::TooManyRequestsWithRetryAfter {
+                message,
+                retry_after_secs,
+            },
             DbError::TooManyRequests(m) => Self::TooManyRequests(m),
             DbError::Database(m) => Self::Internal(m),
             DbError::Failed(m) => Self::Failed(m),

@@ -627,6 +627,13 @@ pub(super) fn tool_import_error(error: ou_db_pg::DbError) -> PlatformError {
         | DbError::ValueTaken { message, .. }
         | DbError::ReauthenticationRequired { message, .. }
         | DbError::Conflict(message) => PlatformError::BadData(message),
+        DbError::TooManyRequestsWithRetryAfter {
+            message,
+            retry_after_secs,
+        } => PlatformError::TooManyRequests {
+            message,
+            retry_after_secs,
+        },
         DbError::NotAuthenticated(message) => PlatformError::NotAuthenticated(message),
         DbError::NotAuthorized(message)
         | DbError::Forbidden(message)
