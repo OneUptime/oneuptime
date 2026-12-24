@@ -1,6 +1,7 @@
 //! Incident SLA rules and unresolved reminder rules.
 
 use super::*;
+use ou_db_pg::announce_update;
 
 // ============================================================================
 // 4. Incident SLA Rules & State Transitions
@@ -377,8 +378,8 @@ pub async fn on_incident_state_changed_sla(
             .ok()
             .flatten()
             .unwrap_or_else(|| "On Track".to_string());
-        let status: IncidentSlaStatus =
-            serde_json::from_value(Value::String(status_str)).unwrap_or(IncidentSlaStatus::OnTrack);
+        let status: IncidentSlaStatus = serde_json::from_value(Value::String(status_str.clone()))
+            .unwrap_or(IncidentSlaStatus::OnTrack);
 
         let mut rec = IncidentSlaRecord {
             id: sla_id.to_string(),
@@ -424,6 +425,15 @@ pub async fn on_incident_state_changed_sla(
         .execute(pool)
         .await
         .map_err(|e| pg_failed("IncidentSla.update_state", e))?;
+        let written: Vec<&str> = [
+            ("respondedAt", rec.responded_at != responded_at),
+            ("resolvedAt", rec.resolved_at.is_some()),
+            ("status", next_status != status_str),
+        ]
+        .into_iter()
+        .filter_map(|(column, is_new)| is_new.then_some(column))
+        .collect();
+        announce_update("IncidentSla", &[sla_id], &written).await;
     }
     Ok(())
 }
@@ -519,22 +529,14 @@ pub async fn recalculate_sla_for_incident(
             deleted_at: None,
         };
         if IncidentSlaEngine::recalculate_deadlines(&mut sla, &rule_rec) {
-            sqlx::query(
-                r#"UPDATE "IncidentSla"
-                   SET "incidentSlaRuleId" = $2,
-                       "responseDeadline" = $3,
-                       "resolutionDeadline" = $4,
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(sla_id)
-            .bind(matched.id)
-            .bind(sla.response_deadline)
-            .bind(sla.resolution_deadline)
-            .execute(pool)
-            .await
-            .map_err(|e| pg_failed("IncidentSla.recalc_update", e))?;
+            let columns = [
+                ("incidentSlaRuleId", json!(matched.id)),
+                ("responseDeadline", json!(sla.response_deadline)),
+                ("resolutionDeadline", json!(sla.resolution_deadline)),
+            ];
+            service
+                .write_columns("IncidentSla", sla_id, columns)
+                .await?;
         }
     }
     Ok(())
