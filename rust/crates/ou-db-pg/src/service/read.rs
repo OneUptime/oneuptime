@@ -1205,6 +1205,46 @@ impl PgService {
         Ok(rows)
     }
 
+    /// `find_one_updatable_by_id`, asked of several records at once: the rows of `ids` an update
+    /// made with `props` would write, for a list that says beside each what its reader may do.
+    pub async fn find_updatable_by_ids(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<Vec<PgRow>, DbError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let query = Map::from_iter([(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": wanted }),
+        )]);
+        let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        self.read_updatable(table, (&query, limit), select, props)
+            .await
+    }
+
+    /// The rows of `query`, at most `limit`, that an update made with `props` would write.
+    async fn read_updatable(
+        &self,
+        table: &'static PgTableDescriptor,
+        (query, limit): (&Map<String, Value>, u32),
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let checked = self
+            .config
+            .rbac
+            .check_update_permission(table, query, &Map::new(), props)?;
+        let narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
+        let branches = narrowed(checked.branches, &narrowing);
+        self.read_rows_of_write(table, branches, select, (0, limit), (props, false))
+            .await
+    }
+
     /// Node's `findOneUpdatableById`, for what a record's page offers (`RecordAccessBuilder`):
     /// the row `id` of `table`, read with `select`, when an update of it by its id made with
     /// `props` would write it, and `None` when that update would write nothing - asked by the
@@ -1220,14 +1260,8 @@ impl PgService {
         select: &Map<String, Value>,
         props: &InteractionProps,
     ) -> Result<Option<PgRow>, DbError> {
-        let checked =
-            self.config
-                .rbac
-                .check_update_permission(table, &id_query(id), &Map::new(), props)?;
-        let narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
-        let branches = narrowed(checked.branches, &narrowing);
         let rows = self
-            .read_rows_of_write(table, branches, select, (0, 1), (props, false))
+            .read_updatable(table, (&id_query(id), 1), select, props)
             .await?;
         Ok(rows.into_iter().next())
     }

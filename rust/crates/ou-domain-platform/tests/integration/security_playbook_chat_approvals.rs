@@ -23,16 +23,18 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_db_pg::workspace_messaging::{PlaybookApproval, WorkspaceMessaging};
 use ou_db_pg::{
-    find_table, AuditEmitter, AuditEvent, InteractionProps, PgService, PgServiceConfig,
-    SqlxPgExecutor,
+    find_table, AuditEmitter, AuditEvent, InteractionProps, PermissionScope, PgService,
+    PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_platform::security_playbook_decision::{
     decide_step, PlatformPlaybookApprovalEvidenceReader, PlatformPlaybookApprovalPresses,
-    StepDecision,
+    StepDecision, RUN_CHANGE_REFUSED_MESSAGE, RUN_NOT_FOUND_MESSAGE,
 };
 use ou_domain_platform::security_protected_addresses::ProtectedAddresses;
+use ou_domain_platform::PlatformError;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_notifications::playbook_approval::{
@@ -268,6 +270,35 @@ impl World {
     }
 }
 
+impl World {
+    /// Decides the step as somebody of the project who holds `rows`: what the run comes to.
+    async fn decide_holding(
+        &self,
+        rows: &[UserPermission],
+        approved: bool,
+    ) -> Result<&'static str, PlatformError> {
+        let project = self.project.to_string();
+        let mut props = InteractionProps::for_user(self.ada.to_string(), Some(project.clone()));
+        let access = UserTenantAccessPermission {
+            permissions: rows.to_vec(),
+            is_sso_sign_in_awaited: false,
+        };
+        props.user_tenant_access_permission.insert(project, access);
+        let decision = StepDecision {
+            project_id: self.project,
+            run_id: self.run,
+            user_id: self.ada,
+            approved,
+            comment: "",
+            targets: None,
+            expected: None,
+            from: None,
+            audit: Some((self.service.as_ref(), &props)),
+        };
+        Ok(decide_step(&self.pool, None, &decision).await?.status)
+    }
+}
+
 /// A fake Slack Web API, recording what it was asked.
 async fn fake_slack() -> Result<(String, Asked), BoxError> {
     let asked: Asked = Arc::default();
@@ -496,6 +527,119 @@ async fn nobody_else_decides_from_slack() -> TestResult {
     assert_eq!(step["status"], "Rejected");
     assert_eq!(step["approval"]["decision"], "Rejected");
     assert_eq!(world.queued_runs().await?, 0);
+    Ok(())
+}
+
+/// The decision itself asks who decides, so it holds wherever a step is decided: whoever may not
+/// change this run neither approves nor rejects its step, and nothing of it is written.
+#[tokio::test]
+async fn a_step_is_decided_by_whoever_may_change_its_run_and_by_nobody_else() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool.clone()).await?;
+    let (project, case, run) = (world.project, world.case, world.run);
+    let [payments, search, state, severity, incident] = [(); 5].map(|()| Uuid::new_v4());
+    // The labels of the incident a case declared say who reaches the case and its runs.
+    exec(
+        &pool,
+        &format!(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color") VALUES
+                   ('{payments}', 1, '{project}', 'Payments', 'payments', '#000000'),
+                   ('{search}', 1, '{project}', 'Search', 'search', '#000000');
+               INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color",
+                   "order", "isCreatedState")
+               VALUES ('{state}', 1, '{project}', 'Investigating', 'investigating', '#ef4444', 1,
+                   true);
+               INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug",
+                   "color", "order")
+               VALUES ('{severity}', 1, '{project}', 'Sev1', 'sev1', '#ef4444', 1);
+               INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+                   "currentIncidentStateId", "incidentSeverityId")
+               VALUES ('{incident}', 1, '{project}', 'Sign-ins under attack', 'sign-ins',
+                   '{state}', '{severity}');
+               INSERT INTO "IncidentLabel" ("incidentId", "labelId")
+               VALUES ('{incident}', '{payments}');
+               UPDATE "SecurityCase" SET "incidentId" = '{incident}' WHERE "_id" = '{case}';"#
+        ),
+    )
+    .await?;
+    let viewer = UserPermission::allow("SecurityViewer");
+    let member = UserPermission::allow("SecurityMember");
+    let of = |label: Uuid| member.clone().with_labels([label.to_string()]);
+    let changes_none_of =
+        |label: Uuid| UserPermission::block("EditSecurityCase").with_labels([label.to_string()]);
+
+    let refused = [
+        ("reads runs alone", vec![viewer.clone()]),
+        (
+            "runs playbooks on what they own, and a case has no owners",
+            vec![
+                viewer.clone(),
+                member.clone().with_scope(PermissionScope::Owned),
+            ],
+        ),
+        (
+            "runs playbooks on the cases of Search",
+            vec![viewer.clone(), of(search)],
+        ),
+        (
+            "is kept from the cases of Payments",
+            vec![member.clone(), changes_none_of(payments)],
+        ),
+        (
+            "is kept from every run",
+            vec![
+                member.clone(),
+                UserPermission::block("EditSecurityPlaybookRun"),
+            ],
+        ),
+    ];
+    for (who, rows) in &refused {
+        for approved in [true, false] {
+            let answer = world.decide_holding(rows, approved).await;
+            assert!(
+                matches!(&answer, Err(PlatformError::NotAuthorized(why)) if why == RUN_CHANGE_REFUSED_MESSAGE),
+                "who {who}: {answer:?}"
+            );
+        }
+    }
+    // Whoever may not read the case is told of no run.
+    let answer = world.decide_holding(&[of(search)], true).await;
+    assert!(
+        matches!(&answer, Err(PlatformError::NotFound(why)) if why == RUN_NOT_FOUND_MESSAGE),
+        "{answer:?}"
+    );
+    let (status, step) = world.run().await?;
+    assert_eq!(status, "Waiting for Approval");
+    assert_eq!(step["status"], json!("Waiting for Approval"));
+    assert_eq!(world.queued_runs().await?, 0);
+    assert!(world.decided_lines().await?.is_empty());
+
+    // And those whose permission reaches the run decide on it.
+    let waiting: Value =
+        sqlx::query_scalar(r#"SELECT "stepResults" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)
+            .bind(run)
+            .fetch_one(&pool)
+            .await?;
+    for (rows, approved, comes_to) in [
+        (vec![viewer, of(payments)], false, "Cancelled"),
+        (
+            vec![member.clone(), changes_none_of(search)],
+            true,
+            "Queued",
+        ),
+    ] {
+        sqlx::query(
+            r#"UPDATE "SecurityPlaybookRun"
+               SET "status" = 'Waiting for Approval', "stepResults" = $2, "completedAt" = NULL
+               WHERE "_id" = $1"#,
+        )
+        .bind(run)
+        .bind(&waiting)
+        .execute(&pool)
+        .await?;
+        assert_eq!(world.decide_holding(&rows, approved).await?, comes_to);
+        assert_eq!(world.run().await?.0, comes_to);
+    }
     Ok(())
 }
 
@@ -943,7 +1087,8 @@ async fn approval_records_audit_nudges_ai_and_renders_evidence_and_undo() -> Tes
     .execute(&pool)
     .await?;
 
-    let props = InteractionProps::for_user(world.ada.to_string(), Some(&world.project.to_string()));
+    let (ada, project) = (world.ada.to_string(), world.project.to_string());
+    let props = props_of_person_in_project(&pool, &ada, &project).await?;
     decide_step(
         &pool,
         None,
