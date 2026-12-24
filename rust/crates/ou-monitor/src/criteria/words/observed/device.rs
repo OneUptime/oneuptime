@@ -122,6 +122,10 @@ fn ping(judged: Judged<'_>) -> String {
                 Some(time) if is_reachable => {
                     format!("ICMP response time was {}ms.", hundredths(time))
                 }
+                // A connection that was made in place of the ping has no time of an echo.
+                _ if is_reachable || judged.at("/pingFallback").is_some() => {
+                    "ICMP response time was not recorded.".to_string()
+                }
                 _ => "No echo came back, so the ping has no response time.".to_string(),
             }
         }

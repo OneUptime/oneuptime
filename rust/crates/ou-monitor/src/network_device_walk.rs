@@ -252,8 +252,9 @@ pub async fn process_network_device_poll(
         let ids = (project_id, device_id, probe_id);
         return note_poll_without_answer(pool, evaluator, ids, &report, received_at, result).await;
     }
+    let is_without_ping = report.get("pingFallback").is_some();
     if let Some(ping) = report.get_mut("pingResponse").filter(|v| v.is_object()) {
-        *ping = ping_for_monitors(ping);
+        *ping = ping_for_monitors(ping, is_without_ping);
     }
 
     // 1. Server-side rates, table materialization, and transceiver merge on snmpResponse.
