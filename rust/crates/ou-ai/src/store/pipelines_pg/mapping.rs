@@ -463,6 +463,7 @@ pub(super) fn map_pr_row(row: &sqlx::postgres::PgRow) -> Result<PullRequestRecor
         repo_name: row.try_get("repoName")?,
         runner_verification_status: row.try_get("runnerVerificationStatus")?,
         runner_verification_summary: row.try_get("runnerVerificationSummary")?,
+        reproduction: None,
         created_at: row.try_get("createdAt")?,
     })
 }
@@ -511,7 +512,8 @@ pub(super) async fn insert_pull_request_row(
                "aiRunId", "title", "description", "pullRequestUrl",
                "pullRequestNumber", "pullRequestId", "pullRequestState",
                "headRefName", "baseRefName", "repoOrganizationName", "repoName",
-               "runnerVerificationStatus", "runnerVerificationSummary", "securityCaseId"
+               "runnerVerificationStatus", "runnerVerificationSummary", "securityCaseId",
+               "productionBaseline"
            )
            VALUES (
                $1, 1, $2, $3, $4,
@@ -523,7 +525,8 @@ pub(super) async fn insert_pull_request_row(
                 FROM "AIRun" run
                 WHERE run."_id" = $5
                   AND run."projectId" = $2
-                  AND run."deletedAt" IS NULL)
+                  AND run."deletedAt" IS NULL),
+               $18
            )
            RETURNING {PR_COLUMNS}"#
     );
@@ -552,6 +555,11 @@ pub(super) async fn insert_pull_request_row(
             pr.runner_verification_summary
                 .as_deref()
                 .map(|s| truncate_chars(s, 500)),
+        )
+        .bind(
+            pr.reproduction
+                .as_ref()
+                .map(|reproduction| json!({ "reproduction": reproduction })),
         )
         .fetch_one(&mut **tx)
         .await

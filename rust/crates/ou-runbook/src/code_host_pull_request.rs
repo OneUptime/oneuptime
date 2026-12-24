@@ -26,6 +26,7 @@ use ou_code_host::hosts::forgejo::ForgejoApi;
 use ou_code_host::hosts::gitlab::GitLabApi;
 use ou_code_host::hosts::http::{CodeHostHttpErrorKind, CodeHostTransport};
 use ou_code_host::kind::CodeRepositoryType;
+use ou_code_host::reproduction::FixReproductionEvidence;
 use url::Url;
 
 use crate::code_agent::{CodeFixBackendClient, RecordPullRequestRequest, VerificationOutcome};
@@ -172,6 +173,8 @@ pub struct RunnerPullRequestAsk<'a> {
     pub body: String,
     /// How the build and test of the change went.
     pub verification: &'a VerificationOutcome,
+    /// Whether a test reproduced the problem before the fix, for a task that shows it.
+    pub reproduction: Option<&'a FixReproductionEvidence>,
     /// The clone the change was made in, whose CODEOWNERS says who is asked to review it.
     pub repository_path: &'a Path,
     /// The files it changes.
@@ -260,6 +263,7 @@ pub async fn open_and_record_on_code_host(
         base_ref_name: ask.base_branch.to_string(),
         runner_verification_status: Some(ask.verification.status.as_str().to_string()),
         runner_verification_summary: Some(ask.verification.summary.clone()),
+        reproduction_evidence: ask.reproduction.map(FixReproductionEvidence::to_json),
     };
     let unrecorded = match client.record_pull_request(&record).await {
         Ok(_) => None,

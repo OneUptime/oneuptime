@@ -14,21 +14,21 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use tempfile::TempDir;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+pub(super) type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A OneUptime that answers each completion with the next scripted reply (then with
 /// a reply asking for no tool), and records what it was sent.
 #[derive(Debug, Default)]
-struct ScriptedServer {
+pub(super) struct ScriptedServer {
     replies: Mutex<VecDeque<LlmCompletionResponse>>,
-    sent: Mutex<Vec<Vec<LlmMessage>>>,
+    pub(super) sent: Mutex<Vec<Vec<LlmMessage>>>,
     /// The most tokens each call asked the model to write, as it was sent.
     max_tokens: Mutex<Vec<Option<u64>>>,
     opened: Mutex<Vec<OpenPullRequestRequest>>,
 }
 
 impl ScriptedServer {
-    fn replying(replies: impl IntoIterator<Item = LlmCompletionResponse>) -> Arc<Self> {
+    pub(super) fn replying(replies: impl IntoIterator<Item = LlmCompletionResponse>) -> Arc<Self> {
         Arc::new(Self {
             replies: Mutex::new(replies.into_iter().collect()),
             ..Self::default()
@@ -106,7 +106,7 @@ impl CodeAgentServer for ScriptedServer {
     }
 }
 
-fn context(task_type: CodeFixTaskType) -> CodeFixTaskContext {
+pub(super) fn context(task_type: CodeFixTaskType) -> CodeFixTaskContext {
     CodeFixTaskContext {
         task_id: "task-1".to_string(),
         task_type,
@@ -122,7 +122,7 @@ fn context(task_type: CodeFixTaskType) -> CodeFixTaskContext {
     }
 }
 
-fn agent(server: Arc<ScriptedServer>) -> InHouseCodeAgent {
+pub(super) fn agent(server: Arc<ScriptedServer>) -> InHouseCodeAgent {
     InHouseCodeAgent::new(
         server,
         RunnerSandboxDriver::new(RunnerSandboxConfig::default()),
