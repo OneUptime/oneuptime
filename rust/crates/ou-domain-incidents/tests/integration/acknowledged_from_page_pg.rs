@@ -21,10 +21,9 @@ use ou_domain_incidents::domain_jobs::check_sla_breaches;
 use ou_domain_incidents::link_pages::handle_acknowledge_post;
 use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use ou_notifications::chat_members::ChatMember;
+use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
 use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
-use ou_notifications::router::{
-    execute_chat_record_move, notification_router, NotificationRouterState,
-};
+use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::slack::SlackClient;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
@@ -240,9 +239,18 @@ async fn press_in_teams(w: &OnCallWorld, person: Uuid, action: &str, record: Uui
         user_id: person,
         props: signed_in(person),
     };
-    // What the person is told about a press that came too late is the chat's to say.
-    let _said =
-        execute_chat_record_move(&w.pool, &w.service, &answers(w), &member, action, record).await;
+    let moves = RecordMoves {
+        pool: &w.pool,
+        service: &w.service,
+        answers: &answers(w),
+        base_url: None,
+    };
+    let button = RecordMove::of_action(action).ok_or("no such button")?;
+    // What they are told of it is the chat's to say.
+    moves
+        .run(&member, &button, record, None)
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
     Ok(())
 }
 

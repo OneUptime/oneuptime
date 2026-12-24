@@ -1021,7 +1021,9 @@ async fn teams_router_edge_cases_actions_feedback_history_and_placeholder_fallba
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
-    assert!(r.text().contains("Unsupported action"));
+    assert!(r
+        .text()
+        .contains("This button no longer works. Open the record in OneUptime instead."));
 
     // Message button press with failing bot sign-in & no fallback teams_bot_token
     let r = post_teams_activity(
@@ -1346,7 +1348,8 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
-    assert!(r.text().contains("Ongoing"), "got {}", r.text());
+    let told = "You marked Scheduled Maintenance as ongoing";
+    assert!(r.text().contains(told), "got {}", r.text());
 
     // 2. Legacy action ID `ViewAddIncidentNote` opens the note modal via `views.open`!
     let note_payload = json!({
@@ -1417,7 +1420,7 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
         of_method.map(|(_, body)| body.clone()).collect()
     };
     let r = interact(press("ApprovePublicNote", &signed)).await?;
-    assert!(r.text().contains("You *approved* it."), "got {}", r.text());
+    assert!(r.text().contains("You approved it."), "got {}", r.text());
 
     // Reject asks why in a form, and says what came of it where the button was pressed. Without
     // a reason the form stays open.

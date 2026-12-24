@@ -528,6 +528,32 @@ mod tests {
         assert_eq!(Asked::read(" Home?"), Asked::Home);
     }
 
+    /// The titles of the app's manifest: Microsoft Teams types the one somebody picks.
+    #[test]
+    fn every_command_microsoft_teams_offers_is_understood() {
+        for (title, asked) in [
+            ("incident", Asked::Command(ChatCommand::Incident, "")),
+            ("maintenance", Asked::Command(ChatCommand::Maintenance, "")),
+            ("oncall", Asked::Command(ChatCommand::OnCall, "")),
+            ("page", Asked::Command(ChatCommand::Page, "")),
+            // Without a question it says how to ask one.
+            ("ask", Asked::Command(ChatCommand::Help, "")),
+            ("show active incidents", Asked::List(OpenKind::Incidents)),
+            ("show active alerts", Asked::List(OpenKind::Alerts)),
+            (
+                "show scheduled maintenance",
+                Asked::List(OpenKind::UpcomingMaintenance),
+            ),
+            (
+                "show ongoing maintenance",
+                Asked::List(OpenKind::OngoingMaintenance),
+            ),
+            ("help", Asked::Command(ChatCommand::Help, "")),
+        ] {
+            assert_eq!(Asked::read(title), asked, "{title}");
+        }
+    }
+
     #[test]
     fn what_starts_with_ask_is_a_question() {
         assert_eq!(
