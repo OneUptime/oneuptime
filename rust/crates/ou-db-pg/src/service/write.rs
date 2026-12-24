@@ -941,6 +941,12 @@ impl PgService {
         RbacEngine::assert_credential_can_write(&delete_by.props, DatabaseRequestType::Delete)?;
         boxed(|| self.assert_product_is_on_for_write(table, &delete_by.props)).await?;
         let hooks = hooks.filter(|_| !delete_by.props.ignore_hooks);
+        // Before any row is read, so that those that stay take no place in the delete's window
+        // (Node's `leaveRowsKeptOnDeleteByQuery`).
+        let kept = rows_a_delete_leaves(table, &delete_by.query)
+            .filter(|_| !delete_by.props.ignore_hooks)
+            .map(|kept| ScopePredicate::KeptOnDelete { kept, stays: false });
+        delete_by.narrowed_by.extend(kept);
         let privacy = privacy_narrowing(table, &delete_by.props, ServiceRequest::Delete);
         delete_by.narrowed_by.extend(privacy);
         let checked = self.config.rbac.check_query_permissions(
