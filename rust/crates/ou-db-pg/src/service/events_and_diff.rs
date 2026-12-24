@@ -1169,13 +1169,6 @@ fn to_finite_f64(value: &Value) -> Option<f64> {
 pub(super) fn extract_m2m_writes(
     table: &PgTableDescriptor,
     data: &mut PgRow,
-) -> Result<Vec<M2mWrite>, DbError> {
-    extract_m2m_writes_with_names(table, data).map(|(writes, _)| writes)
-}
-
-pub(super) fn extract_m2m_writes_with_names(
-    table: &PgTableDescriptor,
-    data: &mut PgRow,
 ) -> Result<(Vec<M2mWrite>, Vec<String>), DbError> {
     let mut writes = Vec::new();
     let mut names = Vec::new();

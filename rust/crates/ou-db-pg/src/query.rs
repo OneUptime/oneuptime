@@ -1234,7 +1234,8 @@ pub fn compile_count_by_group(
     })
 }
 
-/// Compiles a parameterized `INSERT INTO "Table" (...) VALUES ($1, ...) RETURNING "_id"`.
+/// Compiles a parameterized `INSERT` of `row` that hands back what `row` does not name: what the
+/// database fills in, and what is worked out from the record on every read.
 pub fn compile_insert(
     table: &PgTableDescriptor,
     row: &Map<String, Value>,
@@ -1262,10 +1263,18 @@ pub fn compile_insert(
         )));
     }
 
+    let mut handed_back = vec![quote_ident("_id")?];
+    for col in table.columns() {
+        if is_virtual_column(table.table_name, col.name) || !row.contains_key(col.name) {
+            handed_back.push(select_column_sql(table.table_name, col.name, "t0")?);
+        }
+    }
+
     let sql = format!(
-        "INSERT INTO {q_table} ({}) VALUES ({}) RETURNING \"_id\"",
+        "INSERT INTO {q_table} AS t0 ({}) VALUES ({}) RETURNING {}",
         cols.join(", "),
-        placeholders.join(", ")
+        placeholders.join(", "),
+        handed_back.join(", ")
     );
     Ok(CompiledSql {
         sql,
@@ -3213,8 +3222,13 @@ mod tests {
             .as_object()
             .ok_or("obj")?,
         )?;
-        assert!(!ins.sql.contains("inventoryStatus"));
-        assert!(!ins.sql.contains("placementCluster"));
+        // Worked out from the record, and handed back like the columns the row does not name.
+        let (written, handed_back) = ins.sql.split_once(" RETURNING ").ok_or("nothing back")?;
+        assert!(!written.contains("inventoryStatus"), "{written}");
+        assert!(!written.contains("placementCluster"), "{written}");
+        assert!(handed_back.contains(") AS \"inventoryStatus\""));
+        assert!(handed_back.contains("t0.\"createdAt\""));
+        assert!(!handed_back.contains("t0.\"entityKey\""));
 
         let upd = compile_update(
             inv,
