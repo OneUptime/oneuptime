@@ -13,7 +13,7 @@ use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
 };
-use ou_ingest::replay_liveness::{ApplicationLiveness, RumApplicationLiveness};
+use ou_ingest::replay_liveness::{ApplicationLiveness, ReplayMark, RumApplicationLiveness};
 use ou_ingest::replay_policy::{
     new_application_view, PgSessionReplayPolicySource, PolicyReadError, RumApplicationRow,
     SessionReplayGate, SessionReplayPolicyRefusal, SessionReplayPolicyResolution,
@@ -738,5 +738,107 @@ async fn an_application_seen_alive_is_written_as_node_writes_it() -> TestResult 
             .len(),
         1
     );
+    Ok(())
+}
+
+/// Whether the application's row has a time in `column`.
+async fn is_marked(pool: &PgPool, column: &str, id: &str) -> Result<bool, Failure> {
+    let sql =
+        format!(r#"SELECT "{column}" IS NOT NULL FROM "RumApplication" WHERE "_id" = $1::uuid"#);
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_one(pool)
+        .await?)
+}
+
+async fn unmark(pool: &PgPool, column: &str, id: &str) -> TestResult {
+    let sql = format!(r#"UPDATE "RumApplication" SET "{column}" = NULL WHERE "_id" = $1::uuid"#);
+    execute(pool, &sql, id).await
+}
+
+/// When an application's last chunk was stored, and when one was refused for a used-up budget
+/// (#17216): each at most once a minute, whatever the number of servers, and no change of the
+/// application's settings, which would have every recorder fetch them again.
+#[tokio::test]
+async fn what_became_of_an_applications_chunks_is_written_as_node_writes_it() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let Some((backend, valkey)) = valkey().await? else {
+        return Ok(());
+    };
+    let pool = &db.pool;
+    let id = insert_app(pool, &db.project_id, "shop").await?;
+    execute(
+        pool,
+        r#"UPDATE "RumApplication" SET "updatedAt" = 'epoch'::timestamptz WHERE "_id" = $1::uuid"#,
+        &id,
+    )
+    .await?;
+    let clock = ManualClock::new();
+    let server = |pool: &PgPool, valkey: Option<&Arc<dyn ReplayValkey>>| {
+        RumApplicationLiveness::new(pool.clone(), valkey.cloned(), clock.clone())
+    };
+    for (mark, column, gate, seconds) in [
+        (
+            ReplayMark::ChunkStored,
+            "sessionReplayLastChunkReceivedAt",
+            "rum-application-replay-chunk-received",
+            60,
+        ),
+        (
+            ReplayMark::BudgetUsedUp,
+            "sessionReplayBudgetExceededAt",
+            "rum-application-replay-budget-exceeded",
+            300,
+        ),
+    ] {
+        let gate = format!("{gate}-{id}");
+        let first = server(pool, Some(&valkey));
+        first.mark_replay(&id, mark).await?;
+        assert!(is_marked(pool, column, &id).await?);
+        let ttl: i64 = backend.client().ttl(&gate).await?;
+        assert!((seconds - 5..=seconds).contains(&ttl), "{ttl}");
+
+        // Not again while the gate is held, by this server or another.
+        unmark(pool, column, &id).await?;
+        first.mark_replay(&id, mark).await?;
+        server(pool, Some(&valkey)).mark_replay(&id, mark).await?;
+        clock.advance(Duration::from_millis(60_001));
+        first.mark_replay(&id, mark).await?;
+        assert!(!is_marked(pool, column, &id).await?);
+        // Again once it has lapsed.
+        let _: u64 = backend.client().del(&gate).await?;
+        clock.advance(Duration::from_millis(60_001));
+        first.mark_replay(&id, mark).await?;
+        assert!(is_marked(pool, column, &id).await?);
+
+        // One that cannot be written keeps no other from being written.
+        let _: u64 = backend.client().del(&gate).await?;
+        let closed = PgPool::connect_lazy(db._db.url())?;
+        closed.close().await;
+        let failing = server(&closed, Some(&valkey));
+        assert!(failing.mark_replay(&id, mark).await.is_err());
+        let held: Option<String> = backend.client().get(&gate).await?;
+        assert_eq!(held, None);
+
+        // Without Valkey, or with one away, each is written: an old time is worse.
+        let away = unreachable_valkey()?;
+        for valkey in [None, Some(&away)] {
+            let ungated = server(pool, valkey);
+            for _ in 0..2 {
+                unmark(pool, column, &id).await?;
+                ungated.mark_replay(&id, mark).await?;
+                assert!(is_marked(pool, column, &id).await?);
+            }
+        }
+    }
+    let settings_changed: bool = sqlx::query_scalar(
+        r#"SELECT "updatedAt" > 'epoch'::timestamptz FROM "RumApplication" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await?;
+    assert!(!settings_changed);
     Ok(())
 }
