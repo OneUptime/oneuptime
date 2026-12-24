@@ -1071,6 +1071,110 @@ async fn the_fifth_wrong_attempt_in_a_session_signs_it_out() -> TestResult {
     Ok(())
 }
 
+/// `proof` sent from the session `session` of `OWNER`'s, which has `already` wrong attempts, at the
+/// address `203.0.113.<client>`.
+async fn attempt_in(
+    fx: &Fixture,
+    (session, already): (&str, usize),
+    client: u8,
+    proof: Value,
+) -> Res<Reply> {
+    fx.store.open_session(OWNER, session).await?;
+    let attempts = format!("reauthentication:attempts:{session}");
+    let an_hour = Duration::from_secs(60 * 60);
+    let store = &fx.state.reauthentication;
+    store.set(&attempts, already.to_string(), an_hour).await?;
+    let token = fx.resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: OWNER.to_string(),
+        session_id: Some(session.to_string()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let reply = fx
+        .post("/api/user/reauthentication")
+        .bearer(&token)
+        .via_peer(SocketAddr::from(([203, 0, 113, client], 50_000)))
+        .header("user-agent", "curl/8.5.0")
+        .json(proof)
+        .send()
+        .await;
+    fx.state.after_answer.wait().await;
+    reply
+}
+
+/// Wrong answers from a session that is signed in are the clearest sign that somebody else has it:
+/// its owner is told that it was signed out, when, from where and on which device, and whether a
+/// new password would help. Once for each session, and for three of them a day at most.
+#[tokio::test]
+async fn the_owner_of_a_session_signed_out_for_wrong_attempts_is_told() -> TestResult {
+    let mailer = Arc::new(InMemoryAccountMailer::new());
+    let outbox = Arc::clone(&mailer);
+    let fx = world_with(|state| state.account_mailer = mailer)?;
+    owner(&fx, |_| {})?;
+    let wrong = json!({ "password": "not it" });
+    let session = |number: u8| format!("5e5510{number:02}-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+    let first = session(1);
+
+    for already in 0..4 {
+        let reply = attempt_in(&fx, (&first, already), 24, wrong.clone()).await?;
+        reply.assert_error(StatusCode::BAD_REQUEST, WRONG_PASSWORD_MESSAGE);
+    }
+    assert_eq!(outbox.sent_security(), []);
+    let reply = attempt_in(&fx, (&first, 4), 24, wrong.clone()).await?;
+    reply.assert_error(StatusCode::UNAUTHORIZED, SIGNED_OUT_MESSAGE);
+    let told = AccountSecurityMail {
+        to: "owner@acme.test".to_string(),
+        event: AccountSecurityEvent::SessionSignedOut { has_password: true },
+        origin: RequestOriginEmailVars {
+            requested_at: "Jan 1, 2026, 12:00 AM UTC".to_string(),
+            request_ip_address: "203.0.113.24".to_string(),
+            request_location: String::new(),
+            request_device: "curl".to_string(),
+        },
+        language: None,
+    };
+    assert_eq!(outbox.sent_security(), [told]);
+
+    // The first session is over already. The second and the third are told of, the fourth is not.
+    for (number, emails) in [(1, 1), (2, 2), (3, 3), (4, 3)] {
+        let reply = attempt_in(&fx, (&session(number), 5), 30 + number, wrong.clone()).await?;
+        reply.assert_error(StatusCode::UNAUTHORIZED, SIGNED_OUT_MESSAGE);
+        assert!(fx.store.is_session_revoked(&session(number)).await?);
+        assert_eq!(outbox.sent_security().len(), emails, "session {number}");
+    }
+
+    // The next day they are told again: in their language, and - nobody ever chose a password for
+    // this account - of no new one.
+    fx.advance_ms(24 * 60 * 60 * 1_000);
+    let passkey = Key::new("laptop")?.row("0f000000-0000-4000-8000-0000000000b1", true, 0);
+    owner(&fx, |owner| {
+        owner.is_password_generated = true;
+        owner.webauthn_credentials = vec![passkey];
+        owner.language = Some("de".to_string());
+    })?;
+    let no_signature = json!({ "passkeyCredential": { "id": "bGFwdG9w" } });
+    let reply = attempt_in(&fx, (&session(5), 4), 40, no_signature.clone()).await?;
+    reply.assert_error(StatusCode::UNAUTHORIZED, SIGNED_OUT_MESSAGE);
+    let last = outbox.sent_security().pop().ok_or("nobody was told")?;
+    let without_password = AccountSecurityEvent::SessionSignedOut {
+        has_password: false,
+    };
+    assert_eq!(
+        (last.event, last.language.as_deref()),
+        (without_password, Some("de"))
+    );
+
+    // Emails that cannot be counted go out.
+    let count = format!("reauthentication:signed-out-emails:{OWNER}");
+    let a_day = Duration::from_secs(24 * 60 * 60);
+    let store = &fx.state.reauthentication;
+    store.set(&count, "many".to_string(), a_day).await?;
+    let reply = attempt_in(&fx, (&session(6), 5), 50, no_signature).await?;
+    reply.assert_error(StatusCode::UNAUTHORIZED, SIGNED_OUT_MESSAGE);
+    assert_eq!(outbox.sent_security().len(), 5);
+    Ok(())
+}
+
 /// A rate-limit store that cannot be reached.
 #[derive(Debug)]
 struct Unreachable;
