@@ -31,6 +31,7 @@ mod http;
 mod identity;
 mod incoming_emails;
 mod keys;
+mod kubernetes_ai_agent;
 mod licensing;
 mod mcp_challenge;
 mod mcp_docs;

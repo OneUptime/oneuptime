@@ -695,3 +695,47 @@ pub(super) fn cloud_write_path_message(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{split_command_argv, AiResourceKind};
+    use ou_resource_policy::{evaluate_argv, AiResourceType, ResourceCommandTier};
+
+    /// An agent refuses a command that its policy reads in other words than it was sent, and one
+    /// that changes something (#17689).
+    #[test]
+    fn a_connection_is_tested_with_commands_the_agents_run() -> Result<(), String> {
+        for kind in [
+            AiResourceKind::DockerHost,
+            AiResourceKind::PodmanHost,
+            AiResourceKind::DockerSwarmCluster,
+            AiResourceKind::ProxmoxCluster,
+            AiResourceKind::VMwareVCenter,
+            AiResourceKind::CephCluster,
+            AiResourceKind::DatabaseServer,
+            AiResourceKind::Host,
+            AiResourceKind::AwsAccount,
+            AiResourceKind::AzureSubscription,
+            AiResourceKind::GoogleCloudProject,
+            AiResourceKind::OpenStackCloud,
+            AiResourceKind::XcpNgPool,
+        ] {
+            let resource = AiResourceType::from_wire_name(kind.as_str())
+                .ok_or_else(|| format!("no resource {}", kind.as_str()))?;
+            for command in kind.test_commands() {
+                let (program, args) = split_command_argv(command);
+                let mut argv = vec![program.clone()];
+                argv.extend(args.iter().cloned());
+                let read = evaluate_argv(resource, &argv);
+                assert_eq!(
+                    read.tier,
+                    ResourceCommandTier::Read,
+                    "{command}: {}",
+                    read.reason
+                );
+                assert_eq!((read.program, read.args), (program, args), "{command}");
+            }
+        }
+        Ok(())
+    }
+}
