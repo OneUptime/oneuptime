@@ -236,7 +236,7 @@ describe("the valkey-restarted finding", () => {
         .words,
     );
     expect(finding!.sentence).toBe(
-      `Valkey restarted at ${InstallationHealthUtil.formatTime(at(-3 * HOUR).toISOString())} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: workflow approvals nobody had answered yet, the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.`,
+      `Valkey restarted at ${InstallationHealthUtil.formatTime(at(-3 * HOUR).toISOString())} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.`,
     );
     expect(finding!.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.redis);
     expect(finding!.guidePath).toBe(ONEUPTIME_HEALTH_GUIDES.valkeyRestarted);
