@@ -2,9 +2,11 @@
 //! none open, and no more at once than an evaluation opens.
 
 use super::*;
+use crate::criteria::SILENT_SERIES;
 use crate::criteria_bands::band_key;
 use crate::grouping::PerKeyMatch;
-use crate::records::{OpenRecord, RecordToOpen, SeriesToOpen};
+use crate::json::items;
+use crate::records::{OpenRecord, OwnRecords, RecordToOpen, SeriesToOpen};
 
 /// The series that met one criteria, in the order they were judged.
 pub(super) struct SeriesOfCriteria<'a> {
@@ -149,6 +151,11 @@ impl PgMonitorEvaluator {
         evaluation: &mut Evaluation,
         record_fingerprints: &mut HashMap<Uuid, String>,
     ) -> Result<(), EvaluationError> {
+        let own_records = if items(judged.check.get(SILENT_SERIES)).is_empty() {
+            OwnRecords::OfTheFirst
+        } else {
+            OwnRecords::AllAreSilent
+        };
         let mut planned: Vec<(&ToOpen<'_>, Vec<RecordToOpen<'_>>)> = Vec::new();
         for one in to_open {
             let open = match one.kind {
@@ -161,6 +168,7 @@ impl PgMonitorEvaluator {
                 open,
                 pass.suppression,
                 &one.series,
+                own_records,
             );
             if !records.is_empty() {
                 planned.push((one, records));

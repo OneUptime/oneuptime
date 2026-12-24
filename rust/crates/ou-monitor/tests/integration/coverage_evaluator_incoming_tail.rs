@@ -45,7 +45,7 @@ use ou_monitor::incoming_request_stores::{
     IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
     PendingRequestLimits,
 };
-use ou_monitor::infra_scoping::{compile_security_watchlist_clauses, resolve_infra_scope};
+use ou_monitor::infra_scoping::resolve_infra_scope;
 use ou_monitor::js_expression::{
     build_expression_storage_map, describe_met_expression, evaluate_javascript_expression,
 };
@@ -1123,33 +1123,6 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
     )
     .await;
     assert!(!sc_s.sql_clauses.is_empty());
-
-    // SecurityWatchlist lookup by name & UUID + IPv4 CIDR + IPv6 CIDR + wildcard + exact
-    let wl_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "SecurityWatchlist" ("_id", "version", "projectId", "name", "entityType", "source") VALUES ($1, 1, $2, 'BadActors', 'IP', 'Manual')"#)
-        .bind(wl_id).bind(project_id).execute(&pool).await?;
-    for val in [
-        "10.0.0.0/8",
-        "2001:db8::/32",
-        "*.evil.example",
-        "root",
-        "  ",
-    ] {
-        sqlx::query(r#"INSERT INTO "SecurityWatchlistItem" ("_id", "version", "projectId", "securityWatchlistId", "value") VALUES ($1, 1, $2, $3, $4)"#)
-            .bind(Uuid::new_v4()).bind(project_id).bind(wl_id).bind(val).execute(&pool).await?;
-    }
-    let wl_clauses = compile_security_watchlist_clauses(
-        &pool,
-        project_id,
-        Some(&json!([
-            { "field": "principalIp", "watchlist": "BadActors" },
-            { "field": "principalUser", "watchlist": wl_id.to_string() },
-            { "field": "principalHost", "watchlist": "BadActors" },
-            { "field": "principalIp", "watchlist": "BadActors", "isNotOnList": true }
-        ])),
-    )
-    .await;
-    assert_eq!(wl_clauses.len(), 4);
 
     // --- 6. probe_store: claim_monitor_tests_for_request with ProbePendingWorkHints + MonitorSecret ---
     let sec_id = Uuid::new_v4();

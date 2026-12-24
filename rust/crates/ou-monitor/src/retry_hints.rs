@@ -112,6 +112,16 @@ pub fn judged_criteria(step: &Map<String, Value>) -> Vec<&Map<String, Value>> {
         .collect()
 }
 
+/// The conditions of those criteria, the ones that say when a criteria has recovered included.
+pub(crate) fn judged_conditions(step: &Map<String, Value>) -> Vec<&Map<String, Value>> {
+    judged_criteria(step)
+        .into_iter()
+        .flat_map(|criteria| [criteria.get("filters"), criteria.get("recoveryFilters")])
+        .flat_map(items)
+        .filter_map(Value::as_object)
+        .collect()
+}
+
 /// Whether the criteria has a recovery condition (`hasRecoveryCondition`).
 pub fn has_recovery_condition(instance: &Map<String, Value>) -> bool {
     !items(instance.get("recoveryFilters")).is_empty()

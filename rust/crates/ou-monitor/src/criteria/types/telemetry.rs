@@ -337,6 +337,37 @@ pub(crate) fn query_of_condition(check: &Value, condition: &Map<String, Value>) 
     (!meta.is_formula).then(|| meta.index.unwrap_or(0))
 }
 
+/// The query or formula of a check that a criteria compares.
+#[derive(Debug, Default)]
+pub(crate) struct ComparedResult {
+    /// Its place among the results of the check, and of each of its series.
+    pub(crate) index: Option<usize>,
+    pub(crate) unit: Option<String>,
+    /// The metric of a query; a formula has none of its own.
+    pub(crate) metric_name: Option<String>,
+}
+
+/// What the first condition on a metric that names a query or formula compares.
+pub(crate) fn compared_result(
+    check: &Value,
+    criteria: &Map<String, Value>,
+) -> Option<ComparedResult> {
+    let conditions = criteria.get("filters").and_then(Value::as_array);
+    let conditions = conditions
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object);
+    let alias = conditions
+        .filter(|condition| text_of(condition, "checkOn") == extra_check_on::METRIC_VALUE)
+        .find_map(|condition| option_text(condition.get("metricMonitorOptions"), "metricAlias"))?;
+    let meta = resolve_metric_alias_meta(check, Some(alias));
+    Some(ComparedResult {
+        index: meta.index,
+        unit: meta.legend_unit,
+        metric_name: meta.metric_name,
+    })
+}
+
 pub(super) fn extract_metric_timestamped_points(
     response: &Value,
     target_index: Option<usize>,

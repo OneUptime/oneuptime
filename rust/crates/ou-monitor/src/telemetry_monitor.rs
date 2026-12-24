@@ -38,6 +38,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 mod count_baselines;
+mod exceptions;
 mod extra_monitors;
 mod metric_arrivals;
 mod metric_baselines;
@@ -45,6 +46,7 @@ mod metric_queries;
 mod openstack_machines;
 mod queries;
 mod resource_heartbeat;
+mod security_events;
 mod span_groups;
 mod workflow_email;
 
@@ -310,12 +312,13 @@ impl TelemetryMonitorEvaluator {
         let steps = steps_of_row(&row)?;
         let monitoring_interval: Option<String> = row.try_get("monitoringInterval")?;
 
+        let nothing_changed = || Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: project_id.to_string(),
+            ..Evaluation::default()
+        };
         let Some(step) = find_step_to_judge(&steps, None) else {
-            return Ok(Evaluation {
-                monitor_id: monitor_id.to_string(),
-                project_id: project_id.to_string(),
-                ..Evaluation::default()
-            });
+            return Ok(nothing_changed());
         };
         let step_id = stored_id(step.get("id"));
 
@@ -347,25 +350,36 @@ impl TelemetryMonitorEvaluator {
                 .bind(next_at)
                 .execute(&self.pool)
                 .await?;
-                return Ok(Evaluation {
-                    monitor_id: monitor_id.to_string(),
-                    project_id: project_id.to_string(),
-                    ..Evaluation::default()
-                });
+                return Ok(nothing_changed());
             }
             plan.evaluate_until
         } else {
             now
         };
 
-        let response = self
-            .query_clickhouse_for_step((project_id, monitor_id), &mtype, step, evaluate_at)
-            .await?;
-
-        let evaluation = self
-            .evaluator
-            .evaluate_telemetry_response(monitor_id, step_id.as_deref(), &response, evaluate_at)
-            .await?;
+        let (evaluator, step_id) = (&self.evaluator, step_id.as_deref());
+        let ids = (project_id, monitor_id);
+        let read = self
+            .query_clickhouse_for_step(ids, &mtype, step, evaluate_at)
+            .await;
+        let judged = match read {
+            Ok(check) => {
+                evaluator
+                    .evaluate_telemetry_response(monitor_id, step_id, &check, evaluate_at)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        let evaluation = match judged {
+            // Trying again changes nothing. Somebody has to correct the monitor.
+            Err(EvaluationError::NotJudged(reason)) => {
+                evaluator
+                    .record_not_judged(ids, &mtype, &reason, evaluate_at)
+                    .await;
+                nothing_changed()
+            }
+            judged => judged?,
+        };
 
         let fallback_next = now + ChronoDuration::minutes(1);
         let next_at =
@@ -422,7 +436,7 @@ impl TelemetryMonitorEvaluator {
         for monitor_id in monitor_ids {
             match self.evaluate_monitor(monitor_id, now).await {
                 Ok(_) => evaluated += 1,
-                Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
+                Err(EvaluationError::Refused(_)) => {}
                 Err(err) => {
                     tracing::warn!(
                         monitor_id = %monitor_id,
@@ -462,10 +476,6 @@ impl WorkerJobHandler for TelemetryMonitorEvaluationJob {
             Some(mid) => match self.evaluator.evaluate_monitor(mid, Utc::now()).await {
                 Ok(_) => Ok(()),
                 Err(EvaluationError::Refused(reason)) => {
-                    tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
-                    Ok(())
-                }
-                Err(EvaluationError::NotJudged(reason)) => {
                     tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
                     Ok(())
                 }

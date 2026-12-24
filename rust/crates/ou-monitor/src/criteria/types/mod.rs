@@ -1227,9 +1227,9 @@ pub(crate) use infra_and_network::{
 };
 use telemetry::*;
 pub(crate) use telemetry::{
-    every_series_times, is_anomaly_filter_type, is_met_without_spans, judges_freshness,
-    option_number, percentile_of, query_of_condition, waits_for_window, DEFAULT_PERCENTILE,
-    EVERY_SERIES_TIMES,
+    compared_result, every_series_times, is_anomaly_filter_type, is_met_without_spans,
+    judges_freshness, option_number, percentile_of, query_of_condition, waits_for_window,
+    ComparedResult, DEFAULT_PERCENTILE, EVERY_SERIES_TIMES,
 };
 
 #[cfg(test)]

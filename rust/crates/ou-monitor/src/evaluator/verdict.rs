@@ -359,7 +359,7 @@ impl PgMonitorEvaluator {
                             .clone()
                     },
                 )
-                .await
+                .await?
         } else {
             MonitorMaintenanceSuppressionResult::default()
         };
@@ -574,7 +574,7 @@ impl PgMonitorEvaluator {
                             .clone()
                     },
                 )
-                .await
+                .await?
         } else {
             MonitorMaintenanceSuppressionResult::default()
         };

@@ -7,7 +7,7 @@
 //! - `evaluator/{held,helpers}.rs` (verdict cache hit, last_log_fence skip, paused monitor `record_not_evaluated`, raw filters)
 //! - `telemetry_monitor/{mod,metric_queries,queries}.rs` (LLM minimal SpanItemV3 fallback, Exceptions installs/exclusions,
 //!   deferred ReceivingCoverage plan)
-//! - `infra_scoping.rs` (all 12 resource tables, watchlist target* & glob escaping)
+//! - `infra_scoping.rs` (all 12 resource tables)
 //! - `metric_formula.rs`, `history.rs`, `monitor_metrics.rs`, `probe_store.rs`, `probe_extras.rs`,
 //!   `probe_agreement.rs`, `probe_behind.rs`, `syslog_device_matcher.rs`, `probe_flow_syslog.rs`,
 //!   `subscription_confirmation.rs`, `evidence_redaction.rs`, `grouping.rs`, `receiving_coverage.rs`
@@ -43,7 +43,7 @@ use ou_monitor::incoming_request_stores::{
     PendingRequestLimits,
 };
 use ou_monitor::incoming_secrets::SecretGate;
-use ou_monitor::infra_scoping::{compile_security_watchlist_clauses, resolve_infra_scope};
+use ou_monitor::infra_scoping::resolve_infra_scope;
 use ou_monitor::js_expression::evaluate_javascript_expression;
 use ou_monitor::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, MetricPoint, NamedMetricSeries,
@@ -623,7 +623,8 @@ impl TestCh6 {
                     "CREATE TABLE ExceptionItemV3 (
                         _id String, createdAt DateTime, projectId String, serviceId String,
                         time DateTime64(9), fingerprint String, exceptionType String,
-                        message String, attributes Map(String, String), retentionDate DateTime
+                        message String, duplicateOf String, attributes Map(String, String),
+                        retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, time)",
                 ] {
                     client.execute(ddl).await?;
@@ -1043,7 +1044,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         }
     }
 
-    // --- 3. infra_scoping: all remaining resource tables + watchlist target* & glob escaping ---
+    // --- 3. infra_scoping: all remaining resource tables ---
     let fake_rid = Uuid::new_v4().to_string();
     for mtype in [
         monitor_type::DOCKER,
@@ -1065,23 +1066,6 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         )
         .await;
     }
-
-    let wl_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "SecurityWatchlist" ("_id", "version", "projectId", "name", "entityType", "source") VALUES ($1, 1, $2, 'GlobWL', 'IP', 'Manual')"#)
-        .bind(wl_id).bind(project_id).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "SecurityWatchlistItem" ("_id", "version", "projectId", "securityWatchlistId", "value") VALUES ($1, 1, $2, $3, 'a\\b%c_d*e?f')"#)
-        .bind(Uuid::new_v4()).bind(project_id).bind(wl_id).execute(&pool).await?;
-    let gwl = compile_security_watchlist_clauses(
-        &pool,
-        project_id,
-        Some(&json!([
-            { "field": "targetUser", "watchlist": "GlobWL" },
-            { "field": "targetHost", "watchlist": "GlobWL" },
-            { "field": "targetIp", "watchlist": "GlobWL" }
-        ])),
-    )
-    .await;
-    assert_eq!(gwl.len(), 3);
 
     // --- 4. PromQL ceil/floor/round/sqrt on live CH data ---
     let pt_ndjson = serialize_metric_points_ndjson(&[
@@ -1317,7 +1301,8 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
                 "CREATE TABLE ExceptionItemV3 (
                     _id String, createdAt DateTime, projectId String, serviceId String,
                     time DateTime64(9), fingerprint String, exceptionType String,
-                    message String, attributes Map(String, String), retentionDate DateTime
+                    message String, duplicateOf String, attributes Map(String, String),
+                    retentionDate DateTime
                 ) ENGINE = MergeTree() ORDER BY (projectId, time)",
                 "CREATE TABLE MonitorLogV4 (
                     _id String, createdAt DateTime, projectId String, monitorId String,

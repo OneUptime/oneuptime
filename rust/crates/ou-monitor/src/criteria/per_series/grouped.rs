@@ -4,6 +4,7 @@
 use super::series_gone::judge_step_without_series;
 use super::*;
 use crate::anomaly::payload::METRIC_BASELINES;
+use crate::criteria_types::{compared_result, ComparedResult};
 
 /// How many series are judged before other work of the server gets its turn.
 const SERIES_BETWEEN_TURNS: usize = 64;
@@ -72,17 +73,21 @@ impl GroupedCheck {
         }
     }
 
-    /// The value of a series the Series card shows: its newest one, or how many it counts.
-    fn value_of(self, item: &Value) -> Option<f64> {
+    /// The value of a series the Series card shows: the newest one of what is compared, or how
+    /// many it counts.
+    fn value_of(self, item: &Value, compared: &ComparedResult) -> Option<f64> {
         match self {
-            Self::Metric => item
-                .get("aggregatedResults")
-                .or_else(|| item.get("metricResult"))
-                .and_then(|results| results.pointer("/0/data"))
-                .and_then(Value::as_array)
-                .and_then(|points| points.last())
-                .and_then(|point| point.get("value"))
-                .and_then(Value::as_f64),
+            Self::Metric => {
+                let results = item
+                    .get("aggregatedResults")
+                    .or_else(|| item.get("metricResult"));
+                let results = results.and_then(Value::as_array)?;
+                let named = compared.index.and_then(|index| results.get(index));
+                let result = named.or_else(|| results.last())?;
+                let points = result.get("data").and_then(Value::as_array)?;
+                let mut newest_first = points.iter().rev();
+                newest_first.find_map(|point| point.get("value")?.as_f64())
+            }
             Self::Logs | Self::Spans => {
                 Some(item.get("count").and_then(Value::as_f64).unwrap_or(0.0))
             }
@@ -236,6 +241,26 @@ pub(super) async fn judge_step_grouped_check(
     Ok(true)
 }
 
+/// What the Series card shows of each series of a metric query: the query or formula the first
+/// criteria that sets a problem status compares, else the first one that any of them does. While
+/// none names one it is the last result of the series, a formula's when there is one
+/// (`MonitorSeriesTable.getComparedResult`).
+fn result_on_the_card(input: &PerSeriesStepInput<'_>, check: GroupedCheck) -> ComparedResult {
+    if check != GroupedCheck::Metric {
+        return ComparedResult::default();
+    }
+    let default_status = default_status(input);
+    let enabled = input.instances.iter().copied();
+    let enabled = enabled.filter(|criteria| criteria.get("isEnabled") != Some(&Value::Bool(false)));
+    let of_problems = enabled
+        .clone()
+        .filter(|criteria| sets_a_problem_status(criteria, default_status.as_deref()));
+    let mut compared = of_problems
+        .chain(enabled)
+        .filter_map(|criteria| compared_result(input.response, criteria));
+    compared.next().unwrap_or_default()
+}
+
 /// Judges the criteria on each of the series: their rows of the Series card.
 pub(super) async fn judge_each_series(
     input: &PerSeriesStepInput<'_>,
@@ -243,6 +268,7 @@ pub(super) async fn judge_each_series(
     items: &[Value],
     mut criteria: Vec<&mut CriteriaOverSeries<'_>>,
 ) -> Result<Vec<MonitorEvaluationSeriesRow>, NotJudged> {
+    let compared = result_on_the_card(input, check);
     let mut view = SeriesView::new(shared_view(check, input.response), check.own_keys());
     let mut rows: Vec<MonitorEvaluationSeriesRow> = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -255,7 +281,7 @@ pub(super) async fn judge_each_series(
             fingerprint,
             labels,
             context: item.get("context").and_then(Value::as_object).cloned(),
-            value: check.value_of(item),
+            value: check.value_of(item, &compared),
         };
         judge_series(input, check, &series, &mut view, &mut criteria).await?;
         rows.push(MonitorEvaluationSeriesRow {
@@ -263,8 +289,8 @@ pub(super) async fn judge_each_series(
             labels: labels_to_btree(&series.labels),
             value_kind: check.value_kind().to_string(),
             value: series.value,
-            unit: None,
-            metric_name: None,
+            unit: compared.unit.clone(),
+            metric_name: compared.metric_name.clone(),
             met_criteria_ids: Vec::new(),
             is_keeping_status: None,
         });

@@ -9,6 +9,7 @@
 //!   so on-call paging latency metrics measure end-to-end delivery from arrival rather
 //!   than from when a worker finally picked up the job.
 
+use crate::criteria::NotJudged;
 use crate::incoming_request_stores::BYTES_PER_MEGABYTE;
 use crate::monitor_keys::PauseReason;
 use chrono::{DateTime, Utc};
@@ -161,25 +162,30 @@ impl MonitorEvaluationSummary {
         }
     }
 
-    /// Creates a `not-evaluated` summary when a monitor is paused/disabled/archived.
-    pub fn not_evaluated(
-        evaluated_at: DateTime<Utc>,
-        reason_code: impl Into<String>,
-        message: impl Into<String>,
-    ) -> Self {
+    /// The summary of a check that judged nothing, with the event that says why.
+    fn not_evaluated(evaluated_at: DateTime<Utc>, title: &str, message: &str) -> Self {
         let mut summary = Self::new(evaluated_at);
         summary.events.push(MonitorEvaluationEvent {
             event_type: "not-evaluated".to_string(),
-            title: "Not evaluated".to_string(),
-            message: Some(message.into()),
+            title: title.to_string(),
+            message: Some(message.to_string()),
             at: Some(evaluated_at),
             related_status_id: None,
             related_incident_id: None,
             related_alert_id: None,
             series_fingerprint: None,
-            not_evaluated_reason: Some(reason_code.into()),
+            not_evaluated_reason: None,
         });
         summary
+    }
+
+    /// The summary of a check that cannot be judged as its monitor is set up, for `reason`.
+    pub(crate) fn not_judged(evaluated_at: DateTime<Utc>, reason: &NotJudged) -> Self {
+        Self::not_evaluated(
+            evaluated_at,
+            "Not evaluated: this monitor cannot be checked as it is set up",
+            &format!("{reason} Until that is corrected, this monitor opens and resolves nothing."),
+        )
     }
 
     /// Creates a `not-evaluated` summary matching Node's `MonitorNotEvaluated.getEvent`
@@ -203,18 +209,10 @@ impl MonitorEvaluationSummary {
                 "This monitor is archived, so this was not evaluated against its criteria and opened or resolved nothing.",
             ),
         };
-        let mut summary = Self::new(evaluated_at);
-        summary.events.push(MonitorEvaluationEvent {
-            event_type: "not-evaluated".to_string(),
-            title: title.to_string(),
-            message: Some(message.to_string()),
-            at: Some(evaluated_at),
-            related_status_id: None,
-            related_incident_id: None,
-            related_alert_id: None,
-            series_fingerprint: None,
-            not_evaluated_reason: Some(reason.as_str().to_string()),
-        });
+        let mut summary = Self::not_evaluated(evaluated_at, title, message);
+        for event in &mut summary.events {
+            event.not_evaluated_reason = Some(reason.as_str().to_string());
+        }
         summary
     }
 
