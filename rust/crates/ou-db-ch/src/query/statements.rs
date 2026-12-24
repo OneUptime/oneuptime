@@ -525,11 +525,17 @@ impl<'a> StatementGenerator<'a> {
             | ChParamType::UInt8
             | ChParamType::UInt64
             | ChParamType::Double => {
-                let num = wire_value_to_f64(value, col.key)?;
-                let formatted = if param_ty == ChParamType::Double {
-                    num.to_string()
-                } else {
-                    (num as i128).to_string()
+                let whole = whole_number(value).filter(|_| param_ty != ChParamType::Double);
+                let formatted = match whole {
+                    Some(whole) => whole.to_string(),
+                    None => {
+                        let num = wire_value_to_f64(value, col.key)?;
+                        if param_ty == ChParamType::Double {
+                            num.to_string()
+                        } else {
+                            (num as i128).to_string()
+                        }
+                    }
                 };
                 stmt.push_param(param_ty, formatted);
             }
