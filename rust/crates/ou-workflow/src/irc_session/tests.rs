@@ -198,7 +198,7 @@ impl Ask {
 
     /// What became of it, and the run's log.
     async fn deliver(&self, server: &FakeServer) -> (Result<(), String>, Vec<String>) {
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let (settings, lines) = (&self.settings, &self.lines);
         let addresses = [server.address];
         let sent = deliver(
@@ -210,7 +210,7 @@ impl Ask {
             self.pace,
             &mut logs,
         );
-        (sent.await, logs)
+        (sent.await, logs.to_vec())
     }
 }
 
@@ -324,7 +324,7 @@ async fn step(
     let mut harness = StepHarness::new();
     let outcome = run_irc_send_message(&settings, &policy, None, &mut harness.context()).await?;
     let values = outcome.return_values.into();
-    Ok((outcome.execute_port, values, harness.logs))
+    Ok((outcome.execute_port, values, harness.logs.to_vec()))
 }
 
 #[tokio::test]
@@ -733,7 +733,7 @@ async fn only_the_addresses_it_was_given_are_dialled() -> TestResult {
     let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let nobody = closed.local_addr()?;
     drop(closed);
-    let mut logs = Vec::new();
+    let mut logs = StepLog::default();
     let addresses = [nobody, server.address];
     let sent = deliver(
         &ask.settings,

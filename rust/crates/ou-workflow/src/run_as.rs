@@ -18,7 +18,8 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::principal::{RunAsGrant, RunAsKind};
+use crate::js::js_trim;
+use crate::principal::{RunAsAudit, RunAsGrant, RunAsKind};
 use crate::types::WorkflowError;
 
 /// `WORKFLOW_RUN_AS_GIVER_ONLY_MESSAGE`.
@@ -200,6 +201,20 @@ pub fn describe(run_as: RunAsKind, role_name: Option<&str>) -> String {
         (RunAsKind::CustomRole, None) => "a custom role".to_string(),
         (RunAsKind::Default, _) => "the default permissions".to_string(),
     }
+}
+
+/// The line the log of a run says as what it acts, when that is more than the default, and whose
+/// permissions those are (`getWorkflowRunAsRunLogLine`).
+pub(crate) fn run_line(run_as: RunAsKind, audit: &RunAsAudit) -> String {
+    let runs_as = describe(run_as, audit.custom_role_name.as_deref());
+    let name = js_trim(audit.given_by_name.as_deref().unwrap_or_default());
+    let giver = match (audit.given_by_api_key_id.is_some(), name) {
+        (true, "") => "an API key".to_string(),
+        (true, name) => format!("the API key \"{name}\""),
+        (false, "") => "a person".to_string(),
+        (false, name) => name.to_string(),
+    };
+    format!("Running as {runs_as}, with the permissions {giver} gave this workflow.")
 }
 
 /// Who holds what a workflow runs as (`describeWorkflowRunAsHolders`).
@@ -983,6 +998,41 @@ mod tests {
             assert!(!p.is_block_permission);
             assert_eq!(p.scope, Some(PermissionScope::Labels));
             assert_eq!(p.label_ids, vec!["lbl-1".to_string(), "lbl-2".to_string()]);
+        }
+    }
+
+    #[test]
+    fn a_runs_line_names_what_it_runs_as_and_whose_permissions_those_are() {
+        let audit = |role: Option<&str>, key: Option<&str>, name: Option<&str>| RunAsAudit {
+            custom_role_name: role.map(str::to_string),
+            given_by_api_key_id: key.map(str::to_string),
+            given_by_name: name.map(str::to_string),
+            ..RunAsAudit::default()
+        };
+        let role = Some("Incident Bot");
+        for (run_as, audit, line) in [
+            (
+                RunAsKind::ProjectOwner,
+                audit(None, None, Some(" Ann Fox ")),
+                "Running as Project Owner, with the permissions Ann Fox gave this workflow.",
+            ),
+            (
+                RunAsKind::CustomRole,
+                audit(role, None, None),
+                "Running as the custom role \"Incident Bot\", with the permissions a person gave this workflow.",
+            ),
+            (
+                RunAsKind::CustomRole,
+                audit(role, Some("key-1"), Some("Terraform")),
+                "Running as the custom role \"Incident Bot\", with the permissions the API key \"Terraform\" gave this workflow.",
+            ),
+            (
+                RunAsKind::ProjectOwner,
+                audit(None, Some("key-1"), None),
+                "Running as Project Owner, with the permissions an API key gave this workflow.",
+            ),
+        ] {
+            assert_eq!(run_line(run_as, &audit), line);
         }
     }
 

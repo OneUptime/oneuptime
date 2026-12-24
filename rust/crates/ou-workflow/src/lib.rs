@@ -48,6 +48,7 @@ pub mod scheduler;
 mod send_email;
 mod slack_channel;
 mod sleep;
+mod step_log;
 pub mod step_trace;
 pub mod template;
 #[cfg(test)]
@@ -133,7 +134,11 @@ pub use run_queue::{
 pub use scheduler::{
     ScheduleTickReport, WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
 };
-pub use step_trace::{deserialize_step_trace, serialize_step_trace};
+pub use step_log::StepLog;
+pub use step_trace::{
+    deserialize_step_trace, serialize_step_trace, WorkflowStepTrace, WorkflowStepTraceEntry,
+    WorkflowStepTraceFieldName, WorkflowStepTraceNextStep, WorkflowStepTraceWarning,
+};
 pub use template::{
     extract_referenced_variables, refresh_referenced_oauth_variables,
     serialize_value_for_json_string, EmptyValueOptions, OAuth2TokenRefresher, OAuth2TokenUpdate,
@@ -144,10 +149,10 @@ pub use template::{
 pub use types::{
     ExecuteWorkflowRequest, IncidentSeveritySummary, ResumeState, UnhandledStepFailure,
     WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph, WorkflowLogRecord,
-    WorkflowNode, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus, WorkflowStepTraceEntry,
-    WorkflowStepTraceWarning, WorkflowVariable, WorkflowVariableType, WorkflowWebhookState,
-    DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS,
-    MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
+    WorkflowNode, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus, WorkflowVariable,
+    WorkflowVariableType, WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS,
+    DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS, MAX_WORKFLOW_CALL_DEPTH,
+    WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 pub use worker_executor::WorkflowJobExecutor;
 pub use workflow_store::PgWorkflowStore;

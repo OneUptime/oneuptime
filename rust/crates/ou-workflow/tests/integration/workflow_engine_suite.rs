@@ -20,13 +20,14 @@ use ou_workflow::engine::{
     WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use ou_workflow::principal::RunPrincipal;
+use ou_workflow::StepLog;
 use ou_workflow::{
     default_dns_lookup, ApprovalDecision, ApprovalStore, BaseModelStore, ChildWorkflowInvoker,
     ComponentRegistry, ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore,
     InMemoryWorkflowQueue, InMemoryWorkflowStore, IntegrationBackend, LiveIntegrationBackend,
     RecordingIntegrationBackend, ResumeState, WorkflowDefinition, WorkflowEdge, WorkflowEngine,
     WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus,
-    WorkflowStepTraceWarning, WorkflowStore, WorkflowVariable,
+    WorkflowStepTrace, WorkflowStepTraceWarning, WorkflowStore, WorkflowVariable,
 };
 use ou_workflow::{
     PgWorkflowQueue, QueuedWorkflowJob, TimeoutJobsSweeper, WorkflowJobExecutor, WorkflowQueue,
@@ -106,7 +107,7 @@ pub(crate) fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) ->
         workflow_id: workflow_id.to_string(),
         workflow_status: status,
         logs: String::new(),
-        step_trace: Vec::new(),
+        step_trace: WorkflowStepTrace::default(),
         trigger_values: json!({}).into(),
         resume_data: None,
         resume_at: None,
@@ -124,7 +125,9 @@ pub(crate) fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) ->
     }
 }
 
-fn engine_with(workflows: Vec<WorkflowDefinition>) -> (WorkflowEngine, Arc<InMemoryWorkflowStore>) {
+pub(crate) fn engine_with(
+    workflows: Vec<WorkflowDefinition>,
+) -> (WorkflowEngine, Arc<InMemoryWorkflowStore>) {
     let store = Arc::new(InMemoryWorkflowStore::default());
     for definition in workflows {
         store.upsert_workflow(definition);
@@ -140,6 +143,38 @@ fn steps(log: &WorkflowLogRecord) -> Vec<&str> {
         .iter()
         .map(|entry| entry.node_id.as_str())
         .collect()
+}
+
+/// The lines of a run's log, without the time each was written at.
+pub(crate) fn said(log: &WorkflowLogRecord) -> Vec<&str> {
+    lines_of(&log.logs)
+}
+
+/// The lines step `id` wrote while it ran, the first time it did.
+pub(crate) fn wrote<'l>(log: &'l WorkflowLogRecord, id: &str) -> Vec<&'l str> {
+    lines_of_step(&log.logs, id)
+}
+
+pub(crate) fn lines_of(logs: &str) -> Vec<&str> {
+    logs.lines()
+        .map(|line| line.split_once(" UTC: ").map_or(line, |(_, text)| text))
+        .collect()
+}
+
+pub(crate) fn lines_of_step<'l>(logs: &'l str, id: &str) -> Vec<&'l str> {
+    let started = format!("Component Logs: {id}");
+    let ended = format!("Completed Execution Component: {id}");
+    let lines = lines_of(logs).into_iter();
+    lines
+        .skip_while(|line| *line != started)
+        .skip(1)
+        .take_while(|line| *line != ended)
+        .collect()
+}
+
+/// Why the run stopped, as its trace says it when no step does.
+fn why_it_stopped(log: &WorkflowLogRecord) -> Option<&str> {
+    log.step_trace.run_error_message.as_deref()
 }
 
 /// An integration backend that takes its time.
@@ -303,13 +338,13 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
                 node("l", "log", json!({ "text": "ran" })),
                 node("x", "no-such-step", json!({})),
             ],
-            vec![edge("t", "out", "l")],
+            vec![edge("t", "success", "l")],
         ),
         // An edge to a step that is not there leads nowhere.
         workflow(
             "dangling",
             vec![trigger(), node("l", "log", json!({ "value": "ran" }))],
-            vec![edge("t", "out", "ghost"), edge("t", "out", "l")],
+            vec![edge("t", "success", "ghost"), edge("t", "success", "l")],
         ),
         workflow(
             "cycle",
@@ -319,7 +354,7 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
                 node("b", "log", json!({ "text": "b" })),
             ],
             vec![
-                edge("t", "out", "a"),
+                edge("t", "success", "a"),
                 edge("a", "out", "b"),
                 edge("b", "out", "a"),
             ],
@@ -330,7 +365,7 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
         let log = engine.execute(request(id)).await?;
         ended.push((
             log.workflow_status,
-            log.logs.lines().last().map(str::to_string),
+            said(&log).last().map(ToString::to_string),
         ));
     }
     // A run waking up to a step that was taken out while it slept.
@@ -346,13 +381,15 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
     let log = engine.execute(resume).await?;
     ended.push((
         log.workflow_status,
-        log.logs.lines().last().map(str::to_string),
+        said(&log).last().map(ToString::to_string),
     ));
+    let not_known = "Metadata not found for no-such-step";
     let unknown = engine.execute(request("unknown")).await?;
     assert_eq!(
-        (unknown.logs.as_str(), steps(&unknown).len()),
-        ("Metadata not found for no-such-step", 0)
+        (said(&unknown), steps(&unknown).len()),
+        (vec![not_known], 0)
     );
+    assert_eq!(why_it_stopped(&unknown), Some(not_known));
     // A run waking up finds it the same way, and does not go on.
     let mut waiting = log_record("waiting", "unknown", WorkflowStatus::Waiting);
     waiting.resume_data = serde_json::to_value(ResumeState {
@@ -365,31 +402,26 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
     resume.workflow_log_id = Some("waiting".to_string());
     let woken = engine.execute(resume).await?;
     assert_eq!(
-        (
-            woken.workflow_status,
-            woken.logs.as_str(),
-            steps(&woken).len()
-        ),
-        (
-            WorkflowStatus::Error,
-            "Metadata not found for no-such-step",
-            0
-        )
+        (woken.workflow_status, said(&woken), steps(&woken).len()),
+        (WorkflowStatus::Error, vec![not_known], 0)
     );
     assert!(woken.resume_data.is_none() && woken.completed_at.is_some());
     let line = |text: &str| (WorkflowStatus::Error, Some(text.to_string()));
     assert_eq!(
         ended,
         [
-            line("Metadata not found for no-such-step"),
-            (WorkflowStatus::Success, Some("ran".to_string())),
+            line(not_known),
+            (
+                WorkflowStatus::Success,
+                Some("Executing Port: Out".to_string())
+            ),
             line("Cyclic Workflow Detected. Cannot execute a when it has already been executed."),
             line("Component with ID ghost not found."),
         ]
     );
 
     // The registry refuses a component it does not have in the same words.
-    let mut logs = Vec::new();
+    let mut logs = StepLog::default();
     let policy = ou_http_kit::SsrfPolicy::default();
     let runner = ou_sandbox::SandboxRunner::new();
     let principal = RunPrincipal::default();
@@ -454,8 +486,10 @@ async fn a_run_out_of_time_says_so_as_node_does() -> TestResult {
     slow_start.timeout_ms = Some(5);
     let log = engine.execute(slow_start).await?;
     assert_eq!(log.workflow_status, WorkflowStatus::Timeout);
-    assert_eq!(log.logs.lines().collect::<Vec<_>>(), timed_out(5));
+    let lines = timed_out(5);
+    assert_eq!(said(&log), lines);
     assert!(log.step_trace.is_empty());
+    assert_eq!(why_it_stopped(&log), Some(lines[0].as_str()));
 
     // Out of time during a step.
     let (mut engine, _) = engine_with(vec![workflow(
@@ -464,15 +498,21 @@ async fn a_run_out_of_time_says_so_as_node_does() -> TestResult {
             node("t", "manual", json!({})),
             node("mail", "send-email", json!({ "to": "a@example.com" })),
         ],
-        vec![edge("t", "out", "mail")],
+        vec![edge("t", "success", "mail")],
     )]);
     engine.integration_backend = Arc::new(SlowBackend(Duration::from_millis(400)));
     let mut slow_step = request("slow-step");
     slow_step.timeout_ms = Some(200);
     let log = engine.execute(slow_step).await?;
     assert_eq!(log.workflow_status, WorkflowStatus::Timeout);
-    assert!(log.logs.ends_with(&timed_out(200).join("\n")));
-    assert_eq!(steps(&log), ["t"]);
+    let lines = timed_out(200);
+    assert!(said(&log).ends_with(&lines.each_ref().map(String::as_str)));
+    // The step had done its work when there was no time left for another: the trace says both.
+    assert_eq!(steps(&log), ["t", "mail"]);
+    let slow = log.step_trace.last().ok_or("no last step")?;
+    assert_eq!(slow.status, "Success");
+    assert!(slow.duration_in_ms >= 400 && slow.completed_at > slow.started_at);
+    assert_eq!(why_it_stopped(&log), Some(lines[0].as_str()));
     Ok(())
 }
 
@@ -485,7 +525,7 @@ async fn steps_failing_with_nothing_on_their_error_output_fail_the_run() -> Test
         workflow(
             "single",
             vec![node("t", "manual", json!({})), titled],
-            vec![edge("t", "out", "one")],
+            vec![edge("t", "success", "one")],
         ),
         workflow(
             "both",
@@ -494,12 +534,12 @@ async fn steps_failing_with_nothing_on_their_error_output_fail_the_run() -> Test
                 bad_json("one"),
                 bad_json("two"),
             ],
-            vec![edge("t", "out", "one"), edge("t", "out", "two")],
+            vec![edge("t", "success", "one"), edge("t", "success", "two")],
         ),
     ]);
     let single = engine.execute(request("single")).await?;
     let both = engine.execute(request("both")).await?;
-    let ended = [&single, &both].map(|log| (log.workflow_status, log.logs.lines().last()));
+    let ended = [&single, &both].map(|log| (log.workflow_status, said(log).last().copied()));
     assert_eq!(
         ended,
         [
@@ -527,7 +567,7 @@ async fn archived_and_turned_off_workflows_are_stopped_in_their_logs() -> TestRe
             node("t", "manual", json!({})),
             node("l", "log", json!({ "text": "ran" })),
         ],
-        vec![edge("t", "out", "l")],
+        vec![edge("t", "success", "l")],
     );
     off.is_enabled = false;
     let (engine, store) = engine_with(vec![archived, off]);
@@ -568,9 +608,16 @@ async fn archived_and_turned_off_workflows_are_stopped_in_their_logs() -> TestRe
             store.get_log(log_id).await?.map(|kept| kept.logs),
             Some(log.logs.clone())
         );
-        stopped.push((log.workflow_status, log.logs));
+        stopped.push((
+            log.workflow_status,
+            said(&log).join("\n"),
+            why_it_stopped(&log).map(ToString::to_string),
+        ));
     }
-    let error = |logs: String| (WorkflowStatus::Error, logs);
+    let error = |logs: String| {
+        let why = logs.lines().last().map(ToString::to_string);
+        (WorkflowStatus::Error, logs, why)
+    };
     assert_eq!(
         stopped,
         [
@@ -645,7 +692,7 @@ async fn a_trial_without_a_card_does_not_run_a_workflow_that_calls_out() -> Test
             node("t", "manual", json!({})),
             node("j", "javascript", json!({ "code": "return {};" })),
         ],
-        vec![edge("t", "out", "j")],
+        vec![edge("t", "success", "j")],
     );
     let logs_only = workflow(
         "logs-only",
@@ -653,7 +700,7 @@ async fn a_trial_without_a_card_does_not_run_a_workflow_that_calls_out() -> Test
             node("t", "manual", json!({})),
             node("l", "log", json!({ "text": "ran" })),
         ],
-        vec![edge("t", "out", "l")],
+        vec![edge("t", "success", "l")],
     );
     let (engine, store) = engine_with(vec![calls_out, logs_only]);
     let engine = engine.with_trial_gate(Arc::new(NoCardOnFile));
@@ -667,12 +714,8 @@ async fn a_trial_without_a_card_does_not_run_a_workflow_that_calls_out() -> Test
     run.workflow_log_id = Some("queued".to_string());
     let log = engine.execute(run).await?;
     assert_eq!(
-        (log.workflow_status, log.logs.as_str(), steps(&log)),
-        (
-            WorkflowStatus::Error,
-            held_back.as_str(),
-            Vec::<&str>::new()
-        )
+        (log.workflow_status, said(&log), steps(&log)),
+        (WorkflowStatus::Error, vec![held_back.as_str()], Vec::new())
     );
     assert!(log.completed_at.is_some());
 
@@ -708,8 +751,8 @@ async fn a_step_two_branches_lead_to_runs_once() -> TestResult {
                 log_step("c"),
             ],
             vec![
-                edge("t", "out", "a"),
-                edge("t", "out", "b"),
+                edge("t", "success", "a"),
+                edge("t", "success", "b"),
                 edge("a", "out", "c"),
                 edge("b", "out", "c"),
             ],
@@ -723,8 +766,8 @@ async fn a_step_two_branches_lead_to_runs_once() -> TestResult {
                 log_step("c"),
             ],
             vec![
-                edge("t", "out", "a"),
-                edge("t", "out", "s"),
+                edge("t", "success", "a"),
+                edge("t", "success", "s"),
                 edge("a", "out", "c"),
                 edge("s", "out", "c"),
             ],
@@ -841,7 +884,8 @@ async fn stuck_runs_end_as_node_ends_them() -> TestResult {
     let mut ended = Vec::new();
     for id in ["scheduled-6", "waiting-11", "running-15"] {
         let log = store.get_log(id).await?.ok_or("log missing")?;
-        let last_line = log.logs.lines().last().map(str::to_string);
+        let last_line = said(&log).last().map(ToString::to_string);
+        assert_ne!(last_line.as_deref(), log.logs.lines().last(), "no time");
         ended.push((
             log.workflow_status,
             last_line,
@@ -910,7 +954,7 @@ async fn a_stale_resume_job_leaves_the_run_alone_as_node_does() -> TestResult {
                 node("t", "manual", json!({})),
                 node("l", "log", json!({ "text": "ran" })),
             ],
-            vec![edge("t", "out", "l")],
+            vec![edge("t", "success", "l")],
         )
     };
     let mut archived = steps_of("archived");
@@ -959,10 +1003,10 @@ async fn a_stale_resume_job_leaves_the_run_alone_as_node_does() -> TestResult {
     resume.workflow_log_id = Some("lost".to_string());
     let log = engine.execute(resume).await?;
     assert_eq!(
-        (log.workflow_status, log.logs.as_str(), log.step_trace.len()),
+        (log.workflow_status, said(&log), log.step_trace.len()),
         (
             WorkflowStatus::Error,
-            format!("Earlier line\n{RESUME_STATE_NOT_FOUND_MESSAGE}").as_str(),
+            vec!["Earlier line", RESUME_STATE_NOT_FOUND_MESSAGE],
             0
         )
     );
@@ -994,7 +1038,7 @@ async fn a_run_that_two_jobs_wake_at_once_goes_on_once() -> TestResult {
                 node("mail", "send-email", json!({ "subject": "Deployed" })),
             ],
             vec![
-                edge("t", "out", "before"),
+                edge("t", "success", "before"),
                 edge("before", "out", "ask"),
                 edge("ask", "approved", "mail"),
             ],
@@ -1039,7 +1083,11 @@ async fn a_run_that_two_jobs_wake_at_once_goes_on_once() -> TestResult {
         assert_eq!(run.workflow_status, WorkflowStatus::Success);
         assert_eq!(steps(&run), ["t", "before", "ask", "ask", "mail"]);
         assert!(run.logs.starts_with(&asked.logs), "{}", run.logs);
-        assert_eq!(run.logs.matches("asking first").count(), 1);
+        let ran_first = said(&run)
+            .into_iter()
+            .filter(|line| *line == "Component Logs: before");
+        assert_eq!(ran_first.count(), 1);
+        assert_eq!(wrote(&run, "before"), ["Value: ", "asking first"]);
         // Whichever came second hands back the run as it found it, with all it had logged.
         for woken in [first?, second?] {
             assert!(woken.logs.starts_with(&asked.logs), "{}", woken.logs);
@@ -1058,7 +1106,7 @@ async fn a_run_with_no_step_to_start_from_fails_as_node_does() -> TestResult {
         workflow(
             "wf",
             vec![node("t", "manual", json!({})), log_step()],
-            vec![edge("t", "out", "l")],
+            vec![edge("t", "success", "l")],
         ),
     ]);
     let mut ended = Vec::new();
@@ -1073,7 +1121,12 @@ async fn a_run_with_no_step_to_start_from_fails_as_node_does() -> TestResult {
         run.run_only_component_id = only.map(str::to_string);
         let log = engine.execute(run).await?;
         let ran: Vec<String> = steps(&log).into_iter().map(str::to_string).collect();
-        ended.push((log.workflow_status, log.logs, ran));
+        let lines = if ran.is_empty() {
+            said(&log)
+        } else {
+            wrote(&log, "l")
+        };
+        ended.push((log.workflow_status, lines.join("\n"), ran));
     }
     let failed = |text: &str| (WorkflowStatus::Error, text.to_string(), Vec::new());
     assert_eq!(
@@ -1092,7 +1145,11 @@ async fn a_run_with_no_step_to_start_from_fails_as_node_does() -> TestResult {
     Ok(())
 }
 
-fn text_variable(name: &str, workflow_id: Option<&str>, content: &str) -> WorkflowVariable {
+pub(crate) fn text_variable(
+    name: &str,
+    workflow_id: Option<&str>,
+    content: &str,
+) -> WorkflowVariable {
     WorkflowVariable {
         id: name.to_string(),
         project_id: "project".to_string(),
@@ -1110,48 +1167,43 @@ fn text_variable(name: &str, workflow_id: Option<&str>, content: &str) -> Workfl
 
 #[tokio::test]
 async fn a_triggers_values_are_never_read_as_templates() -> TestResult {
+    let mut trigger = node(
+        "t",
+        "schedule",
+        json!({ "schedule": "configured {{local.variables.token}}" }),
+    );
+    trigger.is_trigger = true;
     let (engine, store) = engine_with(vec![workflow(
         "wf",
         vec![
-            node(
-                "t",
-                "manual",
-                json!({ "kept": "{{local.variables.token}}", "note": "configured" }),
-            ),
+            trigger,
             node(
                 "l",
                 "log",
-                json!({
-                    "value": "{{local.components.t.returnValues.note}} / {{local.components.t.returnValues.kept}}"
-                }),
+                json!({ "value": "{{local.components.t.returnValues.schedule}}" }),
             ),
         ],
-        vec![edge("t", "out", "l")],
+        vec![edge("t", "execute", "l")],
     )]);
     store.upsert_variable(text_variable("token", Some("wf"), "abc"));
     let mut logged = Vec::new();
     for data in [
-        json!({ "note": "{{local.variables.token}}" }),
+        json!({ "schedule": "{{local.variables.token}}" }),
         json!("text"),
     ] {
         let mut run = request("wf");
         run.data = data.into();
         let log = engine.execute(run).await?;
-        logged.push((log.workflow_status, log.logs));
+        assert_eq!(log.workflow_status, WorkflowStatus::Success);
+        logged.push(wrote(&log, "l").join("\n"));
     }
     assert_eq!(
         logged,
         [
             // What came in is passed on as it came, over the trigger's own value.
-            (
-                WorkflowStatus::Success,
-                "Value: \n{{local.variables.token}} / abc".to_string()
-            ),
+            "Value: \n{{local.variables.token}}",
             // Values that are not an object add nothing.
-            (
-                WorkflowStatus::Success,
-                "Value: \nconfigured / abc".to_string()
-            ),
+            "Value: \nconfigured abc",
         ]
     );
     Ok(())
@@ -1172,7 +1224,7 @@ async fn a_page_step_tells_a_setting_that_came_to_nothing_from_one_never_set() -
                 node("p", "page-users", settings),
                 node("l", "log", json!({ "value": "page somebody else" })),
             ],
-            vec![edge("t", "out", "p"), edge("p", "error", "l")],
+            vec![edge("t", "success", "p"), edge("p", "error", "l")],
         )
     };
     let (mut engine, _) = engine_with(vec![
@@ -1181,6 +1233,7 @@ async fn a_page_step_tells_a_setting_that_came_to_nothing_from_one_never_set() -
     ]);
     engine.integration_backend = Arc::new(LiveIntegrationBackend::new());
     for (id, status, took, why) in [
+        // It left by its Error output: that is why, and nothing stopped the run.
         (
             "no-title",
             WorkflowStatus::Success,
@@ -1196,8 +1249,18 @@ async fn a_page_step_tells_a_setting_that_came_to_nothing_from_one_never_set() -
     ] {
         let log = engine.execute(request(id)).await?;
         assert_eq!((log.workflow_status, steps(&log)), (status, took), "{id}");
-        assert_eq!(log.step_trace[1].error_message.as_deref(), Some(why));
-        assert_eq!(log.logs.matches(why).count(), 1, "{}", log.logs);
+        let page = &log.step_trace[1];
+        let (left_by_error, stopped_the_run) = (&page.executed_port_reason, &page.error_message);
+        let said_why = match status {
+            WorkflowStatus::Success => [Some(why), None],
+            _ => [None, Some(why)],
+        };
+        assert_eq!(
+            [left_by_error.as_deref(), stopped_the_run.as_deref()],
+            said_why
+        );
+        assert_eq!((page.status.as_str(), why_it_stopped(&log)), ("Error", None));
+        assert_eq!(wrote(&log, "p"), [why], "{}", log.logs);
     }
     Ok(())
 }
@@ -1216,7 +1279,7 @@ async fn pinned_step_outputs_are_read_as_node_reads_them() -> TestResult {
                 }),
             ),
         ],
-        vec![edge("t", "out", "l")],
+        vec![edge("t", "success", "l")],
     )]);
     let mut logged = Vec::new();
     for only in [Some("l"), None] {
@@ -1228,16 +1291,24 @@ async fn pinned_step_outputs_are_read_as_node_reads_them() -> TestResult {
             ("list".to_string(), json!(["x"]).into()),
         ]);
         let log = engine.execute(run).await?;
-        logged.push((log.workflow_status, log.logs));
+        assert_eq!(log.workflow_status, WorkflowStatus::Success);
+        assert_eq!(log.step_trace.single_step_component_id.as_deref(), only);
+        let lines = said(&log);
+        let warned = lines.iter().find(|line| line.starts_with("Warning: "));
+        logged.push([
+            lines[0].to_string(),
+            warned.map(ToString::to_string).unwrap_or_default(),
+            wrote(&log, "l").join("\n"),
+        ]);
     }
     // A run of the whole workflow reads them too; the list is not there to read, which the
     // run says before the step runs (`logUnresolvedReferences`).
-    let expected = (
-        WorkflowStatus::Success,
-        "Using pinned upstream outputs for steps: up.\nWarning: {{local.components.list.returnValues}} in \"value\" did not resolve to anything and was left as literal text. Check the step id and the return value name.\nValue: \nAda|{{local.components.list.returnValues}}"
-            .to_string(),
-    );
-    assert_eq!(logged, [expected.clone(), expected]);
+    let expected = [
+        "Using pinned upstream outputs for steps: up.",
+        "Warning: {{local.components.list.returnValues}} in \"Value\" did not resolve to anything and was left as literal text. Check the step id and the return value name.",
+        "Value: \nAda|{{local.components.list.returnValues}}",
+    ];
+    assert_eq!(logged, [expected, expected]);
     Ok(())
 }
 
@@ -1250,7 +1321,7 @@ async fn a_test_of_one_failing_step_fails_the_run_as_node_does() -> TestResult {
             node("j", "text-to-json", json!({ "text": "{not json" })),
             node("l", "log", json!({ "value": "handled" })),
         ],
-        vec![edge("t", "out", "j"), edge("j", "error", "l")],
+        vec![edge("t", "success", "j"), edge("j", "error", "l")],
     )]);
     // The whole workflow handles the failure on the step's Error output.
     let whole = engine.execute(request("wf")).await?;
@@ -1259,9 +1330,13 @@ async fn a_test_of_one_failing_step_fails_the_run_as_node_does() -> TestResult {
     one.run_only_component_id = Some("j".to_string());
     let alone = engine.execute(one).await?;
     assert_eq!(
-        [&whole, &alone].map(|log| (log.workflow_status, steps(log), log.logs.lines().last())),
+        [&whole, &alone].map(|log| (log.workflow_status, steps(log), said(log).last().copied())),
         [
-            (WorkflowStatus::Success, vec!["t", "j", "l"], Some("handled")),
+            (
+                WorkflowStatus::Success,
+                vec!["t", "j", "l"],
+                Some("Executing Port: Out")
+            ),
             (
                 WorkflowStatus::Error,
                 vec!["j"],
@@ -1281,7 +1356,7 @@ async fn a_sleep_with_nothing_after_it_does_not_suspend_the_run() -> TestResult 
             node("t", "manual", json!({})),
             node("s", "sleep", json!({ "seconds": 5 })),
         ],
-        vec![edge("t", "out", "s")],
+        vec![edge("t", "success", "s")],
     ));
     store.upsert_workflow(workflow(
         "middle",
@@ -1290,7 +1365,7 @@ async fn a_sleep_with_nothing_after_it_does_not_suspend_the_run() -> TestResult 
             node("s", "sleep", json!({ "seconds": 5 })),
             node("l", "log", json!({ "value": "after" })),
         ],
-        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+        vec![edge("t", "success", "s"), edge("s", "out", "l")],
     ));
     let queue = Arc::new(InMemoryWorkflowQueue::default());
     let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
@@ -1422,11 +1497,11 @@ async fn a_dry_run_skips_side_effects_as_node_does() -> TestResult {
             ),
         ],
         vec![
-            edge("t", "out", "post"),
+            edge("t", "success", "post"),
             edge("post", "success", "said"),
-            edge("t", "out", "check"),
+            edge("t", "success", "check"),
             edge("check", "yes", "checked"),
-            edge("t", "out", "md"),
+            edge("t", "success", "md"),
         ],
     )]);
     let mut run = request("dry");
@@ -1436,20 +1511,24 @@ async fn a_dry_run_skips_side_effects_as_node_does() -> TestResult {
     // Steps that change nothing run; the rest are said and skipped, going on
     // by their Success or Out port, else their first port that is not Error.
     assert_eq!(steps(&log), ["t", "post", "check", "md", "said", "checked"]);
-    let lines: Vec<&str> = log.logs.lines().collect();
+    assert_eq!(said(&log)[0], DRY_RUN_STARTED_LINE);
+    let written = ["post", "check", "md", "said", "checked"].map(|id| wrote(&log, id).join("\n"));
     assert_eq!(
-        lines,
+        written,
         [
-            DRY_RUN_STARTED_LINE,
             "[Dry run] Would execute API Post (JSON) (post) — skipped external side effect in dry-run mode.",
             "[Dry run] Would execute Check With JavaScript (check) — skipped external side effect in dry-run mode.",
             "[Dry run] Would execute Get Files From Markdown (md) — skipped external side effect in dry-run mode.",
-            "Value: ",
-            "[Dry run] Would execute API Post (JSON) (post)",
-            "Value: ",
-            "yes",
+            "Value: \n[Dry run] Would execute API Post (JSON) (post)",
+            "Value: \nyes",
         ]
     );
+    let simulated = log
+        .step_trace
+        .iter()
+        .filter(|step| step.is_dry_run_simulated);
+    let simulated: Vec<&str> = simulated.map(|step| step.node_id.as_str()).collect();
+    assert_eq!(simulated, ["post", "check", "md"]);
     let post = log
         .step_trace
         .iter()
@@ -1474,7 +1553,7 @@ async fn a_run_resumes_from_what_its_state_holds() -> TestResult {
             node("t", "manual", json!({})),
             node("l", "log", json!({ "value": "after" })),
         ],
-        vec![edge("t", "out", "l")],
+        vec![edge("t", "success", "l")],
     )]);
     let mut resumed = Vec::new();
     // State with only some of its parts, and state that is not state at all.
@@ -1544,26 +1623,28 @@ async fn a_run_says_when_it_suspends_as_node_does() -> TestResult {
             node("s", "sleep", json!({ "seconds": 5 })),
             node("l", "log", json!({ "value": "after" })),
         ],
-        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+        vec![edge("t", "success", "s"), edge("s", "out", "l")],
     ));
     let queue = Arc::new(InMemoryWorkflowQueue::default());
     let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
-    let sleeping = [
-        "Workflow will sleep for 5000ms and then continue to the next step.",
-        "Workflow suspended for 5000ms. It will resume automatically.",
-    ];
+    let sleeps = "Workflow will sleep for 5000ms and then continue to the next step.";
+    let suspended = "Workflow suspended for 5000ms. It will resume automatically.";
 
     let log = engine.execute(request("wf")).await?;
     assert_eq!(log.workflow_status, WorkflowStatus::Waiting);
-    assert_eq!(log.logs.lines().collect::<Vec<_>>(), sleeping);
+    assert_eq!(wrote(&log, "s"), [sleeps]);
+    assert_eq!(said(&log).last(), Some(&suspended));
 
     // A state too large to keep fails the run instead, saying why after it.
     engine.config.max_resume_data_bytes = 10;
     let log = engine.execute(request("wf")).await?;
-    let lines: Vec<&str> = log.logs.lines().collect();
     assert_eq!(log.workflow_status, WorkflowStatus::Error);
-    assert_eq!(lines[..2], sleeping);
-    let refusal = lines.get(2).copied().unwrap_or_default();
+    let lines = said(&log);
+    let [.., before, refusal] = lines.as_slice() else {
+        return Err(format!("too few lines: {lines:?}").into());
+    };
+    assert_eq!((wrote(&log, "s"), *before), (vec![sleeps], suspended));
+    assert_eq!(why_it_stopped(&log), Some(*refusal));
     assert!(
         refusal.starts_with("Workflow resume state is too large to suspend (")
             && refusal.ends_with(" bytes exceeds limit of 10 bytes). Reduce large outputs stored before the Sleep step."),
@@ -1589,7 +1670,7 @@ async fn a_run_stops_at_the_step_whose_values_it_has_no_room_for() -> TestResult
             step("d"),
         ],
         vec![
-            edge("t", "out", "a"),
+            edge("t", "success", "a"),
             edge("a", "success", "b"),
             edge("b", "success", "c"),
             edge("c", "success", "d"),
@@ -1641,7 +1722,7 @@ async fn a_step_does_not_run_when_its_settings_come_to_too_much() -> TestResult 
             log_step("a", 3),
             log_step("b", 4),
         ],
-        vec![edge("t", "out", "a"), edge("a", "out", "b")],
+        vec![edge("t", "success", "a"), edge("a", "out", "b")],
     )]);
     engine.config.max_settings_mb = 1;
     let mut request = request("wf");
@@ -1654,9 +1735,9 @@ async fn a_step_does_not_run_when_its_settings_come_to_too_much() -> TestResult 
         .collect();
     assert_eq!(steps, [("t", "Success"), ("a", "Success"), ("b", "Error")]);
     assert_eq!(log.workflow_status, WorkflowStatus::Error);
-    let said = "Setting value cannot be filled in: with the values they name, the settings of this step come to more than 1 MB of text. Name less in them, such as one field in place of a whole record.";
-    assert_eq!(log.step_trace[2].error_message.as_deref(), Some(said));
-    assert_eq!(log.logs.lines().last(), Some(said));
+    let why = "Setting \"Value\" cannot be filled in: with the values they name, the settings of this step come to more than 1 MB of text. Name less in them, such as one field in place of a whole record.";
+    assert_eq!(log.step_trace[2].error_message.as_deref(), Some(why));
+    assert_eq!(said(&log).last(), Some(&why));
     Ok(())
 }
 
@@ -1681,7 +1762,7 @@ async fn a_runs_log_and_resume_state_are_held_to_the_limits_the_settings_give() 
             node("t", "manual", json!({})),
             node("l", "log", json!({ "value": long })),
         ],
-        vec![edge("t", "out", "l")],
+        vec![edge("t", "success", "l")],
     )]);
     let uncapped = engine.execute(request("wf")).await?;
     assert!(uncapped.logs.len() > 5_000, "512 KiB by default");
@@ -1748,12 +1829,12 @@ async fn a_run_reads_global_variables_unless_its_run_as_withholds_them() -> Test
                 json!({ "value": "{{global.variables.region}}/{{local.variables.team}}" }),
             ),
         ],
-        vec![edge("t", "out", "l")],
+        vec![edge("t", "success", "l")],
     )]);
     store.upsert_variable(text_variable("region", None, "eu"));
     store.upsert_variable(text_variable("team", Some("wf"), "ops"));
     let log = engine.execute(request("wf")).await?;
-    assert_eq!(log.logs, "Value: \neu/ops");
+    assert_eq!(wrote(&log, "l"), ["Value: ", "eu/ops"]);
     Ok(())
 }
 
@@ -1769,7 +1850,7 @@ async fn a_resumed_run_still_reads_a_step_taken_out_while_it_slept() -> TestResu
                 json!({ "value": "{{local.components.gone.returnValues.a}}" }),
             ),
         ],
-        vec![edge("t", "out", "l")],
+        vec![edge("t", "success", "l")],
     )]);
     let mut waiting = log_record("waiting", "wf", WorkflowStatus::Waiting);
     waiting.resume_data = serde_json::to_value(ResumeState {
@@ -1787,14 +1868,14 @@ async fn a_resumed_run_still_reads_a_step_taken_out_while_it_slept() -> TestResu
     resume.workflow_log_id = Some("waiting".to_string());
     let log = engine.execute(resume).await?;
     assert_eq!(
-        (log.workflow_status, log.logs.as_str()),
-        (WorkflowStatus::Success, "Value: \n1")
+        (log.workflow_status, wrote(&log, "l")),
+        (WorkflowStatus::Success, vec!["Value: ", "1"])
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult {
+async fn a_value_that_came_through_empty_is_said_in_the_log() -> TestResult {
     let nothing = "{{local.components.t.returnValues.nothing}}";
     let (engine, store) = engine_with(vec![workflow(
         "wf",
@@ -1807,7 +1888,7 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
             ),
             node("l", "log", json!({ "value": nothing })),
         ],
-        vec![edge("t", "out", "a"), edge("a", "approved", "l")],
+        vec![edge("t", "success", "a"), edge("a", "approved", "l")],
     )]);
     // The run starts with `nothing` holding no value.
     let mut run = request("wf");
@@ -1834,31 +1915,26 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
     let done = engine.execute(resume).await?;
     assert_eq!(done.workflow_status, WorkflowStatus::Success);
     let kept = store.get_log(&waiting.id).await?.ok_or("log missing")?;
-    let warnings: Vec<(&str, &str, Vec<String>)> = kept
+    // Each time the step runs. A record without that value is no mistake in the workflow, so
+    // nothing warns about it.
+    let empty = |setting: &str| {
+        format!("{nothing} in \"{setting}\" has no value in this run, so it came through empty.")
+    };
+    let lines = said(&kept).into_iter();
+    let lines: Vec<&str> = lines.filter(|line| line.starts_with(nothing)).collect();
+    assert_eq!(lines, [empty("Summary"), empty("Summary"), empty("Value")]);
+    let trace: Vec<(&str, &str, usize)> = kept
         .step_trace
         .iter()
-        .map(|entry| {
+        .map(|step| {
             (
-                entry.node_id.as_str(),
-                entry.status.as_str(),
-                entry
-                    .warnings
-                    .iter()
-                    .map(|warning| warning.message.clone())
-                    .collect(),
+                step.node_id.as_str(),
+                step.status.as_str(),
+                step.warnings.len(),
             )
         })
         .collect();
-    let empty = vec!["Empty value: local.components.t.returnValues.nothing".to_string()];
-    assert_eq!(
-        warnings,
-        [
-            ("t", "Success", Vec::new()),
-            ("a", "Waiting", empty.clone()),
-            ("a", "Success", empty.clone()),
-            ("l", "Success", empty),
-        ]
-    );
+    assert_eq!(trace, ["t", "a", "a", "l"].map(|id| (id, "Success", 0)));
     Ok(())
 }
 
@@ -1892,7 +1968,7 @@ async fn empty_value_options_are_restricted_to_non_table_text_arguments() -> Tes
                     }),
                 ),
             ],
-            vec![edge("t", "out", "del")],
+            vec![edge("t", "success", "del")],
         ),
         workflow(
             "wf-non-text-args",
@@ -1912,7 +1988,7 @@ async fn empty_value_options_are_restricted_to_non_table_text_arguments() -> Tes
                     json!({ "value": "Msg: {{local.components.t.returnValues.model.monitor.name}}" }),
                 ),
             ],
-            vec![edge("t", "out", "js"), edge("js", "success", "log1")],
+            vec![edge("t", "success", "js"), edge("js", "success", "log1")],
         ),
     ]);
     engine.model_store = Arc::clone(&model_store) as Arc<dyn ou_workflow::BaseModelStore>;
@@ -2018,14 +2094,14 @@ async fn empty_value_options_are_restricted_to_non_table_text_arguments() -> Tes
     Ok(())
 }
 
-/// `RunWorkflow.logUnresolvedReferences`'s warning about `references` in setting `setting`.
-fn did_not_resolve(references: &[&str], setting: &str) -> WorkflowStepTraceWarning {
+/// `RunWorkflow.logUnresolvedReferences`'s warning about `references` in a Log step's Value.
+fn did_not_resolve(references: &[&str]) -> WorkflowStepTraceWarning {
     WorkflowStepTraceWarning {
         message: format!(
-            "{} in \"{setting}\" did not resolve to anything and was left as literal text. Check the step id and the return value name.",
+            "{} in \"Value\" did not resolve to anything and was left as literal text. Check the step id and the return value name.",
             references.join(", ")
         ),
-        argument_id: Some(setting.to_string()),
+        argument_id: Some("value".to_string()),
         unresolved_references: references.iter().map(ToString::to_string).collect(),
     }
 }
@@ -2049,7 +2125,7 @@ async fn a_reference_that_resolves_to_nothing_is_said_out_loud_on_its_step() -> 
             ),
             node("after", "log", json!({ "value": "after" })),
         ],
-        vec![edge("t", "out", "l"), edge("l", "out", "after")],
+        vec![edge("t", "success", "l"), edge("l", "out", "after")],
     )]);
     let mut run = request("wf");
     run.data = json!({ "text": "hello" }).into();
@@ -2068,7 +2144,7 @@ async fn a_reference_that_resolves_to_nothing_is_said_out_loud_on_its_step() -> 
         json!(format!("{typo} / hello / {typo} / {unknown_step}"))
     );
     // Each one once, in the order written, on the step and in the log.
-    let warning = did_not_resolve(&[typo, unknown_step], "value");
+    let warning = did_not_resolve(&[typo, unknown_step]);
     assert_eq!(step.warnings, vec![warning.clone()]);
     assert!(
         log.logs.contains(&format!("Warning: {}", warning.message)),
@@ -2097,7 +2173,7 @@ async fn a_run_asked_to_fail_on_unresolved_references_stops_on_the_first() -> Te
             node("after", "log", json!({ "value": "after" })),
         ],
         vec![
-            edge("t", "out", "ok"),
+            edge("t", "success", "ok"),
             edge("ok", "out", "l"),
             edge("l", "out", "after"),
         ],
@@ -2110,7 +2186,7 @@ async fn a_run_asked_to_fail_on_unresolved_references_stops_on_the_first() -> Te
     // The step fails before it runs, and the run with it: nothing after it runs.
     assert_eq!(log.workflow_status, WorkflowStatus::Error);
     assert_eq!(steps(&log), ["t", "ok", "l"]);
-    let warning = did_not_resolve(&[typo], "value");
+    let warning = did_not_resolve(&[typo]);
     let step = log.step_trace.last().ok_or("no trace")?;
     assert_eq!(
         (
@@ -2127,14 +2203,9 @@ async fn a_run_asked_to_fail_on_unresolved_references_stops_on_the_first() -> Te
         )
     );
     // The log says so: the warning, then why the run stopped; the step never logged.
-    assert!(log.logs.contains(&format!("Warning: {}", warning.message)));
-    assert!(!log.logs.lines().any(|line| line == typo), "{}", log.logs);
-    let warned_at = log.logs.find("Warning: ").ok_or("no warning line")?;
-    assert!(
-        log.logs[warned_at..].contains(&format!("\n{}", warning.message)),
-        "{}",
-        log.logs
-    );
+    let warned = format!("Warning: {}", warning.message);
+    assert!(said(&log).ends_with(&[&warned, &warning.message]));
+    assert!(wrote(&log, "l").is_empty(), "{}", log.logs);
     Ok(())
 }
 
@@ -2235,7 +2306,11 @@ async fn a_trigger_whose_read_runs_out_of_time_ends_the_run_as_timed_out() -> Te
         .map(|entry| (entry.node_id.as_str(), entry.status.as_str()))
         .collect();
     assert_eq!(trace, [("t", "Error")]);
-    assert!(log.logs.contains("Step 't' failed: "));
+    assert_eq!(said(&log).last(), Some(&"Workflow Timed out."));
+    // The step that stopped the run says why.
+    let why = log.step_trace[0].error_message.as_deref();
+    assert!(why.is_some_and(|why| said(&log).contains(&why)), "{why:?}");
+    assert_eq!(why_it_stopped(&log), None);
     Ok(())
 }
 
@@ -2253,7 +2328,7 @@ async fn an_argument_that_is_not_json_stops_the_run_before_its_step() -> TestRes
                 node("m", "merge-json", json!({ "json1": text, "json2": "{}" })),
                 node("after", "log", json!({ "value": "after" })),
             ],
-            vec![edge("t", "out", "m"), edge("m", "success", "after")],
+            vec![edge("t", "success", "m"), edge("m", "success", "after")],
         ),
         workflow(
             "sensitive",
@@ -2265,7 +2340,7 @@ async fn an_argument_that_is_not_json_stops_the_run_before_its_step() -> TestRes
                     json!({ "prompt": "p", "context": text }),
                 ),
             ],
-            vec![edge("t", "out", "ai")],
+            vec![edge("t", "success", "ai")],
         ),
     ]);
     let failed_step = |log: &WorkflowLogRecord| {
@@ -2288,7 +2363,7 @@ async fn an_argument_that_is_not_json_stops_the_run_before_its_step() -> TestRes
     let (node_id, status, port, arguments, message) = failed_step(&log).ok_or("no trace")?;
     assert_eq!(
         (node_id.as_str(), status.as_str(), port.as_str(), arguments),
-        ("m", "Error", "", json!({}))
+        ("m", "Error", "", JsObject::new().into())
     );
     assert!(
         message.starts_with("Invalid JSON provided for argument json1. JSON parse error: ")
@@ -2323,12 +2398,12 @@ async fn each_run_and_each_component_is_counted_as_node_counted_them() -> TestRe
         workflow(
             "logs",
             vec![trigger(), node("l", "log", json!({ "text": "ran" }))],
-            vec![edge("t", "out", "l")],
+            vec![edge("t", "success", "l")],
         ),
         workflow(
             "unknown",
             vec![trigger(), node("x", "no-such-step", json!({}))],
-            vec![edge("t", "out", "x")],
+            vec![edge("t", "success", "x")],
         ),
     ]);
     let ran = engine.execute(request("logs")).await?;
@@ -2386,7 +2461,7 @@ async fn unknown_component_fails_before_executing_upstream_side_effects() -> Tes
             side_effect(),
             node("bad", "definitely-unknown-component", json!({})),
         ],
-        vec![edge("t", "out", "notify"), edge("notify", "out", "bad")],
+        vec![edge("t", "success", "notify"), edge("notify", "out", "bad")],
     ));
     store.upsert_workflow(workflow(
         "duplicate-id-unknown",
@@ -2396,7 +2471,7 @@ async fn unknown_component_fails_before_executing_upstream_side_effects() -> Tes
             // Duplicate node ID with an unknown component must not slip past upfront validation.
             node("notify", "definitely-unknown-component", json!({})),
         ],
-        vec![edge("t", "out", "notify")],
+        vec![edge("t", "success", "notify")],
     ));
 
     let backend = Arc::new(RecordingIntegrationBackend::default());
@@ -2410,7 +2485,8 @@ async fn unknown_component_fails_before_executing_upstream_side_effects() -> Tes
         let log = engine.execute(request(wf_id)).await?;
         assert_eq!(log.workflow_status, WorkflowStatus::Error, "{wf_id}");
         assert_eq!(
-            log.logs, "Metadata not found for definitely-unknown-component",
+            said(&log),
+            ["Metadata not found for definitely-unknown-component"],
             "{wf_id}"
         );
         assert!(steps(&log).is_empty(), "{wf_id}: no step should run");
@@ -2435,7 +2511,7 @@ async fn blocked_project_cancels_queued_fresh_and_resuming_runs() -> TestResult 
             node("s", "sleep", json!({ "seconds": 5 })),
             node("l", "log", json!({ "value": "after-sleep" })),
         ],
-        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+        vec![edge("t", "success", "s"), edge("s", "out", "l")],
     )]);
 
     // 1. Fresh run without a pre-existing log on a blocked project returns ProjectBlocked.
@@ -2489,10 +2565,10 @@ async fn blocked_project_cancels_queued_fresh_and_resuming_runs() -> TestResult 
 }
 
 /// Regression for A4-T6-05:
-/// 1. `record_step_error` must apply `redact_sensitive_fields` and `redact_carried_values`
-///    so failing steps never leak `sensitive_argument_ids` or upstream carried sensitive values.
-/// 2. `suspend_run` and `finalize_and_save` must re-redact every entry in `self.step_trace`
-///    so secrets added/rotated before resume or carried later are scrubbed from prior trace rows.
+/// 1. A failing step's entry and lines never show its sensitive settings or a sensitive value of
+///    an earlier step.
+/// 2. What a run wrote before is hidden again each time it is saved, so secrets added or rotated
+///    before it went on, or marked sensitive later, are scrubbed from its earlier steps too.
 #[tokio::test]
 async fn step_error_and_save_suspend_redact_sensitive_args_carried_values_and_prior_trace(
 ) -> TestResult {
@@ -2549,7 +2625,7 @@ async fn step_error_and_save_suspend_redact_sensitive_args_carried_values_and_pr
                     }),
                 ),
             ],
-            vec![edge("t", "out", "ai"), edge("ai", "success", "mail")],
+            vec![edge("t", "success", "ai"), edge("ai", "success", "mail")],
         ),
         workflow(
             "wf-reredact-trace",
@@ -2560,7 +2636,7 @@ async fn step_error_and_save_suspend_redact_sensitive_args_carried_values_and_pr
                 node("l2", "log", json!({ "value": "after" })),
             ],
             vec![
-                edge("t", "out", "l1"),
+                edge("t", "success", "l1"),
                 edge("l1", "out", "s"),
                 edge("s", "out", "l2"),
             ],
@@ -2587,6 +2663,9 @@ async fn step_error_and_save_suspend_redact_sensitive_args_carried_values_and_pr
         !trace_json.contains("SUPER_CARRIED_AI_TOKEN_12345"),
         "carried sensitive value leaked into step_trace on step error: {trace_json}"
     );
+    for secret in ["RAW_SMTP_PASSWORD_999", "SUPER_CARRIED_AI_TOKEN_12345"] {
+        assert!(!err_log.logs.contains(secret), "{}", err_log.logs);
+    }
 
     // 2. Prior step trace entry written before a secret variable existed must be re-redacted
     //    on resume/finalize when that secret variable is now present!
@@ -2616,6 +2695,7 @@ async fn step_error_and_save_suspend_redact_sensitive_args_carried_values_and_pr
         !final_trace_json.contains("ROTATED_SECRET_XYZ"),
         "finalize_and_save must re-redact prior step_trace entries: {final_trace_json}"
     );
+    assert!(!done.logs.contains("ROTATED_SECRET_XYZ"), "{}", done.logs);
     assert!(final_trace_json.contains("[REDACTED]"));
     Ok(())
 }
