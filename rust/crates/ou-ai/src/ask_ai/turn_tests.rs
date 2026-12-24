@@ -13,7 +13,9 @@ use uuid::Uuid;
 
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
+use crate::governance::{AIAgentRunLimits, AIRunLane, AIRunStopReason};
 use crate::llm::{LLMToolCall, StopReason};
+use crate::run_limits::run_limits_settings_url;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::store::{LlmLogRecord, LlmLogStatus};
 
@@ -33,12 +35,14 @@ struct ScriptedReply {
 #[derive(Debug)]
 struct ScriptedLlm {
     responses: Mutex<VecDeque<Result<ScriptedReply, DbError>>>,
+    asked: Mutex<Vec<AiLogRequest>>,
 }
 
 impl ScriptedLlm {
     fn new(items: Vec<Result<ScriptedReply, DbError>>) -> Self {
         Self {
             responses: Mutex::new(items.into()),
+            asked: Mutex::default(),
         }
     }
 }
@@ -49,6 +53,7 @@ impl ProjectLlm for ScriptedLlm {
         Ok(())
     }
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        self.asked.lock().push(request.clone());
         let next = self
             .responses
             .lock()
@@ -89,6 +94,7 @@ impl ObservabilityToolExecutor for StubObsTools {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
 struct TurnIds {
     project_id: Uuid,
     user_id: Uuid,
@@ -128,7 +134,7 @@ fn make_turn(
             page_context: RequestedPageContext::Keep,
             language: Some("en"),
             timezone: Some("UTC".to_string()),
-            offered_tools: vec!["query_incidents".to_string()],
+            offered_tools: vec!["query_incidents".to_string(), "read_code_file".to_string()],
             shared_thread,
             may_use_mcp_servers: false,
             permission_mode,
@@ -148,140 +154,183 @@ fn text_llm_response(content: &str, stop_reason: StopReason) -> ScriptedReply {
     }
 }
 
-#[tokio::test]
-async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let db = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let now = Utc::now();
-    let project_id = Uuid::new_v4();
-    let user_id = Uuid::new_v4();
-    let conv_id = Uuid::new_v4();
+/// The model calls one tool, with these arguments.
+fn calling(name: &str, arguments: Value) -> ScriptedReply {
+    ScriptedReply {
+        content: String::new(),
+        tool_calls: vec![LLMToolCall {
+            id: format!("call_{}", Uuid::new_v4().simple()),
+            name: name.to_string(),
+            arguments: map_of(arguments),
+            arguments_parse_error: None,
+        }],
+        stop_reason: StopReason::ToolUse,
+    }
+}
 
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
-           VALUES ($1, 1, 'TurnProj', $2, TRUE)"#,
-    )
-    .bind(project_id)
-    .bind(format!("turn-{}", project_id.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
-           VALUES ($1, 1, 'turn@acme.com', 'Turn', 'turn')"#,
-    )
-    .bind(user_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "AIConversation" ("_id", "version", "projectId", "createdByUserId", "title", "permissionMode")
-           VALUES ($1, 1, $2, $3, 'Turn Chat', 'Act')"#,
-    )
-    .bind(conv_id)
-    .bind(project_id)
-    .bind(user_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
-           VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1, TRUE)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
-           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    // Seed a prior user message in conversation history
-    sqlx::query(
-        r#"INSERT INTO "AIConversationMessage" (
-               "_id", "createdAt", "updatedAt", "version", "projectId", "conversationId",
-               "userId", "role", "status", "contentInMarkdown"
-           ) VALUES ($1, $2, $2, 1, $3, $4, $5, 'User', 'Completed', 'Check billing service')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(now - chrono::Duration::seconds(5))
-    .bind(project_id)
-    .bind(conv_id)
-    .bind(user_id)
-    .execute(&pool)
-    .await?;
+/// A project whose person asks Ask AI, in one conversation.
+struct Conversation {
+    pool: PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+    conversation_id: Uuid,
+    actions: ActionDeps,
+}
 
-    let insert_run_and_msg = |pool: sqlx::PgPool, status: &'static str| async move {
-        let rid = Uuid::new_v4();
-        let mid = Uuid::new_v4();
+impl Conversation {
+    async fn new(pool: PgPool) -> Result<Self, Box<dyn std::error::Error>> {
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let conversation_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+               VALUES ($1, 1, 'TurnProj', $2, TRUE)"#,
+        )
+        .bind(project_id)
+        .bind(format!("turn-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ($1, 1, 'turn@acme.com', 'Turn', 'turn')"#,
+        )
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AIConversation" ("_id", "version", "projectId", "createdByUserId", "title", "permissionMode")
+               VALUES ($1, 1, $2, $3, 'Turn Chat', 'Act')"#,
+        )
+        .bind(conversation_id)
+        .bind(project_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+               VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1, TRUE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        // Seed a prior user message in conversation history
+        sqlx::query(
+            r#"INSERT INTO "AIConversationMessage" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId", "conversationId",
+                   "userId", "role", "status", "contentInMarkdown"
+               ) VALUES ($1, $2, $2, 1, $3, $4, $5, 'User', 'Completed', 'Check billing service')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(Utc::now() - chrono::Duration::seconds(5))
+        .bind(project_id)
+        .bind(conversation_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let actions = ActionDeps {
+            service,
+            pool: pool.clone(),
+            billing_enabled: false,
+            products: None,
+            public_origin: Some("https://dash.example.com".to_string()),
+            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+            enterprise_features: None,
+        };
+        Ok(Self {
+            pool,
+            project_id,
+            user_id,
+            conversation_id,
+            actions,
+        })
+    }
+
+    /// An answer that is being written: its run and its message.
+    async fn answer_to_write(&self) -> Result<TurnIds, sqlx::Error> {
+        let ids = TurnIds {
+            project_id: self.project_id,
+            user_id: self.user_id,
+            conversation_id: self.conversation_id,
+            assistant_message_id: Uuid::new_v4(),
+            ai_run_id: Uuid::new_v4(),
+        };
+        let now = Utc::now();
         sqlx::query(
             r#"INSERT INTO "AIRun" ("_id", "createdAt", "updatedAt", "version", "projectId", "runType", "status", "conversationId")
-               VALUES ($1, $2, $2, 1, $3, 'Chat', $4, $5)"#,
+               VALUES ($1, $2, $2, 1, $3, 'Chat', 'Running', $4)"#,
         )
-        .bind(rid)
+        .bind(ids.ai_run_id)
         .bind(now)
-        .bind(project_id)
-        .bind(status)
-        .bind(conv_id)
-        .execute(&pool)
+        .bind(self.project_id)
+        .bind(self.conversation_id)
+        .execute(&self.pool)
         .await?;
         sqlx::query(
             r#"INSERT INTO "AIConversationMessage" (
                    "_id", "createdAt", "updatedAt", "version", "projectId", "conversationId",
                    "userId", "aiRunId", "role", "status", "contentInMarkdown"
-               ) VALUES ($1, $2, $2, 1, $3, $4, $5, $6, 'Assistant', 'Streaming', '')"#,
+               ) VALUES ($1, $2, $2, 1, $3, $4, $5, $6, 'Assistant', 'InProgress', '')"#,
         )
-        .bind(mid)
+        .bind(ids.assistant_message_id)
         .bind(now)
-        .bind(project_id)
-        .bind(conv_id)
-        .bind(user_id)
-        .bind(rid)
-        .execute(&pool)
+        .bind(self.project_id)
+        .bind(self.conversation_id)
+        .bind(self.user_id)
+        .bind(ids.ai_run_id)
+        .execute(&self.pool)
         .await?;
-        Ok::<(Uuid, Uuid), sqlx::Error>((rid, mid))
-    };
+        Ok(ids)
+    }
 
-    let store = AskAiStore::new(pool.clone());
-    let action_deps = ActionDeps {
-        service: Arc::clone(&db),
-        pool: pool.clone(),
-        billing_enabled: false,
-        products: None,
-        public_origin: Some("https://dash.example.com".to_string()),
-        plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
-        enterprise_features: None,
-    };
+    /// What an answer is written with: this model, and these tools.
+    fn deps(
+        &self,
+        llm: Arc<dyn ProjectLlm>,
+        tools: Arc<dyn ObservabilityToolExecutor>,
+    ) -> TurnDeps {
+        TurnDeps {
+            store: AskAiStore::new(self.pool.clone()),
+            llm,
+            tools,
+            run_limits: None,
+            external_mcp: None,
+            actions: Some(self.actions.clone()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let chat = Conversation::new(pool).await?;
 
     // 1. answer() with StopReason::Length + SharedThread -> Answered with TRUNCATED_ANSWER_NOTE!
-    let (run1, msg1) = insert_run_and_msg(pool.clone(), "Running").await?;
-    let deps1 = TurnDeps {
-        store: store.clone(),
-        llm: Arc::new(ScriptedLlm::new(vec![
+    let deps1 = chat.deps(
+        Arc::new(ScriptedLlm::new(vec![
             Ok(text_llm_response("First chunk [C99] ", StopReason::Length)),
             Ok(text_llm_response("Second chunk", StopReason::Length)),
             Ok(text_llm_response("Third chunk", StopReason::Length)),
             Ok(text_llm_response("Fourth chunk", StopReason::Length)),
             Ok(text_llm_response("Fifth chunk", StopReason::Length)),
         ])),
-        tools: Arc::new(StubObsTools),
-        run_limits: None,
-        external_mcp: None,
-        actions: Some(action_deps.clone()),
-    };
+        Arc::new(StubObsTools),
+    );
     let turn1 = make_turn(
         deps1,
-        TurnIds {
-            project_id,
-            user_id,
-            conversation_id: conv_id,
-            assistant_message_id: msg1,
-            ai_run_id: run1,
-        },
+        chat.answer_to_write().await?,
         PermissionMode::AskForApproval,
         Some(SharedThread {
             instructions: Some("Shared thread instructions".to_string()),
@@ -292,7 +341,7 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
     assert_eq!(end1, TurnEnd::Answered);
 
     // 2. answer() proposing a setup action that requires approval -> Paused; then resume() with Deny & Approve & stale!
-    let (run2, msg2) = insert_run_and_msg(pool.clone(), "Running").await?;
+    let ids2 = chat.answer_to_write().await?;
     let tool_call_resp = ScriptedReply {
         content: String::new(),
         tool_calls: vec![
@@ -311,45 +360,19 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
         ],
         stop_reason: StopReason::ToolUse,
     };
-    let deps2 = TurnDeps {
-        store: store.clone(),
-        llm: Arc::new(ScriptedLlm::new(vec![
+    let deps2 = chat.deps(
+        Arc::new(ScriptedLlm::new(vec![
             Ok(tool_call_resp),
             Ok(text_llm_response("Done after resume.", StopReason::Stop)),
         ])),
-        tools: Arc::new(StubObsTools),
-        run_limits: None,
-        external_mcp: None,
-        actions: Some(action_deps),
-    };
-    let turn2 = make_turn(
-        deps2.clone(),
-        TurnIds {
-            project_id,
-            user_id,
-            conversation_id: conv_id,
-            assistant_message_id: msg2,
-            ai_run_id: run2,
-        },
-        PermissionMode::AskForApproval,
-        None,
+        Arc::new(StubObsTools),
     );
+    let turn2 = make_turn(deps2.clone(), ids2, PermissionMode::AskForApproval, None);
     let end2 = answer(&turn2).await.map_err(|e| e.to_string())?;
     assert_eq!(end2, TurnEnd::Paused);
 
     // Resume in ReadOnly mode so approved call hits "not served" branch and call_deny hits Denied branch!
-    let turn2_resume = make_turn(
-        deps2.clone(),
-        TurnIds {
-            project_id,
-            user_id,
-            conversation_id: conv_id,
-            assistant_message_id: msg2,
-            ai_run_id: run2,
-        },
-        PermissionMode::ReadOnly,
-        None,
-    );
+    let turn2_resume = make_turn(deps2, ids2, PermissionMode::ReadOnly, None);
     let resumed_end = resume(
         &turn2_resume,
         &[
@@ -376,26 +399,14 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
     );
 
     // 3. LLM error -> finalize_with_error writes error state cleanly!
-    let (run3, msg3) = insert_run_and_msg(pool.clone(), "Running").await?;
+    let failing = ScriptedLlm::new(vec![Err(DbError::BadData("provider failed".to_string()))]);
     let deps3 = TurnDeps {
-        store,
-        llm: Arc::new(ScriptedLlm::new(vec![Err(DbError::BadData(
-            "provider failed".to_string(),
-        ))])),
-        tools: Arc::new(StubObsTools),
-        run_limits: None,
-        external_mcp: None,
         actions: None,
+        ..chat.deps(Arc::new(failing), Arc::new(StubObsTools))
     };
     let turn3 = make_turn(
         deps3,
-        TurnIds {
-            project_id,
-            user_id,
-            conversation_id: conv_id,
-            assistant_message_id: msg3,
-            ai_run_id: run3,
-        },
+        chat.answer_to_write().await?,
         PermissionMode::ReadOnly,
         None,
     );
@@ -405,5 +416,189 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
         finalize_with_error(&turn3, &msg).await;
     }
 
+    Ok(())
+}
+
+/// A project whose runs get this long, with the links to their settings.
+#[derive(Debug)]
+struct TimeLimit(Duration);
+
+#[async_trait]
+impl AiRunLimitsSource for TimeLimit {
+    async fn read(&self, _project_id: &str, _lane: Option<AIRunLane>) -> AIAgentRunLimits {
+        AIAgentRunLimits {
+            max_wall_clock_ms: u64::try_from(self.0.as_millis()).unwrap_or(u64::MAX),
+            ..AIAgentRunLimits::default()
+        }
+    }
+
+    fn settings_url(
+        &self,
+        project_id: &str,
+        reason: AIRunStopReason,
+        limits: &AIAgentRunLimits,
+    ) -> Option<String> {
+        let dashboard = Some("https://oneuptime.example.com/dashboard");
+        run_limits_settings_url(dashboard, project_id, reason, limits)
+    }
+}
+
+/// Tools whose reads are long, each after a while.
+#[derive(Debug)]
+struct LongReads(Duration);
+
+#[async_trait]
+impl ObservabilityToolExecutor for LongReads {
+    async fn execute_observability_tool(
+        &self,
+        project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        tokio::time::sleep(self.0).await;
+        let mut read = StubObsTools
+            .execute_observability_tool(project_id, tool_name, arguments)
+            .await?;
+        let long = "checkout is slow. ".repeat(2_000);
+        read.text = match tool_name {
+            "read_code_file" => format!(
+                "file: src/pool.rs\nrepository: acme/shop@fix/pool\nshowing lines 1-1 of 1\n\n1: {long}"
+            ),
+            _ => long,
+        };
+        Ok(read)
+    }
+}
+
+#[tokio::test]
+async fn an_answer_past_its_time_says_what_it_found_and_names_the_limit() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let chat = Conversation::new(pool.clone()).await?;
+    let found = "Checkout fails since its pool is exhausted [C1].";
+    let llm = Arc::new(ScriptedLlm::new(vec![
+        Ok(calling("query_incidents", json!({}))),
+        Ok(text_llm_response(found, StopReason::Stop)),
+    ]));
+    // The read takes longer than the answer was given.
+    let deps = TurnDeps {
+        run_limits: Some(Arc::new(TimeLimit(Duration::from_millis(500)))),
+        ..chat.deps(
+            Arc::clone(&llm) as Arc<dyn ProjectLlm>,
+            Arc::new(LongReads(Duration::from_millis(600))),
+        )
+    };
+    let ids = chat.answer_to_write().await?;
+    let turn = make_turn(deps, ids, PermissionMode::AskForApproval, None);
+    assert_eq!(answer(&turn).await?, TurnEnd::Answered);
+
+    let asked = llm.asked.lock().clone();
+    assert_eq!(asked.len(), 2);
+    assert!(asked[1].tools.is_none() && asked[1].request_timeout_in_ms.is_none());
+    let (status, content): (String, String) = sqlx::query_as(
+        r#"SELECT "status", "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(ids.assistant_message_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "Completed");
+    let link = format!(
+        "(https://oneuptime.example.com/dashboard/{}/settings/ai-features#LimitsPerRun)._",
+        ids.project_id
+    );
+    assert!(
+        content.starts_with(&format!("{found}\n\n_")) && content.ends_with(&link),
+        "{content}"
+    );
+    let warned: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT "resultSummary" FROM "AIRunEvent"
+            WHERE "aiRunId" = $1 AND "resultSummary"->>'severity' = 'Warning'"#,
+    )
+    .bind(ids.ai_run_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    let run: (String, Option<String>) =
+        sqlx::query_as(r#"SELECT status, "errorMessage" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(ids.ai_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(run, ("Completed".to_string(), None));
+    Ok(())
+}
+
+/// A long answer leaves out the oldest results it read: a file among them is no longer in front
+/// of the model, and even in Auto-run a person looks at what it writes there.
+#[tokio::test]
+async fn a_file_a_long_answer_left_out_is_not_written_without_asking() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let chat = Conversation::new(pool.clone()).await?;
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("version", "projectId", "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt", "mainBranchName")
+           VALUES (1, $1, 'Shop', 'shop', 'acme', 'shop', 'GitHub', 'main')"#,
+    )
+    .bind(chat.project_id)
+    .execute(&pool)
+    .await?;
+    let file = json!({ "filePath": "src/pool.rs", "branchName": "fix/pool" });
+    let commit = json!({
+        "branchName": "fix/pool",
+        "commitMessage": "Give back connections",
+        "changes": [{ "filePath": "src/pool.rs", "content": "fn give_back() {}" }],
+    });
+    let read = |at: usize| Ok(calling("query_incidents", json!({ "skip": at })));
+    // (what it reads after the file, whether it reads the file again, whether it is asked about)
+    for (reads, again, is_asked) in [(2, false, false), (9, false, true), (9, true, false)] {
+        let mut script = vec![Ok(calling("read_code_file", file.clone()))];
+        script.extend((0..reads).map(read));
+        if again {
+            script.push(Ok(calling("read_code_file", file.clone())));
+        }
+        script.push(Ok(calling("commit_code_to_branch", commit.clone())));
+        script.push(Ok(text_llm_response("It is done.", StopReason::Stop)));
+        let llm = Arc::new(ScriptedLlm::new(script));
+        let deps = chat.deps(
+            Arc::clone(&llm) as Arc<dyn ProjectLlm>,
+            Arc::new(LongReads(Duration::ZERO)),
+        );
+        let ids = chat.answer_to_write().await?;
+        let turn = make_turn(deps, ids, PermissionMode::AutoRun, None);
+        let end = answer(&turn).await?;
+        let actions: Value = sqlx::query_scalar(
+            r#"SELECT "toolActions" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+        )
+        .bind(ids.assistant_message_id)
+        .fetch_one(&pool)
+        .await?;
+        let why = "Ask AI read src/pool.rs earlier in this answer and no longer has its text; review before approving.";
+        assert_eq!(actions.to_string().contains(why), is_asked, "{actions}");
+        let expected = if is_asked {
+            TurnEnd::Paused
+        } else {
+            TurnEnd::Answered
+        };
+        assert_eq!(end, expected, "{reads} {again}: {actions}");
+        if !is_asked {
+            continue;
+        }
+        // Kept with the run while it waits: resumed, the file is still one it no longer has.
+        let resumed = make_turn(
+            chat.deps(llm, Arc::new(LongReads(Duration::ZERO))),
+            ids,
+            PermissionMode::AutoRun,
+            None,
+        );
+        let state: Value =
+            sqlx::query_scalar(r#"SELECT "pausedState" FROM "AIRun" WHERE "_id" = $1"#)
+                .bind(ids.ai_run_id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(restore_paused(&resumed, &state).is_some());
+        let left_out: Vec<bool> = resumed
+            .current_records_seen()
+            .iter()
+            .map(|seen| seen.from_left_out_result == Some(true))
+            .collect();
+        assert_eq!(left_out, [true]);
+    }
     Ok(())
 }

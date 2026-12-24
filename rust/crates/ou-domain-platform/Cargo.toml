@@ -93,6 +93,8 @@ uuid.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
+# What OneUptime AI stores, kept in memory by a test's stand-in.
+ou-ai = { version = "18.8.0", path = "../ou-ai", features = ["testkit"] }
 hmac.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
