@@ -21,8 +21,13 @@ use super::suggestion::Subject;
 pub const INLINE_COMMAND_STEP_ID_PREFIX: &str = "ai-command-";
 /// Step id prefix for human-approved commands (`APPROVED_COMMAND_STEP_ID_PREFIX`).
 pub const APPROVED_COMMAND_STEP_ID_PREFIX: &str = "ai-approved-";
-/// Lookback window for detecting active holds via forward jobs (`HELD_ROUND_LOOKBACK_HOURS`).
-const HELD_ROUND_LOOKBACK_HOURS: i64 = 4;
+/// How long after its deadline a fix still counts as being verified
+/// (`PENDING_VERIFICATION_HOLD_GRACE_MINUTES`). The verifier looks every minute: later than this
+/// it does not run, and no target waits for it.
+const VERIFICATION_GRACE_MINUTES: i64 = 10;
+/// How long after it was made a round whose fix is verified without a deadline holds its target
+/// (`HELD_ROUND_LOOKBACK_HOURS`).
+const HOLD_WITHOUT_DEADLINE_HOURS: i64 = 24;
 /// How long a slot another change is being handed over in is waited for
 /// (`CLUSTER_BREAKER_LOCK_ACQUIRE_TIMEOUT_MS`).
 const SLOT_WAIT: StdDuration = StdDuration::from_secs(20);
@@ -413,91 +418,11 @@ pub async fn find_round_holding_cluster_conn(
     subject: Option<Subject>,
     any_order: bool,
 ) -> Result<Option<TargetRoundHold>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "status", "executionMode", "verificationStatus",
-                  "incidentId", "alertId", "ruleNameSnapshot", "createdAt"
-             FROM "AutoRemediationSuggestion"
-            WHERE "projectId" = $1
-              AND "kubernetesClusterId" = $2
-              AND "suggestionType" = 'CommandPlan'
-              AND "status" IN ('Planning', 'AutoExecuted', 'Approved')
-              AND "deletedAt" IS NULL
-            ORDER BY "createdAt" ASC
-            LIMIT 100"#,
-    )
-    .bind(project_id)
-    .bind(cluster_id)
-    .fetch_all(&mut *conn)
-    .await?;
-
-    let mut seen: HashSet<Uuid> = HashSet::new();
-    if let Some(self_ref) = for_round {
-        seen.insert(self_ref.suggestion_id);
-    }
-
-    for row in rows {
-        let candidate = read_hold_candidate(&row)?;
-        seen.insert(candidate.id);
-        if let Some(hold) =
-            evaluate_hold_candidate(&candidate, false, any_order, for_round, subject)
-        {
-            return Ok(Some(hold));
-        }
-    }
-
-    // Also check any rule-driven run that already ran a forward kubectl job on this cluster.
-    let since = Utc::now() - Duration::hours(HELD_ROUND_LOOKBACK_HOURS);
-    let job_suggestion_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "autoRemediationSuggestionId"
-             FROM "RunnerJob"
-            WHERE "projectId" = $1
-              AND "kubernetesClusterId" = $2
-              AND "origin" = 'AiRemediation'
-              AND "autoRemediationSuggestionId" IS NOT NULL
-              AND ("stepId" LIKE 'ai-command-%' OR "stepId" LIKE 'ai-approved-%')
-              AND "createdAt" > $3
-              AND "deletedAt" IS NULL
-            LIMIT 100"#,
-    )
-    .bind(project_id)
-    .bind(cluster_id)
-    .bind(since)
-    .fetch_all(&mut *conn)
-    .await?;
-
-    let extra: Vec<Uuid> = job_suggestion_ids
-        .into_iter()
-        .filter(|id| !seen.contains(id))
-        .collect();
-    if extra.is_empty() {
-        return Ok(None);
-    }
-
-    let extra_rows = sqlx::query(
-        r#"SELECT "_id", "status", "executionMode", "verificationStatus",
-                  "incidentId", "alertId", "ruleNameSnapshot", "createdAt"
-             FROM "AutoRemediationSuggestion"
-            WHERE "projectId" = $1
-              AND "_id" = ANY($2)
-              AND "suggestionType" = 'CommandPlan'
-              AND "status" IN ('Planning', 'AutoExecuted', 'Approved')
-              AND "deletedAt" IS NULL
-            ORDER BY "createdAt" ASC"#,
-    )
-    .bind(project_id)
-    .bind(&extra)
-    .fetch_all(&mut *conn)
-    .await?;
-
-    for row in extra_rows {
-        let candidate = read_hold_candidate(&row)?;
-        if let Some(hold) = evaluate_hold_candidate(&candidate, true, any_order, for_round, subject)
-        {
-            return Ok(Some(hold));
-        }
-    }
-
-    Ok(None)
+    let target = HeldTarget {
+        cluster_id: Some(cluster_id),
+        resource: None,
+    };
+    find_round_holding(conn, project_id, target, for_round, subject, any_order).await
 }
 
 /// Finds another active AI round holding `(resource_type, resource_id)` right now
@@ -534,93 +459,82 @@ pub async fn find_round_holding_resource_conn(
     subject: Option<Subject>,
     any_order: bool,
 ) -> Result<Option<TargetRoundHold>, sqlx::Error> {
+    let target = HeldTarget {
+        cluster_id: None,
+        resource: Some((resource_type, resource_id)),
+    };
+    find_round_holding(conn, project_id, target, for_round, subject, any_order).await
+}
+
+/// What a round can hold: a Kubernetes cluster, or another resource.
+#[derive(Debug, Clone, Copy)]
+struct HeldTarget {
+    cluster_id: Option<Uuid>,
+    resource: Option<(AiResourceType, Uuid)>,
+}
+
+/// The first round made that holds `target` now. A round holds what it was made for, and what its
+/// commands ran on. Only those are read that can still hold anything: being planned, or with a
+/// fix that is still being verified. All others keep their last status for ever, so a target has
+/// more of them the longer it is there. A round is planned for as long as its run is at work: one
+/// whose run ended without settling it is settled by the sweep of the stranded ones.
+async fn find_round_holding(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    target: HeldTarget,
+    for_round: Option<RoundReference>,
+    subject: Option<Subject>,
+    any_order: bool,
+) -> Result<Option<TargetRoundHold>, sqlx::Error> {
+    let now = Utc::now();
     let rows = sqlx::query(
-        r#"SELECT "_id", "status", "executionMode", "verificationStatus",
-                  "incidentId", "alertId", "ruleNameSnapshot", "createdAt"
-             FROM "AutoRemediationSuggestion"
-            WHERE "projectId" = $1
-              AND "resourceType" = $2
-              AND "resourceId" = $3
-              AND "suggestionType" = 'CommandPlan'
-              AND "status" IN ('Planning', 'AutoExecuted', 'Approved')
-              AND "deletedAt" IS NULL
-            ORDER BY "createdAt" ASC
-            LIMIT 100"#,
+        r#"SELECT s."_id", s."status", s."executionMode", s."verificationStatus",
+                  s."incidentId", s."alertId", s."ruleNameSnapshot", s."createdAt",
+                  (s."kubernetesClusterId" = $2
+                   OR (s."resourceType" = $3 AND s."resourceId" = $4)) IS NOT TRUE
+                    AS "holdsByItsCommands"
+             FROM "AutoRemediationSuggestion" s
+            WHERE s."projectId" = $1
+              AND s."suggestionType" = 'CommandPlan'
+              AND s."deletedAt" IS NULL
+              AND (s."status" = 'Planning'
+                   OR (s."status" IN ('AutoExecuted', 'Approved')
+                       AND s."verificationStatus" = 'Pending'
+                       AND COALESCE(s."verificationDeadlineAt" > $5, s."createdAt" > $6)))
+              AND (s."kubernetesClusterId" = $2
+                   OR (s."resourceType" = $3 AND s."resourceId" = $4)
+                   OR EXISTS (
+                        SELECT 1
+                          FROM "RunnerJob" j
+                         WHERE j."autoRemediationSuggestionId" = s."_id"
+                           AND j."projectId" = $1
+                           AND (j."kubernetesClusterId" = $2
+                                OR (j."resourceType" = $3 AND j."resourceId" = $4))
+                           AND j."origin" = 'AiRemediation'
+                           AND (j."stepId" LIKE 'ai-command-%' OR j."stepId" LIKE 'ai-approved-%')
+                           AND j."deletedAt" IS NULL))
+            ORDER BY s."createdAt", s."_id""#,
     )
     .bind(project_id)
-    .bind(resource_type.as_str())
-    .bind(resource_id)
-    .fetch_all(&mut *conn)
+    .bind(target.cluster_id)
+    .bind(target.resource.map(|(kind, _)| kind.as_str()))
+    .bind(target.resource.map(|(_, id)| id))
+    .bind(now - Duration::minutes(VERIFICATION_GRACE_MINUTES))
+    .bind(now - Duration::hours(HOLD_WITHOUT_DEADLINE_HOURS))
+    .fetch_all(conn)
     .await?;
-
-    let mut seen: HashSet<Uuid> = HashSet::new();
-    if let Some(self_ref) = for_round {
-        seen.insert(self_ref.suggestion_id);
-    }
-
     for row in rows {
-        let candidate = read_hold_candidate(&row)?;
-        seen.insert(candidate.id);
-        if let Some(hold) =
-            evaluate_hold_candidate(&candidate, false, any_order, for_round, subject)
-        {
-            return Ok(Some(hold));
+        let hold = evaluate_hold_candidate(
+            &read_hold_candidate(&row)?,
+            row.try_get("holdsByItsCommands")?,
+            any_order,
+            for_round,
+            subject,
+        );
+        if hold.is_some() {
+            return Ok(hold);
         }
     }
-
-    let since = Utc::now() - Duration::hours(HELD_ROUND_LOOKBACK_HOURS);
-    let job_suggestion_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "autoRemediationSuggestionId"
-             FROM "RunnerJob"
-            WHERE "projectId" = $1
-              AND "resourceType" = $2
-              AND "resourceId" = $3
-              AND "origin" = 'AiRemediation'
-              AND "autoRemediationSuggestionId" IS NOT NULL
-              AND ("stepId" LIKE 'ai-command-%' OR "stepId" LIKE 'ai-approved-%')
-              AND "createdAt" > $4
-              AND "deletedAt" IS NULL
-            LIMIT 100"#,
-    )
-    .bind(project_id)
-    .bind(resource_type.as_str())
-    .bind(resource_id)
-    .bind(since)
-    .fetch_all(&mut *conn)
-    .await?;
-
-    let extra: Vec<Uuid> = job_suggestion_ids
-        .into_iter()
-        .filter(|id| !seen.contains(id))
-        .collect();
-    if extra.is_empty() {
-        return Ok(None);
-    }
-
-    let extra_rows = sqlx::query(
-        r#"SELECT "_id", "status", "executionMode", "verificationStatus",
-                  "incidentId", "alertId", "ruleNameSnapshot", "createdAt"
-             FROM "AutoRemediationSuggestion"
-            WHERE "projectId" = $1
-              AND "_id" = ANY($2)
-              AND "suggestionType" = 'CommandPlan'
-              AND "status" IN ('Planning', 'AutoExecuted', 'Approved')
-              AND "deletedAt" IS NULL
-            ORDER BY "createdAt" ASC"#,
-    )
-    .bind(project_id)
-    .bind(&extra)
-    .fetch_all(&mut *conn)
-    .await?;
-
-    for row in extra_rows {
-        let candidate = read_hold_candidate(&row)?;
-        if let Some(hold) = evaluate_hold_candidate(&candidate, true, any_order, for_round, subject)
-        {
-            return Ok(Some(hold));
-        }
-    }
-
     Ok(None)
 }
 
