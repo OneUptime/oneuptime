@@ -62,6 +62,7 @@ mod send_checks;
 mod slack_handlers;
 mod sms_call_handlers;
 pub mod stores;
+mod taken_messages;
 mod teams_handlers;
 pub mod twilio_callbacks;
 pub mod user_routes;

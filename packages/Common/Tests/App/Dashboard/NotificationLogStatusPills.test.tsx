@@ -526,8 +526,8 @@ describe("in the reader's language", () => {
     expect(drawn.tone).toBe(PillTone.Info);
     expect(drawn.explanation).toBe(
       paragraphIn("ar", [
-        "Twilio placed the call.",
-        "It changes once Twilio says how the call ended.",
+        "The provider placed the call.",
+        "It changes once the provider says how the call ended.",
       ]),
     );
   });

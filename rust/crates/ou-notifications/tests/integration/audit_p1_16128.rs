@@ -949,7 +949,7 @@ async fn twilio_dispatch_persists_sids_keeps_calling_status_builds_amd_url_and_d
         Some("SM_16425_PERSISTED"),
         "Twilio MessageSid must be persisted on SmsLog.providerMessageId"
     );
-    assert_eq!(sms_row.get::<String, _>("status"), "Sent");
+    assert_eq!(sms_row.get::<String, _>("status"), "Sending");
 
     // 2. Call dispatch with `userOnCallLogTimelineId` persists `CallLog.providerCallId`,
     //    keeps initial status `"Calling"` while status callback URL is configured, and
@@ -1052,8 +1052,8 @@ async fn twilio_dispatch_persists_sids_keeps_calling_status_builds_amd_url_and_d
         .await?;
     assert_eq!(after_complete.get::<String, _>("status"), "Success");
 
-    // 4. Duplicate status callback (`busy`) AND late AMD callback (`machine_start`) MUST NOT
-    //    overwrite terminal `"Success"`.
+    // 4. A second status callback (`busy`) leaves how the call ended. That a machine answered it
+    //    is reported on its own, and Twilio calls such a call completed too: it is written.
     let mut busy_params = BTreeMap::new();
     busy_params.insert("CallStatus".to_owned(), vec!["busy".to_owned()]);
     let busy_sig = compute_twilio_signature(auth_token, &status_url, &busy_params);
@@ -1068,6 +1068,11 @@ async fn twilio_dispatch_persists_sids_keeps_calling_status_builds_amd_url_and_d
     )
     .await?;
     assert_eq!(dup_cb.status, StatusCode::OK);
+    let after_busy = sqlx::query(r#"SELECT "status" FROM "CallLog" WHERE "_id" = $1"#)
+        .bind(call_log_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(after_busy.get::<String, _>("status"), "Success");
 
     let amd_path = format!("/api/notification/call/amd-callback/{call_log_id}/{cb_token}");
     let amd_url = format!("{public_base}/notification/call/amd-callback/{call_log_id}/{cb_token}");
@@ -1091,10 +1096,7 @@ async fn twilio_dispatch_persists_sids_keeps_calling_status_builds_amd_url_and_d
             .bind(call_log_id)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(
-        final_status, "Success",
-        "duplicate status and late AMD callbacks must never overwrite terminal Success"
-    );
+    assert_eq!(final_status, "Voicemail");
 
     // 5. When `Project.detectVoicemailOnCalls = false`, AMD callback is NOT attached.
     sqlx::query(r#"UPDATE "Project" SET "detectVoicemailOnCalls" = false WHERE "_id" = $1"#)
@@ -1156,6 +1158,27 @@ async fn twilio_dispatch_persists_sids_keeps_calling_status_builds_amd_url_and_d
     .fetch_one(&pool)
     .await?;
     assert_eq!(no_cb_status, "Success");
+
+    // The same of an SMS, whose log has no token: nobody will show it.
+    let no_cb_sms = post_json(
+        &no_cb_app,
+        "/sms/send",
+        &json!({
+            "projectId": project_id.to_string(),
+            "to": "+15551115555",
+            "message": "No callback host"
+        }),
+    )
+    .await?;
+    assert_eq!(no_cb_sms.status, StatusCode::OK);
+    let no_cb_sms: (String, bool) = sqlx::query_as(
+        r#"SELECT "status", "statusCallbackToken" IS NOT NULL FROM "SmsLog"
+           WHERE "projectId" = $1 AND "toNumber" = '+15551115555'"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(no_cb_sms, ("Sent".to_owned(), false));
 
     Ok(())
 }

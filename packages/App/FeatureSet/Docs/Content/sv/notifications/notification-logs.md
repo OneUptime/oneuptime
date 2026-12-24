@@ -83,8 +83,8 @@ En kod som inte är Twilios, som HTTP-statusen som din sms- och samtalsgateway s
 
 | Status | Vad det betyder |
 | --- | --- |
-| **Ringer** | Twilio ringde upp. Det ändras så snart Twilio rapporterar hur samtalet slutade. |
-| **Framgång** | Samtalet besvarades, och **Visa statusmeddelande** visar hur länge det varade. Ett samtal som serverns egen sms- och samtalsgateway tog emot är **Framgång** så snart gatewayen accepterar det. |
+| **Ringer** | Leverantören ringde upp. Det ändras så snart leverantören rapporterar hur samtalet slutade. |
+| **Framgång** | Samtalet besvarades, och **Visa statusmeddelande** visar hur länge det varade. Ett samtal som serverns egen sms- och samtalsgateway tog emot är **Framgång** så snart gatewayen accepterar det, om inte gatewayen rapporterar hur samtal slutar. |
 | **Missat samtal** | Samtalet ringde ut: ingen svarade. |
 | **Upptagen** | Linjen var upptagen, eller så avvisades samtalet. |
 | **Röstbrevlåda** | Röstbrevlådan svarade på ett joursamtal. **Visa statusmeddelande** visar om ett meddelande lämnades. |
