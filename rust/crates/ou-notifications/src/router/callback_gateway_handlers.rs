@@ -148,7 +148,8 @@ impl<'a> TwilioReport<'a> {
                 params: &posted,
                 url_secrets: &[self.token],
             };
-            checks.is_signed(request).await
+            let signed = checks.is_signed(request).await;
+            signed.map_err(DbError::Database)
         } else {
             let tokens = collect_twilio_candidate_auth_tokens(state, store, project_id).await;
             let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);

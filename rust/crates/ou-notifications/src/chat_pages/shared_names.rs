@@ -36,8 +36,7 @@ const SHORTEST_NAME: usize = 8;
 const ELLIPSIS: &str = "…";
 
 /// Whom a list's dates are written for.
-#[derive(Debug, Default, sqlx::FromRow)]
-#[sqlx(rename_all = "camelCase")]
+#[derive(Debug, Default)]
 pub(super) struct Reader {
     language: Option<String>,
     timezone: Option<String>,
@@ -48,7 +47,7 @@ impl Reader {
     /// The language, zone and clock on the person's account: English and UTC when they chose
     /// none, or when they cannot be read.
     pub(super) async fn read(pool: &PgPool, user_id: Uuid) -> Self {
-        sqlx::query_as(
+        let account: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT "language", "timezone", "clockFormat" FROM "User" WHERE "_id" = $1"#,
         )
         .bind(user_id)
@@ -57,8 +56,13 @@ impl Reader {
         .unwrap_or_else(|error| {
             tracing::debug!(%error, "Could not read how a person reads dates.");
             None
-        })
-        .unwrap_or_default()
+        });
+        let (language, timezone, clock_format) = account.unwrap_or_default();
+        Self {
+            language,
+            timezone,
+            clock_format,
+        }
     }
 
     fn date(&self, at: DateTime<Utc>, shape: DateShape) -> String {

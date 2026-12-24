@@ -4,7 +4,6 @@ use futures::future::join_all;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_markdown::{cut_to_length, fit_text_to_length, FeedMarkdown, MarkdownArg};
 use serde_json::json;
-use uuid::Uuid;
 
 use super::about::{unreadable, PageSubject};
 use super::answer::{paged, Shown};

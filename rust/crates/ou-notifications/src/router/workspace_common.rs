@@ -19,6 +19,7 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;

@@ -95,8 +95,7 @@ pub(crate) fn paged_names(people: &NamedPeople, groups: &NamedGroups) -> Vec<Str
 }
 
 /// A OneUptime account a mention may be of.
-#[derive(Debug, sqlx::FromRow)]
-#[sqlx(rename_all = "camelCase")]
+#[derive(Debug)]
 struct Account {
     id: Uuid,
     name: Option<String>,
@@ -141,12 +140,12 @@ impl ChatPages<'_> {
             .iter()
             .filter_map(MentionedMember::email_key)
             .collect();
-        let accounts: Vec<Account> = sqlx::query_as(
-            r#"SELECT u."_id" AS "id", u."name", u."email", EXISTS (
+        let accounts: Vec<(Uuid, Option<String>, Option<String>, bool)> = sqlx::query_as(
+            r#"SELECT u."_id", u."name", u."email", EXISTS (
                    SELECT 1 FROM "TeamMember" tm
                    WHERE tm."userId" = u."_id" AND tm."projectId" = $1 AND tm."deletedAt" IS NULL
                      AND tm."hasAcceptedInvitation" = TRUE
-               ) AS "isMember"
+               )
                FROM "User" u
                WHERE u."deletedAt" IS NULL
                  AND (u."_id" = ANY($2) OR LOWER(u."email") = ANY($3))"#,
@@ -157,6 +156,15 @@ impl ChatPages<'_> {
         .fetch_all(self.pool)
         .await
         .map_err(|error| unreadable(&error))?;
+        let accounts: Vec<Account> = accounts
+            .into_iter()
+            .map(|(id, name, email, is_member)| Account {
+                id,
+                name,
+                email,
+                is_member,
+            })
+            .collect();
         let product = self.product_name;
         for one in mentioned {
             let who = one

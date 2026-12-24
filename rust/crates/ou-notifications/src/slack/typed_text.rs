@@ -96,7 +96,7 @@ pub(crate) fn page_tokens(text: &str) -> Vec<PageToken> {
         .find(char::is_whitespace)
         .map_or("", |word_end| &text[word_end..]);
     let mut tokens = Vec::new();
-    let mut add_text = |tokens: &mut Vec<PageToken>, text: &str| {
+    let add_text = |tokens: &mut Vec<PageToken>, text: &str| {
         let text = plain_text(text);
         if !text.is_empty() {
             tokens.push(PageToken::Text(text));

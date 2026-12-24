@@ -5,18 +5,28 @@ use std::collections::{HashMap, HashSet};
 use ou_db_pg::PgRow;
 use ou_notifications::on_call_pages::{PageError, PageRequest};
 use serde_json::{json, Map, Value};
+use sqlx::Row as _;
 use uuid::Uuid;
 
 use super::{could_not_be_sent, id_of, refused, select_of, table, text, OnCallPager};
 use crate::escalation::DirectPageTargets;
 
 /// A person of the project, or whom a page reached.
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Person {
-    #[sqlx(rename = "_id")]
     pub(super) id: Uuid,
     pub(super) name: Option<String>,
     pub(super) email: Option<String>,
+}
+
+impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Person {
+    fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("_id")?,
+            name: row.try_get("name")?,
+            email: row.try_get("email")?,
+        })
+    }
 }
 
 /// A team, schedule or policy whoever asks may read, by its name.
