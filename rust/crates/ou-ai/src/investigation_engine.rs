@@ -26,6 +26,7 @@ use crate::agentic::{
     ObservabilityToolExecutor, ReadDetails, ToolCallInterruption, ToolExecutionOutcome,
 };
 use crate::ask_ai::page_context::utf16_prefix;
+use crate::ask_ai::prompt::{build_run_system_prompt, RunActs};
 use crate::ask_ai::tools::all_tools;
 use crate::external_mcp::toolkit::McpRunToolkit;
 use crate::governance::{AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE};
@@ -862,7 +863,7 @@ pub fn investigation_system_instructions(
 ) -> String {
     let mut system = format!(
         "{}\n\n{persona}",
-        crate::ask_ai::prompt::build_run_system_prompt(prompt_time, offered_tools)
+        build_run_system_prompt(prompt_time, offered_tools, RunActs::Never)
     );
     if let Some(addendum) = additional_instructions
         .map(str::trim)

@@ -615,10 +615,19 @@ async fn toolbox_data_obs_rules_docs_and_rollback_code_workflow_live_pg_ch() -> 
     let fdp_rec = run_tool(
         &docs_exec,
         "find_dashboard_page",
-        json!({ "recordType": "Incident", "recordId": Uuid::new_v4().to_string() }),
+        json!({
+            "query": "Postmortem",
+            "recordType": "incidents",
+            "recordId": Uuid::new_v4().to_string(),
+        }),
     )
     .await;
-    assert!(fdp_rec.success && fdp_rec.text.contains("/incidents/"));
+    assert!(
+        fdp_rec.success
+            && fdp_rec
+                .text
+                .starts_with("The person cannot open a incident")
+    );
     let fdp_q = run_tool(
         &docs_exec,
         "find_dashboard_page",

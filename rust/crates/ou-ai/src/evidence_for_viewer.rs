@@ -831,7 +831,8 @@ async fn execute_held_for_viewer(
     if let Some(commits) = rt.code_commits {
         executor = executor.with_code_commits(commits);
     }
-    if !sees_everything(viewer) {
+    // A record's page is offered to a person, also to one who may read everything.
+    if !sees_everything(viewer) || tool_name == "find_dashboard_page" {
         let mut scoped_viewer = viewer.clone();
         scoped_viewer.tenant_id = Some(project.to_string());
         executor = executor.with_viewer_resource_access(Arc::clone(rt.service), scoped_viewer);

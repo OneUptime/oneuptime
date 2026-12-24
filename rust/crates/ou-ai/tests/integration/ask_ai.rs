@@ -4,6 +4,7 @@
 //! service (`ProjectLlm`) with the provider asked for, never the server's static provider.
 
 mod addresses_shown;
+mod docs_questions;
 mod mcp_changes;
 mod pull_requests;
 mod workflow_changes;

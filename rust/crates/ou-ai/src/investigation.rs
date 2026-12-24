@@ -13,7 +13,7 @@ use crate::ai_rules::{
     ai_context_rules, code_repository_allowance, mcp_server_allowance, RuleEntity,
 };
 use crate::ask_ai::history::strip_fabricated_citation_markers;
-use crate::ask_ai::prompt::build_run_system_prompt;
+use crate::ask_ai::prompt::{build_run_system_prompt, RunActs};
 use crate::ask_ai::tools::all_tools;
 use crate::auto_remediation::read_audience::FixAudience;
 use crate::auto_remediation::{mcp_fix_runner, plan_runner, RemediationServices};
@@ -592,7 +592,7 @@ async fn brief(
     };
     let mut system = format!(
         "{}\n\n{persona}",
-        build_run_system_prompt(prompt_time, &offered_tools)
+        build_run_system_prompt(prompt_time, &offered_tools, RunActs::Never)
     );
     let mut addenda: Vec<String> = Vec::new();
     if can_run_commands {
