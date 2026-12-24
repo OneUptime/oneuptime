@@ -83,7 +83,7 @@ fn attribute<'a>(attributes: &'a Map<String, Value>, key: &str) -> Option<&'a st
 }
 
 /// The labels a series' attributes make (`PromQLMetricNames.attributesToPromQLLabels`): each
-/// attribute under its underscored key, two that name one label joined with `;`, and `job` and
+/// attribute under its underscored key, those that name one label joined with `;`, and `job` and
 /// `instance` from the resource, as Prometheus sets them. No attribute is taken for the name, nor
 /// for the `le` and `quantile` a histogram's and a summary's points make.
 pub fn attributes_to_promql_labels(attributes: &Map<String, Value>) -> LabelMap {
@@ -113,10 +113,8 @@ pub(in crate::promql_loki) fn labels_with_origins<'a>(
         labels
             .entry(label)
             .and_modify(|joined| {
-                if joined != value {
-                    joined.push(';');
-                    joined.push_str(value);
-                }
+                joined.push(';');
+                joined.push_str(value);
             })
             .or_insert_with(|| value.to_string());
     }
@@ -698,11 +696,14 @@ mod tests {
             labels(json!({ "resource.host.name": "web-1" })),
             json!({ "resource_host_name": "web-1" })
         );
-        // Two keys that name one label join their values, in key order.
-        assert_eq!(
-            labels(json!({ "a.b": "x", "a_b": "y" })),
-            json!({ "a_b": "x;y" })
-        );
+        // Keys that name one label join their values, in key order, equal ones too.
+        for (attributes, joined) in [
+            (json!({ "a.b": "x", "a_b": "y" }), "x;y"),
+            (json!({ "a.b": "x", "a_b": "x" }), "x;x"),
+            (json!({ "a.b": "x", "a/b": "x", "a_b": "y" }), "x;x;y"),
+        ] {
+            assert_eq!(labels(attributes), json!({ "a_b": joined }));
+        }
         assert_eq!(
             labels(json!({
                 "empty": "",
