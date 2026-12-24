@@ -70525,5 +70525,7 @@
   "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Un'altra regola di registrazione di questo progetto usa già il nome della metrica di output {{metric}}. Assegnane un altro a questa regola, così i valori delle due regole non si mescolano.",
   "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Più regole di registrazione scrivono {{metric}}, quindi i loro valori si mescolano in ogni grafico: {{rules}}. Assegna a ciascuna un proprio nome della metrica di output.",
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "La {{kind}} \"{{rule}}\" usa già il nome della metrica di output {{metric}}. Assegnane un altro a questa regola, così i valori delle due regole non si mescolano.",
-  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
+  "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "Il canale {{channel}} è disattivato su questo server, quindi i suoi passaggi non vengono inviati. Chiedi all'amministratore del server di attivarlo.",
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.": "Il canale {{channel}} è disattivato su questo server, quindi i suoi passaggi non vengono inviati. Attivalo nell'Admin Dashboard."
 }

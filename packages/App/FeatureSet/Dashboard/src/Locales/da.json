@@ -70525,5 +70525,7 @@
   "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "En anden optagelsesregel i dette projekt bruger allerede navnet {{metric}} til sin outputmetrik. Giv denne regels outputmetrik et andet, så de to reglers værdier ikke blandes sammen.",
   "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Flere optagelsesregler skriver {{metric}}, så deres værdier blandes sammen i alle diagrammer: {{rules}}. Giv hver regels outputmetrik sit eget navn.",
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "\"{{rule}}\" ({{kind}}) bruger allerede navnet {{metric}} til sin outputmetrik. Giv denne regels outputmetrik et andet, så de to reglers værdier ikke blandes sammen.",
-  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
+  "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "Kanalen {{channel}} er slået fra på denne server, så dens trin sendes ikke. Bed din serveradministrator om at slå den til.",
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.": "Kanalen {{channel}} er slået fra på denne server, så dens trin sendes ikke. Slå den til i Admin Dashboard."
 }

@@ -4,15 +4,21 @@ import {
   ServerCannotSendChannel,
   getServerCannotSendFixUrl,
 } from "../../NotificationMethods/ServerCannotSendPanel";
+import { PagingMethodChoice, findMethodChoice } from "./PagingLadderMethods";
+import URL from "Common/Types/API/URL";
 import {
+  PagingLadderStep,
   PagingMethodColumn,
   getChannelForPagingMethodColumn,
 } from "Common/Types/NotificationRule/PagingLadder";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import { ProjectCanSendAnswer } from "Common/Types/ServerSending/ProjectCanSend";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { ADMIN_DASHBOARD_URL } from "Common/UI/Config";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import UserUtil from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -36,6 +42,10 @@ import React, { FunctionComponent, ReactElement } from "react";
  * not be read, or is yes - always, on OneUptime Cloud - the ladder says
  * what it always did. A project whose own Twilio config sends SMS and calls
  * is answered yes for them, so its SMS and call steps are not marked.
+ *
+ * So is a step on a custom channel that the server's admin turned off
+ * (#20730), which stays in everybody's rules: it is named, marked, and said
+ * to be off by its name.
  */
 
 // What a step that cannot go out says, beside its method.
@@ -100,6 +110,24 @@ export const DEFAULT_LADDER_NOT_SENT_COPY: Readonly<
   },
 };
 
+// What is said of a custom channel that is turned off, and what an admin's link says.
+export const CHANNEL_TURNED_OFF_COPY: {
+  member: string;
+  admin: string;
+  link: string;
+} = {
+  member: translationKey(
+    "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.",
+  ),
+  admin: translationKey(
+    "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.",
+  ),
+  link: translationKey("Open Admin Dashboard"),
+};
+
+// The Admin Dashboard's Settings > Custom Channels, under ADMIN_DASHBOARD_URL.
+export const ADMIN_CUSTOM_CHANNELS_ROUTE: string = "/settings/custom-channels";
+
 export const STEPS_NOT_SENT_NOW_TEST_ID: string = "paging-ladder-not-sent-now";
 
 // The channels of the answer, in the order Notification Methods lists them.
@@ -153,17 +181,43 @@ export const getChannelsNotSentNow: (
   });
 };
 
-// Whether a step goes out through a channel that can't send right now.
+/*
+ * Whether a step goes out through a channel that can't send right now, or
+ * through `choice`, a custom channel that is turned off.
+ */
 export const isStepNotSentNow: (
   step: { methodColumn: PagingMethodColumn },
   channelsNotSentNow: ReadonlyArray<OnCallPageChannel>,
+  choice?: PagingMethodChoice | undefined,
 ) => boolean = (
   step: { methodColumn: PagingMethodColumn },
   channelsNotSentNow: ReadonlyArray<OnCallPageChannel>,
+  choice?: PagingMethodChoice | undefined,
 ): boolean => {
-  return channelsNotSentNow.includes(
-    getChannelForPagingMethodColumn(step.methodColumn),
+  return (
+    Boolean(choice?.isTurnedOff) ||
+    channelsNotSentNow.includes(
+      getChannelForPagingMethodColumn(step.methodColumn),
+    )
   );
+};
+
+// The custom channels of the steps that are turned off, each once.
+export const getChannelsTurnedOffInSteps: (
+  steps: ReadonlyArray<PagingLadderStep>,
+  methods: ReadonlyArray<PagingMethodChoice>,
+) => Array<PagingMethodChoice> = (
+  steps: ReadonlyArray<PagingLadderStep>,
+  methods: ReadonlyArray<PagingMethodChoice>,
+): Array<PagingMethodChoice> => {
+  return methods.filter((choice: PagingMethodChoice): boolean => {
+    return (
+      Boolean(choice.isTurnedOff) &&
+      steps.some((step: PagingLadderStep): boolean => {
+        return findMethodChoice([choice], step) !== undefined;
+      })
+    );
+  });
 };
 
 /*
@@ -210,6 +264,8 @@ export const NotSentNowMark: FunctionComponent = (): ReactElement => {
 export interface StepsNotSentNowNoticeProps {
   // The channels the steps use that can't send right now (getChannelsNotSentNowInSteps).
   channels: ReadonlyArray<OnCallPageChannel>;
+  // The custom channels the steps use that are turned off (getChannelsTurnedOffInSteps).
+  channelsTurnedOff?: ReadonlyArray<PagingMethodChoice> | undefined;
   // True on the project's Default Ladder for New Members, whose steps are channels (#9473).
   isDefaultLadder?: boolean | undefined;
 }
@@ -277,6 +333,43 @@ export const getStepsNotSentNowLines: (
   return lines;
 };
 
+// One line of the notice, with a master admin's link to where it is fixed.
+const NoticeLine: FunctionComponent<{
+  about: string;
+  sentence: ReactElement;
+  fixUrl: URL;
+  fixWords: string;
+}> = (props: {
+  about: string;
+  sentence: ReactElement;
+  fixUrl: URL;
+  fixWords: string;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <p data-testid={`${STEPS_NOT_SENT_NOW_TEST_ID}-${props.about}`}>
+      {props.sentence}
+      {UserUtil.isMasterAdmin() ? (
+        <>
+          {" "}
+          <a
+            href={props.fixUrl.toString()}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium underline"
+            data-testid={`${STEPS_NOT_SENT_NOW_TEST_ID}-fix`}
+          >
+            {translator.translateText(props.fixWords)}
+          </a>
+        </>
+      ) : (
+        <></>
+      )}
+    </p>
+  );
+};
+
 /*
  * Why the marked steps are not sent, once for the page: a sentence a
  * channel, as Notification Methods says it over that channel's list, and
@@ -290,12 +383,17 @@ export const StepsNotSentNowNotice: FunctionComponent<
     props.channels,
     props.isDefaultLadder,
   );
+  const channelsTurnedOff: ReadonlyArray<PagingMethodChoice> =
+    props.channelsTurnedOff || [];
 
-  if (lines.length === 0) {
+  if (lines.length === 0 && channelsTurnedOff.length === 0) {
     return <></>;
   }
 
-  const isMasterAdmin: boolean = Boolean(UserUtil.isMasterAdmin());
+  // Who reads it: the words for whoever can fix it, or for everybody else.
+  const reader: "admin" | "member" = UserUtil.isMasterAdmin()
+    ? "admin"
+    : "member";
 
   return (
     <Alert
@@ -307,34 +405,33 @@ export const StepsNotSentNowNotice: FunctionComponent<
         <div className="flex flex-col gap-1">
           {lines.map((line: StepsNotSentNowLine) => {
             return (
-              <p
+              <NoticeLine
                 key={line.key}
-                data-testid={`${STEPS_NOT_SENT_NOW_TEST_ID}-${line.key}`}
-              >
-                {translator.translateText(
-                  isMasterAdmin ? line.words.admin : line.words.member,
+                about={line.key}
+                sentence={<>{translator.translateText(line.words[reader])}</>}
+                fixUrl={getServerCannotSendFixUrl(line.fixChannel)}
+                fixWords={SERVER_CANNOT_SEND_FIX_WORDS[line.fixChannel]}
+              />
+            );
+          })}
+          {channelsTurnedOff.map((channel: PagingMethodChoice) => {
+            return (
+              <NoticeLine
+                key={channel.methodId}
+                about="turned-off"
+                sentence={
+                  <TranslatedSentence
+                    template={CHANNEL_TURNED_OFF_COPY[reader]}
+                    slots={{
+                      channel: <IsolatedText text={channel.identifier} />,
+                    }}
+                  />
+                }
+                fixUrl={URL.fromString(ADMIN_DASHBOARD_URL.toString()).addRoute(
+                  ADMIN_CUSTOM_CHANNELS_ROUTE,
                 )}
-                {isMasterAdmin ? (
-                  <>
-                    {" "}
-                    <a
-                      href={getServerCannotSendFixUrl(
-                        line.fixChannel,
-                      ).toString()}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-medium underline"
-                      data-testid={`${STEPS_NOT_SENT_NOW_TEST_ID}-fix`}
-                    >
-                      {translator.translateText(
-                        SERVER_CANNOT_SEND_FIX_WORDS[line.fixChannel],
-                      )}
-                    </a>
-                  </>
-                ) : (
-                  <></>
-                )}
-              </p>
+                fixWords={CHANNEL_TURNED_OFF_COPY.link}
+              />
             );
           })}
         </div>

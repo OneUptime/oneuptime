@@ -70525,5 +70525,7 @@
   "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "출력 메트릭 이름 {{metric}}은(는) 이미 이 프로젝트의 다른 기록 규칙에서 사용하고 있습니다. 두 규칙의 값이 섞이지 않도록 이 규칙에는 다른 출력 메트릭 이름을 지정하세요.",
   "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "여러 기록 규칙이 {{metric}}을(를) 쓰고 있어 모든 차트에서 값이 섞입니다: {{rules}}. 각 규칙에 고유한 출력 메트릭 이름을 지정하세요.",
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "출력 메트릭 이름 {{metric}}은(는) 이미 {{kind}} \"{{rule}}\"에서 사용하고 있습니다. 두 규칙의 값이 섞이지 않도록 이 규칙에는 다른 출력 메트릭 이름을 지정하세요.",
-  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
+  "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "이 서버에서 {{channel}} 채널이 꺼져 있어 해당 단계가 전송되지 않습니다. 서버 관리자에게 켜 달라고 요청하세요.",
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.": "이 서버에서 {{channel}} 채널이 꺼져 있어 해당 단계가 전송되지 않습니다. Admin Dashboard에서 켜세요."
 }

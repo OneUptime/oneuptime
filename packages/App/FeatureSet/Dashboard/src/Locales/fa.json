@@ -70525,5 +70525,7 @@
   "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "قاعده ضبط دیگری در این پروژه از قبل نام متریک خروجی {{metric}} را دارد. برای این قاعده نام متریک خروجی دیگری انتخاب کنید تا مقدارهای دو قاعده با هم مخلوط نشوند.",
   "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "چند قاعده ضبط متریک {{metric}} را می‌نویسند، پس مقدارهای آن‌ها در همه نمودارها با هم مخلوط می‌شوند: {{rules}}. به هر قاعده نام متریک خروجی خودش را بدهید.",
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "{{kind}} «{{rule}}» از قبل نام متریک خروجی {{metric}} را دارد. برای این قاعده نام متریک خروجی دیگری انتخاب کنید تا مقدارهای دو قاعده با هم مخلوط نشوند.",
-  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
+  "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "کانال {{channel}} روی این سرور خاموش است، پس گام‌های آن فرستاده نمی‌شوند. از مدیر سرور بخواهید آن را روشن کند.",
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.": "کانال {{channel}} روی این سرور خاموش است، پس گام‌های آن فرستاده نمی‌شوند. آن را در Admin Dashboard روشن کنید."
 }

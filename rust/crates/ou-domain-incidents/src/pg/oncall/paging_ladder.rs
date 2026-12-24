@@ -239,7 +239,8 @@ impl PgOnCallStore {
 
     /// `steps` with the methods they page: one that names none pages each method of its channel
     /// the person may be paged on, and one of a channel they have none of is left out. Refused
-    /// where a step names a method that is not theirs, or not verified (#16605).
+    /// where a step names a method that is not theirs, or not verified (#16605), or a custom
+    /// channel that is off and not in their rules.
     async fn steps_by_method(
         &self,
         conn: &mut PgConnection,

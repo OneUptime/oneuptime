@@ -70525,5 +70525,7 @@
   "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "आउटपुट मेट्रिक नाम {{metric}} पहले से इस प्रोजेक्ट के एक दूसरे रिकॉर्डिंग नियम के पास है। इस नियम के लिए कोई दूसरा आउटपुट मेट्रिक नाम चुनें, ताकि दोनों नियमों के मान आपस में न मिलें।",
   "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "कई रिकॉर्डिंग नियम {{metric}} लिखते हैं, इसलिए हर चार्ट में उनके मान आपस में मिल जाते हैं: {{rules}}। हर नियम को उसका अपना आउटपुट मेट्रिक नाम दें।",
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "आउटपुट मेट्रिक नाम {{metric}} पहले से {{kind}} \"{{rule}}\" के पास है। इस नियम के लिए कोई दूसरा आउटपुट मेट्रिक नाम चुनें, ताकि दोनों नियमों के मान आपस में न मिलें।",
-  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
+  "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "चैनल {{channel}} इस सर्वर पर बंद है, इसलिए इसके चरण नहीं भेजे जाते। अपने सर्वर एडमिन से इसे चालू करने के लिए कहें।",
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.": "चैनल {{channel}} इस सर्वर पर बंद है, इसलिए इसके चरण नहीं भेजे जाते। इसे Admin Dashboard में चालू करें।"
 }

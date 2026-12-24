@@ -70525,5 +70525,7 @@
   "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Название выходной метрики {{metric}} уже использует другое правило записи этого проекта. Задайте своему правилу другое, чтобы значения двух правил не смешивались.",
   "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Несколько правил записи пишут метрику {{metric}}, поэтому их значения смешиваются на всех графиках: {{rules}}. Задайте каждому правилу своё название выходной метрики.",
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Название выходной метрики {{metric}} уже использует {{kind}} \"{{rule}}\". Задайте своему правилу другое, чтобы значения двух правил не смешивались.",
-  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
+  "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "Канал {{channel}} отключён на этом сервере, поэтому его шаги не отправляются. Попросите администратора сервера включить его.",
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.": "Канал {{channel}} отключён на этом сервере, поэтому его шаги не отправляются. Включите его в Admin Dashboard."
 }

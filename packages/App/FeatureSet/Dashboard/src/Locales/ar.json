@@ -70525,5 +70525,7 @@
   "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "توجد في هذا المشروع قاعدة تسجيل أخرى لها بالفعل اسم مقياس المخرجات {{metric}}. اختر لهذه القاعدة اسمًا آخر لمقياس مخرجاتها كي لا تختلط قيم القاعدتين.",
   "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "تكتب عدة قواعد تسجيل المقياس {{metric}}، فتختلط قيمها في كل المخططات: {{rules}}. اختر لمقياس مخرجات كل قاعدة اسمًا خاصًا به.",
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "{{kind}} «{{rule}}» لها بالفعل اسم مقياس المخرجات {{metric}}. اختر لهذه القاعدة اسمًا آخر لمقياس مخرجاتها كي لا تختلط قيم القاعدتين.",
-  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
+  "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "القناة {{channel}} متوقفة على هذا الخادم، لذا لا تُرسَل خطواتها. اطلب من مسؤول الخادم تفعيلها.",
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.": "القناة {{channel}} متوقفة على هذا الخادم، لذا لا تُرسَل خطواتها. فعِّلها في Admin Dashboard."
 }

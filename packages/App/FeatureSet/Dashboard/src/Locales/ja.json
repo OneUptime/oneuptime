@@ -70525,5 +70525,7 @@
   "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "出力メトリクス名 {{metric}} は、このプロジェクトの別の記録ルールがすでに使っています。2 つのルールの値が混ざらないように、このルールには別の出力メトリクス名を付けてください。",
   "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "複数の記録ルールが {{metric}} を書き込んでいるため、どのチャートでも値が混ざります: {{rules}}。それぞれに固有の出力メトリクス名を付けてください。",
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "出力メトリクス名 {{metric}} は、{{kind}}「{{rule}}」がすでに使っています。2 つのルールの値が混ざらないように、このルールには別の出力メトリクス名を付けてください。",
-  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
+  "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "チャネル「{{channel}}」はこのサーバーでオフになっているため、そのステップは送信されません。サーバー管理者にオンにするよう依頼してください。",
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.": "チャネル「{{channel}}」はこのサーバーでオフになっているため、そのステップは送信されません。Admin Dashboard でオンにしてください。"
 }

@@ -31,6 +31,7 @@ import {
   NotSentNowMark,
   StepsNotSentNowNotice,
   getChannelsNotSentNowInSteps,
+  getChannelsTurnedOffInSteps,
   isStepNotSentNow,
 } from "./StepsNotSentNow";
 import Route from "Common/Types/API/Route";
@@ -457,7 +458,11 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
       step,
     );
     const isPush: boolean = step.methodColumn === "userPushId";
-    const isNotSentNow: boolean = isStepNotSentNow(step, channelsNotSentNow);
+    const isNotSentNow: boolean = isStepNotSentNow(
+      step,
+      channelsNotSentNow,
+      choice,
+    );
     // A number not verified yet says so in its step, sent or not (#12627).
     const isUnverified: boolean = Boolean(choice && !choice.isVerified);
 
@@ -908,6 +913,16 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
       <></>
     );
 
+  // What a card that differs sends besides the steps is marked too.
+  const markedSteps: Array<PagingLadderStep> = [
+    ...draft,
+    ...props.differences.flatMap(
+      (difference: PagingLadderDifference): Array<PagingLadderStep> => {
+        return difference.extra;
+      },
+    ),
+  ];
+
   return (
     <div data-testid="paging-ladder">
       <Card
@@ -919,18 +934,12 @@ const PagingLadderEditor: FunctionComponent<ComponentProps> = (
         <div className="flex flex-col gap-5">
           <StepsNotSentNowNotice
             channels={getChannelsNotSentNowInSteps(
-              [
-                ...draft,
-                // What a card that differs sends besides the steps is marked too.
-                ...props.differences.flatMap(
-                  (
-                    difference: PagingLadderDifference,
-                  ): Array<PagingLadderStep> => {
-                    return difference.extra;
-                  },
-                ),
-              ],
+              markedSteps,
               channelsNotSentNow,
+            )}
+            channelsTurnedOff={getChannelsTurnedOffInSteps(
+              markedSteps,
+              props.methods,
             )}
             isDefaultLadder={props.isDefaultLadder}
           />

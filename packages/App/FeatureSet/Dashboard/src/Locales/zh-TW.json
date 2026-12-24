@@ -70525,5 +70525,7 @@
   "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "此專案中的另一條記錄規則已在使用輸出指標名稱 {{metric}}。請為此規則指定另一個輸出指標名稱，以免兩條規則的數值混在一起。",
   "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "多條記錄規則都寫入 {{metric}}，因此它們的數值會在所有圖表中混在一起：{{rules}}。請為每條規則指定各自的輸出指標名稱。",
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "{{kind}}「{{rule}}」已在使用輸出指標名稱 {{metric}}。請為此規則指定另一個輸出指標名稱，以免兩條規則的數值混在一起。",
-  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
+  "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "管道 {{channel}} 已在此伺服器上關閉，因此其步驟不會被傳送。請聯絡伺服器管理員將其開啟。",
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard.": "管道 {{channel}} 已在此伺服器上關閉，因此其步驟不會被傳送。請在 Admin Dashboard 中將其開啟。"
 }

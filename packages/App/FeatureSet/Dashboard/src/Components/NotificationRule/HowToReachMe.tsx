@@ -13,6 +13,7 @@ import {
   PagingMethodChoice,
   getMemberMethodChoices,
   isPagedMethodChoice,
+  withChannelsOfRules,
 } from "./PagingLadder/PagingLadderMethods";
 import {
   DifferencesList,
@@ -27,6 +28,7 @@ import {
   StepsNotSentNowNotice,
   getChannelsNotSentNow,
   getChannelsNotSentNowInSteps,
+  getChannelsTurnedOffInSteps,
 } from "./PagingLadder/StepsNotSentNow";
 import TestPageCard from "../OnCallTestPage/TestPageCard";
 import VerificationCodeModal from "../NotificationMethods/VerificationCodeModal";
@@ -201,9 +203,12 @@ const HowToReachMe: FunctionComponent<ComponentProps> = (
   );
   const [verifying, setVerifying] = useState<PagingMethodChoice | null>(null);
 
-  const methods: Array<PagingMethodChoice> = isOwn
-    ? ownMethods
-    : getMemberMethodChoices(props.notificationMethods || []);
+  const methods: Array<PagingMethodChoice> = withChannelsOfRules(
+    isOwn
+      ? ownMethods
+      : getMemberMethodChoices(props.notificationMethods || []),
+    data?.channelsOfRules || [],
+  );
 
   /*
    * Reads the rules again. What is on screen stays while it does: only a
@@ -246,6 +251,15 @@ const HowToReachMe: FunctionComponent<ComponentProps> = (
     ? readPagingLadder(data)
     : null;
   const differences: Array<PagingLadderDifference> = reading?.differences || [];
+  // What a card that differs sends besides the steps is marked too.
+  const markedSteps: Array<PagingLadderStep> = [
+    ...(reading?.steps || []),
+    ...differences.flatMap(
+      (difference: PagingLadderDifference): Array<PagingLadderStep> => {
+        return difference.extra;
+      },
+    ),
+  ];
 
   /*
    * The project's default ladder as these steps (#9445): offered beside the
@@ -542,17 +556,12 @@ const HowToReachMe: FunctionComponent<ComponentProps> = (
                 {/* Said once for the page, as on the steps (#9446). */}
                 <StepsNotSentNowNotice
                   channels={getChannelsNotSentNowInSteps(
-                    [
-                      ...reading.steps,
-                      ...reading.differences.flatMap(
-                        (
-                          difference: PagingLadderDifference,
-                        ): Array<PagingLadderStep> => {
-                          return difference.extra;
-                        },
-                      ),
-                    ],
+                    markedSteps,
                     channelsNotSentNow,
+                  )}
+                  channelsTurnedOff={getChannelsTurnedOffInSteps(
+                    markedSteps,
+                    methods,
                   )}
                 />
                 {reading.steps.length > 0 ? (

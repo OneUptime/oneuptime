@@ -5,6 +5,7 @@
 //!   by rule; what people change of their own does not.
 //! - #17466: the default ladder is applied to each person on their own, so one it cannot be
 //!   applied to stops nobody else.
+//! - #20730: a custom channel that is turned off keeps its steps in a ladder that is saved.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -179,6 +180,12 @@ impl World {
     }
 
     async fn post(&self, person: Uuid, path: &str, body: Value) -> TestResult<Value> {
+        let (status, answer) = self.send(person, path, body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(answer)
+    }
+
+    async fn send(&self, person: Uuid, path: &str, body: Value) -> TestResult<(StatusCode, Value)> {
         let session = self.auth.sign_user_jwt(&UserSessionClaims {
             user_id: person.to_string(),
             is_master_admin: false,
@@ -195,9 +202,7 @@ impl World {
         let response = self.app.clone().oneshot(request).await?;
         let status = response.status();
         let answer = response.into_body().collect().await?.to_bytes();
-        let answer = serde_json::from_slice(&answer)?;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        Ok(answer)
+        Ok((status, serde_json::from_slice(&answer)?))
     }
 
     /// `by` saves a ladder of `of`'s but for the cards kept: each step a way to reach them and its
@@ -255,6 +260,22 @@ impl World {
             r#"UPDATE "Project" SET "defaultPagingLadder" =
                  '[{{"channel": "Email", "notifyAfterMinutes": {minutes}}}]'::jsonb
                WHERE "_id" = '{PROJ}'"#
+        ))
+        .await
+    }
+
+    /// Bob is paged by email at once, and after ten minutes through a custom channel that was
+    /// turned off since.
+    async fn page_bob_through_a_channel_that_is_off(&self) -> TestResult {
+        let email = [("Email", BOB_EMAIL, 0)];
+        self.save(BOB, BOB, &email, &[]).await?;
+        self.sql(format!(
+            r#"INSERT INTO "CustomNotificationChannel" ("_id", "version", "name", "secret", "isEnabled")
+               VALUES ('{PAGER}', 1, 'Old pager', 'secret', FALSE);
+               INSERT INTO "UserNotificationRule" ("version", "projectId", "userId", "ruleType",
+                   "incidentSeverityId", "alertSeverityId", "customNotificationChannelId", "notifyAfterMinutes")
+               SELECT 1, "projectId", "userId", "ruleType", "incidentSeverityId", "alertSeverityId", '{PAGER}', 10
+               FROM "UserNotificationRule" WHERE "userId" = '{BOB}'"#
         ))
         .await
     }
@@ -635,24 +656,50 @@ async fn an_administrators_ladder_change_is_told_rule_by_rule_pg() -> TestResult
     Ok(())
 }
 
+/// #20730: turning a custom channel off changes nobody's rules. Whoever has it can save their
+/// ladder and gets the default one, and keeps its step. Whoever has not cannot add it now.
+#[tokio::test]
+async fn a_channel_that_is_off_stays_in_a_saved_ladder_pg() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.page_bob_through_a_channel_that_is_off().await?;
+    let of_the_pager = ids_of(&world.rules(BOB).await?, PAGER);
+    assert_eq!(of_the_pager.len(), CARDS);
+    let pager = ("Custom Channel", PAGER, 10);
+
+    // He gives himself more time for the email.
+    let steps = [("Email", BOB_EMAIL, 5), pager];
+    assert_eq!(world.save(BOB, BOB, &steps, &[]).await?, [0, 6, 0, 6]);
+    assert_eq!(ids_of(&world.rules(BOB).await?, PAGER), of_the_pager);
+
+    world.default_to_email_after(30).await?;
+    let answers = world.answers_to_default(&[BOB]).await?;
+    assert_eq!(answers[0]["outcome"], "Applied", "{answers:?}");
+    assert_eq!(answers[0]["keptChannels"], json!(["Custom Channel"]));
+    assert_eq!(ids_of(&world.rules(BOB).await?, PAGER), of_the_pager);
+
+    let body = json!({ "steps": [{ "methodType": pager.0, "methodId": pager.1, "notifyAfterMinutes": pager.2 }] });
+    let (status, answer) = world.send(CY, "/paging-ladder/apply", body).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(world.rules(CY).await?.is_empty());
+
+    // He can take it out himself, as any step.
+    let email = [("Email", BOB_EMAIL, 30)];
+    assert_eq!(world.save(BOB, BOB, &email, &[]).await?, [0, 0, 6, 6]);
+    Ok(())
+}
+
 /// #17466: an administrator applies the default ladder to many people at a time. Somebody whose
-/// ladder names a custom channel that was switched off since is refused, and those after them get
-/// the ladder all the same.
+/// ladder names a custom channel that is gone since is refused, and those after them get the
+/// ladder all the same.
 #[tokio::test]
 async fn a_member_the_default_is_refused_for_stops_nobody_else_pg() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
-    let email = [("Email", BOB_EMAIL, 0)];
-    world.save(BOB, BOB, &email, &[]).await?;
+    world.page_bob_through_a_channel_that_is_off().await?;
     world
         .sql(format!(
             r#"INSERT INTO "UserEmail" ("_id", "version", "projectId", "userId", "email", "isVerified", "verificationCode")
                VALUES ('{ADA_EMAIL}', 1, '{PROJ}', '{ADA}', 'ada@example.com', TRUE, '000000');
-               INSERT INTO "CustomNotificationChannel" ("_id", "version", "name", "secret", "isEnabled")
-               VALUES ('{PAGER}', 1, 'Old pager', 'secret', FALSE);
-               INSERT INTO "UserNotificationRule" ("version", "projectId", "userId", "ruleType",
-                   "incidentSeverityId", "alertSeverityId", "customNotificationChannelId", "notifyAfterMinutes")
-               SELECT 1, "projectId", "userId", "ruleType", "incidentSeverityId", "alertSeverityId", '{PAGER}', 10
-               FROM "UserNotificationRule" WHERE "userId" = '{BOB}'"#
+               UPDATE "CustomNotificationChannel" SET "deletedAt" = now()"#
         ))
         .await?;
     world.default_to_email_after(30).await?;
