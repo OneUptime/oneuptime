@@ -22,7 +22,7 @@ use crate::cloud_marketplace_adapters::{
 };
 use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
 use crate::marketplace::verify_vercel_webhook_signature;
-use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
+use crate::marketplace_api::{iso_millis, marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::marketplace_clients::{
     OidcJwtVerifier, OidcVerifyError, VERCEL_MARKETPLACE_ISSUER, VERCEL_MARKETPLACE_JWKS_URL,
 };
@@ -33,8 +33,8 @@ use crate::plan_change_notices::SubscriptionNotices;
 use crate::server::is_billing_enabled;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_billing::{
-    find_vercel_plan, said, sellable_plans, vercel_plan_id, VercelBilling, VercelInstallation,
-    INSTALLATION_ACTIVE,
+    change_ingestion_key, find_vercel_plan, said, sellable_plans, vercel_plan_id, VercelBilling,
+    VercelInstallation, INGESTION_KEYS, INSTALLATION_ACTIVE,
 };
 use crate::vercel_marketplace_monitors::{VercelMonitors, MONITOR_PRODUCTION_DOMAINS};
 use axum::body::Bytes;
@@ -58,8 +58,8 @@ use ou_db_pg::{
 use ou_domain_core::billing_projects::{PlanChanged, ProjectBillingHooks};
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_notifications::email_address::is_valid_email_address;
+use ou_telemetry::ingestion_keys::KeySecrets;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -907,6 +907,7 @@ impl VercelProvider {
                     .subscription_changed(&self.pool, project_id, &[])
                     .await;
                 self.new_projects.complete(project_id, owner).await;
+                self.tell_of_new_key(key).await;
                 tracing::info!("Vercel installation {installation_id} provisioned resource {resource_id} as project {project_id}.");
                 resource_id
             }
@@ -1093,7 +1094,9 @@ impl VercelProvider {
         Ok((id, email))
     }
 
-    /// A new ingestion key for the resource (`createKey`).
+    /// A new ingestion key for the resource (`createKey`), stored as every ingestion key is, so
+    /// the ingest finds it by what the Vercel projects send. Written into `database`, which may
+    /// be the resource's own transaction; [`Self::tell_of_new_key`] tells of it afterwards.
     async fn insert_ingestion_key(
         &self,
         database: impl sqlx::PgExecutor<'_>,
@@ -1102,21 +1105,31 @@ impl VercelProvider {
         created_by: Option<Uuid>,
     ) -> Result<Uuid, sqlx::Error> {
         let id = Uuid::new_v4();
-        let secret = Uuid::new_v4().to_string();
+        let secrets = KeySecrets::new(self.encryption_secret.as_str(), None);
+        let (secret, lookup_hash) = secrets.stored(&Uuid::new_v4().to_string());
         sqlx::query(
             r#"INSERT INTO "TelemetryIngestionKey" (_id, version, "projectId", name, description,
-                   "createdByUserId", "secretKey", "secretKeyHash", "keyType")
-               VALUES ($1, 1, $2, 'Vercel', $3, $4, $5, $6, 'Server')"#,
+                   "createdByUserId", "createdByActorType", "secretKey", "secretKeyHash", "keyType")
+               VALUES ($1, 1, $2, 'Vercel', $3, $4,
+                   CASE WHEN $4::uuid IS NULL THEN 'System' ELSE 'User' END, $5, $6, 'Server')"#,
         )
         .bind(id)
         .bind(project_id)
         .bind(format!("Made for the Vercel resource {resource_name}. The Vercel projects connected to it send their traces with it (OTEL_EXPORTER_OTLP_HEADERS), and their log and trace drains too."))
         .bind(created_by)
-        .bind(ou_crypto::encrypt(&secret, &self.encryption_secret))
-        .bind(hex::encode(Sha256::digest(secret.as_bytes())))
+        .bind(secret)
+        .bind(lookup_hash)
         .execute(database)
         .await?;
         Ok(id)
+    }
+
+    /// The project's audit log hears of a key made for a resource, and so do the pages open on
+    /// its keys, as of one made in the Dashboard.
+    async fn tell_of_new_key(&self, key: Uuid) {
+        if let Some(records) = &self.records {
+            records.announce_insert(INGESTION_KEYS, &[key]).await;
+        }
     }
 
     /// The environment variables of the Vercel projects connected to the resource
@@ -1306,7 +1319,8 @@ impl VercelProvider {
 
     /// `POST .../resources/{resourceId}/secrets/rotate` (`rotateSecrets`): new secrets at once.
     /// The old key keeps working for as many hours as Vercel asks, so deployments built with it
-    /// keep sending until they are deployed again.
+    /// keep sending until they are deployed again. It is seen to before the resource names the
+    /// new one: a call that failed half way, sent again, still knows which key to stop.
     async fn rotate_secrets(
         &self,
         caller: &VercelCaller,
@@ -1326,25 +1340,23 @@ impl VercelProvider {
         let key = self
             .insert_ingestion_key(&self.pool, project_id, &details.name, None)
             .await?;
+        self.tell_of_new_key(key).await;
         let old = details.telemetry_ingestion_key_id.replace(key.to_string());
+        if let Some(old) = old.and_then(|old| Uuid::parse_str(&old).ok()) {
+            let hours = body["delayOldSecretsExpirationHours"]
+                .as_f64()
+                .unwrap_or_default()
+                .clamp(0.0, MAX_OLD_KEY_HOURS);
+            let kept_for = ChronoDuration::seconds((hours * 3600.0).round() as i64);
+            // No key is given an expiry that has passed: one kept for no time is turned off.
+            let (column, value) = if kept_for > ChronoDuration::zero() {
+                ("expiresAt", json!(iso_millis(Utc::now() + kept_for)))
+            } else {
+                ("isEnabled", json!(false))
+            };
+            change_ingestion_key(&self.new_projects.records, old, column, value).await?;
+        }
         self.save(&purchase, &details, None).await?;
-        let hours = body["delayOldSecretsExpirationHours"]
-            .as_f64()
-            .unwrap_or_default()
-            .clamp(0.0, MAX_OLD_KEY_HOURS);
-        let expires_at = (hours > 0.0)
-            .then(|| Utc::now() + ChronoDuration::seconds((hours * 3600.0).round() as i64));
-        sqlx::query(
-            r#"UPDATE "TelemetryIngestionKey"
-               SET "expiresAt" = COALESCE($2, "expiresAt"),
-                   "isEnabled" = "isEnabled" AND $2::timestamptz IS NOT NULL,
-                   "updatedAt" = NOW(), version = version + 1
-               WHERE _id::text = $1"#,
-        )
-        .bind(old)
-        .bind(expires_at)
-        .execute(&self.pool)
-        .await?;
         let rotated = self.resource(installation, resource).await?;
         Ok(json!({ "sync": true, "secrets": self.secrets(&rotated).await? }))
     }
@@ -1444,7 +1456,8 @@ async fn uninstall(provider: &Arc<VercelProvider>, installation: &str) -> Result
     let Some(found) = billing.find_installation(installation).await? else {
         return Ok(true);
     };
-    let is_done = billing.request_deletion(&found).await?;
+    let records = &provider.new_projects.records;
+    let is_done = billing.request_deletion(records, &found).await?;
     if !is_done {
         let provider = Arc::clone(provider);
         // Vercel is answered now.

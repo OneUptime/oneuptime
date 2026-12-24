@@ -59,7 +59,10 @@ pub(super) const RUNNER_JOB_CLAIMED_UNLEASED_GRACE_MINUTES: i64 = 10;
 pub(super) const EXPIRED_CERT_GRACE_DAYS: i64 = 30;
 pub(super) const EXPIRED_CERT_MAX_PER_RUN: i64 = 100;
 pub(super) const PROTECTED_AT_REST_MARKER: &str = "ProtectPresentedKeysAtRest";
-pub(super) const REPAIR_LOOKUP_HASHES_MARKER: &str = "RepairPresentedKeyLookupHashes";
+/// The mark that every lookup hash was checked. They are checked once more where an earlier check
+/// left its own (`RepairPresentedKeyLookupHashes`): keys made for Vercel resources since then may
+/// be stored under a hash that nothing is looked up by.
+pub(super) const REPAIR_LOOKUP_HASHES_MARKER: &str = "RepairPresentedKeyLookupHashesAgain";
 pub(super) const STORED_HASH_PREFIX: &str = "sha256$";
 pub(super) const STORED_HASH_SQL_PATTERN: &str = "^sha256\\$[0-9a-f]{64}$";
 pub(super) const RUNBOOK_STEP_INTERRUPTED_MESSAGE: &str = "This step stopped being tracked because the server running it restarted or stopped responding. It may have partially run — check the target system before running this runbook again.";

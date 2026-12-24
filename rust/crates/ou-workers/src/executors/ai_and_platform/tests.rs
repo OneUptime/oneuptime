@@ -749,6 +749,40 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
     Ok(())
 }
 
+/// A key stored under a hash nothing looks it up by is found again after the update, also where
+/// every hash had been checked before it was made: they are checked once more, and only once.
+#[tokio::test]
+async fn a_key_made_after_the_hashes_were_checked_is_found_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = insert_project(&pool, "Shop", false, false)
+        .await?
+        .to_string();
+    let (secret, key) = ("the server's secret", Uuid::new_v4().to_string());
+    let made_for_vercel = json!({
+        "name": "Vercel",
+        "secretKey": encrypt(&key, secret),
+        "secretKeyHash": sha256_hex(&key),
+        "keyType": "Server",
+        "allowedOrigins": []
+    });
+    seed_row(&pool, &project, "TelemetryIngestionKey", made_for_vercel).await?;
+    for marker in [PROTECTED_AT_REST_MARKER, "RepairPresentedKeyLookupHashes"] {
+        record_data_migration_marker(&pool, marker).await?;
+    }
+    let env = ou_config::EnvSource::from_pairs([("ENCRYPTION_SECRET", secret)]);
+    let deps = test_deps(&pool).with_env(env);
+    for repaired in [1, 0] {
+        let written = protect_presented_keys_at_rest(&deps, &JobDeadline::none()).await?;
+        assert_eq!(written, repaired);
+        let hash: String =
+            sqlx::query_scalar(r#"SELECT "secretKeyHash" FROM "TelemetryIngestionKey""#)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(hash, legacy_hash_bare(&key, secret));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -810,7 +844,7 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
     )?;
     let _ = (plaintext_tik, blank_tik);
 
-    // Seed ProtectPresentedKeysAtRest marker only (not RepairPresentedKeyLookupHashes)
+    // Seed ProtectPresentedKeysAtRest marker only (not REPAIR_LOOKUP_HASHES_MARKER)
     record_data_migration_marker(&pool, PROTECTED_AT_REST_MARKER).await?;
 
     let mut rot_env = ou_config::EnvSource::new();
