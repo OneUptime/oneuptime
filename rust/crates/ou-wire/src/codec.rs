@@ -1,6 +1,7 @@
 //! Full 56-variant OneUptime wire protocol codec matching
 //! `packages/Common/Types/JSONFunctions.ts`.
 
+use crate::held_bytes::HELD_IN;
 use crate::numbers::whole_number;
 use crate::object_type::ObjectType;
 use crate::sanitize::is_wire_key_kept;
@@ -392,6 +393,12 @@ fn decode_tagged(obj_type: ObjectType, map: &Map<String, Value>) -> Result<WireV
                 return Err(WireError::InvalidPayload {
                     object_type: "Buffer",
                     reason: "expected value.type == 'Buffer'".to_string(),
+                });
+            }
+            if inner.get(HELD_IN).is_some_and(Value::is_string) {
+                return Ok(WireValue::TaggedStructured {
+                    object_type: obj_type,
+                    raw: map.clone(),
                 });
             }
             let data = inner.get("data").and_then(Value::as_array).ok_or_else(|| {
