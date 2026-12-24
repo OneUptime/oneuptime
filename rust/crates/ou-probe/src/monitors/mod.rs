@@ -1,5 +1,6 @@
 //! Unified monitor execution engines for `ou-probe`.
 
+pub(crate) mod answers_memory;
 pub(crate) mod cadence;
 pub(crate) mod check_budget;
 pub mod custom_code;
@@ -115,6 +116,11 @@ const CHECK_NOT_READ: &str = "The probe could not read the answer to this check.
 /// nothing.
 const PROBE_OFFLINE: &str = "This probe cannot reach the internet at the moment, so it could not \
                              check this. Pick another probe, then test again.";
+
+/// What a monitor's test says when the answers to other checks hold the memory for the answer, of
+/// which a scheduled check says nothing.
+const NO_MEMORY_LEFT: &str = "This probe had no memory left to read the answer, because it is \
+                              reading many large ones right now. Test again in a moment.";
 
 /// What a path trace says that the probe's own code failed in.
 const PATH_NOT_READ: &str = "The probe could not read the network path to this host.";
@@ -782,6 +788,7 @@ impl MonitorExecutor {
             // In a scheduled check, what the step checks: a failure of a public address may
             // be held while a self-hosted probe has lost the internet access it had.
             probe_egress::start_step(|| CheckTarget::of(&monitor.id, monitor_type, step));
+            answers_memory::start_step();
             let started = Instant::now();
             let meta = monitor.step(&step_id, probe_id, limit);
             // An error in the code of one check fails that check, and ends no other.
@@ -804,10 +811,24 @@ impl MonitorExecutor {
                     self.step_not_ended(meta, step, limit).await
                 }
             };
-            // A scheduled check says nothing while this probe is itself offline. Whoever waits for
-            // a test is told.
-            results
-                .extend(result.or_else(|| is_test.then(|| failed_step(meta, step, PROBE_OFFLINE))));
+            // A scheduled check says nothing while this probe is itself offline, or when it had no
+            // memory for the answer. Whoever waits for a test is told.
+            let is_short = answers_memory::is_short();
+            if is_short {
+                tracing::warn!(
+                    "Monitor {} ({monitor_type}): the answer was not read, because the answers to \
+                     other checks hold the probe's memory. The monitor is checked again at its \
+                     next time.",
+                    monitor.id,
+                );
+            }
+            let not_said = if is_short {
+                NO_MEMORY_LEFT
+            } else {
+                PROBE_OFFLINE
+            };
+            let result = result.filter(|_| !is_short);
+            results.extend(result.or_else(|| is_test.then(|| failed_step(meta, step, not_said))));
             if !has_ended && !is_test {
                 break;
             }
@@ -1774,6 +1795,7 @@ mod tests {
     use axum::{Json, Router};
     use ou_config::EnvSource;
     use ou_http_kit::AllowlistEntry;
+    use ou_runtime::shared_memory::SharedMemory;
     use parking_lot::Mutex;
     use rustls::crypto::aws_lc_rs;
     use rustls::ServerConfig;
@@ -3125,6 +3147,43 @@ mod tests {
         let tested = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
         assert_eq!(tested.len(), 1);
         assert_eq!(tested[0].is_online, Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_check_without_memory_for_its_answer_says_nothing_and_a_test_says_why() -> TestResult
+    {
+        let answer = || async { "x".repeat(3 * 1024 * 1024) };
+        let address = serve(Router::new().route("/", get(answer))).await?;
+        let monitor = json!({
+            "_id": "mon-large",
+            "monitorType": "Website",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": {
+                    "id": "step-1",
+                    "monitorDestination": format!("http://{address}/"),
+                    "useHeadRequest": false,
+                } },
+            ] },
+        });
+        let exec = executor()?;
+        let time = Duration::from_secs(2);
+        for (limit, said) in [
+            (CheckLimit::starting_now(time), None),
+            (CheckLimit::of_a_test(time), Some(NO_MEMORY_LEFT)),
+        ] {
+            // The answers to other checks hold all that is shared.
+            let all: &SharedMemory = Box::leak(Box::new(SharedMemory::of_megabytes(1, 4)));
+            let mut others = [all.share(), all.share()];
+            for other in &mut others {
+                other.hold_at_least(5 * 1024 * 1024)?;
+            }
+            let steps = exec.execute_monitor_within(Some(limit), &monitor, "probe-1");
+            let steps = check_budget::run(Some(time), Box::pin(steps));
+            let results = answers_memory::counted_in(all, steps).await;
+            let why = results.first().map(|result| result.failure_cause.as_str());
+            assert_eq!(why, said);
+        }
         Ok(())
     }
 

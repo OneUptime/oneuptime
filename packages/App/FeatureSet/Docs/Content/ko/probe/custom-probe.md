@@ -598,10 +598,10 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_HOST_IP_ADDRESSES` | 없음 | 호스트 네트워크를 쓰지 않는 프로브를 위한 호스트의 IP 주소로, 쉼표로 구분합니다. 체크인할 때마다 프로브 자신의 주소와 함께 나열됩니다. [프로브 실행](#프로브-실행)을 참조하세요. |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | 프로브가 OneUptime으로 보내는 단일 배치 요청에 묶는 최대 점검 결과 수, 1에서 200까지. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 프로브가 부분 배치를 전송하기 전에 기다리는 최대 시간(밀리초), 0에서 10000까지. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 점검 결과의 최대 수, 1에서 50000까지. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 점검 결과의 최대 수, 1에서 50000까지. 모두 합쳐 최대 256 MB를 차지합니다. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 프로브가 OneUptime으로 보내는 단일 배치 요청에 묶는 최대 네트워크 장치 폴링 결과 수, 1에서 100까지. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 프로브가 네트워크 장치 폴링 결과의 부분 배치를 전송하기 전에 기다리는 최대 시간(밀리초), 0에서 10000까지. |
-| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 네트워크 장치 폴링 결과의 최대 수, 1에서 20000까지. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 네트워크 장치 폴링 결과의 최대 수, 1에서 20000까지. 모두 합쳐 최대 256 MB를 차지합니다. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | `false`로 설정하면 프로브가 기록하는 경고와 오류, OneUptime에 연결하지 못한 시각, 시작 설정을 체크인할 때 하나도 보내지 않으며, 이것들은 프로브 자체 로그에만 남습니다. [체크인할 때 프로브가 보내는 것](#체크인할-때-프로브가-보내는-것)을 참조하세요. |
 
 For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.

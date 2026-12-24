@@ -598,10 +598,10 @@ De limieten waarbinnen een synthetische monitor draait (hoeveel tegelijk, hun ge
 | `PROBE_HOST_IP_ADDRESSES` | geen | De IP-adressen van de host, gescheiden door komma's, voor een sonde zonder hostnetwerk: bij elke melding naast die van de sonde opgesomd. Zie [De sonde starten](#de-sonde-starten). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Maximaal aantal controleresultaten dat de sonde groepeert in één batchverzoek naar OneUptime, van 1 tot 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale wachttijd in milliseconden voordat de sonde een onvolledige batch verstuurt, van 0 tot 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximaal aantal niet-verzonden controleresultaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 50000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximaal aantal niet-verzonden controleresultaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 50000. Samen nemen ze hooguit 256 MB in. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximaal aantal pollingresultaten van netwerkapparaten dat de sonde groepeert in één batchverzoek naar OneUptime, van 1 tot 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximale wachttijd in milliseconden voordat de sonde een onvolledige batch resultaten van netwerkapparaten verstuurt, van 0 tot 10000. |
-| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximaal aantal niet-verzonden pollingresultaten van netwerkapparaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 20000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximaal aantal niet-verzonden pollingresultaten van netwerkapparaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 20000. Samen nemen ze hooguit 256 MB in. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | Zet op `false` om de waarschuwingen en fouten die de sonde logt, de keren dat ze OneUptime niet kon bereiken en haar opstartinstellingen niet mee te sturen wanneer ze zich meldt: ze blijven in haar eigen log. Zie [Wat een sonde stuurt wanneer ze zich meldt](#wat-een-sonde-stuurt-wanneer-ze-zich-meldt). |
 
 For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
