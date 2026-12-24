@@ -16,9 +16,6 @@ use ou_db_ch::{ParamOptions, Statement};
 use ou_db_pg::{ParamBinder, SqlParam};
 use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
-use sqlx::postgres::PgArguments;
-use sqlx::query::Query;
-use sqlx::Postgres;
 
 /// `splitAllowedValues`: a rule's allowed values apart - the exact ones in lower case, the
 /// patterns as LIKEs.
@@ -128,29 +125,6 @@ pub fn resource_all_tags_condition(
         .map(|rule| resource_tag_condition(rule, params, tags_column))
         .collect();
     format!("({})", conditions.join(" AND "))
-}
-
-/// The parameters bound to a query built here: text, uuids and lists of text.
-pub fn bind<'q>(
-    mut query: Query<'q, Postgres, PgArguments>,
-    params: &'q [SqlParam],
-) -> Query<'q, Postgres, PgArguments> {
-    for param in params {
-        query = match param {
-            SqlParam::Text(text) => query.bind(text),
-            SqlParam::Uuid(id) => query.bind(*id),
-            SqlParam::TextArray(texts) => query.bind(texts),
-            SqlParam::UuidArray(ids) => query.bind(ids),
-            SqlParam::I64(number) => query.bind(*number),
-            SqlParam::Bool(flag) => query.bind(*flag),
-            SqlParam::F64(number) => query.bind(*number),
-            SqlParam::Timestamp(at) => query.bind(*at),
-            SqlParam::Json(value) => query.bind(sqlx::types::Json(value)),
-            SqlParam::Bytes(bytes) => query.bind(bytes),
-            SqlParam::Null => query.bind(None::<String>),
-        };
-    }
-    query
 }
 
 #[cfg(test)]

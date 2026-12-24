@@ -61,6 +61,7 @@ pub mod session;
 pub mod session_audit;
 pub mod sql_guard;
 pub mod sql_script;
+pub mod stored_boolean;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -174,15 +175,16 @@ pub use read_replica::{
 };
 pub use rehash_on_use::RehashOnUse;
 pub use service::{
-    can_emit_workflow_for_record, compile_list_lock, compile_list_write, compute_move_in_list,
-    parse_list_changes, AuditEmitter, AuditEvent, AuditUpdate, CountByGroupExecRequest,
-    CountByGroupResult, CountByGroupRow, CountExecRequest, CountResult, CreateResult,
-    DeleteExecRequest, FindExecRequest, FindResult, InsertExecRequest, ListChange, ListChanges,
-    ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters, MoveInListResult,
-    MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
-    PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, RealtimeEvent,
-    RealtimeEventEmitter, RealtimeWriteDecision, SignInSettingsClearedAudit, Slug, SqlxPgExecutor,
-    UpdateExecRequest, WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
+    bind_sqlx_params, can_emit_workflow_for_record, compile_list_lock, compile_list_write,
+    compute_move_in_list, parse_list_changes, AuditEmitter, AuditEvent, AuditUpdate,
+    CountByGroupExecRequest, CountByGroupResult, CountByGroupRow, CountExecRequest, CountResult,
+    CreateResult, DeleteExecRequest, FindExecRequest, FindResult, InsertExecRequest, ListChange,
+    ListChanges, ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters,
+    MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks,
+    PgRow, PgService, PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter,
+    RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision, SignInSettingsClearedAudit, Slug,
+    SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    SLUG_SUFFIX_LENGTH,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use service::{

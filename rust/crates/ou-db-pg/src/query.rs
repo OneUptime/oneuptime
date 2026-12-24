@@ -88,8 +88,12 @@ pub enum SqlParam {
     TextArray(Vec<String>),
     /// `UUID[]`.
     UuidArray(Vec<Uuid>),
-    /// Explicit SQL `NULL`.
+    /// Explicit SQL `NULL`, whose type PostgreSQL reads from where it stands.
     Null,
+    /// `NULL` of a whole number, typed as [`Self::I64`] is. A connection keeps each statement with
+    /// the types it first ran with, and a `NULL` PostgreSQL read as an `integer` would leave the
+    /// next number, which comes as a `bigint`, one the statement cannot read.
+    NullI64,
 }
 
 /// Fully compiled PostgreSQL statement with strictly positional `$1..$N` parameters.
@@ -1415,6 +1419,9 @@ mod tests {
             (json!("TRUE"), Some(true)),
             (json!("1"), Some(true)),
             (json!(1), Some(true)),
+            (json!("on"), Some(true)),
+            (json!("t"), Some(true)),
+            (json!("off"), Some(false)),
             (json!(null), None),
             (json!("maybe"), None),
             (json!(2), None),
@@ -2765,7 +2772,7 @@ mod tests {
             vec![
                 SqlParam::Text("2.5".to_string()),
                 SqlParam::Json(json!({"a": [1]})),
-                SqlParam::Null,
+                SqlParam::NullI64,
                 SqlParam::Null,
                 SqlParam::Text("99.93055555555556".to_string()),
             ]

@@ -12,6 +12,7 @@
 //!
 //! The list and its words are Common's; `RustAlwaysAskGuard.test.ts` fails when they differ.
 
+use ou_db_pg::stored_boolean::to_stored_boolean;
 use serde_json::{Map, Value};
 
 use crate::catalog::McpOperation;
@@ -681,24 +682,9 @@ fn sets_issue_status(written: &Columns, status: &str) -> bool {
         .is_some_and(|text| text.trim().to_lowercase() == status)
 }
 
-/// Whether a write turns this switch on, as Postgres reads the value (`toStoredBoolean`): `true`,
-/// the number 1, or text its boolean input takes for true, in any case and with C's white space
-/// around it.
+/// Whether a write turns this switch on, as it is stored.
 fn turns_on(written: &Columns, column: &str) -> bool {
-    match written.get(column) {
-        Some(Value::Bool(on)) => *on,
-        Some(Value::Number(number)) => number.as_f64() == Some(1.0),
-        Some(Value::String(text)) => {
-            let word = text
-                .trim_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r'])
-                .to_lowercase();
-            matches!(
-                word.as_str(),
-                "t" | "tr" | "tru" | "true" | "y" | "ye" | "yes" | "on" | "1"
-            )
-        }
-        _ => false,
-    }
+    to_stored_boolean(written.get(column)) == Some(true)
 }
 
 /// Whether an update of a rule saves it anew: it writes what the rule says (`savesRuleTerms`).

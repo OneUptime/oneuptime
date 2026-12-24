@@ -229,7 +229,8 @@ async fn a_connection_is_saved_as_its_product_takes_it() -> TestResult {
         (with("provider", json!("carrier-pigeon")), "Provider must be one of the supported security event connectors."),
         (with("pollIntervalInMinutes", json!(0)), "Poll interval must be a whole number of minutes between 1 and 1440."),
         (with("pollIntervalInMinutes", json!(2.5)), "Poll interval must be a whole number of minutes between 1 and 1440."),
-        (with("alertingOnly", json!("yes")), ALERTING_ONLY_REFUSED),
+        (with("alertingOnly", json!(null)), ALERTING_ONLY_REFUSED),
+        (with("alertingOnly", json!("some")), "alertingOnly must be true or false."),
         (with("config", json!("[1]")), "Configuration must be a JSON object."),
         (falcon(project, json!({ "clientId": CLIENT_ID, "cloud": "us-1" }), json!({})), "Client secret is required for CrowdStrike Falcon."),
         (falcon(project, json!({ "clientId": CLIENT_ID, "cloud": "mars-1" }), json!({ "clientSecret": "s" })), "Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1."),
@@ -316,7 +317,7 @@ async fn an_edit_merges_credentials_holds_the_product_and_one_connection_at_a_ti
             json!({ "pollIntervalInMinutes": 1441 }),
             "Poll interval must be a whole number of minutes between 1 and 1440.",
         ),
-        (json!({ "alertingOnly": "no" }), ALERTING_ONLY_REFUSED),
+        (json!({ "alertingOnly": null }), ALERTING_ONLY_REFUSED),
         (
             json!({ "config": { "clientId": CLIENT_ID, "cloud": "nowhere" } }),
             "Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.",

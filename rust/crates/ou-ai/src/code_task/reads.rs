@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use ou_db_pg::{DbError, InteractionProps, ParamBinder, SqlParam};
+use ou_db_pg::{bind_sqlx_params, DbError, InteractionProps, ParamBinder, SqlParam};
 use serde_json::Value;
 use sqlx::postgres::PgRow as SqlRow;
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -112,23 +112,10 @@ pub(crate) async fn fetch(
     sql: String,
     params: Vec<SqlParam>,
 ) -> Result<Vec<SqlRow>, DbError> {
-    let mut query = sqlx::query(AssertSqlSafe(sql));
-    for param in params {
-        query = match param {
-            SqlParam::Text(value) => query.bind(value),
-            SqlParam::Uuid(value) => query.bind(value),
-            SqlParam::Bool(value) => query.bind(value),
-            SqlParam::I64(value) => query.bind(value),
-            SqlParam::F64(value) => query.bind(value),
-            SqlParam::Json(value) => query.bind(sqlx::types::Json(value)),
-            SqlParam::Bytes(value) => query.bind(value),
-            SqlParam::Timestamp(value) => query.bind(value),
-            SqlParam::TextArray(value) => query.bind(value),
-            SqlParam::UuidArray(value) => query.bind(value),
-            SqlParam::Null => query.bind(Option::<String>::None),
-        };
-    }
-    query.fetch_all(pool).await.map_err(failed)
+    bind_sqlx_params(sqlx::query(AssertSqlSafe(sql)), &params)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)
 }
 
 /// The turns `sql` reads.

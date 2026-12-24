@@ -14,7 +14,7 @@
 //!   again as the reader so no name they may not read is shown.
 
 use super::conditions::{
-    bind, cost_all_tags_condition, cost_tag_condition, resource_all_tags_condition,
+    cost_all_tags_condition, cost_tag_condition, resource_all_tags_condition,
     resource_tag_condition,
 };
 use super::rules::{rules_for_account, Rule};
@@ -28,7 +28,9 @@ use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, ClickHouseError, ParamOptions,
     QuerySettings, Statement, TimeoutOverflowMode,
 };
-use ou_db_pg::{find_table, DbError, InteractionProps, ParamBinder, PgService, SqlParam};
+use ou_db_pg::{
+    bind_sqlx_params, find_table, DbError, InteractionProps, ParamBinder, PgService, SqlParam,
+};
 use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
 use serde::{Serialize, Serializer};
@@ -696,7 +698,7 @@ pub async fn count_resources(
     rules: &[Rule],
 ) -> Result<BTreeMap<String, ResourceCount>, sqlx::Error> {
     let (sql, params) = resource_count_sql(project_id, accounts, rules);
-    let rows = bind(sqlx::query(sqlx::AssertSqlSafe(sql)), &params)
+    let rows = bind_sqlx_params(sqlx::query(sqlx::AssertSqlSafe(sql)), &params)
         .fetch_all(pool)
         .await?;
     let mut counts = BTreeMap::new();
@@ -1159,7 +1161,7 @@ async fn read_untagged(
     let count = counted_untagged as u64;
     let keys: Vec<AccountKey> = accounts.iter().map(AccountRow::key).collect();
     let (sql, params) = untagged_sql(project_id, &keys, rules, UNTAGGED_PRICED);
-    let rows = bind(sqlx::query(sqlx::AssertSqlSafe(sql)), &params)
+    let rows = bind_sqlx_params(sqlx::query(sqlx::AssertSqlSafe(sql)), &params)
         .fetch_all(pool)
         .await?;
     if rows.is_empty() {
