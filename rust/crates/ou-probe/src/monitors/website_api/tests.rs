@@ -154,7 +154,10 @@ async fn website_and_api_monitors_redirects_totp_redaction_and_ssrf(
     loop_cfg.max_redirects = 2;
     let loop_res = execute_http_monitor(&loop_cfg).await;
     assert!(!loop_res.is_online);
-    assert!(loop_res.failure_cause.contains("maximum redirect"));
+    assert_eq!(
+        loop_res.failure_cause,
+        "Monitor target exceeded 2 redirects."
+    );
 
     // Timeout reports is_timeout = true: the kernel accepts the connection into
     // the listen backlog, but nothing ever answers.
@@ -175,7 +178,10 @@ async fn website_and_api_monitors_redirects_totp_redaction_and_ssrf(
     tiny_cap.max_response_bytes = 2;
     let cap_res = execute_http_monitor(&tiny_cap).await;
     assert!(!cap_res.is_online);
-    assert!(cap_res.failure_cause.contains("limit"));
+    assert_eq!(
+        cap_res.failure_cause,
+        "Remote response exceeded the allowed size."
+    );
 
     // Invalid URL, DNS failure (opaque & detailed), connection refused with retry, bad TOTP
     let bad_url = execute_http_monitor(&HttpMonitorRequestConfig::website(
@@ -286,7 +292,10 @@ async fn website_and_api_monitors_redirects_totp_redaction_and_ssrf(
     chunked_cap.max_response_bytes = 5;
     let chunked_res = execute_http_monitor(&chunked_cap).await;
     assert!(!chunked_res.is_online);
-    assert!(chunked_res.failure_cause.contains("limit"));
+    assert_eq!(
+        chunked_res.failure_cause,
+        "Remote response exceeded the allowed size."
+    );
 
     let dns_detailed = execute_http_monitor(&HttpMonitorRequestConfig::website(
         "http://nonexistent.invalid.test./",
@@ -576,13 +585,13 @@ async fn an_unparseable_redirect_location_fails_the_attempt(
     ))
     .await;
     assert!(!res.is_online);
-    assert!(
-        res.failure_cause
-            .starts_with("invalid redirect Location 'http://[::1'"),
-        "{}",
-        res.failure_cause
+    assert_eq!(
+        res.failure_cause,
+        "Monitor target returned an invalid redirect URL."
     );
     let details = res.request_failed_details.ok_or("missing details")?;
+    let raw = details.raw_error_message.ok_or("missing raw message")?;
+    assert!(raw.ends_with(": http://[::1"), "{raw}");
     assert_eq!(details.error_code.as_deref(), Some("INVALID_REDIRECT"));
     assert_eq!(details.failed_phase, RequestFailedPhase::ServerResponse);
     Ok(())
@@ -883,7 +892,7 @@ async fn checks_of_hosts_no_proxy_names_go_directly() -> Result<(), crate::test_
 }
 
 #[tokio::test]
-async fn a_body_cut_short_is_reported_as_a_network_error(
+async fn a_body_cut_short_is_reported_as_a_closed_connection(
 ) -> Result<(), crate::test_support::BoxError> {
     let (addr, server) =
         serve_raw_http(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\npartial").await?;
@@ -896,9 +905,13 @@ async fn a_body_cut_short_is_reported_as_a_network_error(
     .await;
     assert!(!res.is_online);
     assert!(!res.is_timeout);
+    assert_eq!(
+        res.failure_cause,
+        "The connection closed before the whole response arrived."
+    );
     let details = res.request_failed_details.ok_or("missing details")?;
-    assert_eq!(details.failed_phase, RequestFailedPhase::NetworkError);
-    assert_eq!(details.error_code, None);
+    assert_eq!(details.failed_phase, RequestFailedPhase::TcpConnection);
+    assert_eq!(details.error_code.as_deref(), Some("ECONNRESET"));
     assert!(joined(server).await??.starts_with(b"GET / HTTP/1.1\r\n"));
     Ok(())
 }
@@ -1274,7 +1287,7 @@ async fn website_and_api_retry_error_statuses_unless_marked_healthy(
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert_eq!(
         res.probe_attempts[0].failure_cause.as_deref(),
-        Some("Server returned 503")
+        Some("Request failed with status code 503")
     );
     assert_eq!(res.probe_attempts[2].failure_cause, None);
 
@@ -1378,9 +1391,10 @@ async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
         parsed_sent,
         json!({ "unquoted": "hello", "trailing": [1, 2] })
     );
-    // Honest timings: TCP/TLS are NOT fabricated.
+    // An address needs no lookup, and plain HTTP no handshake.
     let timings = r1.http_timings.ok_or("missing timings")?;
-    assert_eq!(timings.tcp_connect_in_ms, None);
+    assert_eq!(timings.dns_lookup_in_ms, None);
+    assert!(timings.tcp_connect_in_ms.is_some());
     assert_eq!(timings.tls_handshake_in_ms, None);
     assert!(timings.time_to_first_byte_in_ms.is_some());
 
