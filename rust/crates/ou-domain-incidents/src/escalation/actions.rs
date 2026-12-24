@@ -390,9 +390,21 @@ impl EscalationEngine {
         if logs.is_empty() {
             return Ok(Err(PassOnRefusal::NotPaged));
         }
-        // Somebody took it. Node reads the record's own state too, which the engine does not
-        // hold; the run is taken once anybody acknowledges it.
-        if log.acknowledged_at.is_some() || logs.iter().any(|ul| ul.acknowledged_at.is_some()) {
+        // Somebody took it: answered the page, or took its record. Observers are told, not
+        // asked to take it, so a record somebody acknowledged leaves them nothing to escalate.
+        let is_answered =
+            log.acknowledged_at.is_some() || logs.iter().any(|ul| ul.acknowledged_at.is_some());
+        let is_taken = is_answered
+            || self
+                .oncall_store
+                .is_triggered_record_taken(
+                    &log.project_id,
+                    log.record_kind,
+                    &log.record_id,
+                    log.is_answered_as_a_page(),
+                )
+                .await?;
+        if is_taken {
             return Ok(Err(PassOnRefusal::RecordAcknowledged));
         }
         let (open_logs, closed_logs): (Vec<_>, Vec<_>) = logs.into_iter().partition(|ul| {

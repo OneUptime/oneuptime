@@ -365,17 +365,8 @@ async fn a_policy_added_to_an_open_record_pages_at_once() -> TestResult {
     for kind in Kind::ALL {
         let record = w.open(kind, Severity::Critical, &[payments]).await?;
         w.wait_for_people(kind, record, 1).await?;
-        w.create_row_as(
-            "OnCallDutyPolicyExecutionLog",
-            json!({
-                "projectId": PROJECT,
-                "onCallDutyPolicyId": database,
-                kind.triggered_by(): record,
-                "userNotificationEventType": "Incident Created",
-            }),
-            &signed_in(DAN),
-        )
-        .await?;
+        w.start_policy(kind, record, database, &signed_in(DAN))
+            .await?;
         assert_eq!(w.wait_for_people(kind, record, 2).await?, ["Ada", "Bob"]);
         w.settle().await;
         assert_eq!(w.people_notified(kind, record).await?.len(), 2, "{kind:?}");

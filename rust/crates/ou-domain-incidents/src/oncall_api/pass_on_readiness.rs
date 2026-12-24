@@ -120,8 +120,21 @@ pub(super) async fn get_pass_on_options(
                 if run_rec.is_observer_page {
                     page.insert("isObserverPage".to_string(), json!(true));
                 }
-                if run_rec.started_by_user_id.is_some() && !run_rec.is_test_page {
+                // A page again, whose record was acknowledged all along, and what a person
+                // started, once its record is acknowledged: "Acknowledge again" answers it, as
+                // the record's own Acknowledge is gone. A page of a resolved record is over, and
+                // is not here.
+                let is_page_again = run_rec.page_again_number > 0;
+                let is_answered_as_a_page = is_page_again
+                    || (run_rec.is_answered_as_a_page()
+                        && state
+                            .oncall_store
+                            .is_triggered_record_taken(&project_id, kind, &rid, false)
+                            .await?);
+                if is_answered_as_a_page {
                     page.insert("isPageAgain".to_string(), json!(true));
+                }
+                if is_answered_as_a_page && !is_page_again {
                     page.insert("isAskedFor".to_string(), json!(true));
                 }
             }
@@ -191,10 +204,11 @@ pub(super) async fn post_pass_on(
     Ok(json_no_cache(&json!({ "answers": answers })))
 }
 
-/// `POST /on-call-page/acknowledge/:recordType/:recordId`: acknowledges the caller's own open
-/// pages about the record, and answers how many: `{acknowledged: N}`, 0 when there was none
-/// (`OnCallAcknowledgementTimeout.acknowledgePagesAgainForRecord`, whose pages again are the
-/// pages this port has: a page whose run has not been acknowledged is open until answered).
+/// `POST /on-call-page/acknowledge/:recordType/:recordId`: answers the caller's own open pages
+/// about the record that nobody has answered, and says how many they were
+/// (`OnCallAcknowledgementTimeout.acknowledgePagesAgainForRecord`, behind "Acknowledge again").
+/// Never an observer's, which is marked seen instead, and none of a record that is resolved or
+/// gone: they are over.
 pub(super) async fn post_acknowledge_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
@@ -219,13 +233,29 @@ pub(super) async fn post_acknowledge_page(
                 )
         })
         .collect();
-    for page in &open_pages {
-        state
-            .escalation_engine
-            .acknowledge_execution(&page.execution_log_id, &user_id)
+    let mut acknowledged = 0_usize;
+    let mut answered_runs: HashSet<String> = HashSet::new();
+    let store = &state.oncall_store;
+    let is_over = open_pages.is_empty()
+        || store
+            .is_triggered_record_taken(&project_id, kind, &rid, true)
             .await?;
+    for page in open_pages.iter().filter(|_| !is_over) {
+        // One answer ends every page of theirs in the run.
+        if !answered_runs.contains(&page.execution_log_id) {
+            let run = store.get_execution_log(&page.execution_log_id).await?;
+            if !run.is_some_and(|run| !run.is_observer_page && run.acknowledged_at.is_none()) {
+                continue;
+            }
+            state
+                .escalation_engine
+                .acknowledge_execution(&page.execution_log_id, &user_id)
+                .await?;
+            answered_runs.insert(page.execution_log_id.clone());
+        }
+        acknowledged += 1;
     }
-    Ok(json_no_cache(&json!({ "acknowledged": open_pages.len() })))
+    Ok(json_no_cache(&json!({ "acknowledged": acknowledged })))
 }
 
 /// `GET /on-call-page/seen/:recordType/:recordId`: open observer pages for the caller about the
