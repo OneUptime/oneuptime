@@ -22,7 +22,6 @@ use ou_ai::agentic::{
     ToolExecutionOutcome,
 };
 use ou_ai::governance::{AIAgentRunLimits, AIRunLane, AIRunTimeLimitSource};
-use ou_ai::insights_api::extract_root_cause_section;
 use ou_ai::investigation_engine::{
     investigation_question, investigation_system_instructions, offered_tools,
     INVESTIGATION_MAX_OUTPUT_TOKENS, INVESTIGATION_PERSONA,
@@ -31,6 +30,7 @@ use ou_ai::investigation_grading::AutoGrade;
 use ou_ai::investigation_impact::take_impact_numbers;
 use ou_ai::llm::{LLMMessage, LLMProviderConfig};
 use ou_ai::redaction::{RedactionOptions, SerializedResult, ToolResultSerializer};
+use ou_ai::report_text::extract_root_cause_section;
 use ou_ai::tool_frame::{fit_to_frame, frame};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};

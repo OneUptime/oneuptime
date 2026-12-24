@@ -995,3 +995,35 @@ async fn a_fix_that_goes_in_circles_is_proposed_within_seven_model_calls() -> Te
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_is_told_the_words_of_the_language_its_rule_s_notes_ask_for() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+    let restart = world
+        .described_runbook("Restart checkout", "Rolls the checkout pods.", true)
+        .await?;
+    let rule = world
+        .picking_rule("Fix checkout", "Suggest", &[restart])
+        .await?;
+    sqlx::query(
+        r#"UPDATE "AutoRemediationRule" SET "aiContext" = 'Antworte auf Deutsch.' WHERE "_id" = $1"#,
+    )
+    .bind(rule)
+    .execute(&world.pool)
+    .await?;
+    evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
+    let run = world.run_of(world.only_fix().await?).await?;
+    let model = ScriptedModel::answering(vec![picks(restart)]);
+    world.work(run, &model).await?;
+
+    let (instructions, _) = model.first_prompt();
+    for told in [
+        "Antworte auf Deutsch.",
+        "| Language | Summary | Impact | Most likely root cause |",
+        "| German, Deutsch | Zusammenfassung | Auswirkungen | Wahrscheinlichste Grundursache |",
+    ] {
+        assert!(instructions.contains(told), "no {told:?} in {instructions}");
+    }
+    Ok(())
+}

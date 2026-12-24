@@ -43,6 +43,8 @@ const MAX_EVIDENCE_ARGUMENT_STRING_LENGTH: usize = 300;
 const MAX_EVIDENCE_ARGUMENT_KEY_LENGTH: usize = 100;
 /// The longest evidence label (`MAX_EVIDENCE_LABEL_LENGTH`).
 const MAX_EVIDENCE_LABEL_LENGTH: usize = 500;
+/// How OneUptime's own heading of a report opens: the first ones had no emoji.
+const HEADING_OPENINGS: [&str; 2] = ["## 🧠 AI — ", "## AI — "];
 
 /// Names that could reach an object's prototype in Node (`UNSAFE_ARGUMENT_KEYS`).
 const UNSAFE_ARGUMENT_KEYS: [&str; 3] = ["__proto__", "constructor", "prototype"];
@@ -1387,7 +1389,13 @@ pub(crate) fn with_lead(report: &str, lead: &MarkdownText) -> String {
 /// without the heading is returned as it is.
 pub(crate) fn analysis_of(report: &str) -> &str {
     let body = match report.trim_start().split_once('\n') {
-        Some((heading, body)) if heading.starts_with("## 🧠 AI — ") => body,
+        Some((heading, body))
+            if HEADING_OPENINGS
+                .iter()
+                .any(|opening| heading.starts_with(opening)) =>
+        {
+            body
+        }
         _ => return report,
     };
     let body = body
