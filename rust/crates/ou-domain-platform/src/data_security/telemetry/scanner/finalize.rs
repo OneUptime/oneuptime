@@ -21,9 +21,6 @@ use crate::data_security::telemetry_scrub_coverage::{
 };
 use crate::data_security::telemetry_scrub_target::METRIC_NAME_LOCATION;
 use chrono::{DateTime, Duration, Utc};
-use ou_analytics_api::read_scope::{
-    restricted_ai_services, PgResourceScopeStore, ResourceScopeStore,
-};
 use ou_data_classifier::content_fields::{
     DataStoreLocationKind, FindingSampleRecord, LocationFindings,
 };
@@ -40,6 +37,7 @@ use ou_data_classifier::unplaced_fields::{
 };
 use ou_data_classifier::FieldValue;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::ai_tool_services::restricted_ai_services;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
@@ -434,17 +432,12 @@ pub async fn scan_project_telemetry(
         DEFAULT_BYTES_PER_SCAN
     };
 
-    let scope_store = PgResourceScopeStore::new(pool.clone());
-    let restricted_services: Option<HashSet<String>> = match scope_store
-        .ai_connections(&project_id.to_string())
-        .await
+    let restricted_services: Option<HashSet<String>> = match restricted_ai_services(
+        pool, project_id,
+    )
+    .await
     {
-        Ok(connections) => Some(
-            restricted_ai_services(&connections)
-                .into_iter()
-                .map(|id| id.to_lowercase())
-                .collect(),
-        ),
+        Ok(services) => Some(services.iter().map(Uuid::to_string).collect()),
         Err(error) => {
             tracing::warn!(
                 %project_id,

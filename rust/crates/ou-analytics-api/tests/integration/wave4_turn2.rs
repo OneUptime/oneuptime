@@ -20,9 +20,7 @@ use ou_analytics_api::hashed_address::{
     extract_matched_addresses, hashed_form_of, scrub_hash_token_of_ip,
 };
 use ou_analytics_api::pprof::{encode_and_compress_pprof, PprofProfile, PprofSample};
-use ou_analytics_api::read_scope::{
-    AiConnection, LabelledTable, PgResourceScopeStore, ResourceScopeStore,
-};
+use ou_analytics_api::read_scope::{LabelledTable, PgResourceScopeStore, ResourceScopeStore};
 use ou_analytics_api::scope::SnappedWindowCache;
 use ou_analytics_api::session_replay::{
     build_identified_user_keys, build_replay_target_key, encode_replay_chunk_frames,
@@ -2775,7 +2773,7 @@ impl ResourceScopeStore for EmptyScopeStore {
         Ok(Vec::new())
     }
 
-    async fn ai_connections(&self, _project_id: &str) -> Result<Vec<AiConnection>, String> {
+    async fn restricted_ai_services(&self, _project_id: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
 }
