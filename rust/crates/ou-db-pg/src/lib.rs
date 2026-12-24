@@ -190,9 +190,9 @@ pub use service::{
     ListChanges, ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters,
     MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks,
     PgRow, PgService, PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter,
-    RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision, SignInSettingsClearedAudit, Slug,
-    SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter, WorkflowTriggerEvent,
-    SLUG_SUFFIX_LENGTH,
+    RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision, RecordChange,
+    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use service::{

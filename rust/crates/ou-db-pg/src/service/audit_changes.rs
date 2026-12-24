@@ -348,7 +348,7 @@ impl PgService {
 
     /// The rows `ids` of `table` that are there, read as OneUptime: the columns `select` names,
     /// or every one.
-    async fn rows_by_id(
+    pub(super) async fn rows_by_id(
         &self,
         table: &'static PgTableDescriptor,
         ids: &[Uuid],
@@ -482,7 +482,7 @@ impl PgService {
     /// before the `DELETE` (Node's `recordDeleteInAuditLog`): `told` holds the rows whole, and
     /// `snapshots` what every delete keeps of them. A row that read did not find is told as
     /// deleted alone, so that its delete is in the log all the same.
-    pub(super) async fn record_deletes_in_audit_log(
+    pub(super) async fn record_each_delete(
         &self,
         table: &PgTableDescriptor,
         ids: &[Uuid],
@@ -494,8 +494,8 @@ impl PgService {
             return;
         };
         for id in ids {
-            let snapshot = snapshots.get(id);
-            let tenant_id = match snapshot {
+            let row = snapshots.get(id).or_else(|| told.get(id));
+            let tenant_id = match row {
                 Some(row) => Self::event_tenant_id(table, row, props),
                 None => props.normalized_tenant_id(),
             };

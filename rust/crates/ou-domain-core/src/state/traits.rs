@@ -2417,15 +2417,12 @@ mod coverage_push_tests {
         let _ = bare.list_global_runners().await?;
         let _ = bare.get_packet_capture(pid, "pc1").await?;
         let _ = bare
-            .record_audit_log(AuditLogEntry {
-                sequence: 1,
-                project_id: pid.into(),
-                action: "test".into(),
-                item_id: "pc1".into(),
-                actor_type: "User".into(),
-                actor_id: Some(uid.into()),
-                recorded_at_ms: 1_700_000_000_000,
-            })
+            .record_audit_log(AuditLogEntry::made_by(
+                &InteractionProps::for_user(uid, Some(pid)),
+                ("PacketCapture", "download"),
+                ("pc1", pid),
+                1_700_000_000_000,
+            ))
             .await?;
         let _ = bare.list_audit_logs().await?;
         let _ = bare

@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete, PermissionRefreshRelay,
-    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
 };
 use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
 use ou_model_hooks::{ScheduleRosterRefresher, ScheduleRosterRefresherRelay};
@@ -116,6 +116,7 @@ struct World {
     records: Arc<PgService>,
     rosters: Arc<Rosters>,
     deletes: SeenDeletes,
+    audit: Arc<RecordingAuditEmitter>,
 }
 
 impl World {
@@ -151,11 +152,13 @@ impl World {
         for table in refusing {
             hooks.register_additional(table, Arc::new(Refusing))?;
         }
+        let audit = Arc::new(RecordingAuditEmitter::default());
         let records = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 hooks,
                 encryption_secret: SECRET.to_string(),
+                audit_emitter: Some(audit.clone()),
                 ..PgServiceConfig::default()
             },
         ));
@@ -168,6 +171,7 @@ impl World {
             records,
             rosters,
             deletes,
+            audit,
         })
     }
 
@@ -670,6 +674,21 @@ async fn shared_calendars_get_a_new_link_when_a_member_leaves_and_not_for_an_inv
     }
     for (table, id, hash) in &feeds[2..] {
         assert_eq!(stored(table, *id).await?.0, *hash);
+    }
+
+    // The audit log says of both that OneUptime made the new link, by its last characters.
+    let mut told = world.audit.updates();
+    told.retain(|told| told.include_columns == ["tokenHint", "rotatedAt"]);
+    assert_eq!(told.len(), 2, "{told:?}");
+    for ((table, id, _), told) in feeds[..2].iter().zip(&told) {
+        assert_eq!(told.event.table_name, *table);
+        assert_eq!(told.event.record_id, id.to_string());
+        assert_eq!(told.event.tenant_id, Some(project.to_string()));
+        assert_eq!(told.event.actor_type, "System");
+        assert_eq!(told.before["tokenHint"], "link");
+        assert_ne!(told.after["tokenHint"], "link");
+        assert!(told.after["rotatedAt"].is_string(), "{told:?}");
+        assert_eq!(told.after.len(), 2, "{told:?}");
     }
     Ok(())
 }

@@ -105,19 +105,23 @@ impl LabelRuleTableSpec {
 /// (including inherited labels from monitors/hosts/clusters/services when configured).
 pub async fn apply_label_rules(
     pool: &PgPool,
+    service: &PgService,
     kind: RuleRecordKind,
     project_id: Uuid,
     record_id: Uuid,
 ) -> Result<usize, DomainError> {
     let rules = RuleApplication::on_create();
-    let outcome = apply_chosen_label_rules(pool, kind, (project_id, record_id), &rules).await?;
+    let record = (project_id, record_id);
+    let outcome = apply_chosen_label_rules(pool, service, kind, record, &rules).await?;
     Ok(outcome.added)
 }
 
 /// [`apply_label_rules`], of the rules `rules` names: whether one matched, and how many labels the
-/// record gained.
+/// record gained. The audit log is told of its labels before and after, as a change of whoever ran
+/// the rule, or as OneUptime's own.
 pub(crate) async fn apply_chosen_label_rules(
     pool: &PgPool,
+    service: &PgService,
     kind: RuleRecordKind,
     (project_id, record_id): (Uuid, Uuid),
     rules: &RuleApplication,
@@ -343,21 +347,31 @@ pub(crate) async fn apply_chosen_label_rules(
 
     let insert_sql = format!(
         r#"INSERT INTO "{join}" ("{fk}", "labelId")
-           VALUES ($1, $2)
-           ON CONFLICT DO NOTHING"#,
+           SELECT $1::uuid, label FROM UNNEST($2::uuid[]) AS label
+           ON CONFLICT DO NOTHING
+           RETURNING "labelId""#,
         join = spec.record_label_join,
         fk = spec.record_fk,
     );
-    for lid in valid_labels {
-        let res = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
-            .bind(record_id)
-            .bind(lid)
-            .execute(pool)
-            .await
-            .map_err(|e| pg_failed(spec.record_label_join, e))?;
-        if res.rows_affected() > 0 {
-            outcome.added += 1;
-        }
+    let added: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(insert_sql))
+        .bind(record_id)
+        .bind(&valid_labels)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| pg_failed(spec.record_label_join, e))?;
+    outcome.added = added.len();
+    if let Some(table) = find_table(kind.record_table()).filter(|_| !added.is_empty()) {
+        let had: BTreeSet<Uuid> = subject.label_ids.iter().copied().collect();
+        let now: BTreeSet<Uuid> = had.iter().copied().chain(added).collect();
+        let list = |labels: &BTreeSet<Uuid>| {
+            let labels = labels.iter().map(|id| json!(id.to_string())).collect();
+            Map::from_iter([("labels".to_string(), Value::Array(labels))])
+        };
+        let change = RecordChange::new(record_id, Some(project_id), Some(list(&had)), list(&now));
+        let by = rules.written_as.clone();
+        service
+            .record_update_in_audit_log(table, change, &by.unwrap_or_else(InteractionProps::root))
+            .await;
     }
     Ok(outcome)
 }
