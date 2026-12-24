@@ -473,10 +473,11 @@ async fn work(traps: &WaitingSnmpTraps, network: &Network, address: &str) -> Tes
     Ok(())
 }
 
-/// A trap whose incident PostgreSQL does not resolve is tried three times before the next trap of
-/// its device, by the monitor it is about only, and is in the history once.
+/// A trap whose incident PostgreSQL does not resolve is tried for a quarter of an hour (#17754)
+/// before the next trap of its device, by the monitor it is about only, and is in the history
+/// once.
 #[tokio::test]
-async fn a_trap_that_cannot_be_judged_is_given_up_after_three_tries() -> TestResult {
+async fn a_trap_that_cannot_be_judged_is_given_up_after_a_quarter_of_an_hour() -> TestResult {
     let (logged, _guard) = Logged::start();
     let lock = SlowLock::new(Duration::ZERO);
     let Some(network) = open(&lock).await? else {
@@ -513,7 +514,9 @@ async fn a_trap_that_cannot_be_judged_is_given_up_after_three_tries() -> TestRes
         &[trap("10.81.0.1", LINK_UP), trap("10.81.0.1", ON_BATTERY)],
     )
     .await?;
-    for (tries, wait) in [(1, 5.0), (2, 10.0)] {
+    let waits = [5.0, 10.0, 20.0, 40.0, 80.0].into_iter();
+    let waits = waits.chain(std::iter::repeat_n(120.0, 7));
+    for (tries, wait) in (1..).zip(waits) {
         work(&traps, &network, "10.81.0.1").await?;
         let (_, waits, left) = first_waiting(&network).await?;
         assert!(waits > wait - 2.0 && waits <= wait, "{waits}");
@@ -533,7 +536,7 @@ async fn a_trap_that_cannot_be_judged_is_given_up_after_three_tries() -> TestRes
     let given_up = logged.with("giving up on it");
     let expected = format!(
         "SNMP trap {LINK_UP} from UPS of rack 4 (10.81.0.1) via probe {} could not be judged \
-         by monitor {port} in 3 tries; giving up on it: ",
+         by monitor {port} in 13 tries; giving up on it: ",
         network.probe
     );
     assert_eq!(given_up.len(), 1, "{given_up:?}");
