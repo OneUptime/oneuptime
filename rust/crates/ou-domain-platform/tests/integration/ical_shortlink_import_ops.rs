@@ -1895,6 +1895,25 @@ async fn calendar_feed_refusals_are_in_nodes_words() -> TestResult {
     Ok(())
 }
 
+/// A connection that may only read makes and changes no calendar link, and is told what to do
+/// about it.
+#[tokio::test]
+async fn a_connection_that_may_only_read_changes_no_calendar_feed() -> TestResult {
+    let (state, _store) = common::platform();
+    let router = common::router(state);
+    let project_id = Uuid::new_v4().to_string();
+    let person = Uuid::new_v4().to_string();
+    let reads = common::mcp_member_headers(&person, &project_id, "ProjectOwner", false);
+    let rotate = "/api/on-call-calendar/feed/rotate";
+    let refused = send_json(&router, Method::POST, rotate, &reads, &json!({})).await?;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        refused.json()?["message"],
+        ou_db_pg::READ_ONLY_CREDENTIAL_MESSAGE
+    );
+    Ok(())
+}
+
 /// The in-memory schedule the window tests seed.
 const FEEDS_SCHEDULE: Uuid = Uuid::from_u128(0x5eed_0001);
 

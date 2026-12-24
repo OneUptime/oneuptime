@@ -1048,7 +1048,7 @@ async fn insights_api_and_llm_connection_routes_cover_highlights_revert_test_and
 
     let router = build_app_pipelines_router(Arc::new(state));
 
-    // /api/ai-insight/highlights: API key -> 403, owner -> 200
+    // /api/ai-insight/highlights: API key -> 422, owner -> 200
     let (st, _) = post_json(
         &router,
         "/api/ai-insight/highlights",
@@ -1058,7 +1058,7 @@ async fn insights_api_and_llm_connection_routes_cover_highlights_revert_test_and
         json!({}),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     let (st, _) = post_json(
         &router,
         "/api/ai-insight/highlights",
@@ -1102,7 +1102,7 @@ async fn insights_api_and_llm_connection_routes_cover_highlights_revert_test_and
         json!({"provider": "OpenAI"}),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     let (st, _) = post_json(
         &router,
         "/api/llm-observability-connection/test",
@@ -1112,7 +1112,7 @@ async fn insights_api_and_llm_connection_routes_cover_highlights_revert_test_and
         json!({"provider": "OpenAI"}),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::NOT_ACCEPTABLE);
     let (st, _) = post_json(
         &router,
         "/api/llm-observability-connection/test",
@@ -1122,7 +1122,7 @@ async fn insights_api_and_llm_connection_routes_cover_highlights_revert_test_and
         json!({"provider": "OpenAI"}),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     let (st, _) = post_json(
         &router,
         "/api/llm-observability-connection/test",
@@ -1132,7 +1132,7 @@ async fn insights_api_and_llm_connection_routes_cover_highlights_revert_test_and
         json!({"projectId": other_project_id.to_string(), "provider": "OpenAI"}),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     let (st, _) = post_json(
         &router,
         "/api/llm-observability-connection/test",
@@ -1198,7 +1198,7 @@ async fn insights_api_and_llm_connection_routes_cover_highlights_revert_test_and
         json!({}),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     let (st, _) = post_json(
         &router,
         &format!("/api/llm-observability-connection/{conn_disabled}/read-now"),

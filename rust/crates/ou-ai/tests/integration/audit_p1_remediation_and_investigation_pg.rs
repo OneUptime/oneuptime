@@ -505,7 +505,7 @@ async fn unified_approval_two_approvals_rule_propagates_db_errors() -> TestResul
 }
 
 /// Regression test for `#16359` (`R2-T5-02`): a read-only credential (`mcp:read` OAuth delegation
-/// token with `ProjectOwner` permission) must be denied with 403 Forbidden across all mutating
+/// token with `ProjectOwner` permission) must be denied with 422 across all mutating
 /// Ask AI chat routes, Investigation Thread mutation routes, Investigation Verdict, and LLM
 /// Observability Connection `test` / `read-now` routes — with zero DB mutations and zero outbound
 /// HTTP calls.
@@ -725,11 +725,16 @@ async fn read_only_credential_denied_on_ask_ai_threads_verdict_and_llm_connectio
             .await?;
         let status = resp.status();
         let raw = resp.into_body().collect().await?.to_bytes();
+        let answer: Value = serde_json::from_slice(&raw)?;
+        // The chat's routes give a reason in `error`, the others in `message`.
+        let told = answer.get("message").or_else(|| answer.get("error"));
         assert_eq!(
-            status,
-            StatusCode::FORBIDDEN,
-            "expected 403 Forbidden for read-only credential on {path}, got {status}: {}",
-            String::from_utf8_lossy(&raw)
+            (status, told),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(&json!(ou_db_pg::READ_ONLY_CREDENTIAL_MESSAGE))
+            ),
+            "a connection that may only read, on {path}"
         );
     }
 

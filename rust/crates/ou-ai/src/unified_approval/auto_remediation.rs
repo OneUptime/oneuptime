@@ -29,9 +29,9 @@ use crate::auto_remediation::decision_entries::{describe_where, post_decision};
 use crate::auto_remediation::suggestion::{Suggestion, COLUMNS};
 use crate::code_webhooks::ProductNameSource;
 use crate::remediation::{
-    approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
-    compute_remediation_plan_fingerprint, determine_approvals_needed, is_valid_plan_fingerprint,
-    record_feeds_for_remediation, resolve_product_name,
+    approval_error, approve_and_execute_suggestion_pg, command_plan_is_risky,
+    compute_approval_step, compute_remediation_plan_fingerprint, determine_approvals_needed,
+    is_valid_plan_fingerprint, record_feeds_for_remediation, resolve_product_name,
 };
 use crate::AiError;
 
@@ -367,14 +367,7 @@ impl AutoRemediationApprovals {
             approval_source(request.from.as_deref()),
         )
         .await
-        .map_err(|(code, message)| match code {
-            http::StatusCode::NOT_FOUND => AiError::NotFound(message),
-            http::StatusCode::FORBIDDEN => AiError::Forbidden(message),
-            http::StatusCode::CONFLICT => AiError::Conflict(message),
-            http::StatusCode::BAD_REQUEST => AiError::BadData(message),
-            _ => AiError::Internal(message),
-        })
-        .map_err(ApprovalError::from)?;
+        .map_err(approval_error)?;
         if let Some(messaging) = self.workspace_messaging.as_deref() {
             let product_name = resolve_product_name(self.product_name.as_ref()).await;
             crate::auto_remediation::chat_message::refresh_kept_messages(
