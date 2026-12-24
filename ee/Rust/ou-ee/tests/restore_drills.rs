@@ -372,6 +372,47 @@ async fn a_cancelled_drill_leaves_nothing() -> TestResult {
     Ok(())
 }
 
+/// pg_restore reads the dump as it comes from the storage: how much of it was read is how far it
+/// is.
+#[tokio::test]
+async fn a_long_restore_says_how_far_it_is_as_it_goes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    acme.tools.write(
+        "pg_dump",
+        r#"
+[ "$1" = "--version" ] && echo "pg_dump (PostgreSQL) 18.1" && exit 0
+printf PGDMP
+head -c 2000000 /dev/zero
+"#,
+    )?;
+    let backup = acme.back_up(false).await?;
+    assert_eq!(backup.status, "succeeded", "{backup:?}");
+    acme.tools.write(
+        "pg_restore",
+        r#"
+[ "$1" = "--version" ] && echo "pg_restore (PostgreSQL) 18.1" && exit 0
+head -c 5 > /dev/null
+sleep 1.5
+cat > /dev/null
+"#,
+    )?;
+    let id = acme.queue("drill", false, None, None).await?;
+    acme.tick().await?;
+    let seen = acme.progress_of(id, "restore-postgres").await?;
+    assert!(
+        seen.iter().any(|progress| progress["doneBytes"]
+            .as_u64()
+            .is_some_and(|done| (1..2_000_005).contains(&done))
+            && progress["totalBytes"] == json!(2_000_005)),
+        "{seen:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_drill_whose_worker_stopped_is_cleaned_up_after_by_the_next_tick() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {

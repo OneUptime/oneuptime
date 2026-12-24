@@ -10,7 +10,9 @@ use crate::backup_engine::{
     BACKUP_RETRY_DELAY_SECS, BACKUP_STALE_RUN_SECS,
 };
 use crate::backup_recorder::RunIdentity;
-use crate::backup_runner::{clean_up_failed, fields, BackupRunner, InterruptedBackup};
+use crate::backup_runner::{
+    clean_up_failed, fields, remove_left_over_dumps, BackupRunner, InterruptedBackup,
+};
 use crate::backup_storage::BackupStorage;
 use crate::instance_health::{HealthCheck, HealthNotification, HealthNotifier};
 use crate::pg_governance::PgGovernanceStore;
@@ -22,6 +24,7 @@ use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::time::Duration;
 use tokio::sync::watch;
+use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
 /// A queued run a master admin cancelled before it started.
@@ -711,6 +714,9 @@ impl PgGovernanceStore {
         pace: Duration,
         cancel: &watch::Receiver<bool>,
     ) -> Result<(), sqlx::Error> {
+        // Removing a large file takes its time.
+        let cleaned = spawn_blocking(|| remove_left_over_dumps(&std::env::temp_dir()));
+        let _ = cleaned.await;
         let runner = BackupRunner::new(self, env).with_pace(pace);
         let ClaimedBackupRun {
             identity,
