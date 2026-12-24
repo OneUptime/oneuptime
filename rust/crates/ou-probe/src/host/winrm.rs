@@ -490,7 +490,7 @@ pub fn build_winrm_host_snapshot(
     );
     let uptime_seconds = boot_ms.and_then(|b| {
         let ref_ms = local_ms.unwrap_or(collected_at_ms);
-        (ref_ms >= b).then(|| ((ref_ms - b) / 1000) as f64)
+        (ref_ms >= b).then_some(((ref_ms - b) / 1000) as f64)
     });
 
     let filesystems = extract_winrm_filesystems(&data.logical_disk_rows, options);

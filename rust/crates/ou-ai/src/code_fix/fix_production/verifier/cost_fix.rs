@@ -647,7 +647,7 @@ impl FixProductionVerifier {
             cost_sample_count: sample_count,
             cpu_request_cores: (cpu > 0.0).then_some(cpu),
             memory_request_bytes: (ram > 0.0).then_some(ram),
-            monthly_cost_usd: (raw_cost > 0.0).then(|| raw_cost * HOURS_IN_MONTH / window_hours),
+            monthly_cost_usd: (raw_cost > 0.0).then_some(raw_cost * HOURS_IN_MONTH / window_hours),
             ..CostOptimizationMeasure::default()
         })
     }
@@ -671,7 +671,7 @@ impl FixProductionVerifier {
         }
         Ok(CostOptimizationMeasure {
             cost_sample_count: days,
-            monthly_cost_usd: (sum > 0.0).then(|| sum / days * (HOURS_IN_MONTH / 24.0)),
+            monthly_cost_usd: (sum > 0.0).then_some(sum / days * (HOURS_IN_MONTH / 24.0)),
             ..CostOptimizationMeasure::default()
         })
     }

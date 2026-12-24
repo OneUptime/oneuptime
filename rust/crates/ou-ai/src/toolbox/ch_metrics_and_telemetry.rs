@@ -497,7 +497,7 @@ impl HistogramBucketAccum {
 
     fn compute(&self, agg: MetricAgg) -> Option<f64> {
         match agg {
-            MetricAgg::Avg => (self.count > 0).then(|| self.sum / (self.count as f64)),
+            MetricAgg::Avg => (self.count > 0).then_some(self.sum / (self.count as f64)),
             MetricAgg::Sum => Some(self.sum),
             MetricAgg::Count => Some(self.count as f64),
             MetricAgg::Min => self.min,

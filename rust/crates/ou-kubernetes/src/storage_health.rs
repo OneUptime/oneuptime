@@ -251,7 +251,7 @@ pub fn kubernetes_volume_fill(kind: Option<&str>, row: &StorageRow) -> Option<Vo
     let bytes_per_ms = (usage.used - baseline_used) / window_ms as f64;
     Some(VolumeFill {
         bytes_per_day: bytes_per_ms * DAY_MS,
-        ms_to_full: (bytes_per_ms > 0.0).then(|| usage.free / bytes_per_ms),
+        ms_to_full: (bytes_per_ms > 0.0).then_some(usage.free / bytes_per_ms),
     })
 }
 

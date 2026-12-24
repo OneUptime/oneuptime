@@ -139,7 +139,7 @@ impl MetricSeriesArrival {
         let span = newest - oldest;
         let minutes = read.arrival_minutes.floor();
         let arrival_interval_ms =
-            (minutes >= 2.0 && span >= 60_000.0).then(|| span / (minutes - 1.0));
+            (minutes >= 2.0 && span >= 60_000.0).then_some(span / (minutes - 1.0));
         let lag_ms = if is_time(read.newest_point_arrival_ms) && is_time(read.newest_point_time_ms)
         {
             (read.newest_point_arrival_ms - read.newest_point_time_ms).max(0.0)
