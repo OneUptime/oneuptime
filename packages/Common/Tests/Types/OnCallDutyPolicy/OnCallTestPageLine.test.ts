@@ -619,6 +619,31 @@ describe("a person's or a target's line, as a code (readOnCallTestPageStepLine)"
       }),
       { code: OnCallTestPageLineCode.FallbackFailed },
     ],
+    // Every rule of theirs goes through a channel that is off (#18293).
+    [
+      "rules through channels that are off, paged by fallback",
+      "Every notification rule for Sev1 (EU) goes through a channel that is switched off (SMS, Push); notified via fallback (Email).",
+      {
+        code: OnCallTestPageLineCode.ChannelsOffFallsBack,
+        channels: [OnCallPageChannel.SMS, OnCallPageChannel.Push],
+      },
+    ],
+    [
+      "rules through a channel that is off, and no fallback",
+      "Every notification rule for Sev1 goes through a channel that is switched off (Call), and this project does not fall back on people's verified methods, so this page was not delivered.",
+      {
+        code: OnCallTestPageLineCode.ChannelsOffNoFallback,
+        channels: [OnCallPageChannel.Call],
+      },
+    ],
+    [
+      "rules through a channel that is off, and nothing to fall back to",
+      "Every notification rule for Sev1 goes through a channel that is switched off (WhatsApp), and Jane Doe has no verified notification method on a channel that is on, so this page could not be delivered.",
+      {
+        code: OnCallTestPageLineCode.ChannelsOffNothingToFallBackTo,
+        channels: [OnCallPageChannel.WhatsApp],
+      },
+    ],
   ] as Array<[string, string, OnCallTestPageLine]>)(
     "%s",
     (_name: string, statusMessage: string, expected: OnCallTestPageLine) => {
@@ -632,6 +657,18 @@ describe("a person's or a target's line, as a code (readOnCallTestPageStepLine)"
       ).toEqual(expected);
     },
   );
+
+  test("a line that only starts as one of a channel that is off is no such line", () => {
+    for (const statusMessage of [
+      "Every notification rule for Sev1 goes through a channel that is switched off (SMS)",
+      "Every notification rule for Sev1 goes through a channel that is switched off (SMS), and more.",
+      "Every notification rule for Sev1 was sent.",
+    ]) {
+      expect(
+        readOnCallTestPageStepLine({ statusMessage: statusMessage }),
+      ).toBeNull();
+    }
+  });
 
   test("a line about somebody with no name to give names nobody, rather than an empty name", () => {
     expect(
@@ -787,6 +824,9 @@ describe("every code a reader gives is one the enum names, and every code is giv
         responderLabel: PERSON,
         severityName: "Sev1",
       }),
+      "Every notification rule for Sev1 goes through a channel that is switched off (SMS); notified via fallback (Email).",
+      "Every notification rule for Sev1 goes through a channel that is switched off (SMS), and this project does not fall back on people's verified methods, so this page was not delivered.",
+      "Every notification rule for Sev1 goes through a channel that is switched off (SMS), and Jane Doe has no verified notification method on a channel that is on, so this page could not be delivered.",
     ]) {
       add(
         readOnCallTestPageStepLine({

@@ -3,7 +3,7 @@
 //! person's own. So it says what is missing, in the words On-Call Readiness shows the
 //! administrator, and links to the page where it is set up.
 
-use super::{is_uncovered, PersonReadiness, Status};
+use super::{PersonReadiness, Status};
 use ou_config::escape::escape_html;
 
 /// How many missing things the email lists; the rest are counted.
@@ -51,8 +51,8 @@ impl SetupReminder {
                 " Right now there is no way for us to page you at all.",
             ),
             _ if person.has_gaps() => (
-                ". We can reach you, but not for everything - some pages have no notification rule of yours to follow.",
-                " Some pages would have no notification rule of yours to follow.",
+                ". We can reach you, but not for everything - some pages have no notification rule of yours that works.",
+                " Some pages would have no notification rule of yours that works.",
             ),
             _ if person.has_undelivered_methods() => (
                 ". We can reach you, but the last pages we sent to one of your methods were not delivered.",
@@ -103,7 +103,7 @@ fn page_to_fix(person: &PersonReadiness) -> &'static str {
     let gap = person
         .coverage
         .iter()
-        .find(|cell| person.status != Status::NotReachable && is_uncovered(cell));
+        .find(|cell| person.status != Status::NotReachable && cell.is_gap());
     match gap.map(|cell| cell.rule_type.as_str()) {
         Some("When incident on-call policy is executed") => "on-call-rules",
         Some("When incident episode on-call policy is executed") => {
@@ -120,7 +120,7 @@ fn page_to_fix(person: &PersonReadiness) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::readiness::{assess, ReachedVia, ReadinessFacts, PAGED_FOR};
+    use crate::readiness::{assess, ReachedVia, ReadinessFacts, RuleMethod, PAGED_FOR};
     use crate::state::{
         ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
         UserReadinessProfile,
@@ -202,13 +202,60 @@ mod tests {
                 "Finish your on-call notification setup in Project <X>"
             );
             for said in [
-                "You are on an on-call rotation in Project &lt;X&gt;. We can reach you, but not for everything - some pages have no notification rule of yours to follow.<br/>".to_string(),
+                "You are on an on-call rotation in Project &lt;X&gt;. We can reach you, but not for everything - some pages have no notification rule of yours that works.<br/>".to_string(),
                 format!("<ul><li>No rules for Sev &lt;1&gt; {paged_for} - pages fall back to Email</li></ul>"),
                 format!("\">{DASHBOARD}/p1/user-settings/{page}</a>"),
             ] {
                 assert!(email.message.contains(&said), "{said} is not in {}", email.message);
             }
         }
+    }
+
+    #[test]
+    fn rules_by_a_channel_that_is_off_are_told_with_who_turns_it_on() {
+        let mut facts = somebody(true, &[]);
+        let mut number = facts.profile.methods[0].clone();
+        number.method_id = "number".to_string();
+        number.method_type = "SMS".to_string();
+        facts.profile.methods.push(number);
+        // They opted out of some of these pages too, which counts for less than a rule.
+        for cell in &mut facts.profile.coverage {
+            cell.is_opt_out = cell.rule_type == PAGED_FOR[0].0;
+            let of_cell = (cell.rule_type.clone(), "sev-1".to_string());
+            let by_sms = RuleMethod {
+                channel: "SMS",
+                method_id: "number".to_string(),
+            };
+            facts.rule_methods.insert(of_cell, vec![by_sms]);
+        }
+        assert!(!readiness(&facts, Vec::new()).has_setup_to_finish());
+
+        let settings = ProjectReadinessSettings {
+            enable_sms_notifications: false,
+            ..ProjectReadinessSettings::default()
+        };
+        let person = assess(&facts, &settings, vec![ReachedVia::Direct], Vec::new());
+        assert_eq!(person.status, Status::PartiallyReady);
+        let message = to(&person).message;
+        for said in [
+            "some pages have no notification rule of yours that works.<br/>",
+            "<ul><li>This project has SMS switched off - a Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings &gt; Notifications &gt; Notification Channels</li>",
+            "<li>Every rule for Sev &lt;1&gt; incidents goes to SMS, which is switched off - pages fall back to Email</li>",
+            "<li>Every rule for Sev &lt;1&gt; alert episodes goes to SMS, which is switched off - pages fall back to Email</li></ul>",
+            "/user-settings/on-call-rules</a>",
+        ] {
+            assert!(message.contains(said), "{said} is not in {message}");
+        }
+
+        // A rule by a method that works beside it covers the severity.
+        for methods in facts.rule_methods.values_mut() {
+            methods.push(RuleMethod {
+                channel: "Email",
+                method_id: "email".to_string(),
+            });
+        }
+        let ready = assess(&facts, &settings, Vec::new(), Vec::new());
+        assert_eq!(ready.status, Status::Ready);
     }
 
     #[test]

@@ -21,7 +21,7 @@ flowchart TB
     usable -->|"Ja"| delivered{"Blev de seneste tilkald<br/>leveret?"}
     delivered -->|"Ikke på nogen metode"| unreachable
     delivered -->|"Ikke på én metode"| setup
-    delivered -->|"Ja"| rules{"En regel for hver<br/>alvorlighed?"}
+    delivered -->|"Ja"| rules{"En virkende regel for<br/>hver alvorlighed?"}
     rules -->|"Nej"| setup["Needs setup"]
     rules -->|"Ja"| ready["Klar"]
 ```
@@ -30,11 +30,11 @@ En modtager er enhver, en vagtpolitik kan tilkalde: en person, der er nævnt i e
 
 | Status | Hvad den betyder |
 | --- | --- |
-| **Klar** | Personen har en bekræftet metode på en kanal, projektet har slået til, og en regel for hver alvorlighed, på hver fane i sine vagtregler. |
-| **Kræver opsætning** | Personen kan nås, men nogle alvorligheder har ingen regel, eller de seneste tilkald, der blev sendt til en af personens metoder, blev ikke leveret. Rækken tæller hullerne eller siger **Ikke leveret**. |
+| **Klar** | Personen har en bekræftet metode på en kanal, projektet har slået til, og en virkende regel for hver alvorlighed, på hver fane i sine vagtregler. |
+| **Kræver opsætning** | Personen kan nås, men nogle alvorligheder har ingen virkende regel, eller de seneste tilkald, der blev sendt til en af personens metoder, blev ikke leveret. Rækken tæller hullerne eller siger **Ikke leveret**. |
 | **Utilgængelig** | Intet når personen: ingen bekræftet metode, hver bekræftet metode er på en kanal, projektet har slået fra, eller dens seneste tilkald blev ikke leveret, eller personen er ikke medlem af projektet. |
 
-Et hul er en alvorlighed uden regel, på fanen for hændelser, hændelsesepisoder, advarsler eller advarselsepisoder. En regel, der bevidst slår en alvorlighed fra, er ikke et hul. Et tilkald, der rammer et hul, når alligevel personen på de bekræftede metoder, medmindre projektet har slået den mulighed fra: se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
+Et hul er en alvorlighed uden regel, på fanen for hændelser, hændelsesepisoder, advarsler eller advarselsepisoder. En alvorlighed er også et hul, så længe ingen af dens regler kan tilkalde personen: hver af dem går gennem en kanal, der er slået fra, eller til en enhed, der ikke længere modtager notifikationer. **Dækning** på personens række nævner da kanalen og siger, hvem der kan slå den til. En sådan regel ved siden af en, der virker, er ikke et hul. En regel, der bevidst slår en alvorlighed fra, er ikke et hul. Et tilkald, der rammer et hul, når alligevel personen på de bekræftede metoder, medmindre projektet har slået den mulighed fra: se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
 
 Parathed ser også på, hvad der blev af de seneste tilkald, der blev sendt til hvert SMS- og WhatsApp-nummer. Når de seneste 3 inden for de sidste 30 dage alle fejlede af en årsag, der ligger hos nummeret, f.eks. Twilio-fejl 30003 (telefonen er slukket eller uden for rækkevidde), 30005 (nummeret er ukendt) eller 21610 (personen svarede STOP), tæller det nummer ikke længere som en måde at nå personen på. **Dækning** i personens række markerer det **Ikke leveret** og siger hvorfor, med fejlkoden. Der sendes stadig tilkald til det, og det næste, der bliver leveret, får det til at tælle igen. En fejl, der ikke ligger hos nummeret, f.eks. en i din Twilio-konto, tæller ikke. Opkald og push-notifikationer bedømmes ikke på denne måde.
 

@@ -208,6 +208,7 @@ pub(super) fn break_finding(facts: &Facts, brk: &Break, monitor: &Record) -> Opt
             let channel = match brk.channel {
                 Some(BreakChannel::Server(WhoIsToldServerChannel::Sms)) => ServerChannel::Sms,
                 Some(BreakChannel::Server(WhoIsToldServerChannel::Call)) => ServerChannel::Call,
+                Some(BreakChannel::Server(WhoIsToldServerChannel::Push)) => ServerChannel::Push,
                 _ => ServerChannel::Email,
             };
             server_finding(facts, channel, vec![monitor.clone()])
