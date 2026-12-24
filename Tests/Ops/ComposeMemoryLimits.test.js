@@ -12,10 +12,9 @@
  * Node.js heap, as OneUptime's services run no Node.js any more (#14756);
  * and that the Docker Compose guide's table says what npm start does.
  *
- * probe-1's is a container limit (#12514), GLOBAL_PROBE_1_MEMORY_LIMIT, as
- * its synthetic checks' browsers are processes of their own beside the
- * probe: Compose gives it to the container, and the probe fits its checks to
- * it.
+ * probe-1's is a container limit (#12514), GLOBAL_PROBE_1_MEMORY_LIMIT, for
+ * the browsers of its synthetic checks. They run in browser-runner, which
+ * Compose gives the same limit, and which fits the checks to it (#16934).
  */
 
 const fs = require("fs");
@@ -179,18 +178,30 @@ describe("probe-1's container limit", () => {
     expect(quickstart.services["probe-1"].mem_limit).toBe(
       base.services["probe-1"].mem_limit,
     );
+    // Where its synthetic checks' browsers run (#16934).
+    expect(base.services["browser-runner"].mem_limit).toBe(
+      base.services["probe-1"].mem_limit,
+    );
+    expect(quickstart.services["browser-runner"].mem_limit).toBe(
+      base.services["probe-1"].mem_limit,
+    );
   });
 
-  test("the low-RAM override sets its own, and empties the synthetic settings so the probe fits its checks to it", () => {
+  test("the low-RAM override sets its own, the browsers' in browser-runner, and empties the synthetic settings so the checks are fitted to it", () => {
     const lowRam = readCompose("docker-compose.low-ram.yml");
 
-    expect(lowRam.services["probe-1"].mem_limit).toBe("1536m");
+    expect(lowRam.services["probe-1"].mem_limit).toBe("512m");
     expect(lowRam.services["probe-1"].environment).toEqual(
       expect.objectContaining({
         PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: "",
         PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "",
       }),
     );
+    expect(lowRam.services["browser-runner"].mem_limit).toBe("1536m");
+    expect(lowRam.services["browser-runner"].environment).toEqual({
+      PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: "",
+      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "",
+    });
   });
 
   test("the only container limit npm start sizes, and the only limit not counted in what they come to", () => {
@@ -308,6 +319,7 @@ describe("rendered by Docker Compose", () => {
         "448mb",
       );
       expect(config.services["probe-1"].mem_limit).toBe(String(2 * GIB));
+      expect(config.services["browser-runner"].mem_limit).toBe(String(2 * GIB));
     });
 
     test("as config.example.env ships, on a server of 16 GB or more, every service keeps its own default", () => {
@@ -322,6 +334,7 @@ describe("rendered by Docker Compose", () => {
         ).toBeUndefined();
       }
       expect(config.services["probe-1"].mem_limit).toBeUndefined();
+      expect(config.services["browser-runner"].mem_limit).toBeUndefined();
       expect(
         config.services.clickhouse.environment
           .CLICKHOUSE_MAX_SERVER_MEMORY_USAGE,
@@ -364,7 +377,7 @@ describe("rendered by Docker Compose", () => {
       expect(config.services.app.mem_limit).toBe(String(2048 * MB));
     });
 
-    test("under the low-RAM override, probe-1 has the override's 1536m, whatever config.env gives it", () => {
+    test("under the low-RAM override, probe-1 has the override's 512m and browser-runner its 1536m, whatever config.env gives them", () => {
       for (const settings of [shipped, sized]) {
         const { config, stderr } = render(
           ["docker-compose.yml", "docker-compose.low-ram.yml"],
@@ -372,7 +385,10 @@ describe("rendered by Docker Compose", () => {
         );
 
         expect(stderr).toBe("");
-        expect(config.services["probe-1"].mem_limit).toBe(String(1536 * MB));
+        expect(config.services["probe-1"].mem_limit).toBe(String(512 * MB));
+        expect(config.services["browser-runner"].mem_limit).toBe(
+          String(1536 * MB),
+        );
       }
     });
 
@@ -382,7 +398,7 @@ describe("rendered by Docker Compose", () => {
       ["3GiB", 3 * GIB],
       ["0", undefined],
     ])(
-      "GLOBAL_PROBE_1_MEMORY_LIMIT=%s gives probe-1 a limit of %p bytes",
+      "GLOBAL_PROBE_1_MEMORY_LIMIT=%s gives probe-1, and browser-runner, a limit of %p bytes",
       (value, bytes) => {
         const settings = new Map(shipped);
 
@@ -391,9 +407,11 @@ describe("rendered by Docker Compose", () => {
         const { config, stderr } = render(["docker-compose.yml"], settings);
 
         expect(stderr).toBe("");
-        expect(config.services["probe-1"].mem_limit).toBe(
-          bytes === undefined ? undefined : String(bytes),
-        );
+        for (const service of ["probe-1", "browser-runner"]) {
+          expect(config.services[service].mem_limit).toBe(
+            bytes === undefined ? undefined : String(bytes),
+          );
+        }
       },
     );
   });
@@ -413,6 +431,7 @@ describe("rendered by Docker Compose", () => {
           .CLICKHOUSE_MAX_SERVER_MEMORY_USAGE,
       ).toBe("2684354560");
       expect(config.services["probe-1"].mem_limit).toBe(String(2 * GIB));
+      expect(config.services["browser-runner"].mem_limit).toBe(String(2 * GIB));
     });
 
     test("as config.example.env ships, probe-1 has no limit", () => {
@@ -420,6 +439,7 @@ describe("rendered by Docker Compose", () => {
 
       expect(stderr).toBe("");
       expect(config.services["probe-1"].mem_limit).toBeUndefined();
+      expect(config.services["browser-runner"].mem_limit).toBeUndefined();
     });
   });
 });

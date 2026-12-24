@@ -1362,20 +1362,17 @@ services:
     restart: always
     stop_grace_period: 30s
     network_mode: host
-    # All the memory the probe may take: the Rust probe process and its
-    # synthetic checks' browsers, which it fits to this limit. On a server
-    # under 16 GB npm start sets 2048m, room for one check at a time of up to
-    # 1.5 GiB (Scripts/Install/MemoryBudget.js, #12514). 0, when empty: no
-    # limit.
+    # The most memory the probe may take. browser-runner below, where its
+    # synthetic checks' browsers run, has the same limit, and fits the checks
+    # to it: on a server under 16 GB npm start sets 2048m, room there for one
+    # check at a time of up to 1.5 GiB (Scripts/Install/MemoryBudget.js,
+    # #12514). 0, when empty: no limit.
     mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
-    # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
-    # browsers do not use it: Playwright starts Chromium with
-    # --disable-dev-shm-usage, so Chromium keeps its shared memory in the
-    # per-execution run directory under /tmp, and Firefox uses memfd.
+    # As browser-runner's. The probe itself needs none.
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
     # The Rust probe runs as nonroot 65532:65532 (synthetic browsers run in
-    # the separate browser-runner sidecar). Drop all capabilities except
-    # NET_RAW for ping/traceroute/packet-capture monitors.
+    # browser-runner). Drop all capabilities except NET_RAW for
+    # ping/traceroute/packet-capture monitors.
     cap_drop:
       - ALL
     cap_add:
@@ -1408,8 +1405,8 @@ services:
       PROBE_MONITORING_WORKERS: ${GLOBAL_PROBE_1_MONITORING_WORKERS}
       PROBE_KEY: ${GLOBAL_PROBE_1_KEY}
       PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}
-      # Empty: the probe fits both to its container's memory limit, if any
-      # (see config.example.env).
+      # Empty: browser-runner fits both to its memory limit, if any (see
+      # config.example.env).
       PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}
       PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
       PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
@@ -1417,9 +1414,9 @@ services:
       # user namespace and the chroot inside it, so the Chromium sandbox can
       # be required instead of silently falling back to --no-sandbox.
       PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
-      # The browser runner sidecar runs this probe's synthetic browser checks:
-      # the probe image is the Rust probe, which ships no browsers (#14006).
-      PROBE_BROWSER_RUNNER_URL: http://127.0.0.1:4100
+      # browser-runner below runs this probe's synthetic browser checks: the
+      # probe image is the Rust probe, which ships no browsers (#14006).
+      PROBE_BROWSER_RUNNER_URL: http://127.0.0.1:${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}
       PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
       PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS}
       # Honored here too (issue #3879). This one config.env value applies to
@@ -1492,17 +1489,25 @@ services:
         max-file: "3"
 
   # The browser runner (packages/BrowserRunner): where probe-1's synthetic
-  # monitors run their scripts in Chromium and Firefox. Opt-in via
-  # COMPOSE_PROFILES=browser-synthetics; shares the host network and binds
-  # 127.0.0.1 only, authenticating requests with a per-start 0600 key written
-  # to the shared browser-runner-key volume as numeric nonroot 65532:65532
-  # (matching rust/Dockerfile.probe).
+  # monitors run their scripts in Chromium and Firefox. It starts with the
+  # stack, as the browsers in the probe's own image did up to 18.7: a synthetic
+  # monitor nothing can run keeps its last status and looks healthy (#16934).
+  # At rest it takes about 20 MiB. It shares the host network and listens on
+  # 127.0.0.1 only, and takes a check only with the key it writes at each start
+  # to the shared browser-runner-key volume, a 0600 file of numeric nonroot
+  # 65532:65532 (matching rust/Dockerfile.probe).
   browser-runner:
     restart: always
     stop_grace_period: 30s
     network_mode: host
     user: "65532:65532"
+    # Its checks' browsers are held to this, one at a time under the 2048m npm
+    # start sets on a server under 16 GB. 0, when empty: no limit.
     mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
+    # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
+    # browsers do not use it: Playwright starts Chromium with
+    # --disable-dev-shm-usage, so Chromium keeps its shared memory in the
+    # per-execution run directory under /tmp, and Firefox uses memfd.
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
     cap_drop:
       - ALL
@@ -1511,11 +1516,17 @@ services:
       - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       BIND_HOST: 127.0.0.1
-      PORT: "4100"
+      PORT: ${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}
       PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
+      # The probe runs as many checks at once as both of them take.
+      PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}
       PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
       PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
       PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+      # The probe's proxy, which its checks' browsers go through too.
+      HTTP_PROXY_URL: ${GLOBAL_PROBE_1_HTTP_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
+      HTTPS_PROXY_URL: ${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
+      NO_PROXY: ${GLOBAL_PROBE_1_NO_PROXY:-}
       NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
     volumes:
       - type: bind
@@ -1524,7 +1535,7 @@ services:
         read_only: true
       - browser-runner-key:/run/oneuptime-browser-runner
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 4100) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 5

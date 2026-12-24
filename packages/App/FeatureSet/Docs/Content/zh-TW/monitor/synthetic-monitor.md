@@ -284,9 +284,11 @@ return {
 
 超出記憶體或儲存空間上限會終止該次執行，並移除其暫存設定檔。探測器設定適用於自行託管的探測器；Helm Chart 會為每個探測器設定相同的值（例如 `syntheticMonitorScriptTimeoutInMs`）。
 
-在有記憶體上限的探測器上（例如容器的上限），一次執行的記憶體和同時進行的執行數，在各自的設定為空時，由探測器依該上限決定：它為自己保留 384 MiB，一次執行最多可使用剩餘部分中的 1.5 GiB，能容納多少次執行就同時進行多少次，最多 4 次。上限為 2 GiB 的探測器一次只進行一次執行，上限為 7 GiB 的探測器同時進行四次。探測器啟動時會在日誌中記錄它的選擇；當一次執行分到的記憶體少於 1 GiB 時（瀏覽器通常佔用 600 到 900 MiB），或者你設定的值所需的記憶體超過上限剩下的部分時，它會發出警告。
+瀏覽器在探測器旁邊的容器 `browser-runner` 中執行。如果該容器有記憶體上限，一次執行的記憶體和同時進行的執行數，在各自的設定為空時，由它依該上限決定：它為自己保留 384 MiB，一次執行最多可使用剩餘部分中的 1.5 GiB，能容納多少次執行就同時進行多少次，最多 4 次。上限為 2 GiB 時一次只進行一次執行，上限為 7 GiB 時同時進行四次。它啟動時會在日誌中記錄它的選擇；當一次執行分到的記憶體少於 1 GiB 時（瀏覽器通常佔用 600 到 900 MiB），或者你設定的值所需的記憶體超過上限剩下的部分時，它會發出警告。
 
-瀏覽器隨附在探測器的 Docker 映像檔中，因此更新映像檔後，自行託管的探測器就會取得較新的瀏覽器。
+瀏覽器隨附在 Docker 映像檔 `oneuptime/browser-runner` 中，因此更新該映像檔後，自行託管的探測器就會取得較新的瀏覽器。
+
+Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
 
 ## 疑難排解
 
@@ -302,8 +304,8 @@ return {
 在監測器摘要中點選 **顯示更多詳細資料**，「指令碼逾時時的頁面」會顯示時間用完時指令碼所在的頁面。要讓執行在緩慢的那一步本身失敗並給出清楚的錯誤，請以 `page.waitForSelector(...)` 等待特定元素，並設定比指令碼本身上限更短的 `timeout`。
 :::
 
-:::details 自行託管的探測器表示找不到瀏覽器執行檔
-探測器是在它的 Docker 映像檔之外執行，而且沒有安裝 Chromium 或 Firefox。請執行探測器的映像檔，或在那台機器上安裝瀏覽器。
+:::details 沒有探測器可以檢查此監測器
+它的探測器都沒有能回應的 `browser-runner`，因此檢查不會執行。探測器頁面的**自我檢查**下會說明原因。使用 Docker Compose 時，`npm start` 會啟動 `probe-1` 的那個。你自行執行的探測器需要自己的：參見 [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)。
 :::
 
 ## 後續步驟

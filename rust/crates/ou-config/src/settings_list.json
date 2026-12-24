@@ -319,6 +319,7 @@
     {"name":"GLOBAL_PROBE_1_SHM_SIZE","type":"string","group":"probes","owner":"oneuptime","takes":"text","restart":"process","helmValue":"probes.one.syntheticMonitorSharedMemorySizeLimit"},
     {"name":"GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS","type":"duration","group":"probes","owner":"oneuptime","takes":"a whole number of milliseconds","restart":"process","helmValue":"probes.one.customCodeMonitorScriptTimeoutInMs"},
     {"name":"GLOBAL_PROBE_1_PORT","type":"string","group":"probes","owner":"oneuptime","takes":"text","restart":"process"},
+    {"name":"GLOBAL_PROBE_1_BROWSER_RUNNER_PORT","type":"string","group":"probes","owner":"oneuptime","takes":"text","restart":"process"},
     {"name":"GLOBAL_PROBE_1_HTTP_PROXY_URL","type":"string","group":"probes","owner":"oneuptime","takes":"text","restart":"process","helmValue":"probes.one.proxy.httpProxyUrl"},
     {"name":"GLOBAL_PROBE_1_HTTPS_PROXY_URL","type":"string","group":"probes","owner":"oneuptime","takes":"text","restart":"process","helmValue":"probes.one.proxy.httpsProxyUrl"},
     {"name":"GLOBAL_PROBE_1_NO_PROXY","type":"string","group":"probes","owner":"oneuptime","takes":"text","restart":"process","helmValue":"probes.one.proxy.noProxy"},

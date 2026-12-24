@@ -91,6 +91,7 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
         ("ONEUPTIME_EDITION", "community"),
     ]);
     let runtime = WorkerRuntime::in_memory(WorkerConfig::from_env(&env));
+    let jobs_outside_the_catalog = all_ported.extra_jobs().len();
     let report = runtime.init_catalog(all_ported).await?;
 
     let unported: Vec<&str> = core
@@ -105,7 +106,7 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
     assert!(unported.len() > REPLACED_BY_DOMAIN_INCIDENTS.len());
     assert_eq!(
         report.catalog.catalog_jobs_registered,
-        CORE_JOB_COUNT - unported.len()
+        CORE_JOB_COUNT - unported.len() + jobs_outside_the_catalog
     );
     let unported_names: Vec<&str> = report.catalog.unported.iter().map(|u| u.job_name).collect();
     assert_eq!(unported_names, unported);

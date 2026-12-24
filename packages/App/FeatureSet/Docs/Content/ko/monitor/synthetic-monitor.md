@@ -284,9 +284,11 @@ return {
 
 메모리나 저장소 제한을 넘으면 해당 실행이 종료되고 임시 프로필이 삭제됩니다. 프로브 설정은 자체 호스팅 프로브에 적용되며, Helm 차트는 프로브마다 같은 값을 설정합니다(예: `syntheticMonitorScriptTimeoutInMs`).
 
-컨테이너의 제한처럼 메모리 제한이 있는 프로브에서는 프로브가 실행 한 번의 메모리와 동시에 하는 실행을, 각각 설정이 비어 있을 때 그 제한에 맞춥니다. 자신을 위해 384 MiB를 남기고, 실행 한 번은 나머지를 1.5 GiB까지 쓸 수 있으며, 들어가는 만큼의 실행을 최대 4개까지 동시에 합니다. 제한이 2 GiB인 프로브는 한 번에 하나씩 실행하고, 7 GiB인 프로브는 네 개를 동시에 실행합니다. 프로브는 시작할 때 무엇을 골랐는지 로그에 남기며, 실행 한 번이 1 GiB보다 적게 받을 때(브라우저는 보통 600~900 MiB를 씁니다)나 설정한 값이 제한이 남기는 것보다 많은 메모리를 필요로 할 때 경고합니다.
+브라우저는 프로브 옆의 컨테이너인 `browser-runner`에서 실행됩니다. 이 컨테이너에 메모리 제한이 있으면 `browser-runner`가 실행 한 번의 메모리와 동시에 하는 실행을, 각각 설정이 비어 있을 때 그 제한에 맞춥니다. 자신을 위해 384 MiB를 남기고, 실행 한 번은 나머지를 1.5 GiB까지 쓸 수 있으며, 들어가는 만큼의 실행을 최대 4개까지 동시에 합니다. 제한이 2 GiB이면 한 번에 하나씩 실행하고, 7 GiB이면 네 개를 동시에 실행합니다. 시작할 때 무엇을 골랐는지 로그에 남기며, 실행 한 번이 1 GiB보다 적게 받을 때(브라우저는 보통 600~900 MiB를 씁니다)나 설정한 값이 제한이 남기는 것보다 많은 메모리를 필요로 할 때 경고합니다.
 
-브라우저는 프로브의 Docker 이미지에 포함되어 있으므로, 자체 호스팅 프로브는 이미지를 업데이트하면 더 새로운 브라우저를 받습니다.
+브라우저는 `oneuptime/browser-runner` Docker 이미지에 포함되어 있으므로, 자체 호스팅 프로브는 이 이미지를 업데이트하면 더 새로운 브라우저를 받습니다.
+
+Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
 
 ## 문제 해결
 
@@ -302,8 +304,8 @@ return {
 모니터 요약에서 **자세히 보기** 를 누르면 “스크립트 시간 초과 시점의 페이지” 에 시간이 다 되었을 때 스크립트가 있던 페이지가 표시됩니다. 느린 단계 자체에서 명확한 오류와 함께 실행이 실패하게 하려면, `page.waitForSelector(...)` 와 스크립트 자체의 제한보다 짧은 `timeout` 으로 특정 요소를 기다리세요.
 :::
 
-:::details 자체 호스팅 프로브에서 브라우저 실행 파일을 찾을 수 없다고 나옵니다
-프로브가 Docker 이미지 밖에서 실행되고 있고 Chromium이나 Firefox가 설치되어 있지 않습니다. 프로브 이미지를 실행하거나 그 컴퓨터에 브라우저를 설치하세요.
+:::details 이 모니터를 점검할 수 있는 프로브가 없습니다
+이 모니터의 어느 프로브에도 응답하는 `browser-runner`가 없어서 검사가 실행되지 않습니다. 이유는 프로브 페이지의 **자체 검사**에 나옵니다. Docker Compose에서는 `npm start`가 `probe-1`의 것을 시작합니다. 직접 실행하는 프로브에는 전용 `browser-runner`가 필요합니다. [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)를 참고하세요.
 :::
 
 ## 다음 단계

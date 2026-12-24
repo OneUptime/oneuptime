@@ -834,23 +834,25 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ### Синтетический браузер зонда
 
-Зонд не может надёжно выполнять синтетические проверки в браузере: Chromium отсутствует или `/dev/shm` для него слишком мал.
+Зонд не может выполнять синтетические проверки в браузере, потому что ему не отвечает `browser-runner`. Браузеры работают во втором контейнере рядом с зондом. Находка говорит, что обнаружил зонд, а синтетический монитор, который не проверяет ни один другой зонд, не проверяется, пока ответа нет.
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-Образ зонда OneUptime содержит Chromium. Дайте зонду не меньше 512 МиБ общей памяти: `GLOBAL_PROBE_1_SHM_SIZE` (или `GLOBAL_PROBE_2_SHM_SIZE`) в `config.env`, `512m`, если значение пустое. Затем выполните `npm start`.
+`npm start` запускает `browser-runner` рядом с `probe-1`: выполните его, если в списке его нет. Если журнал сообщает, что порт 4100 занят, задайте в `config.env` свободный порт в `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT`, затем выполните `npm start`. Зонду, который вы запускаете сами, или `probe-2` нужен свой: см. [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-Чарт монтирует `/dev/shm` в памяти размером `probes.<name>.syntheticMonitorSharedMemorySizeLimit` (`512Mi`, если значение пустое): увеличьте его, если проверкам не хватает общей памяти, затем выполните `helm upgrade`. Используйте образ зонда, который поставляет OneUptime: он содержит Chromium.
+Чарт запускает `browser-runner` в поде каждого зонда. Если в поде нет такого контейнера, значит, `probes.<name>.browserRunner.enabled` в ваших значениях Helm равно `false`: задайте `true`, затем выполните `helm upgrade`. Зонду, который вы запускаете сами, нужен свой: см. [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### Состояние реплик зонда
 
@@ -881,7 +883,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 Задайте их в своих значениях Helm, затем выполните `helm upgrade`:
 
-- Синтетические проверки ожидают: увеличьте `probes.<name>.syntheticMonitorMaxConcurrency` и соответственно `probes.<name>.resources.limits.memory` — примерно по 1,5 ГиБ на каждую. Зонд выполняет одновременно столько проверок, сколько помещается в его ограничение памяти, но не больше 4: пока ограничение не даёт ему выполнять больше, увеличьте ограничение.
+- Синтетические проверки ожидают: увеличьте `probes.<name>.syntheticMonitorMaxConcurrency` и соответственно `probes.<name>.browserRunner.resources.limits.memory` — примерно по 1,5 ГиБ на каждую. Зонд выполняет одновременно столько проверок, сколько помещается в его ограничение памяти, но не больше 4: пока ограничение не даёт ему выполнять больше, увеличьте ограничение.
 - Опросы устройств ожидают: увеличьте `probes.<name>.networkDevicePollConcurrency`.
 - Не хватает CPU: увеличьте `probes.<name>.resources.requests.cpu`, а вместе с ним и ограничение CPU, если оно задано.
 :::

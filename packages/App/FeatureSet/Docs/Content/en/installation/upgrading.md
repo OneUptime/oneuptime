@@ -457,6 +457,18 @@ you are still on 16, do 16 → 17 first.
 3. **Give the API keys, Terraform configurations and workflows that write
    runbooks, code repositories, Runners or the project's secrets the
    permissions those writes take now.** The other changes below say which.
+4. **If a probe you run yourself checks synthetic monitors, start a browser
+   runner beside it.** From 18.8.0, the probe's image has no browsers: they
+   run in a second container, `oneuptime/browser-runner`. Docker Compose
+   starts one beside `probe-1`, and the Helm chart one in each probe's pod,
+   so those need nothing. For a probe you started with `docker run`, the
+   install script, or a Compose file or Deployment of your own, follow
+   [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+   For the standalone quickstart, download `compose.quickstart.yml` and
+   `compose.quickstart.seccomp.json` again, as
+   [Docker Compose](/docs/installation/docker-compose) says. A synthetic
+   monitor that none of its probes can check says so on its page, and its
+   owners are told once.
 
 ### Other changes in 18
 

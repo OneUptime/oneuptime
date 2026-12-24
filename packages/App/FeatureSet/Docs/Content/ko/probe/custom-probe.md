@@ -156,7 +156,9 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 위의 Kubernetes Deployment나 브리지 네트워크의 Docker처럼 호스트 네트워크를 쓰지 않으면, 프로브의 검사는 호스트 자체의 주소로 머신을 나가지만 프로브는 컨테이너 안에서 그 주소를 볼 수 없습니다. `PROBE_HOST_IP_ADDRESSES`로 그 주소를 알려 주면 [보안 이벤트](/docs/telemetry/security-events)가 프로브의 폴링, 검색, 모니터 검사를 프로브 자신의 작업으로 알아봅니다. Kubernetes Deployment는 듀얼 스택 노드의 두 주소를 모두 담은 `status.hostIPs`에서 값을 가져옵니다. 1.29보다 오래된 Kubernetes에서는 `status.hostIP`를 사용하세요. Docker 브리지 네트워크에서는 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`처럼 호스트의 주소를 직접 지정하세요.
 
-Kubernetes Deployment는 `enableServiceLinks: false`도 설정합니다. 그렇지 않으면 Kubernetes가 네임스페이스의 모든 Service마다 프로브에 변수를 주는데, `redis`, `database`, `clickhouse`라는 Service가 있으면 OneUptime 설정과 같은 이름으로 `REDIS_PORT=tcp://10.96.12.7:6379` 같은 값을 줍니다. 프로브는 이를 무시하고 로그에 그렇다고 남깁니다. 메모리 한도가 2Gi이면 프로브는 합성 검사를 한 번에 하나씩 실행하며, 동시에 더 많이 실행하려면 무엇이 필요한지는 [합성 모니터](/docs/monitor/synthetic-monitor)에 나와 있습니다. Kubernetes는 `/status/live`가 응답하지 않으면 프로브를 다시 시작하고, `/status/ready`가 OneUptime에 연결되었다고 알리면 준비된 것으로 봅니다.
+Kubernetes Deployment는 `enableServiceLinks: false`도 설정합니다. 그렇지 않으면 Kubernetes가 네임스페이스의 모든 Service마다 프로브에 변수를 주는데, `redis`, `database`, `clickhouse`라는 Service가 있으면 OneUptime 설정과 같은 이름으로 `REDIS_PORT=tcp://10.96.12.7:6379` 같은 값을 줍니다. 프로브는 이를 무시하고 로그에 그렇다고 남깁니다. Kubernetes는 `/status/live`가 응답하지 않으면 프로브를 다시 시작하고, `/status/ready`가 OneUptime에 연결되었다고 알리면 준비된 것으로 봅니다.
+
+This runs every kind of monitor but synthetic ones. For those the probe needs a browser runner beside it, which the install script starts too: see [Run synthetic monitors](#run-synthetic-monitors).
 
 ### 연결 확인
 
@@ -176,11 +178,149 @@ Kubernetes Deployment는 `enableServiceLinks: false`도 설정합니다. 그렇�
 > [!TIP]
 > `http://10.0.0.5/health` 같은 사설 주소를 확인해야 하는 프로브에는 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`가 필요합니다. 허용하기 전까지 프로브는 사설 주소를 거부합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요. 호스트 포트에서 수동 Syslog 또는 플로우 수집이 필요 없다면 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 및 `PROBE_NETFLOW_RECEIVER_ENABLED=false`를 설정하세요(또는 이를 기본 비활성화하는 서버의 `/install/probe` 스크립트를 사용하세요).
 
+## Run synthetic monitors
+
+The probe has no browsers of its own. [Synthetic monitors](/docs/monitor/synthetic-monitor) run in a second container beside it, the browser runner (`oneuptime/browser-runner`), which holds Chromium and Firefox. Without one, the probe checks every other kind of monitor, but a synthetic monitor that no other probe checks is not checked at all: its page says so, and its owners are told once. The install script starts a browser runner beside the probe. Set the probe up the other ways like this:
+
+:::tabs
+@tab Docker
+Start the browser runner:
+
+```bash
+docker run --name oneuptime-browser-runner --network host --restart unless-stopped \
+  --user 65532:65532 \
+  -v oneuptime-browser-runner-key:/run/oneuptime-browser-runner \
+  -d oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+```
+
+Then remove the probe with `docker rm -f oneuptime-probe`, and run it again with three more lines:
+
+```bash
+docker run --name oneuptime-probe --network host --restart unless-stopped \
+  -v oneuptime-browser-runner-key:/run/oneuptime-browser-runner:ro \
+  -e PROBE_BROWSER_RUNNER_URL=http://127.0.0.1:4100 \
+  -e PROBE_BROWSER_RUNNER_KEY_FILE=/run/oneuptime-browser-runner/key \
+  -e PROBE_KEY=<probe-key> \
+  -e PROBE_ID=<probe-id> \
+  -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
+```
+@tab Docker Compose
+```yaml title="docker-compose.yml"
+services:
+  oneuptime-probe:
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
+    container_name: oneuptime-probe
+    environment:
+      - PROBE_KEY=<probe-key>
+      - PROBE_ID=<probe-id>
+      - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
+      - PROBE_BROWSER_RUNNER_URL=http://127.0.0.1:4100
+      - PROBE_BROWSER_RUNNER_KEY_FILE=/run/oneuptime-browser-runner/key
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner:ro
+    network_mode: host
+    restart: unless-stopped
+
+  browser-runner:
+    image: oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+    user: "65532:65532"
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner
+    network_mode: host
+    restart: unless-stopped
+
+volumes:
+  browser-runner-key:
+```
+
+Then start both with `docker compose up -d`.
+@tab Kubernetes
+Add the browser runner to the probe's pod in `oneuptime-probe.yaml`, and these lines to the probe's own container:
+
+```yaml title="oneuptime-probe.yaml"
+spec:
+  template:
+    spec:
+      containers:
+        - name: oneuptime-probe
+          env:
+            - name: PROBE_BROWSER_RUNNER_URL
+              value: "http://127.0.0.1:4100"
+            - name: PROBE_BROWSER_RUNNER_KEY_FILE
+              value: "/run/oneuptime-browser-runner/key"
+          volumeMounts:
+            - name: browser-runner-key
+              mountPath: /run/oneuptime-browser-runner
+              readOnly: true
+        - name: browser-runner
+          image: oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+          resources:
+            requests:
+              memory: 256Mi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: browser-runner-key
+              mountPath: /run/oneuptime-browser-runner
+      volumes:
+        - name: browser-runner-key
+          emptyDir:
+            medium: Memory
+```
+
+그런 다음 `kubectl apply -f oneuptime-probe.yaml`로 적용하세요. 메모리 제한이 2Gi인 `browser-runner`는 합성 검사를 한 번에 하나씩 실행합니다. 동시에 더 많은 검사를 실행하는 데 필요한 것은 [합성 모니터](/docs/monitor/synthetic-monitor#제한)를 참고하세요.
+@tab install.sh
+설치 스크립트가 둘 다 시작합니다. OneUptime 18.8 이전에 설치한 프로브는 같은 ID와 키로 `install.sh`를 다시 실행하세요. `browser-runner`가 추가되고, 프로브의 `.env`에 있는 설정은 그대로 유지됩니다.
+:::
+
+The browser runner listens on `127.0.0.1` only, and takes a check only with the key it writes to the shared folder each time it starts, so nothing but the probe uses it. It runs as the probe's user, `65532`, so that the probe can read the key.
+
+OneUptime 자체를 실행하는 서버처럼 다른 프로그램이 4100 포트를 쓰고 있으면 `browser-runner`의 `PORT`를 비어 있는 포트로 설정하고, 같은 포트를 `PROBE_BROWSER_RUNNER_URL`에 넣으세요. 설치 스크립트는 `PROBE_BROWSER_RUNNER_PORT`를 받습니다. 프로브가 [프록시를 통해](#프록시를-통해-연결) 나가면 `browser-runner`에도 같은 `HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY`를 주세요. 그 브라우저도 프록시를 거칩니다.
+
+:::details A second global probe on Docker Compose
+Docker Compose starts one browser runner, for `probe-1`. If you run `probe-2` of `docker-compose.base.yml` too, give it one of its own in `docker-compose.override.yml`, then run `npm start`:
+
+```yaml title="docker-compose.override.yml"
+services:
+  probe-2:
+    image: oneuptime/probe:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: probe-2
+    environment:
+      PROBE_BROWSER_RUNNER_URL: http://127.0.0.1:4101
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
+    volumes:
+      - browser-runner-2-key:/run/oneuptime-browser-runner
+
+  browser-runner-2:
+    image: oneuptime/browser-runner:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: browser-runner
+    environment:
+      PORT: 4101
+    volumes:
+      - browser-runner-2-key:/run/oneuptime-browser-runner
+
+volumes:
+  browser-runner-2-key:
+```
+:::
+
 ## 프로브 업데이트
 
 프로브는 시작할 때 사용한 이미지의 릴리스를 실행합니다. 업데이트하려면 같은 프로브 ID와 키로, OneUptime이 실행하는 릴리스의 이미지 `oneuptime/probe:{{PROBE_IMAGE_TAG}}`에서 다시 시작하세요. `oneuptime/probe:release` 이미지는 항상 최신 릴리스이며, 자체 호스팅 OneUptime보다 새로울 수 있습니다.
 
 안정 채널을 따르는 서버의 프로브는 대신 최신 안정 릴리스인 `oneuptime/probe:stable`을 실행할 수 있습니다. [릴리스 채널](/docs/installation/upgrading#릴리스-채널)을 참고하세요.
+
+The [browser runner](#run-synthetic-monitors) beside a probe comes from the same release: update `oneuptime/browser-runner` with the probe, in the same way. `update.sh` updates both.
 
 :::tabs
 @tab Docker
@@ -422,7 +562,10 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 실패한 모니터 확인의 첫 시도 뒤 재시도 횟수로, 단계가 자체 횟수를 정하지 않을 때 쓰이며 최대 4번 시도합니다. `0`이면 재시도를 끕니다. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 모니터 하나를 확인하는 기한으로, 지나면 확인을 포기하고 다음 주기에 다시 시도합니다. 합성 스크립트 제한 시간을 늘리면 기본값도 늘어나므로 스크립트가 중간에 끊기지 않습니다. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 합성 모니터 스크립트의 제한 시간(밀리초). |
-| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | `true`로 설정하면 합성 모니터의 Chromium을 자체 샌드박스 안에서 실행합니다. 프로브의 컨테이너가 Playwright의 프로필처럼 샌드박스를 허용하는 seccomp 프로필로 실행될 때만 켜세요. 그런 프로필이 없으면 Chromium이 시작되지 않습니다. 꺼져 있는 동안에는 프로브가 시작할 때 경고를 로그에 남깁니다. |
+| `PROBE_BROWSER_RUNNER_URL` | none | Where the probe's browser runner answers, such as `http://127.0.0.1:4100`. Without it, the probe runs no synthetic monitors. See [Run synthetic monitors](#run-synthetic-monitors). |
+| `PROBE_BROWSER_RUNNER_KEY_FILE` | none | The file the browser runner writes its key to. The probe sends the key with each check. |
+| `PROBE_BROWSER_RUNNER_KEY` | none | The key itself, for a probe and a browser runner that share no folder: set the same one on both. |
+| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | `browser-runner`의 설정입니다. 거기서 `true`로 설정하면 합성 모니터의 Chromium을 자체 샌드박스 안에서 실행합니다. 그 컨테이너가 Playwright의 프로필처럼 샌드박스를 허용하는 seccomp 프로필로 실행될 때만 켜세요. 그런 프로필이 없으면 Chromium이 시작되지 않습니다. 꺼져 있는 동안에는 `browser-runner`가 시작할 때 경고를 로그에 남깁니다. |
 | `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | 이 프로브가 더 이상 작업을 가져오지 않기 전까지 브라우저 슬롯을 기다릴 수 있는 합성 모니터 실행의 최대 수, 최소 1. 기본값은 프로브의 합성 모니터 동시 실행 수의 4배(최소 4)입니다. |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code 모니터 스크립트의 제한 시간(밀리초). |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | `true`로 설정하면 이 프로브의 Website, API, 외부 상태 페이지, Custom Code 모니터가 사설 주소에 닿을 수 있습니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요. |

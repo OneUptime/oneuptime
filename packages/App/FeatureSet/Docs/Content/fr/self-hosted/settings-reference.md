@@ -419,9 +419,10 @@ Sur Kubernetes, un paramètre défini différemment pour différentes parties de
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | How many synthetic checks this probe runs at once, and the most memory, in bytes, each check's browser may hold before the probe stops it. | a whole number |  | `probes.one.syntheticMonitorMaxConcurrency` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |  | a whole number |  | `probes.one.syntheticMonitorMaxProcessTreeRssBytes` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |  | a whole number |  | `probes.one.syntheticMonitorMaxDiskBytes` | npm start / helm upgrade |
-| `GLOBAL_PROBE_1_SHM_SIZE` | Size of /dev/shm for this probe's container (Docker's default is 64MB). | text |  | `probes.one.syntheticMonitorSharedMemorySizeLimit` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_SHM_SIZE` | Size of /dev/shm for this probe's container and browser-runner's (Docker's default is 64MB). | text |  | `probes.one.syntheticMonitorSharedMemorySizeLimit` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | a whole number of milliseconds |  | `probes.one.customCodeMonitorScriptTimeoutInMs` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_PORT` |  | text |  |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | The port browser-runner, which runs the browsers of this probe's synthetic monitors, listens on for the probe. | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_HTTP_PROXY_URL` |  | text |  | `probes.one.proxy.httpProxyUrl` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_HTTPS_PROXY_URL` |  | text |  | `probes.one.proxy.httpsProxyUrl` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_NO_PROXY` |  | text |  | `probes.one.proxy.noProxy` | npm start / helm upgrade |

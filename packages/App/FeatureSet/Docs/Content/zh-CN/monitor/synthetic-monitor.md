@@ -284,9 +284,11 @@ return {
 
 超出内存或存储限制会终止该次执行并删除其临时配置文件。探测器设置适用于自托管的探测器；Helm Chart 为每个探测器设置相同的值（例如 `syntheticMonitorScriptTimeoutInMs`）。
 
-在有内存限制的探测器上（例如容器的限制），一次运行的内存和同时进行的运行数，在各自的设置为空时，由探测器按该限制确定：它为自己保留 384 MiB，一次运行最多可使用剩余部分中的 1.5 GiB，能容纳多少次运行就同时进行多少次，最多 4 次。限制为 2 GiB 的探测器一次只进行一次运行，限制为 7 GiB 的探测器同时进行四次。探测器启动时会在日志中记录它的选择；当一次运行分到的内存少于 1 GiB 时（浏览器通常占用 600 到 900 MiB），或者你设置的值所需的内存超过限制剩下的部分时，它会发出警告。
+浏览器在探测器旁边的容器 `browser-runner` 中运行。如果该容器有内存限制，一次运行的内存和同时进行的运行数，在各自的设置为空时，由它按该限制确定：它为自己保留 384 MiB，一次运行最多可使用剩余部分中的 1.5 GiB，能容纳多少次运行就同时进行多少次，最多 4 次。限制为 2 GiB 时一次只进行一次运行，限制为 7 GiB 时同时进行四次。它启动时会在日志中记录它的选择；当一次运行分到的内存少于 1 GiB 时（浏览器通常占用 600 到 900 MiB），或者你设置的值所需的内存超过限制剩下的部分时，它会发出警告。
 
-浏览器随探测器的 Docker 镜像一起提供，因此更新镜像后，自托管的探测器就会获得更新的浏览器。
+浏览器随 Docker 镜像 `oneuptime/browser-runner` 一起提供，因此更新该镜像后，自托管的探测器就会获得更新的浏览器。
+
+Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
 
 ## 故障排除
 
@@ -302,8 +304,8 @@ return {
 在监视器摘要中点击 **显示更多详情**，“脚本超时时的页面”会显示时间用完时脚本所在的页面。要让运行在慢的那一步本身失败并给出清楚的错误，请用 `page.waitForSelector(...)` 等待特定元素，并设置比脚本自身限制更短的 `timeout`。
 :::
 
-:::details 自托管的探测器提示找不到浏览器可执行文件
-探测器运行在它的 Docker 镜像之外，并且没有安装 Chromium 或 Firefox。请运行探测器的镜像，或在那台机器上安装浏览器。
+:::details 没有探测器可以检查此监视器
+它的探测器都没有能响应的 `browser-runner`，因此检查不会运行。探测器页面的**自检**下会说明原因。使用 Docker Compose 时，`npm start` 会启动 `probe-1` 的那个。你自己运行的探测器需要自己的：参见 [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)。
 :::
 
 ## 后续步骤

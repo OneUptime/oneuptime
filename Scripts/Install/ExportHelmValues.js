@@ -776,6 +776,7 @@ const SETTINGS = {
     as: asInteger,
   },
   GLOBAL_PROBE_1_PORT: { reason: COMPOSE_WIRING },
+  GLOBAL_PROBE_1_BROWSER_RUNNER_PORT: { reason: COMPOSE_WIRING },
   GLOBAL_PROBE_1_HTTP_PROXY_URL: { path: "probes.one.proxy.httpProxyUrl" },
   GLOBAL_PROBE_1_HTTPS_PROXY_URL: { path: "probes.one.proxy.httpsProxyUrl" },
   GLOBAL_PROBE_1_NO_PROXY: { path: "probes.one.proxy.noProxy" },

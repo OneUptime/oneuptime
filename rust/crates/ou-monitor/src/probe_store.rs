@@ -39,7 +39,10 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+mod no_browser;
 mod tests_and_scheduling;
+
+pub use no_browser::{checked_again_job, no_probe_can_check_job, NO_BROWSER_AFTER_MINUTES};
 
 /// The most monitor probes one claim hands out (`MAX_MONITOR_PROBES_PER_CLAIM`).
 pub const MAX_MONITOR_PROBES_PER_CLAIM: i64 = 5000;
@@ -188,6 +191,8 @@ pub struct MonitorClaim {
     pub monitor_probe_ids: Vec<String>,
     /// How many of them are synthetic monitors.
     pub synthetic_claimed: usize,
+    /// Those that said no probe can check them (`Monitor.noProbeCanCheckReason`).
+    pub checked_again: Vec<Uuid>,
     /// Synthetic failure reports for steps withheld by `ProbeStepGate` (when
     /// claimed through [`PgProbeStore::claim_monitors_for_request`]).
     pub withheld_reports: Vec<WithheldStepReport>,
@@ -532,7 +537,8 @@ async fn oldest_due_at(
 fn claimable_sql(limits_synthetic: bool) -> String {
     let columns = r#"mp."_id", mp."nextPingAt" AS "dueAt",
             mp."lastPingAt" AS "lastHandedOutAt", m."monitoringInterval",
-            m."_id" AS "monitorId", m."projectId" AS "monitorProjectId", m."monitorType""#;
+            m."_id" AS "monitorId", m."projectId" AS "monitorProjectId", m."monitorType",
+            (m."noProbeCanCheckReason" IS NOT NULL) AS "wasUnchecked""#;
     let due_rows = format!(
         r#"FROM "MonitorProbe" mp
           INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
@@ -607,7 +613,7 @@ fn claim_statement(limits_synthetic: bool) -> String {
           RETURNING mp."_id", c."dueAt", c."lastHandedOutAt",
             c."monitoringInterval",
             (s."nextPingAt" IS NOT NULL) AS "scheduled",
-            c."monitorId", c."monitorProjectId", c."monitorType"
+            c."monitorId", c."monitorProjectId", c."monitorType", c."wasUnchecked"
         ),
         "flags" AS (
           SELECT (
@@ -653,7 +659,7 @@ fn claim_statement(limits_synthetic: bool) -> String {
           ) AS "steppedOver"
         )
         SELECT c."_id", c."dueAt", c."monitoringInterval", c."scheduled",
-          c."monitorId", c."monitorProjectId", c."monitorType",
+          c."monitorId", c."monitorProjectId", c."monitorType", c."wasUnchecked",
           f."steppedOver"
         FROM "flags" f
         LEFT JOIN "claimed" c ON true
@@ -808,6 +814,7 @@ pub(super) struct ClaimedRow {
     monitor_id: Uuid,
     project_id: Option<Uuid>,
     monitor_type: Option<String>,
+    was_unchecked: bool,
 }
 
 /// Node's probe tables, as the probe API reads and writes them.
@@ -1308,6 +1315,9 @@ impl PgProbeStore {
             if row.monitor_type.as_deref() == Some(SYNTHETIC_MONITOR) {
                 claim.synthetic_claimed += 1;
             }
+            if row.was_unchecked {
+                claim.checked_again.push(row.monitor_id);
+            }
             claim.monitors.push(monitor_for_probe(&monitor));
             claim.monitor_probe_ids.push(row.id.to_string());
             claim.handed_out.push((
@@ -1464,6 +1474,9 @@ fn claimed_row(row: &PgRow) -> Result<Option<ClaimedRow>, sqlx::Error> {
         monitor_id: row.try_get("monitorId")?,
         project_id: row.try_get("monitorProjectId")?,
         monitor_type: row.try_get("monitorType")?,
+        was_unchecked: row
+            .try_get::<Option<bool>, _>("wasUnchecked")?
+            .unwrap_or(false),
     }))
 }
 

@@ -169,6 +169,10 @@ function renderedConfig(changes) {
         environment: { PORT: given.probe || "3874" },
         depends_on: { postgres: {} },
       },
+      "browser-runner": {
+        network_mode: "host",
+        environment: { BIND_HOST: "127.0.0.1", PORT: "4100" },
+      },
       "global-runner": {
         environment: { PORT: "3877" },
         depends_on: { postgres: {} },
@@ -2018,6 +2022,7 @@ describe("the ports the stack publishes", () => {
       "ingress *:80 ONEUPTIME_HTTP_PORT",
       "ingress *:443 STATUS_PAGE_HTTPS_PORT",
       "probe-1 *:3874 GLOBAL_PROBE_1_PORT",
+      "browser-runner 127.0.0.1:4100 GLOBAL_PROBE_1_BROWSER_RUNNER_PORT",
     ]);
   });
 
@@ -2089,7 +2094,17 @@ describe("the ports the stack publishes", () => {
 
   test("all free: one line naming them", async () => {
     expect(await portsWith(healthyDocker(), [])).toEqual([
-      { level: "ok", message: "Ports 80, 443, 3874 and 5400 are free." },
+      { level: "ok", message: "Ports 80, 443, 3874, 4100 and 5400 are free." },
+    ]);
+  });
+
+  test("the port of the synthetic monitors' browsers taken by another program is said and stops nothing: the rest of OneUptime runs without them (#16934)", async () => {
+    expect(await portsWith(healthyDocker(), ["127.0.0.1:4100"])).toEqual([
+      {
+        level: "warn",
+        message:
+          "Port 4100 of 127.0.0.1 is already in use by another program, and browser-runner, which runs the browsers of synthetic monitors, listens on it. Stop that program, or set GLOBAL_PROBE_1_BROWSER_RUNNER_PORT in config.env to a free port, such as GLOBAL_PROBE_1_BROWSER_RUNNER_PORT=4110. Until then OneUptime runs, but its probe checks no synthetic monitor.",
+      },
     ]);
   });
 
@@ -2179,12 +2194,18 @@ describe("the ports the stack publishes", () => {
         ],
       }),
       JSON.stringify({ Service: "probe-1", State: "running", Publishers: [] }),
+      JSON.stringify({
+        Service: "browser-runner",
+        State: "running",
+        Publishers: [],
+      }),
     ].join("\n");
     const probes = portsInUse([
       "127.0.0.1:80",
       "127.0.0.1:443",
       "127.0.0.1:5400",
       "127.0.0.1:3874",
+      "127.0.0.1:4100",
     ]);
     const findings = await portFindings({
       runCommand: commands(healthyDocker({ "docker compose ps": answered(ps) }))
@@ -2197,7 +2218,7 @@ describe("the ports the stack publishes", () => {
       {
         level: "ok",
         message:
-          "Ports 80, 443, 3874 and 5400 are free or used by this OneUptime.",
+          "Ports 80, 443, 3874, 4100 and 5400 are free or used by this OneUptime.",
       },
     ]);
     // Its own ports are not even tried.
@@ -2294,6 +2315,7 @@ describe("the ports the stack publishes", () => {
       "ingress",
       "postgres",
       "probe-1",
+      "browser-runner",
       "probe-2",
     ]);
   });
@@ -2418,6 +2440,7 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
         .sort(),
     ).toEqual([
       "3874 GLOBAL_PROBE_1_PORT",
+      "4100 GLOBAL_PROBE_1_BROWSER_RUNNER_PORT",
       "4317 ONEUPTIME_OTLP_GRPC_PORT",
       "443 STATUS_PAGE_HTTPS_PORT",
       "5400 DATABASE_PUBLISHED_PORT",
@@ -2452,6 +2475,7 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
     const config = renderCompose(["docker-compose.yml"], {
       ONEUPTIME_HTTP_PORT: "127.0.0.1:8080",
       GLOBAL_PROBE_1_PORT: "3884",
+      GLOBAL_PROBE_1_BROWSER_RUNNER_PORT: "4110",
     });
     const found = publishedPortsOf(config, servicesToStart(config, ""));
 
@@ -2463,7 +2487,13 @@ describeWithCompose("the ports as Compose renders the shipped files", () => {
         .map((port) => {
           return `${port.address || "*"}:${port.port}`;
         }),
-    ).toEqual(["127.0.0.1:8080", "*:443", "*:4317", "*:3884"]);
+    ).toEqual([
+      "127.0.0.1:4110",
+      "127.0.0.1:8080",
+      "*:443",
+      "*:4317",
+      "*:3884",
+    ]);
   });
 
   test("an empty or unset ONEUPTIME_OTLP_GRPC_PORT publishes no port the checks look at, and one with an address is checked there", () => {
@@ -2858,7 +2888,7 @@ describe("the memory limits, on a server with less than 16 GB", () => {
       "  ✓ 8.1 GB of memory.",
       "  ✓ 120 GB free for Docker's images and data.",
       "  ✓ Sized the memory limits to the 8.1 GB Docker has, in config.env: CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb and GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With PostgreSQL's shared buffers and what is kept for OneUptime's own services, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start sizes them again when Docker's memory changes, and keeps a value you change there: empty it to have it sized again.",
-      "  ✓ Ports 80, 443, 3874 and 5400 are free.",
+      "  ✓ Ports 80, 443, 3874, 4100 and 5400 are free.",
       "  ! HOST is localhost, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address, such as HOST=203.0.113.5, then run npm start again.",
     ]);
     expect(limitsIn(result.config)).toEqual(EIGHT_GB_LIMITS);
@@ -3514,7 +3544,7 @@ describe("a start, from the first line to the last", () => {
       "  ✓ Docker 29.8.1 with Docker Compose 5.5.1.",
       "  ✓ 16 GB of memory.",
       "  ✓ 120 GB free for Docker's images and data.",
-      "  ✓ Ports 80, 443, 3874 and 5400 are free.",
+      "  ✓ Ports 80, 443, 3874, 4100 and 5400 are free.",
       "  ! HOST is localhost, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address, such as HOST=203.0.113.5, then run npm start again.",
     ]);
     expect(result.config).toBe(TEMPLATE);

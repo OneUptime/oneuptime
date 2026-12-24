@@ -380,6 +380,7 @@ OneUptime 18 可以監控 XCP-ng：在 Xen Orchestra 旁執行的代理程式會
 1. **如果合成監測器檢查您網路內的應用程式，請讓它的探測器能夠存取私有位址。** 在執行該監測器的探測器上設定 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`，或者在 Helm chart 中把 `probes.<key>.allowPrivateNetworkMonitors` 設為 `true`，然後重新啟動探測器。位於回送位址、連結本機位址或雲端中繼資料端點上的頁面在每個探測器上都會被拒絕：請把這樣的監測器指向其探測器能夠存取的應用程式位址。
 2. **如果您的 OpenID Connect 提供者表示某個地址未經驗證，請在升級前修改它。** OneUptime 18 不會讓任何人使用 `email_verified` 為 `false` 的地址登入。請依照 [身分提供者未驗證的電子郵件地址](/docs/identity/sso#身分提供者未驗證的電子郵件地址) 的說明修改該提供者。
 3. **為寫入運行手冊、程式碼儲存庫、Runner 或專案機密的 API 金鑰、Terraform 設定和工作流程授予這些寫入現在所需的權限。** 下面的其他變更說明了需要哪些權限。
+4. **If a probe you run yourself checks synthetic monitors, start a browser runner beside it.** From 18.8.0, the probe's image has no browsers: they run in a second container, `oneuptime/browser-runner`. Docker Compose starts one beside `probe-1`, and the Helm chart one in each probe's pod, so those need nothing. For a probe you started with `docker run`, the install script, or a Compose file or Deployment of your own, follow [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). For the standalone quickstart, download `compose.quickstart.yml` and `compose.quickstart.seccomp.json` again, as [Docker Compose](/docs/installation/docker-compose) says. A synthetic monitor that none of its probes can check says so on its page, and its owners are told once.
 
 ### 18 中的其他變更
 

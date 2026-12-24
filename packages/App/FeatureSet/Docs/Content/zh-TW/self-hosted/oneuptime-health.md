@@ -834,23 +834,25 @@ chart 會給它的探測器 `NET_RAW`。丟棄它的 Pod Security 准入層級�
 
 ### 探測器合成瀏覽器
 
-探測器無法可靠地執行合成瀏覽器檢查：缺少 Chromium，或 `/dev/shm` 對它來說太小。
+探測器無法執行合成瀏覽器檢查，因為沒有 `browser-runner` 回應它。瀏覽器在探測器旁邊的第二個容器中執行。該發現會說明探測器看到了什麼；沒有其他探測器檢查的合成監測器，在它回應之前不會被檢查。
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-OneUptime 的探測器映像檔內含 Chromium。給探測器至少 512 MiB 的共用記憶體：`config.env` 中的 `GLOBAL_PROBE_1_SHM_SIZE`（或 `GLOBAL_PROBE_2_SHM_SIZE`），空白時為 `512m`。然後執行 `npm start`。
+`npm start` 會在 `probe-1` 旁邊啟動 `browser-runner`：清單中沒有它時，請執行該命令。如果日誌顯示連接埠 4100 已被占用，請將 `config.env` 中的 `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` 設為空閒的連接埠，然後執行 `npm start`。你自行執行的探測器或 `probe-2` 需要自己的：參見 [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)。
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-chart 會掛載一個以記憶體為後盾、大小為 `probes.<name>.syntheticMonitorSharedMemorySizeLimit` 的 `/dev/shm`，空白時為 `512Mi`：如果檢查用完了共用記憶體，請調高它，然後執行 `helm upgrade`。請使用 OneUptime 隨附的探測器映像檔，它內含 Chromium。
+chart 會在每個探測器的 pod 中執行 `browser-runner`。如果 pod 中沒有這個容器，表示你的 Helm values 中 `probes.<name>.browserRunner.enabled` 為 `false`：請將其設為 `true`，然後執行 `helm upgrade`。你自行執行的探測器需要自己的：參見 [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)。
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### 探測器複本健康狀態
 
@@ -881,7 +883,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 在你的 Helm values 中設定這些，然後執行 `helm upgrade`：
 
-- 合成檢查等待中：調高 `probes.<name>.syntheticMonitorMaxConcurrency`，並相應調高 `probes.<name>.resources.limits.memory`，每個約 1.5 GiB。探測器一次執行的數量以其記憶體上限能容納的為準，最多 4 個：當上限讓它執行得較少時，請調高上限。
+- 合成檢查等待中：調高 `probes.<name>.syntheticMonitorMaxConcurrency`，並相應調高 `probes.<name>.browserRunner.resources.limits.memory`，每個約 1.5 GiB。探測器一次執行的數量以其記憶體上限能容納的為準，最多 4 個：當上限讓它執行得較少時，請調高上限。
 - 裝置輪詢等待中：調高 `probes.<name>.networkDevicePollConcurrency`。
 - CPU 不足：調高 `probes.<name>.resources.requests.cpu`，如果它有 CPU 上限，也一併調高。
 :::

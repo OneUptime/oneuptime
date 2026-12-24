@@ -725,7 +725,8 @@ fn synthetic_checks_fix(first: Option<&ReplicaDiagnostics>, run_by: &RunBy) -> P
         };
     }
     if let Some(helm) = &run_by.helm {
-        // Fitted to its memory limit, below what it runs while nothing holds it.
+        // Fitted to the memory limit of the browser runner in its pod, below what it runs while
+        // nothing holds it.
         let is_held_by_memory = first.is_some_and(|replica| {
             replica.synthetic_slots_total > 0
                 && replica.synthetic_slots_total < SYNTHETIC_CHECKS_AT_ONCE_UNSET
@@ -735,7 +736,7 @@ fn synthetic_checks_fix(first: Option<&ReplicaDiagnostics>, run_by: &RunBy) -> P
                 fix: word("probeReplicaDegradedFix.helmSyntheticChecksMemory"),
                 values: vec![(
                     "setting",
-                    format!("{}.resources.limits.memory", helm.values_path),
+                    format!("{}.browserRunner.resources.limits.memory", helm.values_path),
                 )],
             }
         } else {
@@ -1369,7 +1370,7 @@ fn evaluate_to_json(replicas: &[ReplicaDiagnostics]) -> (Value, usize, usize, Ma
                     "Replica {} Playwright browser runtime is not ready{detail}",
                     replica.hostname
                 ),
-                "Verify Playwright Chromium is installed under PLAYWRIGHT_BROWSERS_PATH or run the official OneUptime Probe image.",
+                "Start the oneuptime/browser-runner container beside the probe, and set PROBE_BROWSER_RUNNER_URL on the probe to its address.",
             );
         }
 
@@ -1762,7 +1763,7 @@ mod tests {
         );
         assert_eq!(
             synthetic.first().and_then(|found| found.fix_sentence.clone()),
-            Some("It runs as many synthetic checks at once as fit its memory limit: raise probes.one.resources.limits.memory in the Helm values, about 1.5 GiB for each more, then run helm upgrade.".to_string())
+            Some("It runs as many synthetic checks at once as fit its memory limit: raise probes.one.browserRunner.resources.limits.memory in the Helm values, about 1.5 GiB for each more, then run helm upgrade.".to_string())
         );
     }
 

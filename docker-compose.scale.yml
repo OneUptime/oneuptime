@@ -145,7 +145,6 @@ services:
       - telemetry-writer
       - pgbouncer
       - clamav
-      - browser-synthetics
       - sip-voice-gateway
       - full-stack
     stop_grace_period: 60s

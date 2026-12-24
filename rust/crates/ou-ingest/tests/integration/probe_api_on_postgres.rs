@@ -9,6 +9,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_ingest::auth::MemoryJobEnqueuer;
 use ou_ingest::probe_ingest::{
     self, ProbeIngestState, ProbeSchedulingLane, ProbeSchedulingLimiter,
     INVALID_REGISTER_PROBE_KEY_MESSAGE, MISSING_REGISTRATION_PROBE_KEY_MESSAGE,
@@ -44,6 +45,7 @@ struct Api {
     _db: TestPgDatabase,
     pool: PgPool,
     state: ProbeIngestState,
+    jobs: Arc<MemoryJobEnqueuer>,
     router: Router,
 }
 
@@ -59,7 +61,7 @@ async fn api() -> Result<Option<Api>, Box<dyn Error>> {
         },
     );
     let store = PgProbeStore::new(pool.clone(), Arc::new(service), secret(), None);
-    let (state, _, _) = ProbeIngestState::in_memory();
+    let (state, jobs, _) = ProbeIngestState::in_memory();
     let state = state.with_probe_store(store);
     state.set_register_probe_key(Some(register_key()));
     let router = probe_ingest::router(state.clone());
@@ -67,6 +69,7 @@ async fn api() -> Result<Option<Api>, Box<dyn Error>> {
         _db: db,
         pool,
         state,
+        jobs,
         router,
     }))
 }
@@ -732,5 +735,172 @@ async fn a_pending_count_is_kept_and_answers_for_a_busy_work_lane() -> TestResul
     let (status, _, pending) = post(&router, "/monitor/pending-count", credentials).await?;
     assert_eq!((status, pending), (StatusCode::OK, json!({"count": 1})));
     assert_eq!(cache.get(&kept).await?.as_deref(), Some("1"));
+    Ok(())
+}
+
+/// A synthetic monitor checked by `probe_id`, which was to check it `late` minutes ago.
+async fn late_synthetic_monitor(
+    pool: &PgPool,
+    probe_id: Uuid,
+    late: i32,
+) -> Result<Uuid, Box<dyn Error>> {
+    let mut case = node_case("website-default")?;
+    let monitor_id = Uuid::new_v4();
+    case["row"]["monitorId"] = json!(monitor_id);
+    case["row"]["monitorType"] = json!("Synthetic Monitor");
+    due_monitor(pool, probe_id, &case).await?;
+    due_since(pool, probe_id, monitor_id, late).await?;
+    Ok(monitor_id)
+}
+
+async fn due_since(
+    pool: &PgPool,
+    probe_id: Uuid,
+    monitor_id: Uuid,
+    late: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "MonitorProbe" SET "nextPingAt" = now() - make_interval(mins => $3)
+           WHERE "probeId" = $1 AND "monitorId" = $2"#,
+    )
+    .bind(probe_id)
+    .bind(monitor_id)
+    .bind(late)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A probe that says at each check-in what its browser is like.
+struct Browserless {
+    id: Uuid,
+    key: String,
+}
+
+impl Browserless {
+    fn body(&self, extra: Value) -> Value {
+        let mut body = json!({"probeId": self.id.to_string(), "probeKey": self.key});
+        if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            body.extend(extra.clone());
+        }
+        body
+    }
+
+    /// Checks in after `minutes` of running, with a browser or, for a reason, without one, and
+    /// answers the jobs that were queued by it.
+    async fn checks_in(
+        &self,
+        api: &Api,
+        minutes: u64,
+        no_browser: Option<&str>,
+    ) -> Result<Vec<Value>, Box<dyn Error>> {
+        api.jobs.clear();
+        let diagnostics = json!({
+            "instanceId": "probe-1",
+            "uptimeSeconds": minutes * 60,
+            "playwrightReady": no_browser.is_none(),
+            "playwrightError": no_browser,
+        });
+        let (status, _, alive) = post(
+            &api.router,
+            "/alive",
+            self.body(json!({ "diagnostics": diagnostics })),
+        )
+        .await?;
+        assert_eq!((status, alive), (StatusCode::OK, json!({})));
+        // Followed up behind the answer: given the time a job takes to be queued.
+        for _ in 0..15 {
+            if !api.jobs.snapshot().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok(api
+            .jobs
+            .snapshot()
+            .into_iter()
+            .map(|job| job.payload)
+            .collect())
+    }
+}
+
+const SAY_JOB: &str = "Monitor:SayWhetherAProbeCanCheck";
+
+/// A synthetic monitor stays as it was when the only probe that checks it has no browser, so a
+/// job has it say so: once for a reason, not while a browser may still be starting, nor for a
+/// monitor that another probe checks, and until a probe is handed it again (#16934).
+#[tokio::test]
+async fn a_monitor_whose_only_probe_has_no_browser_says_so_until_a_probe_is_handed_it() -> TestResult
+{
+    let Some(api) = api().await? else {
+        return Ok(());
+    };
+    let key = Uuid::new_v4().to_string();
+    let browserless = Browserless {
+        id: probe(&api.pool, &key).await?,
+        key,
+    };
+    let other = probe(&api.pool, &Uuid::new_v4().to_string()).await?;
+    let unchecked = late_synthetic_monitor(&api.pool, browserless.id, 20).await?;
+    let checked_elsewhere = late_synthetic_monitor(&api.pool, browserless.id, 20).await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorProbe" ("version", "projectId", "probeId", "monitorId", "nextPingAt")
+           SELECT 1, "projectId", $1, "_id", now() + interval '1 minute'
+           FROM "Monitor" WHERE "_id" = $2"#,
+    )
+    .bind(other)
+    .bind(checked_elsewhere)
+    .execute(&api.pool)
+    .await?;
+    let just_due = late_synthetic_monitor(&api.pool, browserless.id, 1).await?;
+    let reason = "The browser runner did not answer.";
+
+    assert!(browserless.checks_in(&api, 20, None).await?.is_empty());
+    assert!(browserless
+        .checks_in(&api, 1, Some(reason))
+        .await?
+        .is_empty());
+    let queued = browserless.checks_in(&api, 20, Some(reason)).await?;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert_eq!(queued[0]["jobName"], SAY_JOB);
+    assert_eq!(queued[0]["data"]["monitorIds"], json!([unchecked]));
+    assert_eq!(queued[0]["data"]["reason"], reason);
+
+    // Said: only another reason is news.
+    sqlx::query(r#"UPDATE "Monitor" SET "noProbeCanCheckReason" = $2 WHERE "_id" = $1"#)
+        .bind(unchecked)
+        .bind(reason)
+        .execute(&api.pool)
+        .await?;
+    assert!(browserless
+        .checks_in(&api, 20, Some(reason))
+        .await?
+        .is_empty());
+    let queued = browserless.checks_in(&api, 20, Some("No room.")).await?;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert_eq!(queued[0]["data"]["monitorIds"], json!([unchecked]));
+
+    // The browser is back, and the probe asks for synthetic monitors again: the one that said
+    // nobody checks it is handed out, and says so no more.
+    api.jobs.clear();
+    let (status, _, listed) = post(
+        &api.router,
+        "/monitor/list",
+        browserless.body(json!({"limit": 10, "syntheticLimit": 10})),
+    )
+    .await?;
+    assert_eq!((status, &listed["count"]), (StatusCode::OK, &json!(3)));
+    let queued: Vec<Value> = api
+        .jobs
+        .snapshot()
+        .into_iter()
+        .map(|job| job.payload)
+        .filter(|job| job["jobName"] == SAY_JOB)
+        .collect();
+    assert_eq!(
+        queued,
+        [json!({"jobName": SAY_JOB, "data": {"monitorIds": [unchecked]}})]
+    );
+    assert_ne!(just_due, unchecked);
     Ok(())
 }
