@@ -9,6 +9,7 @@ use axum::routing::post;
 use axum::Router;
 use ou_db_pg::{DbError, InteractionProps};
 use ou_http_kit::ssrf::AllowlistEntry;
+use ou_testkit::tool_schemas::lists_without_items;
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -244,6 +245,7 @@ async fn mcp_run_toolkit_covers_list_call_lapsed_change_handler_and_error_guards
     assert!(inv.addendum().contains("MCP server"));
     let call_def = inv.fix_call_tool();
     assert_eq!(call_def.name, CALL_MCP_TOOL);
+    assert!(lists_without_items(&call_def.input_schema).is_empty());
 
     // list_mcp_tools: unknown server + valid server + all servers (includes unreachable server error)
     assert!(

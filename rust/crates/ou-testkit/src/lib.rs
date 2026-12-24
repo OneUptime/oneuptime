@@ -16,6 +16,7 @@ mod captured_log;
 mod login_role;
 mod silent_relay;
 mod tls_database;
+pub mod tool_schemas;
 mod transaction_pooler;
 
 pub use captured_log::CapturedLog;
