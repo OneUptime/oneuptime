@@ -810,7 +810,7 @@ mod tests {
             let to = |url: &str| Export::new("webhook", json!({ "url": url }), json!({}));
             let away = to("https://93.184.216.34/audit");
             let refused = failure(away.destination().deliver(&records, false).await)?;
-            assert_eq!(refused.message, "Could not reach the webhook endpoint: HTTP request failed: The outbound proxy did not open a connection to 93.184.216.34:443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host. Check the URL. It is retried automatically.");
+            assert_eq!(refused.message, "Could not reach the webhook endpoint: HTTP request failed: The outbound proxy did not open a connection to 93.184.216.34:443: it answered 502 Bad Gateway. The request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host. Check the URL. It is retried automatically.");
             let near = Service::start().await?;
             for url in ["http://93.184.216.34/audit", near.url.as_str()] {
                 let export = to(url);

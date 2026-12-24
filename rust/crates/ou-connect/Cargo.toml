@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 futures.workspace = true
+http.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

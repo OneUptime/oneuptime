@@ -5,7 +5,7 @@
 
 use std::error::Error as StdError;
 
-use ou_http_kit::{unanswered_code, ProxyConfig};
+use ou_http_kit::{refused_tunnel, unanswered_code, ProxyConfig, TunnelRefused};
 use thiserror::Error;
 
 use crate::messaging_push::{certificate_refusal_of, CertificateRefusal};
@@ -17,14 +17,14 @@ pub enum WhyNoAnswer {
     #[error("the request cannot be sent as it is written")]
     NotARequest,
     /// The outbound proxy wants another user name or password.
-    #[error("the outbound proxy did not accept the user name and password it was given")]
+    #[error("the outbound proxy answered 407 and did not accept the user name and password it was given")]
     ProxyLogin,
     /// There was no connection to the outbound proxy, or its setting cannot be used.
     #[error("the outbound proxy could not be reached")]
     ProxyNotReached,
-    /// The outbound proxy let nothing through.
-    #[error("the outbound proxy did not open a connection to it")]
-    ProxyRefused,
+    /// The outbound proxy let nothing through, and answered this, where that is known.
+    #[error("the outbound proxy {}did not open a connection to it", answered(.0.as_ref()))]
+    ProxyRefused(Option<TunnelRefused>),
     /// Nobody has this host name.
     #[error("its host name was not found")]
     NameNotFound,
@@ -46,6 +46,12 @@ pub enum WhyNoAnswer {
     /// The connection ended before the answer did.
     #[error("the connection broke off")]
     BrokenOff,
+}
+
+fn answered(refused: Option<&TunnelRefused>) -> String {
+    refused
+        .map(|refused| format!("answered {} and ", refused.answer()))
+        .unwrap_or_default()
 }
 
 fn certificate_words(refusal: &CertificateRefusal) -> String {
@@ -106,7 +112,7 @@ impl WhyNoAnswer {
             return Some(match words.as_str() {
                 "proxy authorization required" => Self::ProxyLogin,
                 "failed to create underlying connection" => Self::ProxyNotReached,
-                _ => Self::ProxyRefused,
+                _ => Self::ProxyRefused(refused_tunnel(error)),
             });
         }
         // For an http address, the proxy is the only one that is connected to.
