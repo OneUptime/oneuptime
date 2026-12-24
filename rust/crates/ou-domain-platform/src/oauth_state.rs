@@ -6,6 +6,7 @@
 use crate::connect_callback::{save_person_link, started_by_is_member};
 use crate::dashboards_integrations::{dashboard_pg_service, platform_origin};
 use crate::request_transport::is_https_request;
+use crate::slack_connect::save_pending_note;
 use crate::state::{PlatformConfig, PlatformDomainState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -344,6 +345,13 @@ async fn finish_press(
             is_done,
             answer: ChatAnswer::of(answer),
         });
+    }
+    let is_note = matches!(
+        action.kind,
+        WorkspacePendingActionKind::SavePrivateNote | WorkspacePendingActionKind::SavePublicNote
+    );
+    if is_note && workspace == WorkspaceType::Slack {
+        return save_pending_note(state, pool, &service, &member, action).await;
     }
     let kind = ChatRecordKind::of_table(&action.event_type);
     let mv = kind.and_then(|kind| RecordMove::new(kind, action.kind));

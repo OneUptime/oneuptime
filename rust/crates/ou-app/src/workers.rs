@@ -42,6 +42,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
+use ou_domain_incidents::public_note_approvals::PublicNoteAsks;
 use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
@@ -1135,6 +1136,8 @@ fn executor_deps_of(
         .with_workspace_user_groups(Arc::new(workspace_user_groups))
         .with_workspace_bot_posts(workspace_bot_posts)
         .with_claims(composition.datastores.atomic_cache());
+    let public_note_approvals = PublicNoteAsks::from_executor_deps(&deps);
+    deps = deps.with_public_note_approvals(Arc::new(public_note_approvals));
     if announces {
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {

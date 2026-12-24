@@ -1125,35 +1125,45 @@ impl SlackClient {
             })
     }
 
-    /// Fetches a single Slack message by `(channel, ts)` via `conversations.history`.
-    pub async fn conversations_history_single(
+    /// The message of a channel, or of a thread in it, that was posted at `ts`; none when it is
+    /// gone. A channel's history does not have the replies in its threads: asked for one, Slack
+    /// gives none there, or another message.
+    pub async fn message_at(
         &self,
         auth_token: &str,
         channel: &str,
         ts: &str,
     ) -> Result<Option<Value>, SlackError> {
-        let url = format!(
-            "{}/conversations.history",
-            self.api_base_url.trim_end_matches('/')
-        );
-        let form = vec![
-            ("channel", channel.to_owned()),
-            ("latest", ts.to_owned()),
-            ("inclusive", "true".to_owned()),
-            ("limit", "1".to_owned()),
-        ];
-        let body = self
-            .post_form_api(&url, auth_token, &form)
-            .await
-            .map_err(|code| SlackError::Api {
-                code: code.clone(),
-                message: code,
-            })?;
-        Ok(body
-            .get("messages")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .cloned())
+        let at = |limit: &str| {
+            vec![
+                ("channel", channel.to_owned()),
+                ("latest", ts.to_owned()),
+                ("oldest", ts.to_owned()),
+                ("inclusive", "true".to_owned()),
+                ("limit", limit.to_owned()),
+            ]
+        };
+        let that_one = |answer: &Value| {
+            let mut messages = answer.get("messages")?.as_array()?.iter();
+            messages.find(|message| message["ts"] == ts).cloned()
+        };
+        let mut form = at("1");
+        let history = self.call_form(auth_token, "conversations.history", &form);
+        if let Some(message) = that_one(&history.await?) {
+            return Ok(Some(message));
+        }
+        form = at("10");
+        form.push(("ts", ts.to_owned()));
+        let replies = self.call_form(auth_token, "conversations.replies", &form);
+        match replies.await {
+            Ok(replies) => Ok(that_one(&replies)),
+            Err(SlackError::Api { code, .. })
+                if ["thread_not_found", "message_not_found"].contains(&code.as_str()) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// What was said in a channel since `oldest`, oldest first: its latest `limit` messages at
@@ -1663,16 +1673,13 @@ mod slack_client_unit_tests {
             .await?;
         assert_eq!(failed, vec!["U1", "U2"]);
 
-        // Error paths on channel_messages (with oldest), conversations_replies, conversations_history_single,
+        // Error paths on channel_messages (with oldest), conversations_replies, message_at,
         // conversations_history_raw, set_topic, archive, users_info_name, users_lookup_by_email
         assert!(client
             .channel_messages("xoxb", "C1", 5, Some(chrono::Utc::now()))
             .await
             .is_err());
-        assert!(client
-            .conversations_history_single("xoxb", "C1", "1700.0")
-            .await
-            .is_err());
+        assert!(client.message_at("xoxb", "C1", "1700.0").await.is_err());
         assert!(client
             .conversations_replies("xoxb", "C1", "1700.0")
             .await

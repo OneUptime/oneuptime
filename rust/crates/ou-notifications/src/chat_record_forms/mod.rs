@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-pub(crate) use note::notes_of;
+pub(crate) use note::{notes_of, public_notes_of};
 
 use crate::chat_answers::{bold_link, ChatAnswer, PressedRecord};
 use crate::chat_create::ListChoice;
