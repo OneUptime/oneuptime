@@ -3,6 +3,7 @@
 use super::audit_changes::{audit_log_include_columns, AuditedChange};
 use super::list_entries::EntryWrites;
 use super::*;
+use crate::archived_picks;
 use crate::column_lengths::{cut_longer_texts, refuse_longer_texts};
 use crate::empty_values::{read_emptied_settings, read_empty_lists};
 use crate::file_references;
@@ -149,6 +150,8 @@ impl PgService {
             }
             None => EntryWrites::default(),
         };
+        // Read off what the caller sent, before a hook adds to it.
+        let picks = archived_picks::picks_of(table, &update_by.data, &update_by.props);
         // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
         let checks_references =
             !update_by.props.ignore_hooks && project_references::checks_references(table);
@@ -266,32 +269,34 @@ impl PgService {
         };
         on_update.update_by.data = checked.data;
         let mut branches = checked.branches;
+        let checked_query = on_update.update_by.query.clone();
         if let Some(hooks) = hooks {
-            let checked_query = on_update.update_by.query.clone();
             hooks
                 .on_before_update_unique_check(ctx, &mut on_update.update_by)
                 .await?;
             hooks
                 .on_update_permitted(ctx, &mut on_update.update_by)
                 .await?;
-            // A hook that held the update to the rows it read (find_rows_and_hold_update_to_them)
-            // holds the write to them too.
-            if on_update.update_by.query != checked_query {
-                let update_by = &on_update.update_by;
-                branches = self
-                    .config
-                    .rbac
-                    .check_query_permissions(
-                        table,
-                        &update_by.query,
-                        None,
-                        None,
-                        &update_by.props,
-                        DatabaseRequestType::Update,
-                        Some(&update_by.data),
-                    )?
-                    .branches;
-            }
+        }
+        boxed(|| self.refuse_archived_picks_of_update(table, &picks, &mut on_update.update_by))
+            .await?;
+        // A check that held the update to the rows it read (find_rows_and_hold_update_to_them)
+        // holds the write to them too.
+        if on_update.update_by.query != checked_query {
+            let update_by = &on_update.update_by;
+            branches = self
+                .config
+                .rbac
+                .check_query_permissions(
+                    table,
+                    &update_by.query,
+                    None,
+                    None,
+                    &update_by.props,
+                    DatabaseRequestType::Update,
+                    Some(&update_by.data),
+                )?
+                .branches;
         }
         if !on_update.update_by.server_set_columns.is_empty() {
             on_update

@@ -19,7 +19,6 @@ pub mod alert_feed;
 pub mod api_key;
 pub mod api_key_permission;
 pub mod archivable_value_guard;
-pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
@@ -142,6 +141,7 @@ pub use deps::{
     AiFirstResponderHandoff, AiFirstResponderHandoffRelay, DashboardUrl, HookCache, ModelHookDeps,
     ScheduleRosterRefresher, ScheduleRosterRefresherRelay, UserSeatLimitChecker,
 };
+pub use ou_db_pg::archivable_values;
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
 pub use private_user_invitations::{
     InvitationCount, InvitationDecision, PrivateUserInvitation, PrivateUserInvitations,
