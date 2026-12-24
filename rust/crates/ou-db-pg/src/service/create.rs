@@ -165,17 +165,14 @@ impl PgService {
             }
             boxed(|| hooks.after_create_owners(ctx, &mut on_create, &announced)).await;
         }
+        let new = &on_create;
         boxed(|| {
-            self.emit_workflow_with_meta(
-                table,
-                (DatabaseRequestType::Create, table.workflow_create),
-                &record_id_text,
-                tenant_id.clone(),
-                &announced,
-                WorkflowUpdateMeta::default(),
-            )
+            self.start_workflows_of_new(table, new, &record_id_text, tenant_id.clone(), &announced)
         })
         .await;
+        if let Some(hooks) = hooks {
+            boxed(|| hooks.on_create_end(ctx, &mut on_create, &announced)).await;
+        }
         drop(_creating_guard);
         boxed(|| {
             self.emit_realtime(
@@ -194,7 +191,8 @@ impl PgService {
     /// `create_by`, as they would have run then, on the record as it is now, and leave out what is
     /// done already ([`OnCreate::resumed`], given `handed_on`); then open pages hear of it. The
     /// audit log and the workflows that start on a create are not told, as Node's follow-up job
-    /// told neither. `Ok(None)` when the record is gone.
+    /// told neither: [`Self::finish_create`] starts the workflows too. `Ok(None)` when the record
+    /// is gone.
     ///
     /// # Errors
     ///
@@ -205,6 +203,35 @@ impl PgService {
         record_id: Uuid,
         create_by: CreateBy,
         handed_on: Value,
+    ) -> Result<Option<PgRow>, DbError> {
+        boxed(|| self.go_on(table, record_id, (create_by, handed_on), false)).await
+    }
+
+    /// Goes on with a create, as [`Self::go_on_with_create`], by the job that the record was
+    /// written with ([`OnCreate::job`]): the create did not say that it came to its end, so the
+    /// workflows that listen for a new record of its kind start now, but for those that it had
+    /// started.
+    ///
+    /// # Errors
+    ///
+    /// When a step fails ([`OnCreate::steps_left`]), the workflows among them; every other step is
+    /// done all the same.
+    pub async fn finish_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        record_id: Uuid,
+        create_by: CreateBy,
+        handed_on: Value,
+    ) -> Result<Option<PgRow>, DbError> {
+        boxed(|| self.go_on(table, record_id, (create_by, handed_on), true)).await
+    }
+
+    async fn go_on(
+        &self,
+        table: &'static PgTableDescriptor,
+        record_id: Uuid,
+        (create_by, handed_on): (CreateBy, Value),
+        starts_workflows: bool,
     ) -> Result<Option<PgRow>, DbError> {
         let persisted = {
             let mut read_as = InteractionProps::root();
@@ -241,6 +268,22 @@ impl PgService {
         }
         if let Some(hooks) = self.hooks_for(table.table_name) {
             boxed(|| hooks.after_create_owners(ctx, &mut on_create, &created)).await;
+        }
+        if starts_workflows {
+            let new = &on_create;
+            boxed(|| {
+                self.start_workflows_of_new(
+                    table,
+                    new,
+                    &record_id_text,
+                    tenant_id.clone(),
+                    &created,
+                )
+            })
+            .await;
+        }
+        if let Some(hooks) = self.hooks_for(table.table_name) {
+            boxed(|| hooks.on_create_end(ctx, &mut on_create, &created)).await;
         }
         drop(creating_guard);
         boxed(|| {
@@ -753,18 +796,14 @@ impl PgService {
         if let Some(hooks) = hooks {
             boxed(|| hooks.after_create_owners(ctx, on_create, &persisted)).await;
         }
-        let starts_workflows = table.workflow_create && on_create.starts_workflows;
+        let new = &*on_create;
         boxed(|| {
-            self.emit_workflow_with_meta(
-                table,
-                (DatabaseRequestType::Create, starts_workflows),
-                &record_id,
-                tenant_id.clone(),
-                &persisted,
-                WorkflowUpdateMeta::default(),
-            )
+            self.start_workflows_of_new(table, new, &record_id, tenant_id.clone(), &persisted)
         })
         .await;
+        if let Some(hooks) = hooks {
+            boxed(|| hooks.on_create_end(ctx, on_create, &persisted)).await;
+        }
         drop(_creating_guard);
         boxed(|| self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id))
             .await;
