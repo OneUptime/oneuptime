@@ -1,11 +1,12 @@
 //! What the SLA of an incident follows of its states (#17445): one that is opened again gets an
-//! SLA of its own from then on, and only being acknowledged is a response.
+//! SLA of its own from then on, and only being acknowledged is a response. And of its edits
+//! (#17652): a new severity moves an open SLA, and no edit starts one.
 
-use crate::grouping_rule_episodes_pg::{create, on_a_deep_stack, seed, service};
+use crate::grouping_rule_episodes_pg::{create, execute, on_a_deep_stack, seed, service};
 use crate::rule_patterns_pg::{a_project, row};
 use chrono::{Duration, Utc};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{DeleteBy, InteractionProps, PgService};
+use ou_db_pg::{DeleteBy, InteractionProps, PgService, UpdateBy};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -89,6 +90,15 @@ impl World {
         Ok(())
     }
 
+    /// Saves something of an incident, as its page does.
+    async fn saved(&self, incident: &str, data: Value) -> TestResult {
+        let incidents = find_table("Incident").ok_or("no table")?;
+        let data = data.as_object().cloned().ok_or("no columns")?;
+        let update = UpdateBy::by_id(Uuid::parse_str(incident)?, data, InteractionProps::root());
+        assert_eq!(self.service.update_by(incidents, update).await?, 1);
+        Ok(())
+    }
+
     /// An incident's SLAs, the oldest first.
     async fn slas(&self, incident: &str) -> TestResult<Vec<Sla>> {
         Ok(sqlx::query_as(
@@ -113,6 +123,13 @@ fn met(responded: i64) -> Sla {
 /// One that starts now.
 fn new(responded: Option<i64>) -> Sla {
     ("On Track".to_string(), false, 0, 15, 240, responded)
+}
+
+/// The SLA of an incident that is open since it was declared, to be answered and resolved within
+/// so many minutes.
+fn open(response: i64, resolution: i64) -> Sla {
+    let status = "On Track".to_string();
+    (status, false, 180, response, resolution, None)
 }
 
 #[test]
@@ -193,5 +210,53 @@ async fn only_an_incident_that_is_acknowledged() -> TestResult {
     world.moved(&incident, "Acknowledged", 160).await?;
     world.moved(&incident, "Investigating", 150).await?;
     assert_eq!(responded(world.slas(&incident).await?), [Some(20)]);
+    Ok(())
+}
+
+#[test]
+fn only_a_new_severity_moves_an_open_sla_and_no_edit_starts_one_pg() -> TestResult {
+    on_a_deep_stack(only_a_new_severity_moves_an_open_sla_and_no_edit_starts_one)
+}
+
+async fn only_a_new_severity_moves_an_open_sla_and_no_edit_starts_one() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let world = World::new(&pool).await?;
+    let project = Some(&world.project);
+    let minor = json!({ "name": "Minor", "color": "#ffcc00", "order": 2 });
+    let minor = row(&pool, "IncidentSeverity", project, minor).await?;
+    let label = row(&pool, "Label", project, json!({ "color": "#000000" })).await?;
+    let up = json!({ "color": "#00ff00", "priority": 1 });
+    let up = row(&pool, "MonitorStatus", project, up).await?;
+    let monitor = json!({ "monitorType": "API", "currentMonitorStatusId": up });
+    let monitor = row(&pool, "Monitor", project, monitor).await?;
+
+    let incident = world.incident(json!({})).await?;
+    execute(&pool, r#"UPDATE "IncidentSlaRule" SET "isEnabled" = FALSE"#).await?;
+    let has_none = world.incident(json!({})).await?;
+    // Made since, this rule comes first for every incident.
+    let rule = json!({ "order": 0, "isEnabled": true, "responseTimeInMinutes": 5,
+        "resolutionTimeInMinutes": 60 });
+    row(&pool, "IncidentSlaRule", project, rule).await?;
+
+    for save in [
+        json!({ "title": "It is slow", "incidentSeverityId": world.severity }),
+        json!({ "incidentSeverity": { "_id": world.severity } }),
+        json!({ "description": "p99 is up" }),
+        json!({ "labels": [{ "_id": label }] }),
+        json!({ "monitors": [{ "_id": monitor }] }),
+    ] {
+        world.saved(&incident, save.clone()).await?;
+        assert_eq!(world.slas(&incident).await?, [open(15, 240)], "{save}");
+        world.saved(&has_none, save.clone()).await?;
+        assert!(world.slas(&has_none).await?.is_empty(), "{save}");
+    }
+
+    // Counted from when the SLA started, three hours ago.
+    let save = json!({ "incidentSeverityId": minor });
+    world.saved(&incident, save.clone()).await?;
+    assert_eq!(world.slas(&incident).await?, [open(5, 60)]);
+    world.saved(&has_none, save).await?;
+    assert!(world.slas(&has_none).await?.is_empty());
     Ok(())
 }
