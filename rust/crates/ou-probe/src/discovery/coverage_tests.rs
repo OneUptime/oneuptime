@@ -222,7 +222,9 @@ async fn discovery_helpers_messages_and_fping_cover_all_branches() -> TestResult
         &[],
     );
     assert!(icmp_incomplete.contains("stopped early"));
-    assert!(icmp_incomplete.ends_with('…'));
+    assert!(icmp_incomplete.ends_with(
+        "… Reverse DNS got no answers (SERVFAIL). NetBIOS skipped: this is a global probe."
+    ));
 
     let global_nb = build_scan_status_message(
         &SubnetScanResult {
@@ -255,7 +257,7 @@ async fn discovery_helpers_messages_and_fping_cover_all_branches() -> TestResult
             responded_to_ping_count: None,
             snmp_error_host_count: 2,
             most_common_snmp_error: Some("wrongDigest".into()),
-            icmp_filtered_fallback_host_count: 8,
+            icmp_filtered_fallback_host_count: 0,
             is_icmp_only_sweep: false,
             is_icmp_sweep_incomplete: false,
             reverse_dns_outcome: Some(ReverseDnsOutcome {
@@ -268,6 +270,7 @@ async fn discovery_helpers_messages_and_fping_cover_all_branches() -> TestResult
             }),
             netbios_outcome: Some(NetbiosOutcome {
                 is_host_cap_reached: true,
+                candidate_address_count: 10,
                 eligible_address_count: 10,
                 max_hosts: 5,
                 is_time_budget_exhausted: true,
@@ -280,6 +283,9 @@ async fn discovery_helpers_messages_and_fping_cover_all_branches() -> TestResult
     );
     assert!(snmp_full_msg.chars().count() <= MAX_STATUS_MESSAGE_LEN);
     assert!(snmp_full_msg.contains("wrongDigest"));
+    assert!(snmp_full_msg.ends_with(
+        "NetBIOS skipped 5 hosts over its 5-host cap. NetBIOS hit its time limit; 5 of 5 hosts not queried."
+    ));
 
     let snmp_zero_msg = build_scan_status_message(
         &SubnetScanResult {
@@ -295,6 +301,7 @@ async fn discovery_helpers_messages_and_fping_cover_all_branches() -> TestResult
             is_icmp_sweep_incomplete: false,
             reverse_dns_outcome: None,
             netbios_outcome: Some(NetbiosOutcome {
+                candidate_address_count: 2,
                 failure_reason: Some("EACCES".into()),
                 ..Default::default()
             }),
