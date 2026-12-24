@@ -6,8 +6,8 @@
 
 use super::checks::{CheckCondition, CheckQuery, CheckSummary, PreviousCheck};
 use super::{
-    HourBaseline, InterfaceHistoryQuery, MonitorSeriesReader, MonitorStepSeriesScope, SeriesSample,
-    WindowAggregate, DISK_PATH_ATTRIBUTE, INTERFACE_NAME_ATTRIBUTE,
+    part_key, HourBaseline, InterfaceHistoryQuery, MonitorSeriesReader, MonitorStepSeriesScope,
+    SeriesSample, WindowAggregate, DISK_PATH_ATTRIBUTE, INTERFACE_NAME_ATTRIBUTE,
 };
 use crate::monitor_metrics::MonitorMetricPoint;
 use async_trait::async_trait;
@@ -21,7 +21,8 @@ use uuid::Uuid;
 /// The attributes that tell the parts of a monitor apart.
 const PART_ATTRIBUTES: [&str; 2] = [INTERFACE_NAME_ATTRIBUTE, DISK_PATH_ATTRIBUTE];
 
-/// What a store answers for every part, by its name; `None` when it can only read one at a time.
+/// What a store answers for every part, by its [`part_key`]; `None` when it can only read one at a
+/// time.
 pub(crate) type OfEachPart<T> = Result<Option<BTreeMap<String, T>>, String>;
 
 /// The values of one part in a window.
@@ -72,7 +73,7 @@ fn with_one_more(at_percentile: &[f64], count: u64, value: f64, percentile: f64)
     lower + (at(place + 1) - lower) * rank.fract()
 }
 
-/// What is known of every part, by its name.
+/// What is known of every part, by its key or its name.
 type OfAll<T> = Result<Option<Arc<BTreeMap<String, T>>>, String>;
 
 /// The answers to the questions that were asked, each once for all parts.
@@ -97,15 +98,15 @@ impl<T: Clone> Answers<T> {
         answer
     }
 
-    /// What `question` came to for the part called `name`.
+    /// What `question` came to for the part with this `key`.
     async fn of(
         &self,
         question: String,
-        name: &str,
+        key: &str,
         ask: impl Future<Output = OfEachPart<T>>,
     ) -> Result<Option<Option<T>>, String> {
         let all = self.of_all(question, ask).await?;
-        Ok(all.map(|parts| parts.get(name).cloned()))
+        Ok(all.map(|parts| parts.get(key).cloned()))
     }
 }
 
@@ -125,7 +126,7 @@ pub(crate) struct ReadTogether<'a> {
 /// A question about one part, as it is asked for all.
 struct OnePart<'a> {
     attribute: &'a str,
-    name: &'a str,
+    key: String,
     /// What else the checks have.
     others: Vec<(String, String)>,
 }
@@ -139,7 +140,7 @@ impl<'a> OnePart<'a> {
         let others = attributes.iter().filter(|other| !is_name(other)).cloned();
         Some(Self {
             attribute,
-            name,
+            key: part_key(attribute, name),
             others: others.collect(),
         })
     }
@@ -185,7 +186,7 @@ impl MonitorSeriesReader for ReadTogether<'_> {
             let ask = self
                 .kept
                 .read_window_of_each(&query, part.attribute, percentile);
-            if let Some(window) = self.windows.of(question, part.name, ask).await? {
+            if let Some(window) = self.windows.of(question, &part.key, ask).await? {
                 return Ok(window.unwrap_or_default().values);
             }
         }
@@ -244,7 +245,7 @@ impl MonitorSeriesReader for ReadTogether<'_> {
             let ask = self
                 .kept
                 .summarize_checks_of_each(&of_all, part.attribute, condition);
-            if let Some(summary) = self.summaries.of(question, part.name, ask).await? {
+            if let Some(summary) = self.summaries.of(question, &part.key, ask).await? {
                 return Ok(summary.unwrap_or_default());
             }
         }
@@ -264,7 +265,7 @@ impl MonitorSeriesReader for ReadTogether<'_> {
             let ask = self
                 .kept
                 .read_previous_check_of_each(&of_all, part.attribute);
-            if let Some(previous) = self.previous.of(question, part.name, ask).await? {
+            if let Some(previous) = self.previous.of(question, &part.key, ask).await? {
                 return Ok(previous);
             }
         }

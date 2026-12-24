@@ -35,6 +35,7 @@ use uuid::Uuid;
 mod many_ports;
 mod not_read;
 mod ports;
+mod readable_names;
 
 type TestError = Box<dyn Error + Send + Sync>;
 type TestResult = Result<(), TestError>;

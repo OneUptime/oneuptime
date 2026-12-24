@@ -5,7 +5,9 @@
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, SecondsFormat, Utc};
 use ou_config::js;
 use ou_kubernetes::js_builtins::math_round;
+use ou_network_events::device_text::{is_same_name, readable_name};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 /// For how many polls in a row an optic has to be missing before an alert says so: a switch that
@@ -564,16 +566,16 @@ fn by_port_now<'a>(
     ports: &HashMap<i64, Port<'_>>,
     read: &ByPort<'_>,
 ) -> (ByPort<'a>, ByPort<'a>) {
-    let mut named: HashMap<&str, Option<i64>> = HashMap::new();
+    let mut named: HashMap<Cow<'_, str>, Option<i64>> = HashMap::new();
     for (index, port) in ports {
         if let Some(name) = port.name.filter(|name| !name.is_empty()) {
-            let of_the_name = named.entry(name);
+            let of_the_name = named.entry(readable_name(name));
             of_the_name
                 .and_modify(|port| *port = None)
                 .or_insert(Some(*index));
         }
     }
-    let with_its_name = |optic| *named.get(text_of(optic, "interfaceName")?)?;
+    let with_its_name = |optic| *named.get(&readable_name(text_of(optic, "interfaceName")?))?;
 
     let (mut walked, mut not_walked) = (ByPort::new(), ByPort::new());
     for &(_, optic) in stored {
@@ -588,7 +590,7 @@ fn by_port_now<'a>(
         let is_unnamed_or_same = |port: &Port<'_>| {
             let name = port.name.filter(|name| !name.is_empty());
             let known = name.zip(text_of(optic, "interfaceName"));
-            known.is_none_or(|(now, before)| now == before)
+            known.is_none_or(|(now, before)| is_same_name(now, before))
         };
         let is_that_port =
             read.contains_key(&number) || ports.get(&number).is_some_and(is_unnamed_or_same);
