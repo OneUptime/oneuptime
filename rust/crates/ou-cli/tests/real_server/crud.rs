@@ -1130,7 +1130,7 @@ async fn friendly_ids_are_resolved_and_refused_as_node_does() -> TestResult {
         // Past what JavaScript reads exactly, the number Node sends: OneUptime refuses it.
         (
             "18446744073709551616",
-            "API error (400): Invalid integer value for column 'incidentNumber'.".to_string(),
+            "API error (400): incidentNumber is too large a number.".to_string(),
         ),
     ];
     for id in [
