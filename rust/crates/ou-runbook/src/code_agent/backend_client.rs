@@ -223,11 +223,13 @@ impl CodeFixBackendClient {
         url
     }
 
-    pub(super) async fn post_endpoint_with_status(
+    /// Posts `extra` to `route` with the agent's credentials: the status it was answered with
+    /// and what was sent back.
+    async fn post_for_bytes(
         &self,
         route: &str,
         extra: Value,
-    ) -> Result<Value, (Option<u16>, CodeAgentError)> {
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), (Option<u16>, CodeAgentError)> {
         let mut body = self.default_auth_envelope();
         // Every caller's fields are an object; they go after the credentials, as Node's
         // `{...getDefaultRequestBody(), ...}` puts them.
@@ -250,6 +252,15 @@ impl CodeFixBackendClient {
                 backend_failure(format!("reading response from {route}"))(e),
             )
         })?;
+        Ok((status, bytes.to_vec()))
+    }
+
+    pub(super) async fn post_endpoint_with_status(
+        &self,
+        route: &str,
+        extra: Value,
+    ) -> Result<Value, (Option<u16>, CodeAgentError)> {
+        let (status, bytes) = self.post_for_bytes(route, extra).await?;
 
         // Node's BackendAPI reads an answer only when it is a 200 (HTTPResponse.isSuccess).
         if status != reqwest::StatusCode::OK {
@@ -269,6 +280,30 @@ impl CodeFixBackendClient {
                 backend_failure(format!("invalid JSON from {route}"))(e),
             )
         })
+    }
+
+    /// Posts `extra` to `route`; a refusal says what the server said and nothing around it, for
+    /// the model or the person who reads it.
+    async fn post_in_servers_words(
+        &self,
+        route: &str,
+        extra: Value,
+    ) -> Result<Value, CodeAgentError> {
+        let (status, bytes) = self
+            .post_for_bytes(route, extra)
+            .await
+            .map_err(|(_, error)| error)?;
+        if status != reqwest::StatusCode::OK {
+            let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            return Err(CodeAgentError::Refused(
+                answer.get("message").and_then(Value::as_str).map_or_else(
+                    || format!("the OneUptime server answered HTTP {}", status.as_u16()),
+                    |message| redact_secrets(message, &[], Some(&self.agent_key)),
+                ),
+            ));
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(backend_failure(format!("invalid JSON from {route}")))
     }
 
     pub(super) async fn post_endpoint(
@@ -603,31 +638,42 @@ impl CodeFixBackendClient {
         serde_json::from_value(answer).map_err(backend_failure("invalid llm-completion response"))
     }
 
-    /// Server-executed read-only production telemetry tool catalog: `POST /api/ai-agent-data/get-telemetry-tools`.
-    pub async fn get_telemetry_tools(&self, task_id: &str) -> Result<Value, CodeAgentError> {
-        self.post_endpoint(
-            "/api/ai-agent-data/get-telemetry-tools",
-            json!({ "taskId": task_id }),
-        )
-        .await
+    /// What production telemetry the server offers the run: `POST /api/ai-agent-data/get-telemetry-tools`.
+    pub async fn get_telemetry_tools(
+        &self,
+        task_id: &str,
+    ) -> Result<TelemetryToolsOffer, CodeAgentError> {
+        let answer = self
+            .post_in_servers_words(
+                "/api/ai-agent-data/get-telemetry-tools",
+                json!({ "taskId": task_id }),
+            )
+            .await?;
+        Ok(TelemetryToolsOffer::from_value(&answer))
     }
 
-    /// Server-executed read-only production telemetry tool call: `POST /api/ai-agent-data/run-telemetry-tool`.
+    /// One production telemetry call, which the server runs: `POST /api/ai-agent-data/run-telemetry-tool`.
     pub async fn run_telemetry_tool(
         &self,
         task_id: &str,
         tool_name: &str,
         arguments: Value,
-    ) -> Result<Value, CodeAgentError> {
-        self.post_endpoint(
-            "/api/ai-agent-data/run-telemetry-tool",
-            json!({
-                "taskId": task_id,
-                "toolName": tool_name,
-                "arguments": arguments,
-            }),
-        )
-        .await
+    ) -> Result<TelemetryToolAnswer, CodeAgentError> {
+        let answer = self
+            .post_in_servers_words(
+                "/api/ai-agent-data/run-telemetry-tool",
+                json!({
+                    "taskId": task_id,
+                    "toolName": tool_name,
+                    "arguments": arguments,
+                }),
+            )
+            .await?;
+        TelemetryToolAnswer::from_value(&answer, tool_name).ok_or_else(|| {
+            CodeAgentError::Refused(format!(
+                "the OneUptime server sent no result for {tool_name}"
+            ))
+        })
     }
 
     /// KEDA queue depth query: `POST /api/ai-agent-task/get-pending-task-count`.
@@ -901,6 +947,8 @@ pub struct TaskHandlerSpec {
     pub allows_ask_question: bool,
     /// Whether this handler posts a PR review instead of opening a PR.
     pub posts_github_review: bool,
+    /// What the task looks for in production, when it is one that reads it.
+    pub production_question: Option<ProductionQuestion>,
     /// Domain-specific prompt guidance.
     pub guidance: &'static str,
 }
@@ -916,6 +964,9 @@ impl TaskHandlerSpec {
             prompt.push_str(
                 "Protocol: Follow Red-to-Green reproduction verification — write or run a failing test first (Red), implement the fix, then re-run to confirm Green without weakening assertions.\n",
             );
+        }
+        if let Some(question) = self.production_question {
+            prompt.push_str(&format!("\n{}\n\n", question.instructions()));
         }
         if ctx.subject_is_private {
             prompt.push_str(
@@ -1002,6 +1053,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: true,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: Some(ProductionQuestion::Exception),
                 guidance: "Fix the root cause of the production exception and add a regression test.",
             },
             TaskHandlerSpec {
@@ -1011,6 +1063,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Add focused regression test coverage preventing recurrence of the exception.",
             },
             TaskHandlerSpec {
@@ -1020,6 +1073,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Improve error handling, context propagation, and graceful degradation.",
             },
             TaskHandlerSpec {
@@ -1029,6 +1083,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Add OpenTelemetry instrumentation for missing telemetry signals.",
             },
             TaskHandlerSpec {
@@ -1038,6 +1093,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Add structured, high-signal logs without leaking sensitive PII or secrets.",
             },
             TaskHandlerSpec {
@@ -1047,6 +1103,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Add OpenTelemetry spans and semantic attributes around critical paths.",
             },
             TaskHandlerSpec {
@@ -1056,6 +1113,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: true,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: Some(ProductionQuestion::Incident),
                 guidance: "Fix the underlying code defect identified during incident root-cause analysis.",
             },
             TaskHandlerSpec {
@@ -1065,6 +1123,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: true,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: Some(ProductionQuestion::Performance),
                 guidance: "Eliminate the latency/throughput bottleneck evidenced in trace spans.",
             },
             TaskHandlerSpec {
@@ -1074,6 +1133,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Remediate IaC / Terraform / Helm / Kubernetes manifest security or reliability issues.",
             },
             TaskHandlerSpec {
@@ -1083,6 +1143,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Scrub or remove PII/secret fields from emitted logs, traces, metrics, and exceptions.",
             },
             TaskHandlerSpec {
@@ -1092,6 +1153,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Fix frontend Web Vitals, rage-click, or client error UX regressions.",
             },
             TaskHandlerSpec {
@@ -1101,6 +1163,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Right-size cloud/cluster resource requests and eliminate waste safely.",
             },
             TaskHandlerSpec {
@@ -1110,6 +1173,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: true,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Improve prompts, tool schemas, or routing backed by golden-eval verification.",
             },
             TaskHandlerSpec {
@@ -1119,6 +1183,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Implement the requested bug fix or feature described in the GitHub issue.",
             },
             TaskHandlerSpec {
@@ -1128,6 +1193,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Address reviewer comments and failing CI checks on the pull request branch.",
             },
             TaskHandlerSpec {
@@ -1137,6 +1203,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: false,
                 posts_github_review: true,
+                production_question: Some(ProductionQuestion::Review),
                 guidance: "Perform a thorough, constructive code review focusing on bugs, security, and regressions.",
             },
             TaskHandlerSpec {
@@ -1146,6 +1213,7 @@ impl TaskHandlerRegistry {
                 supports_reproduction: false,
                 allows_ask_question: true,
                 posts_github_review: false,
+                production_question: None,
                 guidance: "Fulfill the interactive engineering code request; ask a clarifying question if requirements are ambiguous.",
             },
         ];
