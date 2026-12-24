@@ -82,6 +82,7 @@ pub mod executors {
     pub mod owner_events;
     pub mod owner_notifications;
     pub mod platform_jobs;
+    mod postmortem_mentions;
     pub mod probe_major_release;
     pub mod retention;
     pub mod runner_status;
