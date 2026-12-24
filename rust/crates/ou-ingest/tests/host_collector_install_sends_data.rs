@@ -93,7 +93,7 @@ impl OneUptime {
             opamp_keys,
             Arc::new(MemoryIngestBuffer::new()),
             pool.clone(),
-            None,
+            Arc::new(LocalCacheBackend::new(1_000)),
             Arc::new(BasicJwtOidcVerifier::new()),
             Arc::new(SheddingController::new()),
         );

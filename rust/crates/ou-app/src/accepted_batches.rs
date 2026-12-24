@@ -7,7 +7,7 @@ use crate::probes::ClickHouseInserts;
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, HeaderValue, Request, StatusCode};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{ServerCache, ValkeyCacheBackend};
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::ClickHouseClient;
 use ou_domain_platform::security_connections::SecurityConnections;
@@ -47,15 +47,15 @@ impl AcceptedBatchRoutes {
     pub(crate) fn new(
         deps: ExecutorDeps,
         clickhouse: ClickHouseClient,
-        valkey: &ValkeyCacheBackend,
+        valkey: &Arc<ValkeyCacheBackend>,
     ) -> Self {
-        let valkey = valkey.client();
+        let cache: Arc<dyn ServerCache> = valkey.clone();
         let inserts = ClickHouseInserts::new(clickhouse);
         let state = TelemetryState::postgres(
             Arc::new(InMemoryTelemetryKeyStore::new()),
             Arc::new(inserts.clone()),
             deps.pool.clone(),
-            Some(valkey.clone()),
+            cache,
             Arc::new(GoogleJwksOidcVerifier::production()),
             Arc::new(SheddingController::new()),
         )
@@ -65,7 +65,7 @@ impl AcceptedBatchRoutes {
         Self {
             state,
             inserts,
-            valkey: ValkeyReplay::new(valkey.clone()),
+            valkey: ValkeyReplay::new(valkey.client().clone()),
         }
     }
 

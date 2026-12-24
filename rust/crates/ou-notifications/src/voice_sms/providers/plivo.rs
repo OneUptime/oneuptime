@@ -14,13 +14,16 @@ use serde_json::json;
 use super::asker::json_headers;
 use super::kept_calls::KeptCalls;
 use super::{filled, missing, object, CallScript, Message, Request};
-use crate::voice_sms::{build_plivo_voice_xml_with_steps, path_segment, TelephonyError, TwimlStep};
+use crate::voice_sms::{
+    build_plivo_voice_xml_with_steps, path_segment, TelephonyError, TwimlStep,
+    PLIVO_ANSWER_CACHE_NAMESPACE,
+};
 
 const API: &str = "https://api.plivo.com/v1/Account";
 
-/// The calls that ring (Node `PLIVO_ANSWER_CACHE_NAMESPACE`).
+/// The calls that ring.
 const ANSWERS: KeptCalls = KeptCalls {
-    namespace: "plivo-answer-xml",
+    namespace: PLIVO_ANSWER_CACHE_NAMESPACE,
     kept_for: Duration::from_secs(600),
 };
 
