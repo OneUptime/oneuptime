@@ -417,6 +417,9 @@ impl PgIdentityStore {
             if joined.rows_affected() > 0 {
                 announce_insert("TeamMember", &[membership]).await;
                 memberships.push(membership);
+                if let Some(audit) = &self.session_audit {
+                    audit.joined_a_team(membership, project, user).await;
+                }
             }
         }
         self.milestones()

@@ -2,7 +2,8 @@
 //! `StatusPagePrivateUserSessionService`, issues #6762 and #6790): who signed in, how and from
 //! where, and how each session ended - signed out, timed out, or ended by OneUptime because the
 //! password changed, the account was blocked, two-factor authentication was required, or a
-//! status page no longer accepts how its reader signed in.
+//! status page no longer accepts how its reader signed in. And each team that signing in through
+//! single sign-on put them in (issue #6285).
 //!
 //! What a session is said to be is read from its row, after the write that made or ended it:
 //! its sign-in (`additionalInfo`), the address it was last used from, and the words it was
@@ -21,8 +22,8 @@ use ou_db_pg::session_audit::{
     status_page_session_end, user_session_end, SessionAuditAction, SessionAuditEvent, SessionOwner,
 };
 use ou_db_pg::{
-    AuditEmitter, CarryForward, DbError, HookContext, HookRegistryError, ModelHooks, OnUpdate,
-    PgHookRegistry, UpdateBy,
+    AuditEmitter, AuditEvent, CarryForward, DbError, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, OnUpdate, PgHookRegistry, UpdateBy,
 };
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
@@ -84,6 +85,16 @@ impl SessionAudit {
         signed_out_from: Option<&str>,
     ) {
         self.record(kind, session_ids, signed_out_from, true).await;
+    }
+
+    /// `user` has just joined a team of `project` by signing in through single sign-on, as the
+    /// member `membership` of it. Their sign-in added them, so it is their doing, as an invitation
+    /// they accept is (Node's `SsoTeamMembership.getJoinProps`).
+    pub(crate) async fn joined_a_team(&self, membership: Uuid, project: Uuid, user: Uuid) {
+        let by = InteractionProps::root_for_person(user);
+        let (member, project) = (membership.to_string(), Some(project.to_string()));
+        let event = AuditEvent::made_by(&by, "TeamMember", "create", &member, project);
+        self.recorder.emit_audit(event).await;
     }
 
     async fn record(
