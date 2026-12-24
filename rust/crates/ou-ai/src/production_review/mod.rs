@@ -23,11 +23,12 @@
 //! (`crate::code_webhooks::github`, as [`github_trigger`] decides) and GitLab's, Forgejo's and
 //! Gitea's (their webhooks, and the poll of `AIAgent:FindPullRequestsToReviewInProduction`), by
 //! `@oneuptime production review` on any of them, and in Code (`review-pull-request` and
-//! `review-again`). `AIAgent:ReviewPullRequestsInProduction` carries out the reviews that are
-//! due; the server composes both jobs (`ou_app::production_reviews`).
+//! `review-again`). `AIAgent:ReviewPullRequestsInProduction` begins the reviews that are due,
+//! which go on behind it; the server composes both jobs (`ou_app::production_reviews`).
 
 pub mod ai;
 pub mod ask;
+mod at_work;
 pub mod composer;
 pub mod diff;
 pub mod findings;

@@ -21,7 +21,9 @@ use ou_db_pg::{
 };
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_incidents::hooks::IncidentsHookDeps;
-use ou_domain_platform::data_security::ai::executor::DataSecurityAiExecutor;
+use ou_domain_platform::data_security::ai::executor::{
+    DataSecurityAiExecutor, JOBS_NODE_DID_NOT_HAVE as AI_JOBS_NODE_DID_NOT_HAVE,
+};
 use ou_domain_platform::data_security::evaluator::{evaluate_project, EvaluationResult};
 use ou_domain_platform::data_security::executor::{DataSecurityExecutor, JOBS_NODE_DID_NOT_HAVE};
 use ou_domain_platform::data_security::issue_alerts::ISSUES_CLOSED_JOB;
@@ -428,12 +430,25 @@ impl Harness {
         data: Value,
         llm: Arc<dyn ProjectLlm>,
     ) -> TestResult<String> {
-        let spec = find_job_spec(name, false).ok_or_else(|| format!("no job {name}"))?;
+        let a_minute = JobDeadline::with_timeout(Duration::from_secs(60));
+        self.ai_job_until(a_minute, name, data, llm).await
+    }
+
+    /// [`Self::ai_job`], whose time is up at `deadline`.
+    pub async fn ai_job_until(
+        &self,
+        deadline: JobDeadline,
+        name: &str,
+        data: Value,
+        llm: Arc<dyn ProjectLlm>,
+    ) -> TestResult<String> {
+        let own = (AI_JOBS_NODE_DID_NOT_HAVE.iter()).find(|spec| spec.name == name);
+        let spec = (find_job_spec(name, false).or(own)).ok_or_else(|| format!("no job {name}"))?;
         let ctx = WorkerJobContext::new(
             name,
             QueueName::Worker,
             json!({ "jobName": name, "data": data }),
-            JobDeadline::with_timeout(Duration::from_secs(60)),
+            deadline,
         );
         Ok(DataSecurityAiExecutor::new(self.deps.clone(), llm)
             .execute(spec, &ctx)

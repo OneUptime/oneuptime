@@ -43704,7 +43704,7 @@
   "Seconds since the device last booted": "Seconds since the device last booted",
   "Seconds since the host was last booted.": "主机上次启动以来的秒数。",
   "Seconds since the server started; a drop means it restarted.": "服务器自启动以来的秒数；该值下降表示服务器已重启。",
-  "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.": "等待提供商响应单个请求的秒数。留空则为 120（Ollama 为 300）。对于较慢或自托管的模型，请调高此值。",
+  "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.": "等待一次响应的秒数。留空则为 120（Ollama 为 300）。对于较慢的模型，请调高此值。你正在等待的草稿最多为 240。",
   "Seconds user sessions spent in database calls, per second: the average number of active sessions. Off by default in the collector's receiver; the Database Agent switches it on, and your own collector has to enable it too.": "用户会话每秒在数据库调用中花费的秒数，即平均活动会话数。此指标在收集器的接收器中默认关闭；Database Agent 会开启它，您自己的收集器也必须启用它。",
   "Seconds, minutes, hours or days, whichever reads best.": "秒、分钟、小时或天，以最易读的为准。",
   "Secret": "密钥",

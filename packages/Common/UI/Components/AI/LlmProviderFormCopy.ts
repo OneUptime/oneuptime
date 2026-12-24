@@ -448,10 +448,11 @@ export const LlmProviderFormCopy: {
   /*
    * Under Response Timeout (issue #6438): a slow or self-hosted model can
    * take longer than the default to answer an investigation's long
-   * requests, and every request then runs out of time.
+   * requests, and every request then runs out of time. What a person waits
+   * for has a limit of its own (#20555); the docs name the rest.
    */
   responseTimeoutDescription: translationKey(
-    "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.",
+    "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.",
   ),
   /*
    * Under Fast Model Name (#12383): the calls it takes are the short,

@@ -119,7 +119,7 @@ async fn production_reviews_github_app_wiring_warnings_and_dead_pool_errors() ->
     assert!(format!("{jobs:?}").contains("ReviewJobs"));
 
     let mut executors = DomainExecutorRegistry::ported_only();
-    register_executors(&mut executors, &deps, jobs);
+    let reviews = register_executors(&mut executors, &deps, jobs);
 
     let deadline = JobDeadline::with_timeout(Duration::from_secs(10));
     for name in [
@@ -133,5 +133,7 @@ async fn production_reviews_github_app_wiring_warnings_and_dead_pool_errors() ->
             "{name} should error on unreachable database"
         );
     }
+    // None was begun.
+    reviews.finish().await;
     Ok(())
 }

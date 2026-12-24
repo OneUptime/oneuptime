@@ -337,6 +337,9 @@ async fn a_read_asks_once_keeping_no_prompt_or_error_text_and_never_fails_the_re
     assert!(!request.store_content_previews && !request.store_error_details);
     assert_eq!(request.temperature, Some(0.0));
     assert_eq!(request.request_retries, Some(0));
+    // A slow model has the Response Timeout set on its provider.
+    let seconds = [None, Some(900)].map(|response_timeout| request.seconds_on(response_timeout));
+    assert_eq!(seconds, [90, 900]);
     assert!(request.protect_request_parameters);
     assert_eq!(request.max_tokens, Some(MAX_COMPLETION_TOKENS));
     assert!(request.tools.is_none());

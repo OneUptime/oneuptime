@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
 use crate::support::{
@@ -395,12 +395,41 @@ async fn a_driver_whose_runtime_did_not_boot_stops_at_once_and_says_why() -> Tes
     logged();
     let env = EnvSource::from_pairs(Vec::<(String, String)>::new());
     let runtime = Arc::new(WorkerRuntime::in_memory(WorkerConfig::from_env(&env)));
-    let driver = workers::drive(runtime, DriverSettings::default(), std::future::pending());
+    let driver = workers::drive(
+        runtime,
+        DriverSettings::default(),
+        std::future::pending(),
+        std::future::pending(),
+    );
     let outcome = tokio::time::timeout(LIMIT, driver).await??;
     assert!(
         matches!(outcome, Err(WorkerError::BootGateClosed)),
         "{outcome:?}"
     );
+    Ok(())
+}
+
+/// The review of a pull request goes on behind the job that began it: a server that stops waits
+/// until it is done, or handed back.
+#[tokio::test]
+async fn the_driver_ends_once_what_its_jobs_left_at_work_is_done() -> TestResult {
+    logged();
+    let env = EnvSource::from_pairs(Vec::<(String, String)>::new());
+    let runtime = Arc::new(WorkerRuntime::in_memory(WorkerConfig::from_env(&env)));
+    runtime.open_boot_gate(true, true)?;
+    let (done, is_done) = oneshot::channel::<()>();
+    let mut driver = workers::drive(
+        runtime,
+        DriverSettings::default(),
+        std::future::ready(()),
+        async move {
+            let _ = is_done.await;
+        },
+    );
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut driver).await;
+    assert!(early.is_err(), "{early:?}");
+    done.send(()).map_err(|()| "the driver has ended")?;
+    tokio::time::timeout(LIMIT, driver).await???;
     Ok(())
 }
 

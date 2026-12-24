@@ -9,12 +9,15 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
+use ou_runtime::job_time;
 use ou_runtime::own_telemetry::{note_failure, note_success};
+use ou_runtime::StartupGate;
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
 use tracing::Instrument;
@@ -93,6 +96,14 @@ pub use crate::llm::CONTEXT_WINDOW_OVERFLOW_ERROR;
 /// The temperature of a call that names none.
 pub const DEFAULT_TEMPERATURE: f64 = 0.7;
 
+/// How long the answer of a call is still waited for once the server began to stop, where the call
+/// is given up then. A second call may follow it, and what they are for has to be done in time.
+const LAST_WAIT_AT_SHUTDOWN: Duration = Duration::from_secs(10);
+
+/// Why such a call has no answer.
+const STOPPED_BEFORE_THE_ANSWER: &str =
+    "OneUptime was stopping, and the model had not answered yet.";
+
 /// The hex characters of a prompt cache key (`PROMPT_CACHE_KEY_LENGTH`): 128 bits.
 pub const PROMPT_CACHE_KEY_LENGTH: usize = 32;
 
@@ -139,8 +150,15 @@ pub struct AiLogRequest {
     pub max_tokens: Option<u32>,
     /// Its temperature; [`DEFAULT_TEMPERATURE`] when none.
     pub temperature: Option<f64>,
-    /// How long each attempt may take.
+    /// How long each attempt may take, whatever the provider's Response Timeout is: for a call
+    /// that somebody waits for, or that has to end in time for something else.
     pub request_timeout_in_ms: Option<u64>,
+    /// How long each attempt of a call that nobody waits for may take on a provider that has no
+    /// Response Timeout. One that has gives the call that.
+    pub default_timeout_in_ms: Option<u64>,
+    /// The call is given up soon after the server began to stop: for an answer that what the
+    /// server still has to finish can do without, such as the summary of a report.
+    pub is_given_up_at_shutdown: bool,
     /// How many times a failed attempt is made again (a workflow makes none).
     pub request_retries: Option<u32>,
     /// The caller's inputs and bounds win over the provider's Additional Parameters.
@@ -186,6 +204,8 @@ impl AiLogRequest {
             max_tokens: None,
             temperature: None,
             request_timeout_in_ms: None,
+            default_timeout_in_ms: None,
+            is_given_up_at_shutdown: false,
             request_retries: None,
             protect_request_parameters: false,
             store_error_details: true,
@@ -196,6 +216,26 @@ impl AiLogRequest {
             conversation_id: None,
             record_content_in_telemetry: None,
         }
+    }
+
+    /// How long each attempt may take on `provider`: the call's own time, else the provider's
+    /// Response Timeout, else the call's default, else that of the provider's type.
+    fn attempt_timeout(&self, provider: &LLMProviderConfig) -> Duration {
+        let given = match (self.request_timeout_in_ms, provider.response_timeout()) {
+            (None, None) => self.default_timeout_in_ms,
+            (own, _) => own,
+        };
+        provider.effective_timeout(given)
+    }
+
+    /// How many seconds each attempt may take on a provider with this Response Timeout.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn seconds_on(&self, response_timeout: Option<u64>) -> u64 {
+        let provider = LLMProviderConfig {
+            request_timeout_in_seconds: response_timeout,
+            ..crate::ProjectLlmBackend::request_provider_config()
+        };
+        self.attempt_timeout(&provider).as_secs()
     }
 }
 
@@ -648,6 +688,7 @@ pub struct AiService {
     telemetry: Arc<dyn GenAiTelemetrySink>,
     capture_message_content_override: Option<bool>,
     daily_limit_tracker: Arc<DailyLimitNoticeTracker>,
+    gate: Option<StartupGate>,
 }
 
 /// The stores hold the providers' keys: only what the service counts with is printed.
@@ -686,7 +727,15 @@ impl AiService {
             telemetry: Arc::new(TracingGenAiTelemetrySink),
             capture_message_content_override: None,
             daily_limit_tracker: Arc::new(DailyLimitNoticeTracker::new()),
+            gate: None,
         }
+    }
+
+    /// The gate of the server, which says when it stops
+    /// ([`AiLogRequest::is_given_up_at_shutdown`]).
+    pub fn with_gate(mut self, gate: StartupGate) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     /// Installs a custom [`GenAiTelemetrySink`] to observe `gen_ai.*` span attributes and
@@ -1066,8 +1115,7 @@ impl AiService {
             }),
         );
         let response = self
-            .llm
-            .complete(&completion_request)
+            .answer(request, &completion_request)
             .await
             .map_err(CallFailure::Llm)?;
         log.status = LlmLogStatus::Success;
@@ -1144,6 +1192,39 @@ impl AiService {
             response.usage.clone(),
         ));
         Ok(answer_of(response, llm_log_id, log.clone()))
+    }
+
+    /// What the model answers `call`, which `request` asks for.
+    async fn answer(
+        &self,
+        request: &AiLogRequest,
+        call: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        let stops = async {
+            match self
+                .gate
+                .as_ref()
+                .filter(|_| request.is_given_up_at_shutdown)
+            {
+                Some(gate) => {
+                    gate.wait_for_shutdown().await;
+                    tokio::time::sleep(LAST_WAIT_AT_SHUTDOWN).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let answer = async {
+            tokio::select! {
+                answer = self.llm.complete(call) => answer,
+                () = stops => Err(LlmError::Unanswered(STOPPED_BEFORE_THE_ANSWER.to_string())),
+            }
+        };
+        // What nobody waits for has the time its provider gives it, however little its job has.
+        if request.request_timeout_in_ms.is_none() {
+            job_time::not_counted(answer).await
+        } else {
+            answer.await
+        }
     }
 
     /// Charges a billed call for its tokens as OneUptime counts them (`AiTokenCount`): a token
@@ -1231,6 +1312,20 @@ impl Call<'_> {
                     )))
                 })?;
         let provider = self.provider;
+        let llm_provider_config = LLMProviderConfig {
+            llm_type,
+            api_key: provider.api_key.clone().filter(|key| !key.is_empty()),
+            base_url: provider.base_url.clone().filter(|url| !url.is_empty()),
+            model_name: self.model_name.clone(),
+            // Lets an operator's provider reach a private address, as the Helm chart's
+            // in-cluster model server; a project's own may not.
+            is_global_provider: is_unowned_global_provider(provider),
+            request_timeout_in_seconds: provider
+                .request_timeout_in_seconds
+                .and_then(|seconds| u64::try_from(seconds).ok()),
+            azure_api_version: None,
+        };
+        let timeout = request.attempt_timeout(&llm_provider_config);
         Ok(LLMCompletionRequest {
             messages: self.messages.clone(),
             temperature: Some(request.temperature.unwrap_or(DEFAULT_TEMPERATURE)),
@@ -1241,25 +1336,12 @@ impl Call<'_> {
                 .and_then(serde_json::Value::as_object)
                 .cloned(),
             tools: request.tools.clone(),
-            request_timeout_in_ms: request.request_timeout_in_ms,
+            request_timeout_in_ms: u64::try_from(timeout.as_millis()).ok(),
             request_retries: request.request_retries,
             protect_request_parameters: request.protect_request_parameters,
             include_provider_error_details: request.store_error_details,
             prompt_cache_key: Some(prompt_cache_key(request.project_id, &request.feature)),
-            llm_provider_config: LLMProviderConfig {
-                llm_type,
-                api_key: provider.api_key.clone().filter(|key| !key.is_empty()),
-                base_url: provider.base_url.clone().filter(|url| !url.is_empty()),
-                model_name: self.model_name.clone(),
-                // Lets an operator's provider reach a private address, as the Helm chart's
-                // in-cluster model server; a project's own may not.
-                is_global_provider: is_unowned_global_provider(provider),
-                request_timeout_in_seconds: provider
-                    .request_timeout_in_seconds
-                    .filter(|seconds| *seconds != 0)
-                    .and_then(|seconds| u64::try_from(seconds).ok()),
-                azure_api_version: None,
-            },
+            llm_provider_config,
         })
     }
 }

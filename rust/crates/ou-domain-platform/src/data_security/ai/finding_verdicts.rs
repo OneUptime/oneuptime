@@ -52,10 +52,10 @@ use uuid::Uuid;
 pub const MAX_FINDINGS_PER_VERDICT_REQUEST: usize = 20;
 /// The most verdict calls per store run (`MAX_VERDICT_REQUESTS_PER_RUN`).
 pub const MAX_VERDICT_REQUESTS_PER_RUN: usize = 2;
-/// Verdict LLM call parameters.
+/// Verdict LLM call parameters. The time is that on a provider without a Response Timeout.
 pub const FINDING_VERDICT_MAX_TOKENS: u32 = 4_000;
 pub const FINDING_VERDICT_TEMPERATURE: f64 = 0.0;
-pub const FINDING_VERDICT_TIMEOUT_IN_MS: u64 = 90_000;
+const FINDING_VERDICT_TIMEOUT_IN_MS: u64 = 90_000;
 /// The most decided findings of one data type read as precedent, per decision.
 pub const MAX_PRECEDENT_CANDIDATES_PER_TYPE: i64 = 500;
 /// The most findings one `ConfirmFindings` proposal confirms.
@@ -1574,7 +1574,7 @@ async fn request_and_save_verdicts(
                 )),
             },
             RunBounds {
-                request_timeout_in_ms: Some(FINDING_VERDICT_TIMEOUT_IN_MS),
+                default_timeout_in_ms: Some(FINDING_VERDICT_TIMEOUT_IN_MS),
                 request_retries: Some(0),
                 ..RunBounds::default()
             },

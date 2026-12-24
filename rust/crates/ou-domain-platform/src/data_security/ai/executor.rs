@@ -3,10 +3,10 @@
 //!
 //! - OneUptime AI's work on one issue that opened, or opened again (`DataSecurity:AiEvaluateIssue`).
 //!   The owners' email it holds is sent by [`crate::data_security::executor`].
-//! - A project's issues grouped by what made them, and each open group whose facts changed
-//!   named by OneUptime AI (`DataSecurity:GroupIssues`). It is registered here over
-//!   [`crate::data_security::executor`]'s, which groups but names nothing: a server's registry
-//!   holds this one, with the project's AI.
+//! - A project's issues grouped by what made them, and the fix of each open group proposed
+//!   (`DataSecurity:GroupIssues`). It is registered here over [`crate::data_security::executor`]'s,
+//!   which only groups: a server's registry holds this one. Each group whose facts changed is then
+//!   named by OneUptime AI (`DataSecurity:NameIssueGroups`).
 //! - The exposure a Critical issue opened a security case for, assessed on its own (reading the
 //!   store's own access logs for the exposure window where it logs its reads) and written up
 //!   by OneUptime AI as the project's Data Security AI rules allow (`DataSecurity:AssessExposure`,
@@ -19,20 +19,24 @@
 //!   data types that are being checked (`DataSecurity:DecideDataTypes`).
 //!
 //! While Data Security is switched off on the server, its schedule queues nothing.
+//!
+//! A job that asks the project's model waits for it as long as the model's provider gives it.
+//! Those of one project, and all of them together, have only so many places on a server, so a slow
+//! model holds up no other project and no other kind of job.
 
 use super::data_types::discover_data_types_for_project;
 use super::engine::evaluate_issue;
 use super::field_suggestion::suggest_fields_for_store;
 use super::finding_verdicts::judge_findings_for_store;
 use super::group_fix_proof::prove_for_project;
-use super::group_naming::name_groups;
+use super::group_naming::UnnamedGroups;
 use super::group_proposals::{propose_in_turn, ProposedInTurn};
 use super::jobs::{
-    automatic_ai_projects, queue_data_type_discovery, queue_record_drafting,
+    automatic_ai_projects, queue_data_type_discovery, queue_group_naming, queue_record_drafting,
     queue_store_owner_proposals, DECIDE_DATA_TYPES_SCHEDULE, DISCOVER_DATA_TYPES_JOB,
-    DRAFT_RECORDS_JOB, DRAFT_RECORDS_SCHEDULE, JUDGE_FINDINGS_JOB, PROPOSE_OWNER_RULES_JOB,
-    PROPOSE_STORE_OWNERS_JOB, PROPOSE_STORE_OWNERS_SCHEDULE, PROPOSE_TELEMETRY_FIXES_JOB,
-    SUGGEST_FIELD_TYPES_JOB, TUNE_SCANS_JOB,
+    DRAFT_RECORDS_JOB, DRAFT_RECORDS_SCHEDULE, JUDGE_FINDINGS_JOB, NAME_ISSUE_GROUPS_JOB,
+    PROPOSE_OWNER_RULES_JOB, PROPOSE_STORE_OWNERS_JOB, PROPOSE_STORE_OWNERS_SCHEDULE,
+    PROPOSE_TELEMETRY_FIXES_JOB, SUGGEST_FIELD_TYPES_JOB, TUNE_SCANS_JOB,
 };
 use super::owners::rules::propose_owner_rules;
 use super::owners::run::run as propose_store_owners;
@@ -41,6 +45,7 @@ use super::scan_tuning::propose_scan_tuning_for_project;
 use super::telemetry_fixes::propose_telemetry_fixes_for_project;
 use super::unfinished::end_unfinished_changes;
 use crate::data_security::data_type_proving::list_proving_project_ids;
+use crate::data_security::executor::one_off;
 use crate::data_security::exposure::assessment::{Desk, DraftOutcome};
 use crate::data_security::exposure::run::{run as assess_exposure, RunOutcome};
 use crate::data_security::grouper::Grouper;
@@ -52,14 +57,29 @@ use ou_ai::ProjectLlm;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::keyed_limiter::{KeyedLimiter, KeyedLimits, KeyedSlot};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
-/// The jobs [`DataSecurityAiExecutor`] runs.
+/// How many jobs ask a model at once on a server, and how many of them one project's. Their queue
+/// has room for twice as many. None waits here for a place: it goes back to the queue.
+const AT_THE_MODEL: KeyedLimits = KeyedLimits {
+    max_running: 50,
+    max_running_per_key: 20,
+    max_waiting: 0,
+    max_waiting_per_key: 0,
+    max_wait: Duration::ZERO,
+};
+
+/// When a job that found no place looks again.
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(30);
+
+/// The jobs [`DataSecurityAiExecutor`] runs, beside [`JOBS_NODE_DID_NOT_HAVE`].
 pub const JOBS: [&str; 14] = [
     AI_EVALUATE_ISSUE_JOB,
     ASSESS_EXPOSURE_JOB,
@@ -77,7 +97,10 @@ pub const JOBS: [&str; 14] = [
     TUNE_SCANS_JOB,
 ];
 
-/// Runs [`JOBS`], asking the project's AI through `llm`.
+/// What it does in a job of its own that Node did as it grouped a project's issues.
+pub static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [one_off(NAME_ISSUE_GROUPS_JOB)];
+
+/// Runs [`JOBS`] and [`JOBS_NODE_DID_NOT_HAVE`], asking the project's AI through `llm`.
 #[derive(Debug)]
 pub struct DataSecurityAiExecutor {
     deps: ExecutorDeps,
@@ -85,6 +108,7 @@ pub struct DataSecurityAiExecutor {
     products: ServerProductsSource,
     clouds: Option<Arc<Clouds>>,
     code_tasks: Option<Arc<CodeTaskApiState>>,
+    at_the_model: Arc<KeyedLimiter>,
 }
 
 impl DataSecurityAiExecutor {
@@ -101,6 +125,7 @@ impl DataSecurityAiExecutor {
             products,
             clouds,
             code_tasks: None,
+            at_the_model: KeyedLimiter::new(AT_THE_MODEL),
         }
     }
 
@@ -116,6 +141,15 @@ impl DataSecurityAiExecutor {
         self
     }
 
+    /// A place for a job that asks the model of `project_id`, for as long as it is held.
+    fn place_at_the_model(&self, project_id: Uuid) -> Result<KeyedSlot, HandlerError> {
+        let place = self.at_the_model.try_acquire(&project_id.to_string());
+        place.ok_or_else(|| HandlerError::NotItsTurn {
+            wait: LOOKS_AGAIN_AFTER,
+            reason: "as many of these jobs as may wait for OneUptime AI already do".to_string(),
+        })
+    }
+
     /// Whether Data Security is switched off on the server: its schedule then has nothing to do.
     async fn is_data_security_off(&self) -> bool {
         self.products
@@ -125,7 +159,7 @@ impl DataSecurityAiExecutor {
     }
 }
 
-/// Registers [`DataSecurityAiExecutor`] for each of [`JOBS`].
+/// Registers [`DataSecurityAiExecutor`] for each job it runs.
 pub fn register_executors(
     registry: &mut DomainExecutorRegistry,
     deps: &ExecutorDeps,
@@ -134,7 +168,7 @@ pub fn register_executors(
     register_executors_with_code_tasks(registry, deps, llm, None);
 }
 
-/// Registers [`DataSecurityAiExecutor`] for each of [`JOBS`] with optional [`CodeTaskApiState`].
+/// Registers [`DataSecurityAiExecutor`] for each job it runs, with optional [`CodeTaskApiState`].
 pub fn register_executors_with_code_tasks(
     registry: &mut DomainExecutorRegistry,
     deps: &ExecutorDeps,
@@ -149,6 +183,10 @@ pub fn register_executors_with_code_tasks(
     for job_name in JOBS {
         registry.register_job(job_name, Arc::clone(&executor));
     }
+    for spec in &JOBS_NODE_DID_NOT_HAVE {
+        registry.register_job(spec.name, Arc::clone(&executor));
+    }
+    registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
 }
 
 /// The id a job's payload holds under `key` (`readId`).
@@ -205,6 +243,7 @@ impl DataSecurityAiExecutor {
                 ) else {
                     return Ok(done(0, "The job names no issue".into()));
                 };
+                let _place = self.place_at_the_model(project_id)?;
                 let evaluation = evaluate_issue(
                     &self.deps,
                     self.llm.as_ref(),
@@ -282,14 +321,6 @@ impl DataSecurityAiExecutor {
                     .await
                     .map_err(HandlerError::Failed)?;
                 let proven = prove_for_project(&self.deps.pool, project_id, now).await;
-                let named = name_groups(
-                    &self.deps,
-                    self.llm.as_ref(),
-                    project_id,
-                    &outcome.open_group_ids,
-                    now,
-                )
-                .await;
                 let ProposedInTurn { proposed, left } = propose_in_turn(
                     &self.deps,
                     self.code_tasks.as_deref(),
@@ -300,15 +331,44 @@ impl DataSecurityAiExecutor {
                     &ctx.deadline,
                 )
                 .await;
+                let unnamed = UnnamedGroups::read(&self.deps.pool, project_id)
+                    .await
+                    .count();
+                if unnamed > 0 {
+                    queue_group_naming(&self.deps.pool, project_id).await;
+                }
                 Ok(done(
                     count(outcome.open_groups),
                     format!(
-                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {proven} proven, {named} named, {proposed} proposed, {left} left for the next run",
+                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {proven} proven, {unnamed} to be named, {proposed} proposed, {left} left for the next run",
                         outcome.open_groups,
                         outcome.created,
                         outcome.updated,
                         outcome.deleted,
                         outcome.issues_moved
+                    ),
+                ))
+            }
+            NAME_ISSUE_GROUPS_JOB => {
+                let Some(project_id) = id_in(&ctx.payload, "projectId") else {
+                    return Ok(done(0, "The job names no project".into()));
+                };
+                let _place = self.place_at_the_model(project_id)?;
+                let unnamed = UnnamedGroups::read(&self.deps.pool, project_id).await;
+                let asked = unnamed
+                    .name(
+                        &self.deps,
+                        self.llm.as_ref(),
+                        project_id,
+                        Utc::now(),
+                        &ctx.deadline,
+                    )
+                    .await;
+                Ok(done(
+                    count(asked),
+                    format!(
+                        "Project {project_id}: {asked} groups named, {} left for the next run",
+                        unnamed.count() - asked
                     ),
                 ))
             }
@@ -380,6 +440,7 @@ impl DataSecurityAiExecutor {
                 let Some(project_id) = id_in(&ctx.payload, "projectId") else {
                     return Ok(done(0, "The job names no project".into()));
                 };
+                let _place = self.place_at_the_model(project_id)?;
                 let outcome = propose_store_owners(
                     &self.deps,
                     self.llm.as_ref(),
@@ -414,6 +475,7 @@ impl DataSecurityAiExecutor {
                 let Some(project_id) = id_in(&ctx.payload, "projectId") else {
                     return Ok(done(0, "The job names no project".into()));
                 };
+                let _place = self.place_at_the_model(project_id)?;
                 let outcome = run_record_drafts_for_project(
                     &self.deps,
                     self.llm.as_ref(),
@@ -437,6 +499,7 @@ impl DataSecurityAiExecutor {
                 let Some(project_id) = id_in(&ctx.payload, "projectId") else {
                     return Ok(done(0, "The job names no project".into()));
                 };
+                let _place = self.place_at_the_model(project_id)?;
                 let outcome = discover_data_types_for_project(
                     &self.deps,
                     self.llm.as_ref(),
@@ -459,6 +522,7 @@ impl DataSecurityAiExecutor {
                 ) else {
                     return Ok(done(0, "The job names no store".into()));
                 };
+                let _place = self.place_at_the_model(project_id)?;
                 let outcome = suggest_fields_for_store(
                     &self.deps.service,
                     &self.deps.pool,
@@ -483,6 +547,7 @@ impl DataSecurityAiExecutor {
                 ) else {
                     return Ok(done(0, "The job names no store".into()));
                 };
+                let _place = self.place_at_the_model(project_id)?;
                 let outcome = judge_findings_for_store(
                     &self.deps,
                     self.llm.as_ref(),
@@ -554,9 +619,10 @@ impl DomainJobExecutor for DataSecurityAiExecutor {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         match spec.name {
-            AI_EVALUATE_ISSUE_JOB | ASSESS_EXPOSURE_JOB | GROUP_ISSUES_JOB => {
-                self.execute_issue_and_group_job(spec.name, ctx).await
-            }
+            AI_EVALUATE_ISSUE_JOB
+            | ASSESS_EXPOSURE_JOB
+            | GROUP_ISSUES_JOB
+            | NAME_ISSUE_GROUPS_JOB => self.execute_issue_and_group_job(spec.name, ctx).await,
             PROPOSE_STORE_OWNERS_SCHEDULE | DRAFT_RECORDS_SCHEDULE | DECIDE_DATA_TYPES_SCHEDULE => {
                 self.execute_schedule_job(spec.name, ctx).await
             }

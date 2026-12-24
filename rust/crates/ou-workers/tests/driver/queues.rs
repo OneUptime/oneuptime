@@ -9,6 +9,7 @@ use crate::support::{
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_runtime::app_metrics::{prometheus_text, worker};
+use ou_runtime::job_time;
 use ou_testkit::{PreparedStatements, TransactionPooler};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{
@@ -1320,5 +1321,39 @@ async fn a_job_queued_once_hears_that_its_time_is_up() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert!(error.contains("Test:GoesOn timed out"), "{error}");
+    Ok(())
+}
+
+/// What a job waits for the answer of a model is none of its time. It hears that its time is up all
+/// the same, and asks for no more then.
+#[tokio::test]
+async fn a_job_is_not_cut_off_while_it_waits_for_the_answer_of_a_model() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let mut config = config("worker-a", &[]);
+    config.cron_lock.grace_duration = Duration::from_millis(300);
+    let runtime = runtime_on(&pool, config);
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let is_time_up = Arc::new(AtomicBool::new(false));
+    let is_time_up_cb = Arc::clone(&is_time_up);
+    let handler: Arc<dyn WorkerJobHandler> = FnJobHandler::new("Test:Asks", move |ctx| {
+        let is_time_up = Arc::clone(&is_time_up_cb);
+        async move {
+            job_time::not_counted(tokio::time::sleep(Duration::from_millis(1_500))).await;
+            is_time_up.store(ctx.deadline.has_passed(), Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    runtime
+        .dictionary()
+        .register_handler("Test:Asks", Some(200), handler);
+    let id = queue_job(&pool, "Test:Asks", 1).await?;
+    let driving = drive(&runtime, quick());
+    eventually("end", WITHIN, || async {
+        Ok(job_row(&pool, id).await?.0 != "queued" && job_row(&pool, id).await?.0 != "running")
+    })
+    .await?;
+    driving.stop(WITHIN).await?;
+    assert_eq!(job_row(&pool, id).await?.0, "completed");
+    assert!(is_time_up.load(Ordering::SeqCst));
     Ok(())
 }

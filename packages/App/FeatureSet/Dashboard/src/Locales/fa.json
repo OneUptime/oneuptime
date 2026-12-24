@@ -43704,7 +43704,7 @@
   "Seconds since the device last booted": "ثانیه‌ها از آخرین راه‌اندازی دستگاه",
   "Seconds since the host was last booted.": "ثانیه‌ها از آخرین راه‌اندازی میزبان.",
   "Seconds since the server started; a drop means it restarted.": "ثانیه‌هایی که از شروع به کار سرور گذشته است؛ افت آن یعنی سرور دوباره راه‌اندازی شده است.",
-  "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.": "چند ثانیه برای پاسخ ارائه‌دهنده به یک درخواست صبر شود. برای 120 خالی بگذارید (برای Ollama، 300). برای مدلی کند یا خودمیزبان آن را افزایش دهید.",
+  "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.": "چند ثانیه برای یک پاسخ صبر شود. برای 120 خالی بگذارید (برای Ollama، 300). برای مدلی کند آن را افزایش دهید. پیش‌نویسی که منتظرش هستید حداکثر 240 ثانیه فرصت دارد.",
   "Seconds user sessions spent in database calls, per second: the average number of active sessions. Off by default in the collector's receiver; the Database Agent switches it on, and your own collector has to enable it too.": "ثانیه‌هایی که نشست‌های کاربر در هر ثانیه صرف فراخوانی‌های پایگاه داده کردند: میانگین تعداد نشست‌های فعال. این متریک در گیرنده کالکتور به‌طور پیش‌فرض خاموش است؛ Database Agent آن را روشن می‌کند و کالکتور خودتان هم باید آن را فعال کند.",
   "Seconds, minutes, hours or days, whichever reads best.": "ثانیه، دقیقه، ساعت یا روز، هر کدام که خواناتر باشد.",
   "Secret": "راز",

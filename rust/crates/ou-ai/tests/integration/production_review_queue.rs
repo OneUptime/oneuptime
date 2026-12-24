@@ -93,7 +93,11 @@ impl Harness {
 
     /// The next review that is due at `now`, claimed.
     async fn claim(&self, now: DateTime<Utc>) -> Result<ReviewRun, Box<dyn std::error::Error>> {
-        Ok(self.queue.claim_due(now).await?.ok_or("no review is due")?)
+        Ok(self
+            .queue
+            .claim_due(now, &[])
+            .await?
+            .ok_or("no review is due")?)
     }
 
     async fn status(&self, id: Uuid) -> Result<String, sqlx::Error> {
@@ -169,11 +173,11 @@ async fn a_pull_requests_asks_are_one_task_reviewed_a_minute_after_the_latest() 
 
     // Not due before the wait after the latest ask; due after it, each claimed once, as its turn
     // comes.
-    assert!(h.queue.claim_due(Utc::now()).await?.is_none());
+    assert!(h.queue.claim_due(Utc::now(), &[]).await?.is_none());
     assert_eq!(h.claim(later(2)).await?.id, first.id);
     assert_eq!(h.status(other.id).await?, "Queued");
     assert_eq!(h.claim(later(2)).await?.id, other.id);
-    assert!(h.queue.claim_due(later(2)).await?.is_none());
+    assert!(h.queue.claim_due(later(2), &[]).await?.is_none());
     let row = h.row(first.id).await?;
     assert_eq!(row.try_get::<String, _>("status")?, "Running");
     assert_eq!(row.try_get::<i32, _>("attemptCount")?, 1);
@@ -291,7 +295,7 @@ async fn a_failed_review_is_tried_again_a_little_later_then_ends_with_why() -> T
     assert_eq!(h.status(task.id).await?, "Queued");
     assert_eq!(h.review(task.id).await?["failedAttempts"], json!(1));
     // Due two minutes after the failure, not before.
-    assert!(h.queue.claim_due(Utc::now()).await?.is_none());
+    assert!(h.queue.claim_due(Utc::now(), &[]).await?.is_none());
     let claimed = h.claim(later(3)).await?;
     h.queue
         .fail(
@@ -391,6 +395,53 @@ async fn a_merge_request_is_named_under_its_own_key_and_keeps_its_page() -> Test
     Ok(())
 }
 
+/// A server that has no room for more of a project leaves its reviews in the queue, and they hide
+/// no other project's, however many they are.
+#[tokio::test]
+async fn the_reviews_of_a_project_with_no_room_hide_no_others() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let task = h.queue.request(&h.github_ask(7, "aaa", true)).await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("version", "projectId", "runType", "codeFixTaskType", "status",
+             "codeRepositoryId", "taskContext", "createdAt", "updatedAt")
+           SELECT 1, "projectId", "runType", "codeFixTaskType", "status", "codeRepositoryId",
+                  "taskContext", now() - interval '1 hour', now()
+           FROM "AIRun", generate_series(1, 100) WHERE "_id" = $1"#,
+    )
+    .bind(task.id)
+    .execute(&h.pool)
+    .await?;
+    let other: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" ("version", "name", "slug") VALUES (1, 'Other Co', $1)
+           RETURNING "_id""#,
+    )
+    .bind(format!("other-{}", Uuid::new_v4()))
+    .fetch_one(&h.pool)
+    .await?;
+    let its_review: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIRun" ("version", "projectId", "runType", "codeFixTaskType", "status",
+             "codeRepositoryId", "taskContext", "createdAt", "updatedAt")
+           SELECT 1, $2, "runType", "codeFixTaskType", "status", "codeRepositoryId",
+                  "taskContext", now(), now()
+           FROM "AIRun" WHERE "_id" = $1
+           RETURNING "_id""#,
+    )
+    .bind(task.id)
+    .bind(other)
+    .fetch_one(&h.pool)
+    .await?;
+
+    let full = [h.project_id.to_string()];
+    let claimed = h.queue.claim_due(Utc::now(), &full).await?;
+    assert_eq!(claimed.map(|run| run.id), Some(its_review));
+    assert!(h.queue.claim_due(Utc::now(), &full).await?.is_none());
+    // Once it has room again, the oldest comes first.
+    assert_eq!(h.claim(Utc::now()).await?.project_id, h.project_id);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_queued_review_that_names_no_pull_request_ends_in_error() -> TestResult {
     let Some(h) = harness().await? else {
@@ -408,7 +459,7 @@ async fn a_queued_review_that_names_no_pull_request_ends_in_error() -> TestResul
     .bind(h.repository_id)
     .execute(&h.pool)
     .await?;
-    assert!(h.queue.claim_due(later(2)).await?.is_none());
+    assert!(h.queue.claim_due(later(2), &[]).await?.is_none());
     let row = h.row(id).await?;
     assert_eq!(row.try_get::<String, _>("status")?, "Error");
     assert_eq!(

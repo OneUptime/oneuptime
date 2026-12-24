@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -55,13 +55,12 @@ const MAX_LLM_CALL_ERROR_LENGTH: usize = 400;
 const MAX_ANALYSIS_CHARS: usize = 8_000;
 /// The longest TL;DR a model writes, in tokens (`MAX_TLDR_COMPLETION_TOKENS`).
 const MAX_TLDR_COMPLETION_TOKENS: u32 = 300;
-/// How long the TL;DR may take, with its second try (`INVESTIGATION_TLDR_DEADLINE_MS`).
-const TLDR_DEADLINE: Duration = Duration::from_secs(120);
-/// How long one try at the TL;DR may take (`INVESTIGATION_TLDR_TIMEOUT_MS`).
+/// How long one try at the TL;DR may take (`INVESTIGATION_TLDR_TIMEOUT_MS`), on a provider that
+/// has no Response Timeout.
 const TLDR_TIMEOUT_MS: u64 = 60_000;
 /// The verdict is one word (`CONFIDENCE_CLASSIFICATION_MAX_TOKENS`).
 const CONFIDENCE_MAX_TOKENS: u32 = 20;
-/// How long the verdict may take (`CONFIDENCE_CLASSIFICATION_TIMEOUT_MS`).
+/// How long the verdict may take (`CONFIDENCE_CLASSIFICATION_TIMEOUT_MS`), on such a provider.
 const CONFIDENCE_TIMEOUT_MS: u64 = 120_000;
 /// How many of the newest internal notes a run starts from.
 const RECENT_NOTES: i64 = 5;
@@ -752,7 +751,8 @@ impl Confidence {
 }
 
 impl ReportReader {
-    /// A short call about the finished report, given as data and never as instructions.
+    /// A short call about the finished report, given as data and never as instructions. The report
+    /// waits for its answer, and is posted without it when the server stops first.
     fn request(&self, feature: &'static str, system: &str, report: &str) -> AiLogRequest {
         let data = json!({ "analysisMarkdown": utf16_prefix(report, MAX_ANALYSIS_CHARS) });
         let mut request = AiLogRequest::new(
@@ -770,6 +770,7 @@ impl ReportReader {
         request.store_content_previews = false;
         request.temperature = Some(0.0);
         request.request_retries = Some(0);
+        request.is_given_up_at_shutdown = true;
         request
     }
 
@@ -779,28 +780,23 @@ impl ReportReader {
         let ask = |max_tokens: u32| {
             let mut request = self.request(AI_INVESTIGATION_TLDR_FEATURE, TLDR_PROMPT, report);
             request.max_tokens = Some(max_tokens);
-            request.request_timeout_in_ms = Some(TLDR_TIMEOUT_MS);
+            request.default_timeout_in_ms = Some(TLDR_TIMEOUT_MS);
             self.llm.execute_with_logging(request)
         };
-        let write = async {
-            let first = ask(MAX_TLDR_COMPLETION_TOKENS).await?;
-            // A reasoning model may spend the tight cap thinking: once more, with room to.
-            if first.stop_reason == Some(StopReason::Length) && first.reasoning.is_some() {
-                return ask(MAX_TLDR_COMPLETION_TOKENS + THINKING_ROOM_TOKENS).await;
-            }
-            Ok(first)
-        };
-        match tokio::time::timeout(TLDR_DEADLINE, write).await {
-            Ok(Ok(reply)) if reply.stop_reason != Some(StopReason::Length) => {
+        let mut answer = ask(MAX_TLDR_COMPLETION_TOKENS).await;
+        // A reasoning model may spend the tight cap thinking: once more, with room to.
+        if answer.as_ref().is_ok_and(|first| {
+            first.stop_reason == Some(StopReason::Length) && first.reasoning.is_some()
+        }) {
+            answer = ask(MAX_TLDR_COMPLETION_TOKENS + THINKING_ROOM_TOKENS).await;
+        }
+        match answer {
+            Ok(reply) if reply.stop_reason != Some(StopReason::Length) => {
                 flatten_summary(&reply.content)
             }
-            Ok(Ok(_)) => None,
-            Ok(Err(error)) => {
+            Ok(_) => None,
+            Err(error) => {
                 tracing::error!(run_id = %self.run_id, "AI TL;DR: the summary call failed; the report is posted without a TL;DR: {error}");
-                None
-            }
-            Err(_) => {
-                tracing::error!(run_id = %self.run_id, "AI TL;DR: the summary call took too long; the report is posted without a TL;DR.");
                 None
             }
         }
@@ -822,7 +818,7 @@ impl ReportReader {
         );
         request.use_fast_model = true;
         request.max_tokens = Some(CONFIDENCE_MAX_TOKENS);
-        request.request_timeout_in_ms = Some(CONFIDENCE_TIMEOUT_MS);
+        request.default_timeout_in_ms = Some(CONFIDENCE_TIMEOUT_MS);
         match self.llm.execute_with_logging(request).await {
             Ok(reply) => Confidence::of_reply(&reply.content),
             Err(error) => {

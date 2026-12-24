@@ -35,8 +35,9 @@ pub const MAX_SCRUB_RULE_WRITER_PLACES: usize = 20;
 pub const SCRUB_RULE_WRITER_MAX_TOKENS: u32 = 2500;
 /// Temperature for a scrub rule writer call (`SCRUB_RULE_WRITER_TEMPERATURE`).
 pub const SCRUB_RULE_WRITER_TEMPERATURE: f64 = 0.0;
-/// Timeout in ms for a scrub rule writer call (`SCRUB_RULE_WRITER_TIMEOUT_IN_MS`).
-pub const SCRUB_RULE_WRITER_TIMEOUT_IN_MS: u64 = 90_000;
+/// Timeout in ms for a scrub rule writer call (`SCRUB_RULE_WRITER_TIMEOUT_IN_MS`), on a provider
+/// without a Response Timeout.
+const SCRUB_RULE_WRITER_TIMEOUT_IN_MS: u64 = 90_000;
 /// Maximum custom regex length (`MAX_PATTERN_LENGTH`).
 const MAX_PATTERN_LENGTH: usize = 500;
 /// Maximum attribute key length (`MAX_SCRUB_RULE_KEY_LENGTH`).
@@ -539,7 +540,7 @@ pub async fn write_scrub_rules(
             for_rules,
         },
         RunBounds {
-            request_timeout_in_ms: Some(SCRUB_RULE_WRITER_TIMEOUT_IN_MS),
+            default_timeout_in_ms: Some(SCRUB_RULE_WRITER_TIMEOUT_IN_MS),
             request_retries: Some(0),
             ..RunBounds::default()
         },
@@ -641,7 +642,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_scrub_rule_is_asked_for_once_with_ninety_seconds() {
+    async fn a_scrub_rule_is_asked_for_once_with_the_time_of_its_provider() {
         let model = Model::default();
         let written = write_scrub_rules(&model, Uuid::new_v4(), &[sample_place()], None).await;
         assert!(
@@ -650,7 +651,8 @@ mod tests {
         );
         let asked = model.asked.lock();
         assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].request_timeout_in_ms, Some(90_000));
+        assert_eq!(asked[0].seconds_on(None), 90);
+        assert_eq!(asked[0].seconds_on(Some(900)), 900);
         assert_eq!(asked[0].request_retries, Some(0));
     }
 

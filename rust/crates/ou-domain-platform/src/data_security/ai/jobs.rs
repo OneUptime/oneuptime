@@ -39,6 +39,8 @@ pub const JUDGE_FINDINGS_JOB: &str = "DataSecurity:JudgeFindings";
 pub const TUNE_SCANS_JOB: &str = "DataSecurity:TuneScans";
 /// Proposes telemetry leak code fixes for one project's services and RUM applications.
 pub const PROPOSE_TELEMETRY_FIXES_JOB: &str = "DataSecurity:ProposeTelemetryFixes";
+/// Has OneUptime AI name the groups of one project's issues.
+pub const NAME_ISSUE_GROUPS_JOB: &str = "DataSecurity:NameIssueGroups";
 
 /// How long the owner rules wait after a store's owners are proposed (`OWNER_RULES_DELAY_IN_MS`):
 /// many are proposed at once, and one look over all of them finds the rules they share.
@@ -116,6 +118,20 @@ pub async fn queue_owner_rule_proposals(pool: &PgPool, project_id: Uuid) -> bool
         json!({ "projectId": project_id.to_string() }),
         OWNER_RULES_DELAY,
         &format!("OneUptime AI's owner rules for project {project_id}"),
+    )
+    .await
+}
+
+/// Has OneUptime AI name the groups of a project's issues. That is no part of their grouping,
+/// which would wait for a slow model then.
+pub async fn queue_group_naming(pool: &PgPool, project_id: Uuid) -> bool {
+    queue(
+        pool,
+        NAME_ISSUE_GROUPS_JOB,
+        format!("data-security-group-names-{project_id}"),
+        json!({ "projectId": project_id.to_string() }),
+        Duration::ZERO,
+        &format!("OneUptime AI's names for the groups of issues of project {project_id}"),
     )
     .await
 }

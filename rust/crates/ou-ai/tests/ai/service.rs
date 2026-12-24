@@ -34,6 +34,7 @@ use ou_ai::{
     LlmError, LlmType, StopReason,
 };
 use ou_db_pg::DbError;
+use ou_runtime::{job_time, StartupGate};
 use parking_lot::Mutex;
 use serde_json::json;
 use uuid::Uuid;
@@ -52,6 +53,8 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z
 struct Model {
     sent: Mutex<Vec<LLMCompletionRequest>>,
     answers: Mutex<VecDeque<Result<LLMCompletionResponse, LlmError>>>,
+    /// How long it takes for each.
+    takes: Duration,
 }
 
 impl Model {
@@ -75,6 +78,7 @@ impl LlmCompletionBackend for Model {
         request: &LLMCompletionRequest,
     ) -> Result<LLMCompletionResponse, LlmError> {
         self.sent.lock().push(request.clone());
+        tokio::time::sleep(self.takes).await;
         let next = self.answers.lock().pop_front();
         next.unwrap_or_else(|| Ok(reply("OK", None)))
     }
@@ -335,6 +339,122 @@ async fn a_call_goes_to_the_projects_provider_and_is_logged_in_memory() -> TestR
 async fn a_call_goes_to_the_projects_provider_and_is_logged_on_postgres() -> TestResult {
     let stores = ou_testkit::or_skip!(Stores::postgres().await?);
     a_call_goes_to_the_projects_provider_and_is_logged(&stores).await
+}
+
+/// How long a provider has for an attempt: a call that nobody waits for has the Response Timeout
+/// set on it, and its own default only where none is. One that somebody waits for keeps to its own.
+#[tokio::test]
+async fn a_call_nobody_waits_for_has_the_response_timeout_of_its_provider() -> TestResult {
+    let minutes = |minutes: u64| Some(minutes * 60_000);
+    for (response_timeout, own, default, expected) in [
+        (Some(900), None, minutes(1), minutes(15)),
+        (Some(30), None, minutes(1), Some(30_000)),
+        (None, None, minutes(1), minutes(1)),
+        (Some(0), None, minutes(1), minutes(1)),
+        (Some(900), None, None, minutes(15)),
+        (None, None, None, minutes(2)),
+        (Some(900), minutes(4), None, minutes(4)),
+        (Some(900), minutes(4), minutes(1), minutes(4)),
+    ] {
+        let (stores, model) = (Stores::memory(), Model::new());
+        stores
+            .add_project(PROJECT, &InMemoryProject::default())
+            .await?;
+        stores
+            .add_provider(&LlmProviderRecord {
+                request_timeout_in_seconds: response_timeout,
+                ..own_provider()
+            })
+            .await?;
+        let mut request = ask("Investigation Summary");
+        request.request_timeout_in_ms = own;
+        request.default_timeout_in_ms = default;
+        service_of(&stores, &model, false, None)
+            .execute_with_logging(request)
+            .await?;
+        let given: Vec<Option<u64>> = model
+            .sent()
+            .iter()
+            .map(|sent| sent.request_timeout_in_ms)
+            .collect();
+        assert_eq!(
+            given,
+            [expected],
+            "{response_timeout:?} {own:?} {default:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Once the server began to stop, an answer that what it has to finish can do without is waited
+/// for ten seconds more; every other one as long as the call may take. The AI Log says why there
+/// is none.
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_can_be_done_without_is_given_up_when_the_server_stops() -> TestResult {
+    let stopped = "OneUptime was stopping, and the model had not answered yet.";
+    for (takes, is_given_up, refused, ends_after) in [
+        (5, true, None, 5),
+        (30, true, Some(stopped), 11),
+        (30, false, None, 30),
+    ] {
+        let stores = Stores::memory();
+        stores
+            .add_project(PROJECT, &InMemoryProject::default())
+            .await?;
+        stores.add_provider(&own_provider()).await?;
+        let model = Arc::new(Model {
+            takes: Duration::from_secs(takes),
+            ..Model::default()
+        });
+        let gate = StartupGate::new("OneUptime", "");
+        let service = service_of(&stores, &model, false, None).with_gate(gate.clone());
+        let mut request = ask("AI Investigation TLDR");
+        request.is_given_up_at_shutdown = is_given_up;
+        let started = tokio::time::Instant::now();
+        let stops = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            gate.begin_shutdown();
+        };
+        let (answer, ()) = tokio::join!(service.execute_with_logging(request), stops);
+        assert_eq!(started.elapsed().as_secs(), ends_after);
+        let log = only_log(&stores).await?;
+        if let Some(refused) = refused {
+            assert_eq!(refusal(answer), refused);
+            assert_eq!(log.status, LlmLogStatus::Error);
+            assert_eq!(log.status_message.as_deref(), Some(refused));
+        } else {
+            assert_eq!(answer?.content, "OK");
+            assert_eq!(log.status, LlmLogStatus::Success);
+        }
+    }
+    Ok(())
+}
+
+/// A job of ten minutes whose model takes fifteen for an answer is not cut off by it, unless the
+/// call has a time of its own.
+#[tokio::test(start_paused = true)]
+async fn an_answer_nobody_waits_for_takes_none_of_the_time_of_its_job() -> TestResult {
+    const LIMIT: Duration = Duration::from_secs(10 * 60);
+    let stores = Stores::memory();
+    stores
+        .add_project(PROJECT, &InMemoryProject::default())
+        .await?;
+    stores.add_provider(&own_provider()).await?;
+    let model = Arc::new(Model {
+        takes: LIMIT * 3 / 2,
+        ..Model::default()
+    });
+    let service = service_of(&stores, &model, false, None);
+    let mut request = ask("Data Security Verdicts");
+    let job = service.execute_with_logging(request.clone());
+    let answer = job_time::within(LIMIT, job)
+        .await
+        .ok_or("the job was cut off")??;
+    assert_eq!(answer.content, "OK");
+    request.request_timeout_in_ms = Some(20 * 60_000);
+    let job = service.execute_with_logging(request);
+    assert!(job_time::within(LIMIT, job).await.is_none());
+    Ok(())
 }
 
 async fn calls_refused_before_a_provider_is_asked(stores: &Stores) -> TestResult {

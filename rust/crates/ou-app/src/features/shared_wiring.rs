@@ -43,6 +43,7 @@ use ou_model_hooks::{DashboardUrl, ScheduleRosterRefresher};
 use ou_notifications::on_call_pages::OnCallPages;
 use ou_notifications::workflow_approval::WorkflowApprovalPresses;
 use ou_notifications::InstallationBrand;
+use ou_runtime::StartupGate;
 use ou_telemetry::inventory;
 use ou_workflow::WorkflowEngine;
 
@@ -86,6 +87,8 @@ pub(crate) struct WiringParts<'a> {
     pub(crate) signing_key: &'a TokenSigningKey,
     /// Who a request is.
     pub(crate) auth: &'a Arc<PgAuthResolver>,
+    /// The server's gate, which says when it stops.
+    pub(crate) gate: &'a StartupGate,
 }
 
 impl<'a> WiringParts<'a> {
@@ -101,6 +104,7 @@ impl<'a> WiringParts<'a> {
             edition: context.edition,
             signing_key: context.signing_key,
             auth: context.auth,
+            gate: context.gate,
         }
     }
 
@@ -120,6 +124,7 @@ impl<'a> WiringParts<'a> {
             edition: &composition.edition,
             signing_key,
             auth,
+            gate: &composition.gate,
         }
     }
 

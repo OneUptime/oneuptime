@@ -1,8 +1,8 @@
 //! Production reviews of pull requests (`ou_ai::production_review`), as this server composes
 //! them: the queue a review is asked on - by Code's routes, a code host's webhook or the poll of
 //! GitLab's, Forgejo's and Gitea's pull requests - the hosts a review reads its pull request
-//! through and writes its comment to, and the two jobs that find those pull requests and carry
-//! the reviews out (`AIAgent:FindPullRequestsToReviewInProduction`,
+//! through and writes its comment to, and the two jobs that find those pull requests and begin
+//! the reviews (`AIAgent:FindPullRequestsToReviewInProduction`,
 //! `AIAgent:ReviewPullRequestsInProduction`).
 //!
 //! Every review is done on the server, never on a Runner: nothing is cloned and nothing a pull
@@ -44,7 +44,7 @@ use crate::datastores::Datastores;
 pub const FIND_PULL_REQUESTS_TO_REVIEW_JOB_NAME: &str =
     "AIAgent:FindPullRequestsToReviewInProduction";
 
-/// The job that carries out the reviews that are due.
+/// The job that begins the reviews that are due.
 pub const REVIEW_PULL_REQUESTS_JOB_NAME: &str = "AIAgent:ReviewPullRequestsInProduction";
 
 /// The queue reviews are asked on: each pull request's asks under a lock every replica takes
@@ -144,12 +144,13 @@ impl std::fmt::Debug for ReviewJobs<'_> {
 /// Forgejo's and Gitea's pull requests (GitHub's arrive by webhook), and the reviews, each read
 /// against what production does with the pull request's code - its telemetry, the watched
 /// tables its migrations change and the sensitive data it writes - with OneUptime AI's read
-/// of it through the project's model.
+/// of it through the project's model. Answers what does the reviews: they go on behind their job,
+/// so a server that stops waits for them itself ([`ProductionReviewRunner::finish`]).
 pub fn register_executors(
     executors: &mut DomainExecutorRegistry,
     deps: &ExecutorDeps,
     jobs: ReviewJobs<'_>,
-) {
+) -> ProductionReviewRunner {
     let ReviewJobs {
         env,
         datastores,
@@ -227,8 +228,11 @@ pub fn register_executors(
     .with_gate(gate);
     executors.register_job(
         REVIEW_PULL_REQUESTS_JOB_NAME,
-        Arc::new(ReviewPullRequestsExecutor { runner }),
+        Arc::new(ReviewPullRequestsExecutor {
+            runner: runner.clone(),
+        }),
     );
+    runner
 }
 
 /// `AIAgent:FindPullRequestsToReviewInProduction`: every minute, each GitLab, Forgejo and Gitea
@@ -262,9 +266,10 @@ impl DomainJobExecutor for FindPullRequestsToReviewExecutor {
     }
 }
 
-/// `AIAgent:ReviewPullRequestsInProduction`: every minute, the reviews that are due, one after
-/// another - each claimed by one conditional update, so two workers never review one at once -
-/// and with them those that a server left behind when it stopped.
+/// `AIAgent:ReviewPullRequestsInProduction`: every minute, the reviews that are due are begun -
+/// each claimed by one conditional update, so two workers never review one at once - and with
+/// them those that a server left behind when it stopped. They go on behind the job: one may wait
+/// for its model longer than the job may take.
 #[derive(Debug)]
 struct ReviewPullRequestsExecutor {
     runner: ProductionReviewRunner,
@@ -277,14 +282,14 @@ impl DomainJobExecutor for ReviewPullRequestsExecutor {
         _spec: &'static JobSpec,
         _ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let reviewed = self.runner.run_due_reviews().await.map_err(|error| {
+        let begun = self.runner.begin_due_reviews().await.map_err(|error| {
             HandlerError::Failed(format!(
                 "The production reviews that are due could not be read: {error}"
             ))
         })?;
         Ok(JobExecutionResult {
-            records_processed: u64::try_from(reviewed).unwrap_or(u64::MAX),
-            summary: format!("Reviewed {reviewed} pull request(s) against production."),
+            records_processed: u64::try_from(begun).unwrap_or(u64::MAX),
+            summary: format!("Began to review {begun} pull request(s) against production."),
         })
     }
 }

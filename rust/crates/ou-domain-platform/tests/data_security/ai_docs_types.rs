@@ -17,15 +17,22 @@ use ou_data_classifier::shadow_count::{ShadowDraftCount, ShadowFieldCount};
 use ou_data_classifier::unplaced_fields::{UnplacedField, UnplacedValueShape};
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_pg::DbError;
-use ou_domain_platform::data_security::ai::executor::{register_executors, JOBS};
+use ou_domain_platform::data_security::ai::executor::{
+    register_executors, DataSecurityAiExecutor, JOBS,
+};
 use ou_domain_platform::data_security::content_scan::sampler::ContentScanResult;
 use ou_domain_platform::data_security::data_type_proposal::DataTypeDraftVariant;
 use ou_domain_platform::data_security::data_type_proving::{record_store_scan, shadow_key};
-use ou_workers::catalog::{find_job_spec, is_run_by_a_domain_crate, DomainExecutorRegistry};
+use ou_workers::catalog::{
+    find_job_spec, is_run_by_a_domain_crate, DomainExecutorRegistry, DomainJobExecutor,
+};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::JobDeadline;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 #[derive(Debug, Default)]
@@ -90,6 +97,12 @@ fn assert_privacy(call: &AiLogRequest, feature: &str, fast: bool) {
     assert!(!call.store_error_details);
     assert_eq!(call.record_content_in_telemetry, Some(false));
     assert_eq!(call.use_fast_model, fast);
+}
+
+/// Nobody waits for the call: a slow model has the Response Timeout set on its provider.
+fn assert_has_its_providers_time(call: &AiLogRequest) {
+    let seconds = [None, Some(900)].map(|response_timeout| call.seconds_on(response_timeout));
+    assert_eq!(seconds, [90, 900]);
 }
 
 #[tokio::test]
@@ -288,6 +301,7 @@ async fn suggest_field_types_writes_ai_suggested_findings_preserves_detector_and
     let calls = llm.calls();
     assert_eq!(calls.len(), 1);
     assert_privacy(&calls[0], "AI Data Security Field Suggestion", true);
+    assert_has_its_providers_time(&calls[0]);
 
     let findings = h
         .read(&format!(
@@ -315,6 +329,89 @@ async fn suggest_field_types_writes_ai_suggested_findings_preserves_detector_and
     let queued = h.take_jobs().await?;
     assert!(!jobs_of(&queued, "DataSecurity:EvaluateProject").is_empty());
     assert!(!jobs_of(&queued, "DataSecurity:JudgeFindings").is_empty());
+    Ok(())
+}
+
+/// A model that takes its time over every call.
+#[derive(Debug)]
+struct SlowModel {
+    /// One for each time it was asked.
+    asked: Semaphore,
+    /// Closed until it answers.
+    answers: Semaphore,
+}
+
+#[async_trait]
+impl ProjectLlm for SlowModel {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, _request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        self.asked.add_permits(1);
+        let _answers = self.answers.acquire().await;
+        Err(DbError::BadData("It has nothing to say.".to_string()))
+    }
+}
+
+/// Each of these jobs may wait for its model for an hour, in the queue of many others (#20555).
+#[tokio::test]
+async fn a_project_has_twenty_jobs_at_its_model_and_the_next_one_goes_back_to_the_queue(
+) -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let store_id = Uuid::new_v4();
+    let field = json!({
+        "location": "public.customers.number", "locationKind": "Column", "neighbours": [],
+        "shapes": [], "valueCount": 40, "averageLength": 14.0
+    });
+    let field_state = json!({ "version": 1, "pending": [field], "answers": {} });
+    h.run(&[
+        r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = '{project}'"#,
+        &format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "provider", "isArchived", "fieldSuggestionState")
+               VALUES ('{store_id}', 1, '{{project}}', 'crm-db', 'pg:crm-db', 'PostgreSQL',
+                   'aws', false, '{field_state}'::jsonb)"#
+        ),
+    ])
+    .await?;
+    let model = Arc::new(SlowModel {
+        asked: Semaphore::new(0),
+        answers: Semaphore::new(0),
+    });
+    let llm = Arc::clone(&model) as Arc<dyn ProjectLlm>;
+    let executor = Arc::new(DataSecurityAiExecutor::new(h.deps.clone(), llm));
+    let spec = find_job_spec("DataSecurity:SuggestFieldTypes", false).ok_or("no job")?;
+    let run_for = |project_id: Uuid| {
+        let executor = Arc::clone(&executor);
+        let names = json!({
+            "projectId": project_id.to_string(),
+            "dataStoreId": store_id.to_string(),
+        });
+        async move {
+            let ctx = WorkerJobContext::new(spec.name, spec.queue, names, JobDeadline::none());
+            executor.execute(spec, &ctx).await
+        }
+    };
+    let waiting: Vec<_> = (0..20).map(|_| tokio::spawn(run_for(h.project))).collect();
+    let a_minute = std::time::Duration::from_secs(60);
+    let _asked = tokio::time::timeout(a_minute, model.asked.acquire_many(20)).await??;
+
+    let next = run_for(h.project).await;
+    assert!(
+        matches!(&next, Err(HandlerError::NotItsTurn { wait, .. }) if wait.as_secs() == 30),
+        "{next:?}"
+    );
+    // Another project's is done meanwhile.
+    run_for(Uuid::new_v4()).await?;
+
+    model.answers.add_permits(1);
+    for job in waiting {
+        job.await??;
+    }
+    run_for(h.project).await?;
     Ok(())
 }
 
@@ -503,6 +600,7 @@ async fn judge_findings_writes_verdict_caches_by_hash_and_confirms_without_askin
     let calls = llm.calls();
     assert_eq!(calls.len(), 1);
     assert_privacy(&calls[0], "AI Data Security Finding Verdicts", false);
+    assert_has_its_providers_time(&calls[0]);
 
     let findings = h
         .read(&format!(
@@ -803,6 +901,7 @@ async fn discover_and_decide_data_types_starts_proving_queues_hourly_and_promote
     let calls = llm.calls();
     assert_eq!(calls.len(), 1);
     assert_privacy(&calls[0], "AI Data Security Data Type Draft", false);
+    assert_has_its_providers_time(&calls[0]);
 
     let proving = h
         .read(

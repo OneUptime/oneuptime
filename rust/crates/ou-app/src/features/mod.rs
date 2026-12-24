@@ -89,6 +89,8 @@ pub struct Context<'a> {
     /// Who a request is: the one resolver every router that tells callers
     /// apart shares.
     pub auth: &'a Arc<PgAuthResolver>,
+    /// The runtime's gate, which says when the server stops.
+    pub gate: &'a StartupGate,
     /// The background jobs, running, for a role that runs them.
     pub workers: Option<&'a Arc<WorkerRuntime>>,
     /// The `/realtime` socket's routes, listening to the bus (Valkey pub/sub or
@@ -508,6 +510,7 @@ impl Composition {
             database: &self.database,
             edition: &self.edition,
             auth,
+            gate: &self.gate,
             workers: background_jobs.as_ref(),
             realtime: realtime.as_ref(),
             otlp,

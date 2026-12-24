@@ -8,6 +8,7 @@ use std::time::Duration;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::PgAuthResolver;
 use ou_config::{AppConfig, EnvSource};
+use ou_runtime::StartupGate;
 use ou_testkit::TestPgDatabase;
 use sqlx::PgPool;
 
@@ -28,6 +29,7 @@ pub(crate) struct TestServer {
     edition: Edition,
     signing_key: TokenSigningKey,
     auth: Arc<PgAuthResolver>,
+    gate: StartupGate,
     pub(crate) pool: PgPool,
     _db: TestPgDatabase,
 }
@@ -99,6 +101,7 @@ impl TestServer {
             edition,
             signing_key,
             auth,
+            gate: StartupGate::new("OneUptime", ""),
             pool,
             _db: db,
         }))
@@ -116,6 +119,7 @@ impl TestServer {
             edition: &self.edition,
             signing_key: &self.signing_key,
             auth: &self.auth,
+            gate: &self.gate,
         }
     }
 }

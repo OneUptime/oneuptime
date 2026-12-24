@@ -33,6 +33,7 @@ use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::SYNC_PULL_REQUEST_STATES_JOB_NAME;
 use ou_ai::llm_connections::chat_import::{ChatSpanImporter, OtlpChatImporter};
 use ou_ai::llm_connections::read::{LLM_CONNECTION_PULL_DUE_JOB, LLM_CONNECTION_PULL_JOB};
+use ou_ai::production_review::runner::ProductionReviewRunner;
 use ou_ai::{ProjectLlm, QueuedRunServices};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{AuthResolver, PgAuthResolver};
@@ -493,10 +494,12 @@ struct AiCodeExecutorsInput<'a> {
     external_mcp: &'a ou_ai::external_mcp::toolkit::ExternalMcpAccess,
 }
 
+/// Registers what OneUptime AI and Code do in the background. Answers what does the production
+/// reviews, which go on behind their job.
 async fn register_ai_and_code_executors(
     executors: &mut DomainExecutorRegistry,
     input: AiCodeExecutorsInput<'_>,
-) {
+) -> ProductionReviewRunner {
     let AiCodeExecutorsInput {
         composition,
         pool,
@@ -597,7 +600,7 @@ async fn register_ai_and_code_executors(
             ),
         }),
     );
-    crate::production_reviews::register_executors(
+    let production_reviews = crate::production_reviews::register_executors(
         executors,
         deps,
         crate::production_reviews::ReviewJobs {
@@ -642,6 +645,7 @@ async fn register_ai_and_code_executors(
         ou_ai::code_fix::runner_token::REVOKE_MINTED_TOKENS_JOB_NAME,
         Arc::new(RevokeMintedTokensExecutor { code_hosts }),
     );
+    production_reviews
 }
 
 /// Starts the background jobs of `composition`'s server on its PostgreSQL job
@@ -751,7 +755,7 @@ pub(crate) async fn start_with(
             shared,
         },
     );
-    register_ai_and_code_executors(
+    let production_reviews = register_ai_and_code_executors(
         &mut executors,
         AiCodeExecutorsInput {
             composition,
@@ -922,6 +926,7 @@ pub(crate) async fn start_with(
         Arc::clone(&runtime),
         settings,
         shutting_down(composition.gate.clone()),
+        async move { production_reviews.finish().await },
     );
     let left_running = composition.datastores.left_in_valkey.as_ref();
     let deps = match left_running.and_then(|left| left.found_running()) {
@@ -1204,18 +1209,20 @@ fn not_started(error: WorkerError) -> String {
 }
 
 /// Works `runtime`'s queues and schedules in a task of its own until
-/// `shutdown` resolves. How it ended is logged, and is the task's outcome.
-pub fn drive<S>(
+/// `shutdown` resolves, and then waits for what its jobs `left_at_work`. How
+/// it ended is logged, and is the task's outcome.
+pub fn drive(
     runtime: Arc<WorkerRuntime>,
     settings: DriverSettings,
-    shutdown: S,
-) -> JoinHandle<Result<WorkerRunReport, WorkerError>>
-where
-    S: Future<Output = ()> + Send + 'static,
-{
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    left_at_work: impl Future<Output = ()> + Send + 'static,
+) -> JoinHandle<Result<WorkerRunReport, WorkerError>> {
     tokio::spawn(essential("The background jobs", async move {
         let outcome = runtime.run(settings, shutdown).await;
         log_how_they_stopped(&outcome);
+        if outcome.is_ok() {
+            left_at_work.await;
+        }
         outcome
     }))
 }

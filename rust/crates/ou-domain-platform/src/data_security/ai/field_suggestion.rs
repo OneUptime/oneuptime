@@ -38,8 +38,9 @@ pub const MAX_FIELDS_PER_SUGGESTION_REQUEST: usize = 40;
 pub const MAX_SUGGESTION_REASON_LENGTH: usize = 300;
 /// The longest data type id an answer can name.
 const MAX_DATA_TYPE_ID_LENGTH: usize = 100;
-/// Timeout and completion token cap for field suggestions.
-pub const FIELD_SUGGESTION_TIMEOUT_IN_MS: u64 = 90_000;
+/// Timeout, on a provider without a Response Timeout, and completion token cap for field
+/// suggestions.
+const FIELD_SUGGESTION_TIMEOUT_IN_MS: u64 = 90_000;
 pub const FIELD_SUGGESTION_MAX_COMPLETION_TOKENS: u32 = 3_000;
 /// The most findings read per store.
 const MAX_FINDINGS_PER_STORE: i64 = 2_000;
@@ -492,10 +493,9 @@ pub async fn suggest_fields_for_store(
                 for_rules: None,
             },
             RunBounds {
-                ai_run_id: None,
-                llm_provider_id: None,
-                request_timeout_in_ms: Some(FIELD_SUGGESTION_TIMEOUT_IN_MS),
+                default_timeout_in_ms: Some(FIELD_SUGGESTION_TIMEOUT_IN_MS),
                 request_retries: Some(0),
+                ..RunBounds::default()
             },
         )
         .await;

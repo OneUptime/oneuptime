@@ -309,20 +309,24 @@ impl std::fmt::Debug for LLMProviderConfig {
 }
 
 impl LLMProviderConfig {
-    /// The per-attempt HTTP timeout, as Node's `buildRequestPolicy` picks it:
-    /// the request's own timeout as it is, else the provider's (none when 0,
-    /// else clamped to `10s..=3600s`), else the provider kind's default.
+    /// The Response Timeout set on the provider, held between `10s` and `3600s`; none when it is
+    /// not set, or 0.
+    pub fn response_timeout(&self) -> Option<Duration> {
+        let seconds = self
+            .request_timeout_in_seconds
+            .filter(|seconds| *seconds > 0)?;
+        Some(Duration::from_secs(
+            seconds.clamp(MIN_PROVIDER_TIMEOUT_SECS, MAX_PROVIDER_TIMEOUT_SECS),
+        ))
+    }
+
+    /// The per-attempt HTTP timeout, as Node's `buildRequestPolicy` picks it: the request's own
+    /// timeout as it is, else the provider's Response Timeout, else the provider kind's default.
     pub fn effective_timeout(&self, request_override_ms: Option<u64>) -> Duration {
-        if let Some(ms) = request_override_ms {
-            return Duration::from_millis(ms);
-        }
-        let seconds = match self.request_timeout_in_seconds {
-            Some(seconds) if seconds > 0 => {
-                seconds.clamp(MIN_PROVIDER_TIMEOUT_SECS, MAX_PROVIDER_TIMEOUT_SECS)
-            }
-            _ => self.llm_type.default_timeout_secs(),
-        };
-        Duration::from_secs(seconds)
+        request_override_ms
+            .map(Duration::from_millis)
+            .or_else(|| self.response_timeout())
+            .unwrap_or_else(|| Duration::from_secs(self.llm_type.default_timeout_secs()))
     }
 
     /// The type whose API this provider is asked over: its own, but Anthropic for Claude in
@@ -463,7 +467,7 @@ pub enum LlmError {
     Transport(String),
     /// The provider answered with nothing to use: a refusal, no content,
     /// context-window overflow guidance, or only reasoning. Node refuses these as bad data,
-    /// in these words.
+    /// in these words. Or the server stopped before the answer came.
     #[error("{0}")]
     Unanswered(String),
 }

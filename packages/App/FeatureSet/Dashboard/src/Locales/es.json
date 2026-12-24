@@ -43704,7 +43704,7 @@
   "Seconds since the device last booted": "Segundos desde el último arranque del dispositivo",
   "Seconds since the host was last booted.": "Segundos desde el último arranque del host.",
   "Seconds since the server started; a drop means it restarted.": "Segundos desde que arrancó el servidor; una bajada significa que se reinició.",
-  "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.": "Segundos que se espera a que el proveedor responda a una solicitud. Déjalo vacío para usar 120 (300 en Ollama). Auméntalo para un modelo lento o autoalojado.",
+  "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.": "Segundos que se espera una respuesta. Déjalo vacío para usar 120 (300 en Ollama). Auméntalo para un modelo lento. Un borrador que estás esperando tiene como máximo 240.",
   "Seconds user sessions spent in database calls, per second: the average number of active sessions. Off by default in the collector's receiver; the Database Agent switches it on, and your own collector has to enable it too.": "Segundos que las sesiones de usuario pasaron en llamadas a la base de datos, por segundo: el número medio de sesiones activas. Esta métrica está desactivada por defecto en el receptor del recolector; el agente de bases de datos la activa, y tu propio recolector también tiene que activarla.",
   "Seconds, minutes, hours or days, whichever reads best.": "Segundos, minutos, horas o días, lo que se lea mejor.",
   "Secret": "Secreto",

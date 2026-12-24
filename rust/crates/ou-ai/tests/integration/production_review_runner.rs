@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -34,7 +35,7 @@ use ou_ai::production_review::sensitive_report::{
 };
 use ou_ai::recent_changes::{ChangeTelemetry, RecordedChange};
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
-use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::redis_semaphore;
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
     CodeHostTransport,
@@ -42,13 +43,17 @@ use ou_code_host::hosts::http::{
 use ou_code_host::hosts::types::CodeHostChangedFile;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_runtime::job_places::WaitsOutside;
 use ou_runtime::StartupGate;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const SOON: Duration = Duration::from_secs(60);
 
 /// A GitLab of the test's own: each answer to the first request whose method and address hold
 /// its key; anything else a 404. What was asked is kept, with its body.
@@ -69,13 +74,11 @@ enum Happens {
 }
 
 impl GitLab {
-    fn new(answers: Vec<(CodeHostHttpMethod, &str, u16, Value)>) -> Arc<Self> {
+    fn new(answers: Vec<(CodeHostHttpMethod, String, u16, Value)>) -> Arc<Self> {
         Arc::new(Self {
             answers: answers
                 .into_iter()
-                .map(|(method, key, status, body)| {
-                    (method, key.to_string(), status, body.to_string())
-                })
+                .map(|(method, key, status, body)| (method, key, status, body.to_string()))
                 .collect(),
             ..Self::default()
         })
@@ -293,11 +296,59 @@ impl ProjectLlm for NoModel {
     }
 }
 
+/// A model that takes its time over some reviews.
+#[derive(Debug)]
+struct SlowModel {
+    reviews: Vec<Uuid>,
+    /// One for each time it was asked about them.
+    asked: Semaphore,
+    /// Closed until it answers.
+    answers: Semaphore,
+}
+
+impl SlowModel {
+    fn over(reviews: &[Uuid]) -> Arc<Self> {
+        Arc::new(Self {
+            reviews: reviews.to_vec(),
+            asked: Semaphore::new(0),
+            answers: Semaphore::new(0),
+        })
+    }
+
+    async fn read(&self, review: Uuid) {
+        if self.reviews.contains(&review) {
+            self.asked.add_permits(1);
+            // Whoever waits for a real one keeps nobody from the database either.
+            let _answers = self.answers.acquire().outside().await;
+        }
+    }
+
+    /// Waits until it was asked about `reviews` of them.
+    async fn is_asked_about(&self, reviews: u32) -> TestResult {
+        let _asked = timeout(SOON, self.asked.acquire_many(reviews)).await??;
+        Ok(())
+    }
+
+    fn answer(&self) {
+        self.answers.add_permits(1);
+    }
+}
+
 /// Data Security of the test's own: one point on the change, worded again by OneUptime AI.
 #[derive(Debug, Default)]
 struct OnePoint {
     leak_reads: Mutex<usize>,
     asked_private: Mutex<Vec<bool>>,
+    model: Option<Arc<SlowModel>>,
+}
+
+impl OnePoint {
+    fn worded_by(model: &Arc<SlowModel>) -> Arc<Self> {
+        Arc::new(Self {
+            model: Some(Arc::clone(model)),
+            ..Self::default()
+        })
+    }
 }
 
 #[async_trait]
@@ -350,6 +401,9 @@ impl DataReads for OnePoint {
     async fn leak_review(&self, input: LeakReviewInput<'_>) -> LeakReviewResult {
         if let Ok(mut reads) = self.leak_reads.lock() {
             *reads += 1;
+        }
+        if let Some(model) = &self.model {
+            model.read(input.ai_run_id).await;
         }
         let mut section = input.section.clone();
         for point in &mut section.points {
@@ -424,7 +478,7 @@ async fn harness(is_review_enabled: bool) -> Result<Option<Harness>, Box<dyn std
     .await?;
     Ok(Some(Harness {
         _db: db,
-        queue: ProductionReviewQueue::new(pool.clone(), Semaphore::in_process()),
+        queue: ProductionReviewQueue::new(pool.clone(), redis_semaphore::Semaphore::in_process()),
         pool,
         service,
         project_id,
@@ -488,6 +542,25 @@ impl Harness {
         Ok(run.id)
     }
 
+    /// How many reviews have this status.
+    async fn with_status(&self, status: &str) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(r#"SELECT count(*) FROM "AIRun" WHERE "status" = $1"#)
+            .bind(status)
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    /// Waits until the review `id` is done.
+    async fn is_done(&self, id: Uuid) -> TestResult {
+        timeout(SOON, async {
+            while self.run_row(id).await?.0 != "Completed" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<(), Box<dyn std::error::Error>>(())
+        })
+        .await?
+    }
+
     /// Nothing was heard of the server of the review `id` for `minutes`.
     async fn silent_for(&self, id: Uuid, minutes: i64) -> TestResult {
         sqlx::query(r#"UPDATE "AIRun" SET "lastHeartbeatAt" = $2 WHERE "_id" = $1"#)
@@ -520,10 +593,22 @@ impl Harness {
     }
 }
 
+/// Has `runner` do the reviews that are due. How many it began at once.
+async fn review_due(runner: &ProductionReviewRunner) -> Result<usize, Box<dyn std::error::Error>> {
+    let begun = runner.begin_due_reviews().await?;
+    timeout(SOON, runner.finish()).await?;
+    Ok(begun)
+}
+
 fn open_merge_request() -> Value {
+    merge_request(12)
+}
+
+/// The open merge request `number`.
+fn merge_request(number: u64) -> Value {
     json!({
-        "iid": 12, "title": "Mask the email", "state": "opened",
-        "web_url": "https://gitlab.example.com/acme/shop/-/merge_requests/12",
+        "iid": number, "title": "Mask the email", "state": "opened",
+        "web_url": format!("https://gitlab.example.com/acme/shop/-/merge_requests/{number}"),
         "author": { "username": "ada", "id": 7 }, "sha": "c".repeat(40),
         "source_branch": "fix-email", "target_branch": "main",
         "source_project_id": 3, "target_project_id": 3, "changes_count": "1"
@@ -531,38 +616,58 @@ fn open_merge_request() -> Value {
 }
 
 fn gitlab_with(merge_request: Value) -> Arc<GitLab> {
-    GitLab::new(vec![
+    let mut answers = answers_about(12, merge_request);
+    answers.push(the_project());
+    GitLab::new(answers)
+}
+
+/// A GitLab with these open merge requests.
+fn gitlab_with_open(numbers: &[u64]) -> Arc<GitLab> {
+    let mut answers: Vec<_> = numbers
+        .iter()
+        .flat_map(|number| answers_about(*number, merge_request(*number)))
+        .collect();
+    answers.push(the_project());
+    GitLab::new(answers)
+}
+
+/// What GitLab answers about the merge request `number`.
+fn answers_about(
+    number: u64,
+    merge_request: Value,
+) -> Vec<(CodeHostHttpMethod, String, u16, Value)> {
+    let at = |path: &str| format!("/merge_requests/{number}{path}");
+    vec![
         (
             CodeHostHttpMethod::Get,
-            "/merge_requests/12/diffs",
+            at("/diffs"),
             200,
             json!([{ "old_path": "src/a.ts", "new_path": "src/a.ts", "diff": "@@ -1 +1 @@\n-a\n+b\n" }]),
         ),
-        (
-            CodeHostHttpMethod::Get,
-            "/merge_requests/12",
-            200,
-            merge_request,
-        ),
+        (CodeHostHttpMethod::Get, at(""), 200, merge_request),
         (
             CodeHostHttpMethod::Post,
-            "/merge_requests/12/notes",
+            at("/notes"),
             201,
             json!({ "id": 900 }),
         ),
         (
             CodeHostHttpMethod::Put,
-            "/merge_requests/12/notes/900",
+            at("/notes/900"),
             200,
             json!({ "id": 900 }),
         ),
-        (
-            CodeHostHttpMethod::Get,
-            "/projects/acme%2Fshop",
-            200,
-            json!({ "visibility": "private" }),
-        ),
-    ])
+    ]
+}
+
+/// What it answers about their project, whose address begins each of theirs.
+fn the_project() -> (CodeHostHttpMethod, String, u16, Value) {
+    (
+        CodeHostHttpMethod::Get,
+        "/projects/acme%2Fshop".to_string(),
+        200,
+        json!({ "visibility": "private" }),
+    )
 }
 
 #[tokio::test]
@@ -574,7 +679,7 @@ async fn a_merge_request_asked_for_in_code_is_reviewed_said_in_one_note_and_kept
     let gitlab = gitlab_with(open_merge_request());
     let runner = h.runner(Arc::clone(&gitlab));
     let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
-    assert_eq!(runner.run_due_reviews().await?, 1);
+    assert_eq!(review_due(&runner).await?, 1);
 
     let (status, error, context, outcome) = h.run_row(task).await?;
     assert_eq!((status.as_str(), error.as_str()), ("Completed", ""));
@@ -627,7 +732,7 @@ async fn a_review_oneuptime_started_with_nothing_to_say_posts_nothing() -> TestR
     let gitlab = gitlab_with(open_merge_request());
     let runner = h.runner(Arc::clone(&gitlab));
     let task = h.ask(ProductionReviewTrigger::PullRequestChanged).await?;
-    assert_eq!(runner.run_due_reviews().await?, 1);
+    assert_eq!(review_due(&runner).await?, 1);
     let (status, _, _, outcome) = h.run_row(task).await?;
     assert_eq!(status, "Completed");
     assert_eq!(outcome["productionReview"]["posting"], json!("None"));
@@ -646,7 +751,7 @@ async fn a_closed_merge_request_or_a_repository_that_turned_reviews_off_is_not_r
     let gitlab = gitlab_with(closed);
     let runner = h.runner(Arc::clone(&gitlab));
     let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
-    runner.run_due_reviews().await?;
+    review_due(&runner).await?;
     let (status, error, _, _) = h.run_row(task).await?;
     assert_eq!(
         (status.as_str(), error.as_str()),
@@ -663,7 +768,7 @@ async fn a_closed_merge_request_or_a_repository_that_turned_reviews_off_is_not_r
     let gitlab = gitlab_with(open_merge_request());
     let runner = off.runner(Arc::clone(&gitlab));
     let task = off.ask(ProductionReviewTrigger::PullRequestChanged).await?;
-    runner.run_due_reviews().await?;
+    review_due(&runner).await?;
     let (_, error, _, _) = off.run_row(task).await?;
     assert_eq!(
         error,
@@ -681,13 +786,13 @@ async fn a_host_that_cannot_be_read_is_tried_again_then_the_review_ends_saying_w
     // GitLab answers nothing it is asked: every read fails.
     let gitlab = GitLab::new(vec![(
         CodeHostHttpMethod::Get,
-        "/merge_requests/12",
+        "/merge_requests/12".to_string(),
         503,
         json!({}),
     )]);
     let runner = h.runner(Arc::clone(&gitlab));
     let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
-    runner.run_due_reviews().await?;
+    review_due(&runner).await?;
     let (status, _, context, _) = h.run_row(task).await?;
     assert_eq!(status, "Queued");
     assert_eq!(context["productionReview"]["failedAttempts"], json!(1));
@@ -704,7 +809,7 @@ async fn the_sensitive_data_section_is_read_by_oneuptime_ai_once_for_the_same_po
     let data = Arc::new(OnePoint::default());
     let runner = h.runner_reading(Arc::clone(&gitlab), Arc::clone(&data));
     let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
-    assert_eq!(runner.run_due_reviews().await?, 1);
+    assert_eq!(review_due(&runner).await?, 1);
     let (status, _, context, outcome) = h.run_row(task).await?;
     assert_eq!(status, "Completed");
     let section = &outcome["productionReview"]["sensitiveData"];
@@ -726,7 +831,7 @@ async fn the_sensitive_data_section_is_read_by_oneuptime_ai_once_for_the_same_po
 
     // Asked again with the same points and diff: the last read is kept, none is made.
     h.ask(ProductionReviewTrigger::OneUptime).await?;
-    assert_eq!(runner.run_due_reviews().await?, 1);
+    assert_eq!(review_due(&runner).await?, 1);
     let (_, _, context, outcome) = h.run_row(task).await?;
     assert_eq!(*data.leak_reads.lock().map_err(|_| "poisoned")?, 1);
     assert_eq!(
@@ -763,20 +868,18 @@ async fn a_review_left_running_by_a_server_that_is_gone_is_done_by_the_next_one(
         Happens::NoAnswer(Arc::clone(&asked)),
     )?;
     let server = h.runner_reading(gitlab, Arc::new(OnePoint::default()));
-    tokio::select! {
-        done = server.run_due_reviews() => return Err(format!("it went on: {done:?}").into()),
-        () = asked.notified() => {}
-    }
+    assert_eq!(server.begin_due_reviews().await?, 1);
+    timeout(SOON, asked.notified()).await?;
 
     // Until then it may be at work still.
     let gitlab = gitlab_with(open_merge_request());
     let next = h.runner_reading(Arc::clone(&gitlab), Arc::new(OnePoint::default()));
     h.silent_for(task, 11).await?;
-    assert_eq!(next.run_due_reviews().await?, 0);
+    assert_eq!(review_due(&next).await?, 0);
     assert_eq!(h.run_row(task).await?.0, "Running");
 
     h.silent_for(task, 13).await?;
-    assert_eq!(next.run_due_reviews().await?, 1);
+    assert_eq!(review_due(&next).await?, 1);
     let (status, error, context, outcome) = h.run_row(task).await?;
     assert_eq!((status.as_str(), error.as_str()), ("Completed", ""));
     assert_eq!(outcome["productionReview"]["posting"], json!("Review"));
@@ -801,9 +904,12 @@ async fn a_review_no_server_gets_through_ends_saying_what_starts_a_new_one() -> 
         .with_server_products(code_is_off);
     let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
     for status in ["Queued", "Error"] {
-        assert!(h.queue.claim_due(Utc::now()).await?.is_some(), "{status}");
+        assert!(
+            h.queue.claim_due(Utc::now(), &[]).await?.is_some(),
+            "{status}"
+        );
         h.silent_for(task, 13).await?;
-        assert_eq!(runner.run_due_reviews().await?, 0);
+        assert_eq!(review_due(&runner).await?, 0);
         assert_eq!(h.run_row(task).await?.0, status);
     }
     assert_eq!(
@@ -827,18 +933,18 @@ async fn a_server_that_shuts_down_hands_back_the_review_it_reads_for() -> TestRe
         Happens::ServerShutsDown(gate.clone()),
     )?;
     let server = h.runner(Arc::clone(&gitlab)).with_gate(gate);
-    server.run_due_reviews().await?;
+    review_due(&server).await?;
     let (status, _, context, _) = h.run_row(task).await?;
     assert_eq!(status, "Queued");
     // That is no failure of the review.
     assert_eq!(context["productionReview"]["failedAttempts"], Value::Null);
 
     // This server begins none any more; the next one does it at once.
-    assert_eq!(server.run_due_reviews().await?, 0);
+    assert_eq!(review_due(&server).await?, 0);
     assert!(gitlab.bodies(CodeHostHttpMethod::Post, "/notes").is_empty());
     let gitlab = gitlab_with(open_merge_request());
     let next = h.runner(Arc::clone(&gitlab));
-    assert_eq!(next.run_due_reviews().await?, 1);
+    assert_eq!(review_due(&next).await?, 1);
     assert_eq!(h.run_row(task).await?.0, "Completed");
     let notes = gitlab.bodies(CodeHostHttpMethod::Post, "/merge_requests/12/notes");
     assert_eq!(notes.len(), 1);
@@ -851,19 +957,111 @@ async fn a_server_that_shuts_down_ends_the_review_it_posts_and_begins_no_other()
         return Ok(());
     };
     let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
-    let waits = h.ask_about(13, ProductionReviewTrigger::OneUptime).await?;
     let gate = StartupGate::new("OneUptime", "postgres");
-    let gitlab = gitlab_with(open_merge_request());
+    let gitlab = gitlab_with_open(&[12, 13]);
     gitlab.at(
         CodeHostHttpMethod::Post,
         "/merge_requests/12/notes",
         Happens::ServerShutsDown(gate.clone()),
     )?;
     let server = h.runner(Arc::clone(&gitlab)).with_gate(gate);
-    assert_eq!(server.run_due_reviews().await?, 1);
+    assert_eq!(server.begin_due_reviews().await?, 1);
+    let waits = h.ask_about(13, ProductionReviewTrigger::OneUptime).await?;
+    timeout(SOON, server.finish()).await?;
     let (status, _, context, _) = h.run_row(task).await?;
     assert_eq!(status, "Completed");
     assert_eq!(context["productionReview"]["commentId"], json!(900));
+    assert_eq!(review_due(&server).await?, 0);
     assert_eq!(h.run_row(waits).await?.0, "Queued");
+    Ok(())
+}
+
+/// A review waits for its model for as long as the model's provider gives it. It holds up no other
+/// of its project meanwhile, and a server that stops waits for it no longer (#20555).
+#[tokio::test]
+async fn a_review_that_waits_for_its_model_holds_up_no_other_and_no_stop() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let waits = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    let model = SlowModel::over(&[waits]);
+    let gate = StartupGate::new("OneUptime", "postgres");
+    let gitlab = gitlab_with_open(&[12, 13]);
+    let server = h
+        .runner_reading(Arc::clone(&gitlab), OnePoint::worded_by(&model))
+        .with_gate(gate.clone());
+    assert_eq!(server.begin_due_reviews().await?, 1);
+    model.is_asked_about(1).await?;
+
+    let other = h.ask_about(13, ProductionReviewTrigger::OneUptime).await?;
+    assert_eq!(server.begin_due_reviews().await?, 1);
+    h.is_done(other).await?;
+    assert_eq!(h.run_row(waits).await?.0, "Running");
+
+    gate.begin_shutdown();
+    timeout(SOON, server.finish()).await?;
+    let (status, _, context, _) = h.run_row(waits).await?;
+    assert_eq!(status, "Queued");
+    assert_eq!(context["productionReview"]["failedAttempts"], Value::Null);
+    let notes = ["/merge_requests/12/notes", "/merge_requests/13/notes"]
+        .map(|notes| gitlab.bodies(CodeHostHttpMethod::Post, notes).len());
+    assert_eq!(notes, [0, 1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_has_five_reviews_at_work_at_once_and_the_next_begins_as_one_ends() -> TestResult
+{
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let numbers = [12, 13, 14, 15, 16, 17, 18];
+    let mut reviews = Vec::new();
+    for number in numbers {
+        let review = h.ask_about(number, ProductionReviewTrigger::OneUptime);
+        reviews.push(review.await?);
+    }
+    let model = SlowModel::over(&reviews);
+    let server = h.runner_reading(gitlab_with_open(&numbers), OnePoint::worded_by(&model));
+    assert_eq!(server.begin_due_reviews().await?, 5);
+    model.is_asked_about(5).await?;
+    // The others stay in the queue, where another server may take them.
+    assert_eq!(server.begin_due_reviews().await?, 0);
+    assert_eq!(h.with_status("Queued").await?, 2);
+
+    model.answer();
+    timeout(SOON, server.finish()).await?;
+    assert_eq!(h.with_status("Completed").await?, 7);
+    Ok(())
+}
+
+/// Nothing was heard of the first server for so long that another one did its review.
+#[tokio::test]
+async fn a_review_that_another_server_took_over_is_not_posted_again() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    let model = SlowModel::over(&[task]);
+    let gitlab = gitlab_with(open_merge_request());
+    let first = h.runner_reading(Arc::clone(&gitlab), OnePoint::worded_by(&model));
+    assert_eq!(first.begin_due_reviews().await?, 1);
+    model.is_asked_about(1).await?;
+
+    h.silent_for(task, 13).await?;
+    let gitlab_of_next = gitlab_with(open_merge_request());
+    let next = h.runner_reading(Arc::clone(&gitlab_of_next), Arc::new(OnePoint::default()));
+    assert_eq!(review_due(&next).await?, 1);
+    let done = h.run_row(task).await?;
+    assert_eq!(done.0, "Completed");
+
+    model.answer();
+    timeout(SOON, first.finish()).await?;
+    assert_eq!(h.run_row(task).await?, done);
+    let notes = [&gitlab, &gitlab_of_next].map(|gitlab| {
+        gitlab.bodies(CodeHostHttpMethod::Post, "/notes").len()
+            + gitlab.bodies(CodeHostHttpMethod::Put, "/notes").len()
+    });
+    assert_eq!(notes, [0, 1]);
     Ok(())
 }

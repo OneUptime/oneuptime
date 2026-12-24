@@ -11,7 +11,9 @@ use ou_ai::run_queue::PROVIDER_MISSING;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::{DbError, InteractionProps};
-use ou_domain_platform::data_security::ai::executor::{register_executors, JOBS};
+use ou_domain_platform::data_security::ai::executor::{
+    register_executors, JOBS, JOBS_NODE_DID_NOT_HAVE,
+};
 use ou_domain_platform::data_security::ai::owners::actions::{read_store_owner_changes, Maker};
 use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_workers::catalog::{find_job_spec, is_run_by_a_domain_crate, DomainExecutorRegistry};
@@ -698,6 +700,9 @@ async fn only_this_crate_runs_oneuptime_ais_data_security_jobs() -> TestResult {
         assert!(is_run_by_a_domain_crate(job), "{job}");
         assert!(!workers_only.runs(spec), "{job}");
         assert!(composed.runs(spec), "{job}");
+    }
+    for spec in &JOBS_NODE_DID_NOT_HAVE {
+        assert!(composed.runs(spec), "{}", spec.name);
     }
     Ok(())
 }

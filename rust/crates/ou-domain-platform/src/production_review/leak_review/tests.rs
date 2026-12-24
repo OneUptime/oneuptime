@@ -509,7 +509,9 @@ async fn one_read_asks_through_the_data_security_call_as_the_reviews_own_feature
     assert_eq!(request.feature, "AI Data Security Pull Request Review");
     assert_eq!(request.temperature, Some(0.0));
     assert_eq!(request.request_retries, Some(0));
-    assert_eq!(request.request_timeout_in_ms, Some(90_000));
+    // A slow model has the Response Timeout set on its provider.
+    assert_eq!(request.seconds_on(None), 90);
+    assert_eq!(request.seconds_on(Some(900)), 900);
     assert_eq!(request.max_tokens, Some(1500));
     assert!(request.protect_request_parameters);
     // Nothing of it kept in the AI Logs, nor on its span.

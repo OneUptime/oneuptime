@@ -43704,7 +43704,7 @@
   "Seconds since the device last booted": "Seconds since the device last booted",
   "Seconds since the host was last booted.": "होस्ट के पिछली बार बूट होने के बाद से सेकंड।",
   "Seconds since the server started; a drop means it restarted.": "सर्वर शुरू होने के बाद से बीते सेकंड; गिरावट का मतलब है कि वह पुनरारंभ हुआ।",
-  "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.": "प्रदाता के एक अनुरोध का उत्तर देने की प्रतीक्षा के सेकंड। 120 के लिए खाली छोड़ें (Ollama के लिए 300)। धीमे या स्व-होस्टेड मॉडल के लिए इसे बढ़ाएँ।",
+  "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.": "एक उत्तर की प्रतीक्षा के सेकंड। 120 के लिए खाली छोड़ें (Ollama के लिए 300)। धीमे मॉडल के लिए इसे बढ़ाएँ। जिस ड्राफ़्ट की आप प्रतीक्षा कर रहे हैं, उसे अधिकतम 240 मिलते हैं।",
   "Seconds user sessions spent in database calls, per second: the average number of active sessions. Off by default in the collector's receiver; the Database Agent switches it on, and your own collector has to enable it too.": "उपयोगकर्ता सेशन ने डेटाबेस कॉल में कितने सेकंड बिताए, प्रति सेकंड: यानी सक्रिय सेशन की औसत संख्या। कलेक्टर के रिसीवर में यह डिफ़ॉल्ट रूप से बंद होता है; Database Agent इसे चालू करता है, और आपके अपने कलेक्टर में भी इसे सक्षम करना होगा।",
   "Seconds, minutes, hours or days, whichever reads best.": "सेकंड, मिनट, घंटे या दिन, जो भी पढ़ने में सबसे आसान हो।",
   "Secret": "रहस्य",

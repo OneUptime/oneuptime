@@ -43704,7 +43704,7 @@
   "Seconds since the device last booted": "Seconds since the device last booted",
   "Seconds since the host was last booted.": "Sekunder siden verten sist ble startet.",
   "Seconds since the server started; a drop means it restarted.": "Sekunder siden serveren startet; et fall betyr at den har startet på nytt.",
-  "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.": "Sekunder det ventes på leverandørens svar på én forespørsel. La feltet stå tomt for 120 (300 for Ollama). Øk verdien for en treg eller selvhostet modell.",
+  "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.": "Sekunder det ventes på ett svar. La feltet stå tomt for 120 (300 for Ollama). Øk verdien for en treg modell. Et utkast du venter på, får høyst 240.",
   "Seconds user sessions spent in database calls, per second: the average number of active sessions. Off by default in the collector's receiver; the Database Agent switches it on, and your own collector has to enable it too.": "Sekunder brukerøkter brukte i databasekall, per sekund: gjennomsnittlig antall aktive økter. Denne målingen er av som standard i collectorens mottaker; Database Agent slår den på, og din egen collector må også aktivere den.",
   "Seconds, minutes, hours or days, whichever reads best.": "Sekunder, minutter, timer eller dager, det som leses best.",
   "Secret": "Hemmelighet",

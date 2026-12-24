@@ -43704,7 +43704,7 @@
   "Seconds since the device last booted": "Seconds since the device last booted",
   "Seconds since the host was last booted.": "Секунды с последней загрузки хоста.",
   "Seconds since the server started; a drop means it restarted.": "Секунды с момента запуска сервера; падение значения означает перезапуск.",
-  "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.": "Сколько секунд ждать ответа провайдера на один запрос. Оставьте пустым для 120 (300 для Ollama). Увеличьте значение для медленной или самостоятельно размещённой модели.",
+  "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.": "Сколько секунд ждать одного ответа. Оставьте пустым для 120 (300 для Ollama). Увеличьте значение для медленной модели. Черновик, которого вы ждёте, получает не больше 240.",
   "Seconds user sessions spent in database calls, per second: the average number of active sessions. Off by default in the collector's receiver; the Database Agent switches it on, and your own collector has to enable it too.": "Секунды, проведённые пользовательскими сеансами в вызовах базы данных, в секунду: среднее число активных сеансов. По умолчанию эта метрика отключена в приёмнике коллектора; Database Agent включает её, а в вашем собственном коллекторе её тоже нужно включить.",
   "Seconds, minutes, hours or days, whichever reads best.": "Секунды, минуты, часы или дни — как удобнее читать.",
   "Secret": "Секрет",

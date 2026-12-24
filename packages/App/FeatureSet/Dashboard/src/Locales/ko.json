@@ -43704,7 +43704,7 @@
   "Seconds since the device last booted": "Seconds since the device last booted",
   "Seconds since the host was last booted.": "호스트가 마지막으로 부팅된 이후의 초입니다.",
   "Seconds since the server started; a drop means it restarted.": "서버가 시작된 뒤 지난 시간(초)입니다. 값이 떨어지면 서버가 재시작했다는 뜻입니다.",
-  "Seconds to wait for the provider to answer one request. Leave empty for 120 (300 for Ollama). Raise it for a slow or self-hosted model.": "요청 하나에 대한 공급자의 응답을 기다리는 시간(초)입니다. 비워 두면 120(Ollama는 300)입니다. 느리거나 자체 호스팅하는 모델이라면 늘리세요.",
+  "Seconds to wait for one answer. Leave empty for 120 (300 for Ollama). Raise it for a slow model. A draft you wait for gets at most 240.": "응답 하나를 기다리는 시간(초)입니다. 비워 두면 120(Ollama는 300)입니다. 느린 모델이라면 늘리세요. 화면에서 기다리는 초안은 최대 240입니다.",
   "Seconds user sessions spent in database calls, per second: the average number of active sessions. Off by default in the collector's receiver; the Database Agent switches it on, and your own collector has to enable it too.": "사용자 세션이 데이터베이스 호출에 쓴 초당 시간(초)으로, 평균 활성 세션 수에 해당합니다. 이 메트릭은 컬렉터의 리시버에서 기본적으로 꺼져 있습니다. Database Agent는 이를 켜며, 직접 운영하는 컬렉터에서도 따로 켜야 합니다.",
   "Seconds, minutes, hours or days, whichever reads best.": "초, 분, 시간, 일 중 가장 읽기 쉬운 단위로 표시합니다.",
   "Secret": "시크릿",

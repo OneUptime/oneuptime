@@ -50,10 +50,8 @@ pub const PRODUCTION_REVIEW_DEBOUNCE_SECONDS: i64 = 60;
 pub const PRODUCTION_REVIEW_RETRY_SECONDS: i64 = 120;
 pub const PRODUCTION_REVIEW_MAX_FAILED_ATTEMPTS: u64 = 2;
 
-/// How many reviews one tick looks at, and does (`QUEUE_READ_SIZE`,
-/// `PRODUCTION_REVIEW_CLAIMS_PER_TICK`).
+/// How many reviews are looked at for the next one to do (`QUEUE_READ_SIZE`).
 const QUEUE_READ_SIZE: i64 = 100;
-pub const PRODUCTION_REVIEW_CLAIMS_PER_TICK: usize = 10;
 
 /// The lock on a pull request's review (`LOCK_NAMESPACE`), and how long it lasts.
 const LOCK_NAMESPACE: &str = "ProductionReview.pullRequest";
@@ -484,16 +482,23 @@ impl ProductionReviewQueue {
     /// `claimDue`: the oldest review due now, claimed for this worker - `Queued`, past its wait.
     /// The claim is one conditional update on the status and the attempt count, so a review
     /// another worker took is passed over. One at a time, as its turn comes: a server that stops
-    /// leaves none it had not begun. A queued review that names no pull request ends in error.
-    pub async fn claim_due(&self, now: DateTime<Utc>) -> Result<Option<ReviewRun>, sqlx::Error> {
+    /// leaves none it had not begun. None of `full_projects`, which this worker has no room for,
+    /// hides another project's. A queued review that names no pull request ends in error.
+    pub async fn claim_due(
+        &self,
+        now: DateTime<Utc>,
+        full_projects: &[String],
+    ) -> Result<Option<ReviewRun>, sqlx::Error> {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id", COALESCE("attemptCount", 0) AS "attemptCount", "taskContext"
                FROM "AIRun"
                WHERE "runType" = 'CodeFix' AND "codeFixTaskType" = '{PRODUCTION_REVIEW_TASK_TYPE}'
                  AND "status" = 'Queued' AND "deletedAt" IS NULL
+                 AND "projectId"::text <> ALL($1)
                ORDER BY "createdAt" ASC
                LIMIT {QUEUE_READ_SIZE}"#
         )))
+        .bind(full_projects)
         .fetch_all(&self.pool)
         .await?;
         for row in &rows {
@@ -775,7 +780,7 @@ impl ProductionReviewQueue {
     }
 
     /// The run as it is now, while `run` is the attempt that works on it.
-    async fn at_work(&self, run: &ReviewRun) -> Result<Option<ReviewRun>, sqlx::Error> {
+    pub(super) async fn at_work(&self, run: &ReviewRun) -> Result<Option<ReviewRun>, sqlx::Error> {
         Ok(self.read(run.id).await?.filter(|current| {
             current.status.as_deref() == Some("Running")
                 && current.attempt_count == run.attempt_count

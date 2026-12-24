@@ -70,7 +70,7 @@ const CODE_LOOKED_UP_AT_KEY: &str = "codeLookedUpAt";
 pub struct GroupingOutcome {
     /// Groups with open issues after it.
     pub open_groups: usize,
-    /// Their ids (`openGroupIds`): what OneUptime AI names.
+    /// Their ids (`openGroupIds`): what fixes are proposed for.
     pub open_group_ids: Vec<Uuid>,
     /// Groups whose open issues or facts changed (`changedGroupIds`): proposed first.
     pub changed_group_ids: Vec<Uuid>,
