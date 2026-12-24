@@ -137,15 +137,6 @@ impl CodeAgentServer for Server {
         self.kept_alive.lock().push(task_id.to_string());
     }
 
-    async fn run_telemetry_tool(
-        &self,
-        _task_id: &str,
-        tool_name: &str,
-        _arguments: Value,
-    ) -> Result<String, CodeAgentError> {
-        Ok(format!("{tool_name}: nothing"))
-    }
-
     async fn open_pull_request(
         &self,
         _req: &OpenPullRequestRequest,

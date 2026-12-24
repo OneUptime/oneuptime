@@ -4,11 +4,13 @@
 //! and fail-closed `RunnerSandboxDriver` (`ou-runbook::code_agent`).
 
 mod backend_client;
+mod production_telemetry;
 mod runtime;
 mod sandbox;
 mod verification;
 
 pub use backend_client::*;
+pub use production_telemetry::*;
 pub use runtime::*;
 pub use sandbox::*;
 pub use verification::*;
@@ -147,6 +149,9 @@ pub enum CodeAgentError {
     /// person can act on.
     #[error("{0}")]
     Git(String),
+    /// Something the OneUptime server was asked for and refused, in its words.
+    #[error("{0}")]
+    Refused(String),
     /// A model call the OneUptime server did not answer with a completion, in its words.
     #[error("{}", .0.message)]
     ModelCall(ModelCallFailure),

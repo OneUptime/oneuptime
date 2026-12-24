@@ -7,7 +7,7 @@
 
 use crate::code_agent::{
     describe_command_timeout, is_in_git_metadata, walk_files_in_workspace, CodeAgentError,
-    CodeAgentWorkspaceGuard, LlmToolDefinition,
+    CodeAgentWorkspaceGuard, LlmToolDefinition, ProductionTelemetry,
 };
 use crate::code_fix_git::IGNORE_SUBMODULE_CHANGES;
 use crate::governance::SecretRedactor;
@@ -153,15 +153,20 @@ pub fn ask_question_tool_definition() -> LlmToolDefinition {
 }
 
 /// Every tool a run is offered, as Node offered them: the workspace tools, `run_command`
-/// where this Runner runs commands (with the longest a command may run), and
-/// `ask_question` where the task allows questions.
+/// where this Runner runs commands (with the longest a command may run), the server's
+/// production telemetry tools where the run took them, and `ask_question` where the task
+/// allows questions.
 pub fn code_agent_tool_definitions(
     command_max_seconds: Option<u64>,
+    production: Option<&ProductionTelemetry>,
     allow_questions: bool,
 ) -> Vec<LlmToolDefinition> {
     let mut tools = workspace_tool_definitions();
     if let Some(max_seconds) = command_max_seconds {
         tools.push(run_command_tool_definition(max_seconds));
+    }
+    if let Some(production) = production {
+        tools.extend(production.tools().iter().cloned());
     }
     if allow_questions {
         tools.push(ask_question_tool_definition());
@@ -367,6 +372,8 @@ pub struct SystemPromptOptions<'a> {
     pub checks_change: bool,
     /// Whether `run_command` is offered.
     pub can_run_commands: bool,
+    /// The production telemetry the run may read, when it may.
+    pub production: Option<&'a ProductionTelemetry>,
     /// Whether `ask_question` is offered.
     pub allow_questions: bool,
 }
@@ -374,6 +381,10 @@ pub struct SystemPromptOptions<'a> {
 /// Node's `InHouseCodeAgent.buildSystemPrompt`: the task, the repository's instructions,
 /// then how to work with the tools.
 pub fn build_system_prompt(options: &SystemPromptOptions<'_>) -> String {
+    let production = options
+        .production
+        .map(ProductionTelemetry::instructions)
+        .unwrap_or_default();
     let mut lines: Vec<&str> = vec![
         "You are working inside a cloned git repository. Work like a careful",
         "software engineer: understand the code before you change it, change only",
@@ -411,6 +422,7 @@ pub fn build_system_prompt(options: &SystemPromptOptions<'_>) -> String {
             "  reviewer build and test it after the pull request opens.",
         ]);
     }
+    lines.extend(production.iter().map(String::as_str));
     lines.extend([
         "- A long tool output is shortened and says so: read_tool_output reads the",
         "  part you were not shown, or finds the lines that hold a text.",
