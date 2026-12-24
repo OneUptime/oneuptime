@@ -141,7 +141,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "NetworkDeviceRole",
     "RumSessionErasureRequest",
     "MessageQueue",
-    "DatabaseServer",
     "InventoryItem",
     "IncomingRequestSecret",
     "AIAgent",
@@ -215,7 +214,6 @@ pub fn register_wave4_hooks(
         Arc::new(RumSessionErasureRequestHooks),
     )?;
     registry.register_additional("MessageQueue", Arc::new(MessageQueueHooks))?;
-    registry.register_additional("DatabaseServer", Arc::new(DatabaseServerHooks))?;
     registry.register_additional("InventoryItem", Arc::new(InventoryItemHooks))?;
     registry.register_additional(
         "IncomingRequestSecret",
@@ -650,51 +648,6 @@ impl ModelHooks for MessageQueueHooks {
                 destination.trim().to_string()
             } else {
                 extract_str(create_by.data.get("queueIdentifier")).unwrap_or_default()
-            };
-            create_by.data.insert(
-                "name".to_string(),
-                Value::String(fallback.chars().take(100).collect()),
-            );
-        }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
-#[derive(Debug, Default)]
-struct DatabaseServerHooks;
-
-#[async_trait]
-impl ModelHooks for DatabaseServerHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let db_system =
-            extract_str(create_by.data.get("dbSystem")).unwrap_or_else(|| "custom".to_string());
-        let host = extract_str(create_by.data.get("host"))
-            .or_else(|| extract_str(create_by.data.get("databaseName")))
-            .unwrap_or_default();
-        let existing_name = extract_str(create_by.data.get("name")).unwrap_or_default();
-        if is_missing_str(create_by.data.get("databaseIdentifier")) {
-            let suffix = if !host.trim().is_empty() {
-                host.trim().to_string()
-            } else if !existing_name.trim().is_empty() {
-                existing_name.trim().to_string()
-            } else {
-                Uuid::new_v4().to_string()
-            };
-            let identifier = format!("{}:{}", db_system.trim(), suffix);
-            create_by.data.insert(
-                "databaseIdentifier".to_string(),
-                Value::String(identifier.chars().take(500).collect()),
-            );
-        }
-        if is_missing_str(create_by.data.get("name")) {
-            let fallback = if !host.trim().is_empty() {
-                host.trim().to_string()
-            } else {
-                extract_str(create_by.data.get("databaseIdentifier")).unwrap_or_default()
             };
             create_by.data.insert(
                 "name".to_string(),

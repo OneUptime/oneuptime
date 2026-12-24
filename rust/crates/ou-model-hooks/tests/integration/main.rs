@@ -2,6 +2,7 @@
 
 mod a4_w2_hooks;
 mod account_writes;
+mod added_by_hand;
 mod ai_rules;
 mod alert_episode_feed;
 mod alert_feed;
