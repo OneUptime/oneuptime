@@ -2075,10 +2075,12 @@ migrate:
 # pool after every transaction, so many mostly-idle client connections share a
 # small set of backend connections — the real connection reduction. This is safe
 # here because OneUptime's runtime traffic uses no session-level Postgres
-# features. The migrations do take session-level advisory locks: the migrate
-# Job connects to Postgres directly, but with migrate.enabled: false every pod
-# applies them through this pooler, so the chart refuses that with transaction
-# pooling (use poolMode: session with it). See HelmChart/Docs/Postgres.md.
+# features, but for one connection a pod, which hears of new background jobs:
+# pgbouncer hands that one out as a session. The migrations do take
+# session-level advisory locks: the migrate Job connects to Postgres directly,
+# but with migrate.enabled: false every pod applies them through this pooler,
+# so the chart refuses that with transaction pooling (use poolMode: session
+# with it). See HelmChart/Docs/Postgres.md.
 pgbouncer:
   enabled: false
   image:
@@ -2116,6 +2118,8 @@ pgbouncer:
   # Kept under the stock max_connections=500 so the pooler can never starve
   # replication/superuser/migrations. 0 = unlimited (bounded only by
   # defaultPoolSize per pool). Raise alongside the backend max_connections.
+  # One connection more for each pod that runs background jobs, which hears of
+  # new jobs on it, comes on top.
   maxDbConnections: 450
   # Close server connections idle longer than this (seconds).
   serverIdleTimeoutSeconds: 600
@@ -3915,6 +3919,16 @@ externalPostgres:
   # Optional read-replica endpoint (DATABASE_READ_REPLICA_HOST /
   # DATABASE_READ_REPLICA_PORT) for offloading read-only queries.
   readReplica:
+    host: ""
+    port: ""
+  # Optional: PostgreSQL's own address (DATABASE_DIRECT_HOST /
+  # DATABASE_DIRECT_PORT), when host is a pooler that hands out its
+  # connections by transaction. Workers hear of new jobs there, one
+  # connection for each pod that runs them, and migrations hold their locks
+  # there. Without it, behind such a pooler, each job starts up to 10 seconds
+  # late. Same user, password, database and TLS as host; an empty port: 5432;
+  # an empty host: host, at this port.
+  direct:
     host: ""
     port: ""
   ssl:

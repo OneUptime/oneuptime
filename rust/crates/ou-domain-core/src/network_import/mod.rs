@@ -14,7 +14,6 @@ pub mod auto_import;
 pub mod details;
 pub mod devices;
 pub mod hosts;
-pub mod lock;
 pub mod make;
 pub mod model;
 pub mod name_upgrades;
