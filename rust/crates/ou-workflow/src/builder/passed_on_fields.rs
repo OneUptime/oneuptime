@@ -1,9 +1,14 @@
 //! Which fields of a record a step passes on to the steps after it: its Fields to pass on,
 //! stored as `select` (Node's `Types/Workflow/PassedOnFields`).
 
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value};
 
 use super::catalog::{Component, ReturnValue};
+
+/// What a step calls the fields it passes on (`SELECT_FIELDS_NAME`).
+pub(crate) const SELECT_FIELDS_NAME: &str = "Fields to pass on";
 
 /// The record's ID, which a record step always passes on.
 const ID_COLUMN: &str = "_id";
@@ -17,9 +22,9 @@ pub fn selected_column_ids(
     metadata_id: &str,
     component: &Component,
     arguments: &Map<String, Value>,
-) -> Option<Vec<String>> {
-    if metadata_id.ends_with("-on-delete") {
-        return Some(vec![ID_COLUMN.to_string()]);
+) -> Option<BTreeSet<String>> {
+    if passes_on_only_the_id(metadata_id) {
+        return Some(BTreeSet::from([ID_COLUMN.to_string()]));
     }
     component.argument("select")?;
     let parsed;
@@ -34,16 +39,16 @@ pub fn selected_column_ids(
         other => other,
     };
     let select = select.as_object()?;
-    let mut ids: Vec<String> = Vec::new();
+    let mut ids = BTreeSet::new();
     for (key, value) in select {
         if !crate::js::is_truthy(value) {
             continue;
         }
-        ids.push(key.clone());
+        ids.insert(key.clone());
         if let Value::Object(fields) = value {
             for (sub_key, sub_value) in fields {
                 if crate::js::is_truthy(sub_value) {
-                    ids.push(format!("{key}{RELATION_FIELD_SEPARATOR}{sub_key}"));
+                    ids.insert(format!("{key}{RELATION_FIELD_SEPARATOR}{sub_key}"));
                 }
             }
         }
@@ -51,10 +56,13 @@ pub fn selected_column_ids(
     if ids.is_empty() {
         return None;
     }
-    if !ids.iter().any(|id| id == ID_COLUMN) {
-        ids.insert(0, ID_COLUMN.to_string());
-    }
+    ids.insert(ID_COLUMN.to_string());
     Some(ids)
+}
+
+/// Whether a step has the ID of its record and nothing else, because the record is gone.
+pub(crate) fn passes_on_only_the_id(metadata_id: &str) -> bool {
+    metadata_id.ends_with("-on-delete")
 }
 
 /// The name a path's segment starts with: "items" of "items[0]" (`fieldNameOf`).
@@ -65,36 +73,38 @@ fn field_name_of(segment: &str) -> &str {
     segment.get(..end).unwrap_or_default()
 }
 
-/// Whether a record step passes on the field a path into its record reads (`isFieldPassedOn`):
-/// true when its Fields to pass on cannot be read, as nothing can be said.
-fn is_field_passed_on(
-    metadata_id: &str,
-    component: &Component,
-    arguments: &Map<String, Value>,
-    path: &str,
-) -> bool {
-    let Some(selected) = selected_column_ids(metadata_id, component, arguments) else {
-        return true;
-    };
-    let segments: Vec<&str> = path
-        .split(RELATION_FIELD_SEPARATOR)
-        .map(field_name_of)
-        .collect();
-    let field = segments.first().copied().unwrap_or_default();
+/// The fields a path into a record names, each as its name alone (`getFieldPathSegments`):
+/// "monitor" and "name" of "monitor.name".
+pub(crate) fn field_path_segments(path: &str) -> impl Iterator<Item = &str> {
+    path.split(RELATION_FIELD_SEPARATOR).map(field_name_of)
+}
+
+/// Whether a step that passes on the fields `selected` passes on the one a path into its record
+/// reads (`isFieldPassedOn`).
+pub(crate) fn is_field_passed_on(selected: &BTreeSet<String>, path: &str) -> bool {
+    let mut segments = field_path_segments(path);
+    let field = segments.next().unwrap_or_default();
     if field.is_empty() {
         return true;
     }
-    if !selected.iter().any(|id| id == field) {
+    if !selected.contains(field) {
         return false;
     }
     // A related record's field is passed on only when it is named, but for its ID.
-    let related_field = segments.get(1).copied().unwrap_or_default();
-    let prefix = format!("{field}{RELATION_FIELD_SEPARATOR}");
-    let passes_related_fields = selected.iter().any(|id| id.starts_with(&prefix));
+    let related_field = segments.next().unwrap_or_default();
     related_field.is_empty()
         || related_field == ID_COLUMN
-        || !passes_related_fields
-        || selected.contains(&format!("{prefix}{related_field}"))
+        || !names_fields_under(selected, field)
+        || selected.contains(&format!("{field}{RELATION_FIELD_SEPARATOR}{related_field}"))
+}
+
+/// Whether the fields a step passes on name a field under `field`: "monitor.name" under
+/// "monitor". `{"monitor": true}` names none, which for a related record reads its ID alone
+/// (`namesNoFieldsUnder`).
+pub(crate) fn names_fields_under(selected: &BTreeSet<String>, field: &str) -> bool {
+    let prefix = format!("{field}{RELATION_FIELD_SEPARATOR}");
+    let mut from_there = selected.range(prefix.clone()..);
+    from_there.next().is_some_and(|id| id.starts_with(&prefix))
 }
 
 /// The field of a record that what follows a step's value reads (`getFieldPathInRecord`):
@@ -124,7 +134,8 @@ pub fn field_path_in_record(
 }
 
 /// Whether what follows a step's value reads a field of its record that the step does not
-/// pass on (`readsFieldNotPassedOn`).
+/// pass on (`readsFieldNotPassedOn`). Not when its Fields to pass on cannot be read, as nothing
+/// can be said.
 pub fn reads_field_not_passed_on(
     metadata_id: &str,
     component: &Component,
@@ -132,9 +143,9 @@ pub fn reads_field_not_passed_on(
     return_value: Option<&ReturnValue>,
     path_past_value: &str,
 ) -> bool {
-    field_path_in_record(return_value, path_past_value)
-        .filter(|path| !path.is_empty())
-        .is_some_and(|path| !is_field_passed_on(metadata_id, component, arguments, &path))
+    let field = field_path_in_record(return_value, path_past_value).filter(|path| !path.is_empty());
+    let selected = || selected_column_ids(metadata_id, component, arguments);
+    field.is_some_and(|path| selected().is_some_and(|ids| !is_field_passed_on(&ids, &path)))
 }
 
 #[cfg(test)]
@@ -154,12 +165,9 @@ mod tests {
             arguments(json!({ "select": "{\"title\": true, \"monitor\": {\"name\": true}}" }));
         assert_eq!(
             selected_column_ids("incident-find-one", find, &select),
-            Some(vec![
-                "_id".to_string(),
-                "monitor".to_string(),
-                "monitor.name".to_string(),
-                "title".to_string()
-            ])
+            Some(BTreeSet::from(
+                ["_id", "monitor", "monitor.name", "title"].map(str::to_string)
+            ))
         );
         let model = find
             .return_values

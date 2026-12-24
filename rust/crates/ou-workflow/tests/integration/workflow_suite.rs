@@ -240,7 +240,8 @@ async fn template_prevents_second_order_injection_and_handles_json_slots_and_eac
     assert!(capped_out.contains("{{#each local.components.trigger-1.returnValues.alerts}}"));
 
     // 6. EmptyValueOptions: null traversal & out-of-bounds array index resolve empty, mistyped stays literal
-    let mut empty_opts = EmptyValueOptions::new(BTreeSet::from(["local.knownEmpty".to_string()]));
+    let is_empty = |_: &str, path: &str| path == "local.knownEmpty";
+    let mut empty_opts = EmptyValueOptions::new(&is_empty);
     let empty_text = TemplateEngine::render_string(
         &root,
         "mon=[{{local.components.trigger-1.returnValues.emptyAlert.monitor.name}}] oob=[{{local.components.trigger-1.returnValues.alerts[9].name}}] known=[{{local.knownEmpty}}] typo=[{{local.doesNotExist}}]",
