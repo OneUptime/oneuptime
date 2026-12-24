@@ -7,6 +7,9 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
+use ou_auth::account_links::{
+    EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE, MAGIC_LINK_INVALID_MESSAGE, RESET_LINK_INVALID_MESSAGE,
+};
 use ou_auth::account_mail::{
     AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent, AccountSecurityMail,
     InMemoryAccountMailer,
@@ -17,9 +20,10 @@ use ou_auth::crypto_tokens::{
 use ou_auth::request_origin::RequestOriginEmailVars;
 use ou_auth::router::{
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
-    TotpAuthenticatorRecord,
+    TotpAuthenticatorRecord, UserRecord,
 };
 use ou_auth::server_sending::ServerEmailConfig;
+use ou_auth::AuthError;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -273,6 +277,111 @@ async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestRe
             "{carried}"
         );
     }
+    Ok(())
+}
+
+/// Confirms `address` as the new one of the account `id`, with the link sent to it.
+async fn confirm_address(
+    app: &App,
+    id: &str,
+    address: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    app.store
+        .set_user_pending_email_change(id, Some(address))
+        .await?;
+    let token = Uuid::new_v4().to_string();
+    app.store
+        .save_email_verification_token(EmailVerificationTokenRecord {
+            token: token.clone(),
+            user_id: id.to_string(),
+            email: address.to_string(),
+            expires_at: Utc::now() + Duration::hours(1),
+            created_at: Utc::now(),
+        })
+        .await?;
+    let body = json!({ "data": { "token": token } });
+    let (status, _, body) = app.post("/api/identity/verify-email", body).await?;
+    Ok((status, body))
+}
+
+/// Whoever still reads the mailbox an account left cannot take it with a link they asked for
+/// before.
+async fn a_new_address_ends_the_links_sent_to_the_old_one() -> TestResult {
+    let app = App::new()?;
+    sends_email(&app);
+    let ada = user("ada@example.com", "Ada-Password-1")?;
+    let ada = app.store.upsert_user(ada).await?.id;
+    app.store
+        .upsert_user(user("grace@example.com", "Grace-Password-1")?)
+        .await?;
+    for route in ["forgot-password", "send-magic-link"] {
+        let asked = json!({ "data": { "email": "ada@example.com" } });
+        app.post(&format!("/api/identity/{route}"), asked).await?;
+        app.outbox().await?;
+    }
+    let sent = app.outbox().await?;
+    let reset = token_of(&sent[0], "reset-password")?;
+    let sign_in = token_of(&sent[1], "magic-link-login")?;
+    let links = |account: UserRecord| {
+        (
+            (
+                account.reset_password_token,
+                account.reset_password_expires_at,
+            ),
+            (account.magic_link_token, account.magic_link_expires_at),
+        )
+    };
+    let both = links(app.account("ada@example.com").await?);
+    assert!(
+        both.0 .0.is_some() && both.1 .0.is_some(),
+        "both links work"
+    );
+
+    // The address the account has already ends neither, and nor does one somebody else took
+    // since the link was opened.
+    let (status, body) = confirm_address(&app, &ada, "ada@example.com").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    app.store
+        .set_user_pending_email_change(&ada, Some("grace@example.com"))
+        .await?;
+    let taken = app
+        .store
+        .confirm_user_email_change(&ada, "grace@example.com")
+        .await;
+    assert!(
+        matches!(&taken, Err(AuthError::BadData(said)) if said == EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE),
+        "{taken:?}"
+    );
+    assert_eq!(links(app.account("ada@example.com").await?), both);
+
+    let (status, body) = confirm_address(&app, &ada, "ada@new.example.com").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["_miscData"]["emailChanged"], json!(true));
+    let spends = [
+        (
+            "reset-password",
+            json!({ "resetPasswordToken": reset, "password": "Somebody-Elses-1" }),
+            RESET_LINK_INVALID_MESSAGE,
+        ),
+        (
+            "login-with-magic-link",
+            json!({ "magicLinkToken": sign_in }),
+            MAGIC_LINK_INVALID_MESSAGE,
+        ),
+    ];
+    for (route, data, refusal) in spends {
+        let (status, _, body) = app
+            .post(&format!("/api/identity/{route}"), json!({ "data": data }))
+            .await?;
+        assert_eq!(
+            (status, body),
+            (StatusCode::BAD_REQUEST, message(refusal)),
+            "{route}"
+        );
+    }
+    let own = json!({ "data": { "email": "ada@new.example.com", "password": "Ada-Password-1" } });
+    let (status, _, body) = app.post("/api/identity/login", own).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }
 
@@ -863,6 +972,7 @@ ou_auth::twin_tests!(
     a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day,
     an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing,
     a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once,
+    a_new_address_ends_the_links_sent_to_the_old_one,
     a_sign_in_link_is_spent_only_once_its_second_step_passes,
     while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in,
     reset_password_enforces_password_rule_and_clears_pending_magic_link,

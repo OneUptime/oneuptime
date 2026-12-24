@@ -90,6 +90,37 @@ fn tokens_are_hashed_as_node_hashes_them() -> TestResult {
     Ok(())
 }
 
+/// Once a new address is confirmed, nothing of its waiting is left on the account, and no link
+/// that was sent to the old address.
+#[tokio::test]
+async fn a_confirmed_address_waits_no_more() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    node_writes_ada(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "User" SET "newUnverifiedTemporaryEmail" = 'ada@new.example.com',
+           "newUnverifiedTemporaryEmailExpires" = now() + interval '1 day'"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let changed = store(&pool)
+        .confirm_user_email_change(ADA, "ada@new.example.com")
+        .await?;
+    assert!(changed.is_some());
+    let left = sqlx::query(
+        r#"SELECT "email", num_nulls("newUnverifiedTemporaryEmail",
+           "newUnverifiedTemporaryEmailExpires", "resetPasswordToken", "resetPasswordExpires")
+           FROM "User""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(left.try_get::<String, _>(0)?, "ada@new.example.com");
+    assert_eq!(left.try_get::<i32, _>(1)?, 4);
+    Ok(())
+}
+
 /// An account, its session and its emailed tokens, as Node writes them, are
 /// read by the Rust store: the account signs in with its password, its reset
 /// link is found by the hash Node kept, its session renews with the token
