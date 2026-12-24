@@ -71,6 +71,11 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
     /// `addOrUpdateMeteredPricingOnSubscription`). A plan without a price
     /// charges nothing; a quantity above zero is charged only after
     /// `options.payment_check` passes.
+    ///
+    /// Fails with [`BillingError::UsageWriteRefused`] when the provider was
+    /// told of the usage and refused it, and with
+    /// [`BillingError::UsageWriteOutcomeUnknown`] when it may have counted it.
+    /// Any other error kept the usage from being written this time.
     async fn add_or_update_metered_pricing(
         &self,
         subscription_id: &str,
