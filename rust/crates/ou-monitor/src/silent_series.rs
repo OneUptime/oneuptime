@@ -7,7 +7,8 @@
 //!
 //! Expected to report are the hosts, clusters, databases and so on that did in the last day. One
 //! that was switched off for good ages out of that, and does not alert for ever. The devices of
-//! an IoT fleet are registered by hand: each is expected until its credential is turned off.
+//! an IoT fleet are registered by hand: each is expected until its credential is turned off. One
+//! that is new since the window ended was not there to report in it.
 
 use crate::criteria_types::{extra_check_on, monitor_type};
 use crate::infra_scoping::AbsenceKind;
@@ -153,19 +154,19 @@ impl ExpectedSeries {
     }
 
     /// The labels of the series that are missing among `reporting`: one for each resource that is
-    /// expected and has none there.
+    /// expected in a window that ended at `window_end` and has none there.
     pub(crate) async fn missing_among<'a>(
         &self,
         reporting: impl Iterator<Item = &'a Map<String, Value>>,
         pool: &PgPool,
         project_id: Uuid,
-        now: DateTime<Utc>,
+        window_end: DateTime<Utc>,
     ) -> Result<Vec<Map<String, Value>>, sqlx::Error> {
         let mut known: HashSet<String> = reporting
             .filter_map(|labels| labels.get(&self.key).and_then(Value::as_str))
             .map(|name| self.kind.in_telemetry(name))
             .collect();
-        let expected = self.expected(pool, project_id, now).await?;
+        let expected = self.expected(pool, project_id, window_end).await?;
         Ok(expected
             .iter()
             .map(|name| self.kind.in_telemetry(name))
@@ -174,12 +175,12 @@ impl ExpectedSeries {
             .collect())
     }
 
-    /// The names of all that are expected to report.
+    /// The names of all that are expected to report by `window_end`.
     async fn expected(
         &self,
         pool: &PgPool,
         project_id: Uuid,
-        now: DateTime<Utc>,
+        window_end: DateTime<Utc>,
     ) -> Result<Vec<String>, sqlx::Error> {
         if let AbsenceKind::IoTDevice { fleet_identifier } = &self.kind {
             return sqlx::query_scalar(
@@ -191,11 +192,13 @@ impl ExpectedSeries {
                      AND device."isEnabled"
                      AND fleet."deletedAt" IS NULL
                      AND LOWER(fleet."name") = $2
+                     AND device."createdAt" < $3
                    ORDER BY device."externalId"
-                   LIMIT $3"#,
+                   LIMIT $4"#,
             )
             .bind(project_id)
             .bind(fleet_identifier.trim().to_lowercase())
+            .bind(window_end)
             .bind(MAX_EXPECTED)
             .fetch_all(pool)
             .await;
@@ -210,12 +213,14 @@ impl ExpectedSeries {
                  AND "deletedAt" IS NULL
                  AND "isArchived" IS NOT TRUE
                  AND "{last_seen}" >= $2
+                 AND "createdAt" < $3
                ORDER BY 1
-               LIMIT $3"#
+               LIMIT $4"#
         );
         sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(project_id)
-            .bind(now - ChronoDuration::hours(EXPECTED_FOR_HOURS))
+            .bind(window_end - ChronoDuration::hours(EXPECTED_FOR_HOURS))
+            .bind(window_end)
             .bind(MAX_EXPECTED)
             .fetch_all(pool)
             .await

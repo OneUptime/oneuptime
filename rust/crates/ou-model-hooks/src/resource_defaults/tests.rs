@@ -283,6 +283,39 @@ fn monitor_secret_access_create_and_update_clear_unused_lists() {
     assert!(!upd_without_access.contains_key("labels"));
 }
 
+/// The moments Node gave to four monitors: a hash of the monitor's id, so that it is checked at
+/// the same one by every server and after every upgrade.
+#[test]
+fn a_telemetry_monitor_is_checked_at_its_own_moment_of_its_interval() {
+    let midnight = DateTime::UNIX_EPOCH + ChronoDuration::days(20_000);
+    for (id, of_minute, of_five_minutes) in [
+        ("00000000-0000-4000-8000-000000000000", 21_855, 109_275),
+        ("00000000-0000-4000-8000-000000000001", 20_461, 102_306),
+        ("00000000-0000-4000-8000-000000000002", 31_800, 159_004),
+        ("00000000-0000-4000-8000-000000000003", 49_280, 246_402),
+    ] {
+        for (interval, own_moment, minutes) in [
+            (None, of_minute, 1),
+            (Some("* * * * *"), of_minute, 1),
+            // Every minute is the fastest there is, and what an interval nobody can read means.
+            (Some("*/30 * * * * *"), of_minute, 1),
+            (Some("whenever"), of_minute, 1),
+            (Some("5m"), of_five_minutes, 5),
+            // Five minutes after its interval begins at the latest.
+            (Some("0 * * * *"), of_five_minutes, 60),
+            (Some("0 0 * * *"), of_five_minutes, 24 * 60),
+        ] {
+            let check_after = |time| telemetry_next_run_at(id, interval, time);
+            let first = midnight + ChronoDuration::milliseconds(own_moment);
+            assert_eq!(check_after(midnight), first, "{interval:?}");
+            let second = first + ChronoDuration::minutes(minutes);
+            assert_eq!(check_after(first), second, "{interval:?}");
+            let just_before = first - ChronoDuration::milliseconds(1);
+            assert_eq!(check_after(just_before), first, "{interval:?}");
+        }
+    }
+}
+
 #[test]
 fn telemetry_ingestion_key_validators_match_node_rules() {
     assert_eq!(

@@ -1060,8 +1060,8 @@ async fn all_13_metric_and_infra_monitors_isolate_two_resources_and_group_per_se
     // Verify `groupByAttributeKeys` per-series incidents + nested template `{{resource.host.name}}`
     // + Host absence series (`Is Empty` firing for a silent host in PG `"Host"`)!
     sqlx::query(
-        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "lastSeenAt")
-           VALUES ($1, 1, $2, 'web-silent', $3, 'web-silent', $4)"#,
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "createdAt", "lastSeenAt")
+           VALUES ($1, 1, $2, 'web-silent', $3, 'web-silent', $4, $4)"#,
     )
     .bind(Uuid::new_v4())
     .bind(env.project_id)

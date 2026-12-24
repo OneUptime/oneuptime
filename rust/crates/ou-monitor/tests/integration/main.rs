@@ -2,6 +2,7 @@
 
 mod anomalies;
 mod attribute_filters;
+mod check_windows;
 mod claimed_monitor;
 mod complete_monitoring;
 mod coverage_criteria_and_telemetry;
