@@ -621,27 +621,19 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
         .await?;
     assert_eq!(reclaimed, 1);
 
-    // 7. verify_linked_records_in_project (missing Incident, missing Alert, missing ScheduledMaintenance)
-    assert!(
-        !store
-            .verify_linked_records_in_project(project_id, Some(Uuid::new_v4()), None, None)
-            .await?
-    );
-    assert!(
-        !store
-            .verify_linked_records_in_project(project_id, None, Some(Uuid::new_v4()), None)
-            .await?
-    );
-    assert!(
-        !store
-            .verify_linked_records_in_project(project_id, None, None, Some(Uuid::new_v4()))
-            .await?
-    );
-    assert!(
-        store
-            .verify_linked_records_in_project(project_id, None, None, None)
-            .await?
-    );
+    // 7. linked_record_of_another_project (missing Incident, missing Alert, missing ScheduledMaintenance)
+    let unknown = Some(Uuid::new_v4());
+    for (incident, alert, maintenance, kind) in [
+        (unknown, None, None, Some("Incident")),
+        (None, unknown, None, Some("Alert")),
+        (None, None, unknown, Some("Scheduled Maintenance")),
+        (None, None, None, None),
+    ] {
+        let found = store
+            .linked_record_of_another_project(project_id, incident, alert, maintenance)
+            .await?;
+        assert_eq!(found, kind);
+    }
 
     // 8. mark_runner_disconnected
     store.mark_runner_disconnected(runner_id).await?;
@@ -2047,8 +2039,8 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
     .await?;
     assert_eq!(st_comp_m2, StatusCode::OK);
 
-    // Operator start with missing linked incident -> 422 OTHER_PROJECT_MESSAGE
-    let (st_bad_inc, _) = send_json(
+    // Operator start with an incident that is none of this project's.
+    let (st_bad_inc, bad_inc) = send_json(
         &router,
         Method::POST,
         &format!("/runbook/run/{wh_rb_id}"),
@@ -2056,7 +2048,8 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         json!({ "incidentId": Uuid::new_v4().to_string() }),
     )
     .await?;
-    assert_eq!(st_bad_inc, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(st_bad_inc, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_inc["error"], "Incident does not belong to this project");
 
     Ok(())
 }

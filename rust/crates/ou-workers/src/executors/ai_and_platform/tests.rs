@@ -8,6 +8,8 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod overdue_jobs;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 mod failed_runs;
@@ -1056,7 +1058,13 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
             .await?;
     assert_eq!(stuck_st, "Failed");
     assert_eq!(manual_st, "WaitingForManualStep");
-    assert_eq!(lease_err.as_deref(), Some("Runner job lease expired."));
+    assert!(
+        lease_err
+            .as_deref()
+            .is_some_and(|reason| reason
+                .starts_with("The global Runner running this step stopped responding.")),
+        "{lease_err:?}"
+    );
     assert_eq!(unleased_st, "TimedOut");
 
     // 6. Exercise AiAndPlatformExecutor dispatch arms including unexpected job error.

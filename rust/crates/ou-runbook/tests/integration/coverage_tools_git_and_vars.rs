@@ -40,7 +40,7 @@ use ou_runbook::code_host_pull_request::{
 use ou_runbook::engine::{
     can_step_type_require_approval, clamp_claim_timeout_ms, get_approval_after_last_step_id,
     get_runbook_step_wait, has_approval_after_step, is_approval_needed_before_running,
-    is_step_a_stop_for_a_person, move_approvals_before_their_steps, resolve_step_timeout_ms,
+    move_approvals_before_their_steps, resolve_step_timeout_ms,
     step_requires_approval_before_running, truncate_step_output, ManualStepAction, Runbook,
     RunbookExecutionEngine, RunbookExecutionStatus, RunbookStep, RunbookStepExecutionState,
     RunbookStepExecutionStatus, RunbookStepWait, RunbookTriggerType, StartRunbookRequest,
@@ -1253,13 +1253,11 @@ async fn engine_status_wire_formats_approval_helpers_and_manual_steps_are_covere
     ));
     assert!(!step_requires_approval_before_running(&manual));
     assert!(!has_approval_after_step(&manual));
-    assert!(is_step_a_stop_for_a_person(&manual));
 
     let pre = mk_step("b1", RunbookStepType::Bash, true, false);
     let post = mk_step("b2", RunbookStepType::Bash, false, true);
     assert!(step_requires_approval_before_running(&pre));
     assert!(has_approval_after_step(&post));
-    assert!(is_step_a_stop_for_a_person(&pre));
     assert!(!get_approval_after_last_step_id("", &[]).is_empty());
     let first_id = get_approval_after_last_step_id("b2", &[]);
     let second_id = get_approval_after_last_step_id("b2", std::slice::from_ref(&first_id));
