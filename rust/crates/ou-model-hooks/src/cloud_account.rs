@@ -39,7 +39,7 @@ pub const ONE_CLOUD_AT_A_TIME: &str =
 const ACCOUNT_UPDATED: &str = "CloudAccountUpdated";
 
 /// The account's timeline.
-const CLOUD_ACCOUNT_FEED: FeedTable = FeedTable {
+pub(crate) const CLOUD_ACCOUNT_FEED: FeedTable = FeedTable {
     table: "CloudAccountFeed",
     record_column: "cloudAccountId",
     event_type_column: "cloudAccountFeedEventType",

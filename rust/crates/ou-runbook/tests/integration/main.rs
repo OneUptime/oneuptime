@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `ou-runbook` (#15509).
 
+mod ai_agent_settings_pg_tests;
 mod ai_output_redaction_pg_tests;
 mod audit_regressions_tests;
 mod code_agent_backend_tests;
