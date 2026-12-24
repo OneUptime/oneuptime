@@ -258,11 +258,9 @@ pub fn build_production_otlp_router(
     config: ProductionOtlpConfig,
 ) -> Result<ProductionOtlpRuntime, WalWriterError> {
     let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
-    let server_cache: Arc<dyn CacheBackend> = config.cache.clone();
+    let cache: Arc<dyn CacheBackend> = config.cache.clone();
+    let pubsub: Arc<dyn PubSubBackend> = config.cache.clone();
     let valkey = config.cache.as_valkey().cloned().map(Arc::new);
-    let cache: Option<Arc<dyn CacheBackend>> = valkey.clone().map(|v| v as Arc<dyn CacheBackend>);
-    let pubsub: Option<Arc<dyn PubSubBackend>> =
-        valkey.clone().map(|v| v as Arc<dyn PubSubBackend>);
     let valkey_client = valkey.as_ref().map(|v| v.client().clone());
 
     let billing_admission = Arc::new(PgBillingProjectAdmission::new(
@@ -270,7 +268,7 @@ pub fn build_production_otlp_router(
         config.billing_enabled,
         config.subscription_plans,
         config.billing_service,
-        cache.clone(),
+        Some(Arc::clone(&cache)),
         Arc::clone(&clock),
     ));
     let project_admission = Arc::new(Arc::clone(&billing_admission).into_project_admission());
@@ -278,8 +276,8 @@ pub fn build_production_otlp_router(
     let ingestion_keys = Arc::new(PgIngestionKeys::new(
         config.pool.clone(),
         config.key_secrets,
-        cache.clone(),
-        pubsub.clone(),
+        Some(Arc::clone(&cache)),
+        Some(Arc::clone(&pubsub)),
         project_admission,
         Arc::clone(&clock),
     ));
@@ -291,7 +289,7 @@ pub fn build_production_otlp_router(
 
     let shedder = ValkeyQueueShedder::new(valkey_client.clone(), config.shedder_settings);
     // What it refuses, where OneUptime Health reads it (#12764).
-    let refusals = TelemetryIngestRefusalsFleet::new(Arc::clone(&server_cache));
+    let refusals = TelemetryIngestRefusalsFleet::new(Arc::clone(&cache));
     let shedder = Arc::new(shedder.with_refusals_fleet(Arc::new(refusals)));
 
     let budget_gate = Arc::new(PgValkeyBudgetGate::with_clock(
@@ -302,8 +300,8 @@ pub fn build_production_otlp_router(
 
     let versions = config.config_versions.unwrap_or_else(|| {
         Arc::new(TelemetryConfigVersions::new(
-            cache.clone(),
-            pubsub,
+            Some(Arc::clone(&cache)),
+            Some(pubsub),
             Arc::clone(&clock),
         ))
     });
@@ -318,9 +316,10 @@ pub fn build_production_otlp_router(
         clock,
     ));
 
-    let service_cache: Arc<dyn CacheBackend> = cache
-        .clone()
-        .unwrap_or_else(|| Arc::new(LocalCacheBackend::new(20_000)));
+    let service_cache: Arc<dyn CacheBackend> = match &valkey {
+        Some(_) => Arc::clone(&cache),
+        None => Arc::new(LocalCacheBackend::new(20_000)),
+    };
     let service_resolver = Arc::new(
         TelemetryServiceResolver::new(
             Arc::new(
@@ -334,7 +333,7 @@ pub fn build_production_otlp_router(
         .with_dashboard_url(config.dashboard_url),
     );
 
-    let backpressure = Arc::new(TelemetryInsertBackpressure::new(server_cache));
+    let backpressure = Arc::new(TelemetryInsertBackpressure::new(cache));
     let wal_writer =
         WalBatchWriter::open(config.wal_config)?.with_backpressure(Arc::clone(&backpressure));
     let wal_writer = Arc::new(wal_writer);
