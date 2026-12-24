@@ -1,6 +1,7 @@
 mod coverage;
 mod engines;
 mod hours;
+mod prices;
 mod world;
 
 use super::*;

@@ -10,7 +10,7 @@ use crate::test_support::LogCapture;
 /// The name and the Service of the engine that is read now, or why there is none.
 async fn read_now(engines: &mut CostEngines) -> Result<(String, String), String> {
     let engine = engines.engine_to_read().await?;
-    let told = engine.told(None);
+    let told = engine.told();
     Ok((told.engine, told.service))
 }
 
@@ -179,7 +179,7 @@ async fn an_engine_that_is_named_is_called_what_its_service_says() -> TestResult
     let mut named = world.engines(&world.address("opencost.opencost"), false)?;
     let read = named.engine_to_read().await?;
     read.allocations(now, now).await?;
-    assert_eq!(read.told(None).engine, "OpenCost");
+    assert_eq!(read.told().engine, "OpenCost");
 
     // The API may be slow to come: the name is right as soon as it answers.
     world.cluster.lock().is_api_down = true;
