@@ -6,11 +6,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_ai::insight_scan::restricted_service_ids;
 use ou_analytics_api::read_scope::{
     AiConnection, LabelledTable, PgResourceScopeStore, ReadScopes, ResourceScopeStore,
 };
 use ou_analytics_api::scope::{
-    authorize_and_scope_query, CallerContext, OperationKind, TelemetryServiceFilter,
+    authorize_and_scope_query, owned_through_for_table, CallerContext, OperationKind,
+    TelemetryServiceFilter,
 };
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_pg::{InteractionProps, OwnerTableEntry, UserPermission};
@@ -21,7 +23,9 @@ use sqlx::PgPool;
 /// The services whose rows of the analytics table `table` the caller may read
 /// (`TelemetryReadAccess.getServiceFilter`), of those `requested` when the request names
 /// some: one they may not read is left out, never read for them. Refuses a caller who may
-/// read none of the table, and answers an error when what they may read cannot be told.
+/// read none of the table, and answers an error when what they may read cannot be told. A run
+/// of OneUptime's own that reads for an audience reads none an owner or a label sets apart from
+/// one of its readers, nor what a company's people wrote to its AI tools.
 pub(crate) async fn service_filter_of(
     pool: Option<&PgPool>,
     props: &InteractionProps,
@@ -37,8 +41,21 @@ pub(crate) async fn service_filter_of(
     let caller = ReadScopes::new(store)
         .scope_to_table(caller_from_props(props), table, OperationKind::Read)
         .await?;
-    let scope =
+    let mut scope =
         authorize_and_scope_query(&caller, table, OperationKind::Read, &mut Map::new(), &[])?;
+    if let (Some(audience), Some(owned)) =
+        (props.audience(), owned_through_for_table(table.table_name))
+    {
+        let mut left_out = audience.telemetry_blocked_ids();
+        if let Some(pool) = pool.filter(|_| owned.llm_privacy) {
+            left_out.extend(
+                restricted_service_ids(pool, audience.project_id)
+                    .await
+                    .map_err(AnalyticsApiError::Internal)?,
+            );
+        }
+        scope = scope.with_blocked_services(&left_out);
+    }
     Ok(scope.to_service_filter(requested, None))
 }
 
@@ -114,7 +131,7 @@ impl ResourceScopeStore for NoResources {
 
 #[cfg(test)]
 mod tests {
-    use ou_db_pg::{PermissionScope, UserTenantAccessPermission};
+    use ou_db_pg::{PermissionScope, ReadAudience, UserTenantAccessPermission};
 
     use super::*;
 
@@ -167,6 +184,41 @@ mod tests {
         assert!(service_filter_of(None, &owner, "NoSuchTable", None)
             .await
             .is_err());
+        Ok(())
+    }
+
+    /// A run that reads for everyone who may see its subject reads every service's telemetry but
+    /// what is set apart from one of them; OneUptime's read for nobody in particular reads all.
+    #[tokio::test]
+    async fn what_is_set_apart_from_a_reader_is_not_read_for_them() -> TestResult {
+        let payroll = "5d8e8c1e-6c5f-4c39-8f43-0d3c7fb3bd13";
+        let shop = "5d8e8c1e-6c5f-4c39-8f43-0d3c7fb3bd14";
+        let audience = ReadAudience {
+            telemetry_blocked_ids: vec![payroll.to_string()],
+            ..ReadAudience::of_project("5d8e8c1e-6c5f-4c39-8f43-0d3c7fb3bd10".parse()?)
+        };
+        let props = audience.read_props();
+        for table in ["LogItemV3", "SpanItemV3", "SecurityEventItemV1"] {
+            let everything = service_filter_of(None, &props, table, None).await?;
+            assert_eq!(everything.service_ids, None, "{table}");
+            assert_eq!(
+                everything.excluded_service_ids,
+                Some(vec![payroll.to_string()]),
+                "{table}"
+            );
+        }
+        let asked = [payroll.to_string(), shop.to_string()];
+        let asked = service_filter_of(None, &props, "LogItemV3", Some(&asked)).await?;
+        assert_eq!(asked.service_ids, Some(vec![shop.to_string()]));
+        // A table whose rows name no resource is read whole.
+        assert_eq!(
+            service_filter_of(None, &props, "ThreatIntelIndicatorItemV1", None).await?,
+            TelemetryServiceFilter::default()
+        );
+        assert_eq!(
+            service_filter_of(None, &InteractionProps::root(), "LogItemV3", None).await?,
+            TelemetryServiceFilter::default()
+        );
         Ok(())
     }
 }
