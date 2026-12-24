@@ -1386,20 +1386,12 @@ async fn run_pending(pool: &PgPool) -> Result<DataMigrationReport, String> {
 async fn an_upgrade_reads_when_the_certificates_uploaded_on_this_server_end() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
-    let upgrade = ou_db_pg::rust_schema_migrations()
-        .into_iter()
-        .find(|migration| migration.name == "ReadUploadedCertificateEndDatesAgain")
-        .ok_or("the migration is not registered")?;
     let upgrade = async || {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(upgrade.sql.as_str()))
-            .execute(&pool)
-            .await?;
-        sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (SELECT 1 FROM "DataMigrations"
-               WHERE "name" = 'AddCustomCertificateExpiresAt')"#,
-        )
-        .fetch_one(&pool)
-        .await
+        let (upgrade, reads) = (
+            "ReadUploadedCertificateEndDatesAgain",
+            "AddCustomCertificateExpiresAt",
+        );
+        leaves_as_run(&pool, upgrade, reads).await
     };
     // Without a certificate to read, it has run and is left at that.
     assert!(upgrade().await?);
@@ -1420,4 +1412,110 @@ async fn an_upgrade_reads_when_the_certificates_uploaded_on_this_server_end() ->
     let domains = ["dash.example.com", "form.example.com", "status.example.com"];
     assert_eq!(read, domains.map(|domain| (domain.to_string(), true)));
     Ok(())
+}
+
+/// Monitors that this server saved without the id of the cluster they watch, or with that of
+/// another one than they name, are tied to theirs at the next upgrade (#17367).
+#[tokio::test]
+async fn an_upgrade_ties_the_monitors_saved_on_this_server_to_what_they_watch() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" ("version", "name", "slug") VALUES (1, 'Acme', 'acme')
+           RETURNING "_id""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let clusters: Vec<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO "ProxmoxCluster" ("version", "projectId", "name", "slug")
+           SELECT 1, $1, name, name FROM unnest(ARRAY['prod-eu', 'staging']) AS name
+           RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    let [prod, staging] = clusters[..] else {
+        return Err("not two clusters".into());
+    };
+    let steps = [
+        // Saved here, by a client that writes the name in capitals.
+        (json!({"clusterIdentifier": "PROD-EU"}), json!(prod)),
+        // Moved here, which left the id as it was.
+        (
+            json!({"clusterIdentifier": "staging", "resourceId": prod}),
+            json!(staging),
+        ),
+        // Saved on Node.js, and the cluster was renamed since.
+        (
+            json!({"clusterIdentifier": "prod", "resourceId": prod}),
+            json!(prod),
+        ),
+        // Set to all clusters here.
+        (
+            json!({"clusterIdentifier": "", "resourceId": prod}),
+            Value::Null,
+        ),
+        (
+            json!({"clusterIdentifier": "nowhere", "resourceId": Uuid::nil()}),
+            Value::Null,
+        ),
+    ];
+    let saved: Vec<Value> = steps
+        .iter()
+        .map(|(settings, _)| json!({"_type": "MonitorStep", "value": {"proxmoxMonitor": settings}}))
+        .collect();
+    let monitor: Uuid = sqlx::query_scalar(
+        r#"WITH status AS (
+               INSERT INTO "MonitorStatus" ("version", "projectId", "name", "slug", "color", "priority")
+               VALUES (1, $1, 'Up', 'up', '#22c55e', 1) RETURNING "_id"
+           )
+           INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
+           SELECT 1, $1, 'Rack 1', 'rack-1', 'Proxmox', "_id", $2 FROM status RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": saved}}))
+    .fetch_one(&pool)
+    .await?;
+
+    let (upgrade, ties) = (
+        "BindInfrastructureMonitorStepsAgain",
+        "BindInfrastructureMonitorSteps",
+    );
+    // A database that comes from Node.js holds the ids that Node.js kept.
+    assert!(leaves_as_run(&pool, upgrade, ties).await?);
+    sqlx::query(r#"CREATE TABLE "ou_jobs" ()"#)
+        .execute(&pool)
+        .await?;
+    assert!(!leaves_as_run(&pool, upgrade, ties).await?);
+    run_pending(&pool).await?;
+    let stored: Value =
+        sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(monitor)
+            .fetch_one(&pool)
+            .await?;
+    for (index, (settings, watched)) in steps.iter().enumerate() {
+        let step = &stored["value"]["monitorStepsInstanceArray"][index]["value"]["proxmoxMonitor"];
+        assert_eq!(&step["resourceId"], watched, "{settings}");
+        assert_eq!(step["clusterIdentifier"], settings["clusterIdentifier"]);
+    }
+    Ok(())
+}
+
+/// Applies the schema migration `upgrade`, and says whether it leaves the data migration
+/// `data_migration` as one that has run.
+async fn leaves_as_run(
+    pool: &PgPool,
+    upgrade: &str,
+    data_migration: &str,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let upgrade = ou_db_pg::rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == upgrade)
+        .ok_or("the migration is not registered")?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(upgrade.sql.as_str()))
+        .execute(pool)
+        .await?;
+    let has_run = r#"SELECT EXISTS (SELECT 1 FROM "DataMigrations" WHERE "name" = $1)"#;
+    let has_run = sqlx::query_scalar(has_run).bind(data_migration);
+    Ok(has_run.fetch_one(pool).await?)
 }
