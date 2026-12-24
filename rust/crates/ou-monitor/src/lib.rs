@@ -52,6 +52,7 @@ pub mod infra_scoping;
 pub mod ingest_jobs;
 pub mod ingest_loss;
 pub mod js_expression;
+mod latest_arrivals;
 pub mod lock_renewal;
 pub mod maintenance_suppression;
 pub mod metric_eval;

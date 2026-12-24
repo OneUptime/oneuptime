@@ -43,6 +43,7 @@ mod incoming_emails;
 mod iot_devices;
 mod keys;
 mod kubernetes_ai_agent;
+mod latest_arrivals;
 mod licensing;
 mod main_paths;
 mod mcp_challenge;

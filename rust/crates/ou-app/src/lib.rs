@@ -60,6 +60,7 @@ pub mod ingest;
 pub mod investigation_facts;
 pub mod kept_keys;
 pub mod keys;
+mod latest_arrivals;
 pub mod licensing;
 pub mod mail;
 pub mod mcp_docs;
