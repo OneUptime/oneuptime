@@ -118,6 +118,7 @@ pub mod security_playbook_blocklist;
 pub mod security_playbook_containment;
 pub mod security_playbook_decision;
 pub mod security_playbook_one_step;
+mod security_project_turns;
 pub mod security_protected_addresses;
 pub mod security_protected_entities;
 pub mod security_protected_indicators;
