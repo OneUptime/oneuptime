@@ -2,6 +2,7 @@
 //! metered usage reporting, retry ladders, billing HTTP routes, and worker job catalog (`#13753`).
 
 use crate::stripe_api::{says_subscription_is_gone, StripeApi};
+use crate::stripe_prepaid::PrepaidCharge;
 use async_trait::async_trait;
 use aws_lc_rs::hmac;
 use axum::http::StatusCode;
@@ -237,37 +238,20 @@ impl StripeBillingProvider {
         self.api().get_invoice_email_details(invoice_id).await
     }
 
-    /// Creates, finalizes, and pays a prepaid Stripe invoice, returning its Stripe invoice ID.
-    ///
-    /// The customer's default payment method is charged first, and when it is declined the next
-    /// one, three at most: nobody is there to be asked for another card, and a balance that stays
-    /// empty pages nobody. An invoice none of them pays is voided.
-    ///
-    /// When Stripe settles the invoice during finalization (for example, from a customer credit
-    /// balance) with no unexpected discount applied, the invoice is already `paid` and no
-    /// separate `/invoices/{id}/pay` call is made.
+    /// Charges `charge` on an invoice of its own, answered by its ID, or takes that back
+    /// ([`Self::charge_prepaid`]). Nobody writes down what it was for: a balance is recharged
+    /// with [`BillingProvider::recharge_balance`].
     pub async fn create_and_pay_prepaid_invoice(
         &self,
         charge: InvoiceCharge<'_>,
     ) -> Result<String, BillingError> {
-        let finalized = self
-            .api()
-            .create_and_finalize_prepaid_invoice(charge)
-            .await?;
-        if finalized.is_paid {
-            return Ok(finalized.id);
-        }
-        let paid = self
-            .api()
-            .pay_invoice_with_options(charge.customer_id, &finalized.id, false)
-            .await;
-        if let Err(err) = paid {
-            if let Err(error) = self.api().void_invoice(&finalized.id).await {
-                tracing::error!(%error, "Could not void invoice {}, which no payment method paid.", finalized.id);
-            }
-            return Err(err);
-        }
-        Ok(finalized.id)
+        let prepaid = PrepaidCharge {
+            id: Uuid::new_v4(),
+            charge,
+            metadata: &[],
+        };
+        let paid = self.charge_prepaid(&prepaid).await;
+        paid.map_err(|not_paid| not_paid.why)
     }
 
     /// Lists paid invoices for `customer_id`, newest first (up to 20 pages of 100,
@@ -361,7 +345,7 @@ impl StripeBillingProvider {
     }
 
     /// Stripe, asked as Node's provider asks it ([`StripeApi`]).
-    fn api(&self) -> StripeApi<'_> {
+    pub(crate) fn api(&self) -> StripeApi<'_> {
         StripeApi {
             client: &self.client,
             base: &self.api_base,

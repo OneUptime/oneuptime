@@ -66,11 +66,11 @@ use ou_app::savings_code_tasks::SavingsCode;
 use ou_app::telemetry_import::ServerTelemetryImporter;
 use ou_base_api::InMemoryAuthResolver;
 use ou_billing::{
-    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
-    InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPlanPrice,
-    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod, PlanSubscription,
-    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionStatus,
-    SubscriptionStatusPage,
+    BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, BillingSubscription, Invoice,
+    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
+    MarketplaceBalanceType, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::{
     AtomicCacheBackend, AttemptPace, CacheBackend, DistributedLock, FailedSignInBound,
@@ -1562,6 +1562,15 @@ impl BillingProvider for StubBillingProvider {
     ) -> Result<(), BillingError> {
         Ok(())
     }
+    async fn recharge_balance(
+        &self,
+        _: BalanceRecharge<'_>,
+    ) -> Result<BalanceRecharged, BillingError> {
+        Ok(CREDITED)
+    }
+    async fn settle_balance_recharges(&self) -> Result<u64, BillingError> {
+        Ok(3)
+    }
     async fn record_marketplace_balance_recharge(
         &self,
         _: MarketplaceBalanceRecharge<'_>,
@@ -1569,6 +1578,12 @@ impl BillingProvider for StubBillingProvider {
         Ok("mp-1".into())
     }
 }
+
+/// A recharge that the payment provider added to the balance itself.
+const CREDITED: BalanceRecharged = BalanceRecharged::Credited {
+    amount_in_cents: 1000,
+    balance_in_cents: 1500,
+};
 
 #[tokio::test]
 async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forwards() -> TestResult
@@ -1598,6 +1613,10 @@ async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forw
         map_billing_error(BillingError::UsageWriteOutcomeUnknown("?".into())),
         ChargeError::Failed(DbError::ServiceUnavailable(_))
     ));
+    assert_eq!(
+        map_billing_error(BillingError::PaymentOutcomeUnknown("not known yet".into())),
+        ChargeError::OutcomeUnknown("not known yet".into())
+    );
     assert!(matches!(
         map_billing_error(BillingError::RequiresAction {
             payment_intent_client_secret: Some("pi_secret".into()),
@@ -1640,6 +1659,7 @@ async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forw
             amount_in_usd: 10.0,
             send_invoice_by_email: false,
             recipient_emails: Vec::new(),
+            fills_low_balance: false,
         })
         .await;
     assert!(matches!(
@@ -1755,6 +1775,24 @@ async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forw
         })
         .await
         .is_ok());
+    // What the provider did itself is not done again: its answers come through as they are.
+    assert_eq!(
+        relay
+            .recharge_balance(BalanceRecharge {
+                project_id: "p1",
+                balance: MarketplaceBalanceType::Ai,
+                charge: InvoiceCharge {
+                    customer_id: "cus_1",
+                    item_text: "Item",
+                    amount_in_usd: 10.0,
+                },
+                email: InvoiceEmailOptions::default(),
+                fills_low_balance: false,
+            })
+            .await?,
+        CREDITED
+    );
+    assert_eq!(relay.settle_balance_recharges().await?, 3);
     assert_eq!(
         relay
             .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {

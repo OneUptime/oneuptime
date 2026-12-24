@@ -41,6 +41,7 @@ const ENTERPRISE_JOBS: &[&str] = &[
     "PaymentProvider:EndSubscriptions",
     "PaymentProvider:PopulatePlanNameInProject",
     "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
+    "PaymentProvider:SettleBalanceRecharges",
     "PaymentProvider:UpdateTeamMembersIfNull",
     "TeamMember:SyncSubscriptionSeats",
 ];
