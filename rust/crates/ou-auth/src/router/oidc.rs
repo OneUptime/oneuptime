@@ -1097,13 +1097,13 @@ pub(super) async fn complete_project_sso_login(
 
     // Past the gate, an account that exists signs in as itself and an
     // address with none gets one (should_provision_new_user).
-    let mut newly_verified = false;
-    let mut user = if let Some(mut u) = existing {
-        newly_verified = !u.is_email_verified;
-        confirm_proved_address(state, &mut u).await?;
-        u
+    let (mut user, newly_verified, _under_way) = if let Some(mut u) = existing {
+        let was_waiting = !u.is_email_verified;
+        let under_way = confirm_proved_address(state, &mut u).await?;
+        (u, was_waiting, Some(under_way))
     } else {
-        create_sso_or_provider_user(state, email, name, None).await?
+        let new = create_sso_or_provider_user(state, email, name, None).await?;
+        (new, false, None)
     };
 
     if let Some(oid) = object_id {
@@ -1286,7 +1286,7 @@ pub(super) async fn complete_global_sso_login(
         let sign_in = AttemptedSignIn::through(method, Some(provider_name), None);
         state.record_failed_sign_in(user_id, reason, sign_in, &meta.origin);
     };
-    let user = match state.store.find_user_by_email(email).await? {
+    let (user, _under_way) = match state.store.find_user_by_email(email).await? {
         Some(mut u) => {
             if u.is_blocked {
                 refused(&u.id, SignInFailureReason::AccountBlocked);
@@ -1298,8 +1298,8 @@ pub(super) async fn complete_global_sso_login(
                 ));
             }
             // The server's own provider vouches for the address, as it does for a new account's.
-            confirm_proved_address(state, &mut u).await?;
-            u
+            let under_way = confirm_proved_address(state, &mut u).await?;
+            (u, Some(under_way))
         }
         None => {
             if GlobalSsoProvisioning::newcomer_refusal(disable_sign_up_with_sso, attachments)
@@ -1314,7 +1314,8 @@ pub(super) async fn complete_global_sso_login(
                 )
                 .await);
             }
-            create_sso_or_provider_user(state, email, name, None).await?
+            let new = create_sso_or_provider_user(state, email, name, None).await?;
+            (new, None)
         }
     };
 
