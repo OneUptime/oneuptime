@@ -11,12 +11,14 @@ use crate::kubectl_policy::js_trim;
 use crate::ssh_step::SshHostKey;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine as _;
+use ou_http_kit::encode_uri_component;
 use ou_http_kit::tls::is_certificate_pem;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use url::Url;
 use uuid::Uuid;
 
 /// Maximum length of a runbook variable name (`RUNBOOK_VARIABLE_NAME_MAX_LENGTH`).
@@ -102,6 +104,14 @@ impl RunbookVariableReference {
             RunbookVariableScope::Local => LOCAL_VARIABLE_PREFIX,
         };
         format!("{{{{{prefix}{}}}}}", self.name)
+    }
+
+    /// Where the variable's value is changed (`whereVariableIsKept`).
+    pub(crate) fn kept_under(&self) -> &'static str {
+        match self.scope {
+            RunbookVariableScope::Local => "the runbook's Settings \u{2192} Variables",
+            RunbookVariableScope::Global => "Runbooks \u{2192} Settings \u{2192} Global Variables",
+        }
     }
 }
 
@@ -1294,10 +1304,7 @@ pub fn get_http_step_ca_certificate_run_refusal(
     if let Some(reference) = variable {
         let pem = settings.ca_certificate.as_deref().unwrap_or("");
         let problem = get_ca_certificate_pem_problem(pem)?;
-        let where_kept = match reference.scope {
-            RunbookVariableScope::Local => "the runbook's Settings \u{2192} Variables",
-            RunbookVariableScope::Global => "Runbooks \u{2192} Settings \u{2192} Global Variables",
-        };
+        let where_kept = reference.kept_under();
         let var_label = format!("the variable \"{}\"", reference.name);
         return Some(match problem {
             CaCertificateProblem::NotACertificate | CaCertificateProblem::VariableAmongText => {
@@ -1476,43 +1483,28 @@ where
     Value::Object(out)
 }
 
-/// ECMAScript `encodeURIComponent` for URL-encoded secret redaction (`HttpStepVariables.ts`).
-fn encode_uri_component(text: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(text.len());
-    for byte in text.as_bytes() {
-        let keep = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if keep {
-            out.push(char::from(*byte));
-        } else {
-            out.push('%');
-            out.push(char::from(HEX[usize::from(byte >> 4)]));
-            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-        }
-    }
-    out
+/// `value` as the parser of URLs writes it, in a path and in a query.
+fn spellings_in_a_url(value: &str) -> impl Iterator<Item = String> + '_ {
+    ["http://h/", "http://h/?"]
+        .into_iter()
+        .filter_map(move |before| {
+            let url = Url::parse(&format!("{before}{value}")).ok()?;
+            url.as_str().strip_prefix(before).map(str::to_string)
+        })
 }
 
-/// Redacts every resolved secret value (both literal and `encodeURIComponent`-encoded) from an HTTP
-/// request step's recorded response or error message (`redactHttpStepSecrets`).
+/// `text`, which an HTTP request step records, with every secret value it was given hidden
+/// (`redactHttpStepSecrets`): as it is, as `encodeURIComponent` writes it, and as the step's own
+/// URL holds it, since a server's answer can quote the URL it was asked for (#16983).
 pub fn redact_http_step_secrets(text: &str, secret_values: &[String]) -> String {
-    if secret_values.is_empty() || text.is_empty() {
-        return text.to_string();
-    }
-    let mut forms = Vec::with_capacity(secret_values.len() * 2);
-    for value in secret_values {
-        if value.is_empty() {
-            continue;
-        }
-        forms.push(value.clone());
-        let encoded = encode_uri_component(value);
-        if encoded != *value {
-            forms.push(encoded);
-        }
-    }
+    let forms: Vec<String> = secret_values
+        .iter()
+        .filter(|value| !value.is_empty())
+        .flat_map(|value| {
+            [value.clone(), encode_uri_component(value)]
+                .into_iter()
+                .chain(spellings_in_a_url(value))
+        })
+        .collect();
     redact_secret_values(text, &forms)
 }

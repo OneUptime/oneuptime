@@ -4334,6 +4334,7 @@ dependencies = [
  "ou-mcp",
  "ou-model-hooks",
  "ou-monitor",
+ "ou-monitor-text",
  "ou-runbook",
  "ou-runtime",
  "ou-sandbox",
@@ -4454,6 +4455,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]
@@ -4927,6 +4929,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-markdown",
+ "ou-monitor-text",
  "ou-schema-ir",
  "ou-testkit",
  "ou-tz",

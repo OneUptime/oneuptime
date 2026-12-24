@@ -322,6 +322,11 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
+    /// What a project is called, which a gateway is told with the project's messages.
+    async fn project_name(&self, _project_id: &str) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
+
     async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError>;
 
     /// Writes the `TelegramLog` of a message `/telegram/send` was posted: its id, or `None` for

@@ -2542,6 +2542,78 @@ async fn inbound_emails_are_read_as_node_reads_them() -> TestResult {
     Ok(())
 }
 
+/// The traps a probe sends wait in the list of the device they came from, in the order they came
+/// (#17350): all of a batch, or none of it while the queue is away. A device that sends more than
+/// can wait loses its oldest, and the log says so.
+#[tokio::test]
+async fn the_traps_a_probe_sends_wait_in_the_list_of_their_sender() -> TestResult {
+    let (logged, _guard) = crate::logged::Logged::start();
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    edge_probe(&state);
+    let app = probe_ingest::router(state);
+    let trap = |address: &str, id: usize| json!({ "sourceIpAddress": address, "id": id });
+    let waiting = || -> Vec<(String, Vec<u64>)> {
+        let lists = jobs.lists_of("probe-snmp-trap-list").into_iter();
+        let ids = lists.map(|list| {
+            let traps = list.items.iter();
+            let ids = traps.filter_map(|item| item["snmpTrap"]["id"].as_u64());
+            (list.list, ids.collect())
+        });
+        ids.collect()
+    };
+    let batch = json!({ "snmpTraps": [
+        trap("192.0.2.1", 1), trap("192.0.2.2", 2), trap("192.0.2.1", 3),
+    ]});
+    jobs.set_fail_enqueue(true);
+    let (status, headers, _) =
+        send(&app, probe_post("/probe/snmp-trap/batch", batch.clone())?).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(headers.contains_key("retry-after"));
+    assert_eq!(waiting(), []);
+    jobs.set_fail_enqueue(false);
+
+    let single = json!({ "snmpTrap": trap("192.0.2.1", 4) });
+    for (uri, body, expected) in [
+        ("/probe/snmp-trap/batch", batch, json!({ "ingested": 3 })),
+        ("/probe/snmp-trap", single, json!({})),
+    ] {
+        let (status, _, answer) = send(&app, probe_post(uri, body)?).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&answer)?, expected);
+    }
+    assert_eq!(
+        waiting(),
+        [
+            ("p-1/192.0.2.1".to_string(), vec![1, 3, 4]),
+            ("p-1/192.0.2.2".to_string(), vec![2]),
+        ]
+    );
+    // One job for each list, however many traps wait in it.
+    let queued: Vec<Value> = jobs.snapshot().into_iter().map(|job| job.payload).collect();
+    assert_eq!(
+        queued,
+        [
+            json!({ "list": "p-1/192.0.2.1" }),
+            json!({ "list": "p-1/192.0.2.2" }),
+        ]
+    );
+
+    for batch in 0..51 {
+        let traps: Vec<Value> = (0..200)
+            .map(|at| trap("192.0.2.3", batch * 200 + at))
+            .collect();
+        let sent = probe_post("/probe/snmp-trap/batch", json!({ "snmpTraps": traps }))?;
+        assert_eq!(send(&app, sent).await?.0, StatusCode::OK);
+    }
+    assert_eq!(waiting()[2].1, (200..10_200).collect::<Vec<u64>>());
+    let dropped = logged.with(
+        "SNMP traps from 192.0.2.3 via probe p-1: more than 10000 are waiting to be processed, \
+         so the oldest 200 were dropped.",
+    );
+    assert_eq!(dropped.len(), 1, "{:?}", logged.with("dropped"));
+    Ok(())
+}
+
 /// A queue that is down: it can neither take a job nor tell its backlog.
 #[derive(Debug)]
 struct DownQueue;
@@ -2560,6 +2632,16 @@ impl ou_ingest::auth::JobEnqueuer for DownQueue {
         &self,
         _jobs: &[ou_jobs::EnqueueJob],
     ) -> Result<(), ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+    async fn push_to_lists(
+        &self,
+        _queue: &str,
+        _lists: &[ou_jobs::ListItems],
+        _most: u32,
+    ) -> Result<Vec<(String, u64)>, ou_ingest::auth::JobEnqueueError> {
         Err(ou_ingest::auth::JobEnqueueError::Unavailable(
             "down".to_string(),
         ))

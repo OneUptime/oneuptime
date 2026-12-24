@@ -20,8 +20,8 @@ use crate::criteria::{
 };
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::{
-    extra_check_on, is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
-    waits_for_window,
+    extra_check_on, is_check_of_trap, is_infrastructure_monitor_type, is_telemetry_monitor_type,
+    monitor_type, waits_for_window,
 };
 use crate::evaluation_summary::{
     MonitorEvaluationEvent, MonitorEvaluationSummary, MonitorEvaluationWindow,
@@ -748,9 +748,8 @@ struct Judged<'a> {
     /// True when multi-probe agreement agreed on primary criteria but did NOT
     /// reach agreement on status criteria (so current status is preserved).
     hold_status: bool,
-    /// True when this check is an asynchronous discrete event (such as an SNMP trap)
-    /// that can open records or set status when matched, but must NEVER auto-resolve
-    /// existing open records or revert the monitor to default status (`#14428` Finding 5).
+    /// Whether this is an SNMP trap and no poll: one that meets no criteria changes nothing, and
+    /// none resolves what a criteria opened that looks at polls (#14428).
     is_event: bool,
     /// Configured destination on the evaluated step (preserves secret placeholders in logs).
     configured_destination: Option<String>,

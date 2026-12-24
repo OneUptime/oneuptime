@@ -364,7 +364,7 @@ async fn an_ai_commands_output_is_stored_with_its_credentials_masked_whatever_it
             },
             version: Some("18.8.0".to_string()),
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
             diagnostic_log_lines: Vec::new(),

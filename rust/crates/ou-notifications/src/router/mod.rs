@@ -68,9 +68,9 @@ pub use admin_email::{
 };
 pub use alt_callbacks::{
     alt_provider_status_callback_url, is_valid_aws_sns_subscribe_url, map_aws_sms_status,
-    map_azure_call_event_status, map_azure_sms_status, map_plivo_call_status, map_plivo_sms_status,
-    map_sinch_dice_outcome, map_sinch_sms_status, map_sip_voice_gateway_outcome,
-    map_telnyx_call_status, map_telnyx_sms_status, map_vonage_call_status, map_vonage_sms_status,
+    map_azure_sms_status, map_plivo_call_status, map_plivo_sms_status, map_sinch_dice_outcome,
+    map_sinch_sms_status, map_sip_voice_gateway_outcome, map_telnyx_call_status,
+    map_telnyx_sms_status, map_vonage_call_status, map_vonage_sms_status,
     parse_custom_provider_config, parse_telephony_provider_kind,
     project_call_sms_config_to_alternative_config, provider_kind_db_name,
     verify_sinch_voice_callback_signature, verify_telnyx_webhook_signature,
@@ -281,10 +281,13 @@ pub struct NotificationRouterState {
     pub chat_ai: Option<Arc<dyn crate::chat_ai::ChatAiAnswerer>>,
     /// Installation product name shown in chat AI notices (defaults to `"OneUptime"`).
     pub product_name: Option<String>,
-    /// Optional shared cache for workspace conversation/answer project memory.
+    /// The cache the installation's servers share: which project a conversation is about, which
+    /// deliveries were taken, and what a call through Azure says once it is answered.
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// The messages Microsoft Teams delivered, each answered once.
     pub seen_teams_messages: SeenDeliveries,
+    /// The calls Azure said were answered, each spoken to once.
+    pub answered_azure_calls: SeenDeliveries,
     pub email_event_secrets: EmailEventSecrets,
     /// The events the email providers sent, each recorded once.
     pub seen_email_events: SeenDeliveries,
@@ -434,6 +437,7 @@ impl NotificationRouterState {
             product_name: None,
             cache: None,
             seen_teams_messages: SeenDeliveries::default(),
+            answered_azure_calls: SeenDeliveries::default(),
             email_event_secrets: EmailEventSecrets::default(),
             seen_email_events: SeenDeliveries::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
@@ -552,13 +556,15 @@ impl NotificationRouterState {
             self.server_products = Some(ServerProducts::from_env(service, &env, &mut warnings));
         }
         // The SMPP sessions it binds write their SMSCs' delivery receipts to the SMS log.
-        self.alternative_dispatcher = Arc::new(
-            (*self.alternative_dispatcher)
-                .clone()
-                .with_smpp_receipts(Arc::new(alt_callbacks::StoreSmppReceipts::new(Arc::clone(
-                    &data_store,
-                )))),
-        );
+        let mut dispatcher = (*self.alternative_dispatcher)
+            .clone()
+            .with_smpp_receipts(Arc::new(alt_callbacks::StoreSmppReceipts::new(Arc::clone(
+                &data_store,
+            ))));
+        if let Some(cache) = &self.cache {
+            dispatcher = dispatcher.with_cache(Arc::clone(cache));
+        }
+        self.alternative_dispatcher = Arc::new(dispatcher);
         self.data_store = Some(data_store);
         self.incoming_call_store = Some(incoming_store);
         self.keypad_handler = Some(keypad);

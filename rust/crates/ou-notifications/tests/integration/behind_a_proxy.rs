@@ -10,11 +10,13 @@ use ou_cache::LocalCacheBackend;
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::{
-    send_signed_webhook, send_unified_push, AlternativeProviderConfig,
+    project_call_sms_config_to_alternative_config, send_signed_webhook, send_unified_push,
     AlternativeTelephonyDispatcher, PushEndpointOutcome, SmtpOAuthConfig, SmtpOAuthGrant,
-    SmtpOAuthService, TelephonyProviderKind, UnifiedPushDeviceKeys, UnifiedPushSubscription,
+    SmtpOAuthService, UnifiedPushDeviceKeys, UnifiedPushSubscription,
 };
 use serde_json::json;
+
+use crate::telephony_support::project_config;
 
 type TestResult = Result<(), TestError>;
 
@@ -76,13 +78,10 @@ async fn a_push_message_through_unified_push_goes_through_the_proxy() -> TestRes
 #[tokio::test]
 async fn a_text_through_a_project_s_own_provider_goes_through_the_proxy() -> TestResult {
     if is_behind_a_proxy() {
-        let provider = AlternativeProviderConfig {
-            kind: TelephonyProviderKind::Telnyx,
-            base_url: "http://localhost:8090".to_owned(),
-            api_key: "key".to_owned(),
-            from: "+15550000000".to_owned(),
-            ..AlternativeProviderConfig::default()
-        };
+        let settings = json!({ "url": "http://localhost:8090/send" });
+        let saved = project_config("HTTP Template", settings, &json!({}));
+        let provider =
+            project_call_sms_config_to_alternative_config(&saved).ok_or("no provider")?;
         let _ = AlternativeTelephonyDispatcher::new()
             .with_ssrf_policy(allowing_localhost())
             .dispatch(&provider, "+15551112222", "Checkout is down", false)
@@ -94,7 +93,7 @@ async fn a_text_through_a_project_s_own_provider_goes_through_the_proxy() -> Tes
         "",
     )
     .await?;
-    assert_eq!(asked, ["POST http://localhost:8090/v2/messages"]);
+    assert_eq!(asked, ["POST http://localhost:8090/send"]);
     Ok(())
 }
 

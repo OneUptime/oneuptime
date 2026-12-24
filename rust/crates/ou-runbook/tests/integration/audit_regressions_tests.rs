@@ -426,6 +426,7 @@ async fn http_step_executor_parses_dashboard_headers_json() -> TestResult {
             ..SsrfPolicy::default()
         },
         fixed_ips: None,
+        ..DefaultWorkerStepExecutor::default()
     };
     let result = executor.execute_http_step(&step).await;
     assert!(result.success, "expected HTTP step success: {result:?}");
@@ -507,7 +508,7 @@ async fn gzip_ingest_body_inflation_across_runner_and_ai_agent_routes() -> TestR
         capabilities: RunnerCapabilitySet::default(),
         version: None,
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
         diagnostic_log_lines: Vec::new(),
@@ -1345,7 +1346,7 @@ async fn pg_rotated_webhook_secret_and_agent_keys_return_500_on_db_error() -> Te
         },
         version: None,
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Disconnected,
         last_alive: None,
         diagnostic_log_lines: Vec::new(),

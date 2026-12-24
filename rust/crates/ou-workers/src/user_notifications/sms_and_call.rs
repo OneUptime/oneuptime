@@ -1,19 +1,18 @@
 //! SMS and voice-call delivery, telephony provider dispatch, and SmsLog/CallLog persistence.
 
 use chrono::Utc;
-use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch, DeliveryProvider};
+use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_notifications::delivery_reports::with_provider_config;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials};
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
 use ou_notifications::project_messaging::{
-    check_project_channel_gate_with_notice, deduct_project_messaging_balance, CannotSend,
-    ChannelGateOutcome, PaidMessagingChannel,
+    check_project_channel_gate_with_notice, deduct_project_messaging_balance, project_name,
+    CannotSend, ChannelGateOutcome, PaidMessagingChannel,
 };
 use ou_notifications::router::alt_callbacks::{
-    alt_provider_status_callback_url, project_call_sms_config_to_alternative_config,
-    provider_kind_db_name,
+    project_call_sms_config_to_alternative_config, provider_kind_db_name,
 };
 use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
 use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED, MESSAGE_NOT_LOGGED};
@@ -23,8 +22,8 @@ use ou_notifications::sending_health::{
 };
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use ou_notifications::voice_sms::{
-    build_call_and_sms_gateway_payload, AlternativeCallGather, CallAndSmsGatewayClient,
-    CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
+    AlternativeProviderConfig, MessageAbout, OutgoingMessage, TelephonyProviderKind, TwilioClient,
+    TwimlStep,
 };
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
@@ -87,6 +86,26 @@ pub(super) struct CallLogEntry<'a> {
     pub(super) provider_type: Option<&'a str>,
     pub(super) provider_call_id: Option<&'a str>,
     pub(super) attempts: i32,
+}
+
+/// The settings an SMS goes out on, or a call when `is_call`, when they are of a provider other
+/// than Twilio: the project's own, else the server's.
+fn other_provider(
+    project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
+    server_cfg: Option<&ServerTelephonyConfig>,
+    is_call: bool,
+) -> Option<AlternativeProviderConfig> {
+    match (project_cfg, server_cfg) {
+        (Some((config, _)), _) => project_call_sms_config_to_alternative_config(config),
+        (None, Some(server)) if is_call => server.call_alt_provider.clone(),
+        (None, server) => server?.sms_alt_provider.clone(),
+    }
+}
+
+/// The log reports about a message name it by, with the token that lets them in.
+fn log_of(id: Option<Uuid>, callback_token: &str) -> Option<(String, &str)> {
+    let id = id.filter(|id| !id.is_nil())?;
+    Some((id.to_string(), callback_token))
 }
 
 impl ChannelDispatcher {
@@ -157,7 +176,7 @@ impl ChannelDispatcher {
         // Pre-insert `SmsLog` in `'Sending'` with a random callback token.
         let callback_token = Uuid::new_v4().simple().to_string();
         let (provider_type_label, from_number) =
-            self.resolve_sms_provider_label(&project_cfg, server_cfg.as_ref());
+            self.resolve_sms_provider_label(&project_cfg, server_cfg.as_ref(), to_number);
 
         let log_id = self
             .insert_sms_log(
@@ -332,11 +351,20 @@ impl ChannelDispatcher {
         }
     }
 
+    /// The provider an SMS to `to_number` goes out through and the number it comes from, as its
+    /// log names them.
     pub(super) fn resolve_sms_provider_label(
         &self,
         project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
         server_cfg: Option<&ServerTelephonyConfig>,
+        to_number: &str,
     ) -> (String, Option<String>) {
+        if let Some(other) = other_provider(project_cfg, server_cfg, false) {
+            return (
+                provider_kind_db_name(other.kind).to_string(),
+                other.sender_for_log(to_number, false),
+            );
+        }
         if let Some((cfg, sms_from)) = project_cfg {
             (
                 cfg.provider_type
@@ -345,14 +373,7 @@ impl ChannelDispatcher {
                 sms_from.clone(),
             )
         } else if let Some(sc) = server_cfg {
-            if let Some(ref alt) = sc.sms_alt_provider {
-                (
-                    provider_kind_db_name(alt.kind).to_string(),
-                    (!alt.from.is_empty()).then(|| alt.from.clone()),
-                )
-            } else if sc.gateway.is_some() {
-                ("CallAndSmsGateway".to_string(), None)
-            } else if let Some((_, _, from)) = sc.twilio_credentials(false) {
+            if let Some((_, _, from)) = sc.twilio_credentials(false) {
                 ("Twilio".to_string(), Some(from))
             } else if let Some((_, _, _, ref sms_from)) = self.global_twilio {
                 ("Twilio".to_string(), Some(sms_from.clone()))
@@ -363,6 +384,59 @@ impl ChannelDispatcher {
             ("Twilio".to_string(), Some(sms_from.clone()))
         } else {
             ("Twilio".to_string(), None)
+        }
+    }
+
+    /// Sends `text` through a provider other than Twilio, or calls `to` and says it, and answers
+    /// with the ID the provider gave it.
+    async fn send_through_other(
+        &self,
+        other: AlternativeProviderConfig,
+        to: &str,
+        text: &str,
+        message: OutgoingMessage<'_>,
+        about: &NotificationAbout,
+        delivery: &mut DeliveryDispatch,
+    ) -> Result<String, String> {
+        delivery.set_provider(other.kind.delivery_provider());
+        let is_call = message.is_call;
+        let about = self.told_about(other.kind, about).await;
+        let provider = other.for_message(OutgoingMessage {
+            public_url: &self.public_base_url,
+            about,
+            ..message
+        });
+        self.alternative_dispatcher
+            .dispatch(&provider, to, text, is_call)
+            .await
+            .map(|taken| {
+                taken
+                    .external_id
+                    .unwrap_or_else(|| format!("http-{}", taken.status_code))
+            })
+            .map_err(|error| failed_with(delivery, &error))
+    }
+
+    /// What a gateway is told a message is about.
+    async fn told_about(
+        &self,
+        provider: TelephonyProviderKind,
+        about: &NotificationAbout,
+    ) -> MessageAbout {
+        let project = match about.project_id.filter(|_| provider.is_told_about()) {
+            Some(id) => {
+                let name = project_name(&self.pool, id).await.unwrap_or_else(|error| {
+                    tracing::warn!(project_id = %id, %error, "a gateway is not told the project's name");
+                    None
+                });
+                Some((id.to_string(), name.unwrap_or_default()))
+            }
+            None => None,
+        };
+        MessageAbout {
+            project,
+            is_sensitive: about.is_sensitive,
+            links: about.page_links.clone(),
         }
     }
 
@@ -387,32 +461,19 @@ impl ChannelDispatcher {
             .twilio_sms_status_callback_url(log_id, callback_token)
             .map(|url| with_provider_config(&url, has_custom_provider));
 
+        if let Some(other) = other_provider(project_cfg, server_cfg, false) {
+            let message = OutgoingMessage {
+                is_call: false,
+                log: log_of(log_id, callback_token),
+                ..OutgoingMessage::default()
+            };
+            return self
+                .send_through_other(other, to_number, sms_text, message, about, delivery)
+                .await;
+        }
+
         if let Some((cfg, sms_from)) = project_cfg {
-            if let Some(mut alt_cfg) = project_call_sms_config_to_alternative_config(cfg, false) {
-                delivery.set_provider(alt_cfg.kind.delivery_provider());
-                alt_cfg.is_sensitive = about.is_sensitive;
-                if alt_cfg.status_callback_url.is_none() {
-                    if let Some(lid) = log_id.filter(|id| !id.is_nil()) {
-                        alt_cfg.status_callback_url = alt_provider_status_callback_url(
-                            &self.public_base_url,
-                            alt_cfg.kind,
-                            &lid.to_string(),
-                            callback_token,
-                            false,
-                        )
-                        .map(|url| with_provider_config(&url, true));
-                    }
-                }
-                // On the project's own account: what its provider reports later is counted on it.
-                self.alternative_dispatcher
-                    .dispatch_on(&alt_cfg, to_number, sms_text, false, true)
-                    .await
-                    .map(|r| {
-                        r.external_id
-                            .unwrap_or_else(|| format!("http-{}", r.status_code))
-                    })
-                    .map_err(|e| failed_with(delivery, &e))
-            } else if let (Some(sid), Some(tok), Some(from)) = (
+            if let (Some(sid), Some(tok), Some(from)) = (
                 cfg.twilio_account_sid.as_ref(),
                 cfg.twilio_auth_token.as_ref(),
                 sms_from.as_ref(),
@@ -432,62 +493,7 @@ impl ChannelDispatcher {
                 Err("Project SMS provider configuration is incomplete.".to_string())
             }
         } else if let Some(sc) = server_cfg {
-            if let Some(mut alt_cfg) = sc.sms_alt_provider.clone() {
-                delivery.set_provider(alt_cfg.kind.delivery_provider());
-                alt_cfg.is_sensitive = about.is_sensitive;
-                if alt_cfg.status_callback_url.is_none() {
-                    if let Some(lid) = log_id.filter(|id| !id.is_nil()) {
-                        alt_cfg.status_callback_url = alt_provider_status_callback_url(
-                            &self.public_base_url,
-                            alt_cfg.kind,
-                            &lid.to_string(),
-                            callback_token,
-                            false,
-                        );
-                    }
-                }
-                self.alternative_dispatcher
-                    .dispatch(&alt_cfg, to_number, sms_text, false)
-                    .await
-                    .map(|r| {
-                        r.external_id
-                            .unwrap_or_else(|| format!("http-{}", r.status_code))
-                    })
-                    .map_err(|e| failed_with(delivery, &e))
-            } else if let Some((url, secret)) = sc.gateway_config() {
-                delivery.set_provider(DeliveryProvider::SmsAndCallGateway);
-                let gw = CallAndSmsGatewayClient::new(url, secret);
-                let gw_cb = self.gateway_status_callback_url("sms", log_id, callback_token);
-                let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
-                    event: CallAndSmsGatewayEvent::Sms,
-                    id: log_id
-                        .filter(|id| !id.is_nil())
-                        .unwrap_or_else(Uuid::new_v4)
-                        .to_string(),
-                    sent_at: Utc::now(),
-                    to: Some(to_number.to_owned()),
-                    message: sms_text.to_owned(),
-                    is_sensitive: about.is_sensitive,
-                    project: about.project_id.map(|p| (p.to_string(), String::new())),
-                    actions: None,
-                    in_language: None,
-                    status_callback_url: gw_cb,
-                });
-                let out = gw.send(CallAndSmsGatewayEvent::Sms, &payload).await;
-                if !out.delivered {
-                    // The gateway's HTTP status (`of(Http, errorCode)`).
-                    delivery.set_failure_reason(out.status_code.and_then(reason::of_http_status));
-                }
-                if out.delivered {
-                    Ok(format!("gateway-http-{}", out.status_code.unwrap_or(200)))
-                } else {
-                    Err(if out.message.trim().is_empty() {
-                        "Call and SMS gateway rejected SMS.".to_owned()
-                    } else {
-                        out.message
-                    })
-                }
-            } else if let Some((sid, tok, from)) = sc.twilio_credentials(false) {
+            if let Some((sid, tok, from)) = sc.twilio_credentials(false) {
                 let client = TwilioClient::new(sid, tok, from, self.twilio_base_url.clone());
                 delivery.set_provider(DeliveryProvider::Twilio);
                 client
@@ -840,7 +846,7 @@ impl ChannelDispatcher {
 
         let callback_token = Uuid::new_v4().simple().to_string();
         let (provider_type_label, from_number) =
-            self.resolve_call_provider_label(&project_cfg, server_cfg.as_ref());
+            self.resolve_call_provider_label(&project_cfg, server_cfg.as_ref(), to_number);
 
         // Pre-insert CallLog in 'Calling' state so status/AMD/answer callback URLs
         // carry the real CallLog UUID + statusCallbackToken (#14109, #14455).
@@ -1039,11 +1045,19 @@ impl ChannelDispatcher {
         }
     }
 
+    /// The same for a call.
     pub(super) fn resolve_call_provider_label(
         &self,
         project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
         server_cfg: Option<&ServerTelephonyConfig>,
+        to_number: &str,
     ) -> (String, Option<String>) {
+        if let Some(other) = other_provider(project_cfg, server_cfg, true) {
+            return (
+                provider_kind_db_name(other.kind).to_string(),
+                other.sender_for_log(to_number, true),
+            );
+        }
         if let Some((cfg, _)) = project_cfg {
             (
                 cfg.provider_type
@@ -1052,14 +1066,7 @@ impl ChannelDispatcher {
                 cfg.twilio_primary_phone_number.clone(),
             )
         } else if let Some(sc) = server_cfg {
-            if let Some(ref alt) = sc.call_alt_provider {
-                (
-                    provider_kind_db_name(alt.kind).to_string(),
-                    (!alt.from.is_empty()).then(|| alt.from.clone()),
-                )
-            } else if sc.gateway.is_some() {
-                ("CallAndSmsGateway".to_string(), None)
-            } else if let Some((_, _, from)) = sc.twilio_credentials(true) {
+            if let Some((_, _, from)) = sc.twilio_credentials(true) {
                 ("Twilio".to_string(), Some(from))
             } else if let Some((_, _, ref primary, _)) = self.global_twilio {
                 ("Twilio".to_string(), Some(primary.clone()))
@@ -1098,51 +1105,21 @@ impl ChannelDispatcher {
             .map(|url| with_provider_config(&url, has_custom_provider));
         let twilio_amd = self.twilio_call_amd_callback_url(call_log_id, callback_token, about);
 
+        if let Some(other) = other_provider(project_cfg, server_cfg, true) {
+            let message = OutgoingMessage {
+                is_call: true,
+                log: log_of(call_log_id, callback_token),
+                steps,
+                language,
+                ..OutgoingMessage::default()
+            };
+            return self
+                .send_through_other(other, to_number, plain_message, message, about, delivery)
+                .await;
+        }
+
         if let Some((cfg, _)) = project_cfg {
-            if let Some(mut alt_cfg) = project_call_sms_config_to_alternative_config(cfg, true) {
-                delivery.set_provider(alt_cfg.kind.delivery_provider());
-                alt_cfg.is_sensitive = about.is_sensitive;
-                if let Some(lid) = call_log_id.filter(|id| !id.is_nil()) {
-                    let lid_str = lid.to_string();
-                    if alt_cfg.status_callback_url.is_none() {
-                        alt_cfg.status_callback_url = alt_provider_status_callback_url(
-                            &self.public_base_url,
-                            alt_cfg.kind,
-                            &lid_str,
-                            callback_token,
-                            true,
-                        )
-                        .map(|url| with_provider_config(&url, true));
-                    }
-                    if alt_cfg.kind == TelephonyProviderKind::Plivo && alt_cfg.answer_url.is_none()
-                    {
-                        alt_cfg.answer_url = Some(format!(
-                            "{}/notification/call/plivo-answer/{lid_str}/{callback_token}",
-                            self.public_base_url.trim_end_matches('/')
-                        ));
-                    }
-                    if alt_cfg.kind == TelephonyProviderKind::SipVoiceGateway {
-                        alt_cfg.call_id = Some(lid_str);
-                    }
-                }
-                if alt_cfg.voice.is_none() {
-                    alt_cfg.voice = voice.map(str::to_owned);
-                }
-                if alt_cfg.locale.is_none() && !language.trim().is_empty() {
-                    alt_cfg.locale = Some(language.to_owned());
-                }
-                if alt_cfg.dtmf_gather.is_none() {
-                    alt_cfg.dtmf_gather = extract_dtmf_gather(steps);
-                }
-                self.alternative_dispatcher
-                    .dispatch(&alt_cfg, to_number, plain_message, true)
-                    .await
-                    .map(|r| {
-                        r.external_id
-                            .unwrap_or_else(|| format!("http-{}", r.status_code))
-                    })
-                    .map_err(|e| failed_with(delivery, &e))
-            } else if let (Some(sid), Some(tok), Some(from)) = (
+            if let (Some(sid), Some(tok), Some(from)) = (
                 cfg.twilio_account_sid.as_ref(),
                 cfg.twilio_auth_token.as_ref(),
                 cfg.twilio_primary_phone_number.as_ref(),
@@ -1170,82 +1147,7 @@ impl ChannelDispatcher {
                 Err("Project call provider configuration is incomplete.".to_string())
             }
         } else if let Some(sc) = server_cfg {
-            if let Some(mut alt_cfg) = sc.call_alt_provider.clone() {
-                delivery.set_provider(alt_cfg.kind.delivery_provider());
-                alt_cfg.is_sensitive = about.is_sensitive;
-                if let Some(lid) = call_log_id.filter(|id| !id.is_nil()) {
-                    let lid_str = lid.to_string();
-                    if alt_cfg.status_callback_url.is_none() {
-                        alt_cfg.status_callback_url = alt_provider_status_callback_url(
-                            &self.public_base_url,
-                            alt_cfg.kind,
-                            &lid_str,
-                            callback_token,
-                            true,
-                        );
-                    }
-                    if alt_cfg.kind == TelephonyProviderKind::Plivo && alt_cfg.answer_url.is_none()
-                    {
-                        alt_cfg.answer_url = Some(format!(
-                            "{}/notification/call/plivo-answer/{lid_str}/{callback_token}",
-                            self.public_base_url.trim_end_matches('/')
-                        ));
-                    }
-                    if alt_cfg.kind == TelephonyProviderKind::SipVoiceGateway {
-                        alt_cfg.call_id = Some(lid_str);
-                    }
-                }
-                if alt_cfg.voice.is_none() {
-                    alt_cfg.voice = voice.map(str::to_owned);
-                }
-                if alt_cfg.locale.is_none() && !language.trim().is_empty() {
-                    alt_cfg.locale = Some(language.to_owned());
-                }
-                if alt_cfg.dtmf_gather.is_none() {
-                    alt_cfg.dtmf_gather = extract_dtmf_gather(steps);
-                }
-                self.alternative_dispatcher
-                    .dispatch(&alt_cfg, to_number, plain_message, true)
-                    .await
-                    .map(|r| {
-                        r.external_id
-                            .unwrap_or_else(|| format!("http-{}", r.status_code))
-                    })
-                    .map_err(|e| failed_with(delivery, &e))
-            } else if let Some((url, secret)) = sc.gateway_config() {
-                delivery.set_provider(DeliveryProvider::SmsAndCallGateway);
-                let gw = CallAndSmsGatewayClient::new(url, secret);
-                let gw_cb = self.gateway_status_callback_url("call", call_log_id, callback_token);
-                let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
-                    event: CallAndSmsGatewayEvent::Call,
-                    id: call_log_id
-                        .filter(|id| !id.is_nil())
-                        .unwrap_or_else(Uuid::new_v4)
-                        .to_string(),
-                    sent_at: Utc::now(),
-                    to: Some(to_number.to_owned()),
-                    message: plain_message.to_owned(),
-                    is_sensitive: about.is_sensitive,
-                    project: about.project_id.map(|p| (p.to_string(), String::new())),
-                    actions: None,
-                    in_language: None,
-                    status_callback_url: gw_cb,
-                });
-                let out = gw.send(CallAndSmsGatewayEvent::Call, &payload).await;
-                if !out.delivered {
-                    // The gateway's HTTP status (`of(Http, errorCode)`).
-                    delivery.set_failure_reason(out.status_code.and_then(reason::of_http_status));
-                }
-                if out.delivered {
-                    Ok(format!("gateway-http-{}", out.status_code.unwrap_or(200)))
-                } else {
-                    Err(if out.message.trim().is_empty() {
-                        "Call and SMS gateway rejected call.".to_owned()
-                    } else {
-                        out.message
-                    })
-                }
-            } else if let Some((sid, tok, from)) = sc.twilio_credentials(true) {
+            if let Some((sid, tok, from)) = sc.twilio_credentials(true) {
                 let client = TwilioClient::new(sid, tok, from, self.twilio_base_url.clone());
                 let effective_voice =
                     voice.or_else(|| sc.twilio.as_ref().and_then(|t| t.call_voice.as_deref()));
@@ -1535,75 +1437,5 @@ impl ChannelDispatcher {
         .execute(&self.pool)
         .await?;
         Ok(id)
-    }
-}
-
-/// Extracts the first interactive keypad `<Gather>` step from a voice call script into
-/// [`AlternativeCallGather`] for non-Twilio voice providers (`A4-T3-16`).
-pub(super) fn extract_dtmf_gather(steps: &[TwimlStep]) -> Option<AlternativeCallGather> {
-    steps.iter().find_map(|step| match step {
-        TwimlStep::Gather {
-            action_url,
-            num_digits,
-            timeout_seconds,
-            intro_message,
-            no_input_message,
-        } if *num_digits > 0 => Some(AlternativeCallGather {
-            num_digits: *num_digits,
-            timeout_seconds: *timeout_seconds,
-            action_url: (!action_url.trim().is_empty()).then(|| action_url.clone()),
-            intro_message: (!intro_message.trim().is_empty()).then(|| intro_message.clone()),
-            no_input_message: no_input_message.clone(),
-        }),
-        _ => None,
-    })
-}
-
-#[cfg(test)]
-mod dtmf_gather_tests {
-    use super::*;
-
-    #[test]
-    fn extract_dtmf_gather_maps_gather_step_and_ignores_non_gather_or_zero_digits(
-    ) -> Result<(), &'static str> {
-        assert!(extract_dtmf_gather(&[TwimlStep::Say {
-            message: "Hello".into(),
-        }])
-        .is_none());
-
-        assert!(extract_dtmf_gather(&[TwimlStep::Gather {
-            action_url: "https://example.com/gather".into(),
-            num_digits: 0,
-            timeout_seconds: 10,
-            intro_message: "Press 1".into(),
-            no_input_message: None,
-        }])
-        .is_none());
-
-        let gather = extract_dtmf_gather(&[
-            TwimlStep::Say {
-                message: "Alert".into(),
-            },
-            TwimlStep::Gather {
-                action_url: "https://example.com/gather".into(),
-                num_digits: 1,
-                timeout_seconds: 15,
-                intro_message: "Press 1 to acknowledge".into(),
-                no_input_message: Some("Goodbye".into()),
-            },
-        ])
-        .ok_or("expected AlternativeCallGather")?;
-        assert_eq!(gather.num_digits, 1);
-        assert_eq!(gather.timeout_seconds, 15);
-        assert_eq!(
-            gather.action_url.as_deref(),
-            Some("https://example.com/gather")
-        );
-        assert_eq!(
-            gather.intro_message.as_deref(),
-            Some("Press 1 to acknowledge")
-        );
-        assert_eq!(gather.no_input_message.as_deref(), Some("Goodbye"));
-        Ok(())
     }
 }

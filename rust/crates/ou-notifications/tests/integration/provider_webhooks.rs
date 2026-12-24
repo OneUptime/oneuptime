@@ -127,7 +127,12 @@ impl Webhook {
                     .iter()
                     .map(|(name, values)| format!("{name}{}", values.concat()))
                     .collect();
-                let signature = hmac_sha256(secret, &format!("{url}.{posted}.nonce-1"));
+                let before = match (posted.is_empty(), url.contains('?')) {
+                    (true, _) => "",
+                    (false, true) => ".",
+                    (false, false) => "?",
+                };
+                let signature = hmac_sha256(secret, &format!("{url}{before}{posted}.nonce-1"));
                 vec![
                     ("x-plivo-signature-v3", STANDARD.encode(signature)),
                     ("x-plivo-signature-v3-nonce", "nonce-1".to_owned()),

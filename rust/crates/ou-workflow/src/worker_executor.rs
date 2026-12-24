@@ -12,7 +12,9 @@ use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::Value;
 
-use crate::engine::{admit_workflow_run, EnqueuedWorkflowRun, TimeoutJobsSweeper, WorkflowEngine};
+use crate::engine::{
+    admit_workflow_run, EnqueuedWorkflowRun, RunJob, TimeoutJobsSweeper, WorkflowEngine,
+};
 use crate::run_queue::WORKFLOW_RUN_JOB_NAME;
 use crate::scheduler::{WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME};
 use crate::types::{
@@ -100,16 +102,7 @@ impl WorkflowJobExecutor {
     /// Parses either a `WorkerRuntime` job envelope (`{ jobName: "Workflow:Run", data: { ... } }`)
     /// or a bare [`ExecuteWorkflowRequest`] JSON payload into an [`ExecuteWorkflowRequest`].
     pub fn parse_job_payload(payload: &Value) -> Result<ExecuteWorkflowRequest, HandlerError> {
-        let is_envelope = payload.get("jobName").is_some()
-            || (payload.get("workflowId").is_none() && payload.get("workflow_id").is_none());
-        let inner = if is_envelope {
-            payload
-                .get("data")
-                .filter(|v| v.is_object())
-                .unwrap_or(payload)
-        } else {
-            payload
-        };
+        let inner = job_data(payload);
 
         // Try direct serde deserialization first (handles full ExecuteWorkflowRequest shapes).
         if let Ok(req) = serde_json::from_value::<ExecuteWorkflowRequest>(inner.clone()) {
@@ -259,7 +252,18 @@ impl WorkflowJobExecutor {
                 return Ok(format!("workflow {} did not run: {why}", req.workflow_id));
             }
         }
-        let log = self.engine.execute(req).await.map_err(|err| match err {
+        let job = RunJob {
+            is_resume: job_data(&ctx.payload)
+                .get("isResume")
+                .and_then(Value::as_bool),
+            was_cut_off: ctx
+                .payload
+                .get("stalledCounter")
+                .and_then(Value::as_u64)
+                .is_some_and(|stalls| stalls > 0),
+        };
+        let ran = self.engine.execute_job(req, job).await;
+        let log = ran.map_err(|err| match err {
             WorkflowError::Timeout(msg) => HandlerError::Timeout(msg),
             other => HandlerError::Failed(other.to_string()),
         })?;
@@ -268,6 +272,17 @@ impl WorkflowJobExecutor {
             log.workflow_id, log.id, log.workflow_status
         ))
     }
+}
+
+/// What a job on the `Workflow` queue carries for its run: the `data` of its envelope, or the
+/// whole payload of one without an envelope.
+fn job_data(payload: &Value) -> &Value {
+    let is_envelope = payload.get("jobName").is_some()
+        || (payload.get("workflowId").is_none() && payload.get("workflow_id").is_none());
+    payload
+        .get("data")
+        .filter(|data| is_envelope && data.is_object())
+        .unwrap_or(payload)
 }
 
 #[async_trait]
@@ -399,6 +414,7 @@ mod tests {
             request: req.clone(),
             delay_ms: 0,
             idempotency_key: None,
+            is_resume: false,
         });
         assert_eq!(enq.payload["jobName"], WORKFLOW_RUN_JOB_NAME);
         let parsed_wrapped =

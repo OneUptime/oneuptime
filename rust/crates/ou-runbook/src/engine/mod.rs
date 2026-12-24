@@ -19,9 +19,12 @@ use crate::variables::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_http_kit::egress::check_address;
 use ou_http_kit::{
-    CertificateCheck, HttpClientError, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions,
+    outbound_user_agent, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
+    StepCaVariable, StepCertificateCheck, StepRequest, TlsOptions,
 };
 use ou_runtime::app_metrics::automation;
 use parking_lot::RwLock;

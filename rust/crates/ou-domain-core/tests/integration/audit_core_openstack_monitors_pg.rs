@@ -2776,6 +2776,98 @@ async fn monitors_templates_and_criteria_replaced_cover_pg_sync_link_unlink_and_
     Ok(())
 }
 
+/// A template names a cluster; the monitors that take its steps are tied to their own project's
+/// (#17367). A synced monitor held no id, and read nothing once somebody renamed the cluster.
+#[tokio::test]
+async fn a_monitor_synced_from_a_template_is_tied_to_the_cluster_that_names() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let user_id = insert_user(&pool, "tie-owner@acme.test", "Tie Owner").await?;
+    let project = insert_project(&pool, "Clusters").await?;
+    let status: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" ("version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1, true) RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let cluster = async |name: &str| {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO "ProxmoxCluster" ("version", "projectId", "name", "slug")
+               VALUES (1, $1, $2, $2) RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+    };
+    let (first, second) = (cluster("pve-1").await?, cluster("pve-2").await?);
+    let steps = |watched: Value| {
+        json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": [{
+            "_type": "MonitorStep", "value": {
+                "id": "step-1", "proxmoxMonitor": watched,
+                "monitorCriteria": {"_type": "MonitorCriteria", "value": {
+                    "monitorCriteriaInstanceArray": [],
+                }},
+            },
+        }]}})
+    };
+    let template: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplate" ("version", "projectId", "templateName", "slug", "monitorType", "monitorSteps")
+           VALUES (1, $1, 'Cluster', 'cluster', 'Proxmox', $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(steps(json!({"clusterIdentifier": "PVE-2"})))
+    .fetch_one(&pool)
+    .await?;
+    let monitor: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
+           VALUES (1, $1, 'Rack 1', 'rack-1', 'Proxmox', $2, $3) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(status)
+    .bind(steps(json!({"clusterIdentifier": "pve-1", "resourceId": first})))
+    .fetch_one(&pool)
+    .await?;
+
+    let (auth, token) = setup_auth(user_id, project)?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let config = CoreDomainConfig {
+        encryption_secret: ENC_SECRET.to_string(),
+        ..CoreDomainConfig::default()
+    };
+    let state = CoreDomainState::with_in_memory_providers(config, auth, store);
+    let app = build_router(Arc::new(state));
+    let tenant = project.to_string();
+    for (route, body) in [
+        (
+            format!("link-monitor/{monitor}"),
+            json!({"applyTemplateSettings": true}),
+        ),
+        (format!("sync-to-monitor/{monitor}"), json!({})),
+        ("sync-to-linked-monitors".to_string(), json!({})),
+    ] {
+        let uri = format!("/monitor-template/{template}/{route}");
+        let answer = req_json(&app, Method::POST, &uri, &token, Some(&tenant), Some(body));
+        let (code, answer) = answer.await?;
+        assert_eq!(code, StatusCode::OK, "{route}: {answer}");
+        let stored: Value = sqlx::query_scalar(
+            r#"SELECT "monitorSteps" #> '{value,monitorStepsInstanceArray,0,value,proxmoxMonitor}'
+               FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .fetch_one(&pool)
+        .await?;
+        let tied = json!({"clusterIdentifier": "PVE-2", "resourceId": second});
+        assert_eq!(stored, tied, "{route}");
+        // Renamed, it is still the one the monitor was tied to.
+        sqlx::query(r#"UPDATE "ProxmoxCluster" SET "name" = 'pve-two' WHERE "_id" = $1"#)
+            .bind(second)
+            .execute(&pool)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Regression test for `#16384` (`R2-T2-07`):
 /// 1. Custom post-resolved states (e.g. "Closed" with `order > Resolved.order` and
 ///    `isResolvedState = false`) must NOT be re-resolved backwards into `Resolved`.

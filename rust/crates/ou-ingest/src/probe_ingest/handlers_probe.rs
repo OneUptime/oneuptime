@@ -343,12 +343,8 @@ pub(super) async fn probe_snmp_trap(
             "This probe sent an SNMP trap with nothing in it.",
         ));
     }
-    Ok(enqueue_or_503(
-        &state,
-        "probe-snmp-trap",
-        json!({ "probeId": probe.id, "snmpTrap": data["snmpTrap"] }),
-    )
-    .await)
+    queue_snmp_traps(&state, &probe.id, [&data["snmpTrap"]]).await?;
+    Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
 pub(super) async fn probe_snmp_trap_batch(
@@ -370,16 +366,30 @@ pub(super) async fn probe_snmp_trap_batch(
             format!("Batch may contain at most {MAX_PROBE_BATCH_ITEMS} SNMP traps."),
         ));
     }
-    let jobs: Vec<EnqueueJob> = items
-        .iter()
-        .map(|item| {
-            EnqueueJob::new(
-                "probe-snmp-trap",
-                json!({ "probeId": probe.id, "snmpTrap": item }),
-            )
-        })
-        .collect();
-    Ok(enqueue_batch_or_503(&state, &jobs).await)
+    queue_snmp_traps(&state, &probe.id, items).await?;
+    let answer = json!({ "result": "processing", "accepted": items.len() });
+    Ok((StatusCode::OK, Json(answer)).into_response())
+}
+
+/// Puts a probe's SNMP traps at the end of their senders' lists, where they wait to be judged one
+/// after the other, all of them or none.
+async fn queue_snmp_traps(
+    state: &ProbeIngestState,
+    probe_id: &str,
+    traps: impl IntoIterator<Item = &Value>,
+) -> Result<(), Response> {
+    let lists = snmp_trap_queue::traps_by_sender(probe_id, traps);
+    let dropped = state
+        .job_enqueuer
+        .push_to_lists(
+            snmp_trap_queue::SNMP_TRAP_LISTS_QUEUE,
+            &lists,
+            snmp_trap_queue::MAX_WAITING_TRAPS_PER_SENDER,
+        )
+        .await
+        .map_err(|_| queue_unavailable_503())?;
+    snmp_trap_queue::say_dropped_traps(&dropped);
+    Ok(())
 }
 
 pub(super) async fn probe_monitor_test_ingest(

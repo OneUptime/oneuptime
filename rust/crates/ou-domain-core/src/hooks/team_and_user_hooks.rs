@@ -1,6 +1,9 @@
 //! TeamHooks, TeamPermissionHooks, and MonitorTemplateHooks.
 
 use super::*;
+use ou_model_hooks::saved_monitor_steps::{
+    complete_steps_of_new_template, complete_steps_of_templates,
+};
 use ou_wire::LIMIT_MAX;
 
 /// `Team` hooks (Node's `TeamService`):
@@ -770,7 +773,8 @@ impl ModelHooks for TeamPermissionHooks {
 }
 
 /// `MonitorTemplate` hooks validating per-step `doNotSyncFields` against the template's
-/// `monitorType` on create and update (`MonitorTemplateService.validateSyncFields`).
+/// `monitorType` on create and update (`MonitorTemplateService.validateSyncFields`), and
+/// completing its steps as a monitor's are.
 #[derive(Debug, Clone, Default)]
 pub struct MonitorTemplateHooks;
 
@@ -778,13 +782,14 @@ pub struct MonitorTemplateHooks;
 impl ModelHooks for MonitorTemplateHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let monitor_type = create_by.data.get("monitorType").and_then(Value::as_str);
         let monitor_steps = create_by.data.get("monitorSteps");
         validate_monitor_steps_sync_fields(monitor_steps, monitor_type)
             .map_err(|err| DbError::BadData(err.to_string()))?;
+        complete_steps_of_new_template(ctx.service, &mut create_by).await?;
         Ok(OnCreate::new(create_by))
     }
 
@@ -803,6 +808,7 @@ impl ModelHooks for MonitorTemplateHooks {
             ("_id".to_string(), Value::Bool(true)),
             ("monitorSteps".to_string(), Value::Bool(true)),
             ("monitorType".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
         ]
         .into_iter()
         .collect();
@@ -824,6 +830,7 @@ impl ModelHooks for MonitorTemplateHooks {
             validate_monitor_steps_sync_fields(effective_steps, effective_type)
                 .map_err(|err| DbError::BadData(err.to_string()))?;
         }
+        complete_steps_of_templates(ctx.service, &mut update_by, &templates).await?;
         Ok(OnUpdate::new(update_by))
     }
 

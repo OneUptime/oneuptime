@@ -16,7 +16,7 @@ use ou_monitor::ingest_jobs::{IngestError, IngestJob};
 use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
-use ou_monitor::snmp_trap_routing::process_snmp_trap;
+use ou_monitor::snmp_trap_queue::WaitingSnmpTraps;
 use ou_monitor::telemetry_monitor::{IncomingEmailIngestJob, ServerMonitorIngestJob};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
@@ -101,9 +101,10 @@ pub(super) struct MonitorRawIngestConsumers {
     pub(super) incoming_email_job: Arc<IncomingEmailIngestJob>,
 }
 
-/// Registers all 6 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
-/// `server-monitor-ingest`, `incoming-email`, `probe-monitor-test`, `probe-snmp-trap`,
-/// `probe-network-device-poll`, and `probe-network-device-poll-batch` (`#14020`, `#14428`).
+/// Registers all 7 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
+/// `server-monitor-ingest`, `incoming-email`, `probe-monitor-test`, `probe-snmp-trap-list`,
+/// `probe-snmp-trap`, `probe-network-device-poll`, and `probe-network-device-poll-batch`
+/// (`#14020`, `#14428`).
 pub(super) fn register_monitor_raw_ingest_consumers(
     runtime: &WorkerRuntime,
     consumers: MonitorRawIngestConsumers,
@@ -146,17 +147,8 @@ pub(super) fn register_monitor_raw_ingest_consumers(
         "probe-monitor-test",
     );
 
-    let snmp_trap_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeSnmpTrapConsumer {
-        pool: pool.clone(),
-        clickhouse: clickhouse.clone(),
-        evaluator: evaluator.clone(),
-    });
-    dict.register_handler("probe-snmp-trap", timeout_ms, snmp_trap_handler);
-    runtime.also_work_raw_queue(
-        "probe-snmp-trap",
-        QueueName::MonitorIngest,
-        "probe-snmp-trap",
-    );
+    WaitingSnmpTraps::new(pool.clone(), Some(clickhouse.clone()), evaluator.clone())
+        .register(runtime);
 
     let device_poll_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeNetworkDevicePollConsumer {
         pool: pool.clone(),
@@ -228,46 +220,6 @@ impl WorkerJobHandler for RawIncomingEmailConsumer {
         if let Err(IngestError::Retry(error)) = self.inner.apply(&data).await {
             return Err(HandlerError::Failed(error));
         }
-        Ok(())
-    }
-}
-
-struct ProbeSnmpTrapConsumer {
-    pool: PgPool,
-    clickhouse: ClickHouseClient,
-    evaluator: PgMonitorEvaluator,
-}
-
-impl std::fmt::Debug for ProbeSnmpTrapConsumer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProbeSnmpTrapConsumer")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl WorkerJobHandler for ProbeSnmpTrapConsumer {
-    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
-        let body = ctx.payload.get("data").unwrap_or(&ctx.payload);
-        let Some(probe_id) = body
-            .get("probeId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
-            return Ok(());
-        };
-        let Some(trap) = body.get("snmpTrap").filter(|v| v.is_object()) else {
-            return Ok(());
-        };
-        process_snmp_trap(
-            &self.pool,
-            Some(&self.clickhouse),
-            &self.evaluator,
-            probe_id,
-            trap.clone(),
-        )
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
         Ok(())
     }
 }
@@ -381,6 +333,7 @@ pub async fn requeue_waiting_workflows_on_boot(
             "data": {
                 "workflowId": workflow_id.to_string(),
                 "workflowLogId": log_id.to_string(),
+                "isResume": true,
             }
         });
         let mut job = EnqueueJob::new(QueueName::Workflow.as_str(), payload);
@@ -728,23 +681,7 @@ mod tests {
                 .await?;
         assert!(!in_queue);
 
-        // 5. ProbeSnmpTrapConsumer & ProbeNetworkDevicePollConsumer (single & batch)
-        let snmp_consumer = ProbeSnmpTrapConsumer {
-            pool: pool.clone(),
-            clickhouse: ds.clickhouse.clone(),
-            evaluator: evaluator.clone(),
-        };
-        assert!(format!("{snmp_consumer:?}").contains("ProbeSnmpTrapConsumer"));
-        snmp_consumer.run(live_ctx.clone()).await?;
-        snmp_consumer
-            .run(WorkerJobContext::new(
-                "probe-snmp-trap",
-                QueueName::MonitorIngest,
-                json!({ "probeId": probe_id.to_string(), "snmpTrap": { "sourceIp": "10.0.0.1", "oid": "1.3.6.1.6.3.1.1.5.3" } }),
-                JobDeadline::with_timeout(Duration::from_secs(10)),
-            ))
-            .await?;
-
+        // 5. ProbeNetworkDevicePollConsumer (single & batch)
         let poll_single = ProbeNetworkDevicePollConsumer {
             pool: pool.clone(),
             clickhouse: ds.clickhouse.clone(),

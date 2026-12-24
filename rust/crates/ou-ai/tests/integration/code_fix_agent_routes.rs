@@ -24,7 +24,7 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Debug, Default)]
-struct RecordingLlm {
+pub(crate) struct RecordingLlm {
     seen_tools: Mutex<Vec<Vec<String>>>,
 }
 
@@ -65,7 +65,7 @@ impl LlmCompletionBackend for RecordingLlm {
     }
 }
 
-fn default_provider() -> LLMProviderConfig {
+pub(crate) fn default_provider() -> LLMProviderConfig {
     LLMProviderConfig {
         llm_type: LlmType::OpenAI,
         api_key: Some("test-key".to_string()),
@@ -77,7 +77,7 @@ fn default_provider() -> LLMProviderConfig {
     }
 }
 
-async fn post_json(
+pub(crate) async fn post_json(
     app: &axum::Router,
     uri: &str,
     body: Value,

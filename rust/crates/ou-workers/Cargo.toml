@@ -64,6 +64,8 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # An outbound proxy, and tests run again in a child process behind it.
 ou-http-kit = { workspace = true, features = ["testing"] }
+# A stand-in for the providers of SMS and calls.
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 ou-testkit.workspace = true
 # The certificates the served-certificate job reads are made as its tests run,
 # and served by a TLS server of the test's own.

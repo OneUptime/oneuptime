@@ -8,17 +8,15 @@
 
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use uuid::Uuid;
 
-use crate::router::alt_callbacks::{
-    parse_secrets_object, provider_kind_db_name, provider_kind_of, read_json_number, read_json_str,
-};
+use crate::router::alt_callbacks::{provider_kind_db_name, provider_kind_of};
 use crate::router::stores::{call_sms_config_of, pg_string_field, ProjectCallSmsConfigRecord};
 use crate::twilio_numbers::TwilioUse;
 use crate::voice_sms::{
-    AvailableNumberSearch, AvailablePhoneNumber, OwnedPhoneNumber, PurchasedPhoneNumber,
-    TelephonyError, TelephonyProviderKind, TwilioClient,
+    AvailableNumberSearch, AvailablePhoneNumber, OwnedPhoneNumber, ProviderSettings,
+    PurchasedPhoneNumber, TelephonyError, TelephonyProviderKind, TwilioClient,
 };
 
 mod cloud_api;
@@ -111,38 +109,6 @@ impl NumberAccount {
                     | TelephonyProviderKind::Plivo
                     | TelephonyProviderKind::SipVoiceGateway
             )
-    }
-}
-
-/// The settings and the secrets a configuration keeps for a provider that is not Twilio.
-struct ProviderSettings {
-    settings: Map<String, Value>,
-    secrets: Map<String, Value>,
-}
-
-impl ProviderSettings {
-    fn of(config: &ProjectCallSmsConfigRecord) -> Self {
-        Self {
-            settings: config
-                .provider_config
-                .as_ref()
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default(),
-            secrets: parse_secrets_object(config.provider_secrets.as_deref()),
-        }
-    }
-
-    fn setting(&self, name: &str) -> Option<String> {
-        read_json_str(&self.settings, &[name])
-    }
-
-    fn number(&self, name: &str) -> Option<f64> {
-        read_json_number(&self.settings, name)
-    }
-
-    fn secret(&self, name: &str) -> Option<String> {
-        read_json_str(&self.secrets, &[name])
     }
 }
 

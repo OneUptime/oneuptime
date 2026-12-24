@@ -360,25 +360,6 @@ impl MonitorRecords {
         Ok(pass.resolution)
     }
 
-    /// Reads open records of `kind` without resolving anything (used for event-only checks
-    /// such as SNMP traps where deduplication applies but non-matching traps must never resolve
-    /// existing incidents or alerts).
-    pub async fn load_open_without_resolving(
-        &self,
-        kind: RecordKind,
-        project_id: Uuid,
-        monitor_id: Uuid,
-    ) -> Result<Resolution, RecordsError> {
-        let states = self.project_states(kind, project_id).await?;
-        let open = self
-            .open_records(kind, monitor_id, &states.unresolved)
-            .await?;
-        Ok(Resolution {
-            resolved: Vec::new(),
-            open,
-        })
-    }
-
     /// Per-series auto-resolution (`#14430` Server `*` disks, `#14431` grouped Metrics/Infra/Logs/Traces):
     /// resolves open records whose `(createdCriteriaId, seriesFingerprint)` is no longer breaching
     /// (or, when `explicit_resolved_only` is `Some`, ONLY those explicitly listed as resolved),

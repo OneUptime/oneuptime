@@ -1850,6 +1850,104 @@ async fn monitor_template_hooks_reject_unsupported_do_not_sync_fields() -> TestR
     Ok(())
 }
 
+/// A template's steps are completed as a monitor's are: every monitor made or synced from it
+/// takes them, ids and all (#17369).
+#[tokio::test]
+async fn a_monitor_templates_steps_are_completed_as_a_monitors_are() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let status = json!({
+        "projectId": PROJECT, "name": "Operational", "slug": "operational", "color": "#2ab57d",
+        "priority": 1, "isOperationalState": true,
+    });
+    let root = InteractionProps::root_no_hooks();
+    create(&svc, "MonitorStatus", status, &root).await??;
+    let status_id: Uuid = sqlx::query_scalar(r#"SELECT "_id" FROM "MonitorStatus""#)
+        .fetch_one(&pool)
+        .await?;
+
+    let steps = |day: &str| {
+        let at = |time: &str| json!({"_type": "DateTime", "value": time});
+        let hours = json!({"_type": "RestrictionTimes", "value": {
+            "restrictionType": "Weekly", "dayRestrictionTimes": null,
+            "weeklyRestrictionTimes": [{
+                "startDay": day, "endDay": day,
+                "startTime": at("2026-01-07T07:00:00.000Z"),
+                "endTime": at("2026-01-07T17:00:00.000Z"),
+            }],
+        }});
+        json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": [{
+            "_type": "MonitorStep", "value": {
+                "metricMonitor": {
+                    "rollingTime": "Past 5 Minutes",
+                    "metricViewConfig": {"formulaConfigs": [], "queryConfigs": [{
+                        "metricQueryData": {"filterData": {
+                            "metricName": "azure_incomingmessages_total",
+                            "attributes": {"azuremonitor.resource_id":
+                                "/subscriptions/s1/resourceGroups/shop/providers/Microsoft.EventHub/namespaces/orders"},
+                        }},
+                    }]},
+                },
+                "monitorCriteria": {"_type": "MonitorCriteria", "value": {
+                    "monitorCriteriaInstanceArray": [{
+                        "_type": "MonitorCriteriaInstance", "value": {
+                            "name": "No orders", "filterCondition": "All",
+                            "filters": [{"checkOn": "Metric Value", "filterType": "Less Than", "value": 1}],
+                            "incidents": [], "alerts": [],
+                            "activeHours": hours, "activeHoursTimezone": "Europe/Oslo",
+                        },
+                    }],
+                }},
+            },
+        }]}})
+    };
+    let template = |day: &str| {
+        json!({
+            "projectId": PROJECT, "templateName": "Orders", "monitorType": "Metrics",
+            "monitorSteps": steps(day),
+        })
+    };
+    let is_refused = |written: Result<u64, DbError>| {
+        matches!(written, Err(DbError::BadData(why)) if why.starts_with(
+            "The active hours of criteria \"No orders\" were not saved. activeHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T07:00:00.000Z, a Wednesday in Europe/Oslo"
+        ))
+    };
+    let owner = owner(ADA);
+    let made = create(&svc, "MonitorTemplate", template("Monday"), &owner).await?;
+    assert!(is_refused(made.map(|()| 0)));
+    create(&svc, "MonitorTemplate", template("Wednesday"), &owner).await??;
+    let stored = async || {
+        sqlx::query_as::<_, (Uuid, Value)>(r#"SELECT "_id", "monitorSteps" FROM "MonitorTemplate""#)
+            .fetch_one(&pool)
+            .await
+    };
+    let (id, made) = stored().await?;
+    let id = id.to_string();
+    let step = &made["value"]["monitorStepsInstanceArray"][0]["value"];
+    let criteria = &step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"];
+    for id in [&step["id"], &criteria["id"]] {
+        assert!(
+            id.as_str().is_some_and(|id| Uuid::parse_str(id).is_ok()),
+            "{made}"
+        );
+    }
+    assert_eq!(made["value"]["defaultMonitorStatusId"], json!(status_id));
+    let query = &step["metricMonitor"]["metricViewConfig"]["queryConfigs"][0]["metricQueryData"];
+    assert_eq!(query["filterData"]["aggegationType"], json!("Sum"));
+
+    // Sent again as they were written, they keep their ids.
+    let again = json!({"monitorSteps": steps("Wednesday")});
+    update(&svc, "MonitorTemplate", &id, again, &owner).await??;
+    assert_eq!(stored().await?.1, made);
+    let wrong = json!({"monitorSteps": steps("Monday")});
+    let written = update(&svc, "MonitorTemplate", &id, wrong.clone(), &owner).await?;
+    assert!(is_refused(written));
+    // One it holds since before is not judged again.
+    update(&svc, "MonitorTemplate", &id, wrong.clone(), &root).await??;
+    update(&svc, "MonitorTemplate", &id, wrong, &owner).await??;
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RecordedSubscribe {
     project_id: String,

@@ -21,14 +21,11 @@ use crate::email_templates::EmailEnvelope;
 /// The category (`RollupCategory`'s stored value) an email of a
 /// `UserNotificationSetting.eventType` rolls up in, from Node's table.
 pub use crate::rollup_category::rollup_category_for_event;
-use crate::router::alt_callbacks::{
-    parse_telephony_provider_kind, project_call_sms_config_to_alternative_config,
-};
-use crate::router::stores::ProjectCallSmsConfigRecord;
+use crate::router::alt_callbacks::{parse_telephony_provider_kind, provider_kind_db_name};
 use crate::tzif::to_local_wall_clock;
 use crate::voice_sms::{
-    write_code_for_call, AlternativeProviderConfig, CallAndSmsGatewayClient, TelephonyProviderKind,
-    TwilioClient, TwimlStep,
+    parse_secrets_object, write_code_for_call, AlternativeProviderConfig, CallAndSmsGatewayClient,
+    ProviderOwner, ProviderSettings, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
@@ -182,6 +179,15 @@ impl ServerTelephonyConfig {
         Some((gw.url.clone(), gw.secret.clone()))
     }
 
+    /// Finds the provider of the SMS and of the calls, where the environment names none.
+    fn add_channel_providers(&mut self, sms: &ChannelColumns, call: &ChannelColumns) {
+        let gateway = self.gateway.as_ref();
+        let sms_provider = channel_provider(sms, call, gateway, false);
+        let call_provider = channel_provider(call, sms, gateway, true);
+        self.sms_alt_provider = self.sms_alt_provider.take().or(sms_provider);
+        self.call_alt_provider = self.call_alt_provider.take().or(call_provider);
+    }
+
     /// What the webhooks of `kind` about the messages this server sends on its own account (its
     /// calls, when `is_call`) are checked with. None when that channel is another provider's, or
     /// has no such secret.
@@ -216,28 +222,84 @@ fn parse_env_alt_provider(
     provider_key: &str,
     config_json_key: &str,
     secrets_json_key: &str,
+) -> Option<AlternativeProviderConfig> {
+    let kind = parse_telephony_provider_kind(&non_empty_env(get_env, provider_key)?)?;
+    let object = |name| parse_secrets_object(non_empty_env(get_env, name).as_deref());
+    let saved = ProviderSettings::new(object(config_json_key), object(secrets_json_key));
+    AlternativeProviderConfig::from_saved(kind, ProviderOwner::Server, saved)
+}
+
+/// What `GlobalConfig` has for the server's SMS, or for its calls.
+struct ChannelColumns {
+    /// The provider chosen for them.
+    provider: Option<String>,
+    settings: Map<String, Value>,
+    secrets: Map<String, Value>,
+}
+
+impl ChannelColumns {
+    fn new(provider: Option<String>, settings: Option<&Value>, secrets: Option<&str>) -> Self {
+        Self {
+            provider,
+            settings: settings
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+            secrets: parse_secrets_object(secrets),
+        }
+    }
+
+    /// The provider chosen, when it is one that can do it.
+    fn chosen(&self, is_call: bool) -> Option<TelephonyProviderKind> {
+        parse_telephony_provider_kind(self.provider.as_deref()?).filter(|kind| kind.can(is_call))
+    }
+}
+
+/// What is saved for `kind`. The dashboard saves it under the provider's name, so that what was
+/// typed for another one is there when an admin goes back to it (Node `extractProviderBucket`).
+fn saved_for(kind: TelephonyProviderKind, saved: &Map<String, Value>) -> Map<String, Value> {
+    if let Some(Value::Object(own)) = saved.get(provider_kind_db_name(kind)) {
+        return own.clone();
+    }
+    if saved.values().all(Value::is_object) {
+        // Others' alone.
+        return Map::new();
+    }
+    saved.clone()
+}
+
+/// The provider that sends the SMS, or makes the calls, of `channel`, unless it is Twilio (Node
+/// `CallAndSmsProviderResolver.getGlobalProviderSettings`). What `channel` has no settings or no
+/// secrets for is taken from the `other` one: who uses a provider for both types them once.
+fn channel_provider(
+    channel: &ChannelColumns,
+    other: &ChannelColumns,
+    gateway: Option<&ServerGatewayConfig>,
     is_call: bool,
 ) -> Option<AlternativeProviderConfig> {
-    let raw_kind = non_empty_env(get_env, provider_key)?;
-    let kind = parse_telephony_provider_kind(&raw_kind)?;
-    if kind == TelephonyProviderKind::Twilio {
-        return None;
-    }
-    let cfg_val: Option<Value> = non_empty_env(get_env, config_json_key)
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-    let secrets_str = non_empty_env(get_env, secrets_json_key);
-    let rec = ProjectCallSmsConfigRecord {
-        id: GLOBAL_CONFIG_ID.to_string(),
-        project_id: GLOBAL_CONFIG_ID.to_string(),
-        provider_type: Some(raw_kind),
-        twilio_account_sid: None,
-        twilio_auth_token: None,
-        twilio_primary_phone_number: None,
-        twilio_call_voice: non_empty_env(get_env, "GLOBAL_TWILIO_CALL_VOICE"),
-        provider_config: cfg_val,
-        provider_secrets: secrets_str,
+    let Some(kind) = channel.chosen(is_call) else {
+        return gateway.map(gateway_to_alt_config);
     };
-    project_call_sms_config_to_alternative_config(&rec, is_call)
+    let first_filled = |own, others| {
+        let own = saved_for(kind, own);
+        if own.is_empty() {
+            saved_for(kind, others)
+        } else {
+            own
+        }
+    };
+    let saved = ProviderSettings::new(
+        first_filled(&channel.settings, &other.settings),
+        first_filled(&channel.secrets, &other.secrets),
+    );
+    let config = AlternativeProviderConfig::from_saved(kind, ProviderOwner::Server, saved)?;
+    match gateway {
+        // Set up before there was a provider for each channel.
+        Some(gateway) if kind == TelephonyProviderKind::Gateway && config.base_url.is_empty() => {
+            Some(gateway_to_alt_config(gateway))
+        }
+        _ => Some(config),
+    }
 }
 
 fn pg_row_str(row: &PgRow, col: &str) -> Option<String> {
@@ -324,49 +386,17 @@ pub(crate) async fn read_server_telephony_config(
         }
     }
 
-    if cfg.sms_alt_provider.is_none() {
-        if let Some(sms_prov) = pg_row_str(&row, "smsProvider") {
-            let rec = ProjectCallSmsConfigRecord {
-                id: GLOBAL_CONFIG_ID.to_string(),
-                project_id: GLOBAL_CONFIG_ID.to_string(),
-                provider_type: Some(sms_prov),
-                twilio_account_sid: None,
-                twilio_auth_token: None,
-                twilio_primary_phone_number: None,
-                twilio_call_voice: pg_row_str(&row, "twilioCallVoice"),
-                provider_config: row
-                    .get("smsProviderConfig")
-                    .cloned()
-                    .filter(|v| !v.is_null()),
-                provider_secrets: pg_row_str(&row, "smsProviderSecrets"),
-            };
-            cfg.sms_alt_provider = project_call_sms_config_to_alternative_config(&rec, false);
-        } else if let Some(ref gw) = cfg.gateway {
-            cfg.sms_alt_provider = Some(gateway_to_alt_config(gw));
-        }
-    }
-
-    if cfg.call_alt_provider.is_none() {
-        if let Some(call_prov) = pg_row_str(&row, "callProvider") {
-            let rec = ProjectCallSmsConfigRecord {
-                id: GLOBAL_CONFIG_ID.to_string(),
-                project_id: GLOBAL_CONFIG_ID.to_string(),
-                provider_type: Some(call_prov),
-                twilio_account_sid: None,
-                twilio_auth_token: None,
-                twilio_primary_phone_number: None,
-                twilio_call_voice: pg_row_str(&row, "twilioCallVoice"),
-                provider_config: row
-                    .get("callProviderConfig")
-                    .cloned()
-                    .filter(|v| !v.is_null()),
-                provider_secrets: pg_row_str(&row, "callProviderSecrets"),
-            };
-            cfg.call_alt_provider = project_call_sms_config_to_alternative_config(&rec, true);
-        } else if let Some(ref gw) = cfg.gateway {
-            cfg.call_alt_provider = Some(gateway_to_alt_config(gw));
-        }
-    }
+    let channel = |provider: &str, settings: &str, secrets: &str| {
+        ChannelColumns::new(
+            pg_row_str(&row, provider),
+            row.get(settings),
+            pg_row_str(&row, secrets).as_deref(),
+        )
+    };
+    cfg.add_channel_providers(
+        &channel("smsProvider", "smsProviderConfig", "smsProviderSecrets"),
+        &channel("callProvider", "callProviderConfig", "callProviderSecrets"),
+    );
 
     cfg.whatsapp = ServerWhatsAppConfig {
         access_token: pg_row_str(&row, "metaWhatsAppAccessToken"),
@@ -463,49 +493,18 @@ where
         }
     }
 
-    if cfg.sms_alt_provider.is_none() {
-        if let Some(sms_prov) = str_col("smsProvider") {
-            let rec = ProjectCallSmsConfigRecord {
-                id: GLOBAL_CONFIG_ID.to_string(),
-                project_id: GLOBAL_CONFIG_ID.to_string(),
-                provider_type: Some(sms_prov),
-                twilio_account_sid: None,
-                twilio_auth_token: None,
-                twilio_primary_phone_number: None,
-                twilio_call_voice: str_col("twilioCallVoice"),
-                provider_config: row
-                    .try_get::<Option<Value>, _>("smsProviderConfig")
-                    .ok()
-                    .flatten(),
-                provider_secrets: dec_col("smsProviderSecrets"),
-            };
-            cfg.sms_alt_provider = project_call_sms_config_to_alternative_config(&rec, false);
-        } else if let Some(ref gw) = cfg.gateway {
-            cfg.sms_alt_provider = Some(gateway_to_alt_config(gw));
-        }
-    }
-
-    if cfg.call_alt_provider.is_none() {
-        if let Some(call_prov) = str_col("callProvider") {
-            let rec = ProjectCallSmsConfigRecord {
-                id: GLOBAL_CONFIG_ID.to_string(),
-                project_id: GLOBAL_CONFIG_ID.to_string(),
-                provider_type: Some(call_prov),
-                twilio_account_sid: None,
-                twilio_auth_token: None,
-                twilio_primary_phone_number: None,
-                twilio_call_voice: str_col("twilioCallVoice"),
-                provider_config: row
-                    .try_get::<Option<Value>, _>("callProviderConfig")
-                    .ok()
-                    .flatten(),
-                provider_secrets: dec_col("callProviderSecrets"),
-            };
-            cfg.call_alt_provider = project_call_sms_config_to_alternative_config(&rec, true);
-        } else if let Some(ref gw) = cfg.gateway {
-            cfg.call_alt_provider = Some(gateway_to_alt_config(gw));
-        }
-    }
+    let channel = |provider: &str, settings: &str, secrets: &str| {
+        let settings: Option<Value> = row.try_get(settings).ok().flatten();
+        ChannelColumns::new(
+            str_col(provider),
+            settings.as_ref(),
+            dec_col(secrets).as_deref(),
+        )
+    };
+    cfg.add_channel_providers(
+        &channel("smsProvider", "smsProviderConfig", "smsProviderSecrets"),
+        &channel("callProvider", "callProviderConfig", "callProviderSecrets"),
+    );
 
     cfg.whatsapp = ServerWhatsAppConfig {
         access_token: dec_col("metaWhatsAppAccessToken"),
@@ -554,14 +553,12 @@ fn load_env_telephony_portion(get_env: &dyn Fn(&str) -> Option<String>) -> Serve
         "GLOBAL_SMS_PROVIDER",
         "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
         "GLOBAL_SMS_PROVIDER_SECRETS_JSON",
-        false,
     );
     cfg.call_alt_provider = parse_env_alt_provider(
         get_env,
         "GLOBAL_CALL_PROVIDER",
         "GLOBAL_CALL_PROVIDER_CONFIG_JSON",
         "GLOBAL_CALL_PROVIDER_SECRETS_JSON",
-        true,
     );
 
     if let Some(ref sms) = cfg.sms_alt_provider {
@@ -597,15 +594,6 @@ fn gateway_to_alt_config(gw: &ServerGatewayConfig) -> AlternativeProviderConfig 
         kind: TelephonyProviderKind::Gateway,
         base_url: gw.url.clone(),
         api_key: gw.secret.clone(),
-        api_secret: None,
-        from: String::new(),
-        region_or_plan: None,
-        body_template: None,
-        status_callback_url: None,
-        answer_url: None,
-        voice: None,
-        locale: None,
-        use_tls: gw.url.starts_with("https://"),
         ..AlternativeProviderConfig::default()
     }
 }
