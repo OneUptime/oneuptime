@@ -284,6 +284,9 @@ pub(crate) struct Mailbox {
     /// While it is set, the mail service takes no message and answers this.
     refusal: Arc<Mutex<Option<Refusal>>>,
     refused: Arc<AtomicUsize>,
+    /// Whose emails alone it does not take, by the part of the address before the "@", and what
+    /// it answers.
+    refused_people: Arc<Mutex<HashMap<String, Refusal>>>,
 }
 
 /// What a mail service says when it does not take a message.
@@ -320,6 +323,18 @@ impl Mailbox {
     /// How many messages it refused.
     pub(crate) fn refused(&self) -> usize {
         self.refused.load(Ordering::SeqCst)
+    }
+
+    /// Has the mail service refuse the emails to `person` with `refusal`, or take them again.
+    pub(crate) fn refuse_to(&self, person: &str, refusal: Option<fn() -> EmailError>) {
+        let mut refused = self.refused_people.lock();
+        refused.remove(person);
+        refused.extend(refusal.map(|refusal| (person.to_string(), refusal)));
+    }
+
+    fn refusal_to(&self, address: &str) -> Option<fn() -> EmailError> {
+        let person = address.split('@').next()?;
+        self.refused_people.lock().get(person).copied()
     }
 
     /// What the emails to `person` say.
@@ -361,6 +376,9 @@ impl MailTransport for Post {
         let refusal = *self.0.refusal.lock();
         if let Some(refusal) = refusal {
             self.0.refused.fetch_add(1, Ordering::SeqCst);
+            return Err(refusal());
+        }
+        if let Some(refusal) = self.0.refusal_to(&message.to) {
             return Err(refusal());
         }
         self.0.sent.lock().push(message.clone());

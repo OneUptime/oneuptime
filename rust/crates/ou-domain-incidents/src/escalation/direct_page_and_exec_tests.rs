@@ -642,9 +642,10 @@ async fn execution_engine_covers_undelivered_level_fallback_empty_level_and_give
             .advance_from_undelivered(
                 &log.id,
                 &NotDeliveredLevel {
-                    rule_id: r1.clone(),
-                    wait_ends_at: now + Duration::minutes(10),
+                    place: log.place(),
+                    is_escalated: false,
                 },
+                None,
             )
             .await;
         let _ = cache;
