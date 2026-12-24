@@ -14,7 +14,7 @@ use crate::messaging_push::{
 use crate::project_messaging::PaidMessagingChannel;
 use crate::router::stores::NewWebhookLog;
 use crate::rules::js_number;
-use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
+use crate::sending_health::ServerSendingChannel;
 use crate::slack::{build_slack_blocks, SlackBlockInput};
 use crate::smtp_egress::SystemResolver;
 use crate::teams::TeamsCardButton;
@@ -24,6 +24,7 @@ use crate::webhook_target::allowed_webhook_target;
 use crate::whatsapp_store::{
     build_whatsapp_status_message, WhatsAppSentRecord, WhatsAppStatusTransition,
 };
+use crate::whose_failure::{went_out, FailedSend};
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -553,27 +554,18 @@ pub(super) async fn handle_telegram_test(
         parse_mode: Some("HTML".to_owned()),
         disable_web_page_preview: Some(true),
     };
-    match client.send(&bot_token, &msg).await {
-        Ok(_) => {
-            if let Some(store) = &state.data_store {
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::success(
-                        ServerSendingChannel::Telegram,
-                    ))
-                    .await;
-            }
-            (StatusCode::OK, Json(json!({}))).into_response()
-        }
+    let sent = client.send(&bot_token, &msg).await;
+    if let Some(store) = &state.data_store {
+        let channel = ServerSendingChannel::Telegram;
+        let outcome = match &sent {
+            Ok(_) => went_out(channel, &msg.to),
+            Err(error) => FailedSend::of_telegram(error).outcome(channel, &msg.to),
+        };
+        let _ = store.record_server_sending_health(&outcome).await;
+    }
+    match sent {
+        Ok(_) => (StatusCode::OK, Json(json!({}))).into_response(),
         Err(e) => {
-            if let Some(store) = &state.data_store {
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::failure(
-                        ServerSendingChannel::Telegram,
-                        e.to_string(),
-                        None,
-                    ))
-                    .await;
-            }
             // The test is there to find out why nothing arrives.
             let why = match &e {
                 MessagingError::Provider { message, .. } => message.as_str(),
