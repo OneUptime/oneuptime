@@ -839,7 +839,7 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
     assert!(
         rollback_tool
             .execute(&obj(
-                json!({ "changeId": change_direct.to_string(), "rationale": "Revert" })
+                json!({ "changeId": change_direct.to_string(), "reason": "Revert" })
             ))
             .await
             .success
@@ -1405,11 +1405,16 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
     let bad_cid = list_tk
         .roll_back_change(&obj(json!({ "changeId": "not-a-uuid" })))
         .await;
-    assert!(!bad_cid.success && bad_cid.text.contains("Invalid changeId"));
+    assert!(
+        !bad_cid.success
+            && bad_cid
+                .text
+                .contains("changeId must be the id of a recorded change")
+    );
     let no_ch = list_tk
         .roll_back_change(&obj(json!({ "changeId": Uuid::new_v4().to_string() })))
         .await;
-    assert!(!no_ch.success && no_ch.text.contains("not available"));
+    assert!(!no_ch.success && no_ch.text.contains("keeps no recorded changes"));
 
     responder_handle.abort();
     Ok(())
