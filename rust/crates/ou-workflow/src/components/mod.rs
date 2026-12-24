@@ -30,6 +30,8 @@ pub use in_memory_store::InMemoryBaseModelStore;
 
 /// Maximum response size for HTTP/API workflow components (`10 MiB`).
 pub const API_COMPONENT_MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
+/// How much text a step may make of its settings, in MB.
+pub(crate) const MAX_MADE_MB: usize = 256;
 /// Default `ForEach` item cap (`100`).
 pub const FOREACH_DEFAULT_MAX_ITEMS: usize = 100;
 /// Hard `ForEach` item cap (`1,000`).

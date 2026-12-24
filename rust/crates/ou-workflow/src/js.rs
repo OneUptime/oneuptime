@@ -10,6 +10,7 @@
 //! [`json_stringify`] writes them sorted where `JSON.stringify` keeps the
 //! order they arrived in.
 
+use ou_config::{TextRoom, TextTooLong};
 use serde_json::Value;
 
 /// ECMAScript WhiteSpace or LineTerminator: what `trim()` removes and `\s`
@@ -260,6 +261,26 @@ pub(crate) fn to_text(value: Option<&Value>) -> String {
         Some(value @ (Value::Bool(_) | Value::Number(_))) => value_to_string(value),
         Some(value) => json_stringify(value),
     }
+}
+
+/// The [`to_text`] of each item, `delimiter` between them.
+///
+/// # Errors
+/// When there is no `room` for all of it.
+pub(crate) fn join_texts(
+    items: &[Value],
+    delimiter: &str,
+    room: &TextRoom,
+) -> Result<String, TextTooLong> {
+    let mut joined = String::new();
+    for (index, item) in items.iter().enumerate() {
+        let text = to_text(Some(item));
+        let between = if index > 0 { delimiter } else { "" };
+        room.take(between.len() + text.len())?;
+        joined.push_str(between);
+        joined.push_str(&text);
+    }
+    Ok(joined)
 }
 
 /// `unescapeDelimiter` of Node's steps: `\n`, `\r` and `\t` written out

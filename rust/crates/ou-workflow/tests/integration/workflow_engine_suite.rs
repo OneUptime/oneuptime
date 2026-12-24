@@ -1629,6 +1629,37 @@ async fn a_run_stops_at_the_step_whose_values_it_has_no_room_for() -> TestResult
 }
 
 #[tokio::test]
+async fn a_step_does_not_run_when_its_settings_come_to_too_much() -> TestResult {
+    let named = "{{local.components.t.returnValues.text}}";
+    let log_step =
+        |id: &str, times: usize| node(id, "log", json!({ "value": named.repeat(times) }));
+    let (mut engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            log_step("a", 3),
+            log_step("b", 4),
+        ],
+        vec![edge("t", "out", "a"), edge("a", "out", "b")],
+    )]);
+    engine.config.max_settings_mb = 1;
+    let mut request = request("wf");
+    request.data = json!({ "text": "x".repeat(300_000) });
+
+    let log = engine.execute(request).await?;
+    let steps = log.step_trace.iter();
+    let steps: Vec<_> = steps
+        .map(|step| (step.node_id.as_str(), step.status.as_str()))
+        .collect();
+    assert_eq!(steps, [("t", "Success"), ("a", "Success"), ("b", "Error")]);
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    let said = "Setting value cannot be filled in: with the values they name, the settings of this step come to more than 1 MB of text. Name less in them, such as one field in place of a whole record.";
+    assert_eq!(log.step_trace[2].error_message.as_deref(), Some(said));
+    assert_eq!(log.logs.lines().last(), Some(said));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_runs_log_and_resume_state_are_held_to_the_limits_the_settings_give() -> TestResult {
     let env = ou_config::EnvSource::from_pairs([
         ("WORKFLOW_MAX_LOG_CHARS", "1024"),
@@ -1771,7 +1802,7 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
             node(
                 "a",
                 "request-approval",
-                json!({ "title": "Deploy", "summary": format!("Deploy {nothing}") }),
+                json!({ "title": "Deploy", "summary": format!("Deploy {nothing}, {nothing}") }),
             ),
             node("l", "log", json!({ "value": nothing })),
         ],
