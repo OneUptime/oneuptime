@@ -13,10 +13,11 @@
 //!
 //! What was found is written by one conditional UPDATE, so of two servers one says it: on the
 //! feed of the incident or alert, and in its channels where a person may have to act. A fix
-//! that helped resolves its incident or alert where its rule says so. One that did not is
-//! undone: a runbook by the one it names for that ([`super::runbook_rollback`]), commands each by
-//! its own undo ([`super::command_rollback`]). An undo a restart cut short is taken up by the
-//! same sweep. Paging is never touched: it goes on, or stops, as it would have.
+//! that helped resolves its incident or alert where its rule says so, and where nobody was asked
+//! about it on its cluster or resource. One that did not is undone: a runbook by the one it names
+//! for that ([`super::runbook_rollback`]), commands each by its own undo
+//! ([`super::command_rollback`]). An undo a restart cut short is taken up by the same sweep.
+//! Paging is never touched: it goes on, or stops, as it would have.
 //!
 //! What a kubectl command changed is read again while its fix is watched: one that Argo CD, Flux
 //! or anything else on the cluster put back did not hold, whatever the monitors say. Once a
@@ -243,7 +244,8 @@ impl Outcome {
         Self::new(VerificationStatus::Failed, note, true)
     }
 
-    /// It helped, and resolves its incident or alert where its rule says so.
+    /// It helped, and resolves its incident or alert where its rule says so, or nobody was asked
+    /// about it.
     fn recovered(suggestion: &Suggestion, note: String, via: Option<RecoverySignal>) -> Self {
         Self {
             resolves: suggestion.auto_resolve_on_recovery,

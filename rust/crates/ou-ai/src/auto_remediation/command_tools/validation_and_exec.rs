@@ -213,7 +213,8 @@ impl RemediationCommandToolkit {
         }
 
         let bypasses = cluster.mode == TargetRemediationMode::BypassApproval;
-        let unattended_refusal = if cluster.mode.runs_round_unattended() {
+        let round = self.config.suggestion.round();
+        let unattended_refusal = if cluster.mode.lets_round_run_unattended(round) {
             ou_kubectl_policy::refusal_unattended(&common.command_raw, &cluster.allowlist, bypasses)
         } else {
             Some("Cluster mode requires approval.".to_string())
@@ -348,7 +349,8 @@ impl RemediationCommandToolkit {
         );
 
         let bypasses = resource.mode == TargetRemediationMode::BypassApproval;
-        let auto_verdict = if resource.mode.runs_round_unattended() {
+        let round = self.config.suggestion.round();
+        let auto_verdict = if resource.mode.lets_round_run_unattended(round) {
             evaluate_resource_auto_execution(
                 policy_kind,
                 &common.command_raw,
@@ -525,6 +527,7 @@ impl RemediationCommandToolkit {
         cmd: &mut PlanCommand,
     ) -> Result<(), String> {
         let project_id = self.config.suggestion.project_id;
+        let round = self.config.suggestion.round();
         match cmd.step_type {
             CommandStepType::Kubectl => {
                 let cluster_id = cmd
@@ -580,16 +583,14 @@ impl RemediationCommandToolkit {
                     return Err(refusal);
                 }
                 let bypasses = live.remediation_mode == TargetRemediationMode::BypassApproval;
-                let unattended_refusal = if live.remediation_mode.runs_round_unattended() {
-                    ou_kubectl_policy::refusal_unattended(
+                let runs_on_its_own = live.remediation_mode.lets_round_run_unattended(round)
+                    && ou_kubectl_policy::refusal_unattended(
                         &cmd.command,
                         &live.kubectl_allowlist,
                         bypasses,
                     )
-                } else {
-                    Some("Cluster AI remediation mode is now RequireApproval.".to_string())
-                };
-                cmd.policy_verdict = if unattended_refusal.is_none() {
+                    .is_none();
+                cmd.policy_verdict = if runs_on_its_own {
                     PolicyVerdict::AutoApproved
                 } else {
                     PolicyVerdict::RequiresApproval
@@ -664,7 +665,7 @@ impl RemediationCommandToolkit {
                     return Err(refusal);
                 }
                 let bypasses = live.ai_remediation_mode == TargetRemediationMode::BypassApproval;
-                let verdict = if live.ai_remediation_mode.runs_round_unattended() {
+                let verdict = if live.ai_remediation_mode.lets_round_run_unattended(round) {
                     evaluate_resource_auto_execution(
                         policy_kind,
                         &cmd.command,
