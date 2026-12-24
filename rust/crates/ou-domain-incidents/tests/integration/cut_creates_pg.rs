@@ -482,7 +482,7 @@ impl Acme {
 }
 
 /// The service every record is created through, with the hooks the server gives it.
-fn service_on(pool: &PgPool) -> TestResult<Arc<PgService>> {
+pub(super) fn service_on(pool: &PgPool) -> TestResult<Arc<PgService>> {
     let mut hooks = PgHookRegistry::new();
     register_base_model_hooks(
         &mut hooks,
@@ -985,6 +985,8 @@ fn an_alert_is_finished_wherever_its_server_stopped() -> TestResult {
             "AlertOwnerRule",
             "AlertReminderRule",
             "AlertGroupingRule",
+            // The first the server does once the episode is written.
+            "AlertEpisodeStateTimeline",
             "AlertEpisodeLabelRule",
             "AlertOnCallRule",
             "AlertIncidentRule",

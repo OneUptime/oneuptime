@@ -1130,19 +1130,29 @@ pub(super) fn created_by_rule_entry(
     }
 }
 
-/// Announces a row the engine wrote as its create would have ([`PgService::announce_create`]);
-/// a failure is logged, as Node logged a failed step of a create's chain.
-pub(super) async fn announce(service: &PgService, table_name: &str, id: Uuid, create_by: CreateBy) {
+/// Announces a row the engine wrote as its create would have ([`PgService::announce_create`]).
+/// Says whether that came to its end; a failure is logged, as Node logged a failed step of a
+/// create's chain.
+pub(super) async fn announce(
+    service: &PgService,
+    table_name: &str,
+    id: Uuid,
+    create_by: CreateBy,
+) -> bool {
     let Some(table) = find_table(table_name) else {
-        return;
+        return true;
     };
-    if let Err(error) = service.announce_create(table, id, create_by).await {
-        tracing::error!(
-            table = table_name,
-            record_id = %id,
-            error = %error,
-            "a record the grouping engine wrote could not be announced as created"
-        );
+    match service.announce_create(table, id, create_by).await {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::error!(
+                table = table_name,
+                record_id = %id,
+                error = %error,
+                "a record the grouping engine wrote could not be announced as created"
+            );
+            false
+        }
     }
 }
 
@@ -1320,6 +1330,11 @@ pub(crate) async fn read_episode_reopened_for(
     .map_err(pg_err("grouping"))
 }
 
+/// An episode that a grouping rule reopens: the state it is in, the latest row of its state
+/// timeline and the state of that, and how often it was reopened, which only an alert episode
+/// counts.
+type EpisodeToReopen = (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<i32>);
+
 /// Reopens a resolved episode its grouping rule put a record in within its reopen window, as
 /// Node's `IncidentEpisodeService.reopenEpisode` and `AlertEpisodeService.reopenEpisode` did: a row
 /// of its state timeline in the project's created state, created through `service` as OneUptime's
@@ -1327,7 +1342,8 @@ pub(crate) async fn read_episode_reopened_for(
 /// resolved, its feed says so, its owners are told unless `notify_owners` is false, its on-call
 /// runs follow it, and its records stay where they are - then its resolved times are cleared, and
 /// an alert episode's reopen is counted. An episode already in the created state (reopened another
-/// way since the rule found it) is left as it is. A failure is logged, as Node logged a failed
+/// way since the rule found it) is left as it is. One whose last reopen ended once its row was
+/// written is reopened anew, and that row is gone. A failure is logged, as Node logged a failed
 /// step of grouping a record.
 ///
 /// Says whether the episode is known to be open now: one that is not notifies nobody of the
@@ -1351,12 +1367,23 @@ pub(super) async fn reopen_episode(
     ) else {
         return false;
     };
-    let latest_state: Result<Option<Option<Uuid>>, sqlx::Error> =
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "{state_col}" FROM "{timeline}"
-               WHERE "{ep_col}" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC
-               LIMIT 1"#,
+    let reopen_count = match meta.kind {
+        EpisodeKind::Incident => "NULL::int",
+        EpisodeKind::Alert => r#"COALESCE(episode."reopenCount", 0)"#,
+    };
+    let read: Result<Option<EpisodeToReopen>, sqlx::Error> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT episode."{ep_state_col}", latest."_id", latest."{state_col}", {reopen_count}
+               FROM "{ep_table}" episode
+               LEFT JOIN LATERAL (
+                   SELECT "_id", "{state_col}" FROM "{timeline}"
+                   WHERE "{ep_col}" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                   ORDER BY "startsAt" DESC NULLS LAST, "createdAt" DESC
+                   LIMIT 1
+               ) latest ON TRUE
+               WHERE episode."_id" = $1 AND episode."deletedAt" IS NULL"#,
+            ep_state_col = meta.ep_state_col,
+            ep_table = meta.ep_table,
             timeline = meta.ep_timeline_table,
             ep_col = meta.ep_col,
         )))
@@ -1364,20 +1391,10 @@ pub(super) async fn reopen_episode(
         .bind(project_id)
         .fetch_optional(pool)
         .await;
-    let reopen_count: Result<Option<i32>, sqlx::Error> = match meta.kind {
-        EpisodeKind::Incident => Ok(None),
-        EpisodeKind::Alert => {
-            sqlx::query_scalar(
-                r#"SELECT COALESCE("reopenCount", 0) FROM "AlertEpisode" WHERE "_id" = $1"#,
-            )
-            .bind(episode_id)
-            .fetch_optional(pool)
-            .await
-        }
-    };
-    let (latest_state, reopen_count) = match (latest_state, reopen_count) {
-        (Ok(latest_state), Ok(reopen_count)) => (latest_state.flatten(), reopen_count),
-        (Err(error), _) | (_, Err(error)) => {
+    let (state, latest_row, latest_state, reopen_count) = match read {
+        Ok(Some(episode)) => episode,
+        Ok(None) => return false,
+        Err(error) => {
             tracing::error!(
                 episode_id = %episode_id,
                 error = %error,
@@ -1386,8 +1403,22 @@ pub(super) async fn reopen_episode(
             return false;
         }
     };
-    if latest_state == Some(created_state_id) {
-        return true;
+    let is_created = |state: Option<Uuid>| state == Some(created_state_id);
+    if let Some(row) = latest_row.filter(|_| is_created(latest_state)) {
+        if is_created(state) {
+            return true;
+        }
+        let removed = service
+            .delete_one_by_id(timelines, row, false, &InteractionProps::root())
+            .await;
+        if let Err(error) = removed {
+            tracing::error!(
+                episode_id = %episode_id,
+                error = %error,
+                "what the last reopening of an episode left behind could not be removed"
+            );
+            return false;
+        }
     }
 
     let row = PgRow::from_iter([
