@@ -61,7 +61,7 @@ use crate::state::{
     IncidentVideoCallRecord, IncidentsDomainState, MonitorSummary, NoteAudience, NoteKind,
     OnCallPolicyRecord, OnCallRuleKind, PostmortemActionItemRecord, PrivacyScope,
     ProviderTranscriptResult, RootCauseSuggestionStatus, StartCodeTaskRequest,
-    StateTimelineRecordKind, WhoWasToldEntry,
+    StateTimelineRecordKind,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};

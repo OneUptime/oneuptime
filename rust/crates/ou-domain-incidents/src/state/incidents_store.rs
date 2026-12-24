@@ -206,16 +206,6 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     /// Upserts a status page summary.
     async fn upsert_status_page(&self, page: StatusPageSummary) -> Result<(), DomainError>;
 
-    /// Lists notification audit entries for `(record_kind, record_id)`.
-    async fn list_who_was_told(
-        &self,
-        project_id: &str,
-        record_kind: &str,
-        record_id: &str,
-    ) -> Result<Vec<WhoWasToldEntry>, DomainError>;
-    /// Appends a notification audit entry.
-    async fn add_who_was_told(&self, entry: WhoWasToldEntry) -> Result<(), DomainError>;
-
     /// Lists AI activity logs for a project.
     async fn list_ai_activity_logs(
         &self,
@@ -254,7 +244,6 @@ pub struct InMemoryIncidentsStore {
     incident_severities: RwLock<HashMap<String, Vec<(String, String)>>>,
     alert_severities: RwLock<HashMap<String, Vec<(String, String)>>>,
     status_pages: RwLock<HashMap<String, StatusPageSummary>>,
-    who_was_told: RwLock<Vec<WhoWasToldEntry>>,
     ai_logs: RwLock<Vec<AiActivityLogEntry>>,
     ai_extras: RwLock<HashMap<String, AiActivityStoreExtras>>,
 }
@@ -810,31 +799,6 @@ impl IncidentsStore for InMemoryIncidentsStore {
         page.id = page.id.to_lowercase();
         page.project_id = page.project_id.to_lowercase();
         self.status_pages.write().insert(page.id.clone(), page);
-        Ok(())
-    }
-
-    async fn list_who_was_told(
-        &self,
-        project_id: &str,
-        record_kind: &str,
-        record_id: &str,
-    ) -> Result<Vec<WhoWasToldEntry>, DomainError> {
-        let pid = project_id.to_lowercase();
-        let rid = record_id.to_lowercase();
-        Ok(self
-            .who_was_told
-            .read()
-            .iter()
-            .filter(|e| e.project_id == pid && e.record_kind == record_kind && e.record_id == rid)
-            .cloned()
-            .collect())
-    }
-
-    async fn add_who_was_told(&self, mut entry: WhoWasToldEntry) -> Result<(), DomainError> {
-        entry.id = entry.id.to_lowercase();
-        entry.project_id = entry.project_id.to_lowercase();
-        entry.record_id = entry.record_id.to_lowercase();
-        self.who_was_told.write().push(entry);
         Ok(())
     }
 
