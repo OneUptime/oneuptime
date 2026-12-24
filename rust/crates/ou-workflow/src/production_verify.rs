@@ -171,7 +171,8 @@ pub async fn run_verify_production_health(
             "metrics": eval.metrics,
             "mode": eval.mode,
             "breaches": eval.breaches,
-        }),
+        })
+        .into(),
         execute_port: port.to_string(),
         execute_port_reason: if eval.is_healthy {
             None
@@ -195,7 +196,8 @@ fn regressed_error(reason: String, mode: &str) -> ComponentRunOutcome {
                 "kind": "ValidationOrReadError",
                 "message": reason,
             }],
-        }),
+        })
+        .into(),
         execute_port: "regressed".to_string(),
         execute_port_reason: Some(reason),
         suspend_for_ms: None,
@@ -851,8 +853,7 @@ mod tests {
         assert_eq!(
             reg_out.return_values["breaches"]
                 .as_array()
-                .map(Vec::len)
-                .unwrap_or(0),
+                .map_or(0, <[_]>::len),
             3
         );
     }

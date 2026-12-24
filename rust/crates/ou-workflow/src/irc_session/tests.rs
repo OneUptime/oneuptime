@@ -322,7 +322,8 @@ async fn step(
     };
     let mut harness = StepHarness::new();
     let outcome = run_irc_send_message(&settings, &policy, None, &mut harness.context()).await?;
-    Ok((outcome.execute_port, outcome.return_values, harness.logs))
+    let values = outcome.return_values.into();
+    Ok((outcome.execute_port, values, harness.logs))
 }
 
 #[tokio::test]

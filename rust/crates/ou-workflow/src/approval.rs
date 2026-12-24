@@ -663,7 +663,8 @@ async fn request_approval(
                     "decided-at": iso_string(step.now),
                     "plan-fingerprint": "",
                     "notified-channels": [],
-                }),
+                })
+                .into(),
                 execute_port: "rejected".to_string(),
                 execute_port_reason: Some(message),
                 suspend_for_ms: None,
@@ -712,7 +713,8 @@ async fn decide(
                 "decided-at": iso_string(step.now),
                 "plan-fingerprint": "",
                 "notified-channels": [],
-            }),
+            })
+            .into(),
             execute_port: "timed-out".to_string(),
             execute_port_reason: Some(GONE_ON_RESUME_REASON.to_string()),
             suspend_for_ms: None,
@@ -747,7 +749,7 @@ fn route(
     let decided = |port: &str, reason: String, logs: &mut Vec<String>| {
         logs.push(reason.clone());
         ComponentRunOutcome {
-            return_values: return_values(record),
+            return_values: return_values(record).into(),
             execute_port: port.to_string(),
             execute_port_reason: Some(reason),
             suspend_for_ms: None,
@@ -789,7 +791,7 @@ fn route(
                 remaining_ms.div_ceil(1_000)
             ));
             ComponentRunOutcome {
-                return_values: return_values(record),
+                return_values: return_values(record).into(),
                 // Node takes no port while it waits.
                 execute_port: String::new(),
                 execute_port_reason: None,
@@ -1012,7 +1014,7 @@ async fn make_request(
         record.plan_fingerprint
     ));
     Ok(ComponentRunOutcome {
-        return_values: return_values(&record),
+        return_values: return_values(&record).into(),
         execute_port: String::new(),
         execute_port_reason: None,
         suspend_for_ms: Some(timeout_ms.max(1_000.0) as u64),

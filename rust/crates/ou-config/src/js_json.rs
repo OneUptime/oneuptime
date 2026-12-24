@@ -127,6 +127,12 @@ impl PartialEq<Value> for JsValue {
     }
 }
 
+impl PartialEq<&str> for JsValue {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == Some(*other)
+    }
+}
+
 impl From<&str> for JsValue {
     fn from(text: &str) -> Self {
         JsValue::String(text.to_owned())

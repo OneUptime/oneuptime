@@ -534,7 +534,7 @@ pub(crate) fn run_switch(
         }
         logs.push(reason.clone());
         return Ok(ComponentRunOutcome {
-            return_values: json!({}),
+            return_values: json!({}).into(),
             execute_port: case.id.clone(),
             execute_port_reason: Some(reason),
             suspend_for_ms: None,
@@ -549,7 +549,7 @@ pub(crate) fn run_switch(
     };
     logs.push(reason.clone());
     Ok(ComponentRunOutcome {
-        return_values: json!({}),
+        return_values: json!({}).into(),
         execute_port: "default".to_string(),
         execute_port_reason: Some(reason),
         suspend_for_ms: None,
