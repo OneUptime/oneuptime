@@ -1006,6 +1006,7 @@
   "{{record}} in {{project}}": "{{project}} 中的 {{record}}",
   "{{record}} in {{project}} is still not resolved": "{{project}} 中的 {{record}} 仍未解决",
   "{{record}} is still not resolved": "{{record}} 仍未解决",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{start}}至{{end}}：{{amount}} 中已用 {{spent}}",
   "{{spent}} of {{amount}} in {{month}}": "{{month}}：{{amount}} 中已用 {{spent}}",
   "{{startDate}} - {{endDate}}": "{{startDate}} 至 {{endDate}}",
   "{{statusPageName}} - Manage Subscription": "{{statusPageName}} - 管理订阅",

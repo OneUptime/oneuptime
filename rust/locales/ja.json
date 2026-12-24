@@ -1006,6 +1006,7 @@
   "{{record}} in {{project}}": "{{project}} の {{record}}",
   "{{record}} in {{project}} is still not resolved": "{{project}} の {{record}} がまだ解決していません",
   "{{record}} is still not resolved": "{{record}} がまだ解決していません",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{start}}～{{end}}: {{amount}} のうち {{spent}}",
   "{{spent}} of {{amount}} in {{month}}": "{{month}}: {{amount}} のうち {{spent}}",
   "{{startDate}} - {{endDate}}": "{{startDate}}～{{endDate}}",
   "{{statusPageName}} - Manage Subscription": "{{statusPageName}} - 購読を管理",
