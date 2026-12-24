@@ -14,7 +14,6 @@ mod tests;
 pub use storage_map::*;
 
 use crate::json::{js_number_text, parse_int};
-use ou_markdown::escape::{break_diagram_words, neutralize_chat_control_sequences, WORD_JOINER};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
 use serde_json::Value;
@@ -728,77 +727,9 @@ pub fn render_title(template: &str, map: &Json) -> Rendered {
 }
 
 /// Neutralizes an untrusted value reported by a monitored system before placing it
-/// into Markdown (`FeedMarkdown.reportedValue` / `UntrustedMarkdown.neutralizeUntrustedValue`).
-///
-/// Linear-time (`O(n)`) and idempotent:
-/// - breaks Slack chat control sequences (`<@...>`, `<#...>`, `<!...>`);
-/// - breaks Markdown image openers `![` -> `!\u{2060}[`;
-/// - breaks Markdown link tails `](`, `][`, `]:` -> `]\u{2060}...`;
-/// - breaks `mermaid` diagram code fence info strings;
-/// - breaks `<` not followed by whitespace or word joiner (`<\u{2060}`);
-/// - breaks a trailing `]` at the end of the value (`]\u{2060}`).
+/// into Markdown (`FeedMarkdown.reportedValue`).
 pub fn neutralize_reported_value(value: &str) -> String {
-    if value.is_empty() {
-        return String::new();
-    }
-    let after_chat = neutralize_chat_control_sequences(value);
-    let after_brackets = break_image_and_link_openers(&after_chat);
-    let after_diagrams = break_diagram_words(&after_brackets);
-    break_angle_and_trailing_bracket(&after_diagrams)
-}
-
-pub(super) fn break_image_and_link_openers(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut pending = 0;
-    for i in 0..bytes.len() {
-        let next = bytes.get(i + 1).copied();
-        let insert_joiner = matches!(
-            (bytes[i], next),
-            (b'!', Some(b'[')) | (b']', Some(b'(' | b'[' | b':'))
-        );
-        if insert_joiner {
-            out.push_str(&text[pending..=i]);
-            out.push(WORD_JOINER);
-            pending = i + 1;
-        }
-    }
-    if pending == 0 {
-        return text.to_string();
-    }
-    out.push_str(&text[pending..]);
-    out
-}
-
-pub(super) fn break_angle_and_trailing_bracket(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut pending = 0;
-    for (idx, ch) in text.char_indices() {
-        if ch == '<' {
-            let after = idx + 1;
-            let next_char = text[after..].chars().next();
-            let needs_joiner = match next_char {
-                Some(nc) => !is_js_whitespace(nc) && nc != WORD_JOINER,
-                None => true,
-            };
-            if needs_joiner {
-                out.push_str(&text[pending..after]);
-                out.push(WORD_JOINER);
-                pending = after;
-            }
-        }
-    }
-    let result = if pending == 0 {
-        text.to_string()
-    } else {
-        out.push_str(&text[pending..]);
-        out
-    };
-    if result.ends_with(']') {
-        format!("{result}{WORD_JOINER}")
-    } else {
-        result
-    }
+    ou_markdown::neutralize_untrusted_value(value)
 }
 
 pub(super) fn neutralize_json_value(value: &Json) -> Json {
