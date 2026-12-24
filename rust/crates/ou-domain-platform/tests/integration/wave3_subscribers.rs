@@ -1379,7 +1379,7 @@ async fn text_message_per_ip_ipv6_fail_closed_and_form_follow_up_limits() -> Tes
         let mut followers = BTreeMap::new();
         followers.insert(owner_follower_id.clone(), format!("owner{i}@example.com"));
         store
-            .upsert_follow_up(FormFollowUpRecord {
+            .create_follow_up(FormFollowUpRecord {
                 record_id: record_id.clone(),
                 record_type: "incident".to_string(),
                 form_id: form_id.clone(),
@@ -1387,7 +1387,6 @@ async fn text_message_per_ip_ipv6_fail_closed_and_form_follow_up_limits() -> Tes
                 submitter_email: format!("owner{i}@example.com"),
                 answers: json!({}),
                 followers,
-                stopped_emails: Default::default(),
                 replies: Vec::new(),
             })
             .await?;
