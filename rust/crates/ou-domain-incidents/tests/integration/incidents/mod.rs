@@ -467,22 +467,6 @@ impl World {
         Ok(())
     }
 
-    /// Puts `incident_id` in the incident episode `episode_id`: over Node's tables an episode
-    /// is on the status pages its incidents are on.
-    async fn hold(&self, episode_id: &str, incident_id: &str) -> TestResult {
-        self.store
-            .add_episode_member(EpisodeMemberRecord {
-                id: format!("3e{}", &incident_id[2..]),
-                project_id: PROJ.to_string(),
-                kind: EpisodeKind::Incident,
-                episode_id: episode_id.to_string(),
-                record_id: incident_id.to_string(),
-                added_at: t0(),
-            })
-            .await?;
-        Ok(())
-    }
-
     /// Signs `user` in, holding `permissions` (allow rows) in `project_id` and on `teams`.
     fn sign_in_to(
         &self,

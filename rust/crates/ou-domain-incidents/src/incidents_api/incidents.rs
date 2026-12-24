@@ -310,31 +310,27 @@ pub(super) async fn get_incident_public_note_reach(
         return Err(DomainError::NotFound("Incident not found.".to_string()));
     }
 
-    let pages = state.incidents_store.list_status_pages(&project_id).await?;
-    let mut notified_subscribers = 0usize;
-    let mut visible_pages = 0usize;
-    if incident.is_visible_on_status_page {
-        for sp in pages {
-            if incident
-                .status_page_ids
-                .iter()
-                .any(|id| id.eq_ignore_ascii_case(&sp.id))
-            {
-                visible_pages += 1;
-                if sp.enable_notifications {
-                    notified_subscribers += sp.email_subscriber_count
-                        + sp.sms_subscriber_count
-                        + sp.webhook_subscriber_count;
-                }
-            }
-        }
-    }
+    public_note_reach(&state, &project_id, &inc_id, PublicNoteOn::Incident).await
+}
 
-    Ok(json_no_cache(&json!({
-        "isVisibleOnStatusPage": incident.is_visible_on_status_page && visible_pages > 0,
-        "statusPageCount": visible_pages,
-        "notifiedSubscriberCount": notified_subscribers,
-    })))
+/// What a public note posted now on the event does (`PublicNoteReachBuilder.build`): why it tells
+/// nobody, or `null` when it tells a status page's subscribers.
+pub(super) async fn public_note_reach(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    event_id: &str,
+    on: fn(Uuid) -> PublicNoteOn,
+) -> Result<Response, DomainError> {
+    let id = |id: &str| {
+        Uuid::parse_str(id).map_err(|_| DomainError::BadData(NO_PUBLIC_NOTE_EVENT.to_string()))
+    };
+    let (project_id, event) = (id(project_id)?, on(id(event_id)?));
+    let pool = state.incidents_store.pg_pool().ok_or_else(|| {
+        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+    })?;
+    let now = state.clock.now();
+    let nothing_sent = why_a_public_note_tells_nobody(pool, project_id, event, now).await?;
+    Ok(json_no_cache(&json!({ "nothingSentReason": nothing_sent })))
 }
 
 /// Who may post or edit an incident's public notes (`IncidentPublicNote` create and update).
@@ -376,14 +372,15 @@ pub(super) fn assert_may_ask_public_note_reach(
     )))
 }
 
+const NO_PUBLIC_NOTE_EVENT: &str = "This request names no event. Send the ID of the incident, episode or maintenance event as eventId.";
+
 /// `PublicNoteReachBuilder.parseEventId`: the event is named by `eventId`.
 pub(super) fn parse_public_note_event_id(body: &Map<String, Value>) -> Result<String, DomainError> {
-    const NO_EVENT: &str = "This request names no event. Send the ID of the incident, episode or maintenance event as eventId.";
     let raw = body
         .get("eventId")
         .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData(NO_EVENT.to_string()))?;
-    parse_uuid(raw, NO_EVENT)
+        .ok_or_else(|| DomainError::BadData(NO_PUBLIC_NOTE_EVENT.to_string()))?;
+    parse_uuid(raw, NO_PUBLIC_NOTE_EVENT)
 }
 
 /// The projects a caller belongs to, as a read across projects goes through them
