@@ -1,0 +1,173 @@
+<div class="py-12">
+    <article class="prose">
+        <!-- Type Hierarchy Breadcrumb -->
+        {% if pageData.typeHierarchy %}
+            <nav class="mb-6" aria-label="{{ t("ui.typeHierarchyAria") }}">
+                <ol class="flex items-center flex-wrap gap-1 text-sm">
+                    {% for type in pageData.typeHierarchy %}
+                        {% if not loop.first %}
+                            <li class="text-ink-faint">
+                                <svg aria-hidden="true" class="rtl-mirror w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>
+                            </li>
+                        {% endif %}
+                        {% if type.path and type.name != pageData.title %}
+                            <li><a href="/reference/{{ lang }}/{{ type.path }}" class="text-accent hover:text-accent-strong hover:underline font-medium">{{ type.name }}</a></li>
+                        {% else %}
+                            <li class="text-ink font-semibold">{{ type.name }}</li>
+                        {% endif %}
+                    {% endfor %}
+                </ol>
+            </nav>
+        {% endif %}
+
+        <!-- Hero Section -->
+        <div class="mb-7">
+            <div class="mb-3.5 flex items-center gap-2">
+                <span class="ref-eyebrow-pill ref-eyebrow-pill--success">
+                    <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"></path>
+                    </svg>
+                    <span>{{ t("pages.dataType.enumBadge") if pageData.isEnum else t("pages.dataType.dataTypeBadge") }}</span>
+                </span>
+            </div>
+            <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl">{{ pageData.title }}</h1>
+
+            <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]"><bdi>{{ pageData.description | safe }}</bdi></p>
+        </div>
+
+        <!-- At a Glance Summary Box -->
+        <div class="mb-10 rounded-xl border border-line bg-surface-soft p-5">
+            <h2 class="mt-0 text-xs font-semibold text-ink-subtle uppercase tracking-wider mb-3">{{ t("pages.dataType.atGlance") }}</h2>
+            <div class="flex flex-wrap gap-x-8 gap-y-3 text-sm">
+                <div>
+                    <span class="text-ink-subtle">{{ t("pages.dataType.kind") }}</span>
+                    <span class="ms-2 font-medium text-ink">{{ t("pages.dataType.enumBadge") if pageData.isEnum else t("pages.dataType.dataTypeBadge") }}</span>
+                </div>
+                {% if pageData.isEnum and pageData.values %}
+                    <div>
+                        <span class="text-ink-subtle">{{ t("pages.dataType.values") }}</span>
+                        <span class="ms-2 font-medium text-ink">{{ pageData.values | length }}</span>
+                    </div>
+                {% elif pageData.properties %}
+                    <div>
+                        <span class="text-ink-subtle">{{ t("pages.dataType.propertiesLabel") }}</span>
+                        <span class="ms-2 font-medium text-ink">{{ pageData.properties | length }}</span>
+                    </div>
+                {% endif %}
+                {% if pageData.jsonWrapperType %}
+                <div>
+
+                    <span class="me-2 text-ink-subtle">{{ t("pages.dataType.jsonFormat") }}</span>
+                    <code class="text-xs font-mono bg-surface px-2 py-0.5 rounded border border-line text-ink-muted">{"_type": "{{ pageData.jsonWrapperType }}"{% for key in pageData.jsonWrapperKeys %}, "{{ key }}": ...{% endfor %}}</code>
+                </div>
+                {% endif %}
+            </div>
+        </div>
+
+        {% if pageData.isEnum %}
+            <!-- Quick Navigation for Enum Values -->
+            {% if (pageData.values | length) >= 4 %}
+                <div class="mb-6">
+                    <div class="flex flex-wrap gap-1.5">
+                        {% for value in pageData.values %}
+                            <a href="#value-{{ value.slug }}" class="rounded-md bg-surface px-2.5 py-1 text-xs font-medium text-ink-muted ring-1 ring-inset ring-line hover:bg-surface-soft hover:text-ink transition-colors no-underline">{{ value.value }}</a>
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
+
+            <h2 id="values" class="mt-0 text-base font-semibold text-ink mb-4 scroll-mt-24">{{ t("pages.dataType.possibleValues") }}</h2>
+            <div class="my-6 rounded-xl border border-line bg-surface overflow-hidden">
+                <ul role="list" class="m-0 w-full list-none divide-y divide-line-soft p-0">
+                    {% for value in pageData.values %}
+                        <li id="value-{{ value.slug }}" class="m-0 px-5 py-5 hover:bg-surface-soft/60 transition-colors scroll-mt-24">
+                            <dl class="m-0 flex flex-wrap items-start gap-x-3 gap-y-2">
+                                <dt class="sr-only">{{ t("ui.srIndex") }}</dt>
+                                <dd class="text-xs font-mono text-ink-faint w-6 pt-0.5 flex-shrink-0">{{ loop.index }}.</dd>
+                                <dt class="sr-only">{{ t("ui.srValue") }}</dt>
+                                <dd><code class="model-inline-code">{{ value.value }}</code></dd>
+                                <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
+                                <dd class="w-full flex-none ps-9 text-sm text-ink-muted"><bdi>{{ value.description | safe }}</bdi></dd>
+                            </dl>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        {% elif pageData.properties %}
+            <!-- Quick Navigation for Properties -->
+            {% if (pageData.properties | length) >= 4 %}
+                <div class="mb-6">
+                    <div class="flex flex-wrap gap-1.5">
+                        {% for property in pageData.properties %}
+                            <a href="#prop-{{ property.name }}" class="rounded-md bg-surface px-2.5 py-1 text-xs font-medium text-ink-muted ring-1 ring-inset ring-line hover:bg-surface-soft hover:text-ink transition-colors no-underline">{{ property.name }}</a>
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
+
+            <h2 id="properties" class="mt-0 text-base font-semibold text-ink mb-4 scroll-mt-24">{{ t("pages.dataType.propertiesLabel") }}</h2>
+            <div class="my-6 rounded-xl border border-line bg-surface overflow-hidden">
+                <ul role="list" class="m-0 w-full list-none divide-y divide-line-soft p-0">
+                    {% for property in pageData.properties %}
+                        <li id="prop-{{ property.name }}" class="m-0 px-5 py-5 hover:bg-surface-soft/60 transition-colors scroll-mt-24">
+                            <div class="mb-1.5">
+                                <code class="text-sm font-semibold text-ink">{{ property.name }}</code>
+                                {% if property.required %}
+                                    <span class="ms-2 inline-flex items-center rounded-full bg-warn-soft px-2 py-0.5 text-xs font-medium text-warn ring-1 ring-inset ring-warn/30">{{ t("ui.required") }}</span>
+                                {% endif %}
+                            </div>
+                            <div class="mb-2">
+
+                                <span class="inline-flex items-center rounded-md bg-surface-soft px-2 py-0.5 text-xs font-mono text-ink-muted" dir="ltr">
+                                    {{ property.type | safe }}
+                                </span>
+                            </div>
+                            <p class="m-0 text-sm text-ink-muted leading-relaxed"><bdi>{{ property.description | safe }}</bdi></p>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        {% endif %}
+
+        <!-- JSON Example Section -->
+        <div class="border-t border-line pt-8 mt-10">
+            <h2 id="example" class="mt-0 text-base font-semibold text-ink mb-4 scroll-mt-24">{{ t("pages.dataType.jsonExample") }}</h2>
+            {% with title = "JSON", code = pageData.jsonExample, requestType = "", requestUrl = "" %}{% include "code.html" %}{% endwith %}
+        </div>
+
+        {% if pageData.title == "Permission" %}
+            <div class="mt-6 rounded-lg border border-accent/20 bg-accent-soft p-4">
+                <p class="text-sm text-accent-strong m-0">
+                    {{ t("pages.dataType.permissionGuideLink") }}
+                    <a href="/reference/{{ lang }}/permissions" class="font-medium text-accent hover:text-accent-strong hover:underline">{{ t("pages.dataType.permissionsLinkText") }}</a>.
+                </p>
+            </div>
+        {% endif %}
+
+        <!-- Related Types Section -->
+        {% if pageData.relatedTypes %}
+            <div class="border-t border-line pt-8 mt-10">
+                <h2 id="related-types" class="mt-0 text-base font-semibold text-ink mb-4 scroll-mt-24">{{ t("pages.dataType.relatedTypes") }}</h2>
+                <div class="my-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {% for related in pageData.relatedTypes %}
+                        <a href="/reference/{{ lang }}/{{ related.path }}" class="group flex items-start gap-3 rounded-xl border border-line bg-surface p-5 hover:border-accent/40 hover:shadow-sm transition-all no-underline">
+                            <div class="flex-shrink-0 mt-0.5">
+                                <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-accent-soft group-hover:bg-accent-soft transition-colors">
+                                    <svg aria-hidden="true" class="w-4 h-4 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path></svg>
+                                </div>
+                            </div>
+                            <div>
+                                <div class="text-sm font-semibold text-ink group-hover:text-accent transition-colors">{{ related.name }}</div>
+                                <div class="text-xs text-ink-subtle mt-0.5"><bdi>{{ related.relationship }}</bdi></div>
+                                {% if related.description %}
+                                    <div class="text-xs text-ink-faint mt-1 line-clamp-2"><bdi>{{ related.description }}</bdi></div>
+                                {% endif %}
+                            </div>
+                        </a>
+                    {% endfor %}
+                </div>
+            </div>
+        {% endif %}
+
+    </article>
+</div>
