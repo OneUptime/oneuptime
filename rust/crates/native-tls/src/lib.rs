@@ -88,7 +88,7 @@ impl Certificate {
     fn read(roots: &Roots) -> Result<Self> {
         let certificates = roots.der();
         if certificates.is_empty() {
-            let reason = "it holds no certificate that can be read".to_string();
+            let reason = "the CA given holds no certificate that can be read".to_string();
             return Err(TlsError::Setup(reason).into());
         }
         Ok(Self(certificates))

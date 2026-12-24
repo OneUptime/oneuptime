@@ -255,7 +255,7 @@ mod tests {
     use axum::Router;
     use ou_app::boot::{self, BootPolicy};
     use ou_db_pg::testing::postgres_over_tls;
-    use ou_tls::testing::{cases, Server, Speaks, TestError};
+    use ou_tls::testing::{cases, Certificate, Server, Speaks, TestError, Wanted};
     use tokio::net::TcpListener;
 
     /// What each of the certificates no datastore may show is called while the server waits, and
@@ -293,6 +293,35 @@ mod tests {
         ),
     ];
 
+    /// The settings of a PostgreSQL at one port, and of a Valkey and a ClickHouse at another, all
+    /// three checked against `ca`.
+    fn checked_against(ca: &str, postgres: u16, other: u16) -> EnvSource {
+        EnvSource::from_pairs([
+            ("DATABASE_HOST", "localhost".to_string()),
+            ("DATABASE_PORT", postgres.to_string()),
+            ("DATABASE_SSL_CA", ca.to_string()),
+            ("DATABASE_SSL_REJECT_UNAUTHORIZED", "true".to_string()),
+            ("VALKEY_HOST", "localhost".to_string()),
+            ("VALKEY_PORT", other.to_string()),
+            ("VALKEY_TLS_CA", ca.to_string()),
+            ("CLICKHOUSE_HOST", "localhost".to_string()),
+            ("CLICKHOUSE_PORT", other.to_string()),
+            ("CLICKHOUSE_TLS_CA", ca.to_string()),
+        ])
+    }
+
+    /// What an update hears of the three.
+    async fn ask_all(env: &EnvSource) -> Vec<Asked> {
+        let settings = DatastoreConfig::from_env(env).postgres;
+        let target = format!("{}:{}", settings.host, settings.port);
+        let answer = ask_postgres(postgres_options(&settings), ATTEMPT_WAIT).await;
+        let options = HintOptions::default();
+        let postgres = Asked::of(Datastore::Postgres, &target, options, answer);
+        std::iter::once(postgres)
+            .chain(ask_clickhouse_and_valkey(env).await)
+            .collect()
+    }
+
     /// The dates, the name or the signer of a certificate that is refused, and the setting it is
     /// about, whichever datastore shows it (#17370).
     #[tokio::test]
@@ -303,27 +332,9 @@ mod tests {
             let context = Speaks::Tls13.server(&case.certificate, None)?;
             let other =
                 Server::answering(context, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await?;
-            let ca = case.ca.pem()?;
-            let env = EnvSource::from_pairs([
-                ("DATABASE_HOST", "localhost".to_string()),
-                ("DATABASE_PORT", postgres.port().to_string()),
-                ("DATABASE_SSL_CA", ca.clone()),
-                ("DATABASE_SSL_REJECT_UNAUTHORIZED", "true".to_string()),
-                ("VALKEY_HOST", "localhost".to_string()),
-                ("VALKEY_PORT", other.port().to_string()),
-                ("VALKEY_TLS_CA", ca.clone()),
-                ("CLICKHOUSE_HOST", "localhost".to_string()),
-                ("CLICKHOUSE_PORT", other.port().to_string()),
-                ("CLICKHOUSE_TLS_CA", ca),
-            ]);
-            let settings = DatastoreConfig::from_env(&env);
-            let asked = ask_postgres(postgres_options(&settings.postgres), ATTEMPT_WAIT).await;
-            let target = format!("localhost:{}", postgres.port());
-            let options = HintOptions::default();
-            let asked = Asked::of(Datastore::Postgres, &target, options, asked);
-            let all = std::iter::once(asked).chain(ask_clickhouse_and_valkey(&env).await);
+            let env = checked_against(&case.ca.pem()?, postgres.port(), other.port());
             let mut keys = Vec::new();
-            for asked in all {
+            for asked in ask_all(&env).await {
                 keys.push(asked.key);
                 let Some((_, cause, setting)) = REFUSED.iter().find(|row| row.0 == case.kind)
                 else {
@@ -349,6 +360,33 @@ mod tests {
             }
             assert_eq!(keys, ["postgres", "clickhouse", "valkey"]);
         }
+        Ok(())
+    }
+
+    /// Node read a CA in a `TRUSTED CERTIFICATE` block (`openssl x509 -trustout`), this release
+    /// does not: an update says so while the old one still runs (#17370).
+    #[tokio::test]
+    async fn a_ca_this_release_does_not_read_is_named() -> Result<(), TestError> {
+        let certificate = Certificate::self_signed(Wanted::plain_self_signed())?;
+        let server = postgres_over_tls(Speaks::Tls13, &certificate, None).await?;
+        let ca = certificate
+            .pem()?
+            .replace("CERTIFICATE", "TRUSTED CERTIFICATE");
+        let env = checked_against(&ca, server.port(), server.port());
+        let mut said = Vec::new();
+        for asked in ask_all(&env).await {
+            let refused = asked.refused.unwrap_or_default();
+            assert!(refused.contains("_CA, "), "{refused}");
+            said.push(asked.answer);
+        }
+        assert_eq!(
+            said,
+            [
+                "TLS failed: the CA given holds no certificate that can be read",
+                "TLS failed: CLICKHOUSE_TLS_CA holds no PEM certificate",
+                "TLS failed: VALKEY_TLS_CA holds no PEM certificate",
+            ]
+        );
         Ok(())
     }
 

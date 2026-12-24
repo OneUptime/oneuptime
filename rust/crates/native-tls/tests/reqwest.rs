@@ -201,7 +201,11 @@ async fn a_client_trusts_what_it_is_told_to() -> TestResult {
         .build()?;
     let client = Client::builder().use_preconfigured_tls(connector);
     assert_eq!(get(&server, client).await?, "ok");
-    assert!(Trusted::from_pem(b"no certificate").is_err());
+    let unreadable = Trusted::from_pem(b"no certificate").err();
+    assert_eq!(
+        unreadable.map(|error| error.to_string()).as_deref(),
+        Some("the CA given holds no certificate that can be read")
+    );
     assert!(Trusted::from_der(b"no certificate").is_err());
     Ok(())
 }
