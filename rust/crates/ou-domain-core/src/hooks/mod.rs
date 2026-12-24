@@ -85,6 +85,7 @@ pub(super) use ou_notifications::email_templates::EmailRenderSettings;
 pub(super) use ou_notifications::operator_slack::{
     OperatorSlackWebhooks, ProjectCreatedNotice, ProjectDeletedNotice,
 };
+pub(super) use ou_notifications::project_messaging::{channels_switched, PaidMessagingChannel};
 pub(super) use ou_notifications::sms_or_call_auto_recharge::AutoRechargeChange;
 pub(super) use ou_notifications::smtp_egress::EgressPolicy;
 pub(super) use ou_security::malware_scan::MalwareScanner;

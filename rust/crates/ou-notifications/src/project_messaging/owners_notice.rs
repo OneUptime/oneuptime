@@ -37,44 +37,94 @@ pub(super) struct OwnersNotice<'a> {
     pub(super) public_base_url: &'a str,
 }
 
+/// Lets the owners of `projects` hear of a channel again the next time it is off, once somebody
+/// switched it on: whatever is on now is not kept as told of any more.
+pub async fn channels_switched(pool: &PgPool, projects: &[Uuid]) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"DELETE FROM "ou_channels_off_told" AS "told" USING "Project" AS "project"
+           WHERE "told"."project_id" = ANY($1) AND "project"."_id" = "told"."project_id"
+             AND to_jsonb("project") ->> "told"."switch" = 'true'"#,
+    )
+    .bind(projects)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 impl OwnersNotice<'_> {
-    /// Emails the project's owners about it, unless they were told already. The project keeps
-    /// that they were: one message alone writes it, however many are held back together, and it
-    /// is taken back when no email went, so that the next message tells them.
+    /// Emails the project's owners about it, unless they were told already: of a channel that is
+    /// off, once until it is switched on ([`channels_switched`]), and of the balance once until it
+    /// is topped up. One message alone claims to tell them, however many are held back together,
+    /// and gives that back when no email went, so that the next message tells them.
     pub(super) async fn tell_once(
         &self,
         pool: &PgPool,
         mail: Option<&Arc<MailService>>,
     ) -> Result<(), sqlx::Error> {
-        let told = match self.held_for {
-            HeldFor::ChannelOff => "notEnabledSmsOrCallNotificationSentToOwners",
-            HeldFor::Balance(_) => "lowCallAndSMSBalanceNotificationSentToOwners",
-        };
-        let claim = format!(
-            r#"UPDATE "Project" SET "{told}" = TRUE, "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL AND COALESCE("{told}", FALSE) = FALSE
-               RETURNING "_id""#
-        );
-        let claimed: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(claim.as_str()))
-            .bind(self.project_id)
-            .fetch_optional(pool)
-            .await?;
-        let (Some(_), Some(mail)) = (claimed, mail) else {
+        let (true, Some(mail)) = (self.claim(pool).await?, mail) else {
             return Ok(());
         };
         if self.email_owners(pool, mail).await {
             return Ok(());
         }
-        let take_back = format!(
-            r#"UPDATE "Project" SET "{told}" = FALSE, "updatedAt" = NOW() WHERE "_id" = $1"#
-        );
-        if let Err(error) = sqlx::query(sqlx::AssertSqlSafe(take_back.as_str()))
-            .bind(self.project_id)
-            .execute(pool)
-            .await
-        {
-            tracing::warn!(%error, project_id = %self.project_id, "No owner of the project could be told that a message was not sent, and {told} still says that they were");
+        if let Err(error) = self.give_back(pool).await {
+            tracing::warn!(%error, project_id = %self.project_id, "No owner of the project could be told that a message was not sent, and it is still kept that they were");
         }
+        Ok(())
+    }
+
+    /// Whether this message is the one that tells them.
+    async fn claim(&self, pool: &PgPool) -> Result<bool, sqlx::Error> {
+        let claimed: Option<Uuid> = match self.held_for {
+            HeldFor::ChannelOff => {
+                let switch = self.message.channel.project_flag_column();
+                // The project stays as it is until this is written: somebody who switches the
+                // channel on at the same time comes before it, or takes it back.
+                let claim = format!(
+                    r#"INSERT INTO "ou_channels_off_told" ("project_id", "switch")
+                       SELECT "_id", $2 FROM "Project"
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL AND NOT COALESCE("{switch}", FALSE)
+                       FOR SHARE
+                       ON CONFLICT DO NOTHING RETURNING "project_id""#
+                );
+                sqlx::query_scalar(sqlx::AssertSqlSafe(claim.as_str()))
+                    .bind(self.project_id)
+                    .bind(switch)
+                    .fetch_optional(pool)
+                    .await?
+            }
+            HeldFor::Balance(_) => {
+                sqlx::query_scalar(
+                    r#"UPDATE "Project"
+                       SET "lowCallAndSMSBalanceNotificationSentToOwners" = TRUE, "updatedAt" = NOW()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL
+                         AND NOT COALESCE("lowCallAndSMSBalanceNotificationSentToOwners", FALSE)
+                       RETURNING "_id""#,
+                )
+                .bind(self.project_id)
+                .fetch_optional(pool)
+                .await?
+            }
+        };
+        Ok(claimed.is_some())
+    }
+
+    /// Nobody was told: the next message that is held back tells them.
+    async fn give_back(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        let give_back = match self.held_for {
+            HeldFor::ChannelOff => sqlx::query(
+                r#"DELETE FROM "ou_channels_off_told" WHERE "project_id" = $1 AND "switch" = $2"#,
+            )
+            .bind(self.project_id)
+            .bind(self.message.channel.project_flag_column()),
+            HeldFor::Balance(_) => sqlx::query(
+                r#"UPDATE "Project"
+                   SET "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE, "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+            )
+            .bind(self.project_id),
+        };
+        give_back.execute(pool).await?;
         Ok(())
     }
 
