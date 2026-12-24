@@ -30,9 +30,15 @@ use ou_config::{
     PostgresSettings,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
+use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::{PgPoolWaiters, ReadReplicaStats, ReplicaReads};
+use ou_domain_incidents::policy_runs::in_flight::{
+    LEVELS_IN_FLIGHT_NAMESPACE, MOVE_ONS_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_NAMESPACE,
+    STARTED_FEEDS_PENDING_NAMESPACE,
+};
 use ou_http_kit::process_extra_certificates_pem;
+use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
 use ou_runtime::app_metrics::database::{observe_postgres_pools, DbPoolRole};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
@@ -50,6 +56,17 @@ pub const CLICKHOUSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Default maximum entry capacity of the in-process cache in single-node mode.
 pub const LOCAL_CACHE_CAPACITY: u64 = 100_000;
+
+/// What a server without Valkey keeps in PostgreSQL and not in its memory, by the namespace of its
+/// keys: what the next server needs to finish the pages this one is killed in the middle of
+/// (#17552).
+const KEPT_IN_POSTGRES: &[&str] = &[
+    LEVELS_IN_FLIGHT_NAMESPACE,
+    MOVE_ONS_IN_FLIGHT_NAMESPACE,
+    PAGES_AGAIN_IN_FLIGHT_NAMESPACE,
+    STARTED_FEEDS_PENDING_NAMESPACE,
+    ON_CALL_RULE_CLAIM_CACHE_NAMESPACE,
+];
 
 /// Unified cache, atomic counter, distributed lock, and pub/sub backend active
 /// for this process: Valkey in multi-replica HA mode (`VALKEY_HOST` / `REDIS_HOST`),
@@ -422,9 +439,13 @@ impl Datastores {
                     max_capacity,
                     "running in single-node in-process cache/pubsub mode (zero Valkey: VALKEY_HOST/REDIS_HOST unset)"
                 );
+                let kept = Arc::new(PgKeptValues::new(postgres.clone()));
                 (
                     None,
-                    Arc::new(LocalCacheBackend::in_place_of_valkey(max_capacity)),
+                    Arc::new(
+                        LocalCacheBackend::in_place_of_valkey(max_capacity)
+                            .keeping_in(kept, KEPT_IN_POSTGRES),
+                    ),
                 )
             }
             CacheMode::Valkey { url, tls } => (
@@ -445,6 +466,26 @@ impl Datastores {
             blob,
             local_cache,
         })
+    }
+
+    /// Goes on in a Valkey with what the server kept in PostgreSQL before it was given one
+    /// (#17552). What cannot be handed over is tried again at the next start.
+    pub async fn take_over_kept_values(&self) {
+        let Some(valkey) = &self.cache else {
+            return;
+        };
+        let kept = PgKeptValues::new(self.postgres.clone());
+        match kept.hand_over_to(valkey.as_ref()).await {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(
+                count,
+                "Valkey has what this server kept in PostgreSQL while it had none"
+            ),
+            Err(error) => tracing::error!(
+                %error,
+                "Could not hand over to Valkey what this server kept in PostgreSQL while it had none, so a page that was cut short may not be finished"
+            ),
+        }
     }
 
     /// How this process shares its PostgreSQL pool between its queue jobs, the

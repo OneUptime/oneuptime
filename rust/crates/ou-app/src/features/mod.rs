@@ -263,6 +263,7 @@ impl Composition {
         let hooked = self.database.config().hooks.table_names();
         tracing::info!(tables = ?hooked, "the models' hooks are registered");
         workers::ensure_queue(&self.datastores.postgres).await?;
+        self.datastores.take_over_kept_values().await;
         self.started
             .custom_roles_synced
             .get_or_init(|| async {

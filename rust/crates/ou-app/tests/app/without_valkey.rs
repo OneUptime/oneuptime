@@ -5,7 +5,13 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use ou_app::features::Composition;
+use ou_cache::AtomicCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_domain_incidents::policy_runs::in_flight::{
+    cache_key, LEVELS_IN_FLIGHT_NAMESPACE, MOVE_ONS_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY,
+    PAGES_AGAIN_IN_FLIGHT_NAMESPACE, STARTED_FEEDS_PENDING_NAMESPACE,
+};
+use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -142,6 +148,55 @@ fn an_alert_answered_with_200_is_judged_by_the_server_that_starts_next() -> Test
         second.gate.begin_shutdown();
         second.drain_background_tasks(Duration::from_secs(5)).await;
         pool.close().await;
+        Ok(())
+    })
+}
+
+/// What says that pages are under way is not in the memory of a server without Valkey, so the next
+/// server finishes what this one is killed in the middle of. One that was given a Valkey since
+/// goes on with it there (#17552).
+#[test]
+fn a_page_under_way_is_known_to_the_server_that_starts_next() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let run = Uuid::new_v4().to_string();
+        let under_way = [
+            (LEVELS_IN_FLIGHT_NAMESPACE, run.as_str()),
+            (MOVE_ONS_IN_FLIGHT_NAMESPACE, &run),
+            (PAGES_AGAIN_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY),
+            (STARTED_FEEDS_PENDING_NAMESPACE, &run),
+            (ON_CALL_RULE_CLAIM_CACHE_NAMESPACE, &run),
+        ]
+        .map(|(namespace, name)| cache_key(namespace, name));
+
+        let first = server(&services, "default", "all").await?;
+        for key in &under_way {
+            let cache = first.datastores.cache_backend();
+            cache.set(key, run.clone(), Duration::from_secs(60)).await?;
+        }
+        drop(first);
+        let next = server(&services, "default", "all").await?;
+        for key in &under_way {
+            let kept = next.datastores.cache_backend().get(key).await?;
+            assert_eq!(kept.as_ref(), Some(&run), "{key}");
+        }
+        drop(next);
+
+        let with_valkey = composition(&services, &[]).await?;
+        let Some(valkey) = with_valkey.datastores.cache.clone() else {
+            return Err("this server has no Valkey".into());
+        };
+        with_valkey.datastores.take_over_kept_values().await;
+        for key in &under_way {
+            assert_eq!(valkey.take(key).await?.as_ref(), Some(&run), "{key}");
+        }
+        let without = server(&services, "default", "all").await?;
+        for key in &under_way {
+            let kept = without.datastores.cache_backend().get(key).await?;
+            assert_eq!(kept, None, "{key} is Valkey's now");
+        }
         Ok(())
     })
 }
