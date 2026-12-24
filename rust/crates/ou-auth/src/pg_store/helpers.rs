@@ -1,6 +1,7 @@
 //! PostgreSQL row decoders, SSO provider loaders, and private-resource table metadata.
 
 use super::*;
+use ou_db_pg::check_text_length;
 use ou_db_pg::page_addresses::{custom_domains_of, PageAddresses};
 use ou_db_pg::typed_values::stored_url;
 
@@ -16,6 +17,12 @@ pub(super) const IS_AWAITING_FIRST_ACCOUNT_SQL: &str = r#"
     SELECT NOT EXISTS (SELECT 1 FROM "User" WHERE "deletedAt" IS NULL)
        AND NOT EXISTS (SELECT 1 FROM "Project" WHERE "deletedAt" IS NULL)"#;
 
+/// Refuses a name longer than an account takes, such as one an identity provider gives.
+pub(super) fn check_name(name: &str) -> Result<(), AuthError> {
+    check_text_length("User", "name", name)
+        .map_err(|refusal| AuthError::BadData(refusal.to_string()))
+}
+
 /// Writes what `changed` changes of the account `read`, and nothing else.
 pub(super) async fn write_account(
     executor: impl PgExecutor<'_>,
@@ -25,6 +32,9 @@ pub(super) async fn write_account(
     let Some(id) = id_of(&read.id) else {
         return Ok(());
     };
+    if read.name != changed.name {
+        check_name(&changed.name)?;
+    }
     let mut update = QueryBuilder::<Postgres>::new(
         r#"UPDATE "User" SET "version" = "version" + 1, "updatedAt" = now()"#,
     );
@@ -84,6 +94,7 @@ pub(super) async fn insert_account(
     user.email = user.email.trim().to_ascii_lowercase();
     let id = id_of(&user.id)
         .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
+    check_name(&user.name)?;
     let slug = Slug::get_slug(nonempty(&user.name).unwrap_or("user"), Some(100));
     let profile_picture = user.profile_pic_id.as_deref().and_then(id_of);
     let click_ids = attr.click_ids.clone().map(Value::Object);
