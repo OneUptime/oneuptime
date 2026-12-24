@@ -32,8 +32,9 @@ use crate::wal_writer::WalBatchWriter;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_model_hooks::DashboardUrl;
+use ou_network_events::{mark_network_event, NetworkEventAttribute};
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -380,6 +381,32 @@ impl OtlpIngestService {
         log.attribute_keys = log.attributes.keys().cloned().collect();
         Some(log)
     }
+}
+
+/// Completes the log of a network device, read by its project's pipelines, as a network event: an
+/// event a pipeline named is one like a built-in one ([`mark_network_event`]). `device` is which
+/// device it is about.
+pub fn complete_network_event(log: &mut LogItemV3, device: Option<&str>) {
+    if !log
+        .attributes
+        .contains_key(NetworkEventAttribute::Name.key())
+    {
+        return;
+    }
+    let mut attributes: Map<String, Value> = log
+        .attributes
+        .iter()
+        .map(|(key, text)| (key.clone(), Value::from(text.as_str())))
+        .collect();
+    if !mark_network_event(&mut attributes, device) {
+        return;
+    }
+    for (key, value) in attributes {
+        if let Value::String(text) = value {
+            log.attributes.insert(key, text);
+        }
+    }
+    log.attribute_keys = log.attributes.keys().cloned().collect();
 }
 
 /// The date a log stored `now` is kept until, `days` from now.

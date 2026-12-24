@@ -709,19 +709,7 @@ pub(super) fn filed_syslog_row(
     let days = processing.retention_days(service, &item.severity_text, item.severity_number);
     item.retention_date = named_log_retention_date(now, days);
     let mut item = otlp.process_named_log(processing, item, now, sidecars)?;
-    // An event a pipeline named is a network event like a built-in one.
-    let mut attributes: Map<String, Value> = item
-        .attributes
-        .iter()
-        .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-        .collect();
-    if mark_network_event(&mut attributes, Some(&log.event_device)) {
-        item.attributes = attributes
-            .into_iter()
-            .map(|(key, value)| (key, attribute_text(value)))
-            .collect();
-        item.attribute_keys = item.attributes.keys().cloned().collect();
-    }
+    complete_network_event(&mut item, Some(&log.event_device));
     serde_json::to_value(&item).ok()
 }
 
