@@ -333,6 +333,37 @@ describe("node Scripts/Install/QuickstartDoctor.js, as the doctor service runs i
     expect(app.presented).toEqual([encodeURIComponent(KEY)]);
   });
 
+  // compose.quickstart.yml starts no Valkey and leaves VALKEY_HOST empty (#17617).
+  test("without Valkey, as the quickstart runs: one line says so, and nothing is wrong", async () => {
+    const without = { VALKEY_HOST: "", REDIS_HOST: "" };
+    app.answer = Object.assign({}, HEALTHY, {
+      checked: ["postgres", "clickhouse", "queue-workers"],
+      valkey: { configured: false },
+    });
+
+    const { code, stdout } = await runDoctor([], envOf(without));
+
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      "  ✓ OneUptime runs without Valkey and keeps its cache itself.\n",
+    );
+    expect(stdout.split("Valkey")).toHaveLength(2);
+    expect(stdout.trimEnd().split("\n").pop()).toBe("Everything looks right.");
+
+    const json = await runDoctor(["--json"], envOf(without));
+
+    expect(json.code).toBe(0);
+    expect(
+      JSON.parse(json.stdout)
+        .findings.filter((entry) => {
+          return entry.component === "valkey";
+        })
+        .map((entry) => {
+          return entry.level;
+        }),
+    ).toEqual(["ok"]);
+  });
+
   test("on a broken install: the server's findings, each with its fix, and exit 1", async () => {
     app.answer = BROKEN;
 
@@ -825,7 +856,7 @@ describe("what it says (QuickstartDoctor.js)", () => {
   test("the datastores by their names on the quickstart's network, or where .env points", () => {
     expect(stores).toEqual({
       postgres: { host: "postgres", port: 5432 },
-      valkey: { host: "valkey", port: 6379 },
+      valkey: null,
       clickhouse: { host: "clickhouse", port: 8123 },
     });
     expect(
@@ -839,7 +870,7 @@ describe("what it says (QuickstartDoctor.js)", () => {
   test("a stopped PostgreSQL has no name on the network: it does not answer, with how to start it and why it stopped", () => {
     const findings = quickstartDoctor.datastoreFindingsOf(stores, {
       postgres: { error: { code: "ENOTFOUND" } },
-      valkey: { answer: "+PONG\r\n" },
+      valkey: null,
       clickhouse: { status: 200, body: "Ok.\n" },
     });
 
@@ -857,7 +888,7 @@ describe("what it says (QuickstartDoctor.js)", () => {
         return [entry.id, entry.level];
       }),
     ).toEqual([
-      ["valkey-ok", "ok"],
+      ["valkey-not-used", "ok"],
       ["clickhouse-ok", "ok"],
     ]);
   });
@@ -1171,8 +1202,9 @@ describe("what it says (QuickstartDoctor.js)", () => {
   });
 
   test("every finding has an id, and the fix of each is the quickstart's", () => {
+    const withValkey = quickstartDoctor.datastoresOf({ VALKEY_HOST: "valkey" });
     const all = quickstartDoctor
-      .datastoreFindingsOf(stores, {
+      .datastoreFindingsOf(withValkey, {
         postgres: { error: { code: "ECONNREFUSED" } },
         valkey: { error: { code: "ECONNREFUSED" } },
         clickhouse: { error: { code: "ECONNREFUSED" } },
