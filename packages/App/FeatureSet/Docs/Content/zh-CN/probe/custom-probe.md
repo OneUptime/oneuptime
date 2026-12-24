@@ -314,16 +314,16 @@ volumes:
 ```
 :::
 
-## What a probe needs to ping
+## 探测器执行 Ping 需要什么
 
-The probe's image runs as user `65532`, not as root. Docker, and Kubernetes with most container runtimes, give a container the `NET_RAW` capability, and the image hands it on to `ping`, network discovery and packet captures. A probe started with one of the commands above needs nothing more.
+探测器的镜像以用户 `65532` 运行，而不是 root。Docker 以及使用大多数容器运行时的 Kubernetes 会授予容器 `NET_RAW` 能力，镜像再把它交给 `ping`、网络发现和抓包。用上面任一命令启动的探测器不需要更多设置。
 
-A probe that cannot ping says so on its page, under **Self-Checks**, with the reason. It needs one of these:
+无法执行 Ping 的探测器会在其页面的**自检**下说明这一点及其原因。它需要以下其中一项：
 
-- **The `NET_RAW` capability.** Add it with `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose or `securityContext.capabilities.add` in Kubernetes. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
-- **A `net.ipv4.ping_group_range` that includes its user.** With host networking the host's value counts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes, set it under `securityContext.sysctls` of the probe's pod. This is enough for Ping and IP monitors and for discovery, not for packet captures.
+- **`NET_RAW` 能力。** 在 Docker 中用 `--cap-add NET_RAW` 添加，在 Docker Compose 中用 `cap_add`，在 Kubernetes 中用 `securityContext.capabilities.add`。如果 Docker 版本低于 26，请去掉 `no-new-privileges`：它会让 root 以外的任何用户都得不到该能力。
+- **包含其用户的 `net.ipv4.ping_group_range`。** 使用主机网络时，以主机的值为准：`sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`。在 Kubernetes 中，请在探测器 Pod 的 `securityContext.sysctls` 下设置。这足以用于 Ping 和 IP 监视器以及发现，但不足以用于抓包。
 
-A receiver on a port below 1024, such as UDP 162 for SNMP traps, needs the `NET_BIND_SERVICE` capability in the same way, or a `net.ipv4.ip_unprivileged_port_start` no higher than the port.
+使用 1024 以下端口的接收器（例如用于 SNMP 陷阱的 UDP 162）同样需要 `NET_BIND_SERVICE` 能力，或者不高于该端口的 `net.ipv4.ip_unprivileged_port_start`。
 
 ## 更新探测器
 

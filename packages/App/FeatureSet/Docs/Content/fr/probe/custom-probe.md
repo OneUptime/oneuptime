@@ -314,16 +314,16 @@ volumes:
 ```
 :::
 
-## What a probe needs to ping
+## Ce qu'il faut à une sonde pour pinguer
 
-The probe's image runs as user `65532`, not as root. Docker, and Kubernetes with most container runtimes, give a container the `NET_RAW` capability, and the image hands it on to `ping`, network discovery and packet captures. A probe started with one of the commands above needs nothing more.
+L'image de la sonde s'exécute avec l'utilisateur `65532`, pas en root. Docker, et Kubernetes avec la plupart des environnements d'exécution de conteneurs, donne à un conteneur la capacité `NET_RAW`, et l'image la transmet à `ping`, à la découverte du réseau et aux captures de paquets. Une sonde démarrée avec l'une des commandes ci-dessus n'a besoin de rien de plus.
 
-A probe that cannot ping says so on its page, under **Self-Checks**, with the reason. It needs one of these:
+Une sonde qui ne peut pas pinguer le dit sur sa page, sous **Auto-vérifications**, avec la raison. Il lui faut l'un de ces éléments :
 
-- **The `NET_RAW` capability.** Add it with `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose or `securityContext.capabilities.add` in Kubernetes. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
-- **A `net.ipv4.ping_group_range` that includes its user.** With host networking the host's value counts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes, set it under `securityContext.sysctls` of the probe's pod. This is enough for Ping and IP monitors and for discovery, not for packet captures.
+- **La capacité `NET_RAW`.** Ajoutez-la avec `--cap-add NET_RAW` dans Docker, `cap_add` dans Docker Compose ou `securityContext.capabilities.add` dans Kubernetes. Avec une version de Docker antérieure à 26, retirez `no-new-privileges` : cette option prive de la capacité tout utilisateur autre que root.
+- **Un `net.ipv4.ping_group_range` qui inclut son utilisateur.** Avec le réseau de l'hôte, c'est la valeur de l'hôte qui compte : `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. Dans Kubernetes, réglez-le sous `securityContext.sysctls` du pod de la sonde. Cela suffit pour les moniteurs Ping et IP et pour la découverte, pas pour les captures de paquets.
 
-A receiver on a port below 1024, such as UDP 162 for SNMP traps, needs the `NET_BIND_SERVICE` capability in the same way, or a `net.ipv4.ip_unprivileged_port_start` no higher than the port.
+Un récepteur sur un port inférieur à 1024, comme UDP 162 pour les traps SNMP, a besoin de la même façon de la capacité `NET_BIND_SERVICE`, ou d'un `net.ipv4.ip_unprivileged_port_start` qui ne dépasse pas ce port.
 
 ## Mettre à jour une sonde
 

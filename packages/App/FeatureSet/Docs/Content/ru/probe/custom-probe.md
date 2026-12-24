@@ -314,16 +314,16 @@ volumes:
 ```
 :::
 
-## What a probe needs to ping
+## Что нужно зонду для пинга
 
-The probe's image runs as user `65532`, not as root. Docker, and Kubernetes with most container runtimes, give a container the `NET_RAW` capability, and the image hands it on to `ping`, network discovery and packet captures. A probe started with one of the commands above needs nothing more.
+Образ зонда работает от имени пользователя `65532`, а не root. Docker, а также Kubernetes с большинством сред выполнения контейнеров, даёт контейнеру возможность `NET_RAW`, и образ передаёт её `ping`, обнаружению сети и захвату пакетов. Зонду, запущенному одной из команд выше, больше ничего не нужно.
 
-A probe that cannot ping says so on its page, under **Self-Checks**, with the reason. It needs one of these:
+Зонд, который не может пинговать, сообщает об этом на своей странице в разделе **Самопроверки** вместе с причиной. Ему нужно одно из следующего:
 
-- **The `NET_RAW` capability.** Add it with `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose or `securityContext.capabilities.add` in Kubernetes. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
-- **A `net.ipv4.ping_group_range` that includes its user.** With host networking the host's value counts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes, set it under `securityContext.sysctls` of the probe's pod. This is enough for Ping and IP monitors and for discovery, not for packet captures.
+- **Возможность `NET_RAW`.** Добавьте её с помощью `--cap-add NET_RAW` в Docker, `cap_add` в Docker Compose или `securityContext.capabilities.add` в Kubernetes. С выпуском Docker до 26 уберите `no-new-privileges`: этот параметр не даёт возможность никому, кроме root.
+- **Диапазон `net.ipv4.ping_group_range`, в который входит его пользователь.** При сети хоста действует значение хоста: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. В Kubernetes задайте его в `securityContext.sysctls` пода зонда. Этого достаточно для мониторов Ping и IP и для обнаружения, но не для захвата пакетов.
 
-A receiver on a port below 1024, such as UDP 162 for SNMP traps, needs the `NET_BIND_SERVICE` capability in the same way, or a `net.ipv4.ip_unprivileged_port_start` no higher than the port.
+Приёмнику на порту ниже 1024, например UDP 162 для SNMP-ловушек, точно так же нужна возможность `NET_BIND_SERVICE` или значение `net.ipv4.ip_unprivileged_port_start` не выше этого порта.
 
 ## Обновите зонд
 
