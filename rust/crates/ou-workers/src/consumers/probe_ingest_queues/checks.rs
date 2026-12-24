@@ -3,7 +3,8 @@
 
 use super::check_readings::CheckReadings;
 use super::check_report::{
-    known, CheckReport, Found, List, Phase, PhaseVerdict, Run, RunBrief, RunStatus, RUNS_KEPT,
+    known, ApiResult, CheckReport, Found, List, Phase, PhaseVerdict, Run, RunBrief, RunStatus,
+    MAX_REGIONS, RUNS_KEPT,
 };
 use super::{clip_chars, db_err, ProbeIngestQueueConsumer};
 use crate::cron::HandlerError;
@@ -74,15 +75,13 @@ impl RegionRecord {
 }
 
 /// `runs` on top of what each region said `before`. A region that the check no longer runs in is
-/// left out, so that nothing more is said of it.
-fn merged(mut before: Records, runs: Vec<Run>) -> Records {
-    let regions = before.keys().filter(|region| !region.is_empty());
-    let regions = Vec::from_iter(regions.cloned());
+/// left out, so that nothing more is said of it. One that could not log in names no region, and
+/// speaks for all that are `known`.
+fn merged(mut before: Records, runs: Vec<Run>, known: &[String]) -> Records {
     let mut after = Records::new();
     for run in runs {
-        // One that could not log in speaks for every region there is.
         let of = match run.region_name.as_str() {
-            "" if !regions.is_empty() => regions.clone(),
+            "" if !known.is_empty() => known.to_vec(),
             region => vec![region.to_string()],
         };
         for region_name in of {
@@ -100,12 +99,15 @@ fn merged(mut before: Records, runs: Vec<Run>) -> Records {
 /// The check that a report is of.
 struct Check {
     project_id: Uuid,
+    cloud_id: Uuid,
     cloud_name: String,
     is_api_on: bool,
     is_lifecycle_on: bool,
     /// It was switched off, and what it had made in the cloud is still to be deleted.
     is_sweep_pending: bool,
     interval: TimeDelta,
+    /// What the API checks found the last time.
+    last_api: Option<ApiResult>,
     records: Records,
 }
 
@@ -118,11 +120,13 @@ impl Check {
         report: &CheckReport,
         is_billing_enabled: bool,
     ) -> Result<Option<Self>, sqlx::Error> {
-        type Row = (Uuid, String, bool, bool, bool, i32, Option<Value>);
+        type Kept = Option<Value>;
+        type Row = (Uuid, Uuid, String, bool, bool, bool, i32, Kept, Kept);
         let row: Option<Row> = sqlx::query_as(
-            r#"SELECT r."projectId", cloud."name", r."isApiCheckEnabled",
+            r#"SELECT r."projectId", cloud."_id", cloud."name", r."isApiCheckEnabled",
                       r."isLifecycleCheckEnabled", r."isSweepPending",
-                      r."lifecycleCheckIntervalInMinutes", r."lifecycleRecords"
+                      r."lifecycleCheckIntervalInMinutes", r."apiCheckResult",
+                      r."lifecycleRecords"
                FROM "OpenStackCloudCheck" AS r
                JOIN "OpenStackCloud" AS cloud ON cloud."_id" = r."openStackCloudId"
                JOIN "Probe" AS probe
@@ -142,11 +146,13 @@ impl Check {
         .await?;
         let Some((
             project_id,
+            cloud_id,
             cloud_name,
             is_api_on,
             is_lifecycle_on,
             is_sweep_pending,
             interval,
+            last_api,
             records,
         )) = row
         else {
@@ -156,13 +162,45 @@ impl Check {
         let records = records.and_then(|kept| known(kept).ok());
         Ok(Some(Self {
             project_id,
+            cloud_id,
             cloud_name,
             is_api_on,
             is_lifecycle_on,
             is_sweep_pending,
             interval: TimeDelta::minutes(interval.into()),
+            last_api: last_api.and_then(|kept| serde_json::from_value(kept).ok()),
             records: records.unwrap_or_default(),
         }))
+    }
+
+    /// The cloud's regions, for what was `found` without naming any: a probe reads them from the
+    /// catalog, and that comes with a token. They are those that the check itself last found, or
+    /// else the cloud's other check, or else its agent. None where nobody knows them yet.
+    async fn known_regions(
+        &self,
+        found: &Found,
+        connection: &mut PgConnection,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let of_api = self.last_api.iter().flat_map(|last| &last.region_names.0);
+        let of_runs = self.records.keys().filter(|region| !region.is_empty());
+        let mut last: [Vec<String>; 2] = [of_api.cloned().collect(), of_runs.cloned().collect()];
+        if matches!(found, Found::Lifecycle { .. }) {
+            last.reverse();
+        }
+        if let Some(regions) = last.into_iter().find(|regions| !regions.is_empty()) {
+            return Ok(regions);
+        }
+        sqlx::query_scalar(
+            r#"SELECT DISTINCT "regionName" FROM "OpenStackResource"
+               WHERE "projectId" = $1 AND "openStackCloudId" = $2 AND "kind" = 'Api'
+                 AND "regionName" <> '' AND "deletedAt" IS NULL
+               ORDER BY 1 LIMIT $3"#,
+        )
+        .bind(self.project_id)
+        .bind(self.cloud_id)
+        .bind(MAX_REGIONS as i64)
+        .fetch_all(connection)
+        .await
     }
 
     /// What changes in the columns of a check that is off, after `sweeps`: a credential is kept
@@ -207,10 +245,15 @@ impl ProbeIngestQueueConsumer {
                    WHERE "_id" = $1"#
             ))
         };
+        let known_regions = check.known_regions(&report.found, &mut transaction);
+        let known_regions = known_regions.await.map_err(db_err)?;
         let mut readings = CheckReadings::new(Utc::now());
         let query = match report.found {
-            Found::Api { api } => {
-                readings.add_api(&api);
+            Found::Api { mut api } => {
+                if let Some(last) = check.last_api.take() {
+                    api.take_over(last);
+                }
+                readings.add_api(&api, &known_regions);
                 let set = r#""apiCheckResult" = $2, "lastApiCheckAt" = NOW()"#;
                 sqlx::query(update(set)).bind(id).bind(Json(api))
             }
@@ -229,7 +272,7 @@ impl ProbeIngestQueueConsumer {
                 let mut runs_in = runs.iter().filter(|run| run.status != RunStatus::Refused);
                 let project = runs_in.find_map(|run| run.verified_project_id.as_deref());
                 let project = project.map(|id| clip_chars(id, MAX_PROJECT_ID));
-                check.records = merged(check.records, runs);
+                check.records = merged(check.records, runs, &known_regions);
                 let set = r#""lifecycleRecords" = $2, "lastLifecycleCheckAt" = NOW(),
                     "pinnedLifecycleProjectId" =
                         COALESCE(NULLIF("pinnedLifecycleProjectId", ''), $3)"#;
