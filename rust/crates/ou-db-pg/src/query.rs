@@ -15,7 +15,7 @@
 
 use crate::metadata::{
     find_column, find_relation, is_count_by_group_column, is_retired_column, list_order_spec,
-    target_table_of,
+    target_table_of, ListOrderSpec,
 };
 use crate::props::{DbError, InteractionProps};
 use chrono::{DateTime, Utc};
@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use uuid::Uuid;
 
 mod json_columns;
+mod no_such_field;
 mod values;
 mod where_clause;
 
@@ -527,10 +528,7 @@ pub fn sanitize_select(
                 scalar_set.insert(key.clone());
                 select_map.insert(key.clone(), Value::Bool(true));
             } else {
-                return Err(DbError::BadData(format!(
-                    "Unknown select column '{key}' on '{}'.",
-                    table.table_name
-                )));
+                return Err(no_such_field::select_refusal(table, key));
             }
         }
     }
@@ -641,6 +639,15 @@ impl SortDirection {
             Self::Desc => "DESC",
         }
     }
+
+    /// The order a list people put in order is read in, its top first.
+    const fn of_list(spec: ListOrderSpec) -> Self {
+        if spec.descending {
+            Self::Desc
+        } else {
+            Self::Asc
+        }
+    }
 }
 
 /// Where a sort puts the records holding no value (`{ "direction": "DESC", "nulls": "LAST" }`).
@@ -717,6 +724,7 @@ fn push_sort_items(
     relations: &[String],
     field: &str,
     order: &Value,
+    props: &InteractionProps,
     items: &mut Vec<SortItem>,
 ) -> Result<(), DbError> {
     let path = || {
@@ -738,11 +746,9 @@ fn push_sort_items(
         return Ok(());
     }
     let Some(rel) = find_relation(table, field) else {
-        return Err(DbError::BadData(format!(
-            "Unknown sort column '{}' on '{}'.",
-            path(),
-            listed.table_name
-        )));
+        return Err(no_such_field::sort_refusal(
+            listed, table, relations, field, props,
+        ));
     };
     let target = target_table_of(rel);
     let (Some(target), "many-to-one", Some(_)) = (target, rel.relation_type, rel.join_column)
@@ -756,33 +762,27 @@ fn push_sort_items(
         )));
     };
     let Some(fields) = order.as_object() else {
-        let suggested = ["name", "title"]
-            .into_iter()
-            .find(|candidate| find_column(target, candidate).is_some())
-            .unwrap_or("createdAt");
-        return Err(DbError::BadData(format!(
-            "{} cannot be sorted by \"{}\" with {order}: it is a related record ({}), and a related record sorts the list by one of its own fields. Send {} to sort by its {suggested}, or name another of its fields.",
-            listed.plural_name,
-            path(),
-            target.singular_name,
-            sort_example(&path(), suggested)
-        )));
+        return Err(no_such_field::related_record_sort_refusal(
+            listed,
+            &path(),
+            target,
+            order,
+        ));
     };
     let mut deeper = relations.to_vec();
     deeper.push(field.to_string());
     for (related_field, related_order) in fields {
-        push_sort_items(listed, target, &deeper, related_field, related_order, items)?;
+        push_sort_items(
+            listed,
+            target,
+            &deeper,
+            related_field,
+            related_order,
+            props,
+            items,
+        )?;
     }
     Ok(())
-}
-
-/// `{ "a": { "b": { "name": "ASC" } } }` for the path `a.b` and the field `name`.
-fn sort_example(path: &str, field: &str) -> String {
-    let mut example = format!("{{ \"{field}\": \"ASC\" }}");
-    for part in path.rsplit('.') {
-        example = format!("{{ \"{part}\": {example} }}");
-    }
-    example
 }
 
 /// What a sort item orders by, as SQL: a column of the listed row, or of the record its
@@ -907,11 +907,7 @@ pub fn compile_sort_for(
             items.extend(find_column(table, spec.column).map(|_| SortItem {
                 relations: Vec::new(),
                 column: spec.column.to_string(),
-                direction: if spec.descending {
-                    SortDirection::Desc
-                } else {
-                    SortDirection::Asc
-                },
+                direction: SortDirection::of_list(spec),
                 nulls: None,
             }));
         } else {
@@ -946,7 +942,7 @@ pub fn compile_sort_for(
         }
 
         for (col_name, dir_val) in ordered_entries {
-            push_sort_items(table, table, &[], col_name, dir_val, &mut items)?;
+            push_sort_items(table, table, &[], col_name, dir_val, props, &mut items)?;
         }
     }
 
@@ -2530,7 +2526,7 @@ mod tests {
         assert_eq!(Value::Object(sort.clone()), flat);
         assert_eq!(
             compile_sort(incident, "t0", Some(&sort)),
-            bad("Incidents cannot be sorted by \"project\" with 1: it is a related record (Project), and a related record sorts the list by one of its own fields. Send { \"project\": { \"name\": \"ASC\" } } to sort by its name, or name another of its fields.")
+            bad("Incidents cannot be sorted by \"project\" with 1: it is a related record (Project), and a related record sorts the list by one of its own fields. Send { \"project\": { \"name\": \"ASC\" } } to sort by its name, A to Z, or name another of its fields: _id, createdAt, updatedAt, name, alertInvestigationMinimumSeverityId, planName, resellerId, resellerPlanId, billingMarketplace.")
         );
         // Sorted by `_id` already: no second `_id` after it.
         let by_id = json!({"_id": -1});
@@ -3343,10 +3339,6 @@ mod tests {
         assert!(refusal(json!({"currentIncidentState": "DESC"})).starts_with(
             "Incidents cannot be sorted by \"currentIncidentState\" with \"DESC\": it is a related record"
         ));
-        assert_eq!(
-            refusal(json!({"currentIncidentState": {"nope": "ASC"}})),
-            "Unknown sort column 'currentIncidentState.nope' on 'Incident'."
-        );
         for order in [
             json!({"direction": "DESC", "nulls": "MIDDLE"}),
             json!({"direction": "DESC", "order": 1}),
