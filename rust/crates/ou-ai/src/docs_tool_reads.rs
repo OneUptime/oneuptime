@@ -401,7 +401,7 @@ pub fn record_dashboard_path(
         "incident" => format!("incidents/{record_id}"),
         "alert" => format!("alerts/{record_id}"),
         "monitor" => format!("monitors/{record_id}"),
-        "service" | "telemetryservice" => format!("services/{record_id}"),
+        "service" | "telemetryservice" => format!("service/{record_id}"),
         "statuspage" | "status_page" => format!("status-pages/{record_id}"),
         "oncalldutypolicy" | "on_call_duty_policy" | "oncallpolicy" => {
             format!("on-call-duty/policies/{record_id}")
@@ -409,7 +409,7 @@ pub fn record_dashboard_path(
         "workflow" => format!("workflows/{record_id}"),
         "runbook" => format!("runbooks/{record_id}"),
         "slo" | "servicelevelobjective" => format!("slos/{record_id}"),
-        "securitycase" | "security_case" => format!("security/cases/{record_id}"),
+        "securitycase" | "security_case" => format!("security-events/cases/{record_id}"),
         "datastore" | "data_store" => format!("data-security/stores/{record_id}"),
         "datasecurityissue" | "data_security_issue" => format!("data-security/issues/{record_id}"),
         "dataasset" | "data_asset" | "datatable" => {
