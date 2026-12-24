@@ -1568,9 +1568,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn object(json: &Value) -> JsObject {
+        json.as_object().cloned().unwrap_or_default().into()
+    }
+
     /// Data the path tests read.
-    fn data() -> Map<String, Value> {
-        let data = json!({
+    fn data() -> JsObject {
+        object(&json!({
             "a": {
                 "b": 5, "c": null, "z": 0, "f": false, "empty": "", "s": "hé😀x",
                 "d": [0, 1, "", false, null, { "e": "x" }, [7, 8], "t"],
@@ -1584,8 +1588,25 @@ mod tests {
             "items": [{ "Release 1.2": "w" }],
             "": [10, 20],
             "prims": ["p", 2, null, true, ""],
-        });
-        data.as_object().cloned().unwrap_or_default()
+        }))
+    }
+
+    #[test]
+    fn an_object_is_written_in_the_order_its_keys_came_in() {
+        let sent = r#"{"type":"fired","id":"evt_1","alert":{"title":"CPU","host":"db1"}}"#;
+        let body = js_json::parse(sent).unwrap_or_default();
+        let indented = js_json::stringify_indented(&body);
+        let data = JsObject::from([("body", body)]);
+        assert_eq!(
+            TemplateEngine::render_string(&data, "Got {{body}}", false, None),
+            format!("Got {indented}")
+        );
+        let setting = json!(r#"{"got": {{body}}, "a": "{{body.id}}"}"#);
+        let read = TemplateEngine::render_value(&data, &setting, true, None);
+        assert_eq!(
+            js_json::stringify(&read.unwrap_or_default()),
+            format!(r#"{{"got":{sent},"a":"evt_1"}}"#)
+        );
     }
 
     #[test]
@@ -1593,7 +1614,7 @@ mod tests {
         let storage = json!({
             "local": { "components": { "get": { "returnValues": { "body": "ok {{x}}" } } } }
         });
-        let storage = storage.as_object().cloned().unwrap_or_default();
+        let storage = object(&storage);
         let configured = json!(
             "{{local.components.get.returnValues.body}} {{local.componets.get.returnValues.body}} {{local.componets.get.returnValues.body}} {{#each list}}{{this}}{{@index}}{{/each}}"
         );
@@ -1603,23 +1624,25 @@ mod tests {
             unresolved_references(&configured, &filled),
             vec!["{{local.componets.get.returnValues.body}}".to_string()]
         );
+        let unresolved =
+            |configured: &Value, filled: &Value| unresolved_references(configured, &filled.into());
         // A list or an object is read as its JSON.
         let headers = json!({ "Authorization": "Bearer {{local.variables.tokn}}" });
         assert_eq!(
-            unresolved_references(&headers, &headers),
+            unresolved(&headers, &headers),
             vec!["{{local.variables.tokn}}".to_string()]
         );
         // Spaces inside the braces are kept as written.
         assert_eq!(
-            unresolved_references(&json!("{{ local.x }}"), &json!("{{ local.x }}")),
+            unresolved(&json!("{{ local.x }}"), &json!("{{ local.x }}")),
             vec!["{{ local.x }}".to_string()]
         );
         // Resolved, a number or nothing: none.
-        assert!(unresolved_references(&configured, &json!("ok")).is_empty());
-        assert!(unresolved_references(&json!(5), &json!(5)).is_empty());
-        assert!(unresolved_references(&json!("{{a}}"), &json!(null)).is_empty());
+        assert!(unresolved(&configured, &json!("ok")).is_empty());
+        assert!(unresolved(&json!(5), &json!(5)).is_empty());
+        assert!(unresolved(&json!("{{a}}"), &json!(null)).is_empty());
         // A "{{" with no "}}" on its line is no reference.
-        assert!(unresolved_references(&json!("{{a\n}}"), &json!("{{a\n}}")).is_empty());
+        assert!(unresolved(&json!("{{a\n}}"), &json!("{{a\n}}")).is_empty());
     }
 
     #[test]
@@ -1686,13 +1709,16 @@ mod tests {
         ];
         let found: Vec<(&str, Option<Value>)> = cases
             .iter()
-            .map(|(path, _)| (*path, TemplateEngine::deep_find(&data, path)))
+            .map(|(path, _)| {
+                let found = TemplateEngine::deep_find(&data, path);
+                (*path, found.map(Value::from))
+            })
             .collect();
         assert_eq!(found, cases);
 
         // JavaScript reads half of the emoji; Rust text cannot hold it.
         let half = TemplateEngine::deep_find(&data, "a.s.2");
-        assert_eq!(half, Some(json!("\u{FFFD}")));
+        assert_eq!(half, Some("\u{FFFD}".into()));
     }
 
     #[test]
@@ -1756,7 +1782,7 @@ mod tests {
                 "o": { "a": 5.0, "b": [1.5, 2.0, { "c": 3.0 }], "d": {}, "e": [] },
             }
         });
-        let data = data.as_object().cloned().unwrap_or_default();
+        let data = object(&data);
         let pretty = "{\n  \"a\": 5,\n  \"b\": [\n    1.5,\n    2,\n    {\n      \"c\": 3\n    }\n  ],\n  \"d\": {},\n  \"e\": []\n}";
         let rendered = [
             TemplateEngine::render_string(
@@ -1785,7 +1811,7 @@ mod tests {
 
     #[test]
     fn a_value_with_its_type_is_written_as_what_it_holds() {
-        let data = json!({
+        let record = json!({
             "at": { "_type": "DateTime", "value": "2026-12-23T13:52:44.018Z" },
             "port": { "_type": "Port", "value": 587 },
             "list": [{ "at": { "_type": "DateTime", "value": "2026-12-23T13:52:44.018Z" } }],
@@ -1793,7 +1819,7 @@ mod tests {
             "document": { "_type": "_doc", "value": "7" },
             "steps": { "_type": "MonitorSteps", "value": { "defaultMonitorStatusId": "s" } },
         });
-        let data = data.as_object().cloned().unwrap_or_default();
+        let data = object(&record);
         for (template, is_json, rendered) in [
             // A setting that is text: with .value and without.
             ("{{at.value}}", false, json!("2026-12-23T13:52:44.018Z")),
@@ -1811,8 +1837,8 @@ mod tests {
                 true,
                 json!({ "at": "2026-12-23T13:52:44.018Z", "v": "2026-12-23T13:52:44.018Z" }),
             ),
-            (r#"{"at": {{at}}}"#, true, json!({ "at": data["at"] })),
-            ("{{at}}", true, data["at"].clone()),
+            (r#"{"at": {{at}}}"#, true, json!({ "at": record["at"] })),
+            ("{{at}}", true, record["at"].clone()),
             (
                 "{{document}}",
                 false,
@@ -1824,8 +1850,9 @@ mod tests {
                 json!("{\n  \"_type\": \"MonitorSteps\",\n  \"value\": {\n    \"defaultMonitorStatusId\": \"s\"\n  }\n}"),
             ),
         ] {
+            let read = TemplateEngine::render_value(&data, &json!(template), is_json, None);
             assert_eq!(
-                TemplateEngine::render_value(&data, &json!(template), is_json, None).ok(),
+                read.map(Value::from).ok(),
                 Some(rendered),
                 "{template} (JSON: {is_json})"
             );
@@ -1854,7 +1881,7 @@ mod tests {
             TemplateEngine::render_value(&data, &json!("{{a.c}}"), false, Some(&mut empty)),
             TemplateEngine::render_value(&data, &json!(" {{list[0].tags}} "), false, None),
         ]
-        .map(|value| value.unwrap_or_default());
+        .map(|value| Value::from(value.unwrap_or_default()));
         assert_eq!(
             resolved,
             [
@@ -1885,7 +1912,7 @@ mod tests {
             "list": [{ "tags": ["a"] }, { "tags": ["b"] }, { "tags": ["c"] }],
             "prims": [1, 2, 3, 4],
         });
-        let data = data.as_object().cloned().unwrap_or_default();
+        let data = object(&data);
         let render = |template: &str| TemplateEngine::render_string(&data, template, false, None);
         // A list element is an object to JavaScript: its indexes and length
         // are names in its body, and `{{this}}` stands for no plain value.
@@ -1993,10 +2020,7 @@ mod tests {
 
         // Text with characters JSON escapes reads back as itself either way.
         let text = "C:\\temp \t \n \r \u{8} \u{c} \"q\" é";
-        let data = json!({ "esc": text })
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+        let data = object(&json!({ "esc": text }));
         let document =
             TemplateEngine::render_string(&data, r#"{"s": "{{esc}}", "t": {{esc}}}"#, true, None);
         let read: Result<Value, _> = serde_json::from_str(&document);
@@ -2038,7 +2062,11 @@ mod tests {
                     false,
                     Some(&mut options),
                 );
-                (*template, value, options.recorded_empty_paths.join(" "))
+                (
+                    *template,
+                    value.into(),
+                    options.recorded_empty_paths.join(" "),
+                )
             })
             .collect();
         let expected: Vec<(&str, Value, String)> = cases
@@ -2076,7 +2104,8 @@ mod tests {
             json!(false),
         ]
         .map(|value| {
-            TemplateEngine::render_value(&data, &value, true, None).map_err(|unreadable| {
+            let read = TemplateEngine::render_value(&data, &value, true, None);
+            read.map(Value::from).map_err(|unreadable| {
                 let read_as_json: Result<Value, _> = serde_json::from_str(&unreadable.text);
                 (
                     unreadable.text,
@@ -2101,12 +2130,12 @@ mod tests {
     fn the_storage_map_reads_as_nodes_does() {
         let storage = StorageMap {
             local_variables: BTreeMap::from([("v".to_string(), json!("lv"))]),
-            components: BTreeMap::from([("c1".to_string(), json!({ "x": 1 }))]),
+            components: BTreeMap::from([("c1".to_string(), json!({ "x": 1 }).into())]),
             global_variables: BTreeMap::from([("g".to_string(), json!("gv"))]),
             ..StorageMap::default()
         };
         assert_eq!(
-            Value::Object(storage.to_json_object()),
+            Value::Object(storage.to_json_object().into()),
             json!({
                 "local": {
                     "variables": { "v": "lv" },

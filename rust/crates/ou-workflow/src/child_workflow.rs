@@ -473,7 +473,7 @@ mod tests {
         for (invoker, child) in &refusals {
             messages.push(
                 invoker
-                    .invoke_child(child, json!({}))
+                    .invoke_child(child, json!({}).into())
                     .await
                     .map_err(|err| err.to_string()),
             );
@@ -493,7 +493,7 @@ mod tests {
         assert!(queue.queued_jobs().is_empty());
 
         invoker(&["parent"])
-            .invoke_child("ok", json!({ "k": 1 }))
+            .invoke_child("ok", json!({ "k": 1 }).into())
             .await?;
         let jobs = queue.queued_jobs();
         let queued: Vec<(String, Value, Vec<String>, bool, u64)> = jobs
@@ -501,7 +501,7 @@ mod tests {
             .map(|job| {
                 (
                     job.request.workflow_id.clone(),
-                    job.request.data.clone(),
+                    job.request.data.clone().into(),
                     job.request.call_chain.clone(),
                     job.request.is_test_run,
                     job.delay_ms,
