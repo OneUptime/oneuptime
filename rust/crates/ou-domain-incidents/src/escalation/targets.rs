@@ -272,6 +272,28 @@ impl ResolvedTargets {
         }
         steps
     }
+
+    /// What brings the page to `user_id`, each way once: also the targets that name them after
+    /// the one they are paged for.
+    fn ways_to(self, user_id: &str) -> Vec<PagedThrough> {
+        let mut ways: Vec<PagedThrough> = Vec::new();
+        for step in self.into_steps(&HashSet::new()) {
+            let through = match step {
+                TargetStep::Page(person) if person.user_id == user_id => person.through,
+                TargetStep::Skip(skipped)
+                    if skipped.reason == SkipReason::NamedAlready
+                        && skipped.user_id.as_deref() == Some(user_id) =>
+                {
+                    skipped.through
+                }
+                _ => continue,
+            };
+            if !ways.contains(&through) {
+                ways.push(through);
+            }
+        }
+        ways
+    }
 }
 
 /// A schedule of a page, read once: its on-call person and the next in its rotation are worked
@@ -462,6 +484,35 @@ impl EscalationEngine {
                 None
             }
         }
+    }
+
+    /// How `user_id` is on duty for a level of `policy` at `now`: named on it, which is neither a
+    /// team nor a schedule, in a team, or on call in a schedule. Whoever a user override covers or
+    /// skips is not on duty; whoever covers for them is, the way they would be.
+    ///
+    /// The next person in a rotation is not on duty: whoever is on call in the schedule is.
+    pub(crate) async fn on_duty_through(
+        &self,
+        policy: &OnCallPolicyRecord,
+        rule: &EscalationRuleRecord,
+        user_id: &str,
+        overrides: &[UserOverrideRecord],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<PagedThrough>, DomainError> {
+        let on_duty = NamedTargets {
+            next_in_rotation_schedule_ids: &[],
+            ..NamedTargets::of_level(rule, &[])
+        };
+        let targets = self
+            .resolve_targets(
+                &policy.project_id,
+                Some(&policy.id),
+                on_duty,
+                overrides,
+                now,
+            )
+            .await?;
+        Ok(targets.ways_to(&user_id.to_lowercase()))
     }
 
     /// Writes the run's line for a target it did not page (`writeSkipLine`): of its level
