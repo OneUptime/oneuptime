@@ -12,6 +12,7 @@ use crate::query::{
     unwrap_typed_wire_scalar, CompiledSql, ScopePredicate, ScopedQueryBranch, SortDirection,
     SortItem, COUNT_BY_GROUP_MAX_GROUPS,
 };
+use crate::record_memory::bytes_of;
 use crate::record_privacy::{
     relation_conditions, PrivateRecordCondition, PrivateRecordKind, RecordReach, WriteReach,
 };
@@ -1310,6 +1311,7 @@ impl PgExecutor for InMemoryPgExecutor {
                     out.insert(col.clone(), Value::Null);
                 }
             }
+            req.memory.take(bytes_of(&out))?;
             projected.push(out);
         }
         Ok(projected)
