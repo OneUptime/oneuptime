@@ -5,6 +5,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ou_crypto::{constant_time_eq_bytes, derive_purpose_key, hmac_sha256_bytes};
+use ou_markdown::{MicrosoftTeamsMessageSize, MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES};
 use serde_json::{json, Map, Value};
 use url::Url;
 
@@ -738,8 +739,19 @@ pub(crate) fn build_approval_email_body(input: &WorkflowApprovalCardInput) -> St
 }
 
 /// Builds Microsoft Teams' Workflows-compatible Adaptive Card envelope (matching Node's
-/// `MicrosoftTeams/SendMessageToChannel.ts`).
+/// `MicrosoftTeams/SendMessageToChannel.ts`), with `text` cut to what an incoming webhook takes
+/// of the whole message.
 pub fn build_teams_workflow_adaptive_card(title: Option<&str>, text: &str) -> Value {
+    let size = |text: &str| {
+        let card = teams_workflow_adaptive_card(title, text);
+        MicrosoftTeamsMessageSize::get_incoming_webhook_json_size_in_bytes(&card)
+    };
+    let budget = MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES;
+    let text = MicrosoftTeamsMessageSize::fit_markdown_text(text, size, budget);
+    teams_workflow_adaptive_card(title, &text)
+}
+
+fn teams_workflow_adaptive_card(title: Option<&str>, text: &str) -> Value {
     let mut body = Vec::new();
     if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
         body.push(json!({
@@ -773,22 +785,6 @@ pub fn build_teams_workflow_adaptive_card(title: Option<&str>, text: &str) -> Va
             }
         ]
     })
-}
-
-/// Fits `text` within `max_chars` characters, appending an ellipsis note when truncated
-/// (matching Node's `MessageFit.fitTextToLength` for Discord 2,000 & Mattermost 16,383 limits).
-pub fn fit_text_to_length(text: &str, max_chars: usize) -> String {
-    let char_count = text.chars().count();
-    if char_count <= max_chars {
-        return text.to_owned();
-    }
-    let suffix = "… (truncated)";
-    let suffix_chars = suffix.chars().count();
-    if max_chars <= suffix_chars {
-        return text.chars().take(max_chars).collect();
-    }
-    let head: String = text.chars().take(max_chars - suffix_chars).collect();
-    format!("{head}{suffix}")
 }
 
 pub(crate) fn resolve_teams_service_url(
