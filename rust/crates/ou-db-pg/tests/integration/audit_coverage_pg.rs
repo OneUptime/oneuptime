@@ -24,8 +24,8 @@ use ou_db_pg::milestones::{
 };
 use ou_db_pg::read_replica::{MarkingRealtimeEmitter, ReadReplicaRouter, ReadReplicaStats};
 use ou_db_pg::release::{
-    applied_rust_migrations, apply_pending_bridge_migrations, run_release_migrations,
-    rust_schema_migrations,
+    applied_rust_migrations, apply_pending_bridge_migrations, first_rust_migration_at,
+    run_release_migrations, rust_schema_migrations,
 };
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, Baseline, CancelOnTimeoutPool, DbError,
@@ -414,6 +414,18 @@ async fn release_and_bridge_migrations_apply_idempotently_and_run_before_applyin
     let applied_after = applied_rust_migrations(&mut conn).await?;
     assert_eq!(applied_after.len(), migrations.len());
     drop(conn);
+    // This server has written to the database since its first migration.
+    sqlx::query(
+        r#"UPDATE public.ou_schema_migrations SET "appliedAt" = '2026-12-01T08:00:00Z'
+           WHERE "timestamp" = (SELECT max("timestamp") FROM public.ou_schema_migrations)"#,
+    )
+    .execute(&pool)
+    .await?;
+    let since = first_rust_migration_at(&pool).await?;
+    assert_eq!(
+        since.map(|at| at.to_rfc3339()).as_deref(),
+        Some("2026-12-01T08:00:00+00:00")
+    );
 
     // Also cover the "table absent" branch of applied_rust_migrations on a fresh empty DB.
     let empty_db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
@@ -424,6 +436,7 @@ async fn release_and_bridge_migrations_apply_idempotently_and_run_before_applyin
     let mut empty_conn = empty_pool.acquire().await?;
     assert!(applied_rust_migrations(&mut empty_conn).await?.is_empty());
     drop(empty_conn);
+    assert_eq!(first_rust_migration_at(&empty_pool).await?, None);
     empty_pool.close().await;
 
     // Simulate a database missing the last bridge migration row so apply_pending_bridge_migrations
