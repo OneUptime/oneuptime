@@ -11,6 +11,7 @@ use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::GitHubRunOutcomeSweep;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::PullRequestSync;
+use ou_ai::governance::MAX_AI_RUN_TIME_LIMIT_IN_MINUTES;
 use ou_ai::llm_connections::chat_import::ChatSpanImporter;
 use ou_ai::llm_connections::read::LLM_CONNECTION_PULL_DUE_JOB;
 use ou_ai::security_case_runs::SecurityCaseRun;
@@ -542,6 +543,11 @@ impl DomainJobExecutor for SyncPullRequestStatesExecutor {
     }
 }
 
+/// The longest one job may be at a run. A run ends by its own time limit, which a project may set
+/// to a day, and then posts what it found: this only ends a job that would never end by itself.
+/// The queue's lock is no such limit, as the worker renews it for as long as it works.
+const RUN_JOB_TIMEOUT_MS: u64 = 2 * MAX_AI_RUN_TIME_LIMIT_IN_MINUTES * 60 * 1_000;
+
 /// Registers the live `ou-ai`-backed `AIInvestigation` / `RunAIInvestigation`
 /// queue consumer on `runtime.dictionary()`, overriding `ou-workers`'s
 /// placeholder stub while preserving atomic claim, subject-lane exclusion and
@@ -552,13 +558,6 @@ pub fn register_live_ai_investigation_consumer(
     services: CaseRunServices,
     server_products: Option<ServerProducts>,
 ) {
-    let ai_timeout = u64::try_from(
-        QueueName::AIInvestigation
-            .policy()
-            .lock_duration
-            .as_millis(),
-    )
-    .ok();
     let consumer: Arc<dyn WorkerJobHandler> = Arc::new(LiveAiInvestigationConsumer {
         pool: services.runs.pool.clone(),
         services,
@@ -566,12 +565,9 @@ pub fn register_live_ai_investigation_consumer(
         shutdown_begun: runtime.shutdown_begun(),
     });
     let dict = runtime.dictionary();
-    dict.register_handler(
-        AI_INVESTIGATION_HANDLER_NAME,
-        ai_timeout,
-        Arc::clone(&consumer),
-    );
-    dict.register_handler(RUN_AI_INVESTIGATION_JOB_NAME, ai_timeout, consumer);
+    for name in [AI_INVESTIGATION_HANDLER_NAME, RUN_AI_INVESTIGATION_JOB_NAME] {
+        dict.register_handler(name, Some(RUN_JOB_TIMEOUT_MS), Arc::clone(&consumer));
+    }
     runtime.also_work(QueueName::AIInvestigation);
 }
 
@@ -1146,3 +1142,7 @@ mod tests {
 #[cfg(test)]
 #[path = "ai_executors_error_tests.rs"]
 mod ai_executors_error_tests;
+
+#[cfg(test)]
+#[path = "ai_run_time_tests.rs"]
+mod ai_run_time_tests;
