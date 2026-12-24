@@ -24,6 +24,11 @@ pub struct CostHealthInput<'a> {
     pub now_ms: i64,
     pub last_poll_error: Option<&'a str>,
     pub last_ship_error: Option<&'a str>,
+    /// The windows that the engine answered for since the start, and those of them with costs.
+    pub windows_completed: u64,
+    pub windows_with_costs: u64,
+    /// How many windows before the start are read.
+    pub lookback_windows: i64,
 }
 
 /// Evaluates whether the cost agent is healthy (`200`) or degraded (`503`), matching
@@ -41,6 +46,9 @@ pub fn assess_cost_health(input: CostHealthInput<'_>) -> (bool, Vec<String>) {
         now_ms,
         last_poll_error,
         last_ship_error,
+        windows_completed,
+        windows_with_costs,
+        lookback_windows,
     } = input;
     let mut reasons = Vec::new();
     if consecutive_poll_failures >= max_poll_failures {
@@ -77,7 +85,38 @@ pub fn assess_cost_health(input: CostHealthInput<'_>) -> (bool, Vec<String>) {
             }
         }
     }
+    // An engine without figures of its own answers for every window, and with nothing. For the
+    // windows before the engine was there, which are read first, that is right.
+    let up_for_ms = now_ms.saturating_sub(started_at_ms);
+    let costs_due_after_ms = lookback_windows
+        .saturating_mul(window_ms)
+        .saturating_add(stale_threshold_ms);
+    if windows_completed > 0 && windows_with_costs == 0 && up_for_ms > costs_due_after_ms {
+        let minutes = up_for_ms / 60_000;
+        let why = last_ship_error.map_or_else(
+            || {
+                format!(
+                    "the cost engine answered for {windows_completed} windows, all without costs"
+                )
+            },
+            |error| format!("sending them failed: {error}"),
+        );
+        reasons.push(format!(
+            "no costs have reached OneUptime in the {minutes} minutes since startup: {why}"
+        ));
+    }
     (reasons.is_empty(), reasons)
+}
+
+/// Tells the health page how it goes, and the log when it gets worse.
+fn judge(input: CostHealthInput<'_>, health: &HealthState) {
+    let was_healthy = health.snapshot().healthy;
+    let (healthy, reasons) = assess_cost_health(input);
+    if was_healthy && !healthy {
+        let reasons = reasons.join("; ");
+        warn!(reasons, "the cost agent is not ready any more");
+    }
+    health.set_health(healthy, reasons);
 }
 
 /// Native Kubernetes Cost Collector (`--collector=k8s-cost`).
@@ -164,6 +203,7 @@ impl K8sCostCollector {
         let started_at_ms = Utc::now().timestamp_millis();
         let mut last_shipped_end_ms: Option<i64> = None;
         let mut windows_completed = 0u64;
+        let mut windows_with_costs = 0u64;
         let mut consecutive_poll_failures = 0u32;
         let mut consecutive_ship_failures = 0u32;
         let mut last_poll_error: Option<String> = None;
@@ -195,7 +235,7 @@ impl K8sCostCollector {
                             ctx.health.set_cost_prometheus(None, None, None);
                             price_metrics::tell(&in_use, None);
                             ctx.health.set_cost_status(Some(why), last_ship_error.clone(), windows_completed);
-                            let (healthy, reasons) = assess_cost_health(CostHealthInput {
+                            let input = CostHealthInput {
                                 consecutive_poll_failures,
                                 consecutive_ship_failures,
                                 max_poll_failures: cfg.health_max_poll_failures,
@@ -207,8 +247,11 @@ impl K8sCostCollector {
                                 now_ms,
                                 last_poll_error: last_poll_error.as_deref(),
                                 last_ship_error: last_ship_error.as_deref(),
-                            });
-                            ctx.health.set_health(healthy, reasons);
+                                windows_completed,
+                                windows_with_costs,
+                                lookback_windows: cfg.lookback_windows,
+                            };
+                            judge(input, &ctx.health);
                             continue;
                         }
                     };
@@ -256,6 +299,7 @@ impl K8sCostCollector {
                                         warn!(error = %err, "failed to ship k8s cost window");
                                         break;
                                     }
+                                    windows_with_costs += 1;
                                     consecutive_ship_failures = 0;
                                     last_ship_error = None;
                                     let engine_url = &engine.client.base_url;
@@ -287,7 +331,7 @@ impl K8sCostCollector {
                         .await;
                     ctx.health.set_cost_corrections(corrections.health());
 
-                    let (healthy, reasons) = assess_cost_health(CostHealthInput {
+                    let input = CostHealthInput {
                         consecutive_poll_failures,
                         consecutive_ship_failures,
                         max_poll_failures: cfg.health_max_poll_failures,
@@ -299,8 +343,11 @@ impl K8sCostCollector {
                         now_ms,
                         last_poll_error: last_poll_error.as_deref(),
                         last_ship_error: last_ship_error.as_deref(),
-                    });
-                    ctx.health.set_health(healthy, reasons);
+                        windows_completed,
+                        windows_with_costs,
+                        lookback_windows: cfg.lookback_windows,
+                    };
+                    judge(input, &ctx.health);
                 }
             }
         }
