@@ -480,7 +480,8 @@ fn network_device_criteria_evaluates_all_snmp_conditions_accurately() {
                         "temperature": { "readings": [{ "lane": 1, "value": 78.0 }] }
                     },
                     "rxPowerHistory": [
-                        { "date": "2026-12-01", "avgDbm": -4.0, "sampleCount": 10 }
+                        { "date": "2026-12-01", "avgDbm": -4.0, "sampleCount": 10 },
+                        { "date": "2026-12-02", "avgDbm": -12.0, "sampleCount": 1 }
                     ]
                 }
             ]
