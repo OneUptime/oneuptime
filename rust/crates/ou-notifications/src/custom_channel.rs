@@ -18,8 +18,7 @@ use uuid::Uuid;
 
 use crate::another_try::AnotherTry;
 use crate::messaging_push::{
-    send_signed_webhook_checked, CheckedWebhookDelivery, MessagingError, WebhookCertificateCheck,
-    OWN_SERVICE_RETRY_DELAYS,
+    send_to_custom_channel, CheckedWebhookDelivery, MessagingError, OWN_SERVICE_RETRY_DELAYS,
 };
 use crate::no_answer::WhyNoAnswer;
 
@@ -994,15 +993,14 @@ pub async fn send_custom_channel(
         }
     };
 
-    match send_signed_webhook_checked(
+    match send_to_custom_channel(
         policy,
         url_str,
         ips,
         channel.secret.as_deref(),
-        Some(event_type),
+        event_type,
         payload,
         delays,
-        &WebhookCertificateCheck::AsEveryRequest,
     )
     .await
     {

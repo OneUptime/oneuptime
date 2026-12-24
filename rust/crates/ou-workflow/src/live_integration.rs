@@ -28,6 +28,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::{
     is_valid_discord_webhook_url, send_signed_webhook, TelegramClient, TelegramMessage,
+    WEBHOOK_RETRY_DELAYS,
 };
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
 use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient, SlackPostResult};
@@ -437,7 +438,7 @@ impl LiveIntegrationBackend {
             smtp_ssrf_policy: None,
             dns_lookup: default_dns_lookup(),
             enforce_provider_hosts: true,
-            webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
+            webhook_retry_delays: WEBHOOK_RETRY_DELAYS,
             user_agent: outbound_user_agent(&env.app_version()),
             project_sends: None,
         }
