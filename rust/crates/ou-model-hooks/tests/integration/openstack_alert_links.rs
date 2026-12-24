@@ -1,0 +1,147 @@
+//! One failure of an OpenStack cloud opens one incident: a new monitor that is one of the alerts
+//! OneUptime recommends for a cloud waits for the alerts on what it stands on (#17286).
+
+use crate::support::{TestResult, World};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+/// The steps of three alerts, as the Dashboard sends them. The last two wait for the first.
+const STEPS: &str = include_str!("../fixtures/openstack_alert_steps.json");
+const RABBITMQ_DOWN: &str = "openstack-rabbitmq-down";
+const COMPUTE_DOWN: &str = "openstack-compute-service-down";
+/// A monitor of the cloud's logs.
+const CONNECTION_LOST: &str = "openstack-rabbitmq-connection-lost";
+
+impl World {
+    /// The monitor of an alert on `cloud`, whose step `change` makes another one.
+    async fn alert_on(
+        &self,
+        (alert, cloud): (&str, &str),
+        change: impl FnOnce(&mut Value),
+    ) -> TestResult<Uuid> {
+        let status: Uuid = sqlx::query_scalar(r#"SELECT "_id" FROM "MonitorStatus""#)
+            .fetch_one(&self.pool)
+            .await?;
+        let steps = STEPS.replace("{{cloud}}", cloud);
+        let steps: Value = serde_json::from_str(&steps.replace("{{status}}", &status.to_string()))?;
+        let monitor_type = if alert == CONNECTION_LOST {
+            "Logs"
+        } else {
+            "OpenStack"
+        };
+        let mut monitor = json!({
+            "name": format!("{cloud} - {alert}"),
+            "monitorType": monitor_type,
+            "monitorSteps": {"_type": "MonitorSteps", "value": {
+                "monitorStepsInstanceArray": [steps[alert]],
+                "defaultMonitorStatusId": status,
+            }},
+        });
+        change(&mut monitor);
+        Ok(self.create("Monitor", monitor, &self.as_api_key()).await?)
+    }
+
+    /// What `monitor` waits for.
+    async fn waits_for(&self, monitor: Uuid) -> TestResult<BTreeSet<Uuid>> {
+        let sql = r#"SELECT "dependsOnMonitorId" FROM "MonitorDependency" WHERE "monitorId" = $1"#;
+        let waits_for: Vec<Uuid> = sqlx::query_scalar(sql)
+            .bind(monitor)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(waits_for.into_iter().collect())
+    }
+}
+
+fn as_it_is(_: &mut Value) {}
+
+#[tokio::test]
+async fn a_clouds_alerts_wait_for_what_they_stand_on_whichever_is_made_first() -> TestResult {
+    let world = ou_testkit::or_skip!(World::with_monitors().await?);
+    let nothing = BTreeSet::new;
+
+    // What they stand on first.
+    let rabbitmq = world.alert_on((RABBITMQ_DOWN, "ops"), as_it_is).await?;
+    let compute = world.alert_on((COMPUTE_DOWN, "ops"), as_it_is).await?;
+    let logs = world.alert_on((CONNECTION_LOST, "ops"), as_it_is).await?;
+    assert_eq!(world.waits_for(rabbitmq).await?, nothing());
+    assert_eq!(world.waits_for(compute).await?, BTreeSet::from([rabbitmq]));
+    assert_eq!(world.waits_for(logs).await?, BTreeSet::from([rabbitmq]));
+
+    // Last, on another cloud. One waits for a monitor of the team's own choice too.
+    let website = json!({"name": "Website", "slug": "website", "monitorType": "Manual"});
+    let website = world.insert("Monitor", website).await?;
+    let waits_for_website = |monitor: &mut Value| {
+        monitor["dependsOnMonitors"] = json!([{"_id": website}]);
+    };
+    let compute_of_lab = world
+        .alert_on((COMPUTE_DOWN, "lab"), waits_for_website)
+        .await?;
+    let logs_of_lab = world.alert_on((CONNECTION_LOST, "lab"), as_it_is).await?;
+    assert_eq!(world.waits_for(logs_of_lab).await?, nothing());
+    let rabbitmq_of_lab = world.alert_on((RABBITMQ_DOWN, "lab"), as_it_is).await?;
+    let both = BTreeSet::from([website, rabbitmq_of_lab]);
+    assert_eq!(world.waits_for(compute_of_lab).await?, both);
+    let own = BTreeSet::from([rabbitmq_of_lab]);
+    assert_eq!(world.waits_for(logs_of_lab).await?, own);
+    assert_eq!(world.waits_for(compute).await?, BTreeSet::from([rabbitmq]));
+
+    // The audit log says that they were changed.
+    let changed: BTreeSet<String> = world
+        .audit
+        .events()
+        .into_iter()
+        .filter(|event| event.table_name == "Monitor" && event.operation == "update")
+        .map(|event| event.record_id)
+        .collect();
+    let linked = [compute, logs, compute_of_lab, logs_of_lab];
+    let linked = BTreeSet::from(linked.map(|monitor| monitor.to_string()));
+    assert_eq!(changed, linked);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_new_monitor_that_is_still_the_alert_is_linked() -> TestResult {
+    let world = ou_testkit::or_skip!(World::with_monitors().await?);
+    let nothing = BTreeSet::new;
+    let compute = world.alert_on((COMPUTE_DOWN, "ops"), as_it_is).await?;
+
+    // It waits for the one that would wait for it, so neither would ever speak.
+    let waits_for_compute = |monitor: &mut Value| {
+        monitor["dependsOnMonitors"] = json!([{"_id": compute}]);
+    };
+    let rabbitmq = world
+        .alert_on((RABBITMQ_DOWN, "ops"), waits_for_compute)
+        .await?;
+    assert_eq!(world.waits_for(rabbitmq).await?, BTreeSet::from([compute]));
+    assert_eq!(world.waits_for(compute).await?, nothing());
+
+    // With a threshold of its own.
+    let changed = |monitor: &mut Value| {
+        let step = &mut monitor["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"];
+        let criteria = &mut step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0];
+        criteria["value"]["filters"][0]["value"] = json!(3);
+    };
+    let changed = world.alert_on((COMPUTE_DOWN, "ops"), changed).await?;
+    assert_eq!(world.waits_for(changed).await?, nothing());
+
+    // A person takes a link off, and saves the monitor again.
+    let logs = world.alert_on((CONNECTION_LOST, "ops"), as_it_is).await?;
+    assert_eq!(world.waits_for(logs).await?, BTreeSet::from([rabbitmq]));
+    let steps = world.stored("Monitor", "monitorSteps", &[logs]).await?;
+    for change in [
+        json!({"dependsOnMonitors": []}),
+        json!({"name": "Lost its bus", "monitorSteps": steps[0]}),
+    ] {
+        let key = world.as_api_key();
+        world.update("Monitor", &[logs], change, &key).await?;
+        assert_eq!(world.waits_for(logs).await?, nothing());
+    }
+
+    // A monitor that cannot be linked is made all the same.
+    sqlx::query(r#"DROP TABLE "MonitorDependency""#)
+        .execute(&world.pool)
+        .await?;
+    world.alert_on((COMPUTE_DOWN, "ops"), as_it_is).await?;
+    Ok(())
+}
