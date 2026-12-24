@@ -3,6 +3,7 @@
 //! tables through the service its write runs through, and hears of a write PostgreSQL refuses.
 
 use async_trait::async_trait;
+use ou_db_pg::record_rows::RowWithRecord;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FailedStatement, FindBy, HookContext,
     InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService,
@@ -256,6 +257,65 @@ const THIRD_NOTIFICATION: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 /// A page's notifications to its person, each `Sending` at version 1, as a page writes them
 /// before it sends them - and the page, its run and the person's log they belong to.
+/// A team's hooks that have its first member written with it.
+struct WithFirstMember(&'static str);
+
+#[async_trait]
+impl ModelHooks for WithFirstMember {
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let member = json!({
+            "teamId": on_create.create_by.data.get("_id"),
+            "projectId": PROJECT,
+            "userId": self.0,
+            "hasAcceptedInvitation": true,
+        });
+        on_create.rows.push(RowWithRecord {
+            table: table("TeamMember")?,
+            data: row(member),
+        });
+        Ok(())
+    }
+}
+
+/// Neither is there without the other, whatever becomes of the server.
+#[tokio::test]
+async fn a_row_that_goes_with_a_record_is_written_with_it_or_neither_is() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    // Nobody has the id of the project.
+    for (person, are_there) in [(OWNER, 1), (PROJECT, 0)] {
+        let mut hooks = PgHookRegistry::new();
+        hooks.register("Team", Arc::new(WithFirstMember(person)))?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        );
+        let team = row(json!({ "projectId": PROJECT, "name": format!("Team of {person}") }));
+        let created = service
+            .create_with(table("Team")?, CreateBy::new(team, project_owner()))
+            .await;
+        assert_eq!(created.is_ok(), are_there == 1, "{created:?}");
+        let written: (i64, i64) = sqlx::query_as(
+            r#"SELECT (SELECT COUNT(*) FROM "Team" WHERE "name" = $1),
+                      (SELECT COUNT(*) FROM "TeamMember" m JOIN "Team" t ON t."_id" = m."teamId"
+                       WHERE t."name" = $1 AND m."userId"::text = $2)"#,
+        )
+        .bind(format!("Team of {person}"))
+        .bind(person)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(written, (are_there, are_there), "{person}");
+    }
+    Ok(())
+}
+
 async fn seed_notifications(pool: &PgPool) -> Result<(), sqlx::Error> {
     let event = "'Incident Created'";
     let mut statements = vec![

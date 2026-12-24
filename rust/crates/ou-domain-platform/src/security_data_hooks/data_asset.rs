@@ -75,7 +75,7 @@ impl ModelHooks for DataAssetHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         let uuid_of = |column| id_of(&created, column).and_then(|id| Uuid::parse_str(&id).ok());
@@ -96,7 +96,7 @@ impl ModelHooks for DataAssetHooks {
             return Ok(created);
         };
         if let Some(kind) = ruled_resource("DataAsset") {
-            apply_rules_to_new_resource(
+            let applied = apply_rules_to_new_resource(
                 pool,
                 ctx.service,
                 &self.deps.dashboard_url,
@@ -105,6 +105,9 @@ impl ModelHooks for DataAssetHooks {
                 data_asset_id,
             )
             .await;
+            if let Err(error) = applied {
+                on_create.steps_left.leave_unless_refused(&error);
+            }
         }
         Ok(created)
     }
