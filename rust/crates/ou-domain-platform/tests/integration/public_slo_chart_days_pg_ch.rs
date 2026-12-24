@@ -109,8 +109,10 @@ async fn a_point_of_a_day_is_the_day_of_who_looks_at_the_chart() -> TestResult {
         }
     };
 
-    let in_new_york = points(&ask(json!("America/New_York")).await?)?;
-    assert_eq!(in_new_york, [(at(new_york, day, 0)?, 80.0)]);
+    for in_new_york in ["America/New_York", "America/new_york"] {
+        let answered = points(&ask(json!(in_new_york)).await?)?;
+        assert_eq!(answered, [(at(new_york, day, 0)?, 80.0)], "{in_new_york}");
+    }
     let in_utc = [
         (at(Utc, day, 0)?, 90.0),
         (at(Utc, day + Days::new(1), 0)?, 70.0),

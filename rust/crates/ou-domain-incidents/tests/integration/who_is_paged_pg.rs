@@ -4,9 +4,12 @@
 
 use crate::on_call_world::{
     without_links, Kind, Level, Line, OnCallWorld, Severity, TestResult, ADA, BOB, CAT, DAN, EVE,
-    FAY, TEAM,
+    FAY, PROJECT, TEAM,
 };
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Offset, TimeZone, Utc};
+use ou_testkit::CapturedLog;
+use ou_tz::Tz;
+use serde_json::json;
 
 const SENT: &str = "Alert Sent";
 const NOT_A_MEMBER: &str = "Skipped because this user is not a member of the project.";
@@ -471,5 +474,134 @@ async fn a_later_level_says_that_somebody_it_names_escalated_the_page() -> TestR
             "{kind:?}"
         );
     }
+    Ok(())
+}
+
+/// An hour a day is worked on New York's clock, set in the other half of the year. Read on UTC's
+/// clock it would be an hour off, and nobody would be on duty now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_pages_whoever_is_on_duty_however_its_time_zone_is_spelled() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let now = Utc::now();
+    let new_york: Tz = "America/New_York".parse()?;
+    let offset_at = |at: DateTime<Utc>| {
+        let offset = new_york.offset_from_utc_datetime(&at.naive_utc()).fix();
+        Duration::seconds(i64::from(offset.local_minus_utc()))
+    };
+    let set_on = (1..=12)
+        .map(|months| now - Duration::days(30 * months))
+        .find(|day| offset_at(*day) != offset_at(now))
+        .ok_or("New York's clocks are not changed any more")?;
+    let same_time_in_new_york = set_on + offset_at(now) - offset_at(set_on);
+    for (zone, middle) in [
+        ("America/New_York", same_time_in_new_york),
+        ("america/new_york", same_time_in_new_york),
+        ("America_New_York", same_time_in_new_york),
+        ("utc", set_on),
+        // No zone: UTC's clock.
+        ("Nope/Zone", set_on),
+    ] {
+        let schedule = w.schedule(zone, &[ADA]).await?;
+        let hours = json!({"_type": "RestrictionTimes", "value": {
+            "restictionType": "Daily",
+            "dayRestrictionTimes": {
+                "startTime": middle - Duration::minutes(30),
+                "endTime": middle + Duration::minutes(30),
+            },
+            "weeklyRestrictionTimes": [],
+        }});
+        sqlx::query(r#"UPDATE "OnCallDutyPolicySchedule" SET "timezone" = $2 WHERE "_id" = $1"#)
+            .bind(schedule)
+            .bind(zone)
+            .execute(&w.pool)
+            .await?;
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyScheduleLayer" SET "restrictionTimes" = $2
+               WHERE "onCallDutyPolicyScheduleId" = $1"#,
+        )
+        .bind(schedule)
+        .bind(hours)
+        .execute(&w.pool)
+        .await?;
+        let level = Level {
+            schedules: &[schedule],
+            ..Level::default()
+        };
+        let policy = w.policy_of(zone, &[level]).await?;
+        let incident = w
+            .open(Kind::Incident, Severity::Critical, &[policy])
+            .await?;
+        w.settle().await;
+        let paged = w.people_notified(Kind::Incident, incident).await?;
+        assert_eq!(paged, ["Ada"], "{zone}");
+    }
+    Ok(())
+}
+
+/// One nobody knows is refused by name, for a new schedule and for a change; one in another case
+/// is saved as it was sent. A schedule that has had such a zone since before can still be changed
+/// in all else. It is read in UTC, and the log says so, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_takes_only_a_time_zone_there_is() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let table = "OnCallDutyPolicySchedule";
+    let new =
+        |name: &str, zone: &str| json!({"projectId": PROJECT, "name": name, "timezone": zone});
+    let schedule = w.create_row(table, new("Days", "europe/paris")).await?;
+    let stored = || {
+        sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "timezone" FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+        )
+        .bind(schedule)
+        .fetch_one(&w.pool)
+    };
+    assert_eq!(stored().await?.as_deref(), Some("europe/paris"));
+    w.change(table, schedule, json!({"timezone": "ASIA/TOKYO"}))
+        .await?;
+    assert_eq!(stored().await?.as_deref(), Some("ASIA/TOKYO"));
+
+    let refusal = "\"Nope/Zone\" is not a time zone. Use an IANA time zone, such as Europe/London or America/New_York.";
+    let created = w.create_row(table, new("Nights", "Nope/Zone")).await;
+    assert_eq!(
+        created.map_err(|error| error.to_string()),
+        Err(refusal.to_string())
+    );
+    let changed = w
+        .change(table, schedule, json!({"timezone": "Nope/Zone"}))
+        .await;
+    assert_eq!(
+        changed.map_err(|error| error.to_string()),
+        Err(refusal.to_string())
+    );
+    assert_eq!(stored().await?.as_deref(), Some("ASIA/TOKYO"));
+
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicySchedule" SET "timezone" = 'Nope/Zone' WHERE "_id" = $1"#,
+    )
+    .bind(schedule)
+    .execute(&w.pool)
+    .await?;
+    let every_field = json!({"name": "Weekdays", "timezone": "Nope/Zone"});
+    w.change(table, schedule, every_field).await?;
+    let another = w
+        .change(table, schedule, json!({"timezone": "Mars/Base"}))
+        .await;
+    assert!(another.is_err());
+    assert_eq!(stored().await?.as_deref(), Some("Nope/Zone"));
+
+    let log = CapturedLog::default();
+    let listening = log.listen();
+    for _ in 0..2 {
+        let read = w.store.get_schedule(&schedule.to_string()).await?;
+        assert!(read.is_some());
+    }
+    drop(listening);
+    let said: Vec<String> = log
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains("Nope/Zone"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&schedule.to_string()), "{said:?}");
     Ok(())
 }
