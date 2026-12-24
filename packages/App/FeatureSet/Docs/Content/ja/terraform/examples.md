@@ -1,6 +1,6 @@
 # 例
 
-多くのプロジェクトが最初に作るリソースの、すぐに使える構成です。どのブロックも、下のプロバイダー設定の上にそのまま適用できます。ほとんどはプロバイダーのエンドツーエンドテストから取ったもので、変更のたびに本物の OneUptime に適用されています。
+多くのプロジェクトが最初に作るリソースの、すぐに使える構成です。どのブロックも、下のプロバイダー設定の上にそのまま適用できます。ただし「カスタムドメイン」では、2 回の適用の間にドメインを確認します。ほとんどはプロバイダーのエンドツーエンドテストから取ったもので、変更のたびに本物の OneUptime に適用されています。
 
 :::cards
 - [モニター](#モニター): ウェブサイト、API、ping、ポート、SSL 証明書、heartbeat、手動のモニター。
@@ -474,13 +474,22 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### カスタムドメイン
 
-3 つのリソースが連携します。プロジェクトのドメイン、ステータスページ、そして両者を結ぶステータスページのドメインです。`full_domain` と CNAME 検証トークンはサーバーが入れるので、設定しないでください。エンドツーエンドテスト `12-status-page-domain` と `25-status-page-with-domain` がこの構成を適用します。
+3 つのリソースが連携します。プロジェクトのドメイン、ステータスページ、そして両者を結ぶステータスページのドメインです。`full_domain` と CNAME 検証トークンはサーバーが入れるので、設定しないでください。ステータスページには確認済みのドメインしか追加できないため、適用は 2 回に分けます。1 回目でドメインを作成し、確認に使うテキストを出力します。
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
 }
 
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+そのテキストを値とする TXT レコードを、ドメインの DNS に追加します。次に、ダッシュボードで **プロジェクト設定** > **詳細** > **ドメイン** を開き、ドメインの行の **ドメインを確認** をクリックします。ドメインが確認済みになったら、ステータスページのドメインを追加して、もう一度適用します。
+
+```hcl
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -493,7 +502,7 @@ output "status_page_address" {
 }
 ```
 
-新しいドメインは、ステータスページがそのドメインで応答する前に DNS 検証を通る必要があります。
+ステータスページは、CNAME レコードも追加されると、そのアドレスで応答します。[ステータス ページのブランディングとドメイン](/docs/status-pages/branding-and-domains) を参照してください。
 
 ## チームとオンコール
 

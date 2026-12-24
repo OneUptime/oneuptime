@@ -1,6 +1,6 @@
 # Esempi
 
-Configurazioni pronte all'uso per le risorse con cui inizia la maggior parte dei progetti. Ogni blocco si applica così com'è sopra la configurazione del provider qui sotto, e la maggior parte viene dai test end-to-end del provider, che le applicano a una vera istanza OneUptime a ogni modifica.
+Configurazioni pronte all'uso per le risorse con cui inizia la maggior parte dei progetti. Ogni blocco si applica così com'è sopra la configurazione del provider qui sotto, tranne in _Un dominio personalizzato_, dove il dominio va verificato tra due applicazioni. La maggior parte viene dai test end-to-end del provider, che le applicano a una vera istanza OneUptime a ogni modifica.
 
 :::cards
 - [Monitor](#monitor): Monitor di sito web, API, ping, porta, certificato SSL, heartbeat e manuali.
@@ -474,13 +474,22 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### Un dominio personalizzato
 
-Tre risorse lavorano insieme: un dominio del tuo progetto, la pagina di stato e il dominio della pagina di stato che li unisce. Il server compila `full_domain` e il token di verifica CNAME: non impostarli. I test end-to-end `12-status-page-domain` e `25-status-page-with-domain` applicano questa configurazione:
+Tre risorse lavorano insieme: un dominio del tuo progetto, la pagina di stato e il dominio della pagina di stato che li unisce. Il server compila `full_domain` e il token di verifica CNAME: non impostarli. Una pagina di stato accetta solo un dominio verificato, quindi la configurazione si applica in due passaggi. Il primo crea il dominio e mostra il testo che lo verifica:
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
 }
 
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+Aggiungi un record TXT con quel testo al DNS del dominio. Poi apri **Impostazioni del progetto** > **Avanzato** > **Domini** nella dashboard e fai clic su **Verifica dominio** nella riga del dominio. Quando il dominio è verificato, aggiungi il dominio della pagina di stato e applica di nuovo:
+
+```hcl
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -493,7 +502,7 @@ output "status_page_address" {
 }
 ```
 
-Un nuovo dominio deve superare la verifica DNS prima che la pagina di stato risponda su di esso.
+La pagina di stato risponde all'indirizzo quando esiste anche il suo record CNAME: vedi [Branding e domini della pagina di stato](/docs/status-pages/branding-and-domains).
 
 ## Team e reperibilità
 
