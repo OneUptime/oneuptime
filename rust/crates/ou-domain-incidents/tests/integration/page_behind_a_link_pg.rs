@@ -8,10 +8,12 @@ use crate::on_call_world::{
 };
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::build_router;
-use ou_domain_incidents::link_pages::{ACKNOWLEDGE_LINK_REFUSED, PASS_ON_LINK_REFUSED};
+use ou_domain_incidents::link_pages::{
+    ACKNOWLEDGE_LINK_REFUSED, OBSERVER_LINK_REFUSED, PASS_ON_LINK_REFUSED,
+};
 use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use serde_json::json;
 use tower::ServiceExt as _;
@@ -22,20 +24,29 @@ const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*
 /// The day everything happened, on Ada's clock in New York.
 const THAT_MORNING: &str = "Jan 15, 2026, 4:30 AM EST";
 
-/// What a link or its button is answered with: the texts of the page, from top to bottom.
-async fn read(w: &OnCallWorld, request: Request<Body>) -> TestResult<(StatusCode, Vec<String>)> {
+/// What a link or its button is answered with.
+async fn answer(w: &OnCallWorld, request: Request<Body>) -> TestResult<(StatusCode, String)> {
     let answer = build_router(w.state()).oneshot(request).await?;
     let status = answer.status();
     let html = to_bytes(answer.into_body(), usize::MAX).await?;
-    let html = String::from_utf8(html.to_vec())?;
+    Ok((status, String::from_utf8(html.to_vec())?))
+}
+
+/// The texts of a page, from top to bottom.
+fn texts_of(html: &str) -> Vec<String> {
     let card = html.split_once(r#"<div class="card">"#);
-    let texts = card.map_or(html.as_str(), |(_, card)| card).split('<');
-    let texts = texts
+    let texts = card.map_or(html, |(_, card)| card).split('<');
+    texts
         .filter_map(|part| part.split_once('>'))
         .map(|(_, text)| text.trim().replace('\u{a0}', " "))
         .filter(|text| !text.is_empty() && text != "&#10003;")
-        .collect();
-    Ok((status, texts))
+        .collect()
+}
+
+/// What a link or its button is answered with: the texts of the page, from top to bottom.
+async fn read(w: &OnCallWorld, request: Request<Body>) -> TestResult<(StatusCode, Vec<String>)> {
+    let (status, html) = answer(w, request).await?;
+    Ok((status, texts_of(&html)))
 }
 
 /// The links of Ada's first notification about a record.
@@ -71,6 +82,78 @@ impl Links {
         let (status, texts) = read(w, pressed(&path, &self.token, Some(BROWSER))?).await?;
         assert_eq!(status, StatusCode::OK, "{button}: {texts:?}");
         Ok(texts)
+    }
+
+    /// Opens and presses all of them without a token, with one that is over and with another
+    /// message's: each answers why (`refused`, or that it cannot escalate), names the kind of
+    /// `record`, and opens it in the Dashboard. Nothing else is in the page, nor in its tab.
+    async fn say_only_the_kind(
+        &self,
+        w: &OnCallWorld,
+        kind: Kind,
+        record: Uuid,
+        refused: &str,
+    ) -> TestResult {
+        let (name, path) = match kind {
+            Kind::Incident => ("Incident", "incidents"),
+            Kind::Alert => ("Alert", "alerts"),
+            Kind::IncidentEpisode => ("Incident Episode", "incidents/episodes"),
+            Kind::AlertEpisode => ("Alert Episode", "alerts/episodes"),
+        };
+        let noun = name.to_lowercase();
+        let of_kind = format!(
+            "This link was for an {noun}. You can open the {noun} in OneUptime when you are signed in."
+        );
+        let opens = format!(r#"/dashboard/{PROJECT}/{path}/{record}" data-testid="view-details""#);
+        let (notification, now) = (&self.notification, Utc::now());
+        let signed = |page: &str, at| sign_page_link_token(SECRET, page, at).ok_or("no token");
+        let over = signed(notification, now - Duration::days(8))?;
+        let another = signed(&Uuid::new_v4().to_string(), now)?;
+        for token in [None, Some(over), Some(another)] {
+            let query = token
+                .as_ref()
+                .map(|token| format!("?{PAGE_LINK_TOKEN_PARAM}={token}"));
+            let query = query.unwrap_or_default();
+            let mut asked = Vec::new();
+            for page in ["acknowledge-page", "acknowledge", "pass-on-page"] {
+                let link = format!("/user-notification-log-timeline/{page}/{notification}{query}");
+                let request = Request::get(link).body(Body::empty())?;
+                asked.push((page, StatusCode::OK, request));
+            }
+            for button in ["acknowledge", "pass-on"] {
+                let path = format!("{button}/{notification}");
+                let token = token.as_deref().unwrap_or_default();
+                let request = pressed(&path, token, Some(BROWSER))?;
+                asked.push((button, StatusCode::FORBIDDEN, request));
+            }
+            for (link, status, request) in asked {
+                let (answered, html) = answer(w, request).await?;
+                assert_eq!(answered, status, "{link}: {html}");
+                let why = if link.starts_with("pass-on") {
+                    PASS_ON_LINK_REFUSED
+                } else {
+                    refused
+                };
+                assert_eq!(
+                    texts_of(&html),
+                    [
+                        "This link has expired".to_string(),
+                        format!("{why} {of_kind}"),
+                        format!("View {name}"),
+                    ],
+                    "{link}"
+                );
+                assert!(
+                    html.contains("<title>This link has expired</title>"),
+                    "{html}"
+                );
+                assert!(html.contains(&opens), "{link}: {html}");
+                for told in ["Checkout", "Nobody can pay", "Critical", "Dan Rather"] {
+                    assert!(!html.contains(told), "{link}, {told}: {html}");
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -410,6 +493,9 @@ async fn an_observer_reads_that_they_have_seen_the_page() -> TestResult {
     let links = Links::of(&w, kind, record).await?;
     let label = label(&w, kind, record).await?;
 
+    links
+        .say_only_the_kind(&w, kind, record, OBSERVER_LINK_REFUSED)
+        .await?;
     let page = links.press(&w, "acknowledge").await?;
     let seen = format!("You marked {label} as seen. The incident is not acknowledged by this.");
     assert_eq!(page[..2], ["Marked as seen - Checkout down", &seen]);
@@ -428,7 +514,9 @@ async fn an_observer_reads_that_they_have_seen_the_page() -> TestResult {
         page[..2],
         ["Already marked as seen - Checkout down", &already]
     );
-    Ok(())
+    links
+        .say_only_the_kind(&w, kind, record, OBSERVER_LINK_REFUSED)
+        .await
 }
 
 /// Whoever presses the button of a page in a browser reads a page, also when their link is not
@@ -452,7 +540,7 @@ async fn a_button_whose_link_is_refused_answers_a_browser_with_a_page() -> TestR
             (
                 page.as_str(),
                 StatusCode::FORBIDDEN,
-                "This link has expired - Checkout down",
+                "This link has expired",
             ),
             (
                 nobodys.as_str(),
@@ -469,8 +557,7 @@ async fn a_button_whose_link_is_refused_answers_a_browser_with_a_page() -> TestR
             let (answered, shown) = read(&w, pressed(&path, "old", Some(BROWSER))?).await?;
             assert_eq!((answered, shown[0].as_str()), (status, heading), "{path}");
             if id == page {
-                assert_eq!(shown[1], refused);
-                assert!(tells(&shown, &["Severity", "Critical"]), "{shown:#?}");
+                assert!(shown[1].starts_with(refused), "{shown:#?}");
             }
 
             let answer = build_router(w.state()).oneshot(pressed(&path, "old", None)?);
@@ -482,5 +569,54 @@ async fn a_button_whose_link_is_refused_answers_a_browser_with_a_page() -> TestR
     }
     let created = Some(kind.state(State::Created));
     assert_eq!(w.state_of(kind, record).await?, created);
+    Ok(())
+}
+
+/// Without the token of its own message, or with one that is over, a page says which kind of
+/// record it was for and opens that in the Dashboard. What the record is, where it stands and who
+/// answered it are not in it (#18872).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_its_token_a_page_says_only_which_kind_of_record_it_was_for() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Primary", &[(&[ADA], 30), (&[BOB], 30)]).await?;
+    let checkout = w.monitor().await?;
+    for (kind, moved_to, is_private) in [
+        (Kind::Incident, None, false),
+        (Kind::Alert, Some(State::Acknowledged), false),
+        (Kind::IncidentEpisode, Some(State::Resolved), false),
+        (Kind::AlertEpisode, None, true),
+    ] {
+        let mut record = json!({
+            "projectId": PROJECT,
+            "title": "Checkout down",
+            "description": "Nobody can pay.",
+            kind.severity_column(): kind.severity(Severity::Critical),
+            "onCallDutyPolicies": policies_json(&[policy]),
+        });
+        match kind {
+            Kind::Incident => record["monitors"] = json!([{ "_id": checkout }]),
+            Kind::Alert => record["monitorId"] = json!(checkout),
+            Kind::IncidentEpisode | Kind::AlertEpisode => {}
+        }
+        let record = w.create_row(kind.table(), record).await?;
+        w.wait_for_people(kind, record, 1).await?;
+        w.settle().await;
+        if let Some(state) = moved_to {
+            w.move_to(kind, record, state, &signed_in(DAN)).await?;
+        }
+        let table = kind.table();
+        let sql =
+            format!(r#"UPDATE "{table}" SET "isPrivate" = {is_private} WHERE "_id" = '{record}'"#);
+        run_sql(&w.pool, sql).await?;
+        w.settle().await;
+
+        // With its token, the page tells of the record as before.
+        let links = Links::of(&w, kind, record).await?;
+        let page = links.open(&w, "acknowledge-page").await?;
+        assert!(page[0].ends_with(" - Checkout down"), "{page:#?}");
+        links
+            .say_only_the_kind(&w, kind, record, ACKNOWLEDGE_LINK_REFUSED)
+            .await?;
+    }
     Ok(())
 }
