@@ -4,6 +4,7 @@
 mod device_addresses;
 mod first_metrics;
 mod kubernetes_costs;
+mod private_metrics;
 mod record_actors;
 mod rum_recordings;
 mod scrub_rule_keys;
@@ -73,6 +74,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
                     "Monitors on an OpenStack cloud's APIs and workers wait for its RabbitMQ, database and HAProxy."
                 );
             }))
+        }
+        "Repair:MetricsOfPrivateRecordsSayNoneOfTheirFields" => {
+            Some(private_metrics::leave_what_they_tell(deps).await)
         }
         _ => None,
     }
