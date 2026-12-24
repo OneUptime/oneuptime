@@ -1214,6 +1214,33 @@ impl PgService {
         Ok(rows.into_iter().next())
     }
 
+    /// The rows `update_by` would write, in its window, read with `select` and their ids: picked
+    /// as the update itself picks them (`readRowsCallerMayWrite`), from those its caller may
+    /// change, and without the table's hooks. Nothing is written.
+    pub async fn find_updatable(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &UpdateBy,
+        select: &Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let props = &update_by.props;
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &update_by.query,
+            None,
+            None,
+            props,
+            DatabaseRequestType::Update,
+            Some(&update_by.data),
+        )?;
+        let mut narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
+        narrowing.extend(update_by.narrowed_by.clone());
+        let branches = narrowed(checked.branches, &narrowing);
+        let page = (update_by.skip, update_by.limit);
+        self.read_rows_of_write(table, branches, select, page, (props, false))
+            .await
+    }
+
     /// Node's `findOneDeletableById`: `find_one_updatable_by_id`'s twin, asked of a delete by
     /// id as `delete_by` asks it - the delete's own checks and the private record rule it holds
     /// the delete to, without the table's hooks. Nothing is deleted.
