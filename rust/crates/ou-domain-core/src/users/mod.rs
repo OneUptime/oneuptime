@@ -865,6 +865,7 @@ pub(super) async fn dispatch_channel_verification_code(
     let about = NotificationAbout {
         project_id: Uuid::parse_str(&channel.project_id).ok(),
         user_id: Uuid::parse_str(&channel.user_id).ok(),
+        is_sensitive: true,
         ..NotificationAbout::default()
     };
     let outcome = match channel.kind {
@@ -1144,6 +1145,10 @@ mod coverage_push_tests {
     };
     use ou_base_api::{AuthResolver, InMemoryAuthResolver};
     use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{
+        find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+        UserTenantAccessPermission,
+    };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1338,6 +1343,89 @@ mod coverage_push_tests {
                 "654321",
             )
             .await;
+        }
+        Ok(())
+    }
+
+    /// Every member of a project reads its SMS, call and WhatsApp logs (#16926).
+    #[tokio::test]
+    async fn a_viewer_finds_no_code_that_was_sent_again_in_the_logs() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (project, user) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableSmsNotifications",
+                   "enableCallNotifications", "enableWhatsAppNotifications")
+               VALUES ($1, 1, 'Acme', 'acme', TRUE, TRUE, TRUE)"#,
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+               VALUES ($1, 1, 'Maya', 'maya@example.com', 'maya')"#,
+        )
+        .bind(user)
+        .execute(&pool)
+        .await?;
+        let state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::new(InMemoryAuthResolver::new("u-mod-key")) as Arc<dyn AuthResolver>,
+            Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>,
+        );
+        for kind in [
+            VerificationChannelKind::Sms,
+            VerificationChannelKind::IncomingCallNumber,
+            VerificationChannelKind::Call,
+            VerificationChannelKind::WhatsApp,
+        ] {
+            let number = NotificationChannelRecord {
+                user_id: user.to_string(),
+                ..channel(kind, &project.to_string(), "+15551234567", false)
+            };
+            dispatch_channel_verification_code(&state, &number, "654321").await;
+        }
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool, None)),
+            PgServiceConfig::default(),
+        );
+        let mut viewer = InteractionProps::for_user(user.to_string(), Some(project.to_string()));
+        viewer.user_tenant_access_permission.insert(
+            project.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission::allow("Viewer")],
+            },
+        );
+        for (table, column, messages) in [
+            ("SmsLog", "smsText", 2),
+            ("CallLog", "callData", 1),
+            ("WhatsAppLog", "messageText", 1),
+        ] {
+            let read = service
+                .find_by(
+                    find_table(table).ok_or(table)?,
+                    Map::from_iter([("projectId".to_string(), json!(project))]),
+                    Some(&Map::from_iter([(column.to_string(), json!(true))])),
+                    None,
+                    0,
+                    10,
+                    &viewer,
+                    false,
+                )
+                .await?;
+            assert_eq!(read.rows.len(), messages, "{table}");
+            for row in &read.rows {
+                let text = row.get(column).ok_or(column)?.to_string();
+                assert!(
+                    text.contains("is sensitive and is not logged"),
+                    "{table}: {text}"
+                );
+                assert!(
+                    !text.contains(|c: char| c.is_ascii_digit()),
+                    "{table}: {text}"
+                );
+            }
         }
         Ok(())
     }

@@ -29,6 +29,9 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
 
+mod postmortems;
+mod subscribed;
+
 #[test]
 fn custom_email_template_escapes_plain_values_and_keeps_safe_html() {
     let mut vars = Map::new();

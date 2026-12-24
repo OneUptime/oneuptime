@@ -16,6 +16,7 @@ use ou_notifications::router::alt_callbacks::{
     provider_kind_db_name,
 };
 use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
+use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED, MESSAGE_NOT_LOGGED};
 use ou_notifications::sending_health::{
     record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
     ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
@@ -387,6 +388,7 @@ impl ChannelDispatcher {
         if let Some((cfg, sms_from)) = project_cfg {
             if let Some(mut alt_cfg) = project_call_sms_config_to_alternative_config(cfg, false) {
                 delivery.set_provider(alt_cfg.kind.delivery_provider());
+                alt_cfg.is_sensitive = about.is_sensitive;
                 if alt_cfg.status_callback_url.is_none() {
                     if let Some(lid) = log_id.filter(|id| !id.is_nil()) {
                         alt_cfg.status_callback_url = alt_provider_status_callback_url(
@@ -430,6 +432,7 @@ impl ChannelDispatcher {
         } else if let Some(sc) = server_cfg {
             if let Some(mut alt_cfg) = sc.sms_alt_provider.clone() {
                 delivery.set_provider(alt_cfg.kind.delivery_provider());
+                alt_cfg.is_sensitive = about.is_sensitive;
                 if alt_cfg.status_callback_url.is_none() {
                     if let Some(lid) = log_id.filter(|id| !id.is_nil()) {
                         alt_cfg.status_callback_url = alt_provider_status_callback_url(
@@ -462,7 +465,7 @@ impl ChannelDispatcher {
                     sent_at: Utc::now(),
                     to: Some(to_number.to_owned()),
                     message: sms_text.to_owned(),
-                    is_sensitive: false,
+                    is_sensitive: about.is_sensitive,
                     project: about.project_id.map(|p| (p.to_string(), String::new())),
                     actions: None,
                     in_language: None,
@@ -644,6 +647,11 @@ impl ChannelDispatcher {
         } = *entry;
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
+        };
+        let sms_text = if about.is_sensitive {
+            MESSAGE_NOT_LOGGED
+        } else {
+            sms_text
         };
         let id = Uuid::new_v4();
         sqlx::query(
@@ -853,6 +861,9 @@ impl ChannelDispatcher {
             .await
             .ok();
 
+        self.keep_words_of_secret_call(call_log_id, &call_data, about)
+            .await;
+
         let dispatch_res = self
             .dispatch_call_provider(
                 &CallDispatchInput {
@@ -880,6 +891,22 @@ impl ChannelDispatcher {
 
         self.finalize_call_dispatch_outcome(dispatch_res, call_log_id, charged, &project_cfg, about)
             .await
+    }
+
+    /// The log does not hold what a secret call says, so it is kept for a provider that asks for
+    /// it once the call is answered.
+    async fn keep_words_of_secret_call(
+        &self,
+        call_log_id: Option<Uuid>,
+        call_data: &Value,
+        about: &NotificationAbout,
+    ) {
+        let (true, Some(id), Some(cache)) = (about.is_sensitive, call_log_id, &self.cache) else {
+            return;
+        };
+        if let Err(error) = keep_call_words(cache.as_ref(), id, call_data).await {
+            tracing::warn!(%error, call_log_id = %id, "Could not keep what a call that is not logged says");
+        }
     }
 
     async fn check_call_project_gate(
@@ -1071,6 +1098,7 @@ impl ChannelDispatcher {
         if let Some((cfg, _)) = project_cfg {
             if let Some(mut alt_cfg) = project_call_sms_config_to_alternative_config(cfg, true) {
                 delivery.set_provider(alt_cfg.kind.delivery_provider());
+                alt_cfg.is_sensitive = about.is_sensitive;
                 if let Some(lid) = call_log_id.filter(|id| !id.is_nil()) {
                     let lid_str = lid.to_string();
                     if alt_cfg.status_callback_url.is_none() {
@@ -1141,6 +1169,7 @@ impl ChannelDispatcher {
         } else if let Some(sc) = server_cfg {
             if let Some(mut alt_cfg) = sc.call_alt_provider.clone() {
                 delivery.set_provider(alt_cfg.kind.delivery_provider());
+                alt_cfg.is_sensitive = about.is_sensitive;
                 if let Some(lid) = call_log_id.filter(|id| !id.is_nil()) {
                     let lid_str = lid.to_string();
                     if alt_cfg.status_callback_url.is_none() {
@@ -1193,7 +1222,7 @@ impl ChannelDispatcher {
                     sent_at: Utc::now(),
                     to: Some(to_number.to_owned()),
                     message: plain_message.to_owned(),
-                    is_sensitive: false,
+                    is_sensitive: about.is_sensitive,
                     project: about.project_id.map(|p| (p.to_string(), String::new())),
                     actions: None,
                     in_language: None,
@@ -1449,6 +1478,12 @@ impl ChannelDispatcher {
         } = *entry;
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
+        };
+        let not_logged = json!({ "message": CALL_NOT_LOGGED });
+        let call_data = if about.is_sensitive {
+            &not_logged
+        } else {
+            call_data
         };
         let id = Uuid::new_v4();
         sqlx::query(

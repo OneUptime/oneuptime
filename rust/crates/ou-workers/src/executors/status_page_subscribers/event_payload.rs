@@ -564,13 +564,15 @@ async fn load_incident_event_payload(
     id: Uuid,
     project_id: Uuid,
 ) -> Result<Option<EventNotificationPayload>, sqlx::Error> {
+    // Any other message about the incident does not read the postmortem: it may be a draft.
+    let is_postmortem = kind == SubscriberNotificationJobKind::IncidentPostmortemPublished;
     let row = sqlx::query(
         r#"SELECT i."title", i."description", i."incidentNumber", i."incidentNumberWithPrefix",
                   i."isVisibleOnStatusPage", COALESCE(i."isPrivate", FALSE) AS "isPrivate",
                   COALESCE(i."isScopedToStatusPages", FALSE) AS "isScopedToStatusPages",
                   i."statusPagesNotifiedOnCreation",
                   COALESCE(i."showPostmortemOnStatusPage", FALSE) AS "showPostmortemOnStatusPage",
-                  i."postmortemNote", i."customFields",
+                  CASE WHEN $2 THEN i."postmortemNote" END AS "postmortemNote", i."customFields",
                   s."name" AS "stateName", s."color" AS "stateColor",
                   sev."name" AS "sevName", sev."color" AS "sevColor"
            FROM "Incident" i
@@ -579,6 +581,7 @@ async fn load_incident_event_payload(
            WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
     )
     .bind(id)
+    .bind(is_postmortem)
     .fetch_optional(pool)
     .await?;
     let Some(r) = row else { return Ok(None) };
@@ -588,7 +591,7 @@ async fn load_incident_event_payload(
         return Ok(None);
     }
     let postmortem_note: Option<String> = r.try_get("postmortemNote").ok().flatten();
-    if kind == SubscriberNotificationJobKind::IncidentPostmortemPublished {
+    if is_postmortem {
         let show_pm: bool = r.try_get("showPostmortemOnStatusPage").unwrap_or(false);
         if !show_pm
             || postmortem_note
@@ -669,7 +672,7 @@ async fn load_incident_event_payload(
         } else {
             HashSet::new()
         };
-    let summary_md = if kind == SubscriberNotificationJobKind::IncidentPostmortemPublished {
+    let summary_md = if is_postmortem {
         postmortem_note.clone().unwrap_or_default()
     } else {
         description.clone()

@@ -2,8 +2,9 @@
 
 use crate::router::{
     answers, constant_time_str_eq, header_str, is_stale_sms_status, json_error, parse_form_params,
-    twilio_webhook_urls, NotificationRouterState,
+    twilio_webhook_urls, NotificationDataStore, NotificationRouterState,
 };
+use crate::secret_messages::{kept_call_words, CALL_NOT_LOGGED};
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::voice_sms::{
     build_plivo_voice_xml, verify_plivo_v3_signature, verify_sip_voice_gateway_signature,
@@ -1007,8 +1008,8 @@ pub async fn handle_plivo_answer_webhook(
         return json_error(StatusCode::FORBIDDEN, "invalid plivo signature");
     }
 
-    let xml = match store.find_call_log_call_data(&log.id).await {
-        Ok(Some(call_data)) => {
+    let xml = match call_words(&state, store.as_ref(), &log.id).await {
+        Some(call_data) => {
             let voice = call_data.get("voice").and_then(Value::as_str);
             let lang = call_data.get("language").and_then(Value::as_str);
             let steps: Vec<crate::voice_sms::TwimlStep> = call_data
@@ -1029,7 +1030,7 @@ pub async fn handle_plivo_answer_webhook(
                 FALLBACK_PLIVO_XML.to_owned()
             }
         }
-        _ => FALLBACK_PLIVO_XML.to_owned(),
+        None => FALLBACK_PLIVO_XML.to_owned(),
     };
     (
         StatusCode::OK,
@@ -1400,7 +1401,7 @@ pub async fn handle_sinch_voice_callback(
             if !may_report_on(&signed_by, log.project_id.as_deref()) {
                 return refused();
             }
-            if let Ok(Some(call_data)) = store.find_call_log_call_data(&log.id).await {
+            if let Some(call_data) = call_words(&state, store.as_ref(), &log.id).await {
                 if let Some(msg) = extract_spoken_message(&call_data) {
                     spoken = msg;
                 }
@@ -1584,6 +1585,22 @@ pub fn sip_voice_gateway_status_message(
     } else {
         format!("{base} ({})", details.join(", "))
     }
+}
+
+/// What a call says, for a provider that asks for it once the call is answered: what the call
+/// log holds or, of a call that holds a secret, what is kept beside it.
+async fn call_words(
+    state: &NotificationRouterState,
+    store: &dyn NotificationDataStore,
+    call_log_id: &str,
+) -> Option<Value> {
+    if let Some(cache) = &state.cache {
+        if let Some(kept) = kept_call_words(cache.as_ref(), call_log_id).await {
+            return Some(kept);
+        }
+    }
+    let logged = store.find_call_log_call_data(call_log_id).await.ok()??;
+    (logged.get("message").and_then(Value::as_str) != Some(CALL_NOT_LOGGED)).then_some(logged)
 }
 
 fn extract_spoken_message(call_data: &Value) -> Option<String> {

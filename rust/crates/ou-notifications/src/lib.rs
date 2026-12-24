@@ -47,6 +47,7 @@ pub mod remediation_approval;
 pub mod rollup_category;
 pub mod router;
 pub mod rules;
+pub mod secret_messages;
 pub mod sending_health;
 pub mod server_aws_identity;
 pub mod slack;
