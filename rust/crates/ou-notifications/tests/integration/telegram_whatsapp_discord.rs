@@ -197,7 +197,10 @@ async fn unreachable_telegram_error_never_carries_the_bot_token() -> TestResult 
         .err()
         .ok_or("unreachable")?;
     assert!(matches!(&error, MessagingError::NotReached(m) if !m.contains("AAH-secret")));
-    assert!(error.to_string().contains("bot[REDACTED]"));
+    // It says why, and not at which address: that has the token in it.
+    let words = error.to_string();
+    let why = "Telegram could not be reached: the connection was refused";
+    assert!(words.starts_with(why), "{words}");
     Ok(())
 }
 

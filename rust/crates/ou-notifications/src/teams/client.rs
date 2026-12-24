@@ -1,4 +1,5 @@
 use super::*;
+use crate::no_answer::not_reached;
 use crate::tries::{Failure, Tries, WayOut};
 
 /// Maximum cached Entra ID OAuth tokens kept per [`MicrosoftTeamsClient`] instance.
@@ -426,12 +427,11 @@ impl MicrosoftTeamsClient {
             .response(|| self.client.post(&url).form(&form))
             .await
             .map_err(|err| {
-                let message = err.to_string();
-                let detail = err.without_url().to_string();
+                let why = not_reached("Microsoft Entra ID", err);
                 tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
-                    entra_not_answered(&detail),
+                    entra_not_answered(&why),
                 ));
-                TeamsError::SignInNotAnswered(message)
+                TeamsError::SignInNotReached(why)
             })?;
         let status = resp.status();
         if !status.is_success() {
@@ -623,7 +623,7 @@ impl MicrosoftTeamsClient {
             .tries(WayOut::ChatRequest)
             .response(|| self.client.get(url).bearer_auth(bot_token))
             .await
-            .map_err(|error| TeamsError::Transport(error.without_url().to_string()))?;
+            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -661,7 +661,7 @@ impl MicrosoftTeamsClient {
             .tries(WayOut::ChatRequest)
             .response(|| self.client.delete(&url).bearer_auth(bot_token))
             .await
-            .map_err(|error| TeamsError::Transport(error.without_url().to_string()))?;
+            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
         let status = response.status();
         if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
             return Ok(());
@@ -742,7 +742,7 @@ impl MicrosoftTeamsClient {
                     .json(&payload)
             })
             .await
-            .map_err(|err| TeamsError::Transport(err.to_string()))?;
+            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
         let status = response.status();
         if status.is_success() {
             return Ok(());
@@ -821,7 +821,7 @@ impl MicrosoftTeamsClient {
                 request.json(activity)
             })
             .await
-            .map_err(|err| TeamsError::Transport(err.to_string()))?;
+            .map_err(|err| TeamsError::Transport(not_reached("Microsoft Teams", err)))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -995,7 +995,7 @@ impl MicrosoftTeamsClient {
             .tries(WayOut::ChatRequest)
             .response(|| self.client.post(&url).bearer_auth(bot_token).json(&body))
             .await
-            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1007,7 +1007,7 @@ impl MicrosoftTeamsClient {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
                     TeamsError::Transport(
-                        "Teams createConversation response missing conversation id".to_owned(),
+                        "Microsoft Teams did not name the chat it opened.".to_owned(),
                     )
                 })?;
             return Ok(conv_id.to_owned());
@@ -1061,7 +1061,7 @@ impl MicrosoftTeamsClient {
                     .json(&activity)
             })
             .await
-            .map_err(|err| TeamsError::Transport(err.to_string()))?;
+            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Teams", error)))?;
         let status = response.status();
         if status.is_success() {
             return Ok(());
@@ -1134,7 +1134,7 @@ impl MicrosoftTeamsClient {
             .tries(WayOut::ChatPost)
             .response(|| self.client.post(&url).bearer_auth(graph_token).json(&body))
             .await
-            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Graph", error)))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1176,7 +1176,7 @@ impl MicrosoftTeamsClient {
             .tries(WayOut::ChatRequest)
             .response(|| self.client.get(&url).bearer_auth(graph_token))
             .await
-            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Graph", error)))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1319,7 +1319,7 @@ impl MicrosoftTeamsClient {
             .tries(WayOut::ChatRequest)
             .response(|| self.client.get(url).bearer_auth(graph_token))
             .await
-            .map_err(|error| TeamsError::Transport(error.to_string()))?;
+            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Graph", error)))?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1413,7 +1413,7 @@ impl MicrosoftTeamsClient {
                     .json(&json!({}))
             })
             .await
-            .map_err(|e| TeamsError::Transport(e.to_string()))?;
+            .map_err(|error| TeamsError::Transport(not_reached("Microsoft Graph", error)))?;
         let status = resp.status();
         if status.is_success() {
             return Ok(());
@@ -1441,8 +1441,7 @@ impl MicrosoftTeamsClient {
             .tries(WayOut::ChatPost)
             .response(|| self.client.post(webhook_url).json(&card))
             .await
-            // Its address is its password.
-            .map_err(|err| TeamsError::Transport(err.without_url().to_string()))?;
+            .map_err(|err| TeamsError::Transport(not_reached("Microsoft Teams", err)))?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let text = resp.text().await.unwrap_or_default();
