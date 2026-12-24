@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::routing::any;
 use axum::{Json, Router};
 use base64::Engine as _;
+use chrono::Utc;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_crypto::encrypt;
@@ -30,6 +31,7 @@ use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
+use ou_security::{Clock, ManualClock};
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -948,6 +950,11 @@ async fn live_published_metrics_discovers_aws_azure_gcp_enforces_rate_limit_and_
             session_token: None,
         },
     )?);
+    // The reads of a minute are counted: this one lasts until the test says otherwise.
+    let clock = Arc::new(ManualClock::new(u64::try_from(
+        Utc::now().timestamp_millis(),
+    )?));
+    state.set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
     let app = build_router(Arc::new(state));
 
     // -------------------------------------------------------------------------
@@ -1249,6 +1256,17 @@ async fn live_published_metrics_discovers_aws_azure_gcp_enforces_rate_limit_and_
         limited["message"],
         "This cloud connection was asked for resources' metrics many times in the last minute. Try again in a minute."
     );
+    clock.advance_ms(60_000);
+    let (st, _, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{aws_res}/published"),
+        &owner_jwt,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "a minute later: {body}");
 
     server.abort();
     Ok(())
