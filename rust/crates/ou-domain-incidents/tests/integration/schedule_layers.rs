@@ -67,10 +67,12 @@ enum Who {
     Viewer,
     /// A member of another project only.
     Outsider,
-    /// Reads schedules and edits their layers.
+    /// Reads schedules and their layers, and edits the layers.
     LayerEditor,
-    /// Reads schedules and deletes their layers.
+    /// Reads schedules and their layers, and deletes the layers.
     LayerDeleter,
+    /// Reads schedules, and may edit and delete their layers without reading them.
+    BlindEditor,
     /// Reads schedules and adds to their layers.
     LayerCreator,
     /// Reads schedules, but not their layers.
@@ -141,6 +143,7 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
             PROJ,
             vec![
                 allow("ReadProjectOnCallDutyPolicySchedule"),
+                allow("ReadOnCallDutyPolicyScheduleLayer"),
                 allow("EditOnCallDutyPolicyScheduleLayer"),
             ],
         ),
@@ -150,6 +153,17 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
             PROJ,
             vec![
                 allow("ReadProjectOnCallDutyPolicySchedule"),
+                allow("ReadOnCallDutyPolicyScheduleLayer"),
+                allow("DeleteOnCallDutyPolicyScheduleLayer"),
+            ],
+        ),
+        (
+            Who::BlindEditor,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f013",
+            PROJ,
+            vec![
+                allow("ReadProjectOnCallDutyPolicySchedule"),
+                allow("EditOnCallDutyPolicyScheduleLayer"),
                 allow("DeleteOnCallDutyPolicyScheduleLayer"),
             ],
         ),
@@ -569,6 +583,55 @@ async fn layers_moved_and_deleted_take_the_permissions_to_edit_and_delete_layers
     Ok(())
 }
 
+/// A save takes what each of its changes takes when it is made on its own: whoever changes or
+/// deletes a layer, or somebody's place in it, may read it too.
+async fn whoever_may_not_read_the_layers_changes_none() -> TestResult {
+    let w = world().await?;
+    let version = w.version().await?;
+    let swapped = vec![person(Some(ROW_2), BOB), person(Some(ROW_1), ALICE)];
+    for (change, records) in [
+        (
+            save(
+                &version,
+                &[(LAYER_2, carol()), (LAYER_1, alice_and_bob())],
+                &[],
+            ),
+            "update on-call schedule layers",
+        ),
+        (
+            save(&version, &[(LAYER_1, alice_and_bob())], &[LAYER_2]),
+            "delete on-call schedule layers",
+        ),
+        (
+            save(&version, &[(LAYER_1, swapped), (LAYER_2, carol())], &[]),
+            "update on-call schedule layer users",
+        ),
+        (
+            save(
+                &version,
+                &[
+                    (LAYER_1, vec![person(Some(ROW_1), ALICE)]),
+                    (LAYER_2, carol()),
+                ],
+                &[],
+            ),
+            "delete on-call schedule layer users",
+        ),
+    ] {
+        let (status, body) = w.post(SAVE, Who::BlindEditor, change).await?;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{records}: {body}"
+        );
+        // The project of a layer is a column they may not read.
+        let refusal = "You do not have permissions to query on - projectId.";
+        assert!(message_of(&body).starts_with(refusal), "{records}: {body}");
+    }
+    assert_eq!(w.version().await?, version);
+    Ok(())
+}
+
 async fn people_taken_out_and_moved_take_the_permissions_to_delete_and_edit_them() -> TestResult {
     let w = world().await?;
     // Taken out: a delete of their row.
@@ -738,15 +801,17 @@ async fn people_added_take_the_permission_to_add_them_and_are_members_of_the_pro
     Ok(())
 }
 
-async fn a_grant_limited_to_some_schedules_reaches_no_layer_here() -> TestResult {
+async fn a_grant_limited_to_some_schedules_changes_no_layer_of_another() -> TestResult {
     let w = world().await?;
     let version = w.version().await?;
-    // Reading an unowned schedule with an owned-only read grant answers 404 NotFound (#13928).
-    let (status, body) = w.get(READ, Who::OwnedMember).await?;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    // A permission scoped to Owned reads the schedules its holder does not own, with their layers.
+    for who in [Who::OwnedMember, Who::OwnedWriter] {
+        let (status, body) = w.get(READ, who).await?;
+        assert_eq!(status, StatusCode::OK, "{who:?}: {body}");
+        assert_eq!(body["layers"].as_array().map(Vec::len), Some(2), "{body}");
+    }
 
-    // A caller who may read all schedules but holds owned-only edit/create/delete is refused on an
-    // unowned schedule in Node's exact sentences.
+    // It changes none of them, and the save says what is missing.
     let added = save(
         &version,
         &[
@@ -758,9 +823,11 @@ async fn a_grant_limited_to_some_schedules_reaches_no_layer_here() -> TestResult
         ],
         &[],
     );
-    let (status, body) = w.post(SAVE, Who::OwnedWriter, added.clone()).await?;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(message_of(&body), node_refusal("ownedCreate")?);
+    for who in [Who::OwnedMember, Who::OwnedWriter] {
+        let (status, body) = w.post(SAVE, who, added.clone()).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{who:?}");
+        assert_eq!(message_of(&body), node_refusal("ownedCreate")?);
+    }
     for (change, refusal) in [
         (
             save(
@@ -800,9 +867,15 @@ async fn a_grant_limited_to_some_schedules_reaches_no_layer_here() -> TestResult
             "You do not have permission to change the turn order of this schedule's layers.",
         ),
     ] {
-        let (status, body) = w.post(SAVE, Who::OwnedWriter, change).await?;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refusal}");
-        assert_eq!(message_of(&body), refusal);
+        for who in [Who::OwnedMember, Who::OwnedWriter] {
+            let (status, body) = w.post(SAVE, who, change.clone()).await?;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{who:?}: {refusal}"
+            );
+            assert_eq!(message_of(&body), refusal);
+        }
     }
 
     // Label-limited create refusal uses Node's label sentence (#13928).
@@ -1122,10 +1195,11 @@ ou_domain_incidents::twin_tests!(
     the_layers_are_read_as_a_save_that_changes_nothing,
     a_save_that_changes_nothing_asks_no_permission_to_change_the_layers,
     layers_moved_and_deleted_take_the_permissions_to_edit_and_delete_layers,
+    whoever_may_not_read_the_layers_changes_none,
     people_taken_out_and_moved_take_the_permissions_to_delete_and_edit_them,
     people_put_in_another_turn_order_take_the_permission_to_edit_them,
     people_added_take_the_permission_to_add_them_and_are_members_of_the_project,
-    a_grant_limited_to_some_schedules_reaches_no_layer_here,
+    a_grant_limited_to_some_schedules_changes_no_layer_of_another,
     a_save_is_refused_before_anything_is_written,
     save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_saves,
 );
