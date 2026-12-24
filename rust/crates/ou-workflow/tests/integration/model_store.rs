@@ -359,6 +359,7 @@ async fn a_run_changes_and_deletes_what_it_reaches() -> TestResult {
             run,
             &Map::new(),
             &query(json!({ "title": "renamed" })),
+            0,
             10,
         )
         .await?;
@@ -378,10 +379,30 @@ async fn a_run_changes_and_deletes_what_it_reaches() -> TestResult {
             run,
             &query(json!({ "title": "nothing" })),
             &query(json!({ "title": "x" })),
+            0,
             1,
         )
         .await?;
     assert_eq!(none, 0);
+    // A name that is no column is told while no record matches too.
+    for limit in [1, 10] {
+        let unknown = store
+            .store
+            .update_many(
+                "Incident",
+                run,
+                &query(json!({ "title": "nothing" })),
+                &query(json!({ "titel": "x" })),
+                0,
+                limit,
+            )
+            .await;
+        let unknown = unknown.err().ok_or("refused")?;
+        assert_eq!(
+            unknown.to_string(),
+            "Unknown update column 'titel' on Incident."
+        );
+    }
 
     seed_label(pool, project, "a").await?;
     seed_label(pool, project, "bb").await?;
@@ -418,6 +439,7 @@ async fn a_run_changes_and_deletes_what_it_reaches() -> TestResult {
             run,
             &Map::new(),
             &query(json!({ "name": null })),
+            0,
             1,
         )
         .await;
@@ -467,7 +489,7 @@ async fn a_run_keeps_to_what_its_workflow_runs_as() -> TestResult {
     assert_eq!(made["name"], json!("Responders"));
     let refused = store
         .store
-        .update_many("ApiKey", &owner, &Map::new(), &Map::new(), 1)
+        .update_many("ApiKey", &owner, &Map::new(), &Map::new(), 0, 1)
         .await
         .err()
         .ok_or("refused")?;
@@ -901,7 +923,9 @@ async fn the_audit_entry_of_a_steps_write_names_its_workflow_and_what_it_ran_as(
         let label = store.create_one("Label", &run, label).await?;
         let named = query(json!({ "name": name }));
         let white = query(json!({ "color": "#ffffff" }));
-        let changed = store.update_many("Label", &run, &named, &white, 1).await?;
+        let changed = store
+            .update_many("Label", &run, &named, &white, 0, 1)
+            .await?;
         assert_eq!(changed, 1);
         assert_eq!(store.delete_many("Label", &run, &named, 0, 1).await?, 1);
 
@@ -1303,6 +1327,7 @@ impl BaseModelStore for CapturingModelStore {
         _principal: &RunPrincipal,
         _query: &Map<String, Value>,
         _data: &Map<String, Value>,
+        _skip: usize,
         _limit: usize,
     ) -> Result<usize, ou_workflow::WorkflowError> {
         Ok(0)
@@ -1886,7 +1911,10 @@ async fn merge_custom_fields(
 }
 
 /// A run of a workflow whose custom role may read every incident, and what `edits` allows besides.
-fn custom_role(run: &RunPrincipal, edits: Option<UserPermission>) -> RunPrincipal {
+fn custom_role(
+    run: &RunPrincipal,
+    edits: impl IntoIterator<Item = UserPermission>,
+) -> RunPrincipal {
     let read = UserPermission {
         permission: "ReadProjectIncident".to_string(),
         label_ids: Vec::new(),
@@ -2021,15 +2049,7 @@ async fn a_steps_custom_fields_need_the_permission_to_change_the_record() -> Tes
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(versions(&pool).await?, [1, 1, 1]);
 
-    let edits = UserPermission {
-        permission: "EditProjectIncident".to_string(),
-        label_ids: vec![label],
-        is_block_permission: false,
-        scope: Some(PermissionScope::Labels),
-        team_id: None,
-        team_name: None,
-    };
-    let editor = custom_role(&run, Some(edits));
+    let editor = custom_role(&run, Some(on_label("EditProjectIncident", &label)));
     let updated =
         merge_custom_fields(&observed.store, &editor, every.clone(), data.clone()).await?;
     assert_eq!(updated, (1, Vec::new()));
@@ -2038,6 +2058,121 @@ async fn a_steps_custom_fields_need_the_permission_to_change_the_record() -> Tes
     let updated = merge_custom_fields(&observed.store, &run, every, data).await?;
     assert_eq!(updated, (2, Vec::new()));
     assert_eq!(versions(&pool).await?, [3, 2, 1]);
+    Ok(())
+}
+
+/// The permission `permission` on the incidents that carry `label`.
+fn on_label(permission: &str, label: &str) -> UserPermission {
+    UserPermission {
+        permission: permission.to_string(),
+        label_ids: vec![label.to_string()],
+        is_block_permission: false,
+        scope: Some(PermissionScope::Labels),
+        team_id: None,
+        team_name: None,
+    }
+}
+
+/// The title, the custom fields and the version of each incident that carries `label`, the
+/// newest first.
+async fn labelled(pool: &PgPool, label: &str) -> Fallible<Vec<(String, Option<Value>, i32)>> {
+    Ok(sqlx::query_as(
+        "SELECT title, \"customFields\", version FROM \"Incident\" JOIN \"IncidentLabel\" \
+         ON \"incidentId\" = \"_id\" WHERE \"labelId\" = $1::uuid ORDER BY \"createdAt\" DESC",
+    )
+    .bind(label)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// A workflow that runs as a role that reads every incident, and changes and deletes those of one
+/// label, acts on that label's: a step picks no record the role may only read, however many newer
+/// ones its query matches and however few it takes, and changes none (#17276).
+#[tokio::test]
+async fn a_step_picks_only_records_its_role_may_change_or_delete() -> TestResult {
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool).await?;
+    let ours = seed_label(&pool, &project, "payments").await?;
+    let theirs = seed_label(&pool, &project, "search").await?;
+    // Four incidents the role only reads are newer than the three it may change.
+    let labels = [&ours, &ours, &ours, &theirs, &theirs, &theirs, &theirs];
+    for (minute, label) in (0_i32..).zip(labels) {
+        let incident = seed_incident(&pool, &project, "Open", false, false).await?;
+        sqlx::query(
+            "UPDATE \"Incident\" SET \"createdAt\" = now() + $2 * interval '1 minute' \
+             WHERE \"_id\" = $1::uuid",
+        )
+        .bind(&incident)
+        .bind(minute)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO \"IncidentLabel\" (\"incidentId\", \"labelId\") \
+             VALUES ($1::uuid, $2::uuid)",
+        )
+        .bind(&incident)
+        .bind(label)
+        .execute(&pool)
+        .await?;
+    }
+    let role = custom_role(
+        &paid_run(&project),
+        ["EditProjectIncident", "DeleteProjectIncident"].map(|may| on_label(may, &ours)),
+    );
+    let store = observed_store(&pool, "", 0).store;
+    let (every, open) = (Map::new(), query(json!({ "title": "Open" })));
+
+    // Update One takes the newest the role may change; Update Many those after Skip, up to Limit.
+    for (title, matching, (skip, limit), expected) in [
+        ("First", &open, (0, 1), ["First", "Open", "Open"]),
+        ("Third", &open, (1, 3), ["First", "Open", "Third"]),
+        ("Ours", &every, (0, 3), ["Ours", "Ours", "Ours"]),
+    ] {
+        let data = query(json!({ "title": title }));
+        let updated = store
+            .update_many("Incident", &role, matching, &data, skip, limit)
+            .await?;
+        let incidents = labelled(&pool, &ours).await?;
+        let titles: Vec<&str> = incidents.iter().map(|(title, ..)| title.as_str()).collect();
+        assert_eq!(titles, expected);
+        assert_eq!(updated, titles.iter().filter(|now| **now == title).count());
+    }
+
+    // So do updates that hold custom fields.
+    for (skip, limit, expected) in [(0, 1, 1), (1, 3, 2), (0, 3, 3)] {
+        let written = query(json!({ "Count": expected }));
+        let data = query(json!({ "customFields": written }));
+        let merged = CustomFieldMergeUpdate {
+            table_name: "Incident",
+            principal: &role,
+            query: &every,
+            data: &data,
+            written_custom_fields: &written,
+            skip,
+            limit,
+        };
+        let updated = store
+            .update_many_merging_custom_fields(merged, &mut StepLog::default())
+            .await?;
+        assert_eq!(updated, expected);
+    }
+    let incidents = labelled(&pool, &ours).await?;
+    let held: Vec<_> = incidents.into_iter().map(|(_, fields, _)| fields).collect();
+    assert_eq!(held, vec![Some(json!({ "Count": 3 })); 3]);
+
+    // And Delete One and Delete Many.
+    for (limit, expected, left) in [(1, 1, 2), (3, 2, 0)] {
+        let deleted = store
+            .delete_many("Incident", &role, &every, 0, limit)
+            .await?;
+        assert_eq!(deleted, expected);
+        assert_eq!(labelled(&pool, &ours).await?.len(), left);
+    }
+    // None of the others was written to.
+    let untouched = ("Open".to_string(), None, 1);
+    assert_eq!(labelled(&pool, &theirs).await?, vec![untouched; 4]);
     Ok(())
 }
 
@@ -2146,7 +2281,7 @@ async fn a_step_that_makes_an_incident_private_counts_it() -> TestResult {
     let data = query(json!({ "isPrivate": true }));
     let matching = query(json!({ "_id": first }));
     let updated = store
-        .update_many("Incident", &run, &matching, &data, 1)
+        .update_many("Incident", &run, &matching, &data, 0, 1)
         .await?;
     assert_eq!(updated, 1);
     let data = json!({ "isPrivate": true, "customFields": { "Count": "1" } });

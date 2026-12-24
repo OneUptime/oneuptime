@@ -9,8 +9,8 @@
 //! adds no part to one. It never changes the project's sign-in settings, nor, by default,
 //! who has access to the project or its secrets ([`RunPrincipal::write_refusal`]).
 //!
-//! Not as Node: the records a step changes or deletes are found first, then changed or
-//! deleted by their ids, rather than in one statement narrowed by what the caller reaches.
+//! Not as Node: an update of several records writes each on its own, so that a table's hooks are
+//! run for one record at a time.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
@@ -243,25 +243,6 @@ impl PgBaseModelStore {
             .map_err(stored)
     }
 
-    /// The ids of up to `limit` rows a write matching `query` would change.
-    async fn reachable_ids(
-        &self,
-        table: &'static PgTableDescriptor,
-        props: &InteractionProps,
-        query: &Map<String, Value>,
-        limit: usize,
-    ) -> Result<Vec<Value>, WorkflowError> {
-        let mut select = Map::new();
-        select.insert("_id".to_string(), Value::Bool(true));
-        let rows = self
-            .reachable_rows(table, props, query, &select, limit)
-            .await?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| row.get("_id").cloned())
-            .collect())
-    }
-
     /// Every column of `table` the run's caller reads.
     fn readable_columns(
         &self,
@@ -315,23 +296,23 @@ impl PgBaseModelStore {
         Ok(())
     }
 
-    /// Up to `limit` of the records matching `query` that `update` merges into, each with what it
-    /// holds: read as the run's caller and without the table's find hooks, as the write itself is
-    /// checked, so the same query picks the same records (`readRecords`).
+    /// The records matching `query` that `update` merges into, up to `limit` after the first
+    /// `skip`, each with what it holds: those the run's caller may change, as the write itself
+    /// picks them. (Node's `readRecords` picks among those the caller may read.)
     async fn records_to_merge_into(
         &self,
         update: &MergedUpdate<'_>,
         query: &Map<String, Value>,
-        limit: usize,
+        (skip, limit): (usize, usize),
     ) -> Result<Vec<PgRow>, WorkflowError> {
-        let props = InteractionProps {
-            ignore_hooks: true,
-            ..update.props.clone()
-        };
-        let select = ["_id", "version", "customFields"]
-            .map(|column| (column.to_string(), Value::Bool(true)));
-        self.reachable_rows(update.table, &props, query, &Map::from_iter(select), limit)
+        let mut write = UpdateBy::new(query.clone(), update.data.clone(), update.props.clone());
+        (write.skip, write.limit) = window(skip, limit);
+        let select =
+            ["version", "customFields"].map(|column| (column.to_string(), Value::Bool(true)));
+        self.service
+            .find_updatable(update.table, &write, &Map::from_iter(select))
             .await
+            .map_err(stored_db)
     }
 
     /// Writes `update` to `record`, its custom fields merged into those the record held when it
@@ -371,7 +352,7 @@ impl PgBaseModelStore {
                 return Ok(written);
             }
             let latest = self
-                .records_to_merge_into(update, &update.query_for(&current, false), 1)
+                .records_to_merge_into(update, &update.query_for(&current, false), (0, 1))
                 .await?
                 .into_iter()
                 .next();
@@ -482,11 +463,11 @@ impl BaseModelStore for PgBaseModelStore {
             custom_fields: req.written_custom_fields,
         };
         let records = self
-            .records_to_merge_into(&update, req.query, req.skip.saturating_add(req.limit))
+            .records_to_merge_into(&update, req.query, (req.skip, req.limit))
             .await?;
         // Each holds custom fields of its own, so each is written on its own.
         let mut written = 0;
-        for record in records.into_iter().skip(req.skip) {
+        for record in records {
             written += self.merge_into(&update, record, logs).await?;
         }
         Ok(usize::try_from(written).unwrap_or(usize::MAX))
@@ -644,24 +625,45 @@ impl BaseModelStore for PgBaseModelStore {
         principal: &RunPrincipal,
         query: &Map<String, Value>,
         data: &Map<String, Value>,
+        skip: usize,
         limit: usize,
     ) -> Result<usize, WorkflowError> {
         let table = table_of(table_name)?;
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Update, &grant)?;
         Self::hold_runner_work(table, StepWrite::Update, &grant, data)?;
-        let ids = self.reachable_ids(table, &props, query, limit).await?;
-        if ids.is_empty() {
-            return Ok(0);
+        let mut update = UpdateBy::new(query.clone(), data.clone(), props);
+        (update.skip, update.limit) = window(skip, limit);
+        let found = match update.limit {
+            1 => Vec::new(),
+            _ => self
+                .service
+                .find_updatable(table, &update, &Map::new())
+                .await
+                .map_err(stored_db)?,
+        };
+        let updates = match found.len() {
+            // The update finds the one record itself, and checks Data also while none matches.
+            0 | 1 => vec![update],
+            _ => found
+                .into_iter()
+                .filter_map(|mut row| row.remove("_id"))
+                .map(|id| {
+                    let mut alone = update.clone();
+                    alone.query = Map::from_iter([("_id".to_string(), id)]);
+                    (alone.skip, alone.limit) = window(0, 1);
+                    alone
+                })
+                .collect(),
+        };
+        let mut written = 0;
+        for update in updates {
+            written += self
+                .service
+                .update_by(table, update)
+                .await
+                .map_err(stored_db)?;
         }
-        let count = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-        let mut update = UpdateBy::new(by_ids(ids), data.clone(), props);
-        update.limit = count;
-        let written = self
-            .service
-            .update_by(table, update)
-            .await
-            .map_err(stored_db)?;
         Ok(usize::try_from(written).unwrap_or(usize::MAX))
     }
 
@@ -677,8 +679,7 @@ impl BaseModelStore for PgBaseModelStore {
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Delete, &grant)?;
         let mut delete = DeleteBy::new(query.clone(), props);
-        delete.skip = u64::try_from(skip).unwrap_or(u64::MAX);
-        delete.limit = u32::try_from(limit).unwrap_or(u32::MAX);
+        (delete.skip, delete.limit) = window(skip, limit);
         let deleted = self
             .service
             .delete_by(table, delete)
@@ -858,6 +859,14 @@ fn table_of(name: &str) -> Result<&'static PgTableDescriptor, WorkflowError> {
     find_table(name).ok_or(WorkflowError::BadData(format!(
         "{name} is not a table OneUptime has."
     )))
+}
+
+/// Skip and limit as the service takes them.
+fn window(skip: usize, limit: usize) -> (u64, u32) {
+    (
+        u64::try_from(skip).unwrap_or(u64::MAX),
+        u32::try_from(limit).unwrap_or(u32::MAX),
+    )
 }
 
 /// The rows with these ids.
