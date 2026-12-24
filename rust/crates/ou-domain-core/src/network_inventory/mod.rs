@@ -22,8 +22,8 @@ mod hosts_needing_attention;
 mod latency_matrix;
 mod monitors_of_a_device;
 mod openstack_cloud;
+mod openstack_links;
 mod openstack_notices;
-mod openstack_projects;
 mod openstack_status_pages;
 mod overview;
 mod rbac;
@@ -35,7 +35,7 @@ mod told_change;
 mod topology;
 
 use openstack_cloud::*;
-use openstack_projects::*;
+use openstack_links::*;
 use session_file::log_session_file;
 use told_change::told_to_audit_log;
 
