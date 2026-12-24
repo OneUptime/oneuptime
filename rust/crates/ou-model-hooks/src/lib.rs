@@ -34,7 +34,7 @@ pub mod column_writers;
 pub mod common;
 pub mod connections;
 pub mod created_entries;
-mod custom_fields;
+pub mod custom_fields;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod dashboard_playlist;

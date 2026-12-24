@@ -22,6 +22,7 @@ pub(crate) fn notification_text(blocks: &[PostBlock]) -> Option<String> {
             PostBlock::Header(text) | PostBlock::Markdown(text) => Some(notification_line(text)),
             PostBlock::Context(_)
             | PostBlock::Buttons(_)
+            | PostBlock::Menu(_)
             | PostBlock::LinkButton { .. }
             | PostBlock::Divider => None,
         })

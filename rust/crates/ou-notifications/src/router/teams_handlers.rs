@@ -17,10 +17,7 @@ use uuid::Uuid;
 
 use crate::chat_ai::teams_answer_project_cache_key;
 use crate::chat_answers::{pressed_button, ChatAnswer};
-use crate::chat_members::{
-    assert_may_create, connected_projects, create_as_member, member_for_record, project_of_record,
-    read_as_member, ChatRecordKind, ChatRefusal, ChatWorkspace,
-};
+use crate::chat_members::{connected_projects, ChatRefusal, ChatWorkspace};
 use crate::operator_slack::{
     ai_answer_feedback_text, is_teams_ai_feedback, post_operator_slack, read_teams_ai_feedback,
     AiAnswerFeedbackNotice,
@@ -50,6 +47,7 @@ mod messages;
 mod page;
 mod place;
 mod questions;
+mod record_forms;
 mod search;
 mod which_project;
 
@@ -82,153 +80,6 @@ fn teams_action_of(data: &Map<String, Value>) -> Option<&str> {
         .filter(|action| !action.is_empty())
 }
 
-/// What a note button asks in Microsoft Teams (Node's `ViewAddIncidentNote` and
-/// `SubmitIncidentNote`, and the alert's): the Add Note card of a record, or its note saved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TeamsNoteStep {
-    /// Show the card that asks for the note.
-    Open,
-    /// Save the note the card was sent with.
-    Submit,
-}
-
-/// The note step a Teams press of `action_id` asks, with the record's kind and the private note
-/// table it is saved in, as Slack's Add Note form saves it.
-fn teams_note_step(action_id: &str) -> Option<(TeamsNoteStep, ChatRecordKind, &'static str)> {
-    match action_id {
-        "AddIncidentNote" | "ViewAddIncidentNote" => Some((
-            TeamsNoteStep::Open,
-            ChatRecordKind::Incident,
-            "IncidentInternalNote",
-        )),
-        "SubmitIncidentNote" => Some((
-            TeamsNoteStep::Submit,
-            ChatRecordKind::Incident,
-            "IncidentInternalNote",
-        )),
-        "AddAlertNote" | "ViewAddAlertNote" => Some((
-            TeamsNoteStep::Open,
-            ChatRecordKind::Alert,
-            "AlertInternalNote",
-        )),
-        "SubmitAlertNote" => Some((
-            TeamsNoteStep::Submit,
-            ChatRecordKind::Alert,
-            "AlertInternalNote",
-        )),
-        _ => None,
-    }
-}
-
-/// What a Teams note card's Submit sends back for a record of `kind`.
-fn teams_note_submit_action(kind: ChatRecordKind) -> &'static str {
-    if kind == ChatRecordKind::Alert {
-        "SubmitAlertNote"
-    } else {
-        "SubmitIncidentNote"
-    }
-}
-
-/// The Add Note card a Teams press opens (Node's `buildAddIncidentNoteCard`): the note, saved
-/// as a private note, as Slack's Add Note form saves it.
-fn teams_note_card(kind: ChatRecordKind, record_id: Uuid) -> Value {
-    json!({
-        "type": "AdaptiveCard",
-        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-        "version": "1.5",
-        "body": [
-            {
-                "type": "TextBlock",
-                "text": "Add Private Note",
-                "size": "Large",
-                "weight": "Bolder"
-            },
-            {
-                "type": "Input.Text",
-                "id": "note",
-                "label": "Note",
-                "isMultiline": true,
-                "isRequired": true,
-                "errorMessage": "Type the note first.",
-                "placeholder": "Please type in plain text or markdown."
-            }
-        ],
-        "actions": [
-            {
-                "type": "Action.Submit",
-                "title": "Submit",
-                "data": {
-                    "actionId": teams_note_submit_action(kind),
-                    "actionValue": record_id.to_string()
-                }
-            }
-        ]
-    })
-}
-
-/// The card a Teams note press is answered with: the Add Note card, opened only for somebody
-/// who could save what they type; or the note saved on the record as the member who pressed
-/// Submit, and what came of it.
-struct TeamsNoteAction<'a> {
-    target: (TeamsNoteStep, ChatRecordKind, &'static str),
-    action_val: &'a str,
-    press: &'a Map<String, Value>,
-}
-
-async fn answer_teams_note(
-    state: &NotificationRouterState,
-    pool: &PgPool,
-    service: &PgService,
-    message: &TeamsMessage,
-    action: TeamsNoteAction<'_>,
-) -> Result<Value, ChatRefusal> {
-    let TeamsNoteAction {
-        target: (step, kind, note_table),
-        action_val,
-        press,
-    } = action;
-    let record_id = Uuid::try_parse(action_val.trim()).map_err(|_| {
-        ChatRefusal::Said(format!("Unable to add note: missing {} id.", kind.noun()))
-    })?;
-    let action = format!("add a private note to this {}", kind.noun());
-    let note = match step {
-        TeamsNoteStep::Open => "-".to_owned(),
-        TeamsNoteStep::Submit => press
-            .get("note")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|note| !note.is_empty())
-            .ok_or_else(|| ChatRefusal::Said("Unable to add note: missing note data.".to_owned()))?
-            .to_owned(),
-    };
-    // As Slack's Add Note form checks them: a member of the record's project who may read it.
-    let member = member_for_record(
-        pool,
-        state.auth_resolver.as_deref(),
-        message.workspace(),
-        message.sender_id(),
-        kind,
-        record_id,
-        &action,
-    )
-    .await?;
-    read_as_member(service, pool, &member, kind, record_id, &[], &action).await?;
-    let mut data = Map::new();
-    data.insert(kind.key().to_owned(), json!(record_id.to_string()));
-    data.insert("note".to_owned(), json!(note));
-    match step {
-        TeamsNoteStep::Open => {
-            assert_may_create(service, &member, note_table, data, &action).await?;
-            Ok(teams_note_card(kind, record_id))
-        }
-        TeamsNoteStep::Submit => {
-            create_as_member(service, &member, note_table, data, Map::new(), &action).await?;
-            let saved = FeedMarkdown::as_markdown("✅ Note added successfully.");
-            Ok(message.answer_card(&ChatAnswer::of(saved)))
-        }
-    }
-}
-
 /// Does what a press of a Microsoft Teams card's button asks, as the member who pressed it, and
 /// says which card answers it. None where the conversation itself was answered.
 async fn answer_teams_press(
@@ -245,6 +96,9 @@ async fn answer_teams_press(
     }
     if let Some(asked) = commands::Asked::pressed(action_id, press) {
         commands::answer(state, message, asked).await;
+        return None;
+    }
+    if record_forms::answer(state, message, press).await {
         return None;
     }
     let pressed = card_of_press(state, pool, service, message, press).await;
@@ -365,29 +219,10 @@ async fn card_of_press(
         value: action_val,
     };
     if let Some(moved) = press_record_move(state, pool, service, on_a_record).await {
-        return moved.map(|answer| message.answer_card(&answer));
+        return moved.map(|moved| message.answer_card(&moved.answer));
     }
-    let Some(target) = teams_note_step(action_id) else {
-        let why = unknown_button(product_name_of(state));
-        return Ok(message.answer_card(&ChatAnswer::plain(&why)));
-    };
-    let note = TeamsNoteAction {
-        target,
-        action_val,
-        press,
-    };
-    match answer_teams_note(state, pool, service, message, note).await {
-        Ok(card) => Ok(card),
-        Err(ChatRefusal::NotConnected) => {
-            let (_, kind, _) = target;
-            let project_id = match Uuid::try_parse(action_val.trim()) {
-                Ok(id) => project_of_record(pool, kind, id).await.unwrap_or_default(),
-                Err(_) => None,
-            };
-            Err(NotConnected { project_id })
-        }
-        Err(refusal) => Ok(message.answer_card(&ChatAnswer::plain(&refusal.text(workspace)))),
-    }
+    let why = unknown_button(product_name_of(state));
+    Ok(message.answer_card(&ChatAnswer::plain(&why)))
 }
 
 /// The token the bot posts with: the one the Bot Framework gives the server's Teams app, signed

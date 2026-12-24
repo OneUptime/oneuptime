@@ -23,7 +23,10 @@ use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_base_api::AuthResolver;
 use ou_db_pg::record_privacy::{kind_of, should_bypass_record_privacy};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceType};
-use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService, PLAN_UNKNOWN_MESSAGE};
+use ou_db_pg::{
+    find_table, CreateBy, DatabaseRequestType, DbError, InteractionProps, PgService,
+    PLAN_UNKNOWN_MESSAGE,
+};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -169,9 +172,9 @@ impl ChatRefusal {
     }
 }
 
-/// A database read that failed: the person is asked to try again, the cause logged.
-pub(crate) fn unreadable(error: &sqlx::Error) -> ChatRefusal {
-    tracing::warn!(error = %error, "Could not read who acts on a chat action.");
+/// A read that failed: the person is asked to try again, the cause logged.
+pub(crate) fn unreadable(error: &impl std::fmt::Display) -> ChatRefusal {
+    tracing::warn!(%error, "Could not read what somebody in a chat asks for.");
     ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
 }
 
@@ -576,7 +579,7 @@ pub fn not_found_refusal(kind: ChatRecordKind, action: &str) -> ChatRefusal {
 }
 
 /// The project of a record that is not deleted, read as OneUptime.
-pub(crate) async fn project_of_record(
+pub async fn project_of_record(
     pool: &PgPool,
     kind: ChatRecordKind,
     record_id: Uuid,
@@ -816,6 +819,104 @@ pub async fn assert_may_create(
         .map_err(|error| write_refusal(error, action))
 }
 
+/// Whether the member may change the columns of `data` in the `table_name` row `id`, asked
+/// without changing them: for a form that should not be opened for somebody who could not save it.
+pub(crate) async fn assert_may_update(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    id: Uuid,
+    data: &Map<String, Value>,
+    action: &str,
+) -> Result<(), ChatRefusal> {
+    let Some(table) = find_table(table_name) else {
+        return Err(missing_table(table_name, action));
+    };
+    let by_id = Map::from_iter([("_id".to_owned(), json!(id.to_string()))]);
+    service
+        .rbac()
+        .check_update_permission(table, &by_id, data, &member.props)
+        .map_err(|error| write_refusal(error, action))?;
+    let reached = service
+        .find_one_updatable_by_id(table, id, &select_of(&[]), &member.props)
+        .await
+        .map_err(|error| write_refusal(error, action))?;
+    match reached {
+        Some(_) => Ok(()),
+        None => {
+            let update = DatabaseRequestType::Update;
+            Err(unwritten(service, member, table_name, id, update, action).await)
+        }
+    }
+}
+
+/// Changes the `table_name` row `id` to `data`, as the member: held to what the same change made
+/// in the dashboard is held to. Why not, in the words the chat tells them.
+pub(crate) async fn update_as_member(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    id: Uuid,
+    data: Map<String, Value>,
+    action: &str,
+) -> Result<(), ChatRefusal> {
+    let Some(table) = find_table(table_name) else {
+        return Err(missing_table(table_name, action));
+    };
+    let changed = service
+        .update_one_by_id(table, id, data, None, &member.props)
+        .await
+        .map_err(|error| write_refusal(error, action))?;
+    if changed == 0 {
+        let update = DatabaseRequestType::Update;
+        return Err(unwritten(service, member, table_name, id, update, action).await);
+    }
+    Ok(())
+}
+
+/// Deletes the `table_name` row `id`, as the member. Why not, in the words the chat tells them.
+pub(crate) async fn delete_as_member(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    id: Uuid,
+    action: &str,
+) -> Result<(), ChatRefusal> {
+    let Some(table) = find_table(table_name) else {
+        return Err(missing_table(table_name, action));
+    };
+    let deleted = service
+        .delete_one_by_id(table, id, false, &member.props)
+        .await
+        .map_err(|error| write_refusal(error, action))?;
+    if deleted == 0 {
+        let delete = DatabaseRequestType::Delete;
+        return Err(unwritten(service, member, table_name, id, delete, action).await);
+    }
+    Ok(())
+}
+
+/// Why a write of the row `id` changed nothing: it is gone, or out of the member's reach.
+async fn unwritten(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    id: Uuid,
+    write: DatabaseRequestType,
+    action: &str,
+) -> ChatRefusal {
+    let Some(table) = find_table(table_name) else {
+        return missing_table(table_name, action);
+    };
+    let why = service
+        .get_unwritten_by_id_error(table, id, &member.props, write)
+        .await;
+    match why {
+        DbError::NotAuthorized(why) => ChatRefusal::Said(format!("Could not {action}: {why}")),
+        why => write_refusal(why, action),
+    }
+}
+
 /// How many `table_name` rows matching `query` the member may read in their project; a read
 /// they are refused counts none (`countReadable`).
 pub async fn count_readable(
@@ -861,15 +962,32 @@ pub(crate) async fn find_if_allowed(
     service: &PgService,
     member: &ChatMember,
     table_name: &str,
-    mut query: Map<String, Value>,
+    query: Map<String, Value>,
     select: &Map<String, Value>,
     sort: &Map<String, Value>,
     limit: u32,
 ) -> Result<Option<Vec<Map<String, Value>>>, DbError> {
+    match find_as_member(service, member, table_name, query, select, sort, limit).await {
+        Ok(rows) => Ok(Some(rows)),
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The same; why not, when the member may read no row of the table.
+pub(crate) async fn find_as_member(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    mut query: Map<String, Value>,
+    select: &Map<String, Value>,
+    sort: &Map<String, Value>,
+    limit: u32,
+) -> Result<Vec<Map<String, Value>>, DbError> {
     let table = find_table(table_name)
         .ok_or_else(|| DbError::Database(format!("{table_name} is not in the schema")))?;
     query.insert("projectId".to_owned(), json!(member.project_id.to_string()));
-    let found = service
+    service
         .find_by(
             table,
             query,
@@ -880,12 +998,8 @@ pub(crate) async fn find_if_allowed(
             &member.props,
             false,
         )
-        .await;
-    match found {
-        Ok(found) => Ok(Some(found.rows)),
-        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
+        .await
+        .map(|found| found.rows)
 }
 
 #[cfg(test)]
