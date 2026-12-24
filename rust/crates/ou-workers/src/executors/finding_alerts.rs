@@ -1867,6 +1867,7 @@ pub async fn tell_master_admins_as(
             read_subject_signals(
                 &deps.pool,
                 deps.clickhouse.as_ref(),
+                deps.cache.as_ref(),
                 deps.valkey.as_deref(),
                 &deps.env,
                 deps.enterprise_features.as_ref(),

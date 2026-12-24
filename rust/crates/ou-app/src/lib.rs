@@ -32,6 +32,7 @@ pub mod assets;
 pub mod auth;
 pub mod balance_recharges;
 pub mod boot;
+pub mod cache_copy;
 pub mod call_transcripts;
 pub mod cloud_live_reads;
 pub mod code_task_telemetry;
@@ -84,11 +85,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use ou_config::{AppConfig, EnvSource};
+use ou_admin::process_registry;
+use ou_config::{AppConfig, DatastoreConfig, EnvSource};
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::custom_channel::webhook_allowlist_warning;
 use ou_runtime::{build_runtime_router, RuntimeState};
+use sqlx::postgres::PgPoolOptions;
 
 pub use boot::{BootPolicy, BootProgress, BootStep};
 pub use datastores::Datastores;
@@ -203,11 +206,27 @@ pub struct ServerInputs<'a> {
 
 /// The pending migrations, run as this server's start runs them (`ServerInputs::migrations`).
 pub use ou_admin::health_actions::MigrationsRunner;
-/// Says that this process is a server process, which keeps its record in
-/// Valkey for Health > Processes (#14998): the `oneuptime` binary says so.
-/// And, as it ends on an error, how: its boot failed or it crashed, with the
-/// error's first line.
-pub use ou_admin::process_registry::{record_fatal_end, record_this_process, FatalEnd};
+/// Says that this process is a server process, which keeps its record for
+/// Health > Processes (#14998): the `oneuptime` binary says so. And how one
+/// ends on an error ([`record_fatal_end`]).
+pub use ou_admin::process_registry::{record_this_process, FatalEnd};
+
+/// Says that this server process ends on `error`, and how: its boot failed or
+/// it crashed. The record goes to the Valkey `env` names, or, without one, to
+/// PostgreSQL ([`process_registry::record_fatal_end`]).
+pub async fn record_fatal_end(
+    env: &EnvSource,
+    role: &str,
+    version: &str,
+    end: FatalEnd,
+    error: &str,
+) {
+    let postgres = datastores::postgres_options(&DatastoreConfig::from_env(env).postgres);
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_lazy_with(postgres);
+    process_registry::record_fatal_end(env, &pool, role, version, end, error).await;
+}
 
 impl std::fmt::Debug for ServerInputs<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
