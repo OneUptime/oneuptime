@@ -221,7 +221,7 @@ async fn the_job_an_approval_queues_runs_the_commands_of_its_fix() -> TestResult
         code_tasks(&composition),
     );
 
-    // A fix of one command, on a cluster whose fixes are turned off once it was proposed: its
+    // A fix of one command, on a cluster whose fixes are turned off once it was approved: its
     // run says so at once, and hands the cluster's agent nothing.
     let (project, fix): (Uuid, Uuid) = sqlx::query_as(
         r#"WITH project AS (
@@ -230,7 +230,8 @@ async fn the_job_an_approval_queues_runs_the_commands_of_its_fix() -> TestResult
            ), cluster AS (
                INSERT INTO "KubernetesCluster" (version, "projectId", name, slug,
                    "clusterIdentifier", "aiRemediationMode")
-               SELECT 1, "_id", 'production', 'production', 'production', 'Disabled' FROM project
+               SELECT 1, "_id", 'production', 'production', 'production', 'RequireApproval'
+               FROM project
                RETURNING "_id", "projectId"
            ), agent AS (
                INSERT INTO "KubernetesAiAgent" (version, "projectId", "kubernetesClusterId",
@@ -258,6 +259,9 @@ async fn the_job_an_approval_queues_runs_the_commands_of_its_fix() -> TestResult
     approve_and_execute_suggestion_pg(&pool, project, fix, approver, None, None, "Dashboard")
         .await
         .map_err(|(status, why)| format!("{status}: {why}"))?;
+    sqlx::query(r#"UPDATE "KubernetesCluster" SET "aiRemediationMode" = 'Disabled'"#)
+        .execute(&pool)
+        .await?;
 
     let job = PgJobQueue::new(pool.clone())
         .claim_next("Worker", "a-worker", std::time::Duration::from_secs(60))

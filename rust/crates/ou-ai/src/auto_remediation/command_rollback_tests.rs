@@ -149,8 +149,8 @@ async fn undo_commands_handles_already_settled_pending_reconcile_and_policy_refu
     .execute(&pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key")
-           VALUES ($1, 1, $2, 'RB Runner', $3, 'rk')"#,
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "canRunAiCommands")
+           VALUES ($1, 1, $2, 'RB Runner', $3, 'rk', TRUE)"#,
     )
     .bind(runner_id)
     .bind(project_id)

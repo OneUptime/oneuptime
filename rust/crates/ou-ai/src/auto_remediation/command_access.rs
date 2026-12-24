@@ -10,18 +10,24 @@
 //! What may run on a Runner without asking is what the rule's command allowlist names. So the undo
 //! of a command that ran there without asking has to be named by it too; the undo of one a person
 //! approved was approved with it.
+//!
+//! The same is asked before an approval is kept ([`refusal_of_approval`]): a fix whose agent is
+//! away waits until it is back.
 
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::command_plan::{CommandStepType, PlanCommand};
+use super::agent_job::REMOVED_SSH_COMMAND_MESSAGE;
+use super::command_plan::{CommandPlan, CommandStepType, PlanCommand};
 use super::command_policy::{evaluate_bash_command, BashPolicyVerdict};
 use super::suggestion::Suggestion;
 
 /// What a command is run for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
+    /// Nothing yet: a person is about to approve the fix.
+    Approval,
     /// The fix itself, which a person approved.
     Fix,
     /// Undoing it, with nobody asked.
@@ -30,13 +36,16 @@ pub enum Purpose {
 
 /// Why `text` may never run, whoever approves it: the rules of where it runs, as they are now
 /// (`getDenyReason`). A shell command, and a resource's, is judged by what runs it - the Runner,
-/// or the resource's agent - before it starts.
+/// or the resource's agent - before it starts. One over SSH never runs any more.
 pub fn denied(command: &PlanCommand, text: &str) -> Option<String> {
-    if command.step_type != CommandStepType::Kubectl {
-        return None;
+    match command.step_type {
+        CommandStepType::Kubectl => {
+            let judged = ou_kubectl_policy::evaluate_command(text);
+            (judged.tier == ou_kubectl_policy::KubectlCommandTier::Denied).then_some(judged.reason)
+        }
+        CommandStepType::Ssh => Some(REMOVED_SSH_COMMAND_MESSAGE.to_string()),
+        CommandStepType::Bash | CommandStepType::ResourceCommand => None,
     }
-    let judged = ou_kubectl_policy::evaluate_command(text);
-    (judged.tier == ou_kubectl_policy::KubectlCommandTier::Denied).then_some(judged.reason)
 }
 
 /// How a cluster or a resource lets OneUptime AI change it now.
@@ -156,6 +165,69 @@ async fn refusal_of_rule(pool: &PgPool, fix: &Suggestion, text: &str) -> Option<
     ))
 }
 
+/// Why the Runner of `command` takes no command of OneUptime AI; none when it does. One that is
+/// away takes none to be approved for it; while a fix runs, it may be back in time.
+async fn refusal_of_runner(
+    pool: &PgPool,
+    fix: &Suggestion,
+    command: &PlanCommand,
+    purpose: Purpose,
+) -> Option<String> {
+    let runner: Result<Option<(String, bool, bool)>, sqlx::Error> = sqlx::query_as(
+        r#"SELECT "name", "canRunAiCommands",
+                  "connectionStatus" IS NOT DISTINCT FROM 'connected'
+             FROM "Runner"
+            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+              AND lower("name") NOT LIKE 'kubernetes-agent/%'"#,
+    )
+    .bind(Uuid::parse_str(command.runner_id.trim()).ok())
+    .bind(fix.project_id)
+    .fetch_optional(pool)
+    .await;
+    match runner {
+        Ok(Some((name, true, is_connected))) => (purpose == Purpose::Approval && !is_connected)
+            .then(|| format!("Runner \"{name}\" is not connected")),
+        Ok(Some((name, false, _))) => Some(format!(
+            "Runner \"{name}\" no longer runs commands of OneUptime AI"
+        )),
+        Ok(None) => Some(format!(
+            "Runner \"{}\" no longer exists in this project",
+            command.runner_name_snapshot
+        )),
+        Err(error) => {
+            tracing::error!(
+                suggestion_id = %fix.id,
+                %error,
+                "whether a Runner still takes a command could not be read"
+            );
+            Some(format!(
+                "could not confirm that Runner \"{}\" still runs commands of OneUptime AI",
+                command.runner_name_snapshot
+            ))
+        }
+    }
+}
+
+/// Why the approval of `plan`, the commands of `fix`, is not kept: the first of them that cannot
+/// run where it goes, as that is set up now. None when all of them can.
+pub async fn refusal_of_approval(
+    pool: &PgPool,
+    fix: &Suggestion,
+    plan: &CommandPlan,
+) -> Option<String> {
+    for command in &plan.commands {
+        let text = &command.command;
+        if let Some(reason) = refusal(pool, fix, command, text, Purpose::Approval).await {
+            return Some(format!(
+                "Command {} cannot run now: {}. Nothing ran, and the fix still waits. Approve it again once this is put right, or dismiss it.",
+                command.sequence,
+                without_closing_full_stop(&reason)
+            ));
+        }
+    }
+    None
+}
+
 /// Why `text` - `command` itself, or its undo - may not run for `fix` where it goes, as that is
 /// set up now; none when it may. Each ends without a full stop, for a sentence to end it.
 pub async fn refusal(
@@ -176,10 +248,11 @@ pub async fn refusal(
         // A Runner has no page that says what OneUptime AI may do through it: a person approved
         // the command and its undo, or the rule's allowlist has to name both.
         CommandStepType::Bash | CommandStepType::Ssh => {
-            if purpose == Purpose::Undo && command.was_auto_executed {
+            let refusal = refusal_of_runner(pool, fix, command, purpose).await;
+            if refusal.is_none() && purpose == Purpose::Undo && command.was_auto_executed {
                 return refusal_of_rule(pool, fix, text).await;
             }
-            return None;
+            return refusal;
         }
     };
     let (id, name) = if command.step_type == CommandStepType::Kubectl {
@@ -236,7 +309,7 @@ pub async fn refusal(
     if let Some(refusal) = access.refusal(&label, agent_name, command) {
         return Some(refusal);
     }
-    if purpose == Purpose::Fix {
+    if purpose != Purpose::Undo {
         return None;
     }
     let bypasses_approval = access.mode == "BypassApproval";

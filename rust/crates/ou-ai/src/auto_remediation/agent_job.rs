@@ -40,7 +40,7 @@ const MAX_STORED_OUTPUT_CHARS: usize = 6000;
 /// Where an agent says it stopped the kubectl it had started.
 const KUBECTL_KILLED_PREFIX: &str = "Killed (timeout";
 /// What is said of a command on another host.
-const REMOVED_SSH_COMMAND_MESSAGE: &str = "OneUptime AI no longer runs SSH commands: they reached a host with a runbook credential, and runbook credentials were removed.";
+pub(super) const REMOVED_SSH_COMMAND_MESSAGE: &str = "OneUptime AI no longer runs SSH commands: they reached a host with a runbook credential, and runbook credentials were removed.";
 
 /// Why a command was not handed to its agent.
 #[derive(Debug, thiserror::Error)]

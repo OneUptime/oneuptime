@@ -3,11 +3,11 @@
 //! (`#14463` Findings 2, 3, 5).
 
 use crate::auto_remediation::approval::{fix_not_found, Approver};
-use crate::auto_remediation::command_access::denied;
+use crate::auto_remediation::command_access::{denied, refusal_of_approval};
 use crate::auto_remediation::command_plan::CommandPlan;
 use crate::auto_remediation::mcp_plan::{change_count, McpCallPlan, McpCallStatus};
 use crate::auto_remediation::runbook_start::{start_runbook, RunbookStart};
-use crate::auto_remediation::suggestion::Subject;
+use crate::auto_remediation::suggestion::{Subject, Suggestion, COLUMNS};
 use crate::auto_remediation::DEFAULT_PRODUCT_NAME;
 use crate::code_webhooks::ProductNameSource;
 use crate::AiError;
@@ -22,7 +22,7 @@ use ou_model_hooks::DashboardUrl;
 use ou_telemetry::exception::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
@@ -370,18 +370,15 @@ pub async fn approve_and_execute_suggestion_pg(
     approved_from: &str,
 ) -> Result<ApproveSuggestionOutcome, (http::StatusCode, String)> {
     let approver_user_id = approver.user_id().map_err(refused)?;
-    let row = sqlx::query(
-        r#"SELECT s."_id", s."projectId", s."version", s."status", s."suggestionType",
-                  s."incidentId", s."alertId", s."runbookId", s."runbookNameSnapshot",
-                  s."aiRunId", s."commandPlan", s."mcpToolCallPlan",
-                  s."verificationWindowMinutes",
+    let row = sqlx::query(AssertSqlSafe(format!(
+        r#"SELECT {COLUMNS}, s."version", s."status",
                   s."firstApprovedByUserId", s."firstApprovedPlanFingerprint",
                   COALESCE(p."enableAi", TRUE) AS "enableAi",
                   COALESCE(p."requireTwoApprovalsForRiskierFixes", FALSE) AS "requireTwoApprovals"
            FROM "AutoRemediationSuggestion" s
            INNER JOIN "Project" p ON p."_id" = s."projectId" AND p."deletedAt" IS NULL
-           WHERE s."_id" = $1 AND s."deletedAt" IS NULL"#,
-    )
+           WHERE s."_id" = $1 AND s."deletedAt" IS NULL"#
+    )))
     .bind(suggestion_id)
     .fetch_optional(pool)
     .await
@@ -467,6 +464,12 @@ pub async fn approve_and_execute_suggestion_pg(
                 .assert_may_change_what(project_id, &plan)
                 .await
                 .map_err(refused)?;
+            // Asked before the approval is kept: a fix whose agent is away waits for it.
+            let fix = Suggestion::of_row(&row)
+                .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            if let Some(reason) = refusal_of_approval(pool, &fix, &plan).await {
+                return Err((http::StatusCode::BAD_REQUEST, reason));
+            }
         }
     }
     match suggestion_type.as_str() {
