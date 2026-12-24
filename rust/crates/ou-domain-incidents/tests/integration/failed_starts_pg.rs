@@ -378,23 +378,27 @@ async fn a_page_that_keeps_failing_ends_in_error_after_ten_tries() -> TestResult
     Ok(())
 }
 
-/// The same holds for a page sent to somebody directly: whoever sent it hears that it is on its
-/// way.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_direct_page_whose_start_fails_goes_out_with_the_next_job() -> TestResult {
-    let w = ou_testkit::or_skip!(world().await?);
-    let incident = w.open(Kind::Incident, Severity::Critical, &[]).await?;
-    hide(&w, "UserEmail").await?;
+/// Pages `person` about the record directly, without a policy. Whoever does hears that the page is
+/// on its way.
+pub(crate) async fn page_directly(
+    w: &OnCallWorld,
+    kind: Kind,
+    record: Uuid,
+    person: Uuid,
+) -> TestResult {
+    let id = record.to_string();
     let page = w
         .engine()
         .start_direct_page(DirectPageRequest {
             project_id: PROJECT.to_string(),
-            about: DirectPageAbout::Incident {
-                id: incident.to_string(),
+            about: if kind == Kind::Incident {
+                DirectPageAbout::Incident { id }
+            } else {
+                DirectPageAbout::Alert { id }
             },
             title: "Checkout down".to_string(),
             targets: DirectPageTargets {
-                user_ids: vec![ADA.to_string()],
+                user_ids: vec![person.to_string()],
                 team_ids: Vec::new(),
                 schedule_ids: Vec::new(),
             },
@@ -405,6 +409,17 @@ async fn a_direct_page_whose_start_fails_goes_out_with_the_next_job() -> TestRes
         .await?;
     assert_eq!(page.outcome.paged.len(), 1, "{page:?}");
     assert!(page.outcome.not_paged.is_empty(), "{page:?}");
+    Ok(())
+}
+
+/// The same holds for a page sent to somebody directly: whoever sent it hears that it is on its
+/// way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_page_whose_start_fails_goes_out_with_the_next_job() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let incident = w.open(Kind::Incident, Severity::Critical, &[]).await?;
+    hide(&w, "UserEmail").await?;
+    page_directly(&w, Kind::Incident, incident, ADA).await?;
     is_paging_ada(&w, Kind::Incident, incident, "a direct page").await?;
     show(&w, "UserEmail").await?;
 

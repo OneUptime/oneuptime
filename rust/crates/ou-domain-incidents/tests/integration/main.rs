@@ -54,6 +54,7 @@ mod linked_alerts_pg;
 mod lists_by_entry_pg;
 mod live_stores_and_providers_pg;
 mod lost_answers_pg;
+mod measured_again_pg;
 mod monitor_holds_pg;
 mod monitor_record_resources_pg;
 mod monitor_status_of_checks_pg;

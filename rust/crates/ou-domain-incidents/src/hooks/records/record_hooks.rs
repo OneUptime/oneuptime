@@ -731,10 +731,7 @@ impl ModelHooks for RecordHooks {
                     by_project.entry(proj_uuid).or_default().push(rec_uuid);
                 }
             }
-            let measured_kind = match self.record {
-                Record::Incident => MeasuredRecordKind::Incident,
-                Record::Alert => MeasuredRecordKind::Alert,
-            };
+            let measured_kind = self.record.measured_kind();
             for (proj_uuid, rec_ids) in by_project {
                 self.analytics
                     .tombstone_deleted_records(measured_kind, proj_uuid, &rec_ids)
@@ -743,6 +740,23 @@ impl ModelHooks for RecordHooks {
         }
 
         Ok(())
+    }
+
+    /// When somebody was first paged about the record is a moment a measurement starts or ends
+    /// at.
+    async fn on_bookkeeping_written(
+        &self,
+        ctx: HookContext<'_>,
+        project_id: Uuid,
+        ids: &[Uuid],
+        columns: &[&str],
+    ) {
+        if columns.contains(&"firstPagedAt") {
+            let kind = self.record.measured_kind();
+            self.analytics
+                .refresh_measurements_and_metrics(ctx.service, kind, project_id, ids)
+                .await;
+        }
     }
 }
 
@@ -806,10 +820,7 @@ impl RecordHooks {
         {
             return;
         }
-        let measured_kind = match self.record {
-            Record::Incident => MeasuredRecordKind::Incident,
-            Record::Alert => MeasuredRecordKind::Alert,
-        };
+        let measured_kind = self.record.measured_kind();
         let mut refresh_by_project: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
         for &rec_id in updated_ids {
             let rec_id_str = rec_id.to_string();
@@ -1495,6 +1506,7 @@ fn is_analytics_update_written(record: Record, data: &PgRow) -> bool {
         }
         Record::Alert => {
             data.contains_key("createdAt")
+                || data.contains_key("impactStartedAt")
                 || data.contains_key("monitorId")
                 || data.contains_key("monitor")
         }

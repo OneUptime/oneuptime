@@ -1017,20 +1017,21 @@ impl PgOnCallStore {
             TriggeredRecordKind::AlertEpisode => "AlertEpisode",
             TriggeredRecordKind::TestPage => return Ok(()),
         };
+        // Nobody edited the record, so it was not changed just now ("updatedAt").
         let sql = format!(
-            r#"UPDATE "{table_name}"
-               SET "firstPagedAt" = $2,
-                   "updatedAt" = now()
-               WHERE "_id" = $1
-                 AND "firstPagedAt" IS NULL
-                 AND "deletedAt" IS NULL"#
+            r#"UPDATE "{table_name}" SET "firstPagedAt" = $2
+               WHERE "_id" = $1 AND "firstPagedAt" IS NULL AND "deletedAt" IS NULL
+               RETURNING "projectId""#
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql))
+        let first_paged: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(rec_uuid)
             .bind(at)
-            .execute(&self.pool)
+            .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
+        if let (Some(project_id), Some(feed)) = (first_paged, &self.paging_feed) {
+            feed.first_paged(table_name, project_id, rec_uuid);
+        }
         Ok(())
     }
 
