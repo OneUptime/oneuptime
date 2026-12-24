@@ -769,25 +769,30 @@ pub(super) async fn delete(
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
     let query = read_query(args, table, project_id)?;
-    let deleted = if many {
-        let page = PageNumbers::read(args, logs).page()?;
-        let mut deleted = 0;
-        for id in page_ids(store, table, principal, &query, page).await? {
-            deleted += store
-                .delete_many(table.name(), principal, &by_id(id), 1)
-                .await
-                .map_err(store_failed)?;
-        }
-        deleted
+    let page = if many {
+        PageNumbers::read(args, logs).page()?
     } else {
-        store
-            .delete_many(table.name(), principal, &query, 1)
-            .await
-            .map_err(store_failed)?
+        Page::FIRST
     };
+    let deleted = store
+        .delete_many(table.name(), principal, &query, page.skip, page.limit)
+        .await
+        .map_err(store_failed)?;
     logs.push(format!(
         "Deleted {deleted} {}(s).",
         table.singular_or("record")
     ));
+    // Without this line a step that deleted fewer records than it matched would not say why. A
+    // count that fails is OneUptime's to look at: the delete is done.
+    match store
+        .count_kept_on_delete(table.name(), principal, &query)
+        .await
+    {
+        Ok(kept) => logs.extend(table.kept_on_delete(kept)),
+        Err(error) => tracing::error!(
+            table = table.name(),
+            "could not count the records a workflow's delete left: {error}"
+        ),
+    }
     Ok(json!({ "items-deleted": deleted }))
 }
