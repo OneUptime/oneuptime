@@ -1187,7 +1187,7 @@ On a cluster that enforces Pod Security, set `platform.preset` (see
 | `platform.preset`          | `restricted`, `openshift` or `gke-autopilot`: runs every pod under Pod Security `restricted`, OpenShift's `restricted-v2` SCC or GKE Autopilot. Empty runs the pods as before. | `""` |
 | `podSecurityContext`       | Pod security context.      | `{}`    |
 | `containerSecurityContext` | Container security context.| `{}`    |
-| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides: `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp and a few capabilities. The probe runs as its image's user, `65532`, and uses two of them: `NET_RAW` to ping and to capture packets, and `NET_BIND_SERVICE` for receivers on ports below 1024. Not used under `platform.preset`. | see `values.yaml` |
+| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides: `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp and a few capabilities. The probe runs as its image's user, `65532`, and uses two of them: `NET_RAW` to ping and to capture packets, and `NET_BIND_SERVICE` for receivers on ports below 1024. Not used under `platform.preset`. Its pod's `fsGroup` is that user's group, unless you set another, so the probe reads the files of a Secret whatever their `defaultMode`. | see `values.yaml` |
 | `probes.<key>.serviceAccountName` | The service account a probe's pods run as. Empty: the namespace's default. | `""` |
 | `nodeSelector`             | Node selector.             | `{}`    |
 | `tolerations`              | Tolerations.               | `[]`    |

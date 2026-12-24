@@ -78,6 +78,7 @@ tests:
       - equal:
           path: spec.template.spec.securityContext
           value:
+            fsGroup: 65532
             sysctls:
               - name: net.ipv4.ping_group_range
                 value: "0 2147483647"
@@ -97,6 +98,7 @@ tests:
       - equal:
           path: spec.template.spec.securityContext
           value:
+            fsGroup: 65532
             sysctls:
               - name: net.ipv4.ping_group_range
                 value: "0 2147483647"
@@ -109,8 +111,10 @@ tests:
       path: kind
       value: Deployment
     asserts:
-      - notExists:
+      - equal:
           path: spec.template.spec.securityContext
+          value:
+            fsGroup: 65532
 
   - it: adds them to a pod security context of the probe's own
     documentSelector:
@@ -142,9 +146,38 @@ tests:
       - equal:
           path: spec.template.spec.securityContext
           value:
+            fsGroup: 65532
             sysctls:
               - name: net.ipv4.ping_group_range
                 value: "65532 65532"
+
+  # Kubernetes gives the files of a Secret to the pod's fsGroup and lets it read
+  # them, so a Kerberos ticket or a keytab that only root may read, as a probe
+  # that ran as root took it, stays readable (#18805).
+  - it: opens the files of a Secret that only root may read to the probe's user
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.extraVolumes:
+        - name: kerberos
+          secret:
+            secretName: probe-kerberos
+            defaultMode: 0400
+      probes.one.extraVolumeMounts:
+        - name: kerberos
+          mountPath: /etc/oneuptime-kerberos
+          readOnly: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 65532
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: kerberos
+            mountPath: /etc/oneuptime-kerberos
+            readOnly: true
 
   - it: renders custom per-run and pod-wide disk ceilings
     documentSelector:
