@@ -36,6 +36,7 @@ use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions, NETW
 use ou_db_pg::{
     is_server_owned_on_create, DatabaseRequestType, DbError, DeleteBy, InteractionProps, PgService,
 };
+use ou_jobs::lock::SharedLock;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -757,9 +758,6 @@ pub fn role_key_of(product_type: &str) -> Option<&'static str> {
 // The ask and the job (`NetworkControllerDeviceAddRunner`).
 // ---------------------------------------------------------------------------------------------
 
-/// How a connection's add-devices run is held to one at a time (`DEVICE_ADD_LOCK_NAMESPACE`):
-/// PostgreSQL advisory locks keyed by this and the connection.
-const DEVICE_ADD_LOCK_NAMESPACE: i32 = 0x4e43_4441;
 /// How often a run writes how far it got (`DEVICE_ADD_FLUSH_INTERVAL_MS`).
 const DEVICE_ADD_FLUSH_INTERVAL: StdDuration = StdDuration::from_secs(2);
 /// How often the person's permissions are read again (`DEVICE_ADD_PERMISSION_REFRESH_MS`).
@@ -1115,6 +1113,11 @@ enum DeviceFailure {
     Refusal(Stop),
 }
 
+/// The name of the lock that holds a connection's add-devices runs to one at a time.
+fn device_add_lock(connection_id: Uuid) -> String {
+    format!("network-controller-device-add:{connection_id}")
+}
+
 /// Adds the devices of a connection's queued ask (`NetworkControllerDeviceAddRunner.run`).
 pub struct DeviceAddRunner<'a> {
     /// The records' service, hooks and all.
@@ -1138,41 +1141,15 @@ impl std::fmt::Debug for DeviceAddRunner<'_> {
 impl DeviceAddRunner<'_> {
     /// One run for `connection_id`: skipped while another holds the connection.
     pub async fn run(&self, connection_id: Uuid) -> Result<DeviceAddOutcome, sqlx::Error> {
-        let mut lock = self.pool.acquire().await?;
-        let held: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext($2))")
-            .bind(DEVICE_ADD_LOCK_NAMESPACE)
-            .bind(connection_id.to_string())
-            .fetch_one(&mut *lock)
-            .await?;
-        if !held {
+        let Some(lock) = SharedLock::try_hold(self.pool, &device_add_lock(connection_id)).await?
+        else {
             tracing::debug!(
                 "Network controller connection {connection_id}: devices are being added by another job"
             );
             return Ok(DeviceAddOutcome::Skipped);
-        }
-        // Idle while the devices are added: PostgreSQL must not end the session, and free
-        // the lock, before the run is done (#14725).
-        if let Err(err) = ou_db_pg::session::keep_while_idle(&mut lock).await {
-            lock.close_on_drop();
-            return Err(err);
-        }
+        };
         let outcome = self.run_locked(connection_id).await;
-        if let Err(err) = sqlx::query("SELECT pg_advisory_unlock($1, hashtext($2))")
-            .bind(DEVICE_ADD_LOCK_NAMESPACE)
-            .bind(connection_id.to_string())
-            .execute(&mut *lock)
-            .await
-        {
-            tracing::error!(
-                "Network controller device add: a connection lock could not be released and goes with its session: {err}"
-            );
-            lock.close_on_drop();
-        } else if ou_db_pg::session::stop_keeping_while_idle(&mut lock)
-            .await
-            .is_err()
-        {
-            lock.close_on_drop();
-        }
+        lock.release().await;
         outcome
     }
 
@@ -2315,14 +2292,10 @@ mod coverage_push_tests {
         );
         let person = StaticPerson::root(pid);
 
-        // 1. Advisory lock contention -> Skipped
-        let mut holder = pool.acquire().await?;
-        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext($2))")
-            .bind(DEVICE_ADD_LOCK_NAMESPACE)
-            .bind(conn_id.to_string())
-            .fetch_one(&mut *holder)
-            .await?;
-        assert!(locked);
+        // 1. Lock contention -> Skipped
+        let holder = SharedLock::try_hold(&pool, &device_add_lock(conn_id))
+            .await?
+            .ok_or("expected lock")?;
         let mock_origin = spawn_meraki_mock(
             "Acme Org".to_string(),
             json!([
@@ -2344,12 +2317,7 @@ mod coverage_push_tests {
         };
         assert!(format!("{runner:?}").contains("DeviceAddRunner"));
         assert_eq!(runner.run(conn_id).await?, DeviceAddOutcome::Skipped);
-        sqlx::query("SELECT pg_advisory_unlock($1, hashtext($2))")
-            .bind(DEVICE_ADD_LOCK_NAMESPACE)
-            .bind(conn_id.to_string())
-            .execute(&mut *holder)
-            .await?;
-        drop(holder);
+        holder.release().await;
 
         // 2. Missing connection -> Skipped
         assert_eq!(runner.run(Uuid::new_v4()).await?, DeviceAddOutcome::Skipped);

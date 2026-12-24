@@ -7,6 +7,18 @@ use crate::{ConfigWarning, EnvSource, PasswordFile};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// The database of OneUptime's own PgBouncer whose connections each stay one session, whatever
+/// mode it hands out the others in (`docker-compose.scale.yml`, the chart's `pgbouncer.yaml`).
+const SESSION_DATABASE: &str = "oneuptime_session";
+
+/// Whether OneUptime reaches PostgreSQL through PgBouncer (Node's `isPostgresBehindPgBouncer`):
+/// the chart says so in `DATABASE_POOLER`, and Compose has PgBouncer as `DATABASE_HOST`.
+pub fn is_postgres_behind_pgbouncer(env: &EnvSource) -> bool {
+    env.get_non_empty("DATABASE_POOLER")
+        .or_else(|| env.get_non_empty("DATABASE_HOST"))
+        .is_some_and(|pooler| pooler.eq_ignore_ascii_case("pgbouncer"))
+}
+
 /// TLS to PostgreSQL (`DATABASE_SSL_*`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +110,29 @@ impl PostgresSettings {
                 .get("DATABASE_READ_REPLICA_PASSWORD")
                 .filter(|value| !value.is_empty())
                 .map_or_else(|| self.password.clone(), ToString::to_string),
+            ..self.clone()
+        })
+    }
+
+    /// Where a connection that has to stay one session goes, when this address may hand out its
+    /// connections by transaction (#17260): PostgreSQL's own address (`DATABASE_DIRECT_HOST`, or
+    /// this one, at `DATABASE_DIRECT_PORT`), or the database OneUptime's own PgBouncer keeps for
+    /// such connections. None where nothing says that a pooler is in between.
+    pub fn for_sessions(
+        &self,
+        env: &EnvSource,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> Option<PostgresSettings> {
+        let host = env.get_non_empty("DATABASE_DIRECT_HOST");
+        if host.is_some() || env.get_non_empty("DATABASE_DIRECT_PORT").is_some() {
+            return Some(PostgresSettings {
+                host: host.unwrap_or_else(|| self.host.clone()),
+                port: env.parse_port("DATABASE_DIRECT_PORT", 5432, warnings),
+                ..self.clone()
+            });
+        }
+        is_postgres_behind_pgbouncer(env).then(|| PostgresSettings {
+            database: SESSION_DATABASE.to_string(),
             ..self.clone()
         })
     }
@@ -690,6 +725,100 @@ mod tests {
             assert_eq!(replica.map(|replica| replica.port), Some(6543), "{port}");
             assert_eq!(warnings.len(), 1, "{port}");
             assert_eq!(warnings[0].key, "DATABASE_READ_REPLICA_PORT");
+        }
+    }
+
+    #[test]
+    fn detects_pgbouncer_from_pooler_or_host() {
+        for (pairs, expected) in [
+            (&[][..], false),
+            (&[("DATABASE_HOST", "postgres")][..], false),
+            (&[("DATABASE_HOST", "pgbouncer")][..], true),
+            (&[("DATABASE_POOLER", " PgBouncer ")][..], true),
+            (
+                &[("DATABASE_POOLER", "none"), ("DATABASE_HOST", "pgbouncer")][..],
+                false,
+            ),
+        ] {
+            assert_eq!(
+                is_postgres_behind_pgbouncer(&env(pairs)),
+                expected,
+                "{pairs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_connection_that_stays_one_session_goes_around_the_pooler() {
+        let sessions_of = |pairs: &[(&str, &str)]| {
+            let mut all = vec![
+                ("DATABASE_PORT", "6432"),
+                ("DATABASE_USERNAME", "oneuptime"),
+                ("DATABASE_NAME", "records"),
+                ("DATABASE_SSL_CA", "PEM"),
+            ];
+            all.extend_from_slice(pairs);
+            let env = env(&all);
+            let server = DatastoreConfig::from_env(&env).postgres;
+            let mut warnings = Vec::new();
+            let sessions = server.for_sessions(&env, &mut warnings);
+            (server, sessions, warnings)
+        };
+        // No pooler that the settings name.
+        for host in ["postgres", "db.example.com"] {
+            assert_eq!(sessions_of(&[("DATABASE_HOST", host)]).1, None, "{host}");
+        }
+        let unpooled = [("DATABASE_POOLER", "none"), ("DATABASE_HOST", "pgbouncer")];
+        assert_eq!(sessions_of(&unpooled).1, None);
+
+        // PostgreSQL's own address, or only another port of the pooler's, whichever pooler it is.
+        for (given, host, port) in [
+            (
+                &[
+                    ("DATABASE_DIRECT_HOST", " db.example.com "),
+                    ("DATABASE_DIRECT_PORT", "6000"),
+                ][..],
+                "db.example.com",
+                6000,
+            ),
+            (
+                &[
+                    ("DATABASE_DIRECT_HOST", "db.example.com"),
+                    ("DATABASE_DIRECT_PORT", ""),
+                ][..],
+                "db.example.com",
+                5432,
+            ),
+            (&[("DATABASE_DIRECT_PORT", "5433")][..], "pgbouncer", 5433),
+        ] {
+            let mut pairs = vec![("DATABASE_HOST", "pgbouncer")];
+            pairs.extend_from_slice(given);
+            let (server, sessions, warnings) = sessions_of(&pairs);
+            let expected = PostgresSettings {
+                host: host.to_string(),
+                port,
+                ..server
+            };
+            assert_eq!(sessions, Some(expected), "{given:?}");
+            assert_eq!(warnings, []);
+        }
+        let not_a_port = [("DATABASE_DIRECT_PORT", "tcp://10.0.0.1:5432")];
+        assert_eq!(sessions_of(&not_a_port).2.len(), 1);
+
+        // OneUptime's own PgBouncer keeps a database for it.
+        for own in [
+            &[("DATABASE_HOST", "pgbouncer")][..],
+            &[
+                ("DATABASE_HOST", "oneuptime-pgbouncer.default.svc"),
+                ("DATABASE_POOLER", " PgBouncer "),
+            ][..],
+        ] {
+            let (server, sessions, _) = sessions_of(own);
+            let expected = PostgresSettings {
+                database: "oneuptime_session".to_string(),
+                ..server
+            };
+            assert_eq!(sessions, Some(expected), "{own:?}");
         }
     }
 

@@ -36,7 +36,7 @@ const PRODUCT_NAME: &str = "OneUptime";
 const FALLBACK_CLIENT_VERSION: &str = "1.0.0";
 
 /// The environment's names an outbound proxy is read from (`OutboundProxy`).
-const PROXY_ENVIRONMENT: [&str; 17] = [
+const PROXY_ENVIRONMENT: [&str; 18] = [
     "http_proxy",
     "HTTP_PROXY",
     "https_proxy",
@@ -48,6 +48,7 @@ const PROXY_ENVIRONMENT: [&str; 17] = [
     "SERVER_APP_HOSTNAME",
     "SERVER_HOME_HOSTNAME",
     "DATABASE_HOST",
+    "DATABASE_DIRECT_HOST",
     "DATABASE_READ_REPLICA_HOST",
     "CLICKHOUSE_HOST",
     "CLICKHOUSE_READ_HOST",

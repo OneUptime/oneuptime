@@ -473,12 +473,16 @@ you are still on 16, do 16 → 17 first.
    that it keeps prepared statements.** From 18.8.0, OneUptime does not
    start behind a pooler in transaction mode that keeps none. PgBouncer
    keeps them from 1.21 on, with `max_prepared_statements` above 0: its
-   default is 200 from 1.24 on, and 0 before. Ask your provider the same of
-   a pooled endpoint, or point `DATABASE_HOST`, `externalPostgres.host` on
-   Helm, at PostgreSQL itself. `npm start` asks the pooler before it
+   default is 200 from 1.24 on, and 0 before. Ask your provider the same
+   of a pooled endpoint, or point `DATABASE_HOST`, `externalPostgres.host`
+   on Helm, at PostgreSQL itself. `npm start` asks the pooler before it
    replaces the release that runs, and on Kubernetes the old pods serve
-   until a new one has connected. The PgBouncer that OneUptime brings keeps
-   them.
+   until a new one has connected. The PgBouncer that OneUptime brings
+   keeps them. Behind a pooler of yours in transaction mode, set
+   `DATABASE_DIRECT_HOST` and `DATABASE_DIRECT_PORT`,
+   `externalPostgres.direct` on Helm, to PostgreSQL's own address too:
+   OneUptime hears there of new background jobs, and without it each
+   starts up to 10 seconds late.
 
 ### Other changes in 18
 

@@ -583,6 +583,26 @@ pub fn server_pool_options(
     ou_db_pg::session::with_pool_timings(pool, session)
 }
 
+/// A pool of one connection that stays one session, for what PostgreSQL tells a session alone,
+/// where the server's own pool goes through a pooler that may not keep its sessions
+/// ([`PostgresSettings::for_sessions`], #17260).
+pub(crate) fn session_pool(env: &EnvSource) -> Option<PgPool> {
+    let mut warnings = Vec::new();
+    let settings = DatastoreConfig::from_env(env)
+        .postgres
+        .for_sessions(env, &mut warnings)?;
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    // What is wrong with these is said where the server's own pool is made.
+    let session = PostgresSessionSettings::from_env(env, &mut Vec::new());
+    let pool = server_pool_options(1, &settings, &session)
+        .connect_lazy_with(server_postgres_options(&settings, &session));
+    // The log says a change of the password where the server's own pool is made.
+    follow_password_file(env, vec![pool.clone()], |_| ());
+    Some(pool)
+}
+
 /// How the server's own pool connects: as [`postgres_options`], each
 /// connection asking for `session`'s settings (`DATABASE_STATEMENT_TIMEOUT_MS`,
 /// `DATABASE_LOCK_TIMEOUT_MS` and the rest) as Node's pool did. `oneuptime

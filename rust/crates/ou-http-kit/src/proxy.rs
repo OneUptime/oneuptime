@@ -42,6 +42,7 @@ impl ProxyConfig {
             "SERVER_APP_HOSTNAME",
             "SERVER_HOME_HOSTNAME",
             "DATABASE_HOST",
+            "DATABASE_DIRECT_HOST",
             "DATABASE_READ_REPLICA_HOST",
             "CLICKHOUSE_HOST",
             "CLICKHOUSE_READ_HOST",

@@ -1,25 +1,16 @@
 //! The PostgreSQL side of what the driver asks of `ou_jobs` beyond
 //! `ou-jobs`' own queue: renewing a running job's lease, finding when the
 //! next queued job falls due, queueing a scheduled run once per due time,
-//! taking back stalled jobs, removing finished jobs past the queue's
-//! retention, and hearing about new jobs as they are queued.
+//! taking back stalled jobs, and removing finished jobs past the queue's
+//! retention.
 
 use crate::driver::{due_run_payload, STALLED_TOO_OFTEN};
 use crate::queues::{QueueName, QueueRetention};
 use crate::{due_run_key, StalledJob, WorkerError};
 use chrono::{DateTime, Utc};
-use ou_jobs::{is_waiting_dedup_unique_violation, PgJobQueue, JOBS_NOTIFY_CHANNEL};
-use sqlx::postgres::PgListener;
+use ou_jobs::{is_waiting_dedup_unique_violation, JOBS_NOTIFY_CHANNEL};
 use sqlx::{PgPool, Row};
 use std::time::Duration;
-use tokio::sync::mpsc;
-
-/// How many queue names heard but not yet read are kept: past that a wakeup
-/// is dropped, as the queue's worker looks for jobs anyway.
-pub(crate) const WAKEUPS_KEPT: usize = 256;
-
-/// How long the listener waits after an error before listening again.
-const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 fn queue_error(err: impl std::fmt::Display) -> WorkerError {
     WorkerError::Queue(err.to_string())
@@ -478,87 +469,12 @@ pub(crate) async fn trim_finished(
     trim_finished_for_name(pool, queue.as_str(), retention).await
 }
 
-/// Listens for `ou_jobs_available` and hands each queue name heard to the
-/// receiver, until the receiver is dropped.
-pub(crate) async fn job_wakeups(queue: &PgJobQueue) -> Result<mpsc::Receiver<String>, WorkerError> {
-    let listener = queue.listen().await.map_err(queue_error)?;
-    let (heard, wakeups) = mpsc::channel(WAKEUPS_KEPT);
-    tokio::spawn(hand_on_notifications(queue.clone(), listener, heard));
-    Ok(wakeups)
-}
-
-async fn hand_on_notifications(
-    queue: PgJobQueue,
-    mut listener: PgListener,
-    heard: mpsc::Sender<String>,
-) {
-    loop {
-        let notification = tokio::select! {
-            () = heard.closed() => return,
-            notification = listener.recv() => notification,
-        };
-        match notification {
-            Ok(notification) => drop(heard.try_send(notification.payload().to_string())),
-            Err(err) => {
-                listen_again_later(&err).await;
-                // It logs in with the password it was made with, which may be an old one by now.
-                if let Ok(anew) = queue.listen().await {
-                    listener = anew;
-                }
-            }
-        }
-    }
-}
-
-async fn listen_again_later(err: &sqlx::Error) {
-    tracing::warn!("Queue workers could not hear about queued jobs, and look for them every few seconds until they can again: {err}");
-    tokio::time::sleep(LISTEN_AGAIN_AFTER).await;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::queue_backends::{PgQueueBackend, WorkerQueueBackend};
-    use ou_jobs::EnqueueJob;
-    use ou_testkit::{TestPgDatabase, TestPgRole};
+    use ou_jobs::{EnqueueJob, PgJobQueue};
     use serde_json::json;
-    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-
-    /// The listener has a connection of its own. Once PostgreSQL's password is rotated, it opens
-    /// the next with the one the queue's pool has by then (#17484).
-    #[tokio::test]
-    async fn queued_jobs_are_heard_of_again_after_the_password_was_rotated(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let role = ou_testkit::or_skip!(TestPgRole::create("the-first-password").await?);
-        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
-        let options: PgConnectOptions = db.url().parse()?;
-        let options = options
-            .username(role.name())
-            .options([("idle_session_timeout", "300000")]);
-        let pool = PgPoolOptions::new()
-            .connect_with(options.clone().password("the-first-password"))
-            .await?;
-        let queue = PgJobQueue::new(pool.clone());
-        queue.ensure_schema().await?;
-        let mut wakeups = job_wakeups(&queue).await?;
-
-        role.rotate("the-second-password").await?;
-        pool.set_connect_options(options.password("the-second-password"));
-        let heard = async {
-            loop {
-                // The first may be queued before anybody listens again.
-                let job = EnqueueJob::new("Worker", json!({}));
-                let queued = queue.enqueue(&job).await;
-                let next = tokio::time::timeout(Duration::from_millis(500), wakeups.recv());
-                if let (Ok(_), Ok(Some(heard))) = (queued, next.await) {
-                    return heard;
-                }
-            }
-        };
-        let heard = tokio::time::timeout(Duration::from_secs(30), heard).await?;
-        assert_eq!(heard, "Worker");
-        Ok(())
-    }
 
     /// The stalled-job check reads its queue's running jobs from
     /// `idx_ou_jobs_running`, and the next due time its queue's queued jobs

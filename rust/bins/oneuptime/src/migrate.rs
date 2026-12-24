@@ -210,10 +210,7 @@ async fn run_migrate_with(
     let allow_major_skip =
         options.allow_major_skip || is_major_skip_allowed(env.get("ONEUPTIME_ALLOW_MAJOR_SKIP"));
 
-    let pool = PgPoolOptions::new()
-        .max_connections(4)
-        .acquire_timeout(Duration::from_millis(config.postgres.connect_timeout_ms))
-        .connect_with(postgres_options(&config.postgres))
+    let pool = migration_pool(env, &config.postgres, 4)
         .await
         .map_err(|err| {
             if let Some(explained) =
@@ -259,6 +256,35 @@ async fn run_migrate_with(
     }
     pool.close().await;
     report.map(|report| report.to_string())
+}
+
+/// A pool of up to `connections` for migrations, whose locks belong to a session: at the address
+/// that keeps one where there is one and it answers ([`PostgresSettings::for_sessions`]), as a
+/// lock taken through a pooler that hands out its connections by transaction can stay taken for
+/// minutes after its process ended (#17260), and otherwise at the server's own.
+async fn migration_pool(
+    env: &EnvSource,
+    settings: &PostgresSettings,
+    connections: u32,
+) -> Result<PgPool, sqlx::Error> {
+    let open = |settings: &PostgresSettings| {
+        PgPoolOptions::new()
+            .max_connections(connections)
+            .acquire_timeout(Duration::from_millis(settings.connect_timeout_ms.max(1)))
+            .connect_with(postgres_options(settings))
+    };
+    if let Some(sessions) = settings.for_sessions(env, &mut Vec::new()) {
+        match open(&sessions).await {
+            Ok(pool) => return Ok(pool),
+            Err(err) => tracing::warn!(
+                "The migrations go through the connection pooler, where their locks can outlast them: could not connect to PostgreSQL at {}:{}/{}: {err}",
+                sessions.host,
+                sessions.port,
+                sessions.database
+            ),
+        }
+    }
+    open(settings).await
 }
 
 /// `oneuptime migrate --check-connection`: whether this release can use the PostgreSQL the
@@ -1080,13 +1106,8 @@ pub(crate) async fn run_startup_migrations_at_boot(env: &EnvSource) -> Result<St
     let config = DatastoreConfig::from_env(env);
     let setup = SetupConfig::from_env(env);
     let version = env.app_version();
-    let pool = PgPoolOptions::new()
-        // The lock's own connection, and one for the migrations.
-        .max_connections(2)
-        .acquire_timeout(Duration::from_millis(
-            config.postgres.connect_timeout_ms.max(1),
-        ))
-        .connect_with(postgres_options(&config.postgres))
+    // The lock's own connection, and one for the migrations.
+    let pool = migration_pool(env, &config.postgres, 2)
         .await
         .map_err(|err| {
             format!("could not connect to PostgreSQL to run the startup migrations: {err}")

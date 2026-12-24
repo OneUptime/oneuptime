@@ -4,7 +4,7 @@
 //! Used across meeting creation (`ou-notifications`), OAuth sign-in / keep-alive / transcript
 //! APIs (`ou-domain-platform`), and incident call transcript fetching (`ou-domain-incidents`):
 //! - Acquires a per-sign-in distributed Valkey [`Semaphore`] lock (`mutex:video-call-oauth-sign-in-<key>`)
-//!   with a PostgreSQL session advisory lock fallback when no Valkey semaphore is wired (never an
+//!   with a lock in PostgreSQL ([`SharedLock`]) when no Valkey semaphore is wired (never an
 //!   unbounded in-process `HashMap` lock map).
 //! - Re-reads the newest `"secrets"` across all active OAuth connections sharing the same
 //!   `(provider, connectedAccountId)` **inside** the lock before refreshing (Zoom refresh tokens
@@ -22,10 +22,9 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore, SemaphoreError};
 use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
+use ou_jobs::lock::SharedLock;
 use serde_json::{Map, Value};
-use sqlx::pool::PoolConnection;
-use sqlx::{PgPool, Postgres, Row};
-use tokio::time::Instant;
+use sqlx::{PgPool, Row};
 use url::Url;
 use uuid::Uuid;
 
@@ -56,9 +55,6 @@ const DEFAULT_VIDEO_CALL_LOCK_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Default lock acquisition timeout (`LOCK_ACQUIRE_TIMEOUT_IN_MS`: 40 seconds).
 const DEFAULT_VIDEO_CALL_LOCK_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(40);
-
-/// Polling interval while waiting for a PostgreSQL session advisory lock fallback.
-const PG_ADVISORY_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Canonical sign-in lock key matching Node `VideoCallOAuthTokenStore.getSignInKey`:
 /// `"{provider}-{accountId}"` when `connected_account_id` is set, else `"connection-{connection_id}"`.
@@ -883,7 +879,7 @@ impl UnifiedVideoCallTokenStore {
                     tracing::warn!(
                         key = %sign_in_key,
                         error = %err,
-                        "Valkey unavailable for video call sign-in lock; falling back to PostgreSQL advisory lock"
+                        "Valkey unavailable for video call sign-in lock; falling back to a lock in PostgreSQL"
                     );
                 }
                 Err(err) => {
@@ -892,32 +888,19 @@ impl UnifiedVideoCallTokenStore {
             }
         }
 
-        let advisory_key = fnv1a_i64(&format!("{VIDEO_CALL_OAUTH_LOCK_NAMESPACE}:{sign_in_key}"));
-        let deadline = Instant::now() + self.lock_acquire_timeout;
-        loop {
-            let mut conn = pool
-                .acquire()
-                .await
-                .map_err(|e| VideoCallTokenError::Database(e.to_string()))?;
-            let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-                .bind(advisory_key)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(|e| VideoCallTokenError::Database(e.to_string()))?;
-            if acquired {
-                return Ok(SignInLockGuard::PgAdvisory {
-                    conn,
-                    key: advisory_key,
-                });
-            }
-            drop(conn);
-            if Instant::now() >= deadline {
-                return Err(VideoCallTokenError::Lock(format!(
-                    "Timed out acquiring video call sign-in lock for {sign_in_key}."
-                )));
-            }
-            tokio::time::sleep(PG_ADVISORY_LOCK_RETRY_INTERVAL).await;
-        }
+        SharedLock::wait_for(
+            pool,
+            &shared_lock_name(sign_in_key),
+            self.lock_acquire_timeout,
+        )
+        .await
+        .map_err(|e| VideoCallTokenError::Database(e.to_string()))?
+        .map(SignInLockGuard::Shared)
+        .ok_or_else(|| {
+            VideoCallTokenError::Lock(format!(
+                "Timed out acquiring video call sign-in lock for {sign_in_key}."
+            ))
+        })
     }
 
     async fn send_token_post(
@@ -1429,10 +1412,8 @@ enum SignInLockGuard {
         semaphore: Semaphore,
         held: HeldLock,
     },
-    PgAdvisory {
-        conn: PoolConnection<Postgres>,
-        key: i64,
-    },
+    /// Where there is no Valkey, or it does not answer.
+    Shared(SharedLock),
 }
 
 impl SignInLockGuard {
@@ -1447,20 +1428,7 @@ impl SignInLockGuard {
                     );
                 }
             }
-            Self::PgAdvisory { mut conn, key } => {
-                if let Err(err) = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
-                    .bind(key)
-                    .fetch_one(&mut *conn)
-                    .await
-                {
-                    tracing::warn!(
-                        advisory_key = key,
-                        error = %err,
-                        "Could not unlock PostgreSQL advisory lock; closing connection so Postgres releases it"
-                    );
-                    let _ = conn.close().await;
-                }
-            }
+            Self::Shared(lock) => lock.release().await,
         }
     }
 }
@@ -1527,14 +1495,15 @@ fn provider_display_name(provider: &str) -> &str {
     }
 }
 
-/// Stable 64-bit FNV-1a hash used to derive a PostgreSQL session advisory lock key.
-fn fnv1a_i64(input: &str) -> i64 {
+/// The name of a sign-in's lock in PostgreSQL, short however long the account's id is: its FNV-1a
+/// hash, the same in every process.
+fn shared_lock_name(sign_in_key: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in input.as_bytes() {
+    for byte in sign_in_key.as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    hash as i64
+    format!("{VIDEO_CALL_OAUTH_LOCK_NAMESPACE}:{hash:016x}")
 }
 
 async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
@@ -1865,7 +1834,7 @@ mod token_store_unit_tests {
             Err(VideoCallTokenError::NotConfigured(_))
         ));
 
-        // 7. PG advisory lock timeout while another connection holds the exact FNV-1a lock key
+        // 7. Lock timeout while another process holds the sign-in
         let locked_id = Uuid::new_v4();
         insert_conn(
             locked_id,
@@ -1876,12 +1845,9 @@ mod token_store_unit_tests {
         )
         .await?;
         let sign_in_key = video_call_sign_in_key("Zoom", Some("z-contended"), locked_id);
-        let adv_key = fnv1a_i64(&format!("{VIDEO_CALL_OAUTH_LOCK_NAMESPACE}:{sign_in_key}"));
-        let mut holder = pool.acquire().await?;
-        sqlx::query("SELECT pg_advisory_lock($1)")
-            .bind(adv_key)
-            .execute(&mut *holder)
-            .await?;
+        let holder = SharedLock::try_hold(&pool, &shared_lock_name(&sign_in_key))
+            .await?
+            .ok_or("nobody else holds the sign-in")?;
         let lock_err = store
             .get_access_token(&pool, locked_id, Some(project_id), Utc::now())
             .await;
@@ -1896,11 +1862,7 @@ mod token_store_unit_tests {
             .await?;
         let _summary = store.keep_sign_ins_alive(&pool, 10, Utc::now()).await?;
 
-        sqlx::query("SELECT pg_advisory_unlock($1)")
-            .bind(adv_key)
-            .execute(&mut *holder)
-            .await?;
-        drop(holder);
+        holder.release().await;
 
         // 9. Network failure on closed port (with pinned-DNS SSRF client via localhost)
         let dead_endpoints = VideoCallProviderEndpoints {
