@@ -216,6 +216,8 @@ Chaque rapport contient le nom d'hôte du serveur et :
 
 Les valeurs que le système d'exploitation ne fournit pas sont omises, et un critère portant sur une valeur absente du rapport n'est pas rempli : une valeur manquante ne vaut pas 0. L'onglet **Métriques** du moniteur trace la disponibilité, le CPU, la mémoire, l'utilisation et les E/S des disques, les charges moyennes, le swap, le trafic et les erreurs réseau, les connexions, la durée de fonctionnement et le nombre de processus.
 
+Sous macOS, les volumes d'un disque se partagent son espace libre : l'utilisation de chacun, par exemple `/`, est donc celle du disque entier. `df` n'y compte comme utilisés que les fichiers de ce seul volume.
+
 ## Critères de surveillance
 
 Les critères décident quand le moniteur est en ligne, dégradé ou hors ligne, et quand il ouvre une alerte ou un incident. Chaque filtre d'un critère a un **Type de filtre**, une **Condition de filtre** et, pour la plupart des types, une valeur.
