@@ -85,6 +85,7 @@ impl Catalog {
 
     /// The batch `metrics` with no fence: every metric is reconciled.
     async fn unfenced(&self, metrics: &[MetricTypeEntry]) {
+        clear_fence_memo();
         self.index(None, metrics).await;
     }
 
@@ -582,6 +583,27 @@ async fn a_repeated_batch_is_not_reconciled_again() -> TestResult {
     c.fenced(&batch).await;
     assert_eq!(c.live_row(NAME).await?.description, some(""));
     c.forget(vec![fence]).await
+}
+
+/// A server without Valkey does not read its catalog again for each batch it is sent.
+#[tokio::test]
+async fn without_valkey_a_repeated_batch_is_not_reconciled_again() -> TestResult {
+    let c = ou_testkit::or_skip!(Catalog::start().await?);
+    c.stored(&stored(NAME)).await?;
+
+    c.index(None, &[described(NAME, "Duration")]).await;
+    assert_eq!(c.live_row(NAME).await?.description, some("Duration"));
+    // Taken back behind the catalog's back: a reconcile would write it again.
+    sqlx::query(r#"UPDATE "MetricType" SET description = '' WHERE "projectId" = $1::uuid"#)
+        .bind(&c.project_id)
+        .execute(&c.pool)
+        .await?;
+    c.index(None, &[described(NAME, "Duration")]).await;
+    assert_eq!(c.live_row(NAME).await?.description, some(""));
+
+    c.index(None, &[described(NAME, "Latency")]).await;
+    assert_eq!(c.live_row(NAME).await?.description, some("Latency"));
+    Ok(())
 }
 
 #[tokio::test]
