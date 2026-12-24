@@ -20,8 +20,9 @@ use super::{
     CodeTaskApiState,
 };
 
-/// The most events a run is read with (`MAX_EVENTS`).
-const MAX_EVENTS: u32 = 500;
+/// The most events a run is read with (`MAX_EVENTS`): as many of its steps as of its model calls,
+/// [`MAX_LLM_LOGS`], which are events of it too.
+const MAX_EVENTS: u32 = 1_000;
 
 /// The most LLM calls a run is read with (`MAX_LLM_LOGS`).
 const MAX_LLM_LOGS: u32 = 500;
