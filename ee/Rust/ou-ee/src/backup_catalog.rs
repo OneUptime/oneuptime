@@ -12,7 +12,7 @@
 //! and before what a stopped backup wrote is cleaned up.
 
 use crate::backup_destination::{BackupDestination, BackupManifest};
-use crate::backup_engine::{is_backup_name, said, BACKUP_MANIFEST_FILE_NAME};
+use crate::backup_engine::{is_backup_name, said};
 use serde::Serialize;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -62,16 +62,16 @@ pub async fn sync_catalog(
     pool: &PgPool,
     destination: &BackupDestination,
 ) -> Result<CatalogSync, String> {
-    let folder = destination.storage.folder_prefix().to_string();
+    let folder = destination.storage.folder_prefix();
+    // Each backup is a folder: what is in it is not listed.
     let names: BTreeSet<String> = destination
         .storage
-        .list_prefix(&folder)
+        .list_folders(folder)
         .await?
         .iter()
-        .filter_map(|key| {
-            let (name, file) = key.strip_prefix(&folder)?.split_once('/')?;
-            (file == BACKUP_MANIFEST_FILE_NAME && is_backup_name(name)).then(|| name.to_string())
-        })
+        .filter_map(|found| found.strip_prefix(folder)?.strip_suffix('/'))
+        .filter(|name| is_backup_name(name))
+        .map(str::to_string)
         .collect();
     let runs: Vec<KnownRun> = sqlx::query_as(
         r#"SELECT _id, name, status, "destinationFingerprint", "destinationType"
@@ -86,7 +86,7 @@ pub async fn sync_catalog(
     for name in names {
         let manifest = match destination.read_manifest(&name).await {
             Ok(Some(manifest)) => manifest,
-            // Deleted since it was listed.
+            // It is being written, or was deleted since it was listed.
             Ok(None) => continue,
             Err(err) => {
                 tracing::warn!("Backups: could not read the manifest of {name}: {err}");

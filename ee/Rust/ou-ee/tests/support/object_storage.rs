@@ -145,33 +145,53 @@ impl Held {
         Some(response)
     }
 
+    /// A page of the files whose keys start with the prefix. With a delimiter, those that have one
+    /// after the prefix are listed as the folder they are in, once.
     fn list(&self, query: &HashMap<String, String>) -> String {
         let is_azure = query.contains_key("comp");
         let text = |name: &str| query.get(name).cloned().unwrap_or_default();
         let (prefix, marker) = (text("prefix"), text("marker"));
-        let mut matching = self
-            .objects
-            .iter()
-            .filter(|(key, _)| key.starts_with(&prefix) && **key > marker);
-        let page: Vec<_> = matching.by_ref().take(self.page).collect();
-        let is_truncated = matching.next().is_some();
+        let by_folder = query.contains_key("delimiter");
+        // Each key, and a file's size.
+        let mut listed: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+        for (key, body) in &self.objects {
+            let Some(rest) = key.strip_prefix(&prefix) else {
+                continue;
+            };
+            let entry = match rest.find('/').filter(|_| by_folder) {
+                Some(at) => (&key[..=prefix.len() + at], None),
+                None => (key.as_str(), Some(body.len())),
+            };
+            if entry.0 > marker.as_str() {
+                listed.insert(entry.0, entry.1);
+            }
+        }
+        let is_truncated = listed.len() > self.page;
+        let page: Vec<_> = listed.into_iter().take(self.page).collect();
         let last = page.last().map(|(key, _)| escape(key)).unwrap_or_default();
         let entries: String = page
-            .iter()
-            .map(|(key, body)| {
-                let (key, size) = (escape(key), body.len());
-                if is_azure {
-                    format!("<Blob><Name>{key}</Name><Properties><Content-Length>{size}</Content-Length></Properties></Blob>")
-                } else {
-                    format!("<Contents><Key>{key}</Key><Size>{size}</Size></Contents>")
+            .into_iter()
+            .map(|(key, size)| {
+                let key = escape(key);
+                match (is_azure, size) {
+                    (true, Some(size)) => format!("<Blob><Name>{key}</Name><Properties><Content-Length>{size}</Content-Length></Properties></Blob>"),
+                    (true, None) => format!("<BlobPrefix><Name>{key}</Name></BlobPrefix>"),
+                    (false, Some(size)) => format!("<Contents><Key>{key}</Key><Size>{size}</Size></Contents>"),
+                    (false, None) => format!("<CommonPrefixes><Prefix>{key}</Prefix></CommonPrefixes>"),
                 }
             })
             .collect();
-        match (is_azure, is_truncated) {
-            (true, true) => format!("<EnumerationResults><Blobs>{entries}</Blobs><NextMarker>{last}</NextMarker></EnumerationResults>"),
-            (true, false) => format!("<EnumerationResults><Blobs>{entries}</Blobs><NextMarker></NextMarker></EnumerationResults>"),
+        let next = match (is_azure, is_truncated) {
+            (true, true) => format!("<NextMarker>{last}</NextMarker>"),
+            (true, false) => "<NextMarker></NextMarker>".to_string(),
             // Without a delimiter S3 names no next marker: the last key is it.
-            (false, _) => format!("<ListBucketResult><IsTruncated>{is_truncated}</IsTruncated>{entries}</ListBucketResult>"),
+            (false, true) if by_folder => format!("<NextMarker>{last}</NextMarker>"),
+            (false, _) => String::new(),
+        };
+        if is_azure {
+            format!("<EnumerationResults><Blobs>{entries}</Blobs>{next}</EnumerationResults>")
+        } else {
+            format!("<ListBucketResult><Prefix>{prefix}</Prefix><IsTruncated>{is_truncated}</IsTruncated>{next}{entries}</ListBucketResult>")
         }
     }
 
