@@ -1275,8 +1275,8 @@ async fn a_tool_call_is_refused_in_nodes_words_and_shapes() -> TestResult {
     );
     for (tool, words) in [
         ("get_alert", "Connect with ?toolsets=alerts (or use ?toolsets=all) to enable it."),
-        ("list_status_pages", "Connect with ?toolsets=status-pages (available in: status-pages, core, or use ?toolsets=all) to enable it."),
-        ("list_required_tags", "Connect with ?toolsets=all to enable every tool."),
+        ("list_status_pages", "Connect with ?toolsets=status-pages (available in: status-pages, setup, core, or use ?toolsets=all) to enable it."),
+        ("list_required_tags", "Connect with ?toolsets=cloud-costs (or use ?toolsets=all) to enable it."),
     ] {
         let reply = call(
             &open,

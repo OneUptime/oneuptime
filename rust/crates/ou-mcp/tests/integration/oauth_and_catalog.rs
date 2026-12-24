@@ -676,7 +676,7 @@ fn context(project: Option<&str>, permissions: &[&str], can_write: bool) -> Tool
 #[test]
 fn the_catalog_names_tools_as_node_does() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
-        sanitize_tool_suffix("On-Call  Policy__Schedule!"),
+        tool_name_form("On-Call  Policy__Schedule!"),
         "on_call_policy_schedule"
     );
     let catalog = McpCatalog::default();

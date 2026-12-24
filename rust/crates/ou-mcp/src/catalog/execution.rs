@@ -5,6 +5,8 @@
 
 #[cfg(any(test, feature = "testkit"))]
 use crate::always_ask::{asks_in_every_mode_refusal, find_always_ask_changes};
+#[cfg(any(test, feature = "testkit"))]
+use crate::toolsets::AVAILABLE_TOOLSETS;
 use async_trait::async_trait;
 use ou_db_pg::UserPermission;
 #[cfg(any(test, feature = "testkit"))]
