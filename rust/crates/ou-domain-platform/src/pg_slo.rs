@@ -45,7 +45,7 @@ fn parse_sli_type(raw: &str) -> SliType {
     }
 }
 
-fn parse_window_type(raw: &str) -> SloWindowType {
+pub(crate) fn parse_window_type(raw: &str) -> SloWindowType {
     match raw {
         "Calendar Month" => SloWindowType::CalendarMonth,
         _ => SloWindowType::Rolling,
