@@ -43,7 +43,7 @@ use crate::monitors::dns_monitor::{
 use crate::monitors::icmp_capability::{IcmpCapability, IcmpStatus};
 use crate::monitors::network::{
     check_port_with_resolver, query_ntp, sanitize_trace_route_hops, strip_ipv6_brackets,
-    HostResolver, NetworkPathMonitor, PinnedHostResolver, SystemResolver,
+    AlsoAnswers, HostResolver, NetworkPathMonitor, PinnedHostResolver, SystemResolver,
 };
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
@@ -326,7 +326,7 @@ impl MonitorExecutor {
                 port,
                 timeout,
                 0,
-                None,
+                AlsoAnswers::Refusal,
             )
             .await;
             return crate::wire::PingMonitorResponse {
@@ -482,7 +482,7 @@ impl MonitorExecutor {
                 self.icmp.fallback_port(),
                 timeout,
                 0,
-                None,
+                AlsoAnswers::Refusal,
             )
             .await;
             let resolved_address = pinned_ip.map(|ip| ip.to_string());
@@ -1692,8 +1692,8 @@ mod tests {
     };
     use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
     use crate::test_support::{
-        dns_reply, fake_ping, joined, loopback_ssrf_policy, serve, write_script, FakeDns,
-        FakeResolver, TestCa, DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
+        dns_reply, fake_ping, joined, loopback_ssrf_policy, saturated_listener, serve,
+        write_script, FakeDns, FakeResolver, TestCa, DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
     };
     use crate::wire::PingFallbackCause;
     use async_trait::async_trait;
@@ -2345,14 +2345,18 @@ mod tests {
     #[tokio::test]
     async fn a_ping_fallback_of_a_probe_that_cannot_connect_anywhere_reports_nothing() -> TestResult
     {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        let icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(closed.port());
+        let (silent, _queued) = saturated_listener().await?;
+        let port = silent.local_addr()?.port();
+        let icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(port);
         icmp.decide_at_start(&OnlineCheck::new(false, true, SsrfPolicy::default()))
             .await;
         let exec = executor()?
             .with_icmp_capability(icmp)
             .with_online_check(offline_check()?);
-        let step = json!({ "monitorDestination": { "_type": "IP", "value": "127.0.0.1" } });
+        let step = json!({
+            "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+            "requestTimeoutInMs": 200, "retryCount": 0,
+        });
         let reported =
             Box::pin(exec.execute_step("Ping", "proj-1", "mon-1", "step-1", "probe-1", &step))
                 .await;
@@ -2541,14 +2545,29 @@ mod tests {
             .reason
             .starts_with("ICMP ping binary (/bin/ping) was not found."));
 
-        // A port that refuses: offline, with its attempts and why.
+        // A host that refuses the connection is up (#17751).
         drop(listener);
         let step = json!({
             "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
-            "retryCount": 1,
+            "requestTimeoutInMs": 200, "retryCount": 1,
         });
+        let res = run_step(&exec, "IP", step.clone()).await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        assert_eq!(res.total_attempts, Some(1));
+        assert!(res.response_time_in_ms.is_some());
+        assert!(res.request_failed_details.is_none() && res.network_path_trace.is_none());
+        assert!(res.ping_fallback.is_some());
+
+        // Of one that is silent the server hears that it was not pinged, and why it is silent.
+        let (silent, _queued) = saturated_listener().await?;
+        let port = silent.local_addr()?.port();
+        let icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(port);
+        icmp.decide_at_start(&OnlineCheck::new(false, true, SsrfPolicy::default()))
+            .await;
+        let exec = executor()?.with_icmp_capability(icmp);
         let res = run_step(&exec, "IP", step).await?;
         assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
         assert_eq!(res.total_attempts, Some(2));
         assert!(res.request_failed_details.is_some());
         assert!(res.ping_fallback.is_some());
