@@ -426,9 +426,13 @@ async fn a_server_at_work_goes_on_while_valkey_hangs() -> TestResult {
 
 /// The Valkey that takes the place of one that hangs is found, and listened to, though the
 /// connections to the old one are up, and one is so full that no more can be written on it.
-#[cfg(target_os = "linux")]
+/// Only Linux gives up a connection like that by itself: elsewhere the test only compiles.
 #[tokio::test]
 async fn another_valkey_is_found_while_the_old_one_hangs() -> TestResult {
+    if !cfg!(target_os = "linux") {
+        println!("skipped: only Linux gives up a connection on which nothing more can be written");
+        return Ok(());
+    }
     let Some((direct, through, relay)) = relay().await? else {
         return Ok(());
     };
