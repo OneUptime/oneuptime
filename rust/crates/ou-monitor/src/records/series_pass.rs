@@ -38,6 +38,17 @@ impl<'a> SeriesToOpen<'a> {
         }
     }
 
+    /// None for the monitor as a whole.
+    pub(crate) fn fingerprint(&self) -> Option<&'a str> {
+        self.fingerprint
+    }
+
+    /// Its name; none for the monitor as a whole.
+    pub(crate) fn name(&self) -> Option<String> {
+        let name = name_of_series(self.labels, self.context);
+        (!name.is_empty()).then_some(name)
+    }
+
     /// The series that met a criteria.
     pub(crate) fn of_match(one: &'a PerSeriesMatch) -> Self {
         let context = one.context.as_ref();
@@ -123,9 +134,40 @@ pub(crate) struct RecordToOpen<'a> {
     about: About<'a>,
 }
 
+/// What a criteria makes of the series that met it.
+#[derive(Debug, Default)]
+pub(crate) struct PlannedRecords<'a> {
+    /// The records it opens, in the order they are opened.
+    pub(crate) to_open: Vec<RecordToOpen<'a>>,
+    /// The open records that kept one from being opened, each once, with the series it did so for.
+    pub(crate) is_open: Vec<(&'a OpenRecord, SeriesToOpen<'a>)>,
+    /// The series that a parent monitor speaks for.
+    pub(crate) kept_by_parents: Vec<SeriesToOpen<'a>>,
+}
+
+/// What became of a record that a criteria was to open.
+#[derive(Debug)]
+pub(crate) enum Opened {
+    Record(NamedRecord),
+    /// Its template has no title for it.
+    NoTitle,
+    /// Its project has no severity to give it.
+    NoSeverity,
+    /// It waits to be written.
+    Waits,
+}
+
 impl<'a> RecordToOpen<'a> {
     pub(super) fn id(&self) -> Uuid {
         self.id
+    }
+
+    /// How many series past the ones with a record of their own it stands for.
+    pub(crate) fn stands_for_the_rest(&self) -> Option<usize> {
+        match &self.about {
+            About::Rest(rest) => Some(rest.len()),
+            About::One(_) | About::AllSilent(_) => None,
+        }
     }
 
     /// What opens it: the criteria, which of its templates, and for which series. The same each
@@ -180,7 +222,7 @@ impl<'a> RecordToOpen<'a> {
 struct OpenRecordsBySeries<'a>(HashMap<Option<&'a str>, Vec<&'a OpenRecord>>);
 
 impl<'a> OpenRecordsBySeries<'a> {
-    fn of_criteria(open: &'a [OpenRecord], criteria_id: Option<&str>) -> Self {
+    fn of_criteria(open: impl Iterator<Item = &'a OpenRecord>, criteria_id: Option<&str>) -> Self {
         let mut by_series: HashMap<Option<&str>, Vec<&OpenRecord>> = HashMap::new();
         for record in open {
             if record.created_criteria_id.as_deref() != criteria_id {
@@ -195,12 +237,18 @@ impl<'a> OpenRecordsBySeries<'a> {
         Self(by_series)
     }
 
-    /// Whether a record that `template_id` of the criteria would open for the series is open
+    /// The record that `template_id` of the criteria would open for the series, when it is open
     /// already. An incident raised before its template had an id stands for every template of its
     /// criteria, and so does every alert.
-    fn has(&self, kind: RecordKind, series: Option<&str>, template_id: Option<&str>) -> bool {
+    fn find(
+        &self,
+        kind: RecordKind,
+        series: Option<&str>,
+        template_id: Option<&str>,
+    ) -> Option<&'a OpenRecord> {
         let records = self.0.get(&series).map_or(&[][..], Vec::as_slice);
-        records.iter().any(|record| match kind {
+        let mut records = records.iter().copied();
+        records.find(|record| match kind {
             RecordKind::Alert => true,
             RecordKind::Incident => {
                 let created = record.created_template_id.as_deref();
@@ -257,17 +305,18 @@ pub(super) fn after_recoveries(
 fn plan_records<'a>(
     kind: RecordKind,
     criteria: &'a Map<String, Value>,
-    open: &[OpenRecord],
+    open: impl Iterator<Item = &'a OpenRecord>,
     series: &[SeriesToOpen<'a>],
     own_records: OwnRecords,
-) -> Vec<RecordToOpen<'a>> {
+) -> PlannedRecords<'a> {
     let limit = match own_records {
         OwnRecords::OfTheFirst => MAX_SERIES_RECORDS_PER_EVALUATION,
         OwnRecords::AllAreSilent => 0,
     };
     let criteria_id = stored_id(criteria.get("id"));
     let open = OpenRecordsBySeries::of_criteria(open, criteria_id.as_deref());
-    let mut records = Vec::new();
+    let mut planned = PlannedRecords::default();
+    let mut found_open = HashSet::new();
     for (place, template) in items(criteria.get(kind.templates_key())).iter().enumerate() {
         let Some(template) = template.as_object() else {
             tracing::error!(
@@ -291,7 +340,10 @@ fn plan_records<'a>(
         let mut of_series = 0;
         let mut rest = Vec::new();
         for one in series {
-            if open.has(kind, one.fingerprint, template_id.as_deref()) {
+            if let Some(record) = open.find(kind, one.fingerprint, template_id.as_deref()) {
+                if found_open.insert(record.named.id) {
+                    planned.is_open.push((record, *one));
+                }
                 continue;
             }
             if one.fingerprint.is_some() {
@@ -301,50 +353,58 @@ fn plan_records<'a>(
                 }
                 of_series += 1;
             }
-            records.push(record(About::One(*one)));
+            planned.to_open.push(record(About::One(*one)));
         }
-        match (own_records, rest.as_slice()) {
-            (_, []) => {}
-            (OwnRecords::OfTheFirst, _) => records.push(record(About::Rest(rest))),
-            (OwnRecords::AllAreSilent, [only]) => records.push(record(About::One(*only))),
-            (OwnRecords::AllAreSilent, _) => records.push(record(About::AllSilent(rest))),
-        }
+        let of_the_rest = match (own_records, rest.as_slice()) {
+            (_, []) => None,
+            (OwnRecords::OfTheFirst, _) => Some(About::Rest(rest)),
+            (OwnRecords::AllAreSilent, [only]) => Some(About::One(*only)),
+            (OwnRecords::AllAreSilent, _) => Some(About::AllSilent(rest)),
+        };
+        planned.to_open.extend(of_the_rest.map(record));
     }
-    records
+    planned
 }
 
 impl MonitorRecords {
-    /// The records of `kind` the criteria opens for `series`, all of which met it
-    /// ([`plan_records`]), but for those a parent monitor speaks for. None when it opens none of
-    /// the kind or a switch turns them off. For a message that is judged again they are the ones
-    /// of the first time: what it opened then is among them ([`Self::take_out_opened`]), and
-    /// stands for nothing else.
+    /// What the criteria makes of `series`, all of which met it ([`plan_records`]): nothing for
+    /// those that a parent monitor speaks for. None when it opens none of the kind or a switch
+    /// turns them off. For a message that is judged again the records to open are the ones of the
+    /// first time: what it opened then is among them ([`Self::take_out_opened`]), and stands for
+    /// nothing else.
     pub(crate) fn records_to_open<'a>(
         &self,
         kind: RecordKind,
         criteria: &'a Map<String, Value>,
-        open: &[OpenRecord],
+        open: &'a [OpenRecord],
         suppression: &DependencySuppression,
         series: &[SeriesToOpen<'a>],
         own_records: OwnRecords,
-    ) -> Vec<RecordToOpen<'a>> {
+    ) -> PlannedRecords<'a> {
         if !truthy(criteria.get(kind.creates_key())) || self.is_disabled(kind) {
-            return Vec::new();
+            return PlannedRecords::default();
         }
-        let is_told = |one: &&SeriesToOpen<'a>| !suppression.speaks_for(one.labels);
-        let told: Vec<SeriesToOpen<'a>> = series.iter().filter(is_told).copied().collect();
-        if told.len() < series.len() {
+        let (kept_by_parents, series): (Vec<SeriesToOpen<'a>>, Vec<_>) = series
+            .iter()
+            .copied()
+            .partition(|one| suppression.speaks_for(one.labels));
+        if !kept_by_parents.is_empty() {
             let (noun, reason) = (kind.noun(), suppression.reason());
             tracing::debug!("Skipping {noun} creation: {reason}.");
         }
-        let Some(message) = &self.message else {
-            return plan_records(kind, criteria, open, &told, own_records);
+        let message = self.message.as_ref();
+        let of_others = open
+            .iter()
+            .filter(|record| !message.is_some_and(|message| message.made(record.named.id)));
+        let mut planned = PlannedRecords {
+            kept_by_parents,
+            ..plan_records(kind, criteria, of_others, &series, own_records)
         };
-        let of_others = open.iter().filter(|record| !message.made(record.id));
-        let of_others: Vec<OpenRecord> = of_others.cloned().collect();
-        let mut records = plan_records(kind, criteria, &of_others, &told, own_records);
+        let Some(message) = message else {
+            return planned;
+        };
         let mut given = HashSet::new();
-        for record in &mut records {
+        for record in &mut planned.to_open {
             let source = record.source(kind, criteria);
             record.id = message.id_of(&[&source]);
             // Of two templates with one id, each opens its own.
@@ -352,18 +412,19 @@ impl MonitorRecords {
                 record.id = message.id_of(&[&source, &record.place.to_string()]);
             }
         }
-        records
+        planned
     }
 
-    /// Opens a record [`Self::records_to_open`] listed: its id, or `None` when there is none to
-    /// open, or when it waits to be written.
+    /// Opens a record [`Self::records_to_open`] listed; `summary` is what the evaluation has done
+    /// so far, for the check that the record keeps.
     pub(crate) async fn open_planned_record(
         &self,
         kind: RecordKind,
         opening: &Opening<'_>,
         record: &RecordToOpen<'_>,
         evidence: Option<&RecordEvidence<'_>>,
-    ) -> Result<Option<Uuid>, RecordsError> {
+        summary: Option<&MonitorEvaluationSummary>,
+    ) -> Result<Opened, RecordsError> {
         let criteria_id = stored_id(opening.criteria.get("id"));
         let input = OpenOneInput {
             kind,
@@ -375,6 +436,7 @@ impl MonitorRecords {
             id: record.id,
             source: record.source(kind, opening.criteria),
             evidence,
+            summary,
         };
         self.open_one(input).await
     }
@@ -400,7 +462,10 @@ mod tests {
     /// An open record of `template` of the criteria about `series`, or about the whole monitor.
     fn open_record(template: Option<&str>, series: Option<&str>) -> OpenRecord {
         OpenRecord {
-            id: Uuid::new_v4(),
+            named: NamedRecord {
+                id: Uuid::new_v4(),
+                ..NamedRecord::default()
+            },
             created_criteria_id: Some("hot".to_string()),
             created_template_id: template.map(str::to_string),
             series_fingerprint: series.map(str::to_string),
@@ -420,11 +485,11 @@ mod tests {
     /// The incidents of a criteria while something the monitor watches sends data.
     fn plan<'a>(
         criteria: &'a Map<String, Value>,
-        open: &[OpenRecord],
+        open: &'a [OpenRecord],
         series: &[SeriesToOpen<'a>],
     ) -> Vec<RecordToOpen<'a>> {
-        let own_records = OwnRecords::OfTheFirst;
-        plan_records(RecordKind::Incident, criteria, open, series, own_records)
+        let (kind, own_records) = (RecordKind::Incident, OwnRecords::OfTheFirst);
+        plan_records(kind, criteria, open.iter(), series, own_records).to_open
     }
 
     /// What opens for the series `fp-<number>` while others send data.
@@ -449,7 +514,7 @@ mod tests {
         let criteria = criteria(templates);
         let mut words: Vec<String> = Vec::new();
         let mut own: Vec<&str> = Vec::new();
-        for record in plan_records(kind, &criteria, open, &series, own_records) {
+        for record in plan_records(kind, &criteria, open.iter(), &series, own_records).to_open {
             let id = record.template_id.clone().unwrap_or_default();
             match &record.about {
                 About::One(one) => {

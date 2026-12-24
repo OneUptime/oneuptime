@@ -8,9 +8,12 @@
 //! so one Incoming Request monitor can open, deduplicate, and resolve an incident and an alert
 //! per value.
 
+mod note;
+
 use crate::criteria::stored_id;
 use crate::record_text::{deep_find, js_trim, Json};
 use crate::snmp_tables::{each_part_of_name, readable_row};
+pub use note::{GroupingNote, GroupingOutcome};
 use ou_config::js::number_to_string;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
 use ou_network_events::device_text::name_in_former_writing;
@@ -141,6 +144,24 @@ pub enum GroupingDecision {
     NoNew,
 }
 
+/// How a criteria that was met takes a request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TakenRequest {
+    pub decision: GroupingDecision,
+    /// What the monitor's log says of it. None when each value of the request opens its own, and
+    /// for a criteria that does not group.
+    pub note: Option<GroupingNote>,
+}
+
+impl TakenRequest {
+    const UNGROUPED: Self = Self {
+        decision: GroupingDecision::WholeMonitor {
+            root_cause_note: None,
+        },
+        note: None,
+    };
+}
+
 /// Everything an incoming request reports recovered across grouped criteria.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IncomingRequestRecoveries {
@@ -185,11 +206,9 @@ pub fn decide_for_matched_criteria(
     request: &Value,
     criteria: &Map<String, Value>,
     matched_on_silence: bool,
-) -> GroupingDecision {
+) -> TakenRequest {
     let Some(grouping) = criteria.get("incidentGrouping").and_then(Value::as_object) else {
-        return GroupingDecision::WholeMonitor {
-            root_cause_note: None,
-        };
+        return TakenRequest::UNGROUPED;
     };
     let Some(raw_path) = grouping
         .get("groupByJSONPath")
@@ -197,26 +216,41 @@ pub fn decide_for_matched_criteria(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return GroupingDecision::WholeMonitor {
-            root_cause_note: None,
-        };
+        return TakenRequest::UNGROUPED;
     };
     let Some(criteria_id) = stored_id(criteria.get("id")) else {
-        return GroupingDecision::WholeMonitor {
-            root_cause_note: None,
-        };
+        return TakenRequest::UNGROUPED;
+    };
+    let name = criteria.get("name").and_then(Value::as_str);
+    let note_of = |outcome: GroupingOutcome| GroupingNote {
+        outcome,
+        criteria_name: name.filter(|name| !name.is_empty()).map(str::to_string),
+        path: None,
+        items_without_value: None,
+    };
+    // One that names the path, and how many of the request's items have no value there.
+    let note_with_path = |outcome: GroupingOutcome, without_value: usize| GroupingNote {
+        path: Some(raw_path.to_string()),
+        items_without_value: (without_value > 0).then_some(without_value),
+        ..note_of(outcome)
     };
 
     if request.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true)) {
         if matched_on_silence {
-            return GroupingDecision::WholeMonitor {
-                root_cause_note: Some(
-                    "**Grouping**: Requests stopped arriving, so there was no value to group by. It counts for the whole monitor rather than for one value."
-                        .to_string(),
-                ),
+            return TakenRequest {
+                decision: GroupingDecision::WholeMonitor {
+                    root_cause_note: Some(
+                        "**Grouping**: Requests stopped arriving, so there was no value to group by. It counts for the whole monitor rather than for one value."
+                            .to_string(),
+                    ),
+                },
+                note: Some(note_of(GroupingOutcome::NoRequest)),
             };
         }
-        return GroupingDecision::NoNew;
+        return TakenRequest {
+            decision: GroupingDecision::NoNew,
+            note: Some(note_of(GroupingOutcome::ReRead)),
+        };
     }
 
     let body = request_body_object(request);
@@ -248,11 +282,20 @@ pub fn decide_for_matched_criteria(
         .collect();
     if !matches.is_empty() {
         let left_out = firing.count();
-        return GroupingDecision::PerKeys { matches, left_out };
+        let without_value = scan.firing_without_value;
+        let some_without = GroupingOutcome::SomeWithoutValue;
+        return TakenRequest {
+            decision: GroupingDecision::PerKeys { matches, left_out },
+            note: (without_value > 0).then(|| note_with_path(some_without, without_value)),
+        };
     }
 
     if !scan.values.is_empty() {
-        return GroupingDecision::NoNew;
+        let recovered = GroupingOutcome::ValuesRecovered;
+        return TakenRequest {
+            decision: GroupingDecision::NoNew,
+            note: Some(note_with_path(recovered, scan.firing_without_value)),
+        };
     }
 
     if scan.firing_without_value > 0 {
@@ -264,12 +307,18 @@ pub fn decide_for_matched_criteria(
             &[MarkdownArg::Text(raw_path)],
         )
         .into_string();
-        return GroupingDecision::WholeMonitor {
-            root_cause_note: Some(note),
+        return TakenRequest {
+            decision: GroupingDecision::WholeMonitor {
+                root_cause_note: Some(note),
+            },
+            note: Some(note_with_path(GroupingOutcome::NoValue, 0)),
         };
     }
 
-    GroupingDecision::NoNew
+    TakenRequest {
+        decision: GroupingDecision::NoNew,
+        note: Some(note_with_path(GroupingOutcome::NoValueRecovered, 0)),
+    }
 }
 
 /// Collects all recovered fingerprints across all grouped criteria in `criteria_list`.

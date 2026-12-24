@@ -2198,7 +2198,7 @@ async fn issues_14141_and_14143_server_monitor_ingest_sweep_each_templates_and_b
     assert!(log_body["evaluationSummary"]["durationInMs"].is_number());
     assert!(log_body["evaluationSummary"]["events"]
         .as_array()
-        .is_some_and(|evs| evs.iter().any(|e| e["type"] == "incident-opened")));
+        .is_some_and(|evs| evs.iter().any(|e| e["type"] == "incident-created")));
 
     // 2. CheckServerOnlineStatusExecutor (`ServerMonitor:CheckOnlineStatus`):
     let now = Utc::now();

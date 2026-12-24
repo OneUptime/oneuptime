@@ -49,7 +49,7 @@ impl OverTimeType {
     }
 
     /// How the filter names it.
-    pub(super) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Average => "Average",
             Self::Sum => "Sum",

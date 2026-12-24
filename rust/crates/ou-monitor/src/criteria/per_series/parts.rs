@@ -16,6 +16,7 @@ use crate::criteria_bands::what_filter_reads;
 use crate::grouping::device_part_fingerprint;
 use crate::retry_hints::opens_records;
 use ou_domain_core::hooks::snmp_oid_validation::normalize_table_key;
+use std::borrow::Cow;
 
 /// How many parts are judged before other work of the server gets its turn.
 const PARTS_BETWEEN_TURNS: usize = 64;
@@ -72,6 +73,20 @@ impl PartName {
             | (Self::Port(_), EveryOne::Interface | EveryOne::Transceiver) => true,
             (Self::Row { table, .. }, EveryOne::RowOf(key)) => key.eq_ignore_ascii_case(table),
             _ => false,
+        }
+    }
+
+    /// A filter of a criteria as it is asked of this part: one on every such part, of it alone.
+    pub(super) fn as_asked_of<'f>(
+        &self,
+        monitor_type: &str,
+        filter: &'f Map<String, Value>,
+    ) -> Cow<'f, Map<String, Value>> {
+        match every_one_of(monitor_type, filter) {
+            Some(every_one) if self.is_one_of(&every_one) => {
+                Cow::Owned(self.in_place_of_every_one(filter))
+            }
+            _ => Cow::Borrowed(filter),
         }
     }
 
@@ -590,6 +605,9 @@ impl<'a> JudgedFilters<'a> {
             criteria_already_in_effect: false,
         };
         let shows_all = self.shows_all;
+        // The filters that open the records get their words later, and only for the parts that the
+        // log shows (`CriteriaOverSeries::explain`).
+        let tells = !shows_all;
         let mut judged = Vec::with_capacity(self.filters.len());
         for one in &mut self.filters {
             let counts = one.counts(part);
@@ -598,7 +616,7 @@ impl<'a> JudgedFilters<'a> {
             }
             let judgement = if one.is_about(part) {
                 let filter = part.in_place_of_every_one(one.filter);
-                let judgement = judge_filter_async(input.ctx, &on(view), &filter).await?;
+                let judgement = judge_one(input.ctx, &on(view), &filter, tells).await?;
                 one.keep_of_a_part(&judgement);
                 judgement
             } else if let Some(known) = one.of_a_part.as_ref().filter(|_| !counts) {
@@ -607,7 +625,7 @@ impl<'a> JudgedFilters<'a> {
                 known.clone()
             } else {
                 let on_whole = on(input.response);
-                let judgement = judge_filter_async(input.ctx, &on_whole, one.filter).await?;
+                let judgement = judge_one(input.ctx, &on_whole, one.filter, tells).await?;
                 one.of_whole.insert(judgement).clone()
             };
             judged.push(JudgedFilter {
@@ -631,6 +649,31 @@ impl<'a> JudgedFilters<'a> {
         };
         (!met.is_empty()).then_some(is_met)
     }
+}
+
+/// What a filter comes to on the check as `on` has it. `tells`: with what it found, where its
+/// judge says nothing of that.
+async fn judge_one(
+    ctx: &AsyncJudgeContext<'_>,
+    on: &AsyncCriteriaEvalInput<'_>,
+    filter: &Map<String, Value>,
+    tells: bool,
+) -> Result<CheckJudgement, NotJudged> {
+    let judgement = judge_filter_async(ctx, on, filter).await?;
+    if !tells {
+        return Ok(judgement);
+    }
+    let said = in_words(
+        ctx,
+        on.response,
+        filter,
+        judgement.is_met,
+        judgement.message,
+    );
+    Ok(CheckJudgement {
+        message: Some(said),
+        ..judgement
+    })
 }
 
 /// Whether one of `parts` is what the "*" of a filter stands for.
@@ -713,6 +756,7 @@ pub(super) async fn judge_step_part_by_part(
             if on_part.has_recovered {
                 judged.recovered.push(part.fingerprint.clone());
             }
+            judged.explain(input.ctx, input.response, &part.name, &mut on_part);
             let hit = on_part.finding.as_ref().map(|finding| {
                 let finding = named_finding(part.heading, &part.shown, finding);
                 SeriesHit {

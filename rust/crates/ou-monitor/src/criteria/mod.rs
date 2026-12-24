@@ -34,17 +34,20 @@ pub use self::recovery::SeriesOfCheck;
 use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
     interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
-    is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, monitor_type,
-    name_as_key, names_of_interface, names_of_table_row, normalize_disk_path, normalize_snmp_oid,
-    to_agent_disk_path, unread, walked_table, why_not_read, NameOfRow, EVERY_SERIES_TIMES,
+    is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, judge_metric_value,
+    monitor_type, name_as_key, names_of_interface, names_of_table_row, normalize_disk_path,
+    normalize_snmp_oid, to_agent_disk_path, unread, walked_table, why_not_read, NameOfRow,
+    EVERY_ENTITY, EVERY_SERIES_TIMES,
 };
+use self::words::compared::{boolean_found, number_found, Condition, NumberStyle};
 use crate::active_hours::is_criteria_active;
 use crate::anomaly::hour_baseline::BaselineWindow;
 use crate::anomaly::settings::AnomalySettings;
 use crate::claimed_monitor::WEBSITE;
 use crate::evaluation_summary::{
-    MonitorEvaluationCriteriaResult, MonitorEvaluationEvent, MonitorEvaluationFilterResult,
-    MonitorEvaluationSeries, MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
+    CriteriaSkipCause, MonitorEvaluationCriteriaResult, MonitorEvaluationEvent,
+    MonitorEvaluationEventType, MonitorEvaluationFilterResult, MonitorEvaluationSeries,
+    MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
 };
 use crate::evidence_redaction::redact_url;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
@@ -62,6 +65,7 @@ use crate::receiving_coverage::ReceivingCoverage;
 use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_monitor_text::evaluation_sentence::{EvaluationSentence, EvaluationText, SentenceValue};
 use ou_network_events::snmp_trap::noted_trap_interface;
 use serde::de::IgnoredAny;
 use serde_json::{json, Map, Value};
@@ -236,7 +240,7 @@ fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-fn text_of<'a>(map: &'a Map<String, Value>, key: &str) -> &'a str {
+pub(crate) fn text_of<'a>(map: &'a Map<String, Value>, key: &str) -> &'a str {
     map.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -262,7 +266,7 @@ fn parse_js_int(text: &str) -> Option<f64> {
 }
 
 /// A JS value as `String(value)` writes a threshold.
-fn js_string(value: &Value) -> String {
+pub(crate) fn js_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Number(number) => number.as_f64().map(js_number).unwrap_or_default(),
@@ -272,53 +276,41 @@ fn js_string(value: &Value) -> String {
     }
 }
 
-/// A single value in a finding (`formatSingleValue`): whole numbers as they
-/// are, others to two places.
-fn format_single_value(value: f64) -> String {
-    if value.fract() == 0.0 {
-        return js_number(value);
-    }
-    format!("{value:.2}")
-        .parse::<f64>()
-        .map(js_number)
-        .unwrap_or_default()
-}
-
-/// `compareCriteriaNumbers` on a single reading: the finding when met,
-/// worded as `getCompareSentence` words it.
+/// `compareCriteriaNumbers` on a single reading: the finding when met.
 fn compare_numbers(
-    label: &str,
+    check_on: &str,
     value: Option<f64>,
     threshold: Option<f64>,
     filter_type: &str,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let value = value.filter(|value| value.is_finite())?;
-    let threshold = threshold?;
-    let (met, comparison) = match filter_type {
-        filter_type::GREATER_THAN => (value > threshold, "above the"),
-        filter_type::GREATER_THAN_OR_EQUAL_TO => (value >= threshold, "at or above the"),
-        filter_type::LESS_THAN => (value < threshold, "below the"),
-        filter_type::LESS_THAN_OR_EQUAL_TO => (value <= threshold, "at or below the"),
-        filter_type::EQUAL_TO => (value == threshold, "equal to the"),
-        filter_type::NOT_EQUAL_TO => (value != threshold, "different from the"),
-        _ => return None,
+    let condition = Condition {
+        filter_type,
+        threshold: threshold?,
     };
-    let (value, threshold) = (format_single_value(value), format_single_value(threshold));
-    met.then(|| format!("{label} was {value}, {comparison} {threshold} threshold."))
+    if !condition.is_met_by(value) {
+        return None;
+    }
+    let check = SentenceValue::term(check_on);
+    number_found(check, NumberStyle::default(), value, condition).map(EvaluationText::from)
 }
 
 /// `compareCriteriaBoolean` on a single reading: the finding when met.
-fn compare_boolean(label: &str, value: Option<&Value>, filter_type: &str) -> Option<String> {
+fn compare_boolean(
+    check_on: &str,
+    value: Option<&Value>,
+    filter_type: &str,
+) -> Option<EvaluationText> {
     let value = value?.as_bool()?;
     let wanted = match filter_type {
         filter_type::TRUE => true,
         filter_type::FALSE => false,
         _ => return None,
     };
-    (value == wanted).then(|| format!("{label} is {wanted}."))
+    (value == wanted).then(|| boolean_found(SentenceValue::term(check_on), None, wanted).into())
 }
 
-fn number_at(response: &Value, pointer: &str) -> Option<f64> {
+pub(crate) fn number_at(response: &Value, pointer: &str) -> Option<f64> {
     response.pointer(pointer).and_then(Value::as_f64)
 }
 
@@ -326,7 +318,7 @@ fn number_at(response: &Value, pointer: &str) -> Option<f64> {
 /// of nothing has the empty text, so that "Not Contains" is met by it. There is no body where the
 /// check got no answer, where a stored copy of it leaves the body out, or where the probe asked a
 /// website for its headers alone, as it does until a filter reads the page.
-fn body_text(monitor_type: &str, response: &Value) -> Option<String> {
+pub(crate) fn body_text(monitor_type: &str, response: &Value) -> Option<String> {
     let body = response.get("responseBody");
     let text = body.map(js_string).unwrap_or_default();
     let is_empty_answer = || {
@@ -337,20 +329,23 @@ fn body_text(monitor_type: &str, response: &Value) -> Option<String> {
     (!text.is_empty() || is_empty_answer()).then_some(text)
 }
 
-/// Whether the body has `wanted` in it. The Node.js probe reported the text an API answers with as
-/// `{"data": "the text"}`, so a filter may have the text's quotation marks and line breaks the way
-/// that JSON writes them.
+/// Whether the body has `wanted` in it.
 fn body_contains(monitor_type: &str, body: &str, wanted: &str) -> bool {
-    if body.contains(wanted) {
-        return true;
-    }
+    body.contains(wanted)
+        || text_as_json(monitor_type, body, wanted).is_some_and(|written| written.contains(wanted))
+}
+
+/// The text an API answered with as the Node.js probe reported it, `{"data": "the text"}`: a
+/// filter may have the text's quotation marks and line breaks the way that JSON writes them. None
+/// for a filter without either, and for an answer that is an object or a list.
+pub(crate) fn text_as_json(monitor_type: &str, body: &str, wanted: &str) -> Option<String> {
     if monitor_type != monitor_type::API || !wanted.contains(['"', '\\']) {
-        return false;
+        return None;
     }
     let start = body.trim_start_matches([' ', '\t', '\n', '\r']);
     let is_text =
         !start.starts_with(['{', '[']) || serde_json::from_str::<IgnoredAny>(body).is_err();
-    is_text && json!({ "data": body }).to_string().contains(wanted)
+    is_text.then(|| json!({ "data": body }).to_string())
 }
 
 /// A response's header names or values, lowercased as Node reads them.
@@ -380,19 +375,19 @@ fn compare_text(
     found: &[String],
     wanted: &Value,
     filter_type: &str,
-    sentences: (&str, &str),
-) -> Option<String> {
+    sentences: (&'static str, &'static str),
+) -> Option<EvaluationText> {
     if !truthy(Some(wanted)) {
         return None;
     }
     let text = js_string(wanted);
     let lowered = text.to_lowercase();
-    let has = found.contains(&lowered);
-    match filter_type {
-        filter_type::CONTAINS if has => Some(sentences.0.replace("{{text}}", &text)),
-        filter_type::NOT_CONTAINS if !has => Some(sentences.1.replace("{{text}}", &text)),
-        _ => None,
-    }
+    let sentence = match (filter_type, found.contains(&lowered)) {
+        (filter_type::CONTAINS, true) => sentences.0,
+        (filter_type::NOT_CONTAINS, false) => sentences.1,
+        _ => return None,
+    };
+    Some(EvaluationSentence::new(sentence).with("text", text).into())
 }
 
 /// Whether Node judges the filter with what it stored of earlier checks. Never a metric's: the
@@ -433,7 +428,7 @@ pub fn judge_request_filter(
     monitor_type: &str,
     response: &Value,
     filter: &Map<String, Value>,
-) -> Result<Option<String>, NotJudged> {
+) -> Result<Option<EvaluationText>, NotJudged> {
     judged_on_the_check(filter)?;
     let check_on = text_of(filter, "checkOn");
     let filter_type = text_of(filter, "filterType");
@@ -484,13 +479,12 @@ pub fn judge_request_filter(
             let wanted = threshold.filter(|value| truthy(Some(value)))?;
             let text = js_string(wanted);
             let has = body_contains(monitor_type, &body, &text);
-            match filter_type {
-                filter_type::CONTAINS if has => Some(format!("Response body contains {text}.")),
-                filter_type::NOT_CONTAINS if !has => {
-                    Some(format!("Response body does not contain {text}."))
-                }
-                _ => None,
-            }
+            let sentence = match (filter_type, has) {
+                (filter_type::CONTAINS, true) => "Response body contains {{text}}.",
+                (filter_type::NOT_CONTAINS, false) => "Response body does not contain {{text}}.",
+                _ => return None,
+            };
+            Some(EvaluationSentence::new(sentence).with("text", text).into())
         }),
         check_on::RESPONSE_HEADER => threshold.and_then(|wanted| {
             compare_text(
@@ -542,7 +536,7 @@ pub fn minutes_between(earlier: DateTime<Utc>, later: DateTime<Utc>) -> i64 {
 /// A request's body as `IncomingRequestCriteria` searches it: an object as
 /// its JSON, nothing as empty text. Node fails on a body that is another
 /// JSON value (a number has no `includes`); it is searched as its text here.
-fn request_body_text(request: &Value) -> String {
+pub(crate) fn request_body_text(request: &Value) -> String {
     if let Some(sent) = request.get(REQUEST_BODY_TEXT).and_then(Value::as_str) {
         return sent.to_string();
     }
@@ -564,15 +558,19 @@ pub fn judge_incoming_request_filter(
     request: &Value,
     filter: &Map<String, Value>,
     now: DateTime<Utc>,
-) -> Result<Option<String>, NotJudged> {
+) -> Result<Option<EvaluationText>, NotJudged> {
     judged_on_the_check(filter)?;
     let check_on = text_of(filter, "checkOn");
     let filter_type = text_of(filter, "filterType");
     let value = filter.get("value");
     let finding = match check_on {
-        check_on::IS_ONLINE => compare_boolean(check_on, request.get("isOnline"), filter_type),
+        check_on::IS_ONLINE => {
+            let is_online = request.get("isOnline");
+            return Ok(compare_boolean(check_on, is_online, filter_type));
+        }
         check_on::IS_REQUEST_TIMEOUT => {
-            compare_boolean(check_on, request.get("isTimeout"), filter_type)
+            let is_timeout = request.get("isTimeout");
+            return Ok(compare_boolean(check_on, is_timeout, filter_type));
         }
         check_on::INCOMING_REQUEST => {
             let received_at = date_at(request.get("incomingRequestReceivedAt"));
@@ -645,7 +643,7 @@ pub fn judge_incoming_request_filter(
         }
         _ => None,
     };
-    Ok(finding)
+    Ok(finding.map(EvaluationText::from))
 }
 
 /// A date as a check carries it: ISO text, or tagged `{"_type": "DateTime", "value"}`.
@@ -739,10 +737,15 @@ pub fn describe_revocation(ssl: &Value) -> String {
 }
 
 /// A two-way certificate filter: the finding for the state the filter asks for.
-fn two_way(state: bool, filter_type: &str, when_true: &str, when_false: &str) -> Option<String> {
+fn two_way(
+    state: bool,
+    filter_type: &str,
+    when_true: &str,
+    when_false: &str,
+) -> Option<EvaluationText> {
     match (state, filter_type) {
-        (true, filter_type::TRUE) => Some(when_true.to_string()),
-        (false, filter_type::FALSE) => Some(when_false.to_string()),
+        (true, filter_type::TRUE) => Some(when_true.into()),
+        (false, filter_type::FALSE) => Some(when_false.into()),
         _ => None,
     }
 }
@@ -754,7 +757,7 @@ pub fn judge_certificate_filter(
     response: &Value,
     filter: &Map<String, Value>,
     now: DateTime<Utc>,
-) -> Result<Option<String>, NotJudged> {
+) -> Result<Option<EvaluationText>, NotJudged> {
     judged_on_the_check(filter)?;
     let check_on = text_of(filter, "checkOn");
     let filter_type = text_of(filter, "filterType");
@@ -764,6 +767,7 @@ pub fn judge_certificate_filter(
     let until_expiry =
         |unit_ms: i64| expires_at.map(|at| ((at - now).num_milliseconds() / unit_ms) as f64);
     let valid = is_valid_certificate(response, now);
+    let why_not_valid = || invalid_certificate_reason(response, now).map(EvaluationText::from);
     match check_on {
         check_on::IS_ONLINE => Ok(compare_boolean(
             check_on,
@@ -776,13 +780,13 @@ pub fn judge_certificate_filter(
             filter_type,
         )),
         check_on::IS_VALID_CERTIFICATE => match (valid, filter_type) {
-            (true, filter_type::TRUE) => Ok(Some(VALID_CERTIFICATE.to_string())),
-            (false, filter_type::FALSE) => invalid_certificate_reason(response, now).map(Some),
+            (true, filter_type::TRUE) => Ok(Some(VALID_CERTIFICATE.into())),
+            (false, filter_type::FALSE) => why_not_valid().map(Some),
             _ => Ok(None),
         },
         check_on::IS_NOT_A_VALID_CERTIFICATE => match (valid, filter_type) {
-            (false, filter_type::TRUE) => invalid_certificate_reason(response, now).map(Some),
-            (true, filter_type::FALSE) => Ok(Some(VALID_CERTIFICATE.to_string())),
+            (false, filter_type::TRUE) => why_not_valid().map(Some),
+            (true, filter_type::FALSE) => Ok(Some(VALID_CERTIFICATE.into())),
             _ => Ok(None),
         },
         check_on::IS_SELF_SIGNED_CERTIFICATE => Ok(two_way(
@@ -813,11 +817,10 @@ pub fn judge_certificate_filter(
             let revoked = ssl.is_some_and(is_revoked_certificate);
             match (revoked, filter_type) {
                 (true, filter_type::TRUE) => {
-                    Ok(ssl.map(|s| format!("SSL certificate {}.", describe_revocation(s))))
+                    Ok(ssl
+                        .map(|ssl| format!("SSL certificate {}.", describe_revocation(ssl)).into()))
                 }
-                (false, filter_type::FALSE) => {
-                    Ok(Some("SSL certificate is not revoked.".to_string()))
-                }
+                (false, filter_type::FALSE) => Ok(Some("SSL certificate is not revoked.".into())),
                 _ => Ok(None),
             }
         }
@@ -849,11 +852,11 @@ pub fn judge_certificate_filter(
                             "Endpoint supports post-quantum hybrid TLS key exchange.".to_string()
                         }
                     };
-                    Ok(Some(msg))
+                    Ok(Some(msg.into()))
                 }
                 (false, filter_type::FALSE) => Ok(Some(
                     "Endpoint does not support post-quantum hybrid TLS key exchange (classical key exchange only)."
-                        .to_string(),
+                        .into(),
                 )),
                 _ => Ok(None),
             }
@@ -867,7 +870,7 @@ pub fn judge_filter(
     monitor: JudgedMonitor<'_>,
     response: &Value,
     filter: &Map<String, Value>,
-) -> Result<Option<String>, NotJudged> {
+) -> Result<Option<EvaluationText>, NotJudged> {
     judge_filter_with_in_effect(monitor, response, filter, false).map(CheckJudgement::finding)
 }
 
@@ -914,7 +917,8 @@ pub fn judge_criteria(
         .collect();
     let mut findings: Vec<Option<String>> = Vec::with_capacity(filters.len());
     for filter in &filters {
-        findings.push(judge_filter(monitor, response, filter)?);
+        let finding = judge_filter(monitor, response, filter)?;
+        findings.push(finding.map(|finding| finding.to_string()));
     }
     let met: Vec<&String> = findings.iter().flatten().collect();
     if text_of(criteria, "filterCondition") == "Any" {
@@ -1483,6 +1487,7 @@ pub fn judge_step(
 }
 
 mod async_eval;
+pub(crate) mod nearness;
 mod over_time;
 mod per_series;
 mod silence;

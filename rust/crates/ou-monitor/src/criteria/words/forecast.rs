@@ -1,14 +1,57 @@
-//! What a forecast criteria found that is met (`MetricMonitorCriteria.describeForecast`):
-//! "disk.used is forecast to be 92.73% in 2 days, above the 80.00% threshold."
+//! What a forecast criteria found (`MetricMonitorCriteria.describeForecast`): "disk.used is
+//! forecast to be 92.73% in 2 days, above the 80.00% threshold."
 
 use super::compared::NumberStyle;
 use super::lengths::{counted, length_of};
-use crate::metric_eval::MetricForecast;
+use crate::metric_eval::{ForecastOutcome, MetricForecast, MetricForecastInput};
 
 const DAY_IN_HOURS: f64 = 24.0;
 
+/// Where the metric `name` is headed, or why nobody can say.
+pub(crate) fn forecast_told(
+    name: &str,
+    style: NumberStyle<'_>,
+    input: &MetricForecastInput<'_>,
+    outcome: ForecastOutcome,
+) -> String {
+    let window = length_of((input.window_end_ms - input.window_start_ms) as f64);
+    match outcome {
+        ForecastOutcome::Met(forecast) => {
+            forecast_past_threshold(name, style, input.threshold, &forecast)
+        }
+        ForecastOutcome::NotMet(forecast) => format!(
+            "{name} is forecast to be {} in {}, from its trend over the last {window}. The \
+             condition requires the forecast to be {} the {} threshold.",
+            style.write(forecast.projected),
+            horizon_of(&forecast),
+            side_of(&forecast),
+            style.write(input.threshold),
+        ),
+        ForecastOutcome::Learning { data_points: 0, .. } => {
+            format!("{name} has no data in the last {window} to forecast from.")
+        }
+        ForecastOutcome::Learning { history_ms, .. } => format!(
+            "{name} is not forecast yet: its data covers {} of the last {window}, and a forecast \
+             needs at least half of it.",
+            length_of(history_ms),
+        ),
+        ForecastOutcome::Stale { age_ms } => format!(
+            "{name} is not forecast: its newest value is {} old.",
+            length_of(age_ms),
+        ),
+    }
+}
+
+const fn side_of(forecast: &MetricForecast) -> &'static str {
+    if forecast.is_above {
+        "above"
+    } else {
+        "below"
+    }
+}
+
 /// The trend of the metric `name`, which is past the threshold at the end of its horizon.
-pub(crate) fn forecast_found(
+fn forecast_past_threshold(
     name: &str,
     style: NumberStyle<'_>,
     threshold: f64,
@@ -16,11 +59,11 @@ pub(crate) fn forecast_found(
 ) -> String {
     let window = length_of(forecast.window_ms as f64);
     let threshold = style.write(threshold);
-    let side = if forecast.is_above { "above" } else { "below" };
     let found = format!(
-        "{name} is forecast to be {} in {}, {side} the {threshold} threshold.",
+        "{name} is forecast to be {} in {}, {} the {threshold} threshold.",
         style.write(forecast.projected),
         horizon_of(forecast),
+        side_of(forecast),
     );
     let course = course_of(forecast, style);
     // One that is past the threshold already is not on its way there.

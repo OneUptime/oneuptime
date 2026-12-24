@@ -314,6 +314,7 @@ fn judges_a_requests_filters_as_node_does() -> TestResult {
         let request = judged_request(&node, name)?;
         let filter = case["criteriaFilter"].as_object().ok_or("a filter")?;
         let finding = judge_incoming_request_filter(&request, filter, now)?;
+        let finding = finding.map(|finding| finding.to_string());
         assert_eq!(json!(finding), case["finding"], "{name} {}", case["filter"]);
     }
     // Without a time it was checked at, a request is judged as of now.
@@ -340,6 +341,7 @@ fn judges_a_requests_filters_as_node_does() -> TestResult {
         }
         let filter = case["criteriaFilter"].as_object().ok_or("a filter")?;
         let finding = judge_incoming_request_filter(&request, filter, now)?;
+        let finding = finding.map(|finding| finding.to_string());
         match case.get("error") {
             // Node fails on a body that is a number or `true`, which has no
             // `includes`: searched as its text here.

@@ -13,7 +13,8 @@ mod summary;
 pub(crate) use summary::fit_summary;
 
 use crate::criteria::SILENT_SERIES;
-use crate::evidence_redaction::{to_stored_check, without_screenshots};
+use crate::evaluation_summary::MonitorEvaluationSummary;
+use crate::evidence_redaction::{redact_json, to_stored_check, without_screenshots};
 use json_budget::{fit, size_within, Texts};
 use of_series::check_of_series;
 use serde_json::{json, Map, Value};
@@ -58,6 +59,8 @@ pub(crate) struct CheckToKeep<'a> {
     /// Where the monitor looks, as it was set: with the names of its secrets, not their values.
     pub(crate) configured_destination: Option<&'a str>,
     pub(crate) keeps_response_content: bool,
+    /// What the evaluation of the check found, and what it has done so far.
+    pub(crate) summary: Option<&'a MonitorEvaluationSummary>,
 }
 
 impl CheckToKeep<'_> {
@@ -66,6 +69,10 @@ impl CheckToKeep<'_> {
     /// longer than anybody reads.
     pub(crate) fn copy_for(&self, series: Option<&str>, first: &HashSet<&str>) -> Value {
         let own = series.and_then(|series| check_of_series(self.check, series));
+        let summary = self.summary.map(|summary| match series {
+            Some(series) if own.is_some() => Cow::Owned(summary.kept_with(Some(series))),
+            _ => Cow::Borrowed(summary),
+        });
         let mut check = own.map_or_else(|| with_fewer_series(self.check, first), Cow::Owned);
         // No copy has them, so a check is not too long because of them.
         if let Some(without) = without_screenshots(&check) {
@@ -76,13 +83,17 @@ impl CheckToKeep<'_> {
             let part = fit(check.into_owned(), MOST_READ, Texts::Whole, &mut is_cut);
             check = Cow::Owned(part.unwrap_or_default());
         }
-        let copy = to_stored_check(
+        let mut copy = to_stored_check(
             &check,
             Some(self.monitor_type),
             self.configured_destination,
             self.keeps_response_content,
             false,
         );
+        if let (Some(fields), Some(summary)) = (copy.as_object_mut(), summary) {
+            let summary = redact_json(&summary.to_json_value());
+            fields.insert("evaluationSummary".to_string(), summary);
+        }
         let room = MOST_KEPT - ROOM_FOR_THE_NOTE;
         let mut copy = fit(copy, room, Texts::Cut, &mut is_cut).unwrap_or_default();
         if let Some(fields) = copy.as_object_mut().filter(|_| is_cut) {
@@ -204,6 +215,8 @@ fn results_of(series: &[Value], results: &[Value]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationEventType};
+    use chrono::{DateTime, Utc};
 
     /// The fingerprint of a series, as long as a real one is.
     fn series(number: usize) -> String {
@@ -251,6 +264,7 @@ mod tests {
             monitor_type: "Metrics",
             configured_destination: None,
             keeps_response_content: true,
+            summary: None,
         }
     }
 
@@ -367,6 +381,37 @@ mod tests {
                 }),
                 "{size}"
             );
+        }
+    }
+
+    #[test]
+    fn a_copy_tells_what_became_of_its_own_series_and_hides_secrets() {
+        let at = DateTime::<Utc>::UNIX_EPOCH;
+        let (own, other) = (series(1), series(2));
+        let mut summary = MonitorEvaluationSummary::new(at);
+        for (about, message) in [
+            (None, "The answer was \"Bearer abcdefgh12345678\"."),
+            (Some(&own), "Its own incident."),
+            (Some(&other), "The incident of another series."),
+        ] {
+            let kind = MonitorEvaluationEventType::IncidentCreated;
+            summary.push_event(MonitorEvaluationEvent {
+                series_fingerprint: about.cloned(),
+                ..MonitorEvaluationEvent::new(kind, "Incident created", message, at)
+            });
+        }
+        let check = fleet(3);
+        let of_check = CheckToKeep {
+            summary: Some(&summary),
+            ..keep(&check)
+        };
+        for (series, told) in [(Some(own.as_str()), 2), (None, 3)] {
+            let copy = of_check.copy_for(series, &HashSet::new());
+            let events = copy["evaluationSummary"]["events"].as_array();
+            assert_eq!(events.map(Vec::len), Some(told));
+            let text = copy.to_string();
+            assert!(text.contains("The answer was "), "{text}");
+            assert!(!text.contains("abcdefgh12345678"), "{text}");
         }
     }
 

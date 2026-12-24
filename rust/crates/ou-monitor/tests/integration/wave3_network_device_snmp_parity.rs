@@ -409,6 +409,7 @@ fn network_device_criteria_evaluates_all_snmp_conditions_accurately() {
         judge_extended_filter(jm, resp, filter.as_object().unwrap_or(&empty))
             .ok()
             .flatten()
+            .map(|found| found.to_string())
     };
 
     // 1. Top-level `isOnline: true` wins over `snmpResponse.isOnline: false` (ping-up / SNMP-down).

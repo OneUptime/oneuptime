@@ -7,11 +7,12 @@
 //! - an automatic reply, such as an out-of-office message, opens nothing;
 //! - a mail loop opens no more than [`MAX_OPENED_FROM_EMAILS_PER_HOUR`].
 
-use super::opening::{OpeningPass, ToOpen};
+use super::opening::{criteria_name, OpeningPass, ToOpen};
 use super::*;
 use crate::email_threads::{
     answered_message_ids, email_fingerprint, is_automatic_reply, message_id, reply_note,
 };
+use crate::evaluation_events::RecordEvent;
 use crate::records::{EmailRecord, EmailRecords, MessageKey, SeriesToOpen};
 use serde::{Deserialize, Serialize};
 
@@ -43,14 +44,13 @@ impl RememberedReply {
 }
 
 impl PgMonitorEvaluator {
-    /// Opens what the criteria, met for the root cause beside it, opens for the email that is
-    /// judged, or adds the email to what its thread opened. The evaluation says why when it opens
-    /// nothing.
+    /// Opens what `criteria`, which `met` was, opens for the email that is judged, or adds the
+    /// email to what its thread opened, and tells why an email opened nothing.
     pub(super) async fn open_for_every_email(
         &self,
         judged: &Judged<'_>,
-        (criteria, root_cause): (&Map<String, Value>, &str),
         pass: &OpeningPass<'_>,
+        (met, criteria): (&MetCriteria, &Map<String, Value>),
         summary: &mut MonitorEvaluationSummary,
         evaluation: &mut Evaluation,
     ) -> Result<(), EvaluationError> {
@@ -61,9 +61,15 @@ impl PgMonitorEvaluator {
             return Ok(());
         }
         let (project_id, monitor_id) = (judged.monitor.project_id, judged.monitor_id);
+        let about = |kind: RecordKind| RecordEvent {
+            kind,
+            criteria_id: Some(&met.criteria_id),
+            series: None,
+            at: judged.now,
+        };
         let skipped = |kind: RecordKind, message: String| {
             let title = format!("{} creation skipped", kind.table());
-            email_event(kind, None, title, message, judged.now)
+            about(kind).of_email(None, title, message)
         };
         let no_headers = Map::new();
         let headers = judged.check.get("emailHeaders").and_then(Value::as_object);
@@ -111,12 +117,14 @@ impl PgMonitorEvaluator {
             .iter()
             .map(|kind| ToOpen {
                 kind: *kind,
+                criteria_id: &met.criteria_id,
                 criteria,
-                root_cause,
+                root_cause: &met.root_cause,
                 series: vec![SeriesToOpen::new(Some(&fingerprint), None, None, "")],
+                events: Vec::new(),
             })
             .collect();
-        let mut planned = evaluator.plan_records(judged, pass, &to_open).await;
+        let mut planned = evaluator.plan_records(judged, pass, to_open).await;
         let mut is_known = thread.iter().any(|record| of_this_email(&record));
         let mut opened_before = Vec::new();
         for (one, records) in &mut planned {
@@ -131,21 +139,21 @@ impl PgMonitorEvaluator {
             if own.is_empty() && thread.iter().filter(of_this_email).any(of_kind) {
                 records.clear();
             }
-            opened_before.extend(own.into_iter().map(|id| (one.kind, id)));
+            opened_before.extend(own.into_iter().map(|record| (one.kind, record)));
         }
-        planned.retain(|(_, records)| !records.is_empty());
+        let opens_nothing = planned.iter().all(|(_, records)| records.is_empty());
 
-        if is_known && planned.is_empty() {
+        if is_known && opens_nothing {
             let again = |record: &EmailRecord| {
                 let (kind, noun) = (record.kind, record.kind.noun());
                 let title = format!(
                     "{} already opened for this email: {}",
                     kind.table(),
-                    record.title
+                    record.named.name(kind)
                 );
                 let message =
                     format!("This email was delivered before and already opened this {noun}.");
-                email_event(kind, Some(record.id), title, message, judged.now)
+                about(kind).of_email(Some(&record.named), title, message)
             };
             let opened = thread.iter().filter(of_this_email);
             summary.events.extend(opened.map(again));
@@ -174,7 +182,7 @@ impl PgMonitorEvaluator {
                 .filter(|id| {
                     !thread
                         .iter()
-                        .any(|record| (record.kind, record.id) == (kind, *id))
+                        .any(|record| (record.kind, record.named.id) == (kind, *id))
                 })
                 .collect();
             if !ids.is_empty() {
@@ -194,7 +202,7 @@ impl PgMonitorEvaluator {
                 text("emailBody").unwrap_or_default(),
             );
             for record in &answered {
-                let id = email.id_of(&["note", &record.id.to_string()]);
+                let id = email.id_of(&["note", &record.named.id.to_string()]);
                 self.records
                     .add_private_note(project_id, record, (id, &note), judged.now)
                     .await?;
@@ -205,15 +213,21 @@ impl PgMonitorEvaluator {
             }
             let added = |record: &EmailRecord| {
                 let (kind, noun) = (record.kind, record.kind.noun());
-                let title = format!("Reply added to the {noun} as a note: {}", record.title);
+                let title = format!(
+                    "Reply added to the {noun} as a note: {}",
+                    record.named.name(kind)
+                );
                 let message = format!("This email is a reply in the thread that opened this {noun}, so it was added to the {noun} as a private note instead of opening a new one.");
-                email_event(kind, Some(record.id), title, message, judged.now)
+                about(kind).of_email(Some(&record.named), title, message)
             };
             summary.events.extend(answered.into_iter().map(added));
             return Ok(());
         }
 
         for (one, records) in &mut planned {
+            if records.is_empty() {
+                continue;
+            }
             let kind = one.kind;
             let opened = self
                 .records
@@ -224,20 +238,16 @@ impl PgMonitorEvaluator {
                 records.clear();
             }
         }
-        for (kind, id) in opened_before {
-            evaluation.opened(kind).push(id);
+        for (kind, record) in opened_before {
+            let of_the_email = RecordEvent {
+                series: Some(&fingerprint),
+                ..about(kind)
+            };
+            summary.push_event(of_the_email.opened(&record, criteria_name(criteria), None));
+            evaluation.opened(kind).push(record.id);
         }
-        // The evaluation's events do not say which email a record is about.
-        let mut emails_of_records = HashMap::new();
         evaluator
-            .open_planned(
-                judged,
-                pass.guard,
-                &planned,
-                summary,
-                evaluation,
-                &mut emails_of_records,
-            )
+            .open_planned(judged, pass.guard, planned, summary, evaluation)
             .await
     }
 
@@ -275,7 +285,7 @@ impl PgMonitorEvaluator {
         };
         let ids = |kind: RecordKind| {
             let of_kind = added_to.iter().filter(|record| record.kind == kind);
-            of_kind.map(|record| record.id).collect()
+            of_kind.map(|record| record.named.id).collect()
         };
         let reply = RememberedReply {
             incident_ids: ids(RecordKind::Incident),
@@ -296,8 +306,9 @@ fn reply_memory_key(monitor_id: Uuid, fingerprint: &str) -> String {
 /// What a reply is added to: the open records that the newest email of its thread with any opened.
 fn open_of_newest_email(thread: &[EmailRecord]) -> Vec<&EmailRecord> {
     let open = || thread.iter().filter(|record| record.is_open);
-    let newer =
-        |newest: &'_ EmailRecord, record: &'_ EmailRecord| record.created_at > newest.created_at;
+    let newer = |newest: &'_ EmailRecord, record: &'_ EmailRecord| {
+        record.named.created_at > newest.named.created_at
+    };
     let newest = open().reduce(|newest, record| {
         if newer(newest, record) {
             record
@@ -309,31 +320,4 @@ fn open_of_newest_email(thread: &[EmailRecord]) -> Vec<&EmailRecord> {
         newest.is_some_and(|newest| newest.fingerprint == record.fingerprint)
     };
     open().filter(of_newest).collect()
-}
-
-/// What the evaluation says of an email that opened nothing of `kind`, or of the `record` it is
-/// about.
-fn email_event(
-    kind: RecordKind,
-    record: Option<Uuid>,
-    title: String,
-    message: String,
-    at: DateTime<Utc>,
-) -> MonitorEvaluationEvent {
-    let record = record.map(|id| id.to_string());
-    let (event_type, related_incident_id, related_alert_id) = match kind {
-        RecordKind::Incident => ("incident-skipped", record, None),
-        RecordKind::Alert => ("alert-skipped", None, record),
-    };
-    MonitorEvaluationEvent {
-        event_type: event_type.to_string(),
-        title,
-        message: Some(message),
-        at: Some(at),
-        related_status_id: None,
-        related_incident_id,
-        related_alert_id,
-        series_fingerprint: None,
-        not_evaluated_reason: None,
-    }
 }

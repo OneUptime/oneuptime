@@ -14,6 +14,7 @@ use super::{metric_name_for_filter, CRITERIA_FILTER_MATCH_METRIC_NAME};
 use crate::criteria::{filter_type, js_number};
 use crate::criteria_types::{extra_check_on, option_number};
 use chrono::{DateTime, SubsecRound as _, Utc};
+use ou_monitor_text::evaluation_sentence::EvaluationText;
 use serde_json::{json, Map, Value};
 
 /// A filter beside the previous check it compares this one with.
@@ -200,7 +201,7 @@ impl<'a> PreviousCheckComparison<'a> {
 
     /// The comparison of a measured value, once this check has been judged by the filter
     /// [`Self::filter_for_this_check`] gives: `finding` is what that found, when it was met.
-    pub(crate) fn judge_value(&self, finding: Option<String>) -> CheckJudgement {
+    pub(crate) fn judge_value(&self, finding: Option<EvaluationText>) -> CheckJudgement {
         let (label, filter_type) = (&self.label, filter_type_of(self.filter));
         if self.previous.is_none() && self.window.no_data != NoDataPolicy::TreatAsZero {
             return self.judge_without_previous();

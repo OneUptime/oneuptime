@@ -10,11 +10,13 @@
 //!   than from when a worker finally picked up the job.
 
 use crate::criteria::NotJudged;
+use crate::grouping::GroupingNote;
 use crate::incoming_request_stores::BYTES_PER_MEGABYTE;
 use crate::monitor_keys::PauseReason;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_delivery_ledger::timing::{self as ledger_timing, PageStartMoment};
+use ou_monitor_text::evaluation_sentence::{EvaluationSentence, EvaluationText};
 use ou_runtime::app_metrics::notification::PageStartKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,6 +38,49 @@ pub struct MonitorEvaluationFilterResult {
     pub value: Option<Value>,
     pub met: bool,
     pub message: String,
+    /// The sentence `message` was filled from, for each reader's language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_sentence: Option<EvaluationSentence>,
+}
+
+/// Why a criteria was not judged (`MonitorEvaluationCriteriaSkipCause`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CriteriaSkipCause {
+    Disabled,
+    OutsideActiveHours,
+    /// An earlier one was met and set the status.
+    EarlierCriterionMatched,
+    /// The first one that was met changes no status, and a later one set it.
+    StatusAlreadySet,
+    /// An earlier one was met, and this one has no status to set.
+    ChangesNoStatus,
+}
+
+impl CriteriaSkipCause {
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::Disabled => "This criterion is disabled, so it was not evaluated.",
+            Self::OutsideActiveHours => {
+                "This criteria is judged only during its active hours, and this check was outside \
+                 them."
+            }
+            Self::EarlierCriterionMatched => {
+                "An earlier criterion already matched. Criteria are evaluated in order for this \
+                 monitor, so evaluation stopped at the first match."
+            }
+            Self::StatusAlreadySet => {
+                "An earlier criterion already matched and set the monitor's status. Criteria are \
+                 evaluated in order for this monitor, so evaluation stopped at the first match \
+                 that changes the status."
+            }
+            Self::ChangesNoStatus => {
+                "An earlier criterion already matched, and this one changes no status, so it was \
+                 not evaluated. After the first match, only the criteria that change the status \
+                 are evaluated, until one of them matches."
+            }
+        }
+    }
 }
 
 /// Single criteria evaluation outcome in [`MonitorEvaluationSummary`].
@@ -50,6 +95,12 @@ pub struct MonitorEvaluationCriteriaResult {
     pub met: bool,
     pub message: String,
     pub filters: Vec<MonitorEvaluationFilterResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_cause: Option<CriteriaSkipCause>,
 }
 
 impl MonitorEvaluationCriteriaResult {
@@ -63,28 +114,106 @@ impl MonitorEvaluationCriteriaResult {
 /// (`"Archived" | "Disabled" | "ManualIncident" | "ScheduledMaintenance"`).
 pub type MonitorEvaluationNotEvaluatedReason = String;
 
-/// Structured event emitted during an evaluation (status change, incident/alert
-/// opened or resolved, multi-probe agreement, not-evaluated, recovery hold).
+/// What an evaluation did, as the Dashboard draws it (`MonitorEvaluationEventType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MonitorEvaluationEventType {
+    CriteriaMet,
+    CriteriaNotMet,
+    IncidentCreated,
+    IncidentResolved,
+    IncidentSkipped,
+    AlertCreated,
+    AlertResolved,
+    AlertSkipped,
+    MonitorStatusChanged,
+    MonitorStatusKept,
+    ProbeAgreement,
+    /// How a criteria of an Incoming Request monitor that groups by a field took a request.
+    Grouping,
+    RequestsSkipped,
+    NotEvaluated,
+    /// More series meet a criteria, or more values of a request fire, than one check acts on.
+    SeriesLeftOut,
+    /// Nothing is heard any more of series that something is open for.
+    SeriesSilent,
+}
+
+/// Something an evaluation did, or did not and why.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorEvaluationEvent {
     #[serde(rename = "type")]
-    pub event_type: String,
+    pub event_type: MonitorEvaluationEventType,
     pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The sentences `title` and `message` were filled from, for each reader's language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_sentence: Option<EvaluationSentence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_sentence: Option<EvaluationSentence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub related_status_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_criteria_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub related_incident_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_incident_number: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_incident_number_with_prefix: Option<String>,
+    /// When it was opened, for one that was open before this evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_incident_created_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub related_alert_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_alert_number: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_alert_number_with_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_alert_created_at: Option<DateTime<Utc>>,
+    /// The series the event is about; none for one about the whole monitor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series_fingerprint: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_evaluated_reason: Option<MonitorEvaluationNotEvaluatedReason>,
+    /// How a criteria that groups took the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grouping: Option<GroupingNote>,
+}
+
+impl MonitorEvaluationEvent {
+    pub fn new(
+        event_type: MonitorEvaluationEventType,
+        title: impl Into<EvaluationText>,
+        message: impl Into<EvaluationText>,
+        at: DateTime<Utc>,
+    ) -> Self {
+        let (title, title_sentence) = title.into().into_parts();
+        let (message, message_sentence) = message.into().into_parts();
+        Self {
+            event_type,
+            title,
+            message: Some(message),
+            title_sentence,
+            message_sentence,
+            at: Some(at),
+            related_criteria_id: None,
+            related_incident_id: None,
+            related_incident_number: None,
+            related_incident_number_with_prefix: None,
+            related_incident_created_at: None,
+            related_alert_id: None,
+            related_alert_number: None,
+            related_alert_number_with_prefix: None,
+            related_alert_created_at: None,
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+            grouping: None,
+        }
+    }
 }
 
 /// Time window judged by a telemetry monitor evaluation.
@@ -197,19 +326,18 @@ impl MonitorEvaluationSummary {
     }
 
     /// The summary of a check that judged nothing, with the event that says why.
-    fn not_evaluated(evaluated_at: DateTime<Utc>, title: &str, message: &str) -> Self {
+    fn not_evaluated(
+        evaluated_at: DateTime<Utc>,
+        title: impl Into<EvaluationText>,
+        message: impl Into<EvaluationText>,
+    ) -> Self {
         let mut summary = Self::new(evaluated_at);
-        summary.events.push(MonitorEvaluationEvent {
-            event_type: "not-evaluated".to_string(),
-            title: title.to_string(),
-            message: Some(message.to_string()),
-            at: Some(evaluated_at),
-            related_status_id: None,
-            related_incident_id: None,
-            related_alert_id: None,
-            series_fingerprint: None,
-            not_evaluated_reason: None,
-        });
+        summary.events.push(MonitorEvaluationEvent::new(
+            MonitorEvaluationEventType::NotEvaluated,
+            title,
+            message,
+            evaluated_at,
+        ));
         summary
     }
 
@@ -217,22 +345,28 @@ impl MonitorEvaluationSummary {
     pub(crate) fn not_judged(evaluated_at: DateTime<Utc>, reason: &NotJudged) -> Self {
         Self::not_evaluated(
             evaluated_at,
-            "Not evaluated: this monitor cannot be checked as it is set up",
-            &format!("{reason} Until that is corrected, this monitor opens and resolves nothing."),
+            EvaluationSentence::new(
+                "Not evaluated: this monitor cannot be checked as it is set up",
+            ),
+            EvaluationSentence::new(
+                "{{reason}} Until that is corrected, this monitor opens and resolves nothing.",
+            )
+            .with("reason", reason.to_string()),
         )
     }
 
     /// The summary of a check whose probe, which cannot ping, heard nothing of the host: not when
     /// it connected to TCP port `port` of it instead, if it did.
     pub(crate) fn without_answer(evaluated_at: DateTime<Utc>, port: Option<u64>) -> Self {
-        let tried = port.map_or_else(
-            || "The host was not pinged.".to_string(),
-            |port| format!("The probe connected to TCP port {port} of the host instead, and nothing came back."),
-        );
+        let message = match port {
+            Some(port) => EvaluationSentence::new("The probe connected to TCP port {{port}} of the host instead, and nothing came back. That does not say whether the host is up, so this check opened and resolved nothing. Pick a probe that can send pings, or give this one its pings back.")
+                .with("port", port.to_string()),
+            None => EvaluationSentence::new("The host was not pinged. That does not say whether the host is up, so this check opened and resolved nothing. Pick a probe that can send pings, or give this one its pings back."),
+        };
         Self::not_evaluated(
             evaluated_at,
-            "Not evaluated: the probe cannot send pings",
-            &format!("{tried} That does not say whether the host is up, so this check opened and resolved nothing. Pick a probe that can send pings, or give this one its pings back."),
+            EvaluationSentence::new("Not evaluated: the probe cannot send pings"),
+            message,
         )
     }
 
@@ -240,8 +374,8 @@ impl MonitorEvaluationSummary {
     pub(crate) fn given_up(evaluated_at: DateTime<Utc>) -> Self {
         Self::not_evaluated(
             evaluated_at,
-            "Not evaluated: OneUptime failed to evaluate this check",
-            "Something went wrong on the OneUptime server each time it tried to evaluate this check, so it was given up and opened or resolved nothing. The next check is evaluated as usual. The server's own log says what went wrong.",
+            EvaluationSentence::new("Not evaluated: OneUptime failed to evaluate this check"),
+            EvaluationSentence::new("Something went wrong on the OneUptime server each time it tried to evaluate this check, so it was given up and opened or resolved nothing. The next check is evaluated as usual. The server's own log says what went wrong."),
         )
     }
 
@@ -266,7 +400,11 @@ impl MonitorEvaluationSummary {
                 "This monitor is archived, so this was not evaluated against its criteria and opened or resolved nothing.",
             ),
         };
-        let mut summary = Self::not_evaluated(evaluated_at, title, message);
+        let mut summary = Self::not_evaluated(
+            evaluated_at,
+            EvaluationSentence::new(title),
+            EvaluationSentence::new(message),
+        );
         for event in &mut summary.events {
             event.not_evaluated_reason = Some(reason.as_str().to_string());
         }
@@ -278,6 +416,26 @@ impl MonitorEvaluationSummary {
         self.events.push(event);
     }
 
+    /// The summary as it is kept with what is about `series`, or about the monitor as a whole:
+    /// without what happened to other series, and without the list of them all
+    /// (`EvaluationEventSeries.keptFor`).
+    pub(crate) fn kept_with(&self, series: Option<&str>) -> Self {
+        let is_kept = |event: &&MonitorEvaluationEvent| {
+            let about = event.series_fingerprint.as_deref();
+            about.is_none() || about == series
+        };
+        Self {
+            evaluated_at: self.evaluated_at,
+            judged_window: self.judged_window.clone(),
+            criteria_results: self.criteria_results.clone(),
+            events: self.events.iter().filter(is_kept).cloned().collect(),
+            series: None,
+            duration_in_ms: self.duration_in_ms,
+            series_judged: self.series_judged,
+            interval_in_ms: self.interval_in_ms,
+        }
+    }
+
     /// Formats `requests-skipped` evaluation summary events matching Node's
     /// `MonitorResourceUtil.describeSkippedIncomingRequests` word-for-word.
     pub fn describe_skipped_incoming_requests(
@@ -285,16 +443,11 @@ impl MonitorEvaluationSummary {
         at: DateTime<Utc>,
     ) -> Vec<MonitorEvaluationEvent> {
         let mut events = Vec::new();
-        let make = |count: u64, message: String| MonitorEvaluationEvent {
-            event_type: "requests-skipped".to_string(),
-            title: format!("Requests not evaluated: {count}"),
-            message: Some(message),
-            at: Some(at),
-            related_status_id: None,
-            related_incident_id: None,
-            related_alert_id: None,
-            series_fingerprint: None,
-            not_evaluated_reason: None,
+        let make = |count: u64, message: EvaluationSentence| {
+            let title = EvaluationSentence::new("Requests not evaluated: {{skipped}}");
+            let kind = MonitorEvaluationEventType::RequestsSkipped;
+            let title = title.with("skipped", count.to_string());
+            MonitorEvaluationEvent::new(kind, title, message, at)
         };
 
         let over_limit = skipped.over_limit;
@@ -316,9 +469,10 @@ impl MonitorEvaluationSummary {
             let limit = skipped.request_limit.unwrap_or(0);
             events.push(make(
                 over_request_limit,
-                format!(
-                    "More requests were waiting to be evaluated than the {limit} this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open."
-                ),
+                EvaluationSentence::new(
+                    "More requests were waiting to be evaluated than the {{limit}} this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open.",
+                )
+                .with("limit", limit.to_string()),
             ));
         }
 
@@ -332,26 +486,29 @@ impl MonitorEvaluationSummary {
             };
             events.push(make(
                 over_byte_limit,
-                format!(
-                    "The requests waiting to be evaluated took more than the {size} MB this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open."
-                ),
+                EvaluationSentence::new(
+                    "The requests waiting to be evaluated took more than the {{size}} MB this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open.",
+                )
+                .with("size", size),
             ));
         }
 
         if over_unnamed > 0 {
             events.push(make(
                 over_unnamed,
-                "More requests were waiting to be evaluated than this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open.".to_string(),
+                EvaluationSentence::new(
+                    "More requests were waiting to be evaluated than this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open.",
+                ),
             ));
         }
 
         if skipped.after_failures > 0 {
             events.push(make(
                 skipped.after_failures,
-                format!(
-                    "A request is skipped once evaluating it has failed {} times. An incident or alert a skipped request would have opened or resolved may be missing or still open.",
-                    skipped.attempts
-                ),
+                EvaluationSentence::new(
+                    "A request is skipped once evaluating it has failed {{attempts}} times. An incident or alert a skipped request would have opened or resolved may be missing or still open.",
+                )
+                .with("attempts", skipped.attempts.to_string()),
             ));
         }
 
@@ -631,7 +788,11 @@ mod tests {
                     value: None,
                     met: true,
                     message: "Is Online is false.".to_string(),
+                    message_sentence: None,
                 }],
+                skipped: None,
+                skip_reason: None,
+                skip_cause: None,
             });
         let val = summary.to_json_value();
         assert_eq!(val["durationInMs"], 42);
