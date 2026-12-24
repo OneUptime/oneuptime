@@ -55,7 +55,7 @@ Open a criteria and it has a name and three sections, each of which folds to a o
 
 A filter reads one thing from the check and compares it: a **Filter Type** (what to read, such as **Response Status Code**), a **Filter Condition** (how to compare, such as **Greater Than**) and a **Value**. Monitors that compare metrics, such as Kubernetes and Metrics monitors, ask for a **Condition** and a **Threshold** instead. Each monitor type offers its own filter types, listed on its page, such as [Website Monitor](/docs/monitor/website-monitor#criteria).
 
-With two filters or more, **Match Condition** appears below them: **All** means every filter must match, **Any** means one is enough. A new criteria starts on **All**.
+With two filters or more, **Match Condition** appears below them: **All** means every filter must match, **Any** means one is enough. When a filter names `*` for every disk or interface, **All** matches each one for which every filter matches. **Any** takes each filter for what it is about: each interface that is down gets an incident of its own, a device that loses packets gets a single one, and each resolves on its own. A new criteria starts on **All**.
 
 Filters that measure every check, such as **Is Online**, **Response Status Code** and **Response Time (in ms)**, offer **Evaluate this criteria over a period of time**. It judges a window of recent checks instead of the latest one, and starts on the last 5 minutes with **All Values**, which matches only once every check in the window did. The window can be up to 24 hours long, and it can count the checks, as [Judging a window of checks](#judging-a-window-of-checks) explains. See [Evaluating over a period of time](/docs/monitor/website-monitor#evaluating-over-a-period-of-time).
 
