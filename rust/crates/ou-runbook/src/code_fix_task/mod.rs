@@ -18,9 +18,10 @@
 //!   Git repository, which takes none, gets the pushed branch and where to open one.
 
 pub(super) use crate::code_agent::{
-    memory_brief_section, task_id_prefix, CodeAgentRunOutcome, CodeFixBackendClient,
-    CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent, OpenPullRequestRequest,
-    ProductionQuestion, RecordPullRequestRequest, TaskHandlerSpec, VerificationOutcome,
+    memory_brief_section, reproduction_instructions, reproduction_section, task_id_prefix,
+    CodeAgentRunOutcome, CodeFixBackendClient, CodeFixTaskContext, CodeFixTaskType,
+    InHouseCodeAgent, OpenPullRequestRequest, ProductionQuestion, PullRequestMetadata,
+    RecordPullRequestRequest, TaskHandlerSpec, VerificationOutcome,
 };
 pub(super) use crate::code_fix_git::{
     add_paths, checkout_new_branch, clone_repository, commit_changes, parse_code_repositories,
@@ -36,6 +37,7 @@ pub(super) use crate::code_task_outcome::{
 };
 pub(super) use crate::git_host_guard::GitHostGuard;
 pub(super) use crate::governance::SecretRedactor;
+pub(super) use ou_code_host::reproduction::FixReproductionEvidence;
 pub(super) use ou_markdown::escape_markdown_inline;
 pub(super) use parking_lot::Mutex;
 pub(super) use serde_json::{json, Value};
@@ -44,6 +46,9 @@ pub(super) use std::path::{Path, PathBuf};
 pub(super) use std::sync::Arc;
 
 mod github_and_code;
+mod recipes;
+
+use recipes::Recipe;
 
 pub use github_and_code::*;
 
@@ -308,6 +313,8 @@ struct PushedWork {
     files: Vec<String>,
     /// How its build and tests went.
     verification: VerificationOutcome,
+    /// Whether a test reproduced the problem before the fix, for a task that is to show it.
+    reproduction: Option<FixReproductionEvidence>,
     /// What its commit changed, each file counted and with its diff.
     changes: CodeTaskChanges,
 }
@@ -349,8 +356,13 @@ async fn verify_commit_and_push(
             outcome.changed_files.push(path.clone());
         }
     }
-    let files = outcome.changed_files.clone();
     let failed = |err: &dyn Display| run.hide(err);
+    let reproduction = run
+        .agent
+        .finish_reproduction(ctx, &cloned.copy, outcome, &verification)
+        .await
+        .map_err(|err| failed(&err))?;
+    let files = outcome.changed_files.clone();
     let staged = add_paths(&cloned.copy, &files, run.redactor)
         .await
         .map_err(|err| failed(&err))?;
@@ -381,6 +393,7 @@ async fn verify_commit_and_push(
         repository_path: cloned.copy.path().to_path_buf(),
         files,
         verification,
+        reproduction,
         changes,
     })
 }
@@ -407,6 +420,10 @@ async fn ask_to_open_pull_request(
             body,
             runner_verification_status: Some(work.verification.status.as_str().to_string()),
             runner_verification_summary: Some(work.verification.summary.clone()),
+            reproduction_evidence: work
+                .reproduction
+                .as_ref()
+                .map(FixReproductionEvidence::to_json),
             changed_files: work.files.clone(),
         })
         .await
@@ -536,6 +553,7 @@ async fn open_and_record_pull_request(
             title,
             body,
             verification: &work.verification,
+            reproduction: work.reproduction.as_ref(),
             repository_path: &work.repository_path,
             changed_files: &work.files,
         },
@@ -713,6 +731,7 @@ async fn execute_subject_task(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
         repositories.len()
     ));
 
+    let recipe = Recipe::of(run.task_type, &details, run.task);
     let mut urls = Vec::new();
     let mut pushed = Vec::new();
     let mut errors = Vec::new();
@@ -729,7 +748,7 @@ async fn execute_subject_task(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
             subject_is_private,
             memory_brief.clone(),
         );
-        match process_subject_repository(run, ctx, repo, &details).await {
+        match process_subject_repository(run, ctx, repo, &details, recipe.as_ref()).await {
             Ok((Some((PushedChange::PullRequest(opened), _)), outcome)) => {
                 urls.push(opened.url);
                 last_outcome = Some(outcome);
@@ -796,6 +815,7 @@ async fn process_subject_repository(
     mut ctx: CodeFixTaskContext,
     repo: &CodeFixRepositorySpec,
     details: &Value,
+    recipe: Option<&Recipe>,
 ) -> Result<(Option<(PushedChange, CodeTaskChanges)>, CodeAgentRunOutcome), String> {
     let (cloned, token) = clone_for_task(run, repo, repo.main_branch_name.as_deref()).await?;
     ctx.base_branch = cloned.base_branch.clone();
@@ -808,12 +828,33 @@ async fn process_subject_repository(
         .await
         .map_err(|err| run.hide(format!("Could not create branch {branch}: {err}")))?;
 
-    let mut prompt = String::new();
-    if let Some(path) = repo.service_path_in_repository.as_deref() {
-        prompt.push_str(&format!("The service code is located at: {path}\n\n"));
-    }
-    prompt.push_str(&run.handler.build_prompt(&ctx));
-    prompt.push_str(&task_details_section(details));
+    let folder = repo.service_path_in_repository.as_deref();
+    let prompt = recipe.map_or_else(
+        || {
+            let folder = folder
+                .map(|folder| format!("The service code is located at: {folder}\n\n"))
+                .unwrap_or_default();
+            format!(
+                "{folder}{}{}",
+                run.handler.build_prompt(&ctx),
+                task_details_section(details)
+            )
+        },
+        |recipe| {
+            let shows_it = run.handler.supports_reproduction && run.agent.can_run_commands();
+            let reproduction = if shows_it {
+                let instructions = reproduction_instructions(run.task_type, ctx.subject_is_private);
+                format!("\n\n{instructions}")
+            } else {
+                String::new()
+            };
+            format!(
+                "{}{reproduction}\n\n{}",
+                recipe.prompt(folder),
+                memory_brief_section(ctx.memory_brief.as_deref())
+            )
+        },
+    );
 
     run.log.info("Running code agent...");
     let mut outcome = run_agent(run, &ctx, &cloned, &prompt).await?;
@@ -828,7 +869,20 @@ async fn process_subject_repository(
         "Code agent modified {} file(s)",
         outcome.changed_files.len()
     ));
-    let pr_meta = run.handler.build_pr_metadata(&ctx, &outcome.summary);
+    let (title, commit_message, body) = recipe.map_or_else(
+        || {
+            let PullRequestMetadata { title, body } =
+                run.handler.build_pr_metadata(&ctx, &outcome.summary);
+            (title.clone(), title, body)
+        },
+        |recipe| {
+            (
+                recipe.pull_request_title(),
+                recipe.commit_message(),
+                recipe.pull_request_body(&outcome.summary),
+            )
+        },
+    );
     let work = verify_commit_and_push(
         run,
         &ctx,
@@ -839,13 +893,17 @@ async fn process_subject_repository(
             cloned: &cloned,
             token: &token,
             branch: &branch,
-            commit_message: &pr_meta.title,
+            commit_message: &commit_message,
         },
     )
     .await?;
+    let reproduction = work
+        .reproduction
+        .as_ref()
+        .map(|evidence| reproduction_section(evidence, ctx.subject_is_private))
+        .unwrap_or_default();
     let body = format!(
-        "{}{}",
-        pr_meta.body,
+        "{body}{reproduction}{}",
         work.verification.pull_request_body_section()
     );
     let change = finish_pushed_change(
@@ -855,7 +913,7 @@ async fn process_subject_repository(
             token: &token,
             head_branch: &branch,
             base_branch: &cloned.base_branch,
-            title: pr_meta.title,
+            title,
             body,
             work: &work,
         },

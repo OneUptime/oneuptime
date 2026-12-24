@@ -92,6 +92,7 @@ pub mod automatic_pull_requests;
 pub mod ci_log;
 pub mod ci_repair;
 pub mod code_host_run_reply;
+pub(crate) mod data_security_fix;
 pub mod exception_fix;
 pub mod exception_insight_fix;
 pub mod fix_budget;
