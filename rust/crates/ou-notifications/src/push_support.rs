@@ -658,11 +658,10 @@ pub async fn send_push_to_device(
                     server_failure: None,
                     error_code: None,
                 },
-                Ok(PushEndpointOutcome::UnverifySubscription) => SinglePushDispatchResult {
+                Ok(PushEndpointOutcome::UnverifySubscription(status)) => SinglePushDispatchResult {
                     accepted: false,
                     provider_label: "Web Push",
-                    status_message: "Browser push subscription expired or was revoked (404/410)."
-                        .to_owned(),
+                    status_message: format!("The push service no longer accepts this browser's subscription (HTTP {status}): it expired or was revoked. The device is marked as not receiving notifications; register the browser again to receive them."),
                     ticket_id: None,
                     device_gone: true,
                     via_relay: false,
@@ -885,11 +884,10 @@ async fn send_unified_push_to_device(
             server_failure: None,
             error_code: None,
         },
-        Ok(PushEndpointOutcome::UnverifySubscription) => SinglePushDispatchResult {
+        Ok(PushEndpointOutcome::UnverifySubscription(status)) => SinglePushDispatchResult {
             accepted: false,
             provider_label: "UnifiedPush",
-            status_message: "UnifiedPush endpoint returned 404/410; device unregistered."
-                .to_owned(),
+            status_message: format!("The UnifiedPush distributor no longer accepts this device's endpoint (HTTP {status}). The device is marked as not receiving notifications; open the mobile app on it to register it again."),
             ticket_id: None,
             device_gone: true,
             via_relay: false,
