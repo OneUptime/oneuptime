@@ -1349,7 +1349,8 @@ impl StepCheck for FixAccountChangesStepCheck {
     }
 
     async fn check(&self, context: &StepCheckContext<'_>) -> Option<StepCheckResult> {
-        let Some(matches) = context.security_case.matches.as_ref() else {
+        let matches = context.security_case.matches.as_ref();
+        let Some(matches) = matches.filter(|matches| matches.is_whole()) else {
             return Some(StepCheckResult {
                 state: SecurityCaseStepCheckState::CannotTell,
                 evidence: evidence_of(EvidenceBuilder {
