@@ -190,6 +190,14 @@ pub(crate) fn platform_origin(state: &PlatformDomainState) -> String {
     format!("{scheme}://{host}")
 }
 
+/// The name the installation goes by (`ProductBrandingText.getProductName`).
+pub(crate) async fn product_name(state: &PlatformDomainState) -> String {
+    match &state.workspace_user_groups {
+        Some(groups) => groups.product_name().await,
+        None => "OneUptime".to_owned(),
+    }
+}
+
 pub(crate) fn decrypt_platform_secret(state: &PlatformDomainState, raw: &str) -> String {
     decrypt_with_rotation(
         raw.trim(),
