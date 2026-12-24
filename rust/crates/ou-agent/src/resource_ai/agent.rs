@@ -14,9 +14,9 @@ use crate::docker_ai::{SWARM_ROLE_DETAIL, SWARM_WORKER};
 use crate::health::HealthState;
 use crate::host_ai::executor_protected_targets;
 use crate::posture::{PostureProber, DEFAULT_PROBE_REFRESH};
+use crate::proxmox_ai::GuestTaskReporter;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::task::JoinSet;
-use tokio::time::MissedTickBehavior;
 
 /// What a key made for one cloud account's AI agent begins with.
 const CLOUD_AI_AGENT_KEY_PREFIX: &str = "ouca_";
@@ -359,64 +359,6 @@ async fn start_looks(
     beside.spawn(async move { prober.refresh_every(DEFAULT_PROBE_REFRESH, stop).await });
 }
 
-/// The Proxmox VE cluster whose guests' power tasks the agent reports, when it is set up to.
-fn guest_power_source(
-    config: &ResourceAiConfig,
-    env: &EnvSource,
-) -> Option<(ProxmoxClient, String)> {
-    if !config.proxmox_guest_tasks_enabled {
-        return None;
-    }
-    let candidates = parse_pve_candidates(env.get("PVE_HOST"), env.get("PVE_NODES"));
-    if candidates.is_empty() {
-        return None;
-    }
-    let setting = |own, shared| env.get_non_empty(own).or_else(|| env.get_non_empty(shared));
-    let client = ProxmoxClient::new_with_ca(
-        ProxmoxClientConfig {
-            candidates,
-            token_id: setting("ONEUPTIME_AI_PVE_API_TOKEN_ID", "PVE_API_TOKEN_ID"),
-            token_secret: setting("ONEUPTIME_AI_PVE_API_TOKEN_SECRET", "PVE_API_TOKEN_SECRET"),
-            verify_tls: env
-                .get_non_empty("PVE_VERIFY_SSL")
-                .is_some_and(|verify| verify.eq_ignore_ascii_case("true")),
-            timeout: Duration::from_secs(15),
-        },
-        env.get_non_empty("PVE_CA_FILE").as_deref(),
-    )
-    .ok()?;
-    let cluster = env
-        .get_non_empty("PROXMOX_CLUSTER_NAME")
-        .unwrap_or_else(|| config.resource_identifier.clone());
-    Some((client, cluster))
-}
-
-/// Reports who stopped or started the guests of a Proxmox VE cluster, on a task of its own:
-/// every `every`, whether the agent is registered yet or runs a command, and never twice for a
-/// turn that has passed.
-async fn report_guest_power_tasks(
-    (client, cluster): (ProxmoxClient, String),
-    exporter: Arc<OtlpExporter>,
-    every: Duration,
-    mut stop: watch::Receiver<bool>,
-) {
-    let mut turns = tokio::time::interval(every);
-    turns.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut cursor: usize = 0;
-    loop {
-        tokio::select! {
-            biased;
-            () = stopped(&mut stop) => return,
-            _ = turns.tick() => {}
-        }
-        let polled =
-            poll_proxmox_guest_power_tasks_round_robin(&client, &cluster, &exporter, &mut cursor);
-        if let Err(error) = polled.await {
-            warn!(%error, "proxmox guest power task poll failed");
-        }
-    }
-}
-
 /// Says in the log and on `/status` which agent this is, as its settings have it.
 fn introduce(config: &ResourceAiConfig, settings: &NamedSettings, health: &HealthState) {
     let kind = config.resource_type.map(|kind| kind.info().wire_name);
@@ -516,13 +458,10 @@ pub(super) async fn run_resource_ai_loop(
 
     // What runs beside the loop: dropped, and so stopped, with it.
     let mut beside = JoinSet::new();
-    if let Some(cluster) = guest_power_source(&config, &ctx.env) {
-        beside.spawn(report_guest_power_tasks(
-            cluster,
-            Arc::clone(&ctx.otlp),
-            config.proxmox_guest_tasks_interval,
-            shutdown.clone(),
-        ));
+    if config.proxmox_guest_tasks_enabled {
+        let (env, exporter) = (Arc::clone(&ctx.env), Arc::clone(&ctx.otlp));
+        let reporter = GuestTaskReporter::new(&config, env, exporter);
+        beside.spawn(reporter.run(config.proxmox_guest_tasks_interval, shutdown.clone()));
     }
     // Only while its owner turned it on: an agent that is off asks for nothing. No heartbeat
     // and no command waits for a database of thousands of tables to be read.

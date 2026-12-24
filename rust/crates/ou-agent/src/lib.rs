@@ -162,29 +162,30 @@ pub(crate) mod test_support {
     }
 
     /// A fake OTLP logs endpoint answering each request with the next status of `answers`
-    /// (200 once they run out), and keeping the JSON body of every request it accepted.
+    /// (200 once they run out), and keeping the JSON body of every request it accepted. It
+    /// takes metrics the same way.
     pub(crate) async fn scripted_otlp(
         answers: &[u16],
     ) -> io::Result<(String, Arc<Mutex<Vec<Value>>>)> {
         let answers = Arc::new(Mutex::new(answers.iter().copied().collect::<VecDeque<_>>()));
         let accepted = Arc::new(Mutex::new(Vec::new()));
         let sink = accepted.clone();
-        let app = Router::new().route(
-            "/otlp/v1/logs",
-            post(move |body: Bytes| {
-                let (answers, sink) = (answers.clone(), sink.clone());
-                async move {
-                    let status = answers.lock().pop_front().unwrap_or(200);
-                    if status == 200 {
-                        let mut text = String::new();
-                        let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
-                        sink.lock()
-                            .push(serde_json::from_str(&text).unwrap_or_default());
-                    }
-                    StatusCode::from_u16(status).unwrap_or(StatusCode::OK)
+        let take = post(move |body: Bytes| {
+            let (answers, sink) = (answers.clone(), sink.clone());
+            async move {
+                let status = answers.lock().pop_front().unwrap_or(200);
+                if status == 200 {
+                    let mut text = String::new();
+                    let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
+                    sink.lock()
+                        .push(serde_json::from_str(&text).unwrap_or_default());
                 }
-            }),
-        );
+                StatusCode::from_u16(status).unwrap_or(StatusCode::OK)
+            }
+        });
+        let app = Router::new()
+            .route("/otlp/v1/logs", take.clone())
+            .route("/otlp/v1/metrics", take);
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         tokio::spawn(axum::serve(listener, app).into_future());

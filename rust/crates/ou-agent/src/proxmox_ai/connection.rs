@@ -1,6 +1,9 @@
 //! Where a cluster's API is and how the agent signs in to it, from the settings it shares with
 //! the Proxmox collector.
 
+pub(super) use crate::proxmox::api_settings::{PVE_CA_FILE_ENV, PVE_PORT_ENV, PVE_VERIFY_SSL_ENV};
+
+use crate::proxmox::api_settings::{parse_port, port_setting, CertificateCheck};
 use crate::proxmox::DEFAULT_PVE_PORT;
 use ou_config::EnvSource;
 use std::fmt;
@@ -8,9 +11,6 @@ use std::net::Ipv6Addr;
 
 pub(super) const PVE_HOST_ENV: &str = "PVE_HOST";
 pub(super) const PVE_NODES_ENV: &str = "PVE_NODES";
-pub(super) const PVE_PORT_ENV: &str = "PVE_PORT";
-pub(super) const PVE_VERIFY_SSL_ENV: &str = "PVE_VERIFY_SSL";
-pub(super) const PVE_CA_FILE_ENV: &str = "PVE_CA_FILE";
 /// The collector's token, which only reads.
 const PVE_API_TOKEN_ID_ENV: &str = "PVE_API_TOKEN_ID";
 const PVE_API_TOKEN_SECRET_ENV: &str = "PVE_API_TOKEN_SECRET";
@@ -22,10 +22,6 @@ pub(super) const AI_PVE_API_TOKEN_SECRET_ENV: &str = "ONEUPTIME_AI_PVE_API_TOKEN
 pub(super) const PVE_API_BASE_PATH: &str = "/api2/json";
 
 const WHERE_TO_SET: &str = "in the .env file the AI agent shares with the Proxmox collector (or the agent container's environment)";
-
-/// What turns the check of the API's certificate off. Anything else that is set turns it on: a
-/// typing error never turns it off.
-const VERIFY_OFF_VALUES: [&str; 4] = ["false", "0", "no", "off"];
 
 /// One node's API.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,15 +75,34 @@ impl PveToken {
         self.id_env == AI_PVE_API_TOKEN_ID_ENV
     }
 
+    /// The token of a command: the AI agent's own when one is set, else the collector's.
     fn from_env(env: &EnvSource) -> Result<Self, String> {
-        let setting = |name: &str| env.get_non_empty(name).unwrap_or_default();
-        let own = (AI_PVE_API_TOKEN_ID_ENV, AI_PVE_API_TOKEN_SECRET_ENV);
-        let is_own = !setting(own.0).is_empty() || !setting(own.1).is_empty();
-        let (id_env, secret_env) = if is_own {
-            own
+        let is_set = |name: &str| env.get_non_empty(name).is_some();
+        if is_set(AI_PVE_API_TOKEN_ID_ENV) || is_set(AI_PVE_API_TOKEN_SECRET_ENV) {
+            Self::of_settings(env, AI_PVE_API_TOKEN_ID_ENV, AI_PVE_API_TOKEN_SECRET_ENV)
         } else {
-            (PVE_API_TOKEN_ID_ENV, PVE_API_TOKEN_SECRET_ENV)
-        };
+            Self::of_settings(env, PVE_API_TOKEN_ID_ENV, PVE_API_TOKEN_SECRET_ENV)
+        }
+    }
+
+    /// The token the guests' task log is read with: the collector's when it is set. That one may
+    /// audit the cluster, and sees what everybody did; one that may only start and stop guests
+    /// sees no tasks but its own (`resolveTaskLogConnection`).
+    fn for_task_log(env: &EnvSource) -> Result<Self, String> {
+        let is_set = |name: &str| env.get_non_empty(name).is_some();
+        if is_set(PVE_API_TOKEN_ID_ENV) && is_set(PVE_API_TOKEN_SECRET_ENV) {
+            Self::of_settings(env, PVE_API_TOKEN_ID_ENV, PVE_API_TOKEN_SECRET_ENV)
+        } else {
+            Self::from_env(env)
+        }
+    }
+
+    fn of_settings(
+        env: &EnvSource,
+        id_env: &'static str,
+        secret_env: &'static str,
+    ) -> Result<Self, String> {
+        let setting = |name: &str| env.get_non_empty(name).unwrap_or_default();
         let (id, secret) = (setting(id_env), setting(secret_env));
         if id.is_empty() && secret.is_empty() {
             return Err(format!("No Proxmox VE API token is set. Set {PVE_API_TOKEN_ID_ENV} and {PVE_API_TOKEN_SECRET_ENV} (the collector's read-only PVEAuditor token) {WHERE_TO_SET}, or {AI_PVE_API_TOKEN_ID_ENV} and {AI_PVE_API_TOKEN_SECRET_ENV} for a token of the AI agent's own."));
@@ -98,7 +113,7 @@ impl PveToken {
             } else {
                 (secret_env, id_env)
             };
-            let or_neither = if is_own {
+            let or_neither = if id_env == AI_PVE_API_TOKEN_ID_ENV {
                 format!(
                     ", or neither, to use {PVE_API_TOKEN_ID_ENV} and {PVE_API_TOKEN_SECRET_ENV}"
                 )
@@ -163,54 +178,64 @@ pub(super) struct PveConnection {
 }
 
 impl PveConnection {
-    /// The connection the settings describe, or the first problem with them
+    /// A command's connection as the settings describe it, or the first problem with them
     /// (`resolveProxmoxConnection`).
     pub(super) fn from_env(env: &EnvSource) -> Result<Self, String> {
-        let setting = |name: &str| env.get_non_empty(name).unwrap_or_default();
-        let host_setting = setting(PVE_HOST_ENV);
-        let (host, own_port) = parse_pve_host(&host_setting)?;
-        let node = PveNode {
-            host,
-            port: port_of(&host_setting, own_port, &setting(PVE_PORT_ENV))?,
-        };
-        let token = PveToken::from_env(env)?;
-        let (mut other_nodes, ignored_nodes) = parse_pve_nodes(&setting(PVE_NODES_ENV), node.port);
-        other_nodes.retain(|other| !other.is_same_as(&node));
-        let ca_file = env.get_non_empty(PVE_CA_FILE_ENV);
-        let verify = setting(PVE_VERIFY_SSL_ENV).to_lowercase();
-        // A CA file is there to check against, whatever the switch says: the compose file turns
-        // that one off for the collector's exporter.
-        let verifies_tls = ca_file.is_some()
-            || (!verify.is_empty() && !VERIFY_OFF_VALUES.contains(&verify.as_str()));
+        Self::with_token(env, PveToken::from_env)
+    }
+
+    /// The connection the guests' task log is read with, which differs by its token alone.
+    pub(super) fn for_task_log(env: &EnvSource) -> Result<Self, String> {
+        Self::with_token(env, PveToken::for_task_log)
+    }
+
+    fn with_token(
+        env: &EnvSource,
+        token_of: fn(&EnvSource) -> Result<PveToken, String>,
+    ) -> Result<Self, String> {
+        let (node, other_nodes, ignored_nodes) = nodes_of(env)?;
+        let token = token_of(env)?;
+        let CertificateCheck { is_on, ca_file } = CertificateCheck::from_env(env);
         Ok(Self {
             node,
             other_nodes,
             ignored_nodes,
             token,
-            verifies_tls,
+            verifies_tls: is_on,
             ca_file,
         })
     }
 }
 
-/// The API's port: the one `PVE_HOST` names, or `PVE_PORT`'s, or Proxmox VE's own.
-fn port_of(host_setting: &str, own_port: Option<u16>, setting: &str) -> Result<u16, String> {
-    if setting.is_empty() {
-        return Ok(own_port.unwrap_or(DEFAULT_PVE_PORT));
+/// `PVE_HOST`'s node, the others of `PVE_NODES`, and what of that list is no address. The list
+/// alone will do, as it does for the collector: its first node then stands in for `PVE_HOST`'s.
+fn nodes_of(env: &EnvSource) -> Result<(PveNode, Vec<PveNode>, Vec<String>), String> {
+    let setting = |name: &str| env.get_non_empty(name).unwrap_or_default();
+    let (host_setting, nodes_setting) = (setting(PVE_HOST_ENV), setting(PVE_NODES_ENV));
+    if host_setting.is_empty() && !nodes_setting.is_empty() {
+        let default_port = port_setting(env)?.unwrap_or(DEFAULT_PVE_PORT);
+        let (mut nodes, ignored) = parse_pve_nodes(&nodes_setting, default_port);
+        if !nodes.is_empty() {
+            let first = nodes.remove(0);
+            return Ok((first, nodes, ignored));
+        }
     }
-    let port = parse_port(setting).ok_or_else(|| {
-        format!("{PVE_PORT_ENV}=\"{setting}\" is not a port (1-65535). Leave it unset for the Proxmox VE default, {DEFAULT_PVE_PORT}.")
-    })?;
-    match own_port {
-        Some(own) if own != port => Err(format!("{PVE_HOST_ENV}=\"{host_setting}\" names port {own} and {PVE_PORT_ENV} says {port}. Set the port in one of them.")),
-        _ => Ok(port),
-    }
+    let (host, own_port) = parse_pve_host(&host_setting)?;
+    let node = PveNode {
+        host,
+        port: port_of(&host_setting, own_port, port_setting(env)?)?,
+    };
+    let (mut others, ignored) = parse_pve_nodes(&nodes_setting, node.port);
+    others.retain(|other| !other.is_same_as(&node));
+    Ok((node, others, ignored))
 }
 
-fn parse_port(text: &str) -> Option<u16> {
-    let is_number = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    let port = is_number.then(|| text.parse::<u16>().ok()).flatten()?;
-    (port > 0).then_some(port)
+/// The API's port: the one `PVE_HOST` names, or `PVE_PORT`'s, or Proxmox VE's own.
+fn port_of(host_setting: &str, own: Option<u16>, setting: Option<u16>) -> Result<u16, String> {
+    match (own, setting) {
+        (Some(own), Some(set)) if own != set => Err(format!("{PVE_HOST_ENV}=\"{host_setting}\" names port {own} and {PVE_PORT_ENV} says {set}. Set the port in one of them.")),
+        (own, set) => Ok(own.or(set).unwrap_or(DEFAULT_PVE_PORT)),
+    }
 }
 
 /// The scheme of an address and what follows it.
