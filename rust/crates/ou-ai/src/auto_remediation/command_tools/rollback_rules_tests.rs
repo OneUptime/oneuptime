@@ -1,7 +1,7 @@
 //! What a rollback has to pass, judged on its own and by the toolkit while a fix is under way,
 //! over a PostgreSQL database of each test's own and an agent that does what it is handed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::Utc;
 use ou_resource_policy::cloud_catalog::format_cloud_replaced_value;
@@ -450,7 +450,7 @@ impl Round {
             created_at: Utc::now(),
             mode: ToolkitMode::FullAuto,
             allow_bash: false,
-            allowed_runner_ids: None,
+            allowed_runner_ids: HashSet::new(),
             bash_allowlist: Vec::new(),
             clusters: self.cluster.iter().cloned().collect(),
             held_clusters: Vec::new(),

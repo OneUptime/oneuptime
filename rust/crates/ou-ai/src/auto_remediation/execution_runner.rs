@@ -412,7 +412,7 @@ async fn prepare_cluster_round(
         created_at: round_ref.created_at,
         mode,
         allow_bash: false,
-        allowed_runner_ids: None,
+        allowed_runner_ids: HashSet::new(),
         bash_allowlist: Vec::new(),
         clusters: vec![cluster_target],
         held_clusters: Vec::new(),
@@ -603,7 +603,7 @@ async fn prepare_resource_round(
         created_at: round_ref.created_at,
         mode,
         allow_bash: false,
-        allowed_runner_ids: None,
+        allowed_runner_ids: HashSet::new(),
         bash_allowlist: Vec::new(),
         clusters: Vec::new(),
         held_clusters: Vec::new(),
@@ -752,25 +752,27 @@ async fn prepare_rule_round(
         .collect();
     let bash_allowlist = normalize_allowlist(&raw_allowlist);
 
-    // Load associated runners from AutoRemediationRuleRunner + primary runnerId.
-    let join_runners: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "runnerId" FROM "AutoRemediationRuleRunner" WHERE "autoRemediationRuleId" = $1"#,
-    )
-    .bind(rule_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-    let mut allowed_runner_set: HashSet<Uuid> = join_runners.into_iter().collect();
-    if let Some(rid) = primary_runner {
-        allowed_runner_set.insert(rid);
-    }
-    let allowed_runner_ids = (!allowed_runner_set.is_empty()).then_some(allowed_runner_set);
-
     let is_runbooks_every_time = remediation_action.as_deref() == Some("Runbooks");
     let is_legacy_commands_on_runners = !is_runbooks_every_time && ai_composes;
     let is_oneuptime_ai = !is_runbooks_every_time && !ai_composes && !ai_selects;
+
+    // The Runners the rule names, and no others (`getRuleCommandRunnerIds`): the one it picks
+    // and, for a rule saved before rules were simplified, its Command Runners too. On any other
+    // rule those are left over from then, and nobody sees them on its form.
+    let mut allowed_runner_ids: HashSet<Uuid> = primary_runner.into_iter().collect();
+    if is_legacy_commands_on_runners {
+        let command_runners: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "runnerId" FROM "AutoRemediationRuleRunner" WHERE "autoRemediationRuleId" = $1"#,
+        )
+        .bind(rule_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        allowed_runner_ids.extend(command_runners);
+    }
+
     let allows_commands =
-        is_legacy_commands_on_runners || (is_oneuptime_ai && allowed_runner_ids.is_some());
+        is_legacy_commands_on_runners || (is_oneuptime_ai && !allowed_runner_ids.is_empty());
     if !allows_commands {
         return Ok(PreparedRound::NoneApplicable(format!(
             "AI rule \"{rule_name}\" no longer runs commands on Runners — nothing was run or proposed."
@@ -790,8 +792,7 @@ async fn prepare_rule_round(
             "AI rule \"{rule_name}\" is now set to ask for approval first"
         ));
     }
-    if mode == ToolkitMode::FullAuto && bash_allowlist.is_empty() && !is_legacy_commands_on_runners
-    {
+    if mode == ToolkitMode::FullAuto && bash_allowlist.is_empty() {
         mode = ToolkitMode::Suggest;
         downgrade_reason = Some(format!(
             "AI rule \"{rule_name}\" has no command allowlist patterns — proposing commands for human approval instead"
