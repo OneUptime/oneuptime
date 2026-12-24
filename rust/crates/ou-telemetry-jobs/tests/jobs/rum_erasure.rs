@@ -24,6 +24,10 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_telemetry::exception::extract_exceptions_from_span;
+use ou_telemetry::otlp_codec::{
+    decode_traces_json, span_to_row, RowMaterializeContext, ScalarEntityKeys,
+};
 use ou_telemetry_jobs::rum::erasure::{
     ProcessSessionErasureRequests, MAX_ERASURE_ATTEMPTS, PROCESS_SESSION_ERASURE_REQUESTS,
 };
@@ -34,6 +38,7 @@ use ou_workers::executors::support::session_replay_session_blob_prefix;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -1131,5 +1136,103 @@ async fn erasure_deletes_offloaded_session_replay_blobs_and_preserves_neighbors(
     );
 
     forget(&valkey, &[erased_sessions_key(&project.to_string())]).await?;
+    Ok(())
+}
+
+/// Stores `spans`, sent as OTLP, as ingest does: each with its exceptions.
+async fn send_spans(ch: &ClickHouseClient, project: Uuid, spans: &[Value]) -> TestResult {
+    let sent = json!({ "resourceSpans": [{ "scopeSpans": [{ "spans": spans }] }] });
+    let now = Utc::now();
+    let context = RowMaterializeContext {
+        project_id: project.to_string(),
+        primary_entity_id: project.to_string(),
+        primary_entity_type: "OpenTelemetry".to_string(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        resource_stamps: BTreeMap::new(),
+        retention_days: 15,
+        now,
+    };
+    let (mut rows, mut exceptions) = (Vec::new(), Vec::new());
+    for resource in &decode_traces_json(sent.to_string().as_bytes())?.resource_spans {
+        for span in resource.scope_spans.iter().flat_map(|scope| &scope.spans) {
+            let row = span_to_row(span, None, None, &context);
+            for exception in extract_exceptions_from_span(&row, None, SECRET, now, 15) {
+                exceptions.push(serde_json::to_value(exception)?);
+            }
+            rows.push(serde_json::to_value(row)?);
+        }
+    }
+    insert(ch, "SpanItemV3", &rows).await?;
+    insert(ch, "ExceptionItemV3", &exceptions).await
+}
+
+/// A backend's span belongs to the recording that its trace state names, also when it has a
+/// `session.id` of its own, as the spans of several LLM SDKs do. It goes with the recording, with
+/// what was thrown in it and the rest of its trace. What that other session did elsewhere stays.
+#[tokio::test]
+async fn a_span_with_a_session_of_its_own_goes_with_the_recording_it_belongs_to() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(ERASURE_TABLES).await?);
+    let project = seed_project(&pool).await?;
+    let application = seed_application(&pool, project).await?;
+    let recording = "aabbccddeeff00112233445566778899";
+    let now = Utc::now();
+    insert(
+        &ch,
+        "RumSessionV1",
+        &[json!({"projectId": project.to_string(), "rumApplicationId": application.to_string(), "sessionId": recording, "startTime": ch_time(now), "version": 1, "retentionDate": RETENTION_DATE})],
+    )
+    .await?;
+
+    let nanos = now.timestamp_nanos_opt().ok_or("a time")?.to_string();
+    let conversation =
+        json!([{ "key": "session.id", "value": { "stringValue": "conversation-42" } }]);
+    let thrown = json!([{
+        "name": "exception", "timeUnixNano": nanos,
+        "attributes": [{ "key": "exception.type", "value": { "stringValue": "TimeoutError" } }],
+    }]);
+    let span = |trace: &str, id: &str, more: Value| {
+        let mut span = json!({
+            "traceId": trace.repeat(16), "spanId": id.repeat(8), "name": "chat", "kind": 2,
+            "startTimeUnixNano": nanos, "endTimeUnixNano": nanos,
+        });
+        for (key, value) in more.as_object().into_iter().flatten() {
+            span[key] = value.clone();
+        }
+        span
+    };
+    let of_the_page = json!([{ "key": "session.id", "value": { "stringValue": recording } }]);
+    let member = format!("oneuptime=sid:{recording}");
+    let answer = json!({ "traceState": member, "attributes": conversation, "events": thrown });
+    let alone = json!({ "attributes": conversation, "events": thrown });
+    let spans = [
+        // The browser's request, the answer of the backend to it, and the query that it made.
+        span("ab", "01", json!({ "attributes": of_the_page })),
+        span("ab", "02", answer),
+        span("ab", "03", json!({ "parentSpanId": "02".repeat(8) })),
+        // A turn of the same conversation that nobody recorded.
+        span("cd", "04", alone),
+    ];
+    send_spans(&ch, project, &spans).await?;
+
+    let target = Some(recording);
+    let request = request_erasure(&pool, project, None, "BySessionId", target, None, None).await?;
+    let job = ProcessSessionErasureRequests::new(deps(&pool).with_clickhouse(ch.clone()));
+    run_job(&job, PROCESS_SESSION_ERASURE_REQUESTS, JobDeadline::none()).await??;
+    let (status, .., reason) = request_state(&pool, request).await?;
+    assert_eq!(status, "Completed", "{reason:?}");
+
+    let of_trace = |trace: &str| {
+        format!(
+            "projectId = '{project}' AND traceId = '{}'",
+            trace.repeat(16)
+        )
+    };
+    for table in ["SpanItemV3", "ExceptionItemV3"] {
+        wait_until_gone(&ch, table, &of_trace("ab")).await?;
+        let kept = count(&ch, table, &of_trace("cd")).await?;
+        assert_eq!(kept, 1, "{table}");
+    }
     Ok(())
 }
