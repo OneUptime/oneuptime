@@ -298,14 +298,6 @@ impl RuleConditions {
         let shares = |named: &HashSet<Uuid>, held: &HashSet<Uuid>| {
             named.is_empty() || named.iter().any(|id| held.contains(id))
         };
-        if !self.monitor_ids.is_empty()
-            && !subject
-                .monitors
-                .iter()
-                .any(|monitor| self.monitor_ids.contains(&monitor.id))
-        {
-            return false;
-        }
         if !self.severity_ids.is_empty()
             && !subject
                 .severity_id
@@ -316,12 +308,13 @@ impl RuleConditions {
         if !shares(&self.label_ids, &subject.label_ids) {
             return false;
         }
-        if !self.monitor_label_ids.is_empty()
-            && !subject
-                .monitors
-                .iter()
-                .any(|monitor| shares(&self.monitor_label_ids, &monitor.label_ids))
-        {
+        // One monitor is among those it names, and has one of the labels.
+        let is_meant = |monitor: &SubjectMonitor| {
+            (self.monitor_ids.is_empty() || self.monitor_ids.contains(&monitor.id))
+                && shares(&self.monitor_label_ids, &monitor.label_ids)
+        };
+        let names_monitors = !self.monitor_ids.is_empty() || !self.monitor_label_ids.is_empty();
+        if names_monitors && !subject.monitors.iter().any(is_meant) {
             return false;
         }
         holds_pattern(self.title_pattern.as_deref(), &subject.title)
@@ -371,16 +364,21 @@ enum Condition<'a> {
 }
 
 impl<'a> Condition<'a> {
-    fn field(&self) -> &'a str {
+    /// Whether it says what one monitor is. That a record has none of some monitors or labels is
+    /// about all of its monitors, and that it has several monitors is about the record.
+    fn is_of_one_monitor(&self) -> bool {
         match self {
-            Self::Records { field, .. } | Self::Text { field, .. } => field,
-        }
-    }
-
-    fn is_negated(&self) -> bool {
-        match self {
-            Self::Records { operator, .. } => *operator == "HasNoneOf",
-            Self::Text { is_negated, .. } => *is_negated,
+            Self::Records {
+                field: "monitors",
+                operator,
+                ids,
+            } => *operator == "HasAnyOf" || (*operator == "HasAllOf" && ids.len() == 1),
+            Self::Records {
+                field: "monitorLabels",
+                operator,
+                ..
+            } => *operator != "HasNoneOf",
+            _ => false,
         }
     }
 
@@ -469,10 +467,8 @@ fn conditions_of(criteria: &Value) -> Option<(Vec<Condition<'_>>, bool)> {
     Some((conditions, needs_all))
 }
 
-/// Whether the incident or alert matches the criteria (`RuleCriteriaMatcher.matchesWithLegacy`,
-/// with the correlation `doesIncidentMatch` gives it: the conditions on monitor labels that
-/// say what must be there are about one and the same monitor; the ones that say what must not
-/// are about all of them).
+/// Whether the incident or alert matches the criteria. What they say of one monitor
+/// ([`Condition::is_of_one_monitor`]) must hold of one and the same.
 fn matches_criteria(criteria: &Value, subject: &RuleSubject) -> bool {
     let Some((conditions, needs_all)) = conditions_of(criteria) else {
         return false;
@@ -480,17 +476,12 @@ fn matches_criteria(criteria: &Value, subject: &RuleSubject) -> bool {
     if conditions.is_empty() {
         return true;
     }
-    let is_of_one_monitor = |condition: &Condition<'_>| {
-        subject.entity == RuleEntity::Incident
-            && condition.field() == "monitorLabels"
-            && !condition.is_negated()
-    };
     let of_monitor = |condition: &Condition<'_>, monitor: &SubjectMonitor| {
         condition_holds(condition, subject, std::slice::from_ref(monitor))
     };
     if !needs_all {
         return conditions.iter().any(|condition| {
-            if is_of_one_monitor(condition) {
+            if condition.is_of_one_monitor() {
                 subject
                     .monitors
                     .iter()
@@ -502,7 +493,7 @@ fn matches_criteria(criteria: &Value, subject: &RuleSubject) -> bool {
     }
     let (of_one_monitor, of_all): (Vec<_>, Vec<_>) = conditions
         .iter()
-        .partition(|condition| is_of_one_monitor(condition));
+        .partition(|condition| condition.is_of_one_monitor());
     if !of_all
         .iter()
         .all(|condition| condition_holds(condition, subject, &subject.monitors))
@@ -1623,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn conditions_on_monitor_labels_are_about_one_monitor() {
+    fn conditions_on_monitors_and_their_labels_are_about_one_monitor() {
         let subject = incident();
         let has = |label: u128| filter("monitorLabels", "HasAnyOf", json!([id(label).to_string()]));
         assert!(with_criteria("All", json!([has(21), has(22)])).matches(&subject));
@@ -1649,6 +1640,29 @@ mod tests {
         };
         assert!(!with_criteria("All", none(23)).matches(&subject));
         assert!(with_criteria("All", none(99)).matches(&subject));
+        // Which monitor it is, too: label 23 is on monitor 12 alone.
+        let names = |operator: &str, monitors: &[u128]| {
+            let ids: Vec<Uuid> = monitors.iter().map(|monitor| id(*monitor)).collect();
+            filter("monitors", operator, json!(ids))
+        };
+        for (named, expected) in [
+            (names("HasAnyOf", &[12]), true),
+            (names("HasAnyOf", &[11]), false),
+            (names("HasAllOf", &[11]), false),
+            // The incident has both, and one of its monitors has the label.
+            (names("HasAllOf", &[11, 12]), true),
+        ] {
+            let rule = with_criteria("All", json!([named, has(23)]));
+            assert_eq!(rule.matches(&subject), expected, "{named}");
+        }
+        for (monitor, expected) in [(12, true), (11, false)] {
+            let rule = RuleConditions {
+                monitor_ids: [id(monitor)].into(),
+                monitor_label_ids: [id(23)].into(),
+                ..RuleConditions::default()
+            };
+            assert_eq!(rule.matches(&subject), expected, "{monitor}");
+        }
     }
 
     #[test]

@@ -43,7 +43,9 @@ use crate::policy_runs::page_endings::ENDS_ONLY_BY_ANSWER_SQL;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::policy_runs::run_wait::{PagingHold, WaitsFor};
 use crate::rule_entries::{tell_policies_paged, RuleOccasion, RulesThatRan};
-use crate::rules::{load_state_definitions, AskedRecord, MonitorRuleInfo, RuleRecordKind};
+use crate::rules::{
+    load_state_definitions, AskedRecord, LegacyRuleFilter, MonitorRuleInfo, RuleRecordKind,
+};
 use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainClock, DomainError, ManualClock,
     NotificationDispatcher, OnCallRuleKind, OnCallRuleRecord, OnCallStore,
@@ -353,16 +355,8 @@ struct LoadedOnCallRule {
     page_as_observers: bool,
     when_to_page: String,
     ai_hold_time_in_minutes: Option<i32>,
-    criteria: Option<Value>,
-    title_pattern: Option<String>,
-    description_pattern: Option<String>,
-    monitor_name_pattern: Option<String>,
-    monitor_description_pattern: Option<String>,
     policy_ids: Vec<Uuid>,
-    severity_ids: HashSet<Uuid>,
-    label_ids: HashSet<Uuid>,
-    monitor_ids: HashSet<Uuid>,
-    monitor_label_ids: HashSet<Uuid>,
+    filter: LegacyRuleFilter,
 }
 
 impl LoadedOnCallRule {
