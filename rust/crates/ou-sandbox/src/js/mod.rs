@@ -4,8 +4,6 @@ pub mod ast;
 pub mod axios;
 pub mod builtins;
 mod clock;
-pub mod date;
-mod date_text;
 pub mod eval;
 pub mod heap;
 pub mod json;
@@ -21,8 +19,9 @@ mod regexp_tries;
 mod regexp_visits;
 mod regexp_walk;
 pub mod source;
-pub mod utf16;
 pub mod value;
+
+pub use ou_js_values::{date, utf16};
 
 use crate::error::SandboxError;
 use crate::host::HostRuntime;

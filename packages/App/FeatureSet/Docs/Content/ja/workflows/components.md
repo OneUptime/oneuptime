@@ -295,7 +295,7 @@ return {
 
 後続のブロックは、短いタイトルを `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}` として読みます。
 
-コードは、`args`、`console.log`（実行のログに書き込まれます）、HTTP リクエスト用の `axios`、`crypto`、`sleep` を備えたサンドボックスで実行されます。ファイルシステムもプロセスもなく、リクエストには API ブロックと同じアドレスのルールが適用されます。既定では 5 秒で、セルフホスト環境では `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` で変更できます。
+コードは、`args`、`console.log`（実行のログに書き込まれます）、HTTP リクエスト用の `axios`、`crypto`、`sleep` を備えたサンドボックスで実行されます。ファイルシステムもプロセスもなく、リクエストには API ブロックと同じアドレスのルールが適用されます。既定では 5 秒で、セルフホスト環境では `WORKFLOW_SCRIPT_TIMEOUT_IN_MS` で変更できます。言語そのものは、[意図的に省いているもの](/docs/monitor/custom-code-monitor#スクリプトで使えるモジュール)を除いて完全です。
 
 **成功** は返された **値** とともに発火し、**エラー** はコードが例外を投げたか時間切れになったときに、メッセージを **エラー** に入れて発火します。より重いスクリプトには、代わりに [Runbook](/docs/runbooks/index) を使ってください。
 

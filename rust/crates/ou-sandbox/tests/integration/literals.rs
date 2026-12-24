@@ -1,6 +1,7 @@
 //! String and template literals read their escapes as JavaScript does.
 //! Every expectation here is what Node read.
 
+use crate::words::without_place;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::json;
 
@@ -51,6 +52,10 @@ async fn a_malformed_escape_is_a_syntax_error_in_v8s_words() {
         (r"'\u{110000}'", "Undefined Unicode code-point"),
     ] {
         let result = run(&format!("return {literal};")).await;
-        assert_eq!(result.script_error.as_deref(), Some(message), "{literal}");
+        assert_eq!(
+            without_place(result.script_error.as_deref()),
+            Some(message),
+            "{literal}"
+        );
     }
 }

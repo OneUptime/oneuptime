@@ -97,8 +97,8 @@ async fn identity_and_aliasing_across_mutations_and_cycles() {
             "obj": { "count": 5, "extra": true },
             "s1": "hello world",
             "s2": "hello",
-            "arrJsonErr": "TypeError: Converting circular structure to JSON",
-            "objJsonErr": "TypeError: Converting circular structure to JSON",
+            "arrJsonErr": "TypeError: Converting circular structure to JSON\n    --> starting at object with constructor 'Array'\n    --- index 0 closes the circle",
+            "objJsonErr": "TypeError: Converting circular structure to JSON\n    --> starting at object with constructor 'Object'\n    --- property 'self' closes the circle",
             "cycSelf": true,
             "cycElem": true,
         })

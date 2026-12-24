@@ -43,6 +43,7 @@ async fn keeps_to_its_memory(
         async move { SandboxRunner::new().run_code(&code, options).await }
     };
     assert_eq!(run(little).await.script_error, None);
+    ou_testkit::forget_most_memory()?;
     let before = ou_testkit::most_memory_kb()?;
     let error = run(much).await.script_error.unwrap_or_default();
     let took = ou_testkit::most_memory_kb()? - before;

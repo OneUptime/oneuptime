@@ -117,7 +117,8 @@ async fn run(bridge: &Arc<AddingUp>, script: &str) -> Result<Value, String> {
 }
 
 /// A hundred answers of ten megabytes, asked for at once, take ten megabytes and not a thousand,
-/// whether they come as they are or packed into some ten kilobytes each.
+/// whether they come as they are or packed into some ten kilobytes each. One that is read before
+/// the others begin is the only one the script gets.
 #[tokio::test]
 async fn a_hundred_answers_at_once_are_counted_together_while_they_are_read() -> TestResult {
     let zeros = vec![0; MAX_HTTP_RESPONSE_BYTES];
@@ -139,7 +140,12 @@ async fn a_hundred_answers_at_once_are_counted_together_while_they_are_read() ->
         .await?;
         let told = told.as_array().ok_or("no answers")?;
         assert_eq!(told.len(), 100);
-        for words in told {
+        let taken = told
+            .iter()
+            .filter(|words| **words == json!("taken"))
+            .count();
+        assert!(taken <= 1, "{headers}: {taken} answers were taken");
+        for words in told.iter().filter(|words| **words != json!("taken")) {
             let words = words.as_str().unwrap_or_default();
             assert!(
                 words.starts_with("Remote response exceeded the allowed "),

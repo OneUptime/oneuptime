@@ -295,7 +295,7 @@ return {
 
 En senere blokk leser den korte tittelen som `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Koden kjører i en sandkasse med `args`, `console.log` (skrevet til kjøringens logg), `axios` for HTTP-forespørsler, `crypto` og `sleep`. Den har ikke noe filsystem og ingen prosess, og forespørslene dens følger de samme adressereglene som API-blokken. Den har 5 sekunder som standard; en selvhostet installasjon endrer det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Koden kjører i en sandkasse med `args`, `console.log` (skrevet til kjøringens logg), `axios` for HTTP-forespørsler, `crypto` og `sleep`. Den har ikke noe filsystem og ingen prosess, og forespørslene dens følger de samme adressereglene som API-blokken. Den har 5 sekunder som standard; en selvhostet installasjon endrer det med `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Selve språket er komplett, bortsett fra [det som med vilje er utelatt](/docs/monitor/custom-code-monitor#moduler-som-er-tilgjengelige-i-skriptet).
 
 **Suksess** utløses med den returnerte **Verdi**, og **Feil** når koden kaster en feil eller går tom for tid, med meldingen i **Feil**. For tyngre skript bruker du heller en [Runbook](/docs/runbooks/index).
 

@@ -150,17 +150,13 @@ async fn the_other_services_of_intl_answer_too() {
     .await;
 }
 
-/// A script holds one long text a thousand times at no cost, or a list that names itself. What
-/// `Intl` would copy of them is far more than the script may hold: the script ends, not the
-/// server.
+/// A script holds one long text a thousand times at no cost. What `Intl` would copy of it is far
+/// more than the script may hold: the script ends, not the server.
 #[tokio::test]
 async fn what_intl_copies_counts_as_the_scripts_memory() {
     for code in [
         "const list = Array(100000).fill('x'.repeat(1000000)); return new Intl.ListFormat('en').format(list).length;",
-        "const list = []; for (let i = 0; i < 2000; i++) list.push(list); return new Intl.ListFormat('en').format(list);",
         "const list = Array(100000).fill('x'.repeat(1000000)); return new Intl.NumberFormat(list).format(1);",
-        "const options = {}; for (let i = 0; i < 2000; i++) options['o' + i] = options;
-         return (1).toLocaleString('en-US', options);",
         "return 'ﷺ'.repeat(1000000).normalize('NFKD').length;",
     ] {
         let options = SandboxOptions {

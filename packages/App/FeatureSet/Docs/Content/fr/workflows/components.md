@@ -295,7 +295,7 @@ return {
 
 Un bloc suivant lit le titre court comme `{{local.components.javascript-1.returnValues.returnValue.shortTitle}}`.
 
-Le code s'exécute dans un bac à sable avec `args`, `console.log` (écrit dans le journal de l'exécution), `axios` pour les requêtes HTTP, `crypto` et `sleep`. Il n'a ni système de fichiers ni processus, et ses requêtes sont soumises aux mêmes règles d'adresses que le bloc API. Il dispose de 5 secondes par défaut ; une installation auto-hébergée modifie cette durée avec `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.
+Le code s'exécute dans un bac à sable avec `args`, `console.log` (écrit dans le journal de l'exécution), `axios` pour les requêtes HTTP, `crypto` et `sleep`. Il n'a ni système de fichiers ni processus, et ses requêtes sont soumises aux mêmes règles d'adresses que le bloc API. Il dispose de 5 secondes par défaut ; une installation auto-hébergée modifie cette durée avec `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`. Le langage lui-même est complet, à l'exception de [ce qui est volontairement absent](/docs/monitor/custom-code-monitor#modules-disponibles-dans-le-script).
 
 **Succès** se produit avec la **Valeur** renvoyée, et **Erreur** quand le code lève une exception ou manque de temps, avec le message dans **Erreur**. Pour des scripts plus lourds, utilisez plutôt un [Runbook](/docs/runbooks/index).
 

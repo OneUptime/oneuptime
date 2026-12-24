@@ -7,9 +7,9 @@ use crate::statement::{format_clickhouse_datetime, format_clickhouse_datetime64}
 use crate::wal::{IngestBuffer, WalRecord};
 use chrono::{DateTime, Duration, Utc};
 use ou_config::js::trim as js_trim;
-use ou_sandbox::js::date as js_date;
-use ou_sandbox::js::utf16::utf16_slice;
-use ou_sandbox::js::value::number_to_js_string;
+use ou_js_values::date as js_date;
+use ou_js_values::number::number_to_js_string;
+use ou_js_values::utf16::utf16_slice;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
