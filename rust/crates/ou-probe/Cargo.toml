@@ -23,6 +23,7 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+indexmap = { workspace = true, features = ["serde"] }
 md-5.workspace = true
 mongodb.workspace = true
 native-tls = { workspace = true, features = ["openssl"] }

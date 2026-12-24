@@ -1549,7 +1549,8 @@ async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
     assert_eq!(timings.tls_handshake_in_ms, None);
     assert!(timings.time_to_first_byte_in_ms.is_some());
 
-    // 2. Form Content-Type URL-encodes a JSON object body.
+    // 2. Form Content-Type URL-encodes a JSON object body: its fields in their order, a repeated
+    // one in its first place with its last value, and each value but a text as it is written.
     let mut form_headers = BTreeMap::new();
     form_headers.insert(
         "Content-Type".to_string(),
@@ -1560,7 +1561,9 @@ async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
         Method::POST,
         form_headers,
         ApiRequestBody::JsonText(
-            r#"{"grant_type":"client_credentials","scope":"read write"}"#.to_string(),
+            r#"{"scope":"read","grant_type":"client_credentials","7":12345678901234567890,
+                "rate":1.0,"none":null,"filter":{"b":[1],"a":"é"},"scope":"read write"}"#
+                .to_string(),
         ),
         loopback_allowlist_policy(),
     );
@@ -1568,7 +1571,11 @@ async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
     assert!(r2.is_online, "{}", r2.failure_cause);
     let b2 = r2.json().ok_or("missing body")?;
     assert_eq!(b2["contentType"], "application/x-www-form-urlencoded");
-    assert_eq!(b2["body"], "grant_type=client_credentials&scope=read+write");
+    assert_eq!(
+        b2["body"],
+        "scope=read+write&grant_type=client_credentials&7=12345678901234567890&rate=1.0&none=null\
+         &filter=%7B%22b%22%3A%5B1%5D%2C%22a%22%3A%22%C3%A9%22%7D"
+    );
 
     // 3. Text body sends byte-for-byte with text/plain;charset=UTF-8.
     let text_cfg = HttpMonitorRequestConfig::api(
