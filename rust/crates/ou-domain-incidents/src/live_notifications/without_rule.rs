@@ -9,7 +9,7 @@ use super::{
 use crate::on_their_way;
 use crate::paging_feed::text::{STEP_ERROR, STEP_NOTIFICATION_SENT, STEP_SKIPPED};
 use crate::readiness::who_turns_on;
-use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::escape::escape_html;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
@@ -27,6 +27,11 @@ const NO_RULES_MESSAGE: &str = "No notification rules found for this user. User 
 
 /// For how long nobody is told the same again.
 const TOLD_AGAIN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// For how long an email that is on its way keeps others from telling the same person the same:
+/// longer than any mail server is waited for. Should the server stop meanwhile, a page after that
+/// tells them.
+const TOLD_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 /// Whom this server told, for when there is no cache that all servers share, or it does not
 /// answer.
@@ -96,6 +101,19 @@ pub(super) enum Fallback {
     /// Nowhere: they verified no method on a channel that is on.
     NoMethod,
 }
+
+impl Fallback {
+    /// Which of the two things people are told of became of the page, for what remembers it.
+    const fn became(&self) -> &'static str {
+        match self {
+            Self::To(_) => SENT_ON,
+            Self::SwitchedOff | Self::NoMethod => REACHED_NOBODY,
+        }
+    }
+}
+
+const SENT_ON: &str = "sent-on";
+const REACHED_NOBODY: &str = "reached-nobody";
 
 /// A page that none of its person's rules can send, or that they chose not to get.
 #[derive(Debug, Clone)]
@@ -214,14 +232,15 @@ impl PageWithoutRule {
         );
     }
 
-    fn told_key(&self, whom: &str) -> String {
+    /// What remembers that somebody was told what `became` of such a page.
+    fn told_key(&self, became: &str, (role, reader): (&str, Uuid)) -> String {
         let why = match self.why {
             NoRuleSends::NoRule => "without-rule",
             NoRuleSends::ChannelsOff(_) => "channels-off",
             NoRuleSends::Unusable { .. } => "unusable-methods",
         };
         format!(
-            "on-call-page-{why}:{whom}:{}:{}:{}",
+            "on-call-page-{why}:{became}:{role}:{reader}:{}:{}:{}",
             self.project_id, self.user_id, self.noun
         )
     }
@@ -435,6 +454,18 @@ fn letter_to_person(
     }
 }
 
+/// Keeps in `told` for a day that somebody was told what `key` names, or that they were not.
+async fn remember(told: &dyn CacheBackend, key: &str, is_told: bool) {
+    let kept = if is_told {
+        told.set(key, "told".to_string(), TOLD_AGAIN_AFTER).await
+    } else {
+        told.delete(key).await
+    };
+    if let Err(error) = kept {
+        tracing::warn!(%error, "Could not note whether somebody was told of a page without a notification rule");
+    }
+}
+
 impl LiveNotificationDispatcher {
     /// Ends `page`, whose person chose not to get it, and says so in the log.
     pub(super) async fn note_opt_out(
@@ -523,8 +554,9 @@ impl LiveNotificationDispatcher {
     }
 
     /// Tells the owners of the page's policy, or the project's when it has none, and the person
-    /// what became of `page`, behind it. Each is told once in a day for each kind of record, and
-    /// nobody of a test: whoever sent that reads its result.
+    /// what became of `page`, behind it. For each kind of record, each of them is told once in a
+    /// day of a page that was sent on, and once of one that reached nobody, also when they read
+    /// before that the pages arrive. Nobody is told of a test: whoever sent that reads its result.
     fn tell_of_missing_rule(&self, page: PageWithoutRule, fallback: Fallback) {
         let Some(mail) = self.mail_service.clone().filter(|_| !page.is_test_page) else {
             return;
@@ -554,20 +586,23 @@ impl LiveNotificationDispatcher {
         paged: &Paged,
     ) -> Result<(), sqlx::Error> {
         let owners = self.owners(page.project_id, page.policy_id).await?;
-        let policy = self.policy(page).await?;
-        if !self.is_first_to_tell(&page.told_key("owners")).await {
+        if owners.is_empty() {
+            let key = page.told_key(fallback.became(), ("log", page.project_id));
+            if let Some(told) = self.claim(&key).await {
+                tracing::error!(
+                    project_id = %page.project_id,
+                    user_id = %page.user_id,
+                    "Neither the on-call policy nor the project has an owner to tell that somebody was paged without a notification rule"
+                );
+                remember(told, &key, true).await;
+            }
             return Ok(());
         }
-        if owners.is_empty() {
-            tracing::error!(
-                project_id = %page.project_id,
-                user_id = %page.user_id,
-                "Neither the on-call policy nor the project has an owner to tell that somebody was paged without a notification rule"
-            );
-        }
+        let policy = self.policy(page).await?;
         let letter = letter_to_owners(page, fallback, paged, policy);
         for (owner, email) in owners {
-            self.post(mail, page, owner, email, &letter).await;
+            self.tell(mail, (page, fallback), ("owner", owner), email, &letter)
+                .await;
         }
         Ok(())
     }
@@ -579,7 +614,7 @@ impl LiveNotificationDispatcher {
         fallback: &Fallback,
         paged: &Paged,
     ) {
-        if paged.email.is_empty() || !self.is_first_to_tell(&page.told_key("person")).await {
+        if paged.email.is_empty() {
             return;
         }
         let rules = format!("user-settings/on-call-rules{}", page.tab);
@@ -589,8 +624,31 @@ impl LiveNotificationDispatcher {
             &paged.project,
             &self.dashboard_link(page, &rules),
         );
-        self.post(mail, page, page.user_id, paged.email.clone(), &letter)
+        let (person, email) = (("person", page.user_id), paged.email.clone());
+        self.tell(mail, (page, fallback), person, email, &letter)
             .await;
+    }
+
+    /// Emails `letter` to `reader`, who has `email`, unless they were told the same in the last
+    /// day. One that could not be sent told them nothing: the next page tries again.
+    async fn tell(
+        &self,
+        mail: &MailService,
+        (page, fallback): (&PageWithoutRule, &Fallback),
+        reader: (&str, Uuid),
+        email: String,
+        letter: &Letter,
+    ) {
+        let key = page.told_key(fallback.became(), reader);
+        let Some(told) = self.claim(&key).await else {
+            return;
+        };
+        let is_sent = self.post(mail, page, reader.1, email, letter).await;
+        remember(told, &key, is_sent).await;
+        if is_sent && matches!(fallback, Fallback::To(_)) {
+            // They read now that the pages arrive, so the next one that does not is news.
+            remember(told, &page.told_key(REACHED_NOBODY, reader), false).await;
+        }
     }
 
     fn dashboard_link(&self, page: &PageWithoutRule, path: &str) -> String {
@@ -689,23 +747,28 @@ impl LiveNotificationDispatcher {
         .await
     }
 
-    /// Whether nobody was told what `key` names in the last day, on any server.
-    async fn is_first_to_tell(&self, key: &str) -> bool {
-        let told = || "1".to_string();
+    /// Where to [`remember`] that somebody is told what `key` names. `None` when they were in the
+    /// last day, or are being told, on any server.
+    async fn claim(&self, key: &str) -> Option<&dyn CacheBackend> {
+        let being_told = || "being told".to_string();
         let shared = self.cache.as_deref().and_then(|cache| cache.as_valkey());
         if let Some(valkey) = shared {
-            match valkey.set_if_absent(key, told(), TOLD_AGAIN_AFTER).await {
-                Ok(is_first) => return is_first,
+            match valkey.set_if_absent(key, being_told(), TOLD_WITHIN).await {
+                Ok(is_first) => return is_first.then_some(valkey as &dyn CacheBackend),
                 Err(error) => {
                     tracing::warn!(%error, "Could not read whether people were told of a page without a notification rule today");
                 }
             }
         }
-        let here = TOLD_HERE.set_if_absent(key, told(), TOLD_AGAIN_AFTER);
-        here.await.unwrap_or(true)
+        let here: &LocalCacheBackend = &TOLD_HERE;
+        let is_first = here.set_if_absent(key, being_told(), TOLD_WITHIN).await;
+        is_first
+            .unwrap_or(true)
+            .then_some(here as &dyn CacheBackend)
     }
 
-    /// Sends `letter`. Somebody it does not reach keeps nobody else from getting theirs.
+    /// Sends `letter`, and says whether it went out. Somebody it does not reach keeps nobody else
+    /// from getting theirs.
     async fn post(
         &self,
         mail: &MailService,
@@ -713,7 +776,7 @@ impl LiveNotificationDispatcher {
         user_id: Uuid,
         email: String,
         letter: &Letter,
-    ) {
+    ) -> bool {
         let vars = Map::from_iter([
             ("subject".to_string(), json!(letter.subject)),
             ("message".to_string(), json!(letter.message)),
@@ -737,7 +800,8 @@ impl LiveNotificationDispatcher {
             },
             ..EmailSendOptions::default()
         };
-        if let Err(error) = mail.send(&outgoing, &options).await {
+        let sent = mail.send(&outgoing, &options).await;
+        if let Err(error) = &sent {
             tracing::error!(
                 project_id = %page.project_id,
                 %user_id,
@@ -745,5 +809,6 @@ impl LiveNotificationDispatcher {
                 "Could not email somebody that a page had no notification rule"
             );
         }
+        sent.is_ok()
     }
 }
