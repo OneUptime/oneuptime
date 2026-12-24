@@ -34,6 +34,7 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{attach_permission_hash_headers, AuthResolver, PgAuthResolver};
 use ou_cache::CacheBackend;
 use ou_config::{AppConfig, EnvSource, FeatureSet};
+use ou_db_ch::ClickHouseClient;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{McpApiClient, McpApiResponse, PgMcpAuditStore};
@@ -53,7 +54,7 @@ use tower::ServiceExt;
 
 use crate::assets::VendorAssets;
 use crate::boot::BootStep;
-use crate::database::AppDatabase;
+use crate::database::{AppDatabase, MetricsBehind};
 use crate::datastores::Datastores;
 use crate::edition::Edition;
 use crate::enterprise::EnterpriseContext;
@@ -166,6 +167,37 @@ struct BackgroundHandles {
     /// The raised log levels' refresh, every 10 seconds: stopped as the server
     /// stops, since it has nothing to finish.
     log_level_refresh: Option<JoinHandle<()>>,
+    /// What is written to ClickHouse behind the requests and checks that made it.
+    written_behind: Option<WrittenBehind>,
+}
+
+/// What this process writes to ClickHouse behind whoever made it, and finishes before it stops.
+#[derive(Debug, Clone)]
+struct WrittenBehind {
+    /// The rows of monitors' logs and metrics.
+    clickhouse: ClickHouseClient,
+    /// The metrics of incidents, alerts and scheduled maintenance.
+    metrics: Option<MetricsBehind>,
+}
+
+impl WrittenBehind {
+    /// Writes what is left within `budget`, and says what ClickHouse did not take.
+    async fn finish(&self, budget: Duration) {
+        let finished = tokio::time::timeout(budget, async {
+            // What a last incident changed is still being written when the last check is judged.
+            if let Some(metrics) = &self.metrics {
+                metrics.finish().await;
+            }
+            self.clickhouse.finish_behind().await;
+        });
+        if finished.await.is_err() {
+            tracing::warn!(
+                bytes = self.clickhouse.bytes_behind(),
+                records = self.metrics.as_ref().map_or(0, MetricsBehind::waiting),
+                "graceful shutdown: ClickHouse did not take the last monitor logs and metrics within budget, and they are lost"
+            );
+        }
+    }
 }
 
 impl Drop for BackgroundHandles {
@@ -329,7 +361,12 @@ impl Composition {
                 let refresh = tokio::spawn(
                     Arc::clone(&controller).refresh_every(Some(self.datastores.cache_backend())),
                 );
-                self.started.background.lock().await.log_level_refresh = Some(refresh);
+                let mut background = self.started.background.lock().await;
+                background.log_level_refresh = Some(refresh);
+                background.written_behind = Some(WrittenBehind {
+                    clickhouse: self.datastores.clickhouse.clone(),
+                    metrics: self.database.metrics_behind(),
+                });
                 controller
             })
             .await;
@@ -866,7 +903,7 @@ async fn drain_handles(
     budget: Duration,
 ) -> BackgroundDrainReport {
     let mut report = BackgroundDrainReport::default();
-    let (worker_driver, otlp_shutdown, otlp_tasks) = {
+    let (worker_driver, otlp_shutdown, otlp_tasks, written_behind) = {
         let mut bg = background.lock().await;
         if let Some(refresh) = bg.log_level_refresh.take() {
             refresh.abort();
@@ -875,6 +912,7 @@ async fn drain_handles(
             bg.worker_driver.take(),
             bg.otlp_shutdown.take(),
             std::mem::take(&mut bg.otlp_tasks),
+            bg.written_behind.take(),
         )
     };
     let shutdown_budget = GracefulShutdownBudget::start(budget);
@@ -994,6 +1032,12 @@ async fn drain_handles(
         .is_err()
     {
         tracing::warn!("graceful shutdown: the SMPP sessions did not unbind within budget");
+    }
+
+    // The monitors' last logs and metrics (`MonitorLogUtil`, `MonitorMetricBuffer`), and the
+    // incidents'. Last, since with ClickHouse away this takes all the time that is left.
+    if let Some(behind) = written_behind {
+        behind.finish(shutdown_budget.remaining()).await;
     }
 
     report

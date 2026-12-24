@@ -491,3 +491,44 @@ async fn drain_handles_and_routes_handle_worker_and_otlp_success_errors_and_time
     assert!(rep_to.workers_awaited && !rep_to.workers_finished);
     assert!(rep_to.otlp_awaited && !rep_to.otlp_finished);
 }
+
+/// #17211: the rows of monitors' logs and metrics are written behind the checks, so what waits as
+/// the server stops has to be written before it does.
+#[tokio::test]
+async fn what_is_written_behind_is_written_before_the_server_stops(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    crate::test_logged();
+    let (_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["MonitorLogV4"]).await?);
+    let handles = |clickhouse: &ClickHouseClient| {
+        let mut handles = BackgroundHandles::default();
+        handles.written_behind = Some(WrittenBehind {
+            clickhouse: clickhouse.clone(),
+            metrics: None,
+        });
+        Mutex::new(handles)
+    };
+    let row = serde_json::to_vec(&json!({ "projectId": "p", "monitorId": "m", "logBody": "{}" }))?;
+    let clickhouse = clickhouse.writing_behind();
+    clickhouse
+        .insert_behind("MonitorLogV4", row.clone())
+        .await?;
+    drain_handles(&handles(&clickhouse), Duration::from_secs(30)).await;
+    let rows = clickhouse
+        .execute("SELECT count() FROM MonitorLogV4 WHERE monitorId = 'm'")
+        .await?;
+    assert_eq!(rows.trim(), "1");
+    assert_eq!(clickhouse.bytes_behind(), 0);
+
+    // A ClickHouse that takes connections and never answers does not keep the server from
+    // stopping.
+    let hangs = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", hangs.local_addr()?);
+    let client = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(url))?.writing_behind();
+    client.insert_behind("MonitorLogV4", row).await?;
+    let started = std::time::Instant::now();
+    drain_handles(&handles(&client), Duration::from_millis(200)).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(client.bytes_behind() > 0);
+    Ok(())
+}

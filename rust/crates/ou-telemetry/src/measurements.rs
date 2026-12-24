@@ -13,7 +13,7 @@
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use chrono::{DateTime, Utc};
 use ou_db_ch::mutable_metric::{replace_entity_mutable_metrics, MutableMetricPoint};
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_db_pg::PgService;
 use ou_model_hooks::state_order::{
     reached_built_in, state_list_of_table, StateListDefinition, StateListRow,
@@ -503,9 +503,18 @@ impl States {
     }
 }
 
+/// What [`recompute`] did.
+#[derive(Debug, Default)]
+pub struct Recomputed {
+    /// How many values it kept.
+    pub values: u64,
+    /// Why ClickHouse did not take the metrics of some of them.
+    pub unwritten: Option<ClickHouseError>,
+}
+
 /// Works out every measurement of the project for the records `ids` of it, keeps the values and
 /// replaces their metrics (`recomputeFor<Record>`). Metrics that cannot be written cost the
-/// charts, not the values: that is logged. Returns how many values it kept.
+/// charts, not the values: that is logged, and in what is returned.
 pub async fn recompute(
     service: &PgService,
     pool: &PgPool,
@@ -513,10 +522,10 @@ pub async fn recompute(
     record: MeasuredRecord,
     project: Uuid,
     ids: &[Uuid],
-) -> Result<u64, sqlx::Error> {
+) -> Result<Recomputed, sqlx::Error> {
     let definitions = definitions(pool, record, project).await?;
     if definitions.is_empty() || ids.is_empty() {
-        return Ok(0);
+        return Ok(Recomputed::default());
     }
     let records = records(pool, record, project, ids).await?;
     let outcomes: Vec<(&Measured, Vec<Outcome>)> = records
@@ -526,7 +535,10 @@ pub async fn recompute(
             (measured, definitions.iter().map(of).collect())
         })
         .collect();
-    let kept = keep(pool, record, project, &definitions, &outcomes).await?;
+    let mut recomputed = Recomputed {
+        values: keep(pool, record, project, &definitions, &outcomes).await?,
+        unwritten: None,
+    };
     if let Some(clickhouse) = clickhouse {
         let names: BTreeSet<&str> = definitions
             .iter()
@@ -560,6 +572,7 @@ pub async fn recompute(
                         record.table(),
                         measured.id
                     );
+                    recomputed.unwritten = Some(error);
                 }
             }
             let recorded: Vec<MetricTypeEntry> = definitions
@@ -576,7 +589,7 @@ pub async fn recompute(
             index_metric_name_service_name_map(pool, service, None, &project_id, &recorded).await;
         }
     }
-    Ok(kept)
+    Ok(recomputed)
 }
 
 impl Definition {

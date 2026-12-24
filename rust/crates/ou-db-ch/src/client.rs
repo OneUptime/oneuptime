@@ -3,6 +3,7 @@
 //! gzip-compressed `JSONEachRow` batch inserts, WAL flushing, lightweight/mutation
 //! row deletion, schema verification, and idempotent data migrations.
 
+mod behind;
 mod deserializer;
 #[cfg(test)]
 mod tests;
@@ -694,6 +695,8 @@ pub struct ClickHouseClient {
     // Optional callback notified once ClickHouse accepts a `JSONEachRow` batch (used for
     // per-project activation milestones, `TelemetryMilestones.ts`, #14805).
     pub(super) insert_observer: Arc<OnceLock<ClickHouseInsertObserver>>,
+    // The rows kept to be written behind whoever made them, if this client does so.
+    behind: Option<Arc<behind::RowsBehind>>,
 }
 
 impl std::fmt::Debug for ClickHouseClient {
@@ -779,6 +782,7 @@ impl ClickHouseClient {
             insert_turns: Arc::new(Semaphore::new(ingest_max_open)),
             writer: None,
             insert_observer: Arc::new(OnceLock::new()),
+            behind: None,
         })
     }
 

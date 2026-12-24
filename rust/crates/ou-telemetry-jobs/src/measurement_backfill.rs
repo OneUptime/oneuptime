@@ -157,7 +157,8 @@ impl Walk {
                     self.project,
                     &fresh,
                 )
-                .await?;
+                .await?
+                .values;
                 worked_out.extend(fresh.iter().map(|id| (record.table(), *id)));
             }
             cursor = page.last().copied().or(cursor);

@@ -293,6 +293,13 @@ pub(crate) fn split_ndjson_bytes(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((join_lines(&lines[..mid]), join_lines(&lines[mid..])))
 }
 
+/// The parts ClickHouse took of a payload, and those it refused for good.
+#[derive(Debug, Default)]
+pub(super) struct InsertedParts {
+    pub(super) flushed: usize,
+    pub(super) refused: usize,
+}
+
 pub(super) enum RecordDelivery {
     Flushed,
     DeadLettered {
@@ -333,27 +340,28 @@ impl ClickHouseClient {
         }
     }
 
-    pub(super) async fn deliver_wal_record(
+    /// Inserts `payload`, rows of `table`, telling `on_flushed` of each part ClickHouse takes.
+    /// Rows it refuses for good are looked for by halves, so that the others are not lost with
+    /// them, and told to `on_refused`. The error comes with the rows that are left when
+    /// ClickHouse does not take them for now.
+    pub(super) async fn insert_in_parts(
         &self,
-        wal: &LocalDiskWal,
-        record: WalRecord,
+        table: &str,
+        payload: Vec<u8>,
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
-    ) -> Result<RecordDelivery, (WalRecord, ClickHouseError)> {
+        on_refused: &(dyn Fn(Vec<u8>, &ClickHouseError) + Send + Sync),
+    ) -> Result<InsertedParts, (Vec<u8>, ClickHouseError)> {
         const MAX_SPLITS_PER_RECORD: usize = 64;
 
-        let table = record.table;
-        let mut pending_chunks = VecDeque::new();
-        pending_chunks.push_back(record.payload);
-
-        let mut flushed_chunks = 0usize;
-        let mut dead_lettered = 0usize;
+        let mut pending_chunks = VecDeque::from([payload]);
+        let mut parts = InsertedParts::default();
         let mut splits_performed = 0usize;
 
         while let Some(chunk) = pending_chunks.pop_front() {
-            match self.insert_wal_chunk(&table, &chunk).await {
+            match self.insert_wal_chunk(table, &chunk).await {
                 Ok(()) => {
-                    on_flushed(&table, &chunk);
-                    flushed_chunks += 1;
+                    on_flushed(table, &chunk);
+                    parts.flushed += 1;
                 }
                 Err(err) if is_permanent_clickhouse_insert_error(&err) => {
                     let can_split = !is_table_level_clickhouse_error(&err)
@@ -366,57 +374,64 @@ impl ClickHouseClient {
                         pending_chunks.push_front(left);
                         continue;
                     }
-
-                    let reason = err.to_string();
-                    let poison = WalRecord {
-                        table: table.clone(),
-                        payload: chunk,
-                    };
-                    match wal.dead_letter_record(&poison, &reason) {
-                        Ok(dlq_path) => {
-                            tracing::error!(
-                                table = %poison.table,
-                                payload_bytes = poison.payload.len(),
-                                dead_letter_path = %dlq_path.display(),
-                                error = %reason,
-                                "ClickHouse permanently rejected telemetry WAL record; moved to dead-letter log and continuing WAL drain"
-                            );
-                        }
-                        Err(dlq_err) => {
-                            tracing::error!(
-                                table = %poison.table,
-                                payload_bytes = poison.payload.len(),
-                                error = %reason,
-                                dead_letter_error = %dlq_err,
-                                "ClickHouse permanently rejected telemetry WAL record and dead-letter write failed; skipping poison record"
-                            );
-                        }
-                    }
-                    dead_lettered += 1;
+                    on_refused(chunk, &err);
+                    parts.refused += 1;
                 }
                 Err(err) => {
                     let mut unsent_payload = chunk;
                     while let Some(rest) = pending_chunks.pop_front() {
                         unsent_payload.extend_from_slice(&rest);
                     }
-                    return Err((
-                        WalRecord {
-                            table,
-                            payload: unsent_payload,
-                        },
-                        err,
-                    ));
+                    return Err((unsent_payload, err));
                 }
             }
         }
+        Ok(parts)
+    }
 
-        if dead_lettered == 0 {
-            Ok(RecordDelivery::Flushed)
-        } else {
-            Ok(RecordDelivery::DeadLettered {
-                flushed_chunks,
-                dead_lettered,
-            })
+    pub(super) async fn deliver_wal_record(
+        &self,
+        wal: &LocalDiskWal,
+        record: WalRecord,
+        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
+    ) -> Result<RecordDelivery, (WalRecord, ClickHouseError)> {
+        let WalRecord { table, payload } = record;
+        let dead_letter = |payload: Vec<u8>, reason: &ClickHouseError| {
+            let poison = WalRecord {
+                table: table.clone(),
+                payload,
+            };
+            match wal.dead_letter_record(&poison, &reason.to_string()) {
+                Ok(dlq_path) => {
+                    tracing::error!(
+                        table = %poison.table,
+                        payload_bytes = poison.payload.len(),
+                        dead_letter_path = %dlq_path.display(),
+                        error = %reason,
+                        "ClickHouse permanently rejected telemetry WAL record; moved to dead-letter log and continuing WAL drain"
+                    );
+                }
+                Err(dlq_err) => {
+                    tracing::error!(
+                        table = %poison.table,
+                        payload_bytes = poison.payload.len(),
+                        error = %reason,
+                        dead_letter_error = %dlq_err,
+                        "ClickHouse permanently rejected telemetry WAL record and dead-letter write failed; skipping poison record"
+                    );
+                }
+            }
+        };
+        let delivered = self
+            .insert_in_parts(&table, payload, on_flushed, &dead_letter)
+            .await;
+        match delivered {
+            Ok(InsertedParts { refused: 0, .. }) => Ok(RecordDelivery::Flushed),
+            Ok(InsertedParts { flushed, refused }) => Ok(RecordDelivery::DeadLettered {
+                flushed_chunks: flushed,
+                dead_lettered: refused,
+            }),
+            Err((payload, err)) => Err((WalRecord { table, payload }, err)),
         }
     }
 

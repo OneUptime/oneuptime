@@ -26,6 +26,7 @@ use ou_cache::{
 };
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
@@ -1880,6 +1881,48 @@ async fn a_result_is_judged_and_its_incident_opened_while_valkey_is_away() -> Te
         current_status(&store, monitor_id).await?,
         seeded.offline_status_id.to_string()
     );
+    Ok(())
+}
+
+/// #17211: each result waited for its log row and its metrics to be written, with its monitor
+/// held, for as long as ClickHouse hung.
+#[tokio::test]
+async fn a_result_is_judged_and_its_incident_opened_while_clickhouse_hangs() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    // Takes connections, and never says a word.
+    let hangs = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", hangs.local_addr()?);
+    let clickhouse = ClickHouseClient::new(ClickHouseConfig::new(url))?.writing_behind();
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let evaluator = evaluator.with_clickhouse(clickhouse.clone());
+    let says_down = json!([{
+        "checkOn": "Request Body",
+        "filterType": "Contains",
+        "value": "down",
+    }]);
+    let steps = single_criteria_steps("step-hangs", "criteria-hangs", &seeded, says_down, None);
+    let monitor_id =
+        seed_monitor(&pool, &store, &seeded, INCOMING_REQUEST, steps, None, false).await?;
+    let now = Utc::now();
+    let request = json!({
+        "monitorId": monitor_id,
+        "incomingRequestReceivedAt": now.to_rfc3339(),
+        "requestBody": { "state": "down" },
+    });
+
+    let judged = evaluator.evaluate_incoming_request(&request, None, now);
+    let judged = tokio::time::timeout(Duration::from_secs(10), judged).await??;
+    assert_eq!(judged.incidents_opened.len(), 1);
+    assert_eq!(
+        current_status(&store, monitor_id).await?,
+        seeded.offline_status_id.to_string()
+    );
+    // Its log row waits for ClickHouse, and nobody for the row.
+    assert!(clickhouse.bytes_behind() > 0);
     Ok(())
 }
 

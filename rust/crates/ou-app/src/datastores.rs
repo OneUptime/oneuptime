@@ -400,7 +400,9 @@ impl Datastores {
         for warning in ou_db_ch::configure_query_guardrail_tiers(env) {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
-        let clickhouse = clickhouse_client_with_env(&settings.clickhouse, env)?;
+        // The rows nobody waits for are written behind whoever makes them, so that no monitor
+        // waits for ClickHouse to be judged (#17211). `drain_background_tasks` writes the last.
+        let clickhouse = clickhouse_client_with_env(&settings.clickhouse, env)?.writing_behind();
         let (cache, local_cache) = match CacheMode::from_env(env)
             .map_err(|error| AppError::Datastore(format!("Valkey: {error}")))?
         {
