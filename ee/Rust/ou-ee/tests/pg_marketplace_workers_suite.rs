@@ -1,7 +1,7 @@
 //! Comprehensive PostgreSQL, ClickHouse, Valkey & HTTP tests for:
 //! - `pg_marketplace` (`GlobalConfig`, `MarketplaceSubscription`, `MarketplaceUsageReport`,
 //!   `MarketplaceCharge`, `VercelMarketplaceInstallation`, webhooks, claims, Vercel Provider API v1)
-//! - `workers` (all 22 Enterprise worker jobs + unknown-job guard)
+//! - `workers` (all 23 Enterprise worker jobs + unknown-job guard)
 //! - `OneUptimeEnterprise::product_branding` with an active white-label license.
 
 #[path = "support/clickhouse.rs"]
@@ -966,8 +966,8 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     ));
     let gov_store = Arc::new(PgGovernanceStore::new(pool.clone(), ch.clone(), cache_opt));
 
-    // 1. Run all 22 Enterprise jobs with BILLING_ENABLED=false (self-hosted):
-    //    the 7 Cloud-only LicenseServer/Marketplace/Billing jobs must skip without touching DB/Stripe!
+    // 1. Run all 23 Enterprise jobs with BILLING_ENABLED=false (self-hosted):
+    //    the 8 Cloud-only LicenseServer/Marketplace/Billing jobs must skip without touching DB/Stripe!
     let trial_expired_project = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" (
@@ -1006,6 +1006,7 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
         "Marketplace:VercelBilling",
         "PaymentProvider:CheckSubscriptionStatus",
         "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
+        "PaymentProvider:SettleBalanceRecharges",
         "PaymentProvider:UpdateTeamMembersIfNull",
     ];
     // What ends a project's subscriptions is always told of them: here there are none.

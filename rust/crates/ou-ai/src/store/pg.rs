@@ -12,7 +12,7 @@ use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, PostgresErrorTransla
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::{
@@ -60,7 +60,26 @@ const PROJECT_BILLING_DETAILS: &str = r#"SELECT "name", "paymentProviderCustomer
 const DEDUCT_AI_BALANCE: &str = r#"UPDATE "Project" SET "aiCurrentBalanceInUSDCents" = "aiCurrentBalanceInUSDCents" - $1, "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $2"#;
 
 /// `atomicAddToColumnsByIdWithoutHooks`, as `AIBillingService.chargeAndCredit` asks it.
-const CREDIT_AI_BALANCE: &str = r#"UPDATE "Project" SET "aiCurrentBalanceInUSDCents" = COALESCE("aiCurrentBalanceInUSDCents", 0) + $1, "failedAiBalanceChargeNotificationSentToOwners" = $2, "lowAiBalanceNotificationSentToOwners" = $3, "notEnabledAiNotificationSentToOwners" = $4, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $5"#;
+const CREDIT_AI_BALANCE: &str = r#"UPDATE "Project" SET "aiCurrentBalanceInUSDCents" = COALESCE("aiCurrentBalanceInUSDCents", 0) + $1, "failedAiBalanceChargeNotificationSentToOwners" = $2, "lowAiBalanceNotificationSentToOwners" = $3, "notEnabledAiNotificationSentToOwners" = $4, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $5 RETURNING "aiCurrentBalanceInUSDCents"::bigint"#;
+
+/// Adds `amount_in_usd_cents` to the project's AI credits on `connection`, whatever they are now,
+/// and lets the owners be told again when they run low; the credits afterwards, `None` without
+/// the project. A payment provider that adds what it charged does it with this, in the
+/// transaction that says the recharge is added.
+pub async fn add_ai_credits(
+    connection: &mut PgConnection,
+    project_id: Uuid,
+    amount_in_usd_cents: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(CREDIT_AI_BALANCE)
+        .bind(amount_in_usd_cents)
+        .bind(false)
+        .bind(false)
+        .bind(false)
+        .bind(project_id)
+        .fetch_optional(connection)
+        .await
+}
 
 /// Atomic single-winner claim for `lowAiBalanceNotificationSentToOwners`
 /// (`ProjectService.claimAiCreditsUsedUpNotice`).
@@ -206,16 +225,11 @@ impl ProjectAiStore for PgAiStore {
         project_id: Uuid,
         amount_in_usd_cents: i64,
     ) -> Result<(), DbError> {
-        sqlx::query(CREDIT_AI_BALANCE)
-            .bind(amount_in_usd_cents)
-            .bind(false)
-            .bind(false)
-            .bind(false)
-            .bind(project_id)
-            .execute(&self.pool)
-            .await
-            .map_err(failed("Project"))?;
-        Ok(())
+        let add = async {
+            let mut connection = self.pool.acquire().await?;
+            add_ai_credits(&mut connection, project_id, amount_in_usd_cents).await
+        };
+        add.await.map(drop).map_err(failed("Project"))
     }
 
     async fn claim_ai_credits_used_up_notice(&self, project_id: Uuid) -> Result<bool, DbError> {
