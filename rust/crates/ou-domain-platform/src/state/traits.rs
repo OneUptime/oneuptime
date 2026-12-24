@@ -241,6 +241,33 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         self.upsert_subscriber(subscriber.record).await
     }
 
+    /// Confirms the subscription that waits with `code`, in a single statement: whether this
+    /// call did it.
+    async fn confirm_subscriber(&self, subscriber_id: &str, code: &str) -> StoreResult<bool> {
+        let Some(mut sub) = self.get_subscriber_full(subscriber_id).await? else {
+            return Ok(false);
+        };
+        if sub.record.is_confirmed || sub.subscription_confirmation_token.as_deref() != Some(code) {
+            return Ok(false);
+        }
+        sub.record.is_confirmed = true;
+        self.upsert_subscriber_full(sub).await?;
+        Ok(true)
+    }
+
+    /// Takes `code` away from the subscription that waits with it: nothing confirms it any more.
+    async fn give_up_confirmation_code(&self, subscriber_id: &str, code: &str) -> StoreResult<()> {
+        let Some(mut sub) = self.get_subscriber_full(subscriber_id).await? else {
+            return Ok(());
+        };
+        if !sub.record.is_confirmed && sub.subscription_confirmation_token.as_deref() == Some(code)
+        {
+            sub.subscription_confirmation_token = None;
+            self.upsert_subscriber_full(sub).await?;
+        }
+        Ok(())
+    }
+
     /// Soft-deletes a replaced subscriber row (`deletedAt = now()`).
     async fn soft_delete_subscriber(&self, _subscriber_id: &str) -> StoreResult<()> {
         Ok(())
