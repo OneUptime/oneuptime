@@ -3,8 +3,8 @@
 //!
 //! - The AWS Firehose ingest (`ou-ingest`) notes, for each datapoint of a key metric a resource's
 //!   readings keep, the minute's summary (`count`, `sum`, `min`, `max`), merged once per minute
-//!   into its five-minute period (`CLOUD_STREAM_READINGS_PERIOD_MS`) in Valkey, plus each account
-//!   and Region's newest minute of *any* metric.
+//!   into its five-minute period (`CLOUD_STREAM_READINGS_PERIOD_MS`) in the server's cache, its
+//!   Valkey or its own, plus each account and Region's newest minute of *any* metric.
 //! - The AWS connection read (`ou-domain-core`) loads the settled five-minute periods
 //!   (`CLOUD_STREAM_READINGS_SETTLE_MS` after period end), computes each metric's read statistic
 //!   (`Average`, `Sum`, `Maximum`, `Minimum`, `SampleCount`), and leaves those health/headline
@@ -14,12 +14,10 @@
 use crate::aws_catalog::{key_metric_of_stored_name, DEFAULT_PERIOD_SECONDS};
 use crate::cloud_health_catalog::{is_reading_key_of_type, reading_key};
 use crate::discovery::cloud_monitored::MonitoredResource;
-use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
-use fred::clients::Client;
-use fred::interfaces::{ClientLike, LuaInterface};
-use fred::types::{ClusterHash, CustomCommand};
-use parking_lot::Mutex;
+use ou_cache::{
+    CacheBackend, CacheError, CacheScript, CacheStructures, OwnKeys, ScriptAnswer, ScriptInput,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -33,7 +31,7 @@ pub const CLOUD_STREAM_READINGS_SETTLE_MS: i64 = 5 * 60 * 1000;
 /// its readings to the stream (`CLOUD_STREAM_READINGS_FRESH_MS`).
 pub const CLOUD_STREAM_READINGS_FRESH_MS: i64 = 10 * 60 * 1000;
 
-/// How long a period's readings are kept in Valkey (`CLOUD_STREAM_READINGS_TTL_SECONDS`).
+/// How long a period's readings are kept (`CLOUD_STREAM_READINGS_TTL_SECONDS`).
 pub const CLOUD_STREAM_READINGS_TTL_SECONDS: i64 = 40 * 60;
 
 /// The periods a read looks through, the newest first (`CLOUD_STREAM_READINGS_LOOKBACK_MS`).
@@ -42,15 +40,17 @@ pub const CLOUD_STREAM_READINGS_LOOKBACK_MS: i64 = 30 * 60 * 1000;
 /// Minutes of one five-minute period.
 const MINUTES_PER_PERIOD: usize = 5;
 
-/// Valkey key namespace matching Node's `CloudStreamReadings.ts`.
+/// The namespace of the keys, Node's (`CloudStreamReadings.ts`).
 const NAMESPACE: &str = "cloud-stream-readings";
 
-/// Maximum fields merged per Lua call (`MAX_FIELDS_PER_MERGE`).
+/// How many fields are merged in one step (`MAX_FIELDS_PER_MERGE`).
 const MAX_FIELDS_PER_MERGE: usize = 1000;
 
-/// Exact Lua script merging a batch of one-minute summaries into a five-minute period hash
-/// (`CLOUD_STREAM_READINGS_MERGE_SCRIPT`). Each minute slot (`1..=5`) is merged at most once.
-pub const CLOUD_STREAM_READINGS_MERGE_SCRIPT: &str = r#"for i = 2, #ARGV, 6 do
+/// Merges a batch of one-minute summaries into the period `KEYS[1]`, each of its five minutes at
+/// most once, and lets it expire `ARGV[1]` seconds after (`CLOUD_STREAM_READINGS_MERGE_SCRIPT`).
+/// Of each summary: its field, which minute of the period it is, its count, sum, min and max.
+static MERGE: CacheScript = CacheScript::new(
+    r#"for i = 2, #ARGV, 6 do
   local field = ARGV[i]
   local minute = tonumber(ARGV[i + 1])
   local count = tonumber(ARGV[i + 2])
@@ -74,18 +74,52 @@ pub const CLOUD_STREAM_READINGS_MERGE_SCRIPT: &str = r#"for i = 2, #ARGV, 6 do
   end
 end
 redis.call('EXPIRE', KEYS[1], ARGV[1])
-return 1"#;
+return 1"#,
+    merge,
+);
 
-/// Exact Lua script keeping each account and Region's newest minute (`CLOUD_STREAM_READINGS_NEWEST_SCRIPT`):
-/// a late or duplicate delivery never moves it back.
-pub const CLOUD_STREAM_READINGS_NEWEST_SCRIPT: &str = r#"for i = 2, #ARGV, 2 do
+/// Keeps each account and Region's newest minute in `KEYS[1]`, which expires `ARGV[1]` seconds
+/// after: a late or duplicate delivery never moves it back (`CLOUD_STREAM_READINGS_NEWEST_SCRIPT`).
+static NEWEST: CacheScript = CacheScript::new(
+    r#"for i = 2, #ARGV, 2 do
   local stored = redis.call('HGET', KEYS[1], ARGV[i])
   if not stored or tonumber(ARGV[i + 1]) > tonumber(stored) then
     redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
   end
 end
 redis.call('EXPIRE', KEYS[1], ARGV[1])
-return 1"#;
+return 1"#,
+    |own, input| {
+        let key = input.key(1);
+        for [source, minute] in input.args_from(2).as_chunks::<2>().0 {
+            if minute.parse().unwrap_or(0) > own.hget_number(key, source)? {
+                own.hset(key, source, minute)?;
+            }
+        }
+        own.expire(key, input.seconds(1));
+        Ok(ScriptAnswer::Integer(1))
+    },
+);
+
+fn merge(own: &mut OwnKeys<'_>, input: ScriptInput<'_>) -> Result<ScriptAnswer, CacheError> {
+    let key = input.key(1);
+    for [field, place, count, sum, min, max] in input.args_from(2).as_chunks::<6>().0 {
+        let number = |text: &str| text.parse::<f64>().unwrap_or(0.0);
+        let index = place.parse::<usize>().unwrap_or(1).saturating_sub(1);
+        let minute = StreamedReadingPeriod {
+            minutes: only_minute(index),
+            count: number(count),
+            sum: number(sum),
+            min: number(min),
+            max: number(max),
+        };
+        let stored = read_streamed_reading_period(own.hget(key, field)?.as_deref());
+        let merged = merge_periods(stored.as_ref(), minute);
+        own.hset(key, field, write_streamed_reading_period(&merged))?;
+    }
+    own.expire(key, input.seconds(1));
+    Ok(ScriptAnswer::Integer(1))
+}
 
 /// One minute of one series of a resource's reading (`StreamedReadingMinute`).
 #[derive(Debug, Clone, PartialEq)]
@@ -156,36 +190,6 @@ pub struct LoadedStreamedReadings {
     /// Lowercase `"{account}|{region}"` sources with a minute noted within
     /// [`CLOUD_STREAM_READINGS_FRESH_MS`].
     pub fresh_sources: HashSet<String>,
-}
-
-/// One field and minute entry passed to [`CloudStreamReadingsStore::merge`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct StreamedPeriodMergeEntry {
-    pub field: String,
-    pub minute: StreamedReadingMinute,
-}
-
-/// Storage backend for streamed readings (`CloudStreamReadingsStore`).
-#[async_trait]
-pub trait CloudStreamReadingsStore: Send + Sync {
-    /// Merges each field's minute into the period hash `key`, setting `ttl_seconds`.
-    async fn merge(
-        &self,
-        key: &str,
-        entries: &[StreamedPeriodMergeEntry],
-        ttl_seconds: i64,
-    ) -> Result<(), String>;
-
-    /// Keeps each source's newest minute in hash `key` when newer, setting `ttl_seconds`.
-    async fn note_newest(
-        &self,
-        key: &str,
-        newest: &BTreeMap<String, i64>,
-        ttl_seconds: i64,
-    ) -> Result<(), String>;
-
-    /// Reads each hash in `keys`, returning an empty map for any missing key.
-    async fn read_hashes(&self, keys: &[String]) -> Result<Vec<HashMap<String, String>>, String>;
 }
 
 /// Converts one streamed minute of a key metric's series into a [`StreamedReadingMinute`],
@@ -277,7 +281,7 @@ fn parse_field(field: &str) -> Option<(&str, &str, &str)> {
     Some((identifier, key, resource_type))
 }
 
-/// Serializes a [`StreamedReadingPeriod`] as stored in Valkey (`writeStreamedReadingPeriod`).
+/// Serializes a [`StreamedReadingPeriod`] as it is stored (`writeStreamedReadingPeriod`).
 pub fn write_streamed_reading_period(period: &StreamedReadingPeriod) -> String {
     format!(
         "{},{},{},{},{}",
@@ -315,42 +319,47 @@ fn minute_index_in_period(minute_ms: i64) -> usize {
         .min(MINUTES_PER_PERIOD - 1)
 }
 
+/// The flags of a period of which one minute has come, the one at `index`.
+fn only_minute(index: usize) -> String {
+    let flag = |minute| if minute == index { '1' } else { '0' };
+    (0..MINUTES_PER_PERIOD).map(flag).collect()
+}
+
 /// Merges one minute into its series' five-minute period (`mergeStreamedReadingMinute`): a minute
 /// already marked in the period changes nothing.
 pub fn merge_streamed_reading_minute(
     stored: Option<&StreamedReadingPeriod>,
     minute: &StreamedReadingMinute,
 ) -> StreamedReadingPeriod {
-    let index = minute_index_in_period(minute.minute_ms);
-    let base = stored.cloned().unwrap_or_else(|| StreamedReadingPeriod {
-        minutes: "0".repeat(MINUTES_PER_PERIOD),
-        count: 0.0,
-        sum: 0.0,
+    let alone = StreamedReadingPeriod {
+        minutes: only_minute(minute_index_in_period(minute.minute_ms)),
+        count: minute.count,
+        sum: minute.sum,
         min: minute.min,
         max: minute.max,
-    });
-    if base.minutes.as_bytes().get(index) == Some(&b'1') {
-        return base;
+    };
+    merge_periods(stored, alone)
+}
+
+/// `stored` and one more `minute`, as a period of its own.
+fn merge_periods(
+    stored: Option<&StreamedReadingPeriod>,
+    minute: StreamedReadingPeriod,
+) -> StreamedReadingPeriod {
+    let Some(stored) = stored else {
+        return minute;
+    };
+    let flags = || stored.minutes.chars().zip(minute.minutes.chars());
+    if flags().any(|flags| flags == ('1', '1')) {
+        return stored.clone();
     }
-    let mut bytes = base.minutes.into_bytes();
-    if let Some(slot) = bytes.get_mut(index) {
-        *slot = b'1';
-    }
-    let minutes = String::from_utf8(bytes).unwrap_or_else(|_| "0".repeat(MINUTES_PER_PERIOD));
+    let has_come = |(before, now)| if before == '1' { before } else { now };
     StreamedReadingPeriod {
-        minutes,
-        count: base.count + minute.count,
-        sum: base.sum + minute.sum,
-        min: if stored.is_some() {
-            base.min.min(minute.min)
-        } else {
-            minute.min
-        },
-        max: if stored.is_some() {
-            base.max.max(minute.max)
-        } else {
-            minute.max
-        },
+        minutes: flags().map(has_come).collect(),
+        count: minute.count + stored.count,
+        sum: minute.sum + stored.sum,
+        min: minute.min.min(stored.min),
+        max: minute.max.max(stored.max),
     }
 }
 
@@ -485,172 +494,10 @@ pub fn fresh_streamed_reading_sources(
     fresh
 }
 
-/// Valkey-backed [`CloudStreamReadingsStore`] running the exact two Lua scripts Node runs
-/// (`REDIS_STREAM_READINGS_STORE`).
-#[derive(Debug, Clone)]
-pub struct ValkeyStreamReadingsStore {
-    client: Client,
-}
-
-impl ValkeyStreamReadingsStore {
-    /// Creates a store backed by a connected `fred` Valkey client.
-    pub fn new(client: Client) -> Self {
-        Self { client }
-    }
-
-    fn ensure_connected(&self) -> Result<(), String> {
-        if self.client.is_connected() {
-            Ok(())
-        } else {
-            Err("The cache is not connected.".to_string())
-        }
-    }
-}
-
-#[async_trait]
-impl CloudStreamReadingsStore for ValkeyStreamReadingsStore {
-    async fn merge(
-        &self,
-        key: &str,
-        entries: &[StreamedPeriodMergeEntry],
-        ttl_seconds: i64,
-    ) -> Result<(), String> {
-        self.ensure_connected()?;
-        for chunk in entries.chunks(MAX_FIELDS_PER_MERGE) {
-            let mut args = Vec::with_capacity(1 + chunk.len() * 6);
-            args.push(ttl_seconds.to_string());
-            for entry in chunk {
-                let slot_one_based = minute_index_in_period(entry.minute.minute_ms) + 1;
-                args.push(entry.field.clone());
-                args.push(slot_one_based.to_string());
-                args.push(entry.minute.count.to_string());
-                args.push(entry.minute.sum.to_string());
-                args.push(entry.minute.min.to_string());
-                args.push(entry.minute.max.to_string());
-            }
-            self.client
-                .eval::<(), _, _, _>(
-                    CLOUD_STREAM_READINGS_MERGE_SCRIPT,
-                    vec![key.to_string()],
-                    args,
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    }
-
-    async fn note_newest(
-        &self,
-        key: &str,
-        newest: &BTreeMap<String, i64>,
-        ttl_seconds: i64,
-    ) -> Result<(), String> {
-        self.ensure_connected()?;
-        let mut args = Vec::with_capacity(1 + newest.len() * 2);
-        args.push(ttl_seconds.to_string());
-        for (source, minute_ms) in newest {
-            args.push(source.clone());
-            args.push(minute_ms.to_string());
-        }
-        self.client
-            .eval::<(), _, _, _>(
-                CLOUD_STREAM_READINGS_NEWEST_SCRIPT,
-                vec![key.to_string()],
-                args,
-            )
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    async fn read_hashes(&self, keys: &[String]) -> Result<Vec<HashMap<String, String>>, String> {
-        self.ensure_connected()?;
-        if keys.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut results = Vec::with_capacity(keys.len());
-        for key in keys {
-            let hash: HashMap<String, String> = self
-                .client
-                .custom(
-                    CustomCommand::new_static("HGETALL", ClusterHash::FirstKey, false),
-                    vec![key.clone()],
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-            results.push(hash);
-        }
-        Ok(results)
-    }
-}
-
-/// In-memory [`CloudStreamReadingsStore`] matching the Lua merge semantics for tests
-/// (`MemoryStreamReadingsStore`).
-#[derive(Debug, Default)]
-pub struct InMemoryStreamReadingsStore {
-    hashes: Mutex<HashMap<String, HashMap<String, String>>>,
-}
-
-impl InMemoryStreamReadingsStore {
-    /// Creates an empty in-memory store.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Snapshot of one stored hash, if present.
-    pub fn hash(&self, key: &str) -> Option<HashMap<String, String>> {
-        self.hashes.lock().get(key).cloned()
-    }
-}
-
-#[async_trait]
-impl CloudStreamReadingsStore for InMemoryStreamReadingsStore {
-    async fn merge(
-        &self,
-        key: &str,
-        entries: &[StreamedPeriodMergeEntry],
-        _ttl_seconds: i64,
-    ) -> Result<(), String> {
-        let mut hashes = self.hashes.lock();
-        let hash = hashes.entry(key.to_string()).or_default();
-        for entry in entries {
-            let current = read_streamed_reading_period(hash.get(&entry.field).map(String::as_str));
-            let merged = merge_streamed_reading_minute(current.as_ref(), &entry.minute);
-            hash.insert(entry.field.clone(), write_streamed_reading_period(&merged));
-        }
-        Ok(())
-    }
-
-    async fn note_newest(
-        &self,
-        key: &str,
-        newest: &BTreeMap<String, i64>,
-        _ttl_seconds: i64,
-    ) -> Result<(), String> {
-        let mut hashes = self.hashes.lock();
-        let hash = hashes.entry(key.to_string()).or_default();
-        for (source, &minute_ms) in newest {
-            let current = hash.get(source).and_then(|value| value.parse::<i64>().ok());
-            if current.is_none_or(|existing| minute_ms > existing) {
-                hash.insert(source.clone(), minute_ms.to_string());
-            }
-        }
-        Ok(())
-    }
-
-    async fn read_hashes(&self, keys: &[String]) -> Result<Vec<HashMap<String, String>>, String> {
-        let hashes = self.hashes.lock();
-        Ok(keys
-            .iter()
-            .map(|key| hashes.get(key).cloned().unwrap_or_default())
-            .collect())
-    }
-}
-
-/// Records one Firehose delivery's reading minutes and source freshness into `store`
+/// Records one Firehose delivery's reading minutes and source freshness in the server's `cache`
 /// (`CloudStreamReadings.noteDelivery`). Failures are logged and never fail the delivery.
 pub async fn note_delivery(
-    store: &dyn CloudStreamReadingsStore,
+    cache: &dyn CacheBackend,
     connection_id: &str,
     minutes: &[StreamedReadingMinute],
     sources: &[StreamedReadingSource],
@@ -659,18 +506,12 @@ pub async fn note_delivery(
         return;
     }
 
-    let mut by_period: BTreeMap<i64, Vec<StreamedPeriodMergeEntry>> = BTreeMap::new();
+    let mut by_period: BTreeMap<i64, Vec<&StreamedReadingMinute>> = BTreeMap::new();
     let mut newest: BTreeMap<String, i64> = BTreeMap::new();
 
     for minute in minutes {
         let period_start = streamed_reading_period_start(minute.minute_ms);
-        by_period
-            .entry(period_start)
-            .or_default()
-            .push(StreamedPeriodMergeEntry {
-                field: streamed_reading_field(minute),
-                minute: minute.clone(),
-            });
+        by_period.entry(period_start).or_default().push(minute);
         let source = streamed_reading_source(&minute.account_id, &minute.region);
         newest
             .entry(source)
@@ -693,35 +534,49 @@ pub async fn note_delivery(
         return;
     }
 
-    for (period_start, entries) in &by_period {
-        let key = streamed_readings_period_key(connection_id, *period_start);
-        if let Err(error) = store
-            .merge(&key, entries, CLOUD_STREAM_READINGS_TTL_SECONDS)
-            .await
-        {
-            tracing::warn!(
-                "Cloud stream {connection_id}: its resources' readings could not be kept: {error}"
-            );
-            return;
-        }
-    }
-
-    let sources_key = streamed_readings_sources_key(connection_id);
-    if let Err(error) = store
-        .note_newest(&sources_key, &newest, CLOUD_STREAM_READINGS_TTL_SECONDS)
-        .await
-    {
+    if let Err(error) = keep(cache, connection_id, &by_period, &newest).await {
         tracing::warn!(
             "Cloud stream {connection_id}: its resources' readings could not be kept: {error}"
         );
     }
 }
 
+/// Keeps the minutes of each period, then the newest minute of each account and Region.
+async fn keep(
+    cache: &dyn CacheBackend,
+    connection_id: &str,
+    by_period: &BTreeMap<i64, Vec<&StreamedReadingMinute>>,
+    newest: &BTreeMap<String, i64>,
+) -> Result<(), CacheError> {
+    let ttl = || std::iter::once(CLOUD_STREAM_READINGS_TTL_SECONDS.to_string());
+    for (period_start, minutes) in by_period {
+        let key = streamed_readings_period_key(connection_id, *period_start);
+        for minutes in minutes.chunks(MAX_FIELDS_PER_MERGE) {
+            let minutes = minutes.iter().flat_map(|minute| {
+                let place = minute_index_in_period(minute.minute_ms) + 1;
+                let numbers = [minute.count, minute.sum, minute.min, minute.max];
+                [streamed_reading_field(minute), place.to_string()]
+                    .into_iter()
+                    .chain(numbers.map(|number| number.to_string()))
+            });
+            let args = ttl().chain(minutes).collect();
+            cache.run_script(&MERGE, vec![key.clone()], args).await?;
+        }
+    }
+    let sources = newest
+        .iter()
+        .flat_map(|(source, minute_ms)| [source.clone(), minute_ms.to_string()]);
+    let args = ttl().chain(sources).collect();
+    let key = streamed_readings_sources_key(connection_id);
+    cache.run_script(&NEWEST, vec![key], args).await?;
+    Ok(())
+}
+
 /// Loads settled streamed readings and fresh sources for `connection_id` at `now`
 /// (`CloudStreamReadings.load`). Failures are logged and return empty so the read falls back to
 /// CloudWatch.
 pub async fn load(
-    store: &dyn CloudStreamReadingsStore,
+    cache: &dyn CacheBackend,
     connection_id: &str,
     now: DateTime<Utc>,
 ) -> LoadedStreamedReadings {
@@ -734,32 +589,27 @@ pub async fn load(
         start -= CLOUD_STREAM_READINGS_PERIOD_MS;
     }
 
-    let mut keys = Vec::with_capacity(1 + period_starts.len());
-    keys.push(streamed_readings_sources_key(connection_id));
-    for &period_start in &period_starts {
-        keys.push(streamed_readings_period_key(connection_id, period_start));
-    }
-
-    let hashes = match store.read_hashes(&keys).await {
-        Ok(hashes) => hashes,
+    let kept = async {
+        let sources_key = streamed_readings_sources_key(connection_id);
+        let newest_minutes = cache.hash_entries(&sources_key).await?;
+        let mut periods = BTreeMap::new();
+        for period_start in period_starts {
+            let key = streamed_readings_period_key(connection_id, period_start);
+            periods.insert(period_start, cache.hash_entries(&key).await?);
+        }
+        Ok::<_, CacheError>((newest_minutes, periods))
+    };
+    match kept.await {
+        Ok((newest_minutes, periods)) => LoadedStreamedReadings {
+            readings: read_streamed_readings(&periods, now),
+            fresh_sources: fresh_streamed_reading_sources(&newest_minutes, now),
+        },
         Err(error) => {
             tracing::warn!(
                 "Cloud connection {connection_id}: its streams' readings could not be read, so this read reads them from CloudWatch: {error}"
             );
-            return LoadedStreamedReadings::default();
+            LoadedStreamedReadings::default()
         }
-    };
-
-    let newest_minutes = hashes.first().cloned().unwrap_or_default();
-    let mut periods = BTreeMap::new();
-    for (index, &period_start) in period_starts.iter().enumerate() {
-        let hash = hashes.get(index + 1).cloned().unwrap_or_default();
-        periods.insert(period_start, hash);
-    }
-
-    LoadedStreamedReadings {
-        readings: read_streamed_readings(&periods, now),
-        fresh_sources: fresh_streamed_reading_sources(&newest_minutes, now),
     }
 }
 
@@ -767,8 +617,7 @@ pub async fn load(
 mod tests {
     use super::*;
     use crate::aws_catalog::stored_metric_name;
-    use fred::interfaces::KeysInterface;
-    use fred::prelude::{Builder, Config};
+    use ou_cache::testing::{each_server_cache, ValkeyAway};
     use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -906,182 +755,94 @@ mod tests {
         Ok(())
     }
 
+    /// What a stream delivered is read number for number, by a server with a Valkey and by one
+    /// without: a minute that comes again counts once, and a late one moves nothing back.
     #[tokio::test]
-    async fn valkey_lua_scripts_match_in_memory_store_number_for_number() -> TestResult {
-        let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
-            Ok(url) if !url.trim().is_empty() => url,
-            _ => {
-                if std::env::var("OU_TEST_REQUIRE_SERVICES").is_ok() {
-                    return Err(
-                        "OU_TEST_VALKEY_URL must be set when OU_TEST_REQUIRE_SERVICES=1".into(),
-                    );
-                }
-                return Ok(());
-            }
-        };
-
-        let config = Config::from_url(&valkey_url)?;
-        let client = Builder::from_config(config).build()?;
-        client.init().await?;
-
+    async fn what_a_stream_delivered_is_read_with_and_without_valkey() -> TestResult {
         let resource = alb()?;
-        let connection_id = Uuid::new_v4().to_string();
-        let valkey_store = ValkeyStreamReadingsStore::new(client.clone());
-        let mem_store = InMemoryStreamReadingsStore::new();
         let period = period_ms();
         let now = DateTime::<Utc>::from_timestamp_millis(period + 12 * MINUTE)
             .ok_or("invalid timestamp")?;
-
-        let req_minutes: Vec<StreamedReadingMinute> = [100.0, 120.0, 80.0, 110.0, 90.0]
-            .into_iter()
-            .enumerate()
-            .map(|(idx, val)| {
-                alb_minute(
-                    &resource,
-                    "RequestCount",
-                    idx as i64,
-                    1.0,
-                    val,
-                    Some(val),
-                    Some(val),
-                )
-            })
-            .collect::<Result<_, _>>()?;
-
-        let cleanup_keys = vec![
-            streamed_readings_period_key(&connection_id, period),
-            streamed_readings_period_key(&connection_id, period + 5 * MINUTE),
-            streamed_readings_sources_key(&connection_id),
-        ];
-
-        // Send 3 duplicate deliveries: each minute must be counted once.
-        for _ in 0..3 {
-            note_delivery(
-                &valkey_store,
-                &connection_id,
-                &req_minutes,
-                &[StreamedReadingSource {
-                    account_id: ACCOUNT.to_string(),
-                    region: REGION.to_string(),
-                    newest_ms: Some(period + 3 * MINUTE),
-                }],
-            )
-            .await;
-        }
-        // Late delivery never moves newest back.
-        note_delivery(
-            &valkey_store,
-            &connection_id,
-            &[],
-            &[StreamedReadingSource {
-                account_id: ACCOUNT.to_string(),
-                region: REGION.to_string(),
-                newest_ms: Some(period + MINUTE),
-            }],
-        )
-        .await;
-
-        // Also send fractional/multi-period minutes to both Valkey and InMemory and compare.
-        let extra = vec![
-            alb_minute(
+        let source = |minute: i64| StreamedReadingSource {
+            account_id: ACCOUNT.to_string(),
+            region: REGION.to_string(),
+            newest_ms: Some(period + minute * MINUTE),
+        };
+        let mut requests = Vec::new();
+        for (minute, sum) in [100.0, 120.0, 80.0, 110.0, 90.0].into_iter().enumerate() {
+            let minute = i64::try_from(minute)?;
+            let (min, max) = (Some(sum), Some(sum));
+            requests.push(alb_minute(
                 &resource,
-                "TargetResponseTime",
-                0,
-                3.0,
-                0.30000000000000004,
-                Some(0.1),
-                Some(0.2),
-            )?,
-            alb_minute(
-                &resource,
-                "TargetResponseTime",
-                2,
-                7.0,
-                1.4,
-                Some(0.05),
-                Some(0.6),
-            )?,
-            alb_minute(
-                &resource,
-                "TargetResponseTime",
-                2,
-                7.0,
-                1.4,
-                Some(0.05),
-                Some(0.6),
-            )?,
-            alb_minute(
-                &resource,
-                "TargetResponseTime",
-                6,
+                "RequestCount",
+                minute,
                 1.0,
-                1e-7,
-                Some(1e-7),
-                Some(1e-7),
-            )?,
-            alb_minute(
-                &resource,
-                "HTTPCode_Target_5XX_Count",
+                sum,
+                min,
+                max,
+            )?);
+        }
+        let time = "TargetResponseTime";
+        let errors = "HTTPCode_Target_5XX_Count";
+        let mut others = Vec::new();
+        for (metric, minute, count, sum, min, max) in [
+            (time, 0, 3.0, 0.30000000000000004, 0.1, 0.2),
+            (time, 2, 7.0, 1.4, 0.05, 0.6),
+            (time, 2, 7.0, 1.4, 0.05, 0.6),
+            (time, 6, 1.0, 1e-7, 1e-7, 1e-7),
+            (
+                errors,
                 4,
                 1.0,
                 12_345_678_901.0,
-                Some(12_345_678_901.0),
-                Some(12_345_678_901.0),
-            )?,
-        ];
-        note_delivery(&valkey_store, &connection_id, &extra, &[]).await;
-        note_delivery(
-            &mem_store,
-            &connection_id,
-            &req_minutes,
-            &[StreamedReadingSource {
-                account_id: ACCOUNT.to_string(),
-                region: REGION.to_string(),
-                newest_ms: Some(period + 3 * MINUTE),
-            }],
-        )
-        .await;
-        note_delivery(&mem_store, &connection_id, &extra, &[]).await;
+                12_345_678_901.0,
+                12_345_678_901.0,
+            ),
+        ] {
+            let minute = alb_minute(&resource, metric, minute, count, sum, Some(min), Some(max));
+            others.push(minute?);
+        }
 
-        let loaded_valkey = load(&valkey_store, &connection_id, now).await;
-        let loaded_mem = load(&mem_store, &connection_id, now).await;
+        let mut read = Vec::new();
+        for cache in each_server_cache().await? {
+            let connection = Uuid::new_v4().to_string();
+            for _ in 0..3 {
+                note_delivery(cache.as_ref(), &connection, &requests, &[source(3)]).await;
+            }
+            note_delivery(cache.as_ref(), &connection, &[], &[source(1)]).await;
+            note_delivery(cache.as_ref(), &connection, &others, &[]).await;
+            let sources_key = streamed_readings_sources_key(&connection);
+            let sources = cache.hash_entries(&sources_key).await?;
+            let newest = (period + 6 * MINUTE).to_string();
+            assert_eq!(sources.get(&format!("{ACCOUNT}|{REGION}")), Some(&newest));
+            read.push(load(cache.as_ref(), &connection, now).await);
 
-        let period_key = streamed_readings_period_key(&connection_id, period);
-        let ttl: i64 = client.ttl(&period_key).await?;
-        let sources_hash: HashMap<String, String> = client
-            .custom(
-                CustomCommand::new_static("HGETALL", ClusterHash::FirstKey, false),
-                vec![streamed_readings_sources_key(&connection_id)],
-            )
-            .await?;
-
-        // Clean up own keys before asserting so failed assertions never leak Valkey state.
-        let _: i64 = client.del(cleanup_keys).await?;
-        client.quit().await?;
-
-        assert!(ttl > 0 && ttl <= CLOUD_STREAM_READINGS_TTL_SECONDS);
-        assert_eq!(
-            sources_hash
-                .get(&format!("{ACCOUNT}|{REGION}"))
-                .map(String::as_str),
-            Some((period + 6 * MINUTE).to_string().as_str())
-        );
-        let alb_id = resource.identifier().to_lowercase();
-        let req_reading = loaded_valkey
-            .readings
-            .get(&alb_id)
-            .and_then(|entry| entry.readings.get("aws/applicationelb/requestcount"));
-        assert_eq!(
-            req_reading,
-            Some(&StreamedReadingValue {
+            cache.delete(&sources_key).await?;
+            for start in [period, period + 5 * MINUTE] {
+                let key = streamed_readings_period_key(&connection, start);
+                cache.delete(&key).await?;
+            }
+        }
+        for loaded in &read {
+            let readings = loaded.readings.get(&resource.identifier().to_lowercase());
+            let requests =
+                readings.and_then(|of_it| of_it.readings.get("aws/applicationelb/requestcount"));
+            let all = StreamedReadingValue {
                 value: 500.0,
                 time: iso_ms(period),
-            })
-        );
-        assert!(loaded_valkey
-            .fresh_sources
-            .contains(&format!("{ACCOUNT}|{REGION}")));
-        assert_eq!(loaded_valkey, loaded_mem);
+            };
+            assert_eq!(requests, Some(&all));
+            let is_fresh = loaded
+                .fresh_sources
+                .contains(&format!("{ACCOUNT}|{REGION}"));
+            assert!(is_fresh);
+            assert_eq!(loaded, &read[0], "both read the same");
+        }
+
+        // Nothing is read while a Valkey is away, and the delivery goes on.
+        note_delivery(&ValkeyAway, "1", &requests, &[source(3)]).await;
+        let nothing = LoadedStreamedReadings::default();
+        assert_eq!(load(&ValkeyAway, "1", now).await, nothing);
         Ok(())
     }
 }
