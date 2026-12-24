@@ -740,7 +740,7 @@ exporter 用访问机器所用的地址来命名机器，而 Neutron 用主机�
 
 沉默不等于恢复。早于两个半间隔的结论不再被重复报告，探测器停止后也不再报告任何内容，所以打开的事件会保持打开，而不是被判定为已解决。
 
-While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+在 Keystone 不签发令牌期间，检查无法读取目录，而云的区域和服务正是由目录给出的。此时，对于目录最后一次给出的每个区域，`openstack_check_token_success` 都为 0；如果还没有任何检查获得过令牌，则对云清单中的每个区域为 0。在知道任何区域之前，它是一个不带 `openstack.region.name` 的序列，并会创建一个事件。没有响应的服务会继续显示为 0，证书也会继续倒计时，因此针对它们打开的内容会保持打开，直到某次检查重新获得令牌。
 
 ### 基于这些指标系列构建
 
