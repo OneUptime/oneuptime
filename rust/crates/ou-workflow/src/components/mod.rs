@@ -3,14 +3,16 @@
 //! PLUS dynamic BaseModel triggers and CRUD actions generated straight from `ou-schema-ir`.
 
 use crate::principal::RunPrincipal;
+use crate::record_attachments::RecordAttachments;
 use crate::step_log::StepLog;
 use crate::types::{IncidentSeveritySummary, WorkflowError};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_base_api::MarkdownFiles;
 use ou_config::js_json::{JsObject, JsValue};
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner, TokioDnsLookup};
-use ou_schema_ir::pg_tables;
+use ou_schema_ir::{pg_tables, PgTableDescriptor};
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug};
 use std::sync::Arc;
+use uuid::Uuid;
 
 pub use crate::approval::{ApprovalDecision, ApprovalRecord, ApprovalStatus, ApprovalStore};
 pub use crate::base_model::base_model_descriptors_for_table;
@@ -345,19 +348,6 @@ pub struct CustomFieldMergeUpdate<'a> {
     pub limit: usize,
 }
 
-/// Binary file record loaded from the `"File"` table for workflow file/attachment steps.
-#[derive(Debug, Clone)]
-pub struct StoredWorkflowFile {
-    /// File UUID.
-    pub id: String,
-    /// Original file name.
-    pub name: String,
-    /// MIME type (`fileType`).
-    pub mime_type: String,
-    /// Raw file bytes (`file` column).
-    pub bytes: Vec<u8>,
-}
-
 /// What records are looked for by ([`BaseModelStore::find_called`]), every ID and name of it in
 /// lower case.
 #[derive(Debug, Clone, Copy)]
@@ -370,6 +360,11 @@ pub struct CalledAnyOf<'a> {
     pub texts: &'a [&'a str],
     /// The columns holding values separated by commas, one of which is one of `names`.
     pub lists: &'a [&'a str],
+}
+
+/// What a store that keeps no files says when it is asked for some: never that there are none.
+fn no_files_stored() -> WorkflowError {
+    WorkflowError::Internal("The files of records are not stored here.".to_string())
 }
 
 /// Abstract data store backing dynamic BaseModel triggers and CRUD workflow steps.
@@ -523,24 +518,26 @@ pub trait BaseModelStore: Send + Sync + Debug {
         Ok(user_ids.to_vec())
     }
 
-    /// Loads a stored `"File"` row belonging to `project_id` by file ID for
-    /// `get-files-from-markdown` and `get-attachments-from-record`.
-    async fn load_file_by_id(
+    /// The pictures the Markdown of `table`'s record `record_id` shows, as the run's caller may
+    /// have them. A record they do not reach is not found. A store without files fails.
+    async fn markdown_files(
         &self,
-        _project_id: &str,
-        _file_id: &str,
-    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
-        Ok(None)
+        _table: &'static PgTableDescriptor,
+        _principal: &RunPrincipal,
+        _record_id: Uuid,
+    ) -> Result<MarkdownFiles, WorkflowError> {
+        Err(no_files_stored())
     }
 
-    /// Loads a stored `"File"` row belonging to `project_id` by its `accessToken`
-    /// (`/file/image/access-token/<token>`) for `get-files-from-markdown`.
-    async fn load_file_by_access_token(
+    /// The files `table`'s record `record_id` holds, as the run's caller may have them. A record
+    /// they do not reach is not found. A store without files fails.
+    async fn attachments(
         &self,
-        _project_id: &str,
-        _access_token: &str,
-    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
-        Ok(None)
+        _table: &'static PgTableDescriptor,
+        _principal: &RunPrincipal,
+        _record_id: Uuid,
+    ) -> Result<RecordAttachments, WorkflowError> {
+        Err(no_files_stored())
     }
 
     /// Finds an existing `Label` in `project_id` matching `label_name` (case-insensitively,

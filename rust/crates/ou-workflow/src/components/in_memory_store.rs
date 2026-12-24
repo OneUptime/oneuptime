@@ -1,10 +1,9 @@
 //! In-memory [`BaseModelStore`] implementation for workflow tests and testkit fixtures.
 
 use super::*;
-use base64::Engine as _;
+use ou_base_api::record_not_found;
 use parking_lot::Mutex;
 use std::collections::BTreeSet;
-use uuid::Uuid;
 
 /// Thread-safe in-memory `BaseModelStore` enforcing project isolation and private-record refusal
 /// (for tests).
@@ -14,6 +13,10 @@ pub struct InMemoryBaseModelStore {
     records: Mutex<BTreeMap<(String, String), Map<String, Value>>>,
     /// Set of `(table_name, id)` explicitly flagged as private (or linked to private records).
     private_ids: Mutex<BTreeSet<(String, String)>>,
+    /// What a read of the files the Markdown of a record shows answers, by the record's ID.
+    markdown_files: Mutex<BTreeMap<Uuid, MarkdownFiles>>,
+    /// What a read of the files a record holds answers, by the record's ID.
+    attachments: Mutex<BTreeMap<Uuid, RecordAttachments>>,
 }
 
 impl InMemoryBaseModelStore {
@@ -40,6 +43,17 @@ impl InMemoryBaseModelStore {
         self.records
             .lock()
             .insert((table_name.to_string(), id.to_string()), fields);
+    }
+
+    /// Has a read of the files the Markdown of the record `id` shows answer `files`. How they are
+    /// read and chosen is the database's to test.
+    pub fn seed_markdown_files(&self, id: Uuid, files: MarkdownFiles) {
+        self.markdown_files.lock().insert(id, files);
+    }
+
+    /// Has a read of the files the record `id` holds answer `files`.
+    pub fn seed_attachments(&self, id: Uuid, files: RecordAttachments) {
+        self.attachments.lock().insert(id, files);
     }
 
     fn matches_query(record: &Map<String, Value>, query: &Map<String, Value>) -> bool {
@@ -381,47 +395,24 @@ impl BaseModelStore for InMemoryBaseModelStore {
         Ok(found)
     }
 
-    async fn load_file_by_id(
+    async fn markdown_files(
         &self,
-        project_id: &str,
-        file_id: &str,
-    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
-        let records = self.records.lock();
-        for ((tbl, id), rec) in records.iter() {
-            if tbl == "File" && id.eq_ignore_ascii_case(file_id) {
-                if let Some(file_proj) = rec.get("projectId").and_then(Value::as_str) {
-                    if !file_proj.eq_ignore_ascii_case(project_id) {
-                        return Ok(None);
-                    }
-                }
-                return Ok(Some(stored_file_from_record(id, rec)));
-            }
-        }
-        Ok(None)
+        table: &'static PgTableDescriptor,
+        _principal: &RunPrincipal,
+        record_id: Uuid,
+    ) -> Result<MarkdownFiles, WorkflowError> {
+        let seeded = self.markdown_files.lock().get(&record_id).cloned();
+        seeded.ok_or_else(|| WorkflowError::NotFound(record_not_found(table).to_string()))
     }
 
-    async fn load_file_by_access_token(
+    async fn attachments(
         &self,
-        project_id: &str,
-        access_token: &str,
-    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
-        let records = self.records.lock();
-        for ((tbl, id), rec) in records.iter() {
-            if tbl == "File"
-                && rec
-                    .get("accessToken")
-                    .and_then(Value::as_str)
-                    .is_some_and(|tok| tok == access_token)
-            {
-                if let Some(file_proj) = rec.get("projectId").and_then(Value::as_str) {
-                    if !file_proj.eq_ignore_ascii_case(project_id) {
-                        return Ok(None);
-                    }
-                }
-                return Ok(Some(stored_file_from_record(id, rec)));
-            }
-        }
-        Ok(None)
+        table: &'static PgTableDescriptor,
+        _principal: &RunPrincipal,
+        record_id: Uuid,
+    ) -> Result<RecordAttachments, WorkflowError> {
+        let seeded = self.attachments.lock().get(&record_id).cloned();
+        seeded.ok_or_else(|| WorkflowError::NotFound(record_not_found(table).to_string()))
     }
 
     async fn find_or_create_project_label(
@@ -460,33 +451,5 @@ impl BaseModelStore for InMemoryBaseModelStore {
         );
         records.insert(("Label".to_string(), id.clone()), rec);
         Ok(Some(id))
-    }
-}
-
-fn stored_file_from_record(id: &str, rec: &Map<String, Value>) -> StoredWorkflowFile {
-    let name = rec
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("file")
-        .to_string();
-    let mime_type = rec
-        .get("fileType")
-        .and_then(Value::as_str)
-        .unwrap_or("application/octet-stream")
-        .to_string();
-    let bytes = rec
-        .get("file")
-        .and_then(Value::as_str)
-        .map(|s| {
-            base64::engine::general_purpose::STANDARD
-                .decode(s)
-                .unwrap_or_else(|_| s.as_bytes().to_vec())
-        })
-        .unwrap_or_default();
-    StoredWorkflowFile {
-        id: id.to_string(),
-        name,
-        mime_type,
-        bytes,
     }
 }
