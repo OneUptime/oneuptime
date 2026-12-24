@@ -402,6 +402,12 @@ impl PageSender {
         }
     }
 
+    /// The same, where Twilio is at `address`.
+    pub(crate) fn with_twilio_at(mut self, address: &str) -> Self {
+        self.dispatcher = self.dispatcher.with_twilio_base_url(address);
+        self
+    }
+
     pub(crate) async fn run(&self, now: DateTime<Utc>) -> TestResult {
         let deps = UserOnCallPendingDeps {
             pool: &self.pool,
