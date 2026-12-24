@@ -37,8 +37,8 @@ use uuid::Uuid;
 use crate::blocked_project_pages_pg::{written, TestResult};
 
 const SIGNING_KEY: &str = "the key page links and keypads are signed with";
-const ADA: &str = "+15550002221";
-const GRACE: &str = "+15550002222";
+pub const ADA: &str = "+15550002221";
+pub const GRACE: &str = "+15550002222";
 /// What the providers sign with for the project's account, and for the one of another project.
 const ITS_SECRET: &str = "dGhlIHByb2plY3QncyBzZWNyZXQ=";
 const ANOTHERS_SECRET: &str = "YW5vdGhlciBwcm9qZWN0J3Mgc2VjcmV0";
@@ -71,14 +71,15 @@ fn account(provider: &str, secret: &str) -> TestResult<(Value, Value)> {
     })
 }
 
-/// A stand-in for the provider, which takes every call: where it is, and what it was asked for.
+/// A stand-in for every provider, which takes all it is sent: where it is, and what it was asked
+/// for.
 async fn stand_in() -> TestResult<(Url, Arc<Mutex<Vec<Value>>>)> {
     let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = Arc::clone(&asked);
     let app = Router::new().fallback(move |body: Bytes| {
         seen.lock()
             .push(serde_json::from_slice(&body).unwrap_or_default());
-        async { Json(json!({ "uuid": "call-1" })) }
+        async { Json(json!({ "uuid": "call-1", "MessageId": "call-1" })) }
     });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = Url::parse(&format!("http://{}", listener.local_addr()?))?;
@@ -86,42 +87,72 @@ async fn stand_in() -> TestResult<(Url, Arc<Mutex<Vec<Value>>>)> {
     Ok((address, asked))
 }
 
-/// A server that calls people through the account their project has with `provider`: Ada on the
-/// first level of the policy, Grace on the second.
-struct World {
+/// A server that pages people: Ada on the first level of the policy, Grace on the second.
+pub struct World {
     _database: ou_testkit::TestPgDatabase,
-    pool: PgPool,
+    pub pool: PgPool,
+    /// The one that calls them, when they answer by a key.
     provider: &'static str,
-    /// What the provider was asked for.
-    asked: Arc<Mutex<Vec<Value>>>,
-    state: Arc<IncidentsDomainState>,
-    /// The routes the provider comes to.
+    /// What the stand-in was asked for.
+    pub asked: Arc<Mutex<Vec<Value>>>,
+    pub state: Arc<IncidentsDomainState>,
+    /// The routes a provider comes to.
     app: Router,
-    project: Uuid,
+    pub project: Uuid,
+    pub team: Uuid,
     policy: Uuid,
     severity: Uuid,
     created: Uuid,
 }
 
 impl World {
+    /// Ada and Grace are called through the account their project has with `provider`, and so are
+    /// the people of another project.
     async fn new(provider: &'static str) -> TestResult<Option<Self>> {
+        let Some(mut world) = Self::paging_by(&["UserCall"]).await? else {
+            return Ok(None);
+        };
+        world.provider = provider;
+        let another = json!({ "name": "Another", "slug": "another" });
+        let another = written(&world.pool, "Project", another).await?;
+        for (project, secret) in [(world.project, ITS_SECRET), (another, ANOTHERS_SECRET)] {
+            let (settings, secrets) = account(provider, secret)?;
+            world
+                .save_account(project, provider, settings, &secrets)
+                .await?;
+        }
+        Ok(Some(world))
+    }
+
+    /// Has the SMS and the calls of `project` go out through an account of its own.
+    pub async fn save_account(
+        &self,
+        project: Uuid,
+        provider: &str,
+        settings: Value,
+        secrets: &Value,
+    ) -> TestResult {
+        let account = json!({
+            "projectId": project, "name": provider, "providerType": provider,
+            "usedFor": "Calls and SMS", "isProjectDefaultForSms": true,
+            "isProjectDefaultForCalls": true,
+            "providerConfig": settings, "providerSecrets": secrets.to_string(),
+        });
+        written(&self.pool, "ProjectCallSMSConfig", account).await?;
+        Ok(())
+    }
+
+    /// People are paged on the numbers they have in each of `tables`. Nothing is saved yet of
+    /// what that goes out through.
+    pub async fn paging_by(tables: &[&str]) -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
-        let mut projects = Vec::new();
-        for (name, secret) in [("Acme", ITS_SECRET), ("Another", ANOTHERS_SECRET)] {
-            let row = json!({ "name": name, "slug": name, "enableCallNotifications": true });
-            let project = written(&pool, "Project", row).await?;
-            let (settings, secrets) = account(provider, secret)?;
-            let account = json!({
-                "projectId": project, "name": provider, "providerType": provider,
-                "usedFor": "Calls and SMS", "isProjectDefaultForCalls": true,
-                "providerConfig": settings, "providerSecrets": secrets.to_string(),
-            });
-            written(&pool, "ProjectCallSMSConfig", account).await?;
-            projects.push(project);
-        }
-        let project = projects[0];
+        let project = json!({
+            "name": "Acme", "slug": "acme",
+            "enableCallNotifications": true, "enableSmsNotifications": true,
+        });
+        let project = written(&pool, "Project", project).await?;
         let severity = json!({ "projectId": project, "name": "Critical", "slug": "critical", "color": "#dc2626", "order": 1 });
         let severity = written(&pool, "IncidentSeverity", severity).await?;
         let created = json!({ "projectId": project, "name": "Identified", "slug": "identified", "color": "#dc2626", "order": 1, "isCreatedState": true });
@@ -151,17 +182,24 @@ impl World {
             let user = written(&pool, "User", user).await?;
             let member = json!({ "projectId": project, "teamId": team, "userId": user, "hasAcceptedInvitation": true });
             written(&pool, "TeamMember", member).await?;
-            let phone = json!({ "projectId": project, "userId": user, "phone": phone, "isVerified": true, "verificationCode": "123456" });
-            let phone = written(&pool, "UserCall", phone).await?;
-            // Each is called again after ten minutes, so that a page stays open until then.
-            for minutes in [0, 10] {
-                let rule = json!({
-                    "projectId": project, "userId": user, "userCallId": phone,
-                    "ruleType": "When incident on-call policy is executed",
-                    "incidentSeverityId": severity, "notifyAfterMinutes": minutes,
-                    "isOptOut": false,
-                });
-                written(&pool, "UserNotificationRule", rule).await?;
+            for table in tables {
+                let phone = json!({ "projectId": project, "userId": user, "phone": phone, "isVerified": true, "verificationCode": "123456" });
+                let phone = written(&pool, table, phone).await?;
+                let of_the_rule = if *table == "UserSMS" {
+                    "userSmsId"
+                } else {
+                    "userCallId"
+                };
+                // Each is told again after ten minutes, so that a page stays open until then.
+                for minutes in [0, 10] {
+                    let rule = json!({
+                        "projectId": project, "userId": user, of_the_rule: phone,
+                        "ruleType": "When incident on-call policy is executed",
+                        "incidentSeverityId": severity, "notifyAfterMinutes": minutes,
+                        "isOptOut": false,
+                    });
+                    written(&pool, "UserNotificationRule", rule).await?;
+                }
             }
             store
                 .upsert_escalation_rule(EscalationRuleRecord {
@@ -217,19 +255,20 @@ impl World {
         Ok(Some(Self {
             _database: database,
             pool,
-            provider,
+            provider: "",
             asked,
             state,
             app: notification_router(Arc::new(routes)),
             project,
+            team,
             policy,
             severity,
             created,
         }))
     }
 
-    /// Pages for a new incident called `title`: the run, and the call the provider was asked for.
-    async fn page(&self, title: &str) -> TestResult<(String, Value)> {
+    /// Pages for a new incident called `title`: the run.
+    pub async fn page_for(&self, title: &str) -> TestResult<String> {
         let incident = json!({
             "projectId": self.project, "title": title, "slug": title,
             "currentIncidentStateId": self.created, "incidentSeverityId": self.severity,
@@ -247,7 +286,13 @@ impl World {
                 is_test_page: false,
             })
             .await?;
-        Ok((run.id, self.last_call(ADA)?))
+        Ok(run.id)
+    }
+
+    /// Pages for a new incident called `title`: the run, and the call the provider was asked for.
+    pub async fn page(&self, title: &str) -> TestResult<(String, Value)> {
+        let run = self.page_for(title).await?;
+        Ok((run, self.last_call(ADA)?))
     }
 
     /// The last call the provider was asked for, which is one to `phone`.
@@ -320,7 +365,7 @@ impl World {
 
     /// The status of the first page of the run, who acknowledged the run, and whether the
     /// incident is acknowledged.
-    async fn became(&self, run: &str) -> TestResult<(String, Option<String>, bool)> {
+    pub async fn became(&self, run: &str) -> TestResult<(String, Option<String>, bool)> {
         Ok(sqlx::query_as(
             r#"SELECT page."status", person."name", state."isAcknowledgedState"
                FROM "OnCallDutyPolicyExecutionLog" run
