@@ -57,6 +57,7 @@ use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
     group_record_in_postgres_with_grouping_options, GroupingOutcome, PgGroupingOptions,
     EPISODE_MEMBERS_ADDED_TOGETHER, GROUPING_RULE_ADDITIONS_KEY, GROUPING_RULE_REOPEN_KEY,
+    OPENING_ENTRIES_APART_MS,
 };
 use crate::incidents_api::MAX_EPISODE_MEMBERS_PER_ADD;
 use crate::monitor_pause::apply_monitors_on_incident_create;
