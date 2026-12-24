@@ -4,6 +4,7 @@
 mod keypad_links_and_timeline;
 mod pass_on_and_escalation;
 mod reads_keypad_and_links;
+mod schedule_reach;
 mod schedules_and_engine;
 mod test_pages_and_permissions;
 
