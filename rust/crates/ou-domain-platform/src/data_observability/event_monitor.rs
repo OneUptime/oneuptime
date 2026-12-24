@@ -7,6 +7,7 @@
 //! since a reading is an event; healthy again once every reading in the window is zero.
 
 use crate::data_observability::read_scope::db;
+use crate::data_observability::record_monitor::MonitorTexts;
 use ou_db_pg::DbError;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -26,22 +27,14 @@ pub struct EventMonitorStep<'a> {
     pub attribute: (&'a str, &'a str),
     /// The window read.
     pub rolling_time: &'a str,
-    /// The query's title and description, and the chart's legend.
-    pub query_title: String,
-    pub query_description: String,
-    pub legend: &'a str,
     /// The status while unhealthy, and the healthy one.
     pub unhealthy_status_id: &'a str,
     pub online_status_id: &'a str,
     /// The incident's and the alert's severities.
     pub incident_severity_id: &'a str,
     pub alert_severity_id: &'a str,
-    /// What the incident and the alert say.
-    pub incident_title: String,
-    pub incident_description: String,
-    /// The unhealthy criteria's name and description.
-    pub criteria_name: String,
-    pub criteria_description: &'a str,
+    /// What the monitor says of the thing.
+    pub texts: MonitorTexts,
 }
 
 fn object_id(id: &str) -> Value {
@@ -68,6 +61,7 @@ pub fn build_event_monitor_steps(
 ) -> Value {
     let step_id = new_id();
     let (unhealthy_id, incident_id, alert_id) = (new_id(), new_id(), new_id());
+    let texts = &args.texts;
     // A reading is an event: one above zero is enough.
     let unhealthy = json!({
         "id": unhealthy_id,
@@ -75,16 +69,16 @@ pub fn build_event_monitor_steps(
         "filterCondition": "Any",
         "filters": [filter(args.metric_alias, "Greater Than", "Any Value")],
         "incidents": [{
-            "title": args.incident_title,
-            "description": args.incident_description,
+            "title": texts.incident_title,
+            "description": texts.incident_description,
             "incidentSeverityId": object_id(args.incident_severity_id),
             "autoResolveIncident": true,
             "id": incident_id,
             "onCallPolicyIds": [],
         }],
         "alerts": [{
-            "title": args.incident_title,
-            "description": args.incident_description,
+            "title": texts.incident_title,
+            "description": texts.incident_description,
             "alertSeverityId": object_id(args.alert_severity_id),
             "autoResolveAlert": true,
             "id": alert_id,
@@ -93,8 +87,8 @@ pub fn build_event_monitor_steps(
         "changeMonitorStatus": true,
         "createIncidents": true,
         "createAlerts": true,
-        "name": args.criteria_name,
-        "description": args.criteria_description,
+        "name": texts.criteria_name,
+        "description": texts.criteria_description,
     });
     // Healthy once the whole window reads zero.
     let healthy = json!({
@@ -133,9 +127,9 @@ pub fn build_event_monitor_steps(
                     "queryConfigs": [{
                         "metricAliasData": {
                             "metricVariable": args.metric_alias,
-                            "title": args.query_title,
-                            "description": args.query_description,
-                            "legend": args.legend,
+                            "title": texts.query_title,
+                            "description": texts.query_description,
+                            "legend": texts.legend,
                             "legendUnit": "",
                         },
                         "metricQueryData": {

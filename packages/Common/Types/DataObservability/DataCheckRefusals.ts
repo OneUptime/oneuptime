@@ -3,7 +3,7 @@ import { translationKey } from "../Translator";
 
 /*
  * WHY A DATA CHECK OR A RECONCILIATION WAS NOT WRITTEN, ADDED OR SET UP
- * (#7530).
+ * (#7530), and why a save left the monitor of one as it is (#18798).
  *
  * The server refuses in these English sentences: an API client, the CLI
  * and Terraform read them as they are. Write a Check from a Sentence,
@@ -122,6 +122,27 @@ export const DataReconciliationRefusal: {
   ),
   missingStatuses: translationKey(
     "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the reconciliation again.",
+  ),
+};
+
+/*
+ * Why a save left the monitor of a check, a reconciliation or a data product
+ * as it is: somebody took what the record says out of it (the server's
+ * data_observability/record_monitor.rs says the same words).
+ */
+export const DataMonitorLeftRefusal: {
+  check: string;
+  reconciliation: string;
+  dataProduct: string;
+} = {
+  check: translationKey(
+    "Somebody changed its monitor, and what this check says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the check again to get a new one.",
+  ),
+  reconciliation: translationKey(
+    "Somebody changed its monitor, and what this reconciliation says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the reconciliation again to get a new one.",
+  ),
+  dataProduct: translationKey(
+    "Somebody changed its monitor, and what this data product says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the data product again to get a new one.",
   ),
 };
 

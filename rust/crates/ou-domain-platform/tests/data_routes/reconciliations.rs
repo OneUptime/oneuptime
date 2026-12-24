@@ -162,17 +162,27 @@ async fn a_reconciliations_sync_makes_both_checks_and_its_monitor_and_runs_them_
     }
 
     // The target reads distinct values now, on the same table: the same check, changed. The
-    // source moved to another table: its old check goes, and the new table gets one.
+    // source moved to another table: its old check goes, and the new table gets one. The monitor
+    // reads as far back as the new interval needs, and keeps what people chose in it.
+    let monitor = synced["monitorId"].as_str().unwrap_or_default();
+    let policy = platform.choose_in_monitor(monitor).await?;
     let refunds = table(&platform, "refunds").await?;
     platform
         .run(&[&format!(
-            r#"UPDATE "DataReconciliation" SET "targetMeasure" = 'Distinct Count', "sourceDataAssetId" = '{refunds}'
+            r#"UPDATE "DataReconciliation"
+               SET "targetMeasure" = 'Distinct Count', "sourceDataAssetId" = '{refunds}',
+                   "tolerance" = 5, "intervalInMinutes" = 60
                WHERE "_id" = '{id}'"#
         )])
         .await?;
     let again = platform.ask(&ada, &path, json!({})).await?;
     assert_eq!(again["targetDataCheckId"], synced["targetDataCheckId"]);
     assert_eq!(again["monitorId"], synced["monitorId"]);
+    let made = platform.chosen_in_monitor(monitor, policy).await?;
+    assert_eq!(made["name"], "Orders match has drifted");
+    let steps = platform.steps_of(monitor).await?;
+    let window = "/value/monitorStepsInstanceArray/0/value/metricMonitor/rollingTime";
+    assert_eq!(steps.pointer(window), Some(&json!("Past 2 Hours")));
     assert_ne!(again["sourceDataCheckId"], synced["sourceDataCheckId"]);
     assert_eq!(
         check(&platform, &again["targetDataCheckId"]).await?["checkType"],

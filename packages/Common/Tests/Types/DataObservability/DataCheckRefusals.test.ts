@@ -3,6 +3,7 @@ import {
   CustomSqlRefusal,
   DATA_CHECK_REFUSALS_WITH_VALUES,
   DataCheckFromSentenceRefusal,
+  DataMonitorLeftRefusal,
   DataReconciliationRefusal,
   MongoPipelineRefusal,
   RULE_NOT_A_CHECK_REFUSAL,
@@ -37,6 +38,7 @@ const FIXED_REFUSALS: Array<string> = [
   ...Object.values(CustomSqlRefusal),
   ...Object.values(MongoPipelineRefusal),
   ...Object.values(DataReconciliationRefusal),
+  ...Object.values(DataMonitorLeftRefusal),
 ];
 
 const ALL_KEYS: Array<string> = [
@@ -69,6 +71,9 @@ describe("the English the server sends is what it always sent", () => {
       "The reconciliation's source needs a table.",
       "The reconciliation's target needs a table.",
       "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the reconciliation again.",
+      "Somebody changed its monitor, and what this check says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the check again to get a new one.",
+      "Somebody changed its monitor, and what this reconciliation says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the reconciliation again to get a new one.",
+      "Somebody changed its monitor, and what this data product says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the data product again to get a new one.",
     ]);
   });
 
