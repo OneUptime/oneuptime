@@ -12,8 +12,18 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import TraceRecordingRule from "Common/Models/DatabaseModels/TraceRecordingRule";
-import { getOutputMetricNameFromRuleName } from "Common/Types/Metrics/RecordingRuleOutputMetricName";
-import { getRecordingRuleAdvancedSummary } from "../../../Components/Metrics/RecordingRule/RecordingRuleForm";
+import {
+  getOutputMetricNameFromRuleName,
+  isOutputMetricNameTakenRefusal,
+} from "Common/Types/Metrics/RecordingRuleOutputMetricName";
+import {
+  getRecordingRuleAdvancedSummary,
+  OUTPUT_METRIC_NAME_IS_ONE_RULES_HELP,
+} from "../../../Components/Metrics/RecordingRule/RecordingRuleForm";
+import { TRACE_RECORDING_RULES } from "../../../Components/Metrics/RecordingRule/RecordingRulesRoute";
+import useSharedOutputMetricNames, {
+  SharedOutputMetricNames,
+} from "../../../Components/Metrics/RecordingRule/UseSharedOutputMetricNames";
 import TraceRecordingRuleDefinition, {
   TraceRecordingRuleDefinitionUtil,
 } from "Common/Types/Trace/TraceRecordingRuleDefinition";
@@ -38,6 +48,8 @@ A trace recording rule turns spans into a metric, one point a minute, such as an
 - **Group By**: an attribute key, such as \`service.name\`, for one point per value of it.
 
 The metric's name is made from the rule's name ("HTTP error rate" writes \`http_error_rate\`), unless you select **Edit** beside it and type your own.
+
+${OUTPUT_METRIC_NAME_IS_ONE_RULES_HELP}
 
 ## When Points Are Written
 
@@ -65,6 +77,9 @@ const TraceRecordingRules: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const sharedNames: SharedOutputMetricNames = useSharedOutputMetricNames(
+    TRACE_RECORDING_RULES,
+  );
   /*
    * "Create metric…" in the traces analytics view deep-links here with a
    * `?prefill=<json definition>` param — open the create form with the
@@ -178,9 +193,9 @@ const TraceRecordingRules: FunctionComponent<
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
       }}
-      id="trace-recording-rules-table"
+      id={TRACE_RECORDING_RULES.tableId}
       name="Traces > Settings > Recording Rules"
-      userPreferencesKey="trace-recording-rules-table"
+      userPreferencesKey={TRACE_RECORDING_RULES.tableId}
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
@@ -196,6 +211,9 @@ const TraceRecordingRules: FunctionComponent<
         description:
           "Compute derived metrics from expressions over span aggregations (count, error count, duration percentiles). Results are materialized as new metric series.",
       }}
+      // Rules that shared an output metric name before one was refused (#18721).
+      topContent={sharedNames.notice}
+      onFetchSuccess={sharedNames.readRules}
       helpContent={{
         title: "How Trace Recording Rules Work",
         description:
@@ -231,6 +249,7 @@ const TraceRecordingRules: FunctionComponent<
           placeholder: "e.g. http.server.error_rate",
           description:
             "Name of the new derived metric. Must be unique per project.",
+          ownsServerError: isOutputMetricNameTakenRefusal,
         }),
         // On Edit, a rule's output metric can still be renamed.
         {
@@ -242,6 +261,7 @@ const TraceRecordingRules: FunctionComponent<
           required: true,
           placeholder: "e.g. http.server.error_rate",
           doNotShowWhenCreating: true,
+          ownsServerError: isOutputMetricNameTakenRefusal,
         },
         {
           field: { definition: true },

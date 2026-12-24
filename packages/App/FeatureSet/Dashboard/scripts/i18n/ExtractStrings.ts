@@ -322,6 +322,15 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
     kind: "keys",
   },
   /*
+   * Why a recording rule may not have an output metric name (#18721):
+   * another rule of the project has it. Said under the form's Output Metric
+   * Name; the words it makes a name from are not read.
+   */
+  {
+    directory: "packages/Common/Types/Metrics/RecordingRuleOutputMetricName.ts",
+    kind: "keys",
+  },
+  /*
    * What a picker says of records that share a name (#10064): the pill a
    * twin wears and the day it was made. The rule is the chats' too
    * (#10314), so it lives outside Common/UI; only the words it marks are

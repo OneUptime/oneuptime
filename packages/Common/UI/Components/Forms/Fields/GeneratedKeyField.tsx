@@ -236,6 +236,12 @@ export interface GeneratedKeyFormFieldOptions<TEntity> {
    * null when it is fine. Not asked of a key made from the name.
    */
   validateKey?: ((key: string) => string | null) | undefined;
+  /*
+   * Whether an error the server refused the form with is about the key
+   * (Field.ownsServerError): a key another record has. Said with the text
+   * box, as only a typed key can be refused.
+   */
+  ownsServerError?: ((message: string) => boolean) | undefined;
   dataTestId?: string | undefined;
 }
 
@@ -283,6 +289,9 @@ export const getGeneratedKeyFormField: GetGeneratedKeyFormFieldFunction = <
     ...(options.description ? { description: options.description } : {}),
     ...(options.placeholder ? { placeholder: options.placeholder } : {}),
     ...(options.dataTestId ? { dataTestId: options.dataTestId } : {}),
+    ...(options.ownsServerError
+      ? { ownsServerError: options.ownsServerError }
+      : {}),
     fieldType: FormFieldSchemaType.CustomComponent,
     customElementDrawsOwnLabel: true,
     // Left alone, the server makes the key from the name.

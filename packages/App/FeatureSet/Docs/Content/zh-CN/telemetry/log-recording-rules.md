@@ -73,6 +73,8 @@ flowchart TB
 
 一条规则最多可以按 10 个属性和 100 个遥测服务进行过滤。
 
+Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+
 ### 聚合方式
 
 | 聚合 | 每分钟的点 |
