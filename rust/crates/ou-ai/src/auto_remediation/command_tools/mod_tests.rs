@@ -1,4 +1,4 @@
-use super::test_round::openstack_dry_run;
+use super::test_round::{openstack_dry_run, openstack_id, Round, TestResult};
 use super::*;
 use crate::auto_remediation::cloud_targets::tests::list_in_account;
 use crate::auto_remediation::command_plan::PolicyVerdict;
@@ -1357,5 +1357,47 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
     assert!(!no_ch.success && no_ch.text.contains("keeps no recorded changes"));
 
     responder_handle.abort();
+    Ok(())
+}
+
+/// Only a change needs somebody to approve it: OneUptime AI runs a read itself.
+#[tokio::test]
+async fn a_plan_with_a_resource_command_that_only_reads_is_not_taken() -> TestResult {
+    let instance = openstack_id(1);
+    for (kind, read, change) in [
+        (
+            AiResourceType::OpenStackCloud,
+            format!("openstack server show {instance}"),
+            format!("openstack server reboot --soft {instance}"),
+        ),
+        (
+            AiResourceType::Host,
+            "systemctl status nginx.service".to_string(),
+            "systemctl restart nginx.service".to_string(),
+        ),
+    ] {
+        let round = ou_testkit::or_skip!(Round::new(Some(kind)).await?);
+        let proposing = round.toolkit_in(ToolkitMode::Suggest);
+        let plan_of = |commands: &[&String]| {
+            let commands = commands.iter().map(|command| round.asked(command, None));
+            obj(json!({ "commands": commands.collect::<Vec<_>>() }))
+        };
+
+        let told = proposing
+            .propose_commands(&plan_of(&[&change, &read]))
+            .await;
+        assert!(!told.success, "{told:?}");
+        assert_eq!(
+            told.text,
+            format!("Command #2 rejected: \"{read}\" is read-only — it is not a fix. Run it with run_infrastructure_command and propose only the change.")
+        );
+        assert_eq!(proposing.proposed_commands().await, Vec::new());
+
+        let told = proposing.propose_commands(&plan_of(&[&change])).await;
+        assert!(told.success, "{told:?}");
+        let proposed = proposing.proposed_commands().await;
+        assert_eq!(proposed.len(), 1);
+        assert_eq!(proposed[0].command, change);
+    }
     Ok(())
 }
