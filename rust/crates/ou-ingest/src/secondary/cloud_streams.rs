@@ -3,9 +3,11 @@
 use super::*;
 use crate::auth::CloudStreamConnection;
 use crate::cloud_logging::{read_message, PushedMessage};
-use crate::wire::{note_project, read_json};
+use crate::cloudwatch_logs::{log_of_line, read_document, to_otlp, GroupedLogs};
+use crate::wire::note_project;
+use ou_security::log_parsers::cloud_audit_resources::is_aws_region;
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
-use ou_telemetry::unpacked::{texts_bytes, Unpacked, UnpackedTooLarge};
+use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
 
 // ============================================================================
 // 4. Cloud Streams (AWS Firehose, GCP Pub/Sub, Azure Event Hubs, Vercel)
@@ -139,13 +141,13 @@ pub(super) fn firehose_response_with_retry_after(
     resp
 }
 
-pub(super) fn parse_aws_source_arn(arn: &str) -> (String, String) {
-    // arn:aws:firehose:<region>:<account-id>:deliverystream/<name>
+/// The Region of the Firehose stream with this ARN, "" when it names none:
+/// `arn:aws:firehose:<region>:<account>:deliverystream/<name>`.
+fn region_of_source_arn(arn: &str) -> String {
     let parts: Vec<&str> = arn.trim().split(':').collect();
-    if parts.len() >= 5 && parts[0] == "arn" {
-        (parts[4].to_string(), parts[3].to_string())
-    } else {
-        (String::new(), String::new())
+    match parts.as_slice() {
+        ["arn", _, "firehose", region, _, _, ..] if is_aws_region(region) => region.to_lowercase(),
+        _ => String::new(),
     }
 }
 
@@ -185,19 +187,10 @@ struct FirehoseMetricSightingAccum {
     newest_ms: Option<i64>,
 }
 
-struct FirehoseLogSightingAccum {
-    account_id: String,
-    region: String,
-    /// The one of each document, met again or not.
-    log_groups: Vec<String>,
-}
-
 struct DecodedFirehoseBatch {
     total_decoded: usize,
     raw_metric_resources: Vec<ResourceMetrics>,
-    log_records: Vec<OtlpLogRecord>,
-    log_sightings: HashMap<String, FirehoseLogSightingAccum>,
-    log_sighting_order: Vec<String>,
+    logs: GroupedLogs,
 }
 
 /// One Firehose delivery (`AwsFirehoseIngestService.ingest`): its sender, its rate and its
@@ -248,8 +241,8 @@ pub(super) async fn handle_firehose(
     }
 
     let stack = read_aws_stream_stack(header_str(&headers, "x-amz-firehose-common-attributes"));
-    let (arn_account_id, arn_region) = header_str(&headers, "x-amz-firehose-source-arn")
-        .map(parse_aws_source_arn)
+    let region = header_str(&headers, "x-amz-firehose-source-arn")
+        .map(region_of_source_arn)
         .unwrap_or_default();
 
     let now = Utc::now();
@@ -260,18 +253,10 @@ pub(super) async fn handle_firehose(
         service_name: &service_name,
         request_id: &request_id,
         dedup_key: &dedup_key,
+        region: &region,
     };
 
-    let batch = match decode_firehose_records(
-        &delivery,
-        records,
-        is_metrics,
-        &arn_account_id,
-        &arn_region,
-        now_ns,
-    )
-    .await
-    {
+    let batch = match decode_firehose_records(&delivery, records, is_metrics, now_ns).await {
         Ok(batch) => batch,
         Err(resp) => return resp,
     };
@@ -578,6 +563,8 @@ struct FirehoseDeliveryContext<'a> {
     service_name: &'a str,
     request_id: &'a str,
     dedup_key: &'a str,
+    /// The Region of the stream that sent it, "" when it does not say one.
+    region: &'a str,
 }
 
 impl FirehoseDeliveryContext<'_> {
@@ -599,8 +586,6 @@ async fn decode_firehose_records(
     ctx: &FirehoseDeliveryContext<'_>,
     records: Vec<Vec<u8>>,
     is_metrics: bool,
-    arn_account_id: &str,
-    arn_region: &str,
     now_ns: u64,
 ) -> Result<DecodedFirehoseBatch, Response> {
     let FirehoseDeliveryContext {
@@ -608,9 +593,7 @@ async fn decode_firehose_records(
     } = *ctx;
     let total_decoded = records.iter().map(Vec::len).sum();
     let mut raw_metric_resources: Vec<ResourceMetrics> = Vec::new();
-    let mut log_records: Vec<OtlpLogRecord> = Vec::new();
-    let mut log_sightings: HashMap<String, FirehoseLogSightingAccum> = HashMap::new();
-    let mut log_sighting_order: Vec<String> = Vec::new();
+    let mut logs = GroupedLogs::new();
     let mut unpacked = Unpacked::default();
     let mut frames = Unpacked::decoded();
 
@@ -625,52 +608,16 @@ async fn decode_firehose_records(
         if let Ok(text) = std::str::from_utf8(&rec_bytes) {
             let trimmed_start = text.trim_start();
             if trimmed_start.starts_with('{') {
-                let docs = match read_concatenated_json(text) {
-                    Ok(docs) => docs,
+                let documents = match read_concatenated_json(text) {
+                    Ok(documents) => documents,
                     Err(err) => return Err(ctx.too_large(err).await),
                 };
-                let mut saw_cw_log = false;
-                for doc in &docs {
-                    let msg_type = doc.get("messageType").and_then(Value::as_str).unwrap_or("");
-                    if msg_type == "CONTROL_MESSAGE" {
-                        saw_cw_log = true;
-                        continue;
-                    }
-                    if let Some(events) = doc.get("logEvents").and_then(Value::as_array) {
-                        saw_cw_log = true;
-                        let acct = doc
-                            .get("owner")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(arn_account_id);
-                        let log_group = doc.get("logGroup").and_then(Value::as_str).unwrap_or("");
-                        let log_stream = doc.get("logStream").and_then(Value::as_str).unwrap_or("");
-                        if !acct.is_empty() && !log_group.is_empty() {
-                            let key = format!("{acct}|{arn_region}");
-                            let entry = log_sightings.entry(key.clone()).or_insert_with(|| {
-                                log_sighting_order.push(key);
-                                FirehoseLogSightingAccum {
-                                    account_id: acct.to_string(),
-                                    region: arn_region.to_string(),
-                                    log_groups: Vec::new(),
-                                }
-                            });
-                            entry.log_groups.push(log_group.to_string());
-                        }
-                        let of_an_event = texts_bytes([log_group, log_stream, acct, arn_region]);
-                        if let Err(err) = unpacked.records(events.len(), of_an_event) {
-                            return Err(ctx.too_large(err).await);
-                        }
-                        for ev in events {
-                            log_records.push(cloudwatch_log_event_to_otlp(
-                                ev, log_group, log_stream, acct, arn_region, now_ns,
-                            ));
-                        }
-                    }
-                }
-                if saw_cw_log {
-                    recognized = true;
+                for document in documents {
+                    let read = read_document(&document, now_ns, &mut logs, &mut unpacked);
+                    recognized |= match read {
+                        Ok(is_cloudwatchs) => is_cloudwatchs,
+                        Err(err) => return Err(ctx.too_large(err).await),
+                    };
                 }
             }
             if !recognized {
@@ -713,42 +660,19 @@ async fn decode_firehose_records(
         // 3. Fallback for generic JSON / plain-text log lines sent directly to /aws-firehose/v1/logs.
         if !recognized && !is_metrics {
             let text = String::from_utf8_lossy(&rec_bytes);
-            for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                let read = unpacked
-                    .records(1, 0)
-                    .and_then(|()| read_json(line.as_bytes(), &mut Unpacked::default()));
-                let json = match read {
-                    Ok(json) => json,
-                    Err(err) => return Err(ctx.too_large(err).await),
-                };
-                if let Some(val) = json {
-                    let (_, _, rec) = fluent_record_to_otlp_log(val, now_ns);
-                    log_records.push(rec);
-                } else {
-                    log_records.push(OtlpLogRecord {
-                        time_unix_nano: now_ns,
-                        observed_time_unix_nano: now_ns,
-                        severity_number: 9,
-                        severity_text: "Information".to_string(),
-                        body: Some(AnyValue::String(line.to_string())),
-                        attributes: vec![kv_str("cloud.provider", "aws")],
-                        dropped_attributes_count: 0,
-                        flags: 0,
-                        trace_id: String::new(),
-                        span_id: String::new(),
-                        event_name: String::new(),
-                    });
-                }
+            let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+            if let Err(err) = unpacked.records(lines.clone().count(), 0) {
+                return Err(ctx.too_large(err).await);
             }
+            let of_no_group = logs.entry(Default::default()).or_default();
+            of_no_group.extend(lines.map(|line| log_of_line(line, now_ns)));
         }
     }
 
     Ok(DecodedFirehoseBatch {
         total_decoded,
         raw_metric_resources,
-        log_records,
-        log_sightings,
-        log_sighting_order,
+        logs,
     })
 }
 
@@ -764,14 +688,21 @@ async fn ingest_and_note_firehose_batch(
         service_name,
         request_id,
         dedup_key,
+        region,
     } = *ctx;
     let DecodedFirehoseBatch {
         total_decoded,
         raw_metric_resources,
-        log_records,
-        mut log_sightings,
-        log_sighting_order,
+        logs,
     } = batch;
+    let mut log_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for ((account, group), events) in &logs {
+        if !account.is_empty() && !events.is_empty() {
+            let groups = log_groups.entry(account.clone()).or_default();
+            groups.push(group.clone());
+        }
+    }
+    let logs = to_otlp(logs, service_name, &conn.connection_id, region);
 
     // Shape the whole delivery's metrics at once: keep each resource's own aggregate without
     // splits, turn carried key metrics into the read's gauges, drop metrics left to the read,
@@ -842,18 +773,13 @@ async fn ingest_and_note_firehose_batch(
             );
         }
     }
-    if !log_records.is_empty() {
-        let req = wrap_scope_logs(
-            "oneuptime-aws-firehose",
-            (!service_name.is_empty()).then_some(service_name),
-            log_records,
-        );
+    if !logs.resource_logs.is_empty() {
         if let Err(err) = ingest_otlp_logs_raw(
             state,
             &conn.project_id,
             &conn.connection_id,
             (!service_name.is_empty()).then_some(service_name),
-            &req,
+            &logs,
             total_decoded as u64,
         )
         .await
@@ -900,18 +826,17 @@ async fn ingest_and_note_firehose_batch(
             });
         }
     }
-    for key in log_sighting_order {
-        if let Some(accum) = log_sightings.remove(&key) {
-            sightings.push(CloudStreamSighting {
-                account_id: accum.account_id,
-                region: accum.region,
-                namespaces: Vec::new(),
-                log_groups: ou_config::each_once(accum.log_groups),
-                template_version: None,
-                every_metric: None,
-            });
+    sightings.extend(log_groups.into_iter().map(|(account_id, mut log_groups)| {
+        log_groups.retain(|group| !group.is_empty());
+        CloudStreamSighting {
+            account_id,
+            region: region.to_string(),
+            namespaces: Vec::new(),
+            log_groups,
+            template_version: None,
+            every_metric: None,
         }
-    }
+    }));
     state
         .key_store
         .note_cloud_stream_delivery(&conn.connection_id, sightings);
