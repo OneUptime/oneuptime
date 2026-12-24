@@ -3,7 +3,7 @@ mod records_db;
 
 pub(super) use declaration::*;
 pub(super) use records_db::*;
-pub(crate) use records_db::{resolve_open_slo_records, SloRecordsDb};
+pub(crate) use records_db::{open_slo_series, resolve_open_slo_records, SloRecordsDb};
 
 use super::*;
 use crate::dashboards_integrations::resolve_in_progress_maintenance_state_ids;
@@ -32,6 +32,7 @@ use ou_monitor::records::RecordKind;
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::executors::owner_notifications::resolve_resource_owners;
 use ou_workers::ExecutorDeps;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -171,7 +172,7 @@ pub(crate) const SLO_ARCHIVED_ROOT_CAUSE: &str =
 /// each with its `clearOpenOutputStateFor...`): nothing just recovered, and a resolve stamp
 /// would hold a rule back by its re-fire suppression once the SLO is measured again. Each
 /// source is tried, and the first failure is the answer.
-pub(crate) async fn resolve_open_records_of_slo_sources(
+async fn resolve_open_records_of_slo_sources(
     db: SloRecordsDb<'_>,
     kind: SourceKind,
     project_id: Uuid,
@@ -530,7 +531,8 @@ impl SloOutput {
 }
 
 /// A burn rate rule or a tier of the error budget policy, and where its outputs' lists are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum SourceKind {
     BurnRateRule,
     PolicyTier,

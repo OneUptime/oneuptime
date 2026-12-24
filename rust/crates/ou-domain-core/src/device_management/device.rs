@@ -4,6 +4,7 @@
 
 use crate::network_controller::meraki::substring_utf16;
 use chrono::{DateTime, NaiveDate, SecondsFormat, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 /// How long a name, a version or an id is (`MAX_SHORT_TEXT_LENGTH`).
@@ -14,7 +15,8 @@ pub const LONG_TEXT: usize = 500;
 pub const MAX_IP_ADDRESSES: usize = 10;
 
 /// A device management service (`DeviceManagementProvider`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Provider {
     /// Esper.
     Esper,

@@ -6,7 +6,7 @@
 //! with it, before it does (`NetworkAlertPolicyService.onBeforeDelete`), as do those made for a
 //! deleted device (`NetworkDeviceService.onBeforeDelete`).
 
-use crate::support::{keyless, signed_in, AnyError, TestResult};
+use crate::support::{keyless, run_waiting, signed_in, AnyError, TestResult};
 use async_trait::async_trait;
 use ou_billing::SubscriptionPlans;
 use ou_cache::LocalCacheBackend;
@@ -965,27 +965,7 @@ async fn devices_stay_with_all_their_monitors_when_one_may_not_be_deleted() -> T
 
 /// Runs the jobs that sync a saved policy, as many as wait, and answers what each was told.
 async fn run_waiting_syncs(deps: &ExecutorDeps) -> Result<Vec<Value>, AnyError> {
-    let mut registry = DomainExecutorRegistry::ported_only();
-    ou_domain_core::register_executors(&mut registry, deps);
-    let mut extra = registry.extra_jobs().iter().copied();
-    let spec = extra.find(|spec| spec.name == SYNC_SAVED_POLICY);
-    let spec = spec.ok_or("no such job")?;
-    let waiting: Vec<Value> = sqlx::query_scalar(
-        r#"DELETE FROM "ou_jobs" WHERE "status" = 'queued' AND "payload" ->> 'jobName' = $1
-           RETURNING "payload""#,
-    )
-    .bind(SYNC_SAVED_POLICY)
-    .fetch_all(&deps.pool)
-    .await?;
-    let mut told = Vec::new();
-    for payload in waiting {
-        let data = payload["data"].clone();
-        let ctx =
-            WorkerJobContext::new(SYNC_SAVED_POLICY, spec.queue, payload, JobDeadline::none());
-        registry.resolve(spec).execute(spec, &ctx).await?;
-        told.push(data);
-    }
-    Ok(told)
+    run_waiting(deps, SYNC_SAVED_POLICY).await
 }
 
 /// The devices that a policy has a monitor of, and whether each is paused.
