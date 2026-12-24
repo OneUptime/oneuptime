@@ -178,6 +178,8 @@ pub struct NotificationRouterState {
     /// The address that stands in for a provider's own when it is asked with a project's account,
     /// in tests: Twilio's, and for the phone numbers of incoming calls every provider's.
     pub twilio_api_base_url_override: Option<String>,
+    /// The address that stands in for Amazon SNS's when a subscription is confirmed, in tests.
+    pub aws_sns_base_url_override: Option<String>,
     /// How long the server's test SMS waits for Twilio to say how it ended.
     pub sms_delivery_wait: SmsDeliveryWait,
     pub keypad_signing_secret: String,
@@ -397,6 +399,7 @@ impl NotificationRouterState {
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
             twilio_status_callback_checks: None,
             twilio_api_base_url_override: None,
+            aws_sns_base_url_override: None,
             sms_delivery_wait: SmsDeliveryWait::default(),
             // A secret nobody holds: keypad tokens are accepted only once the server is
             // given its own, never with one anyone can read here.
