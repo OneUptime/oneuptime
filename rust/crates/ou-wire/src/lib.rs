@@ -302,16 +302,18 @@ mod tests {
         assert!(!no_ref_map.contains_key("reference"));
 
         // Unexplained error with and without reference
+        let kind = Map::from_iter([("failureKind".to_string(), json!("Transient"))]);
         let unexp_ref = build_error_response(
             ExceptionCode::ServerException,
             "Server Error",
             ErrorField::Error,
-            None,
+            Some(&kind),
             Some("ABCDEF12-9999"),
             None,
         );
         assert_eq!(unexp_ref.status, 500);
         assert_eq!(unexp_ref.body["reference"], json!("abcdef12"));
+        assert_eq!(unexp_ref.body["failureKind"], json!("Transient"));
         assert!(unexp_ref.body["error"]
             .as_str()
             .is_some_and(|s| s.contains("abcdef12")));

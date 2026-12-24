@@ -119,7 +119,7 @@ fn dead_pg_pool() -> TestResult<PgPool> {
 }
 
 struct RejectWriteHook {
-    /// 0 = generic BadData, 1 = Database(LOCK), 2 = BadData(SAME_AS_PREVIOUS)
+    /// 0 = generic BadData, 1 = Failed(LOCK), 2 = BadData(SAME_AS_PREVIOUS)
     mode: Arc<AtomicU8>,
 }
 
@@ -131,7 +131,7 @@ impl ModelHooks for RejectWriteHook {
         _create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         match self.mode.load(Ordering::SeqCst) {
-            1 => Err(DbError::Database(
+            1 => Err(DbError::Failed(
                 MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
             )),
             2 => Err(DbError::BadData(

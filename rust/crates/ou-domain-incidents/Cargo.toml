@@ -77,5 +77,7 @@ ou-http-kit = { workspace = true, features = ["testing"] }
 ou-monitor.workspace = true
 # The routes a call to a schedule comes in through.
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+# What a request is answered with, and what the log says of it.
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true

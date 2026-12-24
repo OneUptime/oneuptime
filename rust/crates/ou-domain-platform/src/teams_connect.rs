@@ -26,6 +26,8 @@ use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_runtime::requests::answer_unexplained;
+use ou_wire::ErrorField;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -694,8 +696,7 @@ fn user_sign_in_redirect_uri(state: &PlatformDomainState) -> String {
 }
 
 fn with_query(base: &str, pairs: &[(&str, &str)]) -> Result<String, Response> {
-    let mut url = Url::parse(base)
-        .map_err(|err| json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    let mut url = Url::parse(base).map_err(|err| answer_unexplained(err, ErrorField::Message))?;
     {
         let mut query = url.query_pairs_mut();
         for (name, value) in pairs {
@@ -725,9 +726,7 @@ pub(crate) async fn admin_consent_url(
     let existing_tenant = match state.store.pg_pool() {
         Some(pool) => match project_connection(pool, project).await {
             Ok(connection) => connection.and_then(|c| c.tenant),
-            Err(err) => {
-                return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-            }
+            Err(err) => return answer_unexplained(err, ErrorField::Message),
         },
         None => None,
     };
@@ -745,7 +744,7 @@ pub(crate) async fn admin_consent_url(
     .await
     {
         Ok(created) => created,
-        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+        Err(err) => return answer_unexplained(err, ErrorField::Message),
     };
     let scope = app.graph_scope(".default");
     let redirect_uri = admin_consent_redirect_uri(state);
@@ -1103,9 +1102,7 @@ pub(crate) async fn sign_in_url(
     let project_tenant = match state.store.pg_pool() {
         Some(pool) => match project_connection(pool, project).await {
             Ok(connection) => connection.and_then(|c| c.tenant),
-            Err(err) => {
-                return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
-            }
+            Err(err) => return answer_unexplained(err, ErrorField::Message),
         },
         None => None,
     };
@@ -1125,7 +1122,7 @@ pub(crate) async fn sign_in_url(
     .await
     {
         Ok(created) => created,
-        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+        Err(err) => return answer_unexplained(err, ErrorField::Message),
     };
     let redirect_uri = user_sign_in_redirect_uri(state);
     let scopes = app.user_sign_in_scopes();

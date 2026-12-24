@@ -145,11 +145,11 @@ pub mod unified_approval;
 pub mod usage;
 pub(crate) mod viewer;
 
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router};
-use ou_wire::{build_error_response, ErrorField, ExceptionCode};
-use serde_json::Value;
+use axum::Router;
+use ou_runtime::requests::{answer_error, failed_because};
+use ou_wire::{ErrorField, ExceptionCode};
+use serde_json::{Map, Value};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -364,9 +364,19 @@ pub enum AiError {
         /// Seconds until the caller may try again (`>= 1`).
         retry_after_seconds: u64,
     },
-    /// HTTP 500 Internal Server Error.
+    /// HTTP 500 Internal Server Error, in a developer's words: the answer says that nothing
+    /// explains it, and the log says why.
     #[error("{0}")]
     Internal(String),
+    /// HTTP 500 Internal Server Error, in words meant for the person.
+    #[error("{0}")]
+    Failed(String),
+    /// HTTP 503 Service Unavailable.
+    #[error("{0}")]
+    ServiceUnavailable(String),
+    /// HTTP 504: the database stopped a read at its time limit.
+    #[error("{0}")]
+    QueryTimeout(String),
 }
 
 impl AiError {
@@ -382,8 +392,30 @@ impl AiError {
             Self::TooManyRequests(_) | Self::TooManyRequestsRetryAfter { .. } => {
                 ExceptionCode::TooManyRequestsException
             }
-            Self::Internal(_) => ExceptionCode::ServerException,
+            Self::Internal(_) | Self::Failed(_) => ExceptionCode::ServerException,
+            Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
         }
+    }
+
+    /// The error's answer, with `details` beside its message.
+    pub(crate) fn answer_with(&self, details: Option<&Map<String, Value>>) -> Response {
+        let message = match self {
+            Self::Internal(why) => {
+                failed_because(why);
+                String::new()
+            }
+            told => told.to_string(),
+        };
+        let retry_after = match self {
+            Self::TooManyRequestsRetryAfter {
+                retry_after_seconds,
+                ..
+            } => Some((*retry_after_seconds).max(1)),
+            _ => None,
+        };
+        let code = self.exception_code();
+        answer_error(code, &message, ErrorField::Message, details, retry_after)
     }
 }
 
@@ -406,7 +438,8 @@ impl From<LlmError> for AiError {
             | LlmError::SsrfBlocked(m)
             | LlmError::Unanswered(m)
             | LlmError::ProviderHttp { message: m, .. } => Self::BadData(m),
-            other => Self::Internal(other.to_string()),
+            // Node's `APIException`: why the provider gave nothing is the person's to read.
+            other => Self::Failed(other.to_string()),
         }
     }
 }
@@ -428,37 +461,17 @@ impl From<ou_db_pg::DbError> for AiError {
             }
             ou_db_pg::DbError::Conflict(m) => Self::Conflict(m),
             ou_db_pg::DbError::TooManyRequests(m) => Self::TooManyRequests(m),
-            ou_db_pg::DbError::Database(m)
-            | ou_db_pg::DbError::ServiceUnavailable(m)
-            | ou_db_pg::DbError::QueryTimeout(m) => Self::Internal(m),
+            ou_db_pg::DbError::Database(m) => Self::Internal(m),
+            ou_db_pg::DbError::Failed(m) => Self::Failed(m),
+            ou_db_pg::DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
+            ou_db_pg::DbError::QueryTimeout(m) => Self::QueryTimeout(m),
         }
     }
 }
 
 impl IntoResponse for AiError {
     fn into_response(self) -> Response {
-        let envelope = build_error_response(
-            self.exception_code(),
-            &self.to_string(),
-            ErrorField::Message,
-            None,
-            None,
-            None,
-        );
-        let status =
-            StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let mut response = (status, Json(Value::Object(envelope.body))).into_response();
-        if let Self::TooManyRequestsRetryAfter {
-            retry_after_seconds,
-            ..
-        } = self
-        {
-            response.headers_mut().insert(
-                http::header::RETRY_AFTER,
-                http::HeaderValue::from(retry_after_seconds.max(1)),
-            );
-        }
-        response
+        self.answer_with(None)
     }
 }
 

@@ -444,10 +444,7 @@ pub(super) fn map_pg_db_error(err: DbError) -> DomainError {
         | DbError::PaymentRequired(msg)
         | DbError::SsoRequired(msg) => DomainError::NotAuthorized(msg),
         DbError::NotFound(msg) | DbError::TenantNotFound(msg) => DomainError::NotFound(msg),
-        DbError::TooManyRequests(msg)
-        | DbError::Database(msg)
-        | DbError::ServiceUnavailable(msg)
-        | DbError::QueryTimeout(msg) => DomainError::Internal(msg),
+        failed => failed.into(),
     }
 }
 

@@ -61,7 +61,7 @@ fn up(monitor: &str) -> RecordMonitorStatusInput {
 }
 
 fn refused_for_the_lock<T>(result: Result<T, DomainError>) -> bool {
-    matches!(result, Err(DomainError::Internal(m)) if m == MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE)
+    matches!(result, Err(DomainError::Failed(m)) if m == MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE)
 }
 
 /// A lock someone else holds for its first `busy` asks, and that is taken

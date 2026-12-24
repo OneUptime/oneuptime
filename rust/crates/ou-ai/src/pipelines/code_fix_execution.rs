@@ -772,35 +772,14 @@ pub(super) async fn code_fix_llm_completion(
 }
 
 /// The answer to a model call the server refused, or that failed: the error's own envelope and
-/// status, with the kind of failure its words tell (`failureKind`).
+/// status, with the kind of failure its words tell (`failureKind`), also where the answer does
+/// not have them.
 pub(super) fn model_call_refusal(refusal: &AiError) -> Response {
-    let message = refusal.to_string();
-    let failure_kind = Map::from_iter([(
+    let kind = classify_failure(&refusal.to_string());
+    refusal.answer_with(Some(&Map::from_iter([(
         "failureKind".to_string(),
-        json!(classify_failure(&message).as_str()),
-    )]);
-    let envelope = ou_wire::build_error_response(
-        refusal.exception_code(),
-        &message,
-        ou_wire::ErrorField::Message,
-        Some(&failure_kind),
-        None,
-        None,
-    );
-    let status = axum::http::StatusCode::from_u16(envelope.status)
-        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-    let mut response = (status, Json(Value::Object(envelope.body))).into_response();
-    if let AiError::TooManyRequestsRetryAfter {
-        retry_after_seconds,
-        ..
-    } = refusal
-    {
-        response.headers_mut().insert(
-            axum::http::header::RETRY_AFTER,
-            axum::http::HeaderValue::from((*retry_after_seconds).max(1)),
-        );
-    }
-    response
+        json!(kind.as_str()),
+    )])))
 }
 
 pub(super) async fn code_fix_llm_answer(
