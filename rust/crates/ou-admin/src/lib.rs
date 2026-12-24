@@ -54,6 +54,7 @@ pub mod datastore_versions;
 pub mod delivery_ledger;
 pub mod enterprise_license;
 pub mod extended_channels;
+pub mod fleet_logs;
 pub mod fleet_processes;
 pub mod global_probe_release;
 pub mod global_probes_behind;

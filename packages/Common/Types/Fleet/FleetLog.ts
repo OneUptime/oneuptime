@@ -466,7 +466,7 @@ export const compareFleetLogRecords: (
 export enum FleetLogSource {
   // Every process's lines, from Valkey.
   Fleet = "fleet",
-  // Valkey could not be read: the lines of the process that answered.
+  // Valkey could not be read, or the server runs without it: the lines of the process that answered.
   ThisProcess = "this-process",
 }
 
