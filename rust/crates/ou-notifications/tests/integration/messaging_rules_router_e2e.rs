@@ -458,7 +458,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
             false
         )
         .await?,
-        PushEndpointOutcome::UnverifySubscription
+        PushEndpointOutcome::UnverifySubscription(410)
     );
     assert!(send_web_push(
         &format!("{base}/push/ok"),
@@ -514,7 +514,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
             "normal",
         )
         .await?,
-        PushEndpointOutcome::UnverifySubscription
+        PushEndpointOutcome::UnverifySubscription(410)
     );
 
     // Signed outgoing webhooks: default SSRF policy blocks loopback; allowlisted retries 429/500 & stops on 400

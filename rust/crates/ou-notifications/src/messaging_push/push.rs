@@ -789,8 +789,9 @@ pub fn build_vapid_authorization(
 pub enum PushEndpointOutcome {
     /// Endpoint accepted the notification (2xx).
     Delivered,
-    /// Endpoint returned `404` or `410` — caller MUST unverify/remove the subscription!
-    UnverifySubscription,
+    /// The push service answered `404` or `410`, which is kept here: the subscription is gone,
+    /// and its devices stop being verified.
+    UnverifySubscription(u16),
 }
 
 /// Sends an RFC 8291 encrypted Web Push notification with VAPID ES256 auth and
@@ -834,7 +835,7 @@ pub async fn send_web_push(
     if (200..300).contains(&code) {
         Ok(PushEndpointOutcome::Delivered)
     } else if code == 404 || code == 410 {
-        Ok(PushEndpointOutcome::UnverifySubscription)
+        Ok(PushEndpointOutcome::UnverifySubscription(code))
     } else {
         let body = resp.text().await.unwrap_or_default();
         Err(MessagingError::Provider {
