@@ -79,7 +79,9 @@ pub mod probe_secrets;
 pub mod probe_step_gate;
 pub mod probe_store;
 pub mod probe_syslog_message;
-pub mod receiving_coverage;
+/// When OneUptime itself was not receiving, read by the jobs that call probes and hosts
+/// disconnected too: kept in ou-workers, and named here as the monitors have always named it.
+pub use ou_workers::receiving_coverage;
 pub mod receiving_heartbeat;
 pub mod records;
 pub mod retry_hints;

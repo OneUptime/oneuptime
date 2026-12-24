@@ -222,7 +222,7 @@ impl CheckServerOnlineStatusExecutor {
         ctx: &WorkerJobContext,
         clock: &SweepClock<'_>,
     ) -> Result<JudgedPage, sqlx::Error> {
-        let silent_since = self.silent_since(clock.now).await;
+        let silent_since = self.silent_since(clock.now).await?;
         let begun = read_cursor(self.cache.as_ref(), JOB)
             .await
             .and_then(|id| Uuid::parse_str(&id).ok());
@@ -267,14 +267,14 @@ impl CheckServerOnlineStatusExecutor {
 
     /// Since when a server has to be silent to be looked at: for three minutes in which OneUptime
     /// itself was receiving (#12027).
-    async fn silent_since(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+    async fn silent_since(&self, now: DateTime<Utc>) -> Result<DateTime<Utc>, sqlx::Error> {
         match self.evaluator.receiving_coverage() {
             Some(coverage) => {
                 coverage
                     .get_silence_cutoff(self.stale_cutoff_minutes, now)
                     .await
             }
-            None => now - ChronoDuration::minutes(self.stale_cutoff_minutes),
+            None => Ok(now - ChronoDuration::minutes(self.stale_cutoff_minutes)),
         }
     }
 
