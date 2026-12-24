@@ -431,9 +431,8 @@ async fn send_pinned(
     if validated_url.scheme() == "https" {
         if let Some(ref sni) = tls_options.servername {
             if !sni.is_empty() && sni.parse::<IpAddr>().is_err() {
-                let _ = ServerName::try_from(sni.clone()).map_err(|err| {
-                    not_sent(format!("Invalid TLS servername '{sni}': {err}"))
-                })?;
+                let _ = ServerName::try_from(sni.clone())
+                    .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
                 if !headers.contains_key(http::header::HOST) {
                     let orig_authority = match validated_url.port() {
                         Some(explicit_port) => format!("{raw_host}:{explicit_port}"),
@@ -443,9 +442,9 @@ async fn send_pinned(
                         headers.insert(http::header::HOST, hv);
                     }
                 }
-                transport_url.set_host(Some(sni)).map_err(|err| {
-                    not_sent(format!("Invalid TLS servername '{sni}': {err}"))
-                })?;
+                transport_url
+                    .set_host(Some(sni))
+                    .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
                 dial_host = sni.clone();
                 transport_is_literal = false;
             }

@@ -8,7 +8,6 @@
 //! A custom domain is proved over HTTP-01, since its zone is its owner's; `HOST` too, or over
 //! DNS-01 with the provider `ACME_DNS_PROVIDER` names.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,18 +46,6 @@ use crate::core_domain::{
 /// How long an order of `HOST` proved over DNS may take (`DNS_ORDER_TIMEOUT_IN_MS`): its
 /// provider must serve the TXT record before the ACME server can check it.
 const DNS_ORDER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-
-/// The settings that name the outbound proxy a request goes through, and what goes past it.
-const PROXY_SETTINGS: [&str; 8] = [
-    "HTTPS_PROXY",
-    "https_proxy",
-    "HTTP_PROXY",
-    "http_proxy",
-    "ALL_PROXY",
-    "all_proxy",
-    "NO_PROXY",
-    "no_proxy",
-];
 
 /// How an order's ACME client is made: from the installation's settings, its second argument
 /// whether the name may be proved over DNS (`HOST`'s), or a test's.
@@ -111,15 +98,6 @@ impl AcmeAuthority {
             .then(|| dns01::provider_title(&self.env))
             .flatten()
     }
-
-    /// The outbound proxy this server's requests go through.
-    fn proxy(&self) -> ProxyConfig {
-        let set: BTreeMap<String, String> = PROXY_SETTINGS
-            .into_iter()
-            .filter_map(|name| Some((name.to_string(), self.env.get(name)?.to_string())))
-            .collect();
-        ProxyConfig::from_map(&set)
-    }
 }
 
 #[async_trait]
@@ -168,7 +146,7 @@ impl CertificateAuthority for AcmeAuthority {
                 .map(|_| ())
         });
         let config = acme_config_from_env(&self.env);
-        let proxy = self.proxy();
+        let proxy = ProxyConfig::from_env(&self.env);
         let facts = OrderErrorFacts {
             domain,
             is_primary_host,

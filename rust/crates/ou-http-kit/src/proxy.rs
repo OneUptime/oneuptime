@@ -1,5 +1,5 @@
 //! Which outbound proxy a request goes through, if any: decided here for every URL (Node's
-//! `OutboundProxy`, `OwnServiceHosts` and `OutboundProxyAgents.getProxyFor`).
+//! `OutboundProxyAgents.getProxyFor`, with its `OutboundProxy` and `OwnServiceHosts`).
 //!
 //! `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY` name the proxy, and `NO_PROXY` the hosts that are
 //! reached without it. OneUptime's own services are reached directly whatever `NO_PROXY` says, and
@@ -15,6 +15,8 @@ use reqwest::{ClientBuilder, Proxy};
 use thiserror::Error;
 use url::{Host, Url};
 
+use crate::ssrf::SsrfError;
+
 /// The settings that name a host of one of OneUptime's own services, as `host` or `host:port`, or
 /// several of them with commas in between (`OWN_SERVICE_HOST_SETTINGS`).
 const OWN_SERVICE_HOST_SETTINGS: [&str; 8] = [
@@ -29,11 +31,9 @@ const OWN_SERVICE_HOST_SETTINGS: [&str; 8] = [
 ];
 /// The setting that names one by its URL (`OWN_SERVICE_URL_SETTINGS`).
 const OWN_SERVICE_URL_SETTING: &str = "TELEMETRY_WRITER_URL";
-/// The domain of a Kubernetes cluster that was given no other.
-const DEFAULT_CLUSTER_DOMAIN: &str = "cluster.local";
 
-/// A proxy that is set and cannot be used. The words name the settings and not the proxy, whose
-/// URL may hold a password.
+/// Why a request that has to go through the outbound proxy cannot. The words name the settings
+/// and not what they hold: a proxy's URL may hold its password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ProxySettingError {
     /// The setting holds no URL.
@@ -59,7 +59,7 @@ pub struct ProxyConfig {
     pub own_services: OwnServices,
 }
 
-/// OneUptime's own services, as its settings name them (`OwnServiceHosts.read`).
+/// OneUptime's own services, as the settings name them (`OwnServiceHosts.read`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnServices {
     /// Their hosts.
@@ -70,45 +70,42 @@ pub struct OwnServices {
 
 impl Default for OwnServices {
     fn default() -> Self {
-        Self::on(Vec::new())
+        Self {
+            hosts: Vec::new(),
+            suffixes: vec![".svc".to_string(), ".svc.cluster.local".to_string()],
+        }
     }
 }
 
 impl OwnServices {
     fn read(setting: &dyn Fn(&str) -> Option<String>) -> Self {
-        let mut hosts: Vec<String> = Vec::new();
+        let mut own = Self::default();
         for name in OWN_SERVICE_HOST_SETTINGS {
-            let named = setting(name).unwrap_or_default();
-            hosts.extend(named.split(',').map(|entry| {
+            for entry in setting(name).unwrap_or_default().split(',') {
                 let (host, _) = host_and_port(entry.trim());
-                bare_host(host).to_ascii_lowercase()
-            }));
-        }
-        let url = setting(OWN_SERVICE_URL_SETTING).and_then(|url| Url::parse(&url).ok());
-        hosts.extend(url.and_then(|url| Some(bare_host(url.host_str()?).to_string())));
-        let mut known = Vec::new();
-        for host in hosts {
-            if !host.is_empty() && !known.contains(&host) {
-                known.push(host);
+                own.add(&bare_host(host).to_ascii_lowercase());
             }
         }
-        Self::on(known)
+        let url = setting(OWN_SERVICE_URL_SETTING).and_then(|url| Url::parse(url.trim()).ok());
+        if let Some(host) = url.as_ref().and_then(Url::host_str) {
+            own.add(bare_host(host));
+        }
+        own
     }
 
-    /// The services on `hosts`. A cluster's domain is known by the Kubernetes names among them:
-    /// `<name>.<namespace>.svc.<domain>`.
-    fn on(hosts: Vec<String>) -> Self {
-        let mut suffixes = vec![".svc".to_string(), format!(".svc.{DEFAULT_CLUSTER_DOMAIN}")];
-        for host in &hosts {
-            let parts: Vec<&str> = host.splitn(4, '.').collect();
-            if let [_, _, "svc", domain] = parts[..] {
-                let suffix = format!(".svc.{domain}");
-                if !suffixes.contains(&suffix) {
-                    suffixes.push(suffix);
-                }
+    /// Adds the service on `host`, and with a Kubernetes name, `<name>.<namespace>.svc.<domain>`,
+    /// every other service of that cluster.
+    fn add(&mut self, host: &str) {
+        let parts: Vec<&str> = host.splitn(4, '.').collect();
+        if let [_, _, "svc", domain] = parts[..] {
+            let suffix = format!(".svc.{domain}");
+            if !self.suffixes.contains(&suffix) {
+                self.suffixes.push(suffix);
             }
         }
-        Self { hosts, suffixes }
+        if !host.is_empty() && !self.hosts.iter().any(|own| own == host) {
+            self.hosts.push(host.to_string());
+        }
     }
 
     fn include(&self, host: &str) -> bool {
@@ -130,7 +127,7 @@ impl ProxyConfig {
 
     /// The proxies this process's environment names.
     pub fn of_process() -> Self {
-        Self::read(&|name| std::env::var(name).ok())
+        Self::read(&|name| Some(std::env::var_os(name)?.to_string_lossy().into_owned()))
     }
 
     fn read(setting: &dyn Fn(&str) -> Option<String>) -> Self {
@@ -157,7 +154,7 @@ impl ProxyConfig {
     }
 
     /// The proxy a request to `url` goes through, or `None` for one that goes directly. A request
-    /// whose proxy cannot be used fails: it must not go around the proxy unseen.
+    /// whose proxy cannot be used must fail: it may not go around the proxy unseen.
     pub fn proxy_for(&self, url: &Url) -> Result<Option<Url>, ProxySettingError> {
         let host = bare_host(url.host_str().unwrap_or_default());
         let port = url.port_or_known_default().unwrap_or_default();
@@ -190,16 +187,16 @@ impl ProxyConfig {
         let Some(set) = own.as_ref().or(self.all_proxy.as_ref()) else {
             return Ok(None);
         };
-        let proxy = match set.contains("://") {
-            true => Url::parse(set),
-            false => Url::parse(&format!("{scheme}://{set}")),
+        let proxy = if set.contains("://") {
+            Url::parse(set)
+        } else {
+            Url::parse(&format!("{scheme}://{set}"))
         };
         proxy.map(Some).map_err(|_| ProxySettingError::NotAUrl)
     }
 }
 
-/// `builder`, its client going through `proxy` and nowhere else. The proxy looks the name of a
-/// request's server up itself, so that name is found nowhere here.
+/// `builder`, its client going through `proxy` and nowhere else.
 pub(crate) fn client_through(builder: ClientBuilder, proxy: Url) -> ClientBuilder {
     let names = ProxyNames::of([&proxy]);
     builder
@@ -208,29 +205,27 @@ pub(crate) fn client_through(builder: ClientBuilder, proxy: Url) -> ClientBuilde
         .dns_resolver(Arc::new(names))
 }
 
-/// `builder`, its client asking nobody: every request fails with the words of `problem`.
+/// `builder`, its client reaching nobody: every request fails with the words of `problem`.
 pub(crate) fn client_without_a_way_out(
     builder: ClientBuilder,
     problem: ProxySettingError,
 ) -> ClientBuilder {
-    let nowhere = "http://outbound-proxy.invalid";
+    // Whatever a request's URL holds, a name is looked up, which gives the words.
     builder
         .no_proxy()
-        .proxy(Proxy::custom(move |_| Some(nowhere)))
+        .proxy(Proxy::custom(|_| Some("http://outbound-proxy.invalid")))
         .dns_resolver(Arc::new(NoWayOut(problem)))
 }
 
-/// Finds outbound proxies by their names, which the operator chose and no check is about, and
-/// refuses every other name.
+/// Finds the outbound proxies by their names, which the operator chose and no check is about, and
+/// refuses every other name: a proxy looks the name of a request's server up itself.
 #[derive(Debug)]
 pub(crate) struct ProxyNames(Vec<String>);
 
 impl ProxyNames {
     pub(crate) fn of<'a>(proxies: impl IntoIterator<Item = &'a Url>) -> Self {
-        let names = proxies
-            .into_iter()
-            .filter_map(|proxy| proxy.host_str().map(str::to_ascii_lowercase));
-        Self(names.collect())
+        let names = proxies.into_iter().filter_map(Url::host_str);
+        Self(names.map(str::to_string).collect())
     }
 }
 
@@ -240,7 +235,8 @@ impl Resolve for ProxyNames {
         let is_a_proxy = self.0.contains(&name);
         Box::pin(async move {
             if !is_a_proxy {
-                return Err(format!("host '{name}' is not a configured outbound proxy").into());
+                let refused = format!("host '{name}' is not a configured outbound proxy");
+                return Err(SsrfError::Blocked(refused).into());
             }
             let found: Vec<SocketAddr> =
                 tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
@@ -263,14 +259,14 @@ impl Resolve for NoWayOut {
 /// Whether `host`, as a URL has it, is this machine, by name or by address
 /// (`OwnServiceHosts.isThisMachine`).
 pub fn is_this_machine(host: &str) -> bool {
-    let host = bare_host(host);
-    host.eq_ignore_ascii_case("localhost")
-        || host.to_ascii_lowercase().ends_with(".localhost")
-        || address_of(host).is_some_and(is_loopback)
+    let host = bare_host(host).to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || address_of(&host).is_some_and(is_loopback)
 }
 
-/// Whether an entry of `NO_PROXY` names the host `host` on `port`. Node's requests went directly
-/// where either of the readers they passed took it so, proxy-from-env or axios itself: this is both.
+/// Whether an entry of `NO_PROXY` names the host `host` on `port`. A request of Node's went
+/// directly when either reader it passed took it so, proxy-from-env or axios: this is both.
 fn names(entry: &str, host: &str, port: u16) -> bool {
     let address = address_of(host);
     if let Some((base, prefix)) = entry.rsplit_once('/') {
@@ -285,17 +281,16 @@ fn names(entry: &str, host: &str, port: u16) -> bool {
     }
     let named = bare_host(named);
     // `*.example.com`, `.example.com` or `*example.com`: whatever ends so.
-    if named.starts_with(['*', '.']) {
-        let ending = named.strip_prefix('*').unwrap_or(named);
-        return !ending.is_empty() && host.ends_with(ending);
+    let ending = named.strip_prefix('*').unwrap_or(named);
+    if ending.is_empty() {
+        return false;
     }
-    let named_address = address_of(named);
-    let is_loopback_host = |host: &str, address: Option<IpAddr>| {
-        host == "localhost" || address.is_some_and(is_loopback)
-    };
-    (!named.is_empty() && named == host)
+    let is_an_ending = named.starts_with(['*', '.']);
+    let named_address = address_of(ending);
+    ending == host
+        || (is_an_ending && host.ends_with(ending))
         || (named_address.is_some() && named_address == address)
-        || (is_loopback_host(named, named_address) && is_loopback_host(host, address))
+        || (is_loopback_host(ending, named_address) && is_loopback_host(host, address))
 }
 
 /// Whether `address` is in the range `base/prefix`, such as `10.0.0.0/8` or `[fd00::]/8`.
@@ -324,17 +319,14 @@ fn is_in_range(address: IpAddr, base: &str, prefix: &str) -> bool {
     }
 }
 
-/// The host an entry names, and the port where it has one: `host:8080`, `[::1]:8080` or `::1`.
+/// The host an entry names, and what is written as its port: `host:8080`, `[::1]:8080` or `::1`.
 fn host_and_port(entry: &str) -> (&str, Option<&str>) {
-    let is_port = |port: &&str| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit());
-    if let Some((inside, rest)) = entry
-        .strip_prefix('[')
-        .and_then(|rest| rest.split_once(']'))
-    {
-        return (inside, rest.strip_prefix(':').filter(is_port));
+    let in_brackets = entry.strip_prefix('[');
+    if let Some((inside, rest)) = in_brackets.and_then(|rest| rest.split_once(']')) {
+        return (inside, rest.strip_prefix(':'));
     }
     match entry.split_once(':') {
-        Some((host, port)) if is_port(&port) => (host, Some(port)),
+        Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => (host, Some(port)),
         _ => (entry, None),
     }
 }
@@ -342,7 +334,8 @@ fn host_and_port(entry: &str) -> (&str, Option<&str>) {
 /// A host without the brackets of an IPv6 address and the dot a full name may end in.
 fn bare_host(host: &str) -> &str {
     let host = host.trim_end_matches('.');
-    host.strip_prefix('[')
+    let in_brackets = host.strip_prefix('[');
+    in_brackets
         .and_then(|host| host.strip_suffix(']'))
         .unwrap_or(host)
 }
@@ -363,6 +356,35 @@ fn address_of(host: &str) -> Option<IpAddr> {
     }
 }
 
+fn is_loopback_host(host: &str, address: Option<IpAddr>) -> bool {
+    host == "localhost" || address.is_some_and(is_loopback)
+}
+
 fn is_loopback(address: IpAddr) -> bool {
     address.is_loopback() || address.is_unspecified()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_proxys_own_name_is_found(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // As the settings name them: in capitals, without a scheme, with a login.
+        for set in ["LocalHost:3128", "http://us%40er:p%40ss%3Aword@localhost"] {
+            let proxies = ProxyConfig {
+                all_proxy: Some(set.to_string()),
+                ..ProxyConfig::default()
+            };
+            let proxy = proxies.proxy_of("https")?.ok_or("no proxy")?;
+            let names = ProxyNames::of([&proxy]);
+            let found: Vec<SocketAddr> = names.resolve("localhost".parse()?).await?.collect();
+            assert!(!found.is_empty() && found.iter().all(|at| at.ip().is_loopback()));
+            let refused = names.resolve("hooks.example.com".parse()?).await.err();
+            let refused = refused.ok_or("another name was found")?;
+            assert!(refused.is::<SsrfError>(), "{refused}");
+        }
+        Ok(())
+    }
 }

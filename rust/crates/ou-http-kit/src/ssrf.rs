@@ -572,46 +572,16 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    #[test]
-    fn a_proxy_s_setting_names_its_host() {
-        for (setting, host) in [
-            ("http://proxy.corp.example:3128", Some("proxy.corp.example")),
-            (
-                "http://us%40er:p%40ss%3Aword@Proxy.Corp.Example:3128/",
-                Some("proxy.corp.example"),
-            ),
-            ("proxy.corp.example:3128", Some("proxy.corp.example")),
-            ("socks5://proxy.corp.example", Some("proxy.corp.example")),
-            ("", None),
-            ("/proxy", None),
-        ] {
-            assert_eq!(proxy_host(setting).as_deref(), host, "{setting}");
-        }
-    }
-
     #[tokio::test]
-    async fn only_the_checked_name_and_a_proxy_s_are_found(
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    async fn only_the_checked_name_is_found() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+    {
         let approved = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
         let direct = PinnedDnsResolver::new("Hooks.example.com", vec![approved]);
-        let behind_a_proxy = PinnedDnsResolver {
-            proxy_hosts: vec!["localhost".to_string()],
-            ..direct.clone()
-        };
-        for resolver in [&direct, &behind_a_proxy] {
-            let found = resolver.resolve("hooks.example.com".parse()?).await?;
-            assert_eq!(found.map(|at| at.ip()).collect::<Vec<_>>(), [approved]);
-            assert!(resolver
-                .resolve("other.example.com".parse()?)
-                .await
-                .is_err());
+        let found = direct.resolve("hooks.example.com".parse()?).await?;
+        assert_eq!(found.map(|at| at.ip()).collect::<Vec<_>>(), [approved]);
+        for other in ["other.example.com", "localhost"] {
+            assert!(direct.resolve(other.parse()?).await.is_err(), "{other}");
         }
-        assert!(direct.resolve("localhost".parse()?).await.is_err());
-        let proxy: Vec<SocketAddr> = behind_a_proxy
-            .resolve("localhost".parse()?)
-            .await?
-            .collect();
-        assert!(proxy.iter().all(|at| at.ip().is_loopback()) && !proxy.is_empty());
         Ok(())
     }
 

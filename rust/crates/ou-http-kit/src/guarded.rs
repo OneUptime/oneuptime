@@ -5,7 +5,7 @@
 
 use crate::client::causes;
 use crate::metrics::MeasuredRequestExt;
-use crate::proxy::{ProxyConfig, ProxyNames};
+use crate::proxy::{ProxyConfig, ProxyNames, ProxySettingError};
 use crate::ssrf::{SsrfError, SsrfPolicy};
 use crate::tls::trusting_process_roots;
 use bytes::Bytes;
@@ -24,6 +24,9 @@ pub enum NoAnswer {
     /// The egress policy refused where it would go, or that could not be looked up.
     #[error(transparent)]
     Refused(#[from] SsrfError),
+    /// The outbound proxy it goes through is set to something no request can go through.
+    #[error(transparent)]
+    ProxySetting(#[from] ProxySettingError),
     /// What stopped it, in the words of its first cause: never its URL, which may hold a secret.
     #[error("{0}")]
     Unreachable(String),
@@ -163,13 +166,11 @@ impl GuardedClient {
         self.policy.validate_url(url.as_str())?;
         let host = url.host_str().unwrap_or_default();
         let bare = host.trim_start_matches('[').trim_end_matches(']');
-        let client = match self.proxies.proxy_for(&url) {
-            Ok(Some(_)) => {
-                allowed_addresses(&self.policy, url.as_str(), bare).await?;
-                &self.proxy_client
-            }
-            Ok(None) => &self.direct_client,
-            Err(problem) => return Err(NoAnswer::Unreachable(problem.to_string())),
+        let client = if self.proxies.proxy_for(&url)?.is_some() {
+            allowed_addresses(&self.policy, url.as_str(), bare).await?;
+            &self.proxy_client
+        } else {
+            &self.direct_client
         };
         let request = client.request(method, url).headers(headers).body(body);
         request

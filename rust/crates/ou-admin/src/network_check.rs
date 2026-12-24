@@ -418,34 +418,9 @@ impl Default for NetworkCheckOptions {
 impl NetworkCheckOptions {
     /// As the server's own requests go, from its environment.
     pub fn from_env(env: &ou_config::EnvSource) -> Self {
-        let pairs: std::collections::BTreeMap<String, String> = [
-            "http_proxy",
-            "HTTP_PROXY",
-            "https_proxy",
-            "HTTPS_PROXY",
-            "all_proxy",
-            "ALL_PROXY",
-            "no_proxy",
-            "NO_PROXY",
-            "SERVER_APP_HOSTNAME",
-            "SERVER_HOME_HOSTNAME",
-            "DATABASE_HOST",
-            "DATABASE_READ_REPLICA_HOST",
-            "CLICKHOUSE_HOST",
-            "CLICKHOUSE_READ_HOST",
-            "VALKEY_HOST",
-            "REDIS_HOST",
-            "KUBERNETES_CLUSTER_DOMAIN",
-        ]
-        .into_iter()
-        .filter_map(|name| {
-            env.get_non_empty(name)
-                .map(|value| (name.to_string(), value))
-        })
-        .collect();
         Self {
             step_timeout: NETWORK_CHECK_STEP_TIMEOUT,
-            proxies: ProxyConfig::from_map(&pairs),
+            proxies: ProxyConfig::from_env(env),
             twilio_ca_bundle: env.get_non_empty("TWILIO_CA_BUNDLE"),
             resolvers: None,
         }
@@ -462,7 +437,11 @@ impl NetworkCheckOptions {
             target.port
         ))
         .map_err(|err| err.to_string())?;
-        let mut proxy = self.proxies.proxy_for(&url).map(str::to_string);
+        let way = |url| {
+            let way = self.proxies.proxy_for(url);
+            way.map_err(|problem| problem.to_string())
+        };
+        let mut proxy = way(&url)?;
         if proxy.is_none() && target.is_tls && is_twilio_host(target) {
             let twin = Url::parse(&format!(
                 "http://{}:{}",
@@ -470,11 +449,9 @@ impl NetworkCheckOptions {
                 target.port
             ))
             .map_err(|err| err.to_string())?;
-            proxy = self.proxies.proxy_for(&twin).map(str::to_string);
+            proxy = way(&twin)?;
         }
-        proxy
-            .map(|proxy| Url::parse(&proxy).map_err(|err| format!("Invalid proxy URL: {err}")))
-            .transpose()
+        Ok(proxy)
     }
 }
 
