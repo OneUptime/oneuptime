@@ -3395,7 +3395,7 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
         "_type": "MonitorSteps",
         "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": {
             "id": "s-pql",
-            "metricMonitor": { "promQLQuery": "avg(app.bytes)" },
+            "metricMonitor": { "queryLanguage": "PromQL", "promQLQuery": "avg(app.bytes)" },
             "monitorCriteria": { "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [] } }
         } }] }
     });

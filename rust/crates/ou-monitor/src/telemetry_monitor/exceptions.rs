@@ -7,14 +7,15 @@
 
 use super::count_baselines::CountedWindow;
 use super::{
-    json_u64, share_with_exceptions_percent, TelemetryMonitorEvaluator, STORED_APP_INSTALL_SQL,
+    json_u64, share_with_exceptions_percent, typed_text, TelemetryMonitorEvaluator,
+    STORED_APP_INSTALL_SQL,
 };
 use crate::anomaly::exception_reads::CountedExceptions;
 use crate::anomaly::payload::{add_baselines, EXCEPTION_BASELINES};
 use crate::criteria_types::extra_check_on as on;
 use crate::evaluator::EvaluationError;
 use crate::infra_scoping::{
-    ch_in_list, ch_quote, ch_ts, extract_lookback_seconds_with_default, non_empty_str, string_list,
+    ch_in_list, ch_quote, ch_ts, extract_lookback_seconds_with_default, string_list,
     DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS,
 };
 use crate::json::{items, truthy};
@@ -158,7 +159,7 @@ impl Filters {
                 Some(Value::String(written)) => written.trim().eq_ignore_ascii_case("true"),
                 only => only == Some(&Value::Bool(true)),
             },
-            message: non_empty_str(option("message")).map(str::to_string),
+            message: typed_text(option("message")).map(str::to_string),
             counts_resolved: truthy(option("includeResolved")),
             counts_archived: truthy(option("includeArchived")),
         }

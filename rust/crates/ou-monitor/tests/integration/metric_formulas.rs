@@ -574,7 +574,9 @@ async fn a_promql_series_with_an_open_incident_is_always_judged() -> TestResult 
     };
     let step = json!({
         "rollingTime": "Past 1 Minute",
-        "metricViewConfig": { "promQLQuery": "queue_size", "queryConfigs": [] },
+        "queryLanguage": "PromQL",
+        "promQLQuery": "queue_size",
+        "metricViewConfig": { "queryConfigs": [] },
     });
     let condition = when("a", "Greater Than", 100.0);
     let monitor = project
@@ -604,5 +606,47 @@ async fn a_promql_series_with_an_open_incident_is_always_judged() -> TestResult 
     let judged = project.judge(monitor, back).await?;
     assert_eq!(judged.incidents_resolved.len(), 51);
     assert!(judged.status_changed_to.is_some());
+    Ok(())
+}
+
+/// The form keeps the PromQL query of a step that is written with the query builder again, and
+/// the builder's queries of one that is written in PromQL. The monitor went on being judged by
+/// the PromQL query, whatever the form showed.
+#[tokio::test]
+async fn a_step_is_judged_by_the_language_it_is_written_in() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let gauge = |name: &str, value: i64| {
+        let gauge = json!({ "name": name, "metricPointType": "Gauge", "value": value });
+        let at = project.now - ChronoDuration::seconds(45);
+        project.row(Uuid::nil(), "time", at, gauge)
+    };
+    let points = [gauge("queue_size", 900), gauge("failures", 0)];
+    project.insert("MetricItemV3", &points).await?;
+    let of_queue = json!({
+        "metricAliasData": { "metricVariable": "a" },
+        "metricQueryData": {
+            "filterData": { "metricName": "queue_size", "aggegationType": "Max" },
+        },
+    });
+    for (language, incidents) in [
+        (Some("Builder"), 1),
+        // A step from before a monitor could be written in PromQL.
+        (None, 1),
+        (Some("PromQL"), 0),
+    ] {
+        let step = json!({
+            "rollingTime": "Past 1 Minute",
+            "queryLanguage": language,
+            "promQLQuery": "failures",
+            "metricViewConfig": { "queryConfigs": [of_queue] },
+        });
+        let too_long = when("a", "Greater Than", 100.0);
+        let opened = project
+            .incidents_of(monitor_type::METRICS, ("metricMonitor", step), too_long)
+            .await?;
+        assert_eq!(opened, incidents, "{language:?}");
+    }
     Ok(())
 }
