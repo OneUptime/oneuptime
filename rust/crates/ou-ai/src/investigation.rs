@@ -409,7 +409,7 @@ impl Attempt {
     /// Says the run is alive every minute, between its steps too: one slow model call can
     /// outlast the stale sweep.
     pub(crate) fn keep_alive(self, pool: PgPool) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(60));
             ticker.tick().await;
             loop {

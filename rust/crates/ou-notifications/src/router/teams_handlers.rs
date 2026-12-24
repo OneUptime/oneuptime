@@ -752,7 +752,7 @@ fn tell_refused_token(
     let auth = auth.to_owned();
     let channel_id = channel_id.to_owned();
     let tenant_id = activity_tenant_id(activity);
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         if let Some(outcome) = verifier.read_refusal(&auth, &channel_id, now).await {
             let _ = workspace_app_outcomes::microsoft_teams_incoming(outcome, tenant_id);
         }

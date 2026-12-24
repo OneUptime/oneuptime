@@ -687,7 +687,7 @@ impl McpOAuthServer {
         self.store
             .insert_client(&record, now)
             .await
-            .map_err(|_| server_error())?;
+            .map_err(|why| server_error(&why))?;
 
         Ok(RegisterClientResponse {
             client_id,
@@ -717,7 +717,7 @@ impl McpOAuthServer {
             .store
             .find_client(client_id)
             .await
-            .map_err(|_| server_error())?
+            .map_err(|why| server_error(&why))?
         {
             return Ok(Some(existing));
         }
@@ -946,7 +946,7 @@ impl McpOAuthServer {
         self.store
             .create_grant_with_code(&grant, &McpOAuthSecret::hash(&code), &token, now)
             .await
-            .map_err(|_| server_error())?;
+            .map_err(|why| server_error(&why))?;
         Ok(code)
     }
 
@@ -1070,7 +1070,7 @@ impl McpOAuthServer {
             .store
             .consume_auth_code(&hash, now)
             .await
-            .map_err(|_| server_error())?;
+            .map_err(|why| server_error(&why))?;
         if !claimed {
             self.revoke_grant(&grant.grant_id, now).await;
             return Err(invalid());
@@ -1154,7 +1154,7 @@ impl McpOAuthServer {
             .store
             .find_live_token(&hash, token_type)
             .await
-            .map_err(|_| server_error())?;
+            .map_err(|why| server_error(&why))?;
         Ok(found.map(|(tok, grant)| (hash, tok, grant)))
     }
 
@@ -1172,7 +1172,7 @@ impl McpOAuthServer {
         {
             Ok(Some(access)) if access.allows_mcp() => Ok(()),
             Ok(_) => Err(invalid_grant(invalid_description)),
-            Err(_) => Err(server_error()),
+            Err(why) => Err(server_error(&why)),
         }
     }
 
@@ -1208,7 +1208,7 @@ impl McpOAuthServer {
                 now,
             )
             .await
-            .map_err(|_| server_error())?
+            .map_err(|why| server_error(&why))?
         else {
             return Err(invalid_grant(invalid_description));
         };
@@ -1560,8 +1560,9 @@ pub(super) fn invalid_grant(description: &str) -> OAuthError {
     OAuthError::new(StatusCode::BAD_REQUEST, "invalid_grant", description)
 }
 
-/// A fault of ours; the cause goes to the log, never into the response.
-pub(crate) fn server_error() -> OAuthError {
+/// A fault of ours; the cause, `why`, goes to the log, never into the response.
+pub(crate) fn server_error(why: &str) -> OAuthError {
+    ou_runtime::requests::failed_because(why);
     OAuthError::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "server_error",

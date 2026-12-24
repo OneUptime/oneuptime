@@ -441,7 +441,7 @@ impl ModelHooks for OnCallExecutionLogMilestoneHook {
             return Ok(created);
         };
         if let Ok(policy_uuid) = Uuid::parse_str(&policy_id) {
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 let is_archived: bool = sqlx::query_scalar(
                     r#"SELECT COALESCE("isArchived", false) FROM "OnCallDutyPolicy" WHERE "_id" = $1"#,
                 )
@@ -518,7 +518,7 @@ impl ModelHooks for StateTimelineAckMilestoneHook {
             return Ok(created);
         };
         let state_table = self.state_table;
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             if is_state_acknowledged_in_pg(&pool, state_table, project_uuid, state_uuid).await {
                 let _ = milestones
                     .reach(

@@ -1105,7 +1105,7 @@ pub(super) fn mark_installation_broken(
         dashboard_url: state.broken_notice.dashboard_url.clone(),
     };
     let reason = event_type.to_owned();
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         match connections_of(&pool, WorkspaceType::Slack, &installation_id).await {
             Ok(connections) => {
                 mark_connections_broken(

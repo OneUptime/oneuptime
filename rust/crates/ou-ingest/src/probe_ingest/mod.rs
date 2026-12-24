@@ -742,7 +742,7 @@ impl ProbeIngestState {
         let id = probe_id.to_string();
         if let Some(store) = self.probe_store.clone() {
             let stamps = Arc::clone(&self.last_alive_stamps);
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 match store.record_heartbeat(&id, &heartbeat).await {
                     Ok(()) => *writes.lock().entry(id).or_insert(0) += 1,
                     Err(err) => {
@@ -753,7 +753,7 @@ impl ProbeIngestState {
             });
         } else {
             let probes = Arc::clone(&self.probes);
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 // Probes are never removed, so the one a request
                 // authenticated as is still there.
                 probes
@@ -805,7 +805,10 @@ impl ProbeIngestState {
             store
                 .find_probe_by_key(&probe_id_norm, presented)
                 .await
-                .map_err(|_| unexplained_failure())?
+                .map_err(|error| {
+                    ou_runtime::requests::failed_because(&error);
+                    unexplained_failure()
+                })?
                 .map(|stored| probe_record(stored, presented))
         } else {
             self.probes.read().get(&probe_id_norm).cloned().filter(|p| {

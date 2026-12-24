@@ -75,6 +75,8 @@ ou-notifications = { path = ".", features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # A CA made at run time, and tests run again in a child process.
 ou-http-kit = { workspace = true, features = ["testing"] }
+# What the server prints to its log.
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-schema-ir.workspace = true
 # The SIP voice gateway the image runs: the app's client is tested against it.
 ou-sip-gateway.workspace = true

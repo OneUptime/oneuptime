@@ -354,7 +354,7 @@ pub fn start_grading_on_resolve(
     subject: GradedSubject,
     written_root_cause: Option<String>,
 ) {
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         grade_on_resolve(
             &pool,
             llm.as_ref(),

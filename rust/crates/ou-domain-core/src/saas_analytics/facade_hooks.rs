@@ -493,7 +493,7 @@ impl SaasAnalytics {
         }
         let analytics = self.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
+            ou_runtime::requests::spawn_on(&handle, async move {
                 let plan_name: String = sqlx::query_scalar(
                     r#"SELECT "planName" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
                 )
@@ -520,9 +520,12 @@ impl SaasAnalytics {
                 );
                 props.insert("kind".to_string(), Value::String(kind));
                 props.insert("record_kind".to_string(), Value::String(record_kind));
-                analytics
-                    .product_analytics
-                    .capture_for_user(pool, sent_by_user_id, "test_page/sent", props);
+                analytics.product_analytics.capture_for_user(
+                    pool,
+                    sent_by_user_id,
+                    "test_page/sent",
+                    props,
+                );
             });
         }
     }
@@ -540,9 +543,14 @@ impl SaasAnalytics {
     ) {
         let analytics = self.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
+            ou_runtime::requests::spawn_on(&handle, async move {
                 analytics
-                    .reach_milestone(&pool, project_id, "first_test_page_acknowledged", Utc::now())
+                    .reach_milestone(
+                        &pool,
+                        project_id,
+                        "first_test_page_acknowledged",
+                        Utc::now(),
+                    )
                     .await;
                 note_test_page_acknowledged_in_welcome_checklist(
                     &pool,
@@ -1265,7 +1273,7 @@ impl ModelHooks for ProductAnalyticsModelHooks {
                 if let (Some(pool), Ok(pid)) = (self.pool.clone(), Uuid::parse_str(&project_id)) {
                     let analytics = Arc::clone(&self.analytics);
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        handle.spawn(async move {
+                        ou_runtime::requests::spawn_on(&handle, async move {
                             analytics
                                 .reach_milestone(&pool, pid, "first_monitor_created", Utc::now())
                                 .await;
@@ -1358,7 +1366,7 @@ impl ModelHooks for ProductAnalyticsModelHooks {
                         .unwrap_or_else(Utc::now);
                     let analytics = Arc::clone(&self.analytics);
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        handle.spawn(async move {
+                        ou_runtime::requests::spawn_on(&handle, async move {
                             analytics
                                 .capture_milestone_event(&pool, pid, &milestone, reached_at)
                                 .await;

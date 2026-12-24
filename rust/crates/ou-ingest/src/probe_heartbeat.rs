@@ -691,7 +691,7 @@ impl ProbeHeartbeatStores {
         now: DateTime<Utc>,
     ) {
         let stores = self.clone();
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             stores
                 .record_alive_now(&probe_id, is_global_probe, &body, now)
                 .await;

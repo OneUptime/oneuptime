@@ -24,6 +24,7 @@ ou-databases.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-telemetry.workspace = true

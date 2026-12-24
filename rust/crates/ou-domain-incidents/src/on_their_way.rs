@@ -74,7 +74,7 @@ impl OnTheirWay {
 
     fn start(&self, work: impl Future<Output = ()> + Send + 'static) {
         let counted = Counted::start(&self.left);
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             work.await;
             drop(counted);
         });

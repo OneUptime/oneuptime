@@ -1928,10 +1928,10 @@ Para manter um serviço num nível próprio, defina a variável dele no `config.
 :::
 
 :::details Uma mensagem de erro dá uma referência
-A referência, como `1a2b3c4d`, é o início do id da requisição que falhou, e a resposta do OneUptime a essa requisição traz o id inteiro no cabeçalho `X-Request-Id`. O ingress e o app gravam o id nas linhas deles sobre a requisição: o ingress no fim da linha de acesso, como `req=` seguido do id, e o app depois do horário e do nível de cada linha que grava enquanto responde, como `[ref 1a2b3c4d]`. O app grava um erro com a stack, numa linha própria que cita a referência, então uma busca pela referência nos dois logs mostra o que falhou e onde:
+A referência, como `1a2b3c4d`, é o início do id da requisição que falhou, e a resposta do OneUptime a essa requisição traz o id inteiro no cabeçalho `X-Request-Id`. O ingress e o app gravam o id nas linhas deles sobre a requisição: o ingress no fim da linha de acesso, como `req=` seguido do id, e o app depois do horário e do nível de cada linha que grava enquanto responde, como `[ref 1a2b3c4d]`. Sobre uma requisição que falhou, o app grava também uma linha que diz qual requisição era e o que deu errado, então uma busca pela referência nos dois logs mostra o que falhou e por quê:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 Com `LOG_FORMAT=json`, cada linha do app traz a referência no campo `reference`, e o id inteiro em `requestId`.

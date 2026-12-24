@@ -609,7 +609,7 @@ pub(super) async fn run_signal_facets(
     for (key, stmt) in compiled_queries {
         let client = state.client.clone();
         let s = settings.clone();
-        set.spawn(async move {
+        ou_runtime::requests::spawn_in(&mut set, async move {
             let res = client.query_statement_json_values(&stmt, &s).await;
             (key, res)
         });

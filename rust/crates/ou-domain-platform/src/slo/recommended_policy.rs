@@ -382,7 +382,7 @@ fn store_failure(error: PlatformError) -> DbError {
 async fn to_its_end<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, DbError> {
-    tokio::spawn(work).await.map_err(|stopped| {
+    ou_runtime::requests::spawn(work).await.map_err(|stopped| {
         DbError::Database(format!(
             "adding the recommended error budget policy stopped: {stopped}"
         ))

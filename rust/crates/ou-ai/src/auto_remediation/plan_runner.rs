@@ -366,7 +366,7 @@ pub(crate) async fn execute_plan(
     let ended = run_fix(services, run, attempt, move |analysis: String| async move {
         // Settled to its end on a task of its own: a server that stops meanwhile, and hands the
         // run back, never leaves a fix claimed to start its runbook without it.
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             let selected = parse_selected_runbook(&analysis, &candidate_ids)
                 .and_then(|id| candidates.iter().find(|candidate| candidate.id == id));
             settle(
