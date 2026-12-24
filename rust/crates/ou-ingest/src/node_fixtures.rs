@@ -2,12 +2,15 @@
 //! that hold this crate to it. A case has a request's body and the OTLP that server's own
 //! translators wrote for it with the clock at [`now`]; the rows both are stored as are compared.
 
-use crate::otlp_bridge::materialize_otlp_logs_to_json;
+use crate::otlp_bridge::{materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json};
+use axum::response::Response;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_config::js_json;
-use ou_telemetry::otlp_codec::{decode_logs_json, OtlpLogsRequest};
+use ou_telemetry::otlp_codec::{
+    decode_logs_json, decode_metrics_json, OtlpLogsRequest, OtlpMetricsRequest,
+};
 use serde_json::Value;
 
 pub(crate) type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -28,6 +31,21 @@ pub(crate) fn body_of(case: &Value) -> Result<Vec<u8>, base64::DecodeError> {
         Some(encoded) => BASE64_STD.decode(encoded),
         None => Ok(case["text"].as_str().unwrap_or("").as_bytes().to_vec()),
     }
+}
+
+/// The query string of a case's request.
+pub(crate) fn query_of(case: &Value) -> Vec<(String, String)> {
+    let query = case["query"].as_object().into_iter().flatten();
+    query
+        .map(|(name, value)| (name.clone(), value.as_str().unwrap_or("").to_string()))
+        .collect()
+}
+
+/// The status and the JSON a request is refused with.
+pub(crate) async fn refusal(answer: Response) -> Result<(u16, Value), Box<dyn std::error::Error>> {
+    let status = answer.status().as_u16();
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await?;
+    Ok((status, serde_json::from_slice(&body)?))
 }
 
 /// That both sets of rows are the same but for the ids made for them, each in the order of the
@@ -65,6 +83,23 @@ pub(crate) fn assert_same_logs(case: &Value, node: &Value, ours: &OtlpLogsReques
     let service = named_service(case);
     let rows = |request| materialize_otlp_logs_to_json("project", request, None, service, now());
     let by = ["body", "timeUnixNano", "attributes"];
+    assert_same_rows(case, &by, rows(ours), rows(&node));
+    Ok(())
+}
+
+/// [`assert_same_logs`] of metrics.
+pub(crate) fn assert_same_metrics(
+    case: &Value,
+    node: &Value,
+    ours: &OtlpMetricsRequest,
+) -> TestResult {
+    let node = match node {
+        Value::Null => OtlpMetricsRequest::default(),
+        node => decode_metrics_json(node.to_string().as_bytes())?,
+    };
+    let service = named_service(case);
+    let rows = |request| materialize_otlp_metrics_to_json("project", request, None, service, now());
+    let by = ["name", "timeUnixNano", "attributes", "value"];
     assert_same_rows(case, &by, rows(ours), rows(&node));
     Ok(())
 }
