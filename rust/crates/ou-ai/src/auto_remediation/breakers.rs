@@ -4,8 +4,10 @@
 //! getResourceBreakerState, findRoundHoldingResource, getRuleBreakerState}`).
 
 use std::collections::HashSet;
+use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_jobs::lock::SharedLock;
 use sqlx::pool::PoolConnection;
 use sqlx::{PgConnection, PgPool, Postgres, Row};
 use uuid::Uuid;
@@ -21,6 +23,9 @@ pub const INLINE_COMMAND_STEP_ID_PREFIX: &str = "ai-command-";
 pub const APPROVED_COMMAND_STEP_ID_PREFIX: &str = "ai-approved-";
 /// Lookback window for detecting active holds via forward jobs (`HELD_ROUND_LOOKBACK_HOURS`).
 const HELD_ROUND_LOOKBACK_HOURS: i64 = 4;
+/// How long a slot another change is being handed over in is waited for
+/// (`CLUSTER_BREAKER_LOCK_ACQUIRE_TIMEOUT_MS`).
+const SLOT_WAIT: StdDuration = StdDuration::from_secs(20);
 /// Maximum automatic remediation rounds per cluster per subject.
 pub const MAX_CLUSTER_REMEDIATION_ROUNDS: u32 = 2;
 /// Maximum automatic remediation rounds per resource per subject.
@@ -97,7 +102,7 @@ pub async fn get_cluster_breaker_state(
     get_cluster_breaker_state_conn(&mut conn, project_id, cluster_id, for_round).await
 }
 
-/// Same as [`get_cluster_breaker_state`] on an existing connection (e.g. under an advisory lock).
+/// Same as [`get_cluster_breaker_state`] on an existing connection (e.g. in the target's slot).
 pub async fn get_cluster_breaker_state_conn(
     conn: &mut PgConnection,
     project_id: Option<Uuid>,
@@ -632,51 +637,53 @@ fn read_hold_candidate(row: &sqlx::postgres::PgRow) -> Result<HoldCandidateRow, 
     })
 }
 
-/// Holds a session-level PostgreSQL advisory lock on a dedicated connection until [`Self::release`]
-/// is called (or the connection is closed).
+/// The one slot in which a cluster's or a resource's unattended fixes are counted and handed over,
+/// and a connection for what is read and written in it.
 pub struct TargetSlotLock {
+    lock: SharedLock,
     conn: PoolConnection<Postgres>,
-    namespace: String,
-    key: String,
 }
 
 impl std::fmt::Debug for TargetSlotLock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TargetSlotLock")
-            .field("namespace", &self.namespace)
-            .field("key", &self.key)
+            .field("lock", &self.lock)
             .finish_non_exhaustive()
     }
 }
 
 impl TargetSlotLock {
-    /// Acquires `pg_advisory_lock(hashtext(namespace), hashtext(key))` on a connection from `pool`.
-    pub async fn acquire(pool: &PgPool, namespace: &str, key: &str) -> Result<Self, sqlx::Error> {
-        let mut conn = pool.acquire().await?;
-        sqlx::query("SELECT pg_advisory_lock(hashtext($1), hashtext($2))")
-            .bind(namespace)
-            .bind(key)
-            .execute(&mut *conn)
-            .await?;
-        Ok(Self {
-            conn,
-            namespace: namespace.to_string(),
-            key: key.to_string(),
-        })
+    /// The slot of `key` in `namespace`, or `None` when others held it for [`SLOT_WAIT`].
+    pub async fn acquire(
+        pool: &PgPool,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        Self::acquire_within(pool, namespace, key, SLOT_WAIT).await
     }
 
-    /// Mutable access to the locked connection for serialized reads and inserts.
+    async fn acquire_within(
+        pool: &PgPool,
+        namespace: &str,
+        key: &str,
+        wait: StdDuration,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let name = format!("{namespace}:{key}");
+        let Some(lock) = SharedLock::wait_for(pool, &name, wait).await? else {
+            return Ok(None);
+        };
+        let conn = pool.acquire().await?;
+        Ok(Some(Self { lock, conn }))
+    }
+
+    /// The connection for what is read and written in the slot.
     pub fn conn_mut(&mut self) -> &mut PgConnection {
         &mut self.conn
     }
 
-    /// Explicitly releases the advisory lock and returns the connection to the pool.
-    pub async fn release(mut self) {
-        let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext($1), hashtext($2))")
-            .bind(&self.namespace)
-            .bind(&self.key)
-            .execute(&mut *self.conn)
-            .await;
+    /// Lets the next one in.
+    pub async fn release(self) {
+        self.lock.release().await;
     }
 }
 

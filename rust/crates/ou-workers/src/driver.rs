@@ -422,17 +422,12 @@ impl WorkerRuntime {
         }
         let (claimed_tx, claimed_rx) = mpsc::unbounded_channel::<(String, Option<DateTime<Utc>>)>();
         let mut tasks = JoinSet::new();
-        match self.queue_backend.job_wakeups().await {
-            Ok(heard) => {
-                tasks.spawn(wake_queues(
-                    heard,
-                    Arc::clone(&wakes),
-                    Arc::clone(&raw_wakes),
-                    stop.clone(),
-                ));
-            }
-            Err(err) => tracing::warn!("Queue workers could not hear about queued jobs, and look for them every few seconds instead: {err}"),
-        }
+        tasks.spawn(wake_queues(
+            self.queue_backend.job_wakeups().await,
+            Arc::clone(&wakes),
+            Arc::clone(&raw_wakes),
+            stop.clone(),
+        ));
         for queue in &queues {
             let lease = settings
                 .lock_duration

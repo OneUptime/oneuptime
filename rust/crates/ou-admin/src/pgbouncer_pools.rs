@@ -12,15 +12,10 @@
 
 use std::time::Duration;
 
-use ou_config::EnvSource;
 use serde::Serialize;
 use sqlx::postgres::{PgConnectOptions, PgRow, PgSslMode};
 use sqlx::{ConnectOptions as _, Connection as _, PgConnection, PgPool, Row as _, ValueRef as _};
 
-/// Environment variable naming the database connection pooler (`DATABASE_POOLER`).
-pub const DATABASE_POOLER_ENVIRONMENT_KEY: &str = "DATABASE_POOLER";
-/// Value identifying PgBouncer (`pgbouncer`).
-pub const PGBOUNCER_POOLER: &str = "pgbouncer";
 /// PgBouncer's admin console database (`PGBOUNCER_CONSOLE_DATABASE`).
 pub const PGBOUNCER_CONSOLE_DATABASE: &str = "pgbouncer";
 /// Connection `application_name` used for PgBouncer capacity reads.
@@ -84,22 +79,6 @@ pub struct PgBouncerDatabaseRow {
     pub name: String,
     pub pool_size: String,
     pub max_connections: String,
-}
-
-/// Whether OneUptime reaches PostgreSQL through PgBouncer
-/// (`isPostgresBehindPgBouncer`).
-pub fn is_postgres_behind_pgbouncer(env: &EnvSource) -> bool {
-    let pooler = env
-        .get(DATABASE_POOLER_ENVIRONMENT_KEY)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| !value.is_empty());
-    if let Some(pooler) = pooler {
-        return pooler == PGBOUNCER_POOLER;
-    }
-    env.get("DATABASE_HOST")
-        .map(|value| value.trim().to_ascii_lowercase())
-        .as_deref()
-        == Some(PGBOUNCER_POOLER)
 }
 
 /// Whether PgBouncer's pools are near their limit (`isPgBouncerNearLimit`):
@@ -341,31 +320,6 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::Mutex;
-
-    fn env(pairs: &[(&str, &str)]) -> EnvSource {
-        EnvSource::from_pairs(pairs.iter().copied())
-    }
-
-    #[test]
-    fn detects_pgbouncer_from_pooler_or_host() {
-        assert!(!is_postgres_behind_pgbouncer(&env(&[])));
-        assert!(!is_postgres_behind_pgbouncer(&env(&[(
-            "DATABASE_HOST",
-            "postgres",
-        )])));
-        assert!(is_postgres_behind_pgbouncer(&env(&[(
-            "DATABASE_HOST",
-            "pgbouncer",
-        )])));
-        assert!(is_postgres_behind_pgbouncer(&env(&[(
-            "DATABASE_POOLER",
-            " PgBouncer ",
-        )])));
-        assert!(!is_postgres_behind_pgbouncer(&env(&[
-            ("DATABASE_POOLER", "none"),
-            ("DATABASE_HOST", "pgbouncer"),
-        ])));
-    }
 
     #[test]
     fn evaluates_pgbouncer_hysteresis_and_thresholds() {

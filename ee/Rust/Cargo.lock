@@ -3988,7 +3988,9 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -4242,6 +4244,7 @@ dependencies = [
  "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
+ "ou-jobs",
  "ou-markdown",
  "ou-model-hooks",
  "ou-runtime",

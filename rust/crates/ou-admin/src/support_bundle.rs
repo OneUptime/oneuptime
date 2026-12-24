@@ -336,10 +336,11 @@ fn config_warning(env_var: &str, raw: &str, setting: &str, reason: &str) -> Valu
 
 /// The settings that name a host of OneUptime's own, as "host" or
 /// "host:port" (`OWN_SERVICE_HOST_SETTINGS`).
-const OWN_SERVICE_HOST_SETTINGS: [&str; 8] = [
+const OWN_SERVICE_HOST_SETTINGS: [&str; 9] = [
     "SERVER_APP_HOSTNAME",
     "SERVER_HOME_HOSTNAME",
     "DATABASE_HOST",
+    "DATABASE_DIRECT_HOST",
     "DATABASE_READ_REPLICA_HOST",
     "CLICKHOUSE_HOST",
     "CLICKHOUSE_READ_HOST",

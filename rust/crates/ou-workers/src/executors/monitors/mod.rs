@@ -30,6 +30,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use no_probe_can_check::say_whether_a_probe_can_check;
 use ou_db_pg::metadata::find_table;
+use ou_jobs::lock::SharedLock;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -429,42 +430,21 @@ pub(super) async fn run_template_changes(
     Ok(processed_changes)
 }
 
-fn template_change_advisory_lock_key(change_id: Uuid) -> i64 {
-    let bytes = change_id.as_bytes();
-    let hi = i64::from_be_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ]);
-    let lo = i64::from_be_bytes([
-        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-    ]);
-    // Domain-separated XOR hash for MonitorTemplateChange advisory locking.
-    hi ^ lo ^ 0x4d54_4348_4c4f_434b_i64
-}
-
 pub(super) async fn execute_single_template_change(
     deps: &ExecutorDeps,
     change_id: Uuid,
     deadline: &JobDeadline,
 ) -> Result<bool, HandlerError> {
-    // Serialize concurrent rollouts of the same MonitorTemplateChange across worker pods
-    // using a PostgreSQL session advisory lock on a pinned connection (#16143).
-    let lock_key = template_change_advisory_lock_key(change_id);
-    let mut lock_conn = deps.pool.acquire().await.map_err(failed)?;
-    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(lock_key)
-        .fetch_one(&mut *lock_conn)
+    // One rollout of a change at a time, whichever process runs it (#16143).
+    let name = format!("monitor-template-change:{change_id}");
+    let Some(lock) = SharedLock::try_hold(&deps.pool, &name)
         .await
-        .map_err(failed)?;
-    if !acquired {
+        .map_err(failed)?
+    else {
         return Ok(false);
-    }
-
+    };
     let result = run_claimed_template_change(deps, change_id, deadline).await;
-    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(lock_key)
-        .execute(&mut *lock_conn)
-        .await;
-    drop(lock_conn);
+    lock.release().await;
     result
 }
 
