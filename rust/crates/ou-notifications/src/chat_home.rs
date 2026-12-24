@@ -526,3 +526,178 @@ pub(crate) fn not_connected_blocks(
         how,
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(hour: i64) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp(1_766_534_400 + hour * 3_600, 0)
+    }
+
+    fn shift(schedule: &str, at: Option<DateTime<Utc>>) -> Shift {
+        Shift {
+            schedule: schedule.to_owned(),
+            link: None,
+            at,
+        }
+    }
+
+    fn home(shifts: Part<Shifts>) -> Home<'static> {
+        Home {
+            first_name: Some("Ana".to_owned()),
+            project_name: Some("Acme Inc.".to_owned()),
+            shifts,
+            incidents: Part::Refused,
+            alerts: Part::Failed,
+            read_at: at(9).unwrap_or_default(),
+            link: Some("https://oneuptime.example.com/home/".to_owned()),
+            product_name: "Acme Ops",
+        }
+    }
+
+    fn on_call(now: Vec<Shift>, is_cut: bool) -> Part<Shifts> {
+        Part::Read(Shifts {
+            now,
+            is_cut,
+            next: None,
+        })
+    }
+
+    #[test]
+    fn somebody_is_told_their_shifts() {
+        const NINE: &str =
+            "{{DATE(2025-12-24T09:00:00Z, SHORT)}} at {{TIME(2025-12-24T09:00:00Z)}}";
+        let next = |shift: Option<Shift>| {
+            Part::Read(Shifts {
+                next: shift,
+                ..Shifts::default()
+            })
+        };
+        let several = || vec![shift("Primary", at(9)), shift("Backup", None)];
+        for (shifts, told) in [
+            (
+                on_call(vec![shift("Primary", at(9))], false),
+                format!("🟢 You're on call in **Primary** until {NINE}."),
+            ),
+            (
+                on_call(vec![shift("Primary", None)], false),
+                "🟢 You're on call in **Primary**.".to_owned(),
+            ),
+            // The name brings its own full stop.
+            (
+                on_call(vec![shift("Acme Inc.", None)], false),
+                "🟢 You're on call in **Acme Inc.**".to_owned(),
+            ),
+            (
+                on_call(several(), false),
+                format!("🟢 You're on call in 2 schedules:\n- **Primary** until {NINE}\n- **Backup**"),
+            ),
+            (
+                on_call(several(), true),
+                format!("🟢 You're on call in more than 2 schedules:\n- **Primary** until {NINE}\n- **Backup**"),
+            ),
+            (
+                next(Some(shift("Primary", at(9)))),
+                format!("⚪ You're not on call right now. Your next shift starts {NINE}, in **Primary**."),
+            ),
+            (
+                next(Some(shift("Primary", None))),
+                "⚪ You're not on call right now, and no shift of yours is coming up.".to_owned(),
+            ),
+            (
+                next(None),
+                "⚪ You're not on call right now, and no shift of yours is coming up.".to_owned(),
+            ),
+            (
+                Part::Refused,
+                "You do not have permission to see the on-call schedules in this project."
+                    .to_owned(),
+            ),
+            (
+                Part::Failed,
+                "Acme Ops couldn't read your on-call shifts just now.".to_owned(),
+            ),
+        ] {
+            assert_eq!(home(shifts).shifts().into_string(), told);
+        }
+    }
+
+    #[test]
+    fn a_notification_says_nothing_only_of_what_was_read() {
+        let none = || on_call(Vec::new(), false);
+        for (shifts, text) in [
+            (none(), "Your Acme Ops Home"),
+            (
+                on_call(vec![shift("Primary", None)], false),
+                "You're on call in Primary",
+            ),
+            (
+                on_call(vec![shift("A", None), shift("B", None)], true),
+                "You're on call in more than 2 schedules",
+            ),
+        ] {
+            assert_eq!(home(shifts).text(), text);
+        }
+        for (count, is_more, said) in [
+            (1, false, "1 open alert"),
+            (2, false, "2 open alerts"),
+            (5, true, "more than 5 open alerts"),
+        ] {
+            assert_eq!(counted(count, is_more, "open alert"), said);
+        }
+        assert_eq!(capitalised("more than 5"), "More than 5");
+        assert_eq!(capitalised(""), "");
+    }
+
+    #[test]
+    fn the_home_starts_with_what_somebody_can_do() {
+        const BUTTONS: HomeButtons = HomeButtons {
+            declare_incident: "declare",
+            page_someone: "page",
+            schedule_maintenance: None,
+            who_is_on_call: "who",
+            refresh: Some("refresh"),
+        };
+        let shown = home(Part::Refused).blocks(CommandStyle::MicrosoftTeams, BUTTONS);
+        assert_eq!(shown[0], PostBlock::Header("👋 Hi Ana".to_owned()));
+        assert_eq!(
+            shown[1],
+            PostBlock::Markdown("Here's what is happening in **Acme Inc.**".to_owned())
+        );
+        let buttons = match &shown[2] {
+            PostBlock::Buttons(buttons) => buttons.as_slice(),
+            _ => &[],
+        };
+        let buttons: Vec<(&str, bool)> = buttons
+            .iter()
+            .map(|button| (button.action_id.as_str(), button.is_primary))
+            .collect();
+        assert_eq!(
+            buttons,
+            [
+                ("declare", true),
+                ("page", false),
+                ("who", false),
+                ("refresh", false)
+            ]
+        );
+        for said in [
+            "You do not have permission to see the incidents in this project.",
+            "Acme Ops couldn't read the open alerts just now.",
+        ] {
+            assert!(
+                shown.contains(&PostBlock::Markdown(said.to_owned())),
+                "{said}"
+            );
+        }
+        assert_eq!(
+            shown.last(),
+            Some(&PostBlock::Context(
+                "Updated at {{TIME(2025-12-24T09:00:00Z)}} · [Open Acme Ops](https://oneuptime.example.com/home/) · Type **help** to see every command"
+                    .to_owned()
+            ))
+        );
+        assert_eq!(greeting(None), PostBlock::Header("👋 Hi there".to_owned()));
+    }
+}

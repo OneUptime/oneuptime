@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::common::{member_headers, send, user_headers, TestResult};
 use axum::extract::{Path, State};
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,8 +21,8 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_domain_platform::oauth_state::{
-    create_connect_request, WorkspaceConnectRequestData, WorkspacePendingAction,
-    WorkspacePendingActionKind,
+    create_connect_request, WorkspaceConnectRequestData, WorkspaceConnectRequestTeamsPlace,
+    WorkspacePendingAction, WorkspacePendingActionKind,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
@@ -54,6 +54,8 @@ struct Microsoft {
     extra_teams_page: Vec<Value>,
     /// Override for `/graph/v1.0/me` user id (defaults to `"teams-user-ana"`).
     me_user_id: Option<String>,
+    /// What the bot said: the token, the conversation and the activity.
+    said: Vec<(String, String, Value)>,
 }
 
 type Shared = Arc<Mutex<Microsoft>>;
@@ -106,12 +108,31 @@ async fn token(
     }
 }
 
+async fn said(
+    State(microsoft): State<Shared>,
+    Path(conversation): Path<String>,
+    headers: HeaderMap,
+    Json(activity): Json<Value>,
+) -> Json<Value> {
+    let token = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let token = token.unwrap_or_default().to_owned();
+    let mut microsoft = microsoft
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    microsoft.said.push((token, conversation, activity));
+    Json(json!({ "id": "said-1" }))
+}
+
 async fn fake_microsoft(microsoft: Shared) -> TestResult<String> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     let next_link = format!("{base}/graph/v1.0/teams-page-2");
     let app = Router::new()
         .route("/login/{tenant}/oauth2/v2.0/token", post(token))
+        .route(
+            "/bot/v3/conversations/{conversation}/activities",
+            post(said),
+        )
         .route(
             "/graph/v1.0/organization",
             get(|| async {
@@ -758,7 +779,14 @@ async fn teams_admin_consent_paginates_all_teams_and_connect_request_flow_works(
             }),
             again: None,
             slack: None,
-            teams: None,
+            teams: Some(WorkspaceConnectRequestTeamsPlace {
+                service_url: format!("{base}/bot"),
+                conversation_id: "19:room@thread.tacv2".to_owned(),
+                conversation_type: Some("channel".to_owned()),
+                tenant_id: Some(TENANT.to_owned()),
+                user_teams_id: Some("29:ana".to_owned()),
+                user_name: Some("Ana".to_owned()),
+            }),
         },
     )
     .await
@@ -878,6 +906,22 @@ async fn teams_admin_consent_paginates_all_teams_and_connect_request_flow_works(
         timeline_count, 1,
         "pending Acknowledge action must insert an IncidentStateTimeline row"
     );
+    // They are told so where they pressed.
+    let said = std::mem::take(&mut microsoft.lock().unwrap_or_else(|p| p.into_inner()).said);
+    let [(bot_token, conversation, activity)] = said.as_slice() else {
+        return Err(format!("the bot answers once: {said:?}").into());
+    };
+    assert_eq!(bot_token, "Bearer app-token-botframework.com");
+    assert_eq!(conversation, "19:room@thread.tacv2");
+    assert_eq!(
+        activity["summary"],
+        "Your Microsoft Teams account is connected to OneUptime. You acknowledged Incident"
+    );
+    let card = &activity["attachments"][0]["content"];
+    let text = card["body"][0]["text"].as_str().unwrap_or_default();
+    let expected = "<at>Ana</at> ✅ **Your Microsoft Teams account is connected to OneUptime.** You acknowledged **[Incident](";
+    assert!(text.starts_with(expected), "{text}");
+    assert!(text.contains(&incident_id.to_string()), "{text}");
 
     // Replaying the spent connect token fails with 400 TEAMS_CONNECT_REQUEST_GONE_MESSAGE.
     let replay = send(

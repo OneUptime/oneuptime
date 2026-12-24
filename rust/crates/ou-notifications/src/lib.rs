@@ -18,6 +18,7 @@ mod chat_on_call_now;
 mod chat_open_records;
 mod chat_pages;
 mod chat_reader;
+pub mod chat_record_moves;
 mod chat_shared_names;
 pub mod connect_requests;
 pub mod credentials_checks;

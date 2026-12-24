@@ -15,9 +15,11 @@ use super::{
     answer_teams_press, capture_chat_from_bot_activity, capture_team_from_bot_activity,
     chat_type_from_activity, teams_action_of, teams_press_of,
 };
+use crate::chat_answers::ChatAnswer;
 use crate::chat_members::{connected_projects, ChatRefusal, ChatWorkspace};
 use crate::remediation_approval::SUBMIT_APPROVE_REMEDIATION;
 use crate::router::NotificationRouterState;
+use crate::teams::answer_card::{answer_card, CardMention};
 
 /// How long a message is remembered as taken: Teams sends one again within seconds.
 const DELIVERY_KEPT_FOR: Duration = Duration::from_secs(10 * 60);
@@ -78,6 +80,16 @@ impl TeamsMessage {
         self.text_at("/from/aadObjectId")
             .or_else(|| self.text_at("/from/id"))
             .unwrap_or_default()
+    }
+
+    /// Whoever sent it, for an answer to mention, so that Teams tells them.
+    pub(super) fn sender(&self) -> Option<CardMention> {
+        CardMention::new(self.text_at("/from/id")?, self.text_at("/from/name")?)
+    }
+
+    /// The card that answers whoever sent it.
+    pub(super) fn answer_card(&self, answer: &ChatAnswer) -> Value {
+        answer_card(&answer.markdown, self.sender().as_ref(), &[])
     }
 
     /// "personal", "groupChat" or "channel".

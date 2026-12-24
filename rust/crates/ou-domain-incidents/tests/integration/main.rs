@@ -110,6 +110,7 @@ mod subscriber_messages_pg;
 mod subscribers_of_public_notes_pg;
 mod teams_commands_pg;
 mod teams_pages_pg;
+mod teams_presses_pg;
 mod teams_world;
 mod test_page_preview_pg;
 mod test_page_words_pg;
