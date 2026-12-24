@@ -33,6 +33,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio_util::sync::CancellationToken;
 
+use crate::common::telephone_system::{Phone, TelephoneSystem};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn synthetic_tts() -> Arc<TtsEngine> {
@@ -670,7 +672,23 @@ async fn bridge_leg_handles_407_sha256_auth_refusals_timeouts_abort_and_srtp_mis
         task.abort();
     }
 
-    // 5. Ring timeout -> NoAnswer 408; caller abort during ring -> Canceled 487; connect failure -> Failed 500.
+    // 5. Nobody picks up -> NoAnswer 408; a PBX that says nothing -> Failed 408; caller abort during
+    // ring -> Canceled 487; connect failure -> Failed 500.
+    let ringing = TelephoneSystem::over_udp(Phone::Rings)
+        .await
+        .map_err(|error| error.to_string())?;
+    let not_picked_up = SipClient::new(ringing.endpoint(), synthetic_tts())
+        .dial_bridge_leg(SipBridgeLegInput {
+            to: "+1555".to_string(),
+            from: None,
+            timeout_seconds: 0.08,
+            caller_rtp: &caller_rtp,
+            abort: None,
+        })
+        .await;
+    assert_eq!(not_picked_up.status, BridgeStatus::NoAnswer);
+    assert_eq!(not_picked_up.sip_status_code, 408);
+
     let (silent_port, silent_task) = spawn_udp_pbx(Arc::new(|_, _| None)).await?;
     let silent_client = SipClient::new(
         SipEndpointConfig {
@@ -690,7 +708,7 @@ async fn bridge_leg_handles_407_sha256_auth_refusals_timeouts_abort_and_srtp_mis
             abort: None,
         })
         .await;
-    assert_eq!(timed_out.status, BridgeStatus::NoAnswer);
+    assert_eq!(timed_out.status, BridgeStatus::Failed);
     assert_eq!(timed_out.sip_status_code, 408);
 
     let ring_abort = CancellationToken::new();
