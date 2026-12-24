@@ -12,6 +12,8 @@ use super::label_origins::LabelOrigins;
 use super::matcher_sql::{append_label_matchers, keys_of_labels};
 use super::prom_http::{MAX_VALID_TIMESTAMP_MS, MIN_VALID_TIMESTAMP_MS};
 use super::{AnalyticsApiState, StoredMetricsCache, TelemetryServiceFilter, PROMQL_MAX_FETCH_ROWS};
+use crate::kept_lists::KeptLists;
+pub(in crate::promql_loki) use crate::kept_lists::ReadWindow;
 
 /// The most rows a list of label sets is made from, each with every label of its series.
 const LABEL_SET_ROWS: usize = 20_000;
@@ -26,6 +28,7 @@ pub(in crate::promql_loki) struct MetricStore<'a> {
     /// None on an install without PostgreSQL.
     pub(in crate::promql_loki) pool: Option<&'a PgPool>,
     pub(in crate::promql_loki) catalogues: &'a StoredMetricsCache,
+    pub(in crate::promql_loki) lists: &'a KeptLists,
 }
 
 impl<'a> From<&'a AnalyticsApiState> for MetricStore<'a> {
@@ -34,6 +37,7 @@ impl<'a> From<&'a AnalyticsApiState> for MetricStore<'a> {
             client: &state.client,
             pool: state.pg_pool(),
             catalogues: &state.stored_metrics,
+            lists: &state.lists,
         }
     }
 }
@@ -46,13 +50,6 @@ pub(in crate::promql_loki) struct MetricSource<'a> {
     pub(in crate::promql_loki) service_filter: &'a TelemetryServiceFilter,
     /// Told what the labels of the series are made of, when someone asks for that.
     pub(in crate::promql_loki) origins: Option<&'a LabelOrigins>,
-}
-
-/// When the points read were taken, in milliseconds since 1970, both ends included.
-#[derive(Debug, Clone, Copy)]
-pub(in crate::promql_loki) struct ReadWindow {
-    pub(in crate::promql_loki) start_ms: i64,
-    pub(in crate::promql_loki) end_ms: i64,
 }
 
 impl ReadWindow {

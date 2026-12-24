@@ -59,17 +59,6 @@ pub(super) struct CompatibleAnswerKey<'a> {
     pub(super) parameters: Value,
 }
 
-fn sorted_ids(ids: Option<&Vec<String>>) -> Value {
-    match ids {
-        None => Value::Null,
-        Some(list) => {
-            let mut copy = list.clone();
-            copy.sort();
-            json!(copy)
-        }
-    }
-}
-
 /// Computes the snapped-or-exact cache slot matching Node's `CompatibleQueryAnswerCache.getSlot`.
 pub(super) fn compatible_answer_slot(req: &CompatibleAnswerKey<'_>) -> CompatibleAnswerSlot {
     let start_dt = Utc.timestamp_millis_opt(req.start_ms).single();
@@ -93,8 +82,7 @@ pub(super) fn compatible_answer_slot(req: &CompatibleAnswerKey<'_>) -> Compatibl
     };
 
     let payload = json!({
-        "serviceIds": sorted_ids(req.service_filter.service_ids.as_ref()),
-        "excludedServiceIds": sorted_ids(req.service_filter.excluded_service_ids.as_ref()),
+        "scope": req.service_filter.cache_key(),
         "window": window,
         "parameters": req.parameters,
     });

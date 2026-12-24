@@ -730,6 +730,8 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
     .await?;
     assert_eq!(st_l_bad_match, StatusCode::BAD_REQUEST);
 
+    // Of a server that has kept none of the lists yet.
+    let begun = mock.router()?;
     mock.set_responder(|_| (500, "internal ch boom".to_string()));
     for path in [
         "/prometheus/api/v1/labels",
@@ -739,7 +741,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         "/loki/loki/api/v1/label/job/values",
         "/loki/loki/api/v1/series",
     ] {
-        let (st, _) = send_json(&router, Method::GET, path, &hdrs, None).await?;
+        let (st, _) = send_json(&begun, Method::GET, path, &hdrs, None).await?;
         assert_eq!(
             st,
             StatusCode::INTERNAL_SERVER_ERROR,

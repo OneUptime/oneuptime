@@ -122,6 +122,8 @@ Ogni query ha dei limiti, così una dashboard con molti pannelli non può sovrac
 | Log che una query di log legge, quando i filtri dopo i suoi parser ne scartano alcuni | 20.000 |
 | Log che una query di metriche legge da sola, quando ClickHouse non può contarli | 100.000 |
 | Serie che una query di metriche restituisce | 500 |
+| Etichette o valori che un elenco può contenere | 10.000 |
+| Log da cui è ricavato un elenco di etichette, valori o serie, a partire dai più recenti | 10.000.000 o 2 GB |
 | Punti in una serie di una query di intervallo | 11.000 |
 | Log che una lettura restituisce | 64 MB |
 | Tempo che una lettura può richiedere | 30 secondi |

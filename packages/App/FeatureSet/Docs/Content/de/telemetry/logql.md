@@ -122,6 +122,8 @@ Jede Abfrage ist begrenzt, damit ein Dashboard mit vielen Panels OneUptime nicht
 | Logs, die eine Log-Abfrage liest, wenn Filter nach ihren Parsern welche verwerfen | 20.000 |
 | Logs, die eine Metrikabfrage selbst liest, wenn ClickHouse sie nicht zählen kann | 100.000 |
 | Reihen, mit denen eine Metrikabfrage antwortet | 500 |
+| Labels oder Werte, die eine Liste enthalten kann | 10.000 |
+| Logs, aus denen eine Liste von Labels, Werten oder Reihen entsteht, die neuesten zuerst | 10.000.000 oder 2 GB |
 | Punkte in einer Reihe einer Bereichsabfrage | 11.000 |
 | Logs, die ein Lesevorgang zurückgibt | 64 MB |
 | Zeit, die ein Lesevorgang dauern darf | 30 Sekunden |

@@ -127,7 +127,7 @@ impl MetricSource<'_> {
         let stored = stored_metrics(self.store, self.project_id).await?;
         let Some(name) = test.written_name() else {
             let held = held_metrics(self, window, &stored).await;
-            let unlisted = unlisted_metrics(&found_in_time(held, !stored.is_empty())?);
+            let unlisted = unlisted_metrics(&found_in_time(held, !stored.is_empty())?.entries);
             let requests = requests_by_pattern(&test, stored.iter().chain(&unlisted));
             return self.read(&test, &requests, window, reading).await;
         };
@@ -148,7 +148,7 @@ impl MetricSource<'_> {
         }
         // The catalogue does not list every metric, and not each as OpenTelemetry writes names.
         let held = found_in_time(held_metrics(self, window, &stored).await, true)?;
-        let found = resolve_unlisted_name(name, &unlisted_metrics(&held));
+        let found = resolve_unlisted_name(name, &unlisted_metrics(&held.entries));
         let found = new_requests(&requests, found);
         if found.is_empty() {
             return Ok(selected);
