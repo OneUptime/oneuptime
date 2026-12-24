@@ -939,6 +939,14 @@ fn call_words(steps: &[TwimlStep]) -> (String, String) {
                 (&mut said, message.trim())
             }
             TwimlStep::Gather { intro_message, .. } => (&mut asked, intro_message.trim()),
+            TwimlStep::SayAndAsk {
+                sentences,
+                question,
+                ..
+            } => {
+                said.extend(sentences.iter().map(|sentence| sentence.text.trim()));
+                (&mut asked, question.trim())
+            }
             _ => continue,
         };
         if !text.is_empty() {
