@@ -67,6 +67,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 futures.workspace = true
 http-body-util.workspace = true
 # The Database Agent's own client, for the conversation it has with the server.

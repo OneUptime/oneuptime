@@ -1252,7 +1252,7 @@ mod tests {
                 Some(push) => decode_loki_proto_to_otlp(&BASE64_STD.decode(push)?, now),
                 None => decode_loki_json_to_otlp(case["json"].to_string().as_bytes(), now),
             }?;
-            node_fixtures::assert_same_logs(&case, &ours)?;
+            node_fixtures::assert_same_logs(&case, &case["node"], &ours)?;
         }
         Ok(())
     }

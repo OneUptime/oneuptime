@@ -43,6 +43,7 @@ mod security_events;
 mod source_maps_read_back;
 mod support;
 mod telemetry_config_announced;
+mod telemetry_protocols;
 mod telemetry_wal;
 mod tool_import;
 mod trailing_slashes;
