@@ -1,6 +1,8 @@
 //! In-memory `MonitorStore` and `NetworkInventoryStore` implementations.
 
 use super::*;
+use chrono::DateTime;
+use uuid::Uuid;
 
 #[async_trait]
 impl MonitorStore for InMemoryCoreStore {
@@ -239,6 +241,39 @@ impl MonitorStore for InMemoryCoreStore {
             .unwrap_or_default();
         rows.sort_by_key(|r| r.starts_at_ms);
         Ok(rows)
+    }
+
+    async fn list_status_periods(
+        &self,
+        monitor_ids: &[String],
+        span: Span,
+    ) -> Result<Vec<StatusPeriod>, DomainError> {
+        let id = |id: &str| Uuid::parse_str(id).map_err(|e| DomainError::Internal(e.to_string()));
+        let mut periods = Vec::new();
+        for monitor_id in monitor_ids {
+            let rows = self.list_monitor_timeline(monitor_id).await?;
+            let next_starts = rows.iter().skip(1).map(|row| Some(row.starts_at_ms));
+            for (row, next_start) in rows.iter().zip(next_starts.chain([None])) {
+                let starts_at = DateTime::from_timestamp_millis(row.starts_at_ms);
+                let ends_at = row.ends_at_ms.or(next_start);
+                let ends_at = ends_at.and_then(DateTime::from_timestamp_millis);
+                let held = Span {
+                    starts_at: starts_at.map_or(span.starts_at, |at| at.max(span.starts_at)),
+                    ends_at: ends_at.map_or(span.ends_at, |at| at.min(span.ends_at)),
+                };
+                if held.ends_at > held.starts_at {
+                    periods.push(StatusPeriod {
+                        monitor_id: id(monitor_id)?,
+                        status_id: id(&row.monitor_status_id)?,
+                        span: held,
+                        is_monitoring_off: row.is_monitoring_off,
+                        paused_by: None,
+                    });
+                }
+            }
+        }
+        periods.sort_by_key(|period| period.span.starts_at);
+        Ok(periods)
     }
 
     async fn save_monitor_timeline(
