@@ -2,9 +2,9 @@
 //! and dynamic field flag generation.
 
 use super::{
-    cli_resource_name, one_line, split_capital_runs_before_words, to_cli_flag, ActionSpecKind,
-    ResourceDescriptor, AUTO_GENERATED_COLUMNS, CLI_RESERVED_FLAGS, ON_CALL_RULE_COLUMNS,
-    RULE_CRITERIA_COLUMN, RULE_EMPTIED_LIMITS_COLUMN, SERVER_SET_COLUMNS,
+    cli_resource_name, one_line, to_cli_flag, ActionSpecKind, ResourceDescriptor,
+    AUTO_GENERATED_COLUMNS, CLI_RESERVED_FLAGS, ON_CALL_RULE_COLUMNS, RULE_CRITERIA_COLUMN,
+    RULE_EMPTIED_LIMITS_COLUMN, SERVER_SET_COLUMNS,
 };
 use crate::client::ApiClient;
 use crate::commander::{Given, OptionSpec, Parsed};
@@ -584,9 +584,9 @@ impl ModelField {
         }
     }
 
-    /// Whether the model marks it a secret, which a list prints only when `--fields` names it.
-    pub(super) fn is_marked_secret(self) -> bool {
-        matches!(self, Self::Column(col) if col.secret)
+    /// Whether it holds a secret ([`is_secret_column`]).
+    pub(super) fn is_secret(self) -> bool {
+        matches!(self, Self::Column(col) if is_secret_column(col))
     }
 }
 
@@ -756,7 +756,7 @@ pub struct WriteAttribute {
     pub in_update: bool,
     /// A create must give it.
     pub is_required: bool,
-    /// Hashed or encrypted, or named as a credential: OneUptime never shows it again.
+    /// It holds a secret, as its model says.
     pub is_secret: bool,
     /// The table of the records an ID or a list of IDs names.
     pub related_table: Option<&'static str>,
@@ -800,7 +800,7 @@ pub fn write_attributes(pg: &PgTableDescriptor) -> Vec<WriteAttribute> {
                 in_create,
                 in_update,
                 is_required: in_create && is_required_on_create(field),
-                is_secret: is_secret_field(field, kind),
+                is_secret: field.is_secret(),
                 related_table,
             })
         })
@@ -826,73 +826,12 @@ fn is_required_on_create(field: ModelField) -> bool {
     }
 }
 
-/// `getSecretKind`: hashed, encrypted or marked a secret, or text named as a credential.
-fn is_secret_field(field: ModelField, kind: Option<FieldFlagKind>) -> bool {
-    let ModelField::Column(col) = field else {
-        return false;
-    };
-    col.hashed
-        || matches!(col.column_type, Some("Hashed String" | "Password"))
-        || col.encrypted
-        || col.secret
-        || (kind == Some(FieldFlagKind::String) && is_secret_field_name(col.name))
-}
-
-/// The last word of a field name that makes it a credential (`SECRET_LAST_WORDS`).
-const SECRET_LAST_WORDS: &[&str] = &[
-    "password",
-    "passwd",
-    "passphrase",
-    "secret",
-    "secrets",
-    "token",
-    "credential",
-    "credentials",
-];
-
-/// What makes a `...Key` a credential (`SECRET_KEY_QUALIFIERS`).
-const SECRET_KEY_QUALIFIERS: &[&str] = &[
-    "secret",
-    "api",
-    "private",
-    "auth",
-    "priv",
-    "access",
-    "signing",
-    "encryption",
-    "client",
-    "license",
-    "master",
-    "certificate",
-];
-
-/// Whether a field's name says it holds a credential, by its last words (`isSecretFieldName`
-/// in `TerraformValues.ts`): `apiKey`, `webhookSecretKey`, `bearerToken`, not `apiKeyId`.
-pub fn is_secret_field_name(name: &str) -> bool {
-    // `name.replace(/([a-z\d])([A-Z])/g, "$1 $2")`, then the capital runs split.
-    let chars: Vec<char> = name.chars().collect();
-    let mut spaced = String::with_capacity(name.len() + 8);
-    for (index, ch) in chars.iter().enumerate() {
-        if index > 0
-            && ch.is_ascii_uppercase()
-            && (chars[index - 1].is_ascii_lowercase() || chars[index - 1].is_ascii_digit())
-        {
-            spaced.push(' ');
-        }
-        spaced.push(*ch);
-    }
-    let lower = split_capital_runs_before_words(&spaced, " ").to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let Some(last) = words.last() else {
-        return false;
-    };
-    let previous = words.len().checked_sub(2).map(|index| words[index]);
-    SECRET_LAST_WORDS.contains(last)
-        || (*last == "key" && previous.is_some_and(|word| SECRET_KEY_QUALIFIERS.contains(&word)))
-        || (*last == "string" && previous == Some("community"))
+/// Whether a column holds a secret, as its model says and whatever its name is: one that is kept
+/// encrypted or as a hash, or that is marked as a secret because it is stored as it is. The CLI has
+/// no other rule for it: a list prints such a column only when `--fields` names it, the help of its
+/// flag calls it a secret, and no count groups by it.
+pub(super) fn is_secret_column(col: &PgColumnDescriptor) -> bool {
+    col.encrypted || col.shown_once || col.holds_a_secret()
 }
 
 /// Whether a column is decided by someone else (`PeopleByEmail.isDecidedBySomeoneElse`).
