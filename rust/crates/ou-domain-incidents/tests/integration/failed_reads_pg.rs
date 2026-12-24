@@ -128,7 +128,10 @@ async fn a_held_page_ends_only_when_its_policy_is_known_to_have_no_level() -> Te
         let run = w.runs(kind, record).await?.remove(0);
         assert_eq!(
             (run.status.as_str(), run.message.as_str()),
-            ("Error", "On-call policy has no escalation rules."),
+            (
+                "Error",
+                "No Escalation Rules in Policy. Please add escalation rules to this policy."
+            ),
             "{kind:?}"
         );
     }

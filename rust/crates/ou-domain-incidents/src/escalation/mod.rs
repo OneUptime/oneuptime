@@ -213,6 +213,11 @@ pub struct NotDeliveredLevel {
 /// `OnCallDutyPolicyRunEnding.ts`).
 pub const RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.";
 
+/// How a run of a policy without a single level ends
+/// (`ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE`, `OnCallPageLine.ts`).
+pub(crate) const POLICY_HAS_NO_ESCALATION_RULES_MESSAGE: &str =
+    "No Escalation Rules in Policy. Please add escalation rules to this policy.";
+
 /// How a run ends that went through everything it had to page with nobody acknowledging: a
 /// policy's run past its last rule, and a direct page whose pages are over
 /// (`ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE`, `OnCallDutyPolicyRunEnding.ts`).

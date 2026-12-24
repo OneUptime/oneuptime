@@ -23,11 +23,11 @@
 use super::effects::{person, refresh_run_message, PagingFeedDeps};
 use super::run_text::{
     direct_page_status_markdown, is_run_status_feed_news, page_not_held_for_ai_markdown,
-    run_goes_on_markdown, run_paged_again_markdown, run_started_markdown, run_status_markdown,
-    run_waiting_markdown, DirectPageStatusFeedTextInput, RunGoesOnFeedTextInput,
-    RunPagedAgainFeedTextInput, RunStartedFeedTextInput, RunStatusFeedTextInput,
-    RunWaitingFeedTextInput, RUN_COMPLETED, RUN_COMPLETED_NO_ONE_NOTIFIED, RUN_ERROR,
-    RUN_EXECUTING, RUN_SCHEDULED, RUN_STARTED, RUN_WAITING,
+    run_goes_on_markdown, run_held_for_on_call_hours_markdown, run_paged_again_markdown,
+    run_started_markdown, run_status_markdown, run_waiting_markdown, DirectPageStatusFeedTextInput,
+    RunGoesOnFeedTextInput, RunPagedAgainFeedTextInput, RunStartedFeedTextInput,
+    RunStatusFeedTextInput, RunWaitingFeedTextInput, RUN_COMPLETED, RUN_COMPLETED_NO_ONE_NOTIFIED,
+    RUN_ERROR, RUN_EXECUTING, RUN_SCHEDULED, RUN_STARTED, RUN_WAITING,
 };
 use super::text::DirectPagePager;
 use crate::escalation::TriggeredRecordKind;
@@ -63,7 +63,7 @@ const INITIAL_ENTRY_LOCK_TIMES: LockTimes = LockTimes {
 };
 
 /// What became of a run, for its record's feed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunFeedNews {
     /// The run was written for the first time (`onCreateSuccess`): a policy's run started
     /// paging, or waits to.
@@ -83,6 +83,12 @@ pub enum RunFeedNews {
         minutes: i64,
         /// Who acknowledged the record last, if known.
         acknowledged_by_user_id: Option<Uuid>,
+    },
+    /// It reached nobody because a schedule of its policy is in its off hours, and waits for
+    /// its on-call hours to begin (`holdRunForOnCallHours`).
+    HeldForOnCallHours {
+        /// The schedule whose hours begin first.
+        schedule_name: String,
     },
     /// Its status was written (`onUpdateSuccess`): how it ended, when that is news.
     StatusWritten,
@@ -804,6 +810,19 @@ async fn tell_paged_again(
     write_run_entry(deps, run, &markdown, YELLOW_500, None, None).await;
 }
 
+/// Until when a run waits that found nobody on call in `schedule`.
+async fn tell_held_for_on_call_hours(deps: PagingFeedDeps<'_>, run: &RunForFeed, schedule: &str) {
+    // One that ended since says how.
+    let message = run.status_message.as_deref();
+    let Some(message) = message.filter(|_| run.status() == RUN_WAITING) else {
+        return;
+    };
+    if let Some(link) = policy_link(deps, run) {
+        let markdown = run_held_for_on_call_hours_markdown(&link, schedule, message);
+        write_run_entry(deps, run, &markdown, BLUE_500, None, None).await;
+    }
+}
+
 /// A run that had ended goes on, and why: a policy's run names the policy, a direct page whoever
 /// started it.
 async fn tell_goes_on(deps: PagingFeedDeps<'_>, run: &RunForFeed, was_resolved: bool) {
@@ -1100,6 +1119,9 @@ pub async fn tell_run(deps: PagingFeedDeps<'_>, run_id: Uuid, news: RunFeedNews)
                 acknowledged_by_user_id,
             )
             .await
+        }
+        RunFeedNews::HeldForOnCallHours { schedule_name } => {
+            tell_held_for_on_call_hours(deps, &run, &schedule_name).await;
         }
         RunFeedNews::StatusWritten => tell_status(deps, &run).await,
         RunFeedNews::GoesOn { was_resolved } => tell_goes_on(deps, &run, was_resolved).await,
