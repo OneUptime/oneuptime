@@ -54,6 +54,33 @@ impl ProjectAuth {
         }
     }
 
+    /// The connection, reaching the Microsoft Teams chat `chat_id` at `service_url`, where a
+    /// message in it was sent.
+    #[must_use]
+    pub fn reaching_chat(mut self, chat_id: &str, service_url: &str) -> Self {
+        let chat = self
+            .misc_data
+            .as_object_mut()
+            .and_then(|data| {
+                data.entry("availableChats")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+            })
+            .and_then(|chats| {
+                chats
+                    .entry(chat_id)
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+            });
+        if let Some(chat) = chat {
+            chat.insert(
+                "serviceUrl".to_string(),
+                Value::String(service_url.to_string()),
+            );
+        }
+        self
+    }
+
     /// The Mattermost server's address, its bot's token and the default team.
     pub fn mattermost_credentials(&self) -> Option<(String, String, Option<String>)> {
         mattermost_credentials(&self.auth_token, &self.misc_data)
@@ -250,6 +277,35 @@ mod tests {
         assert_eq!(
             matrix_credentials("", &json!({ "homeserverUrl": "x" })),
             None
+        );
+    }
+
+    #[test]
+    fn a_teams_chat_is_reached_through_the_address_its_message_was_sent_through() {
+        let auth = |misc_data: Value| ProjectAuth {
+            id: None,
+            is_broken: false,
+            workspace_project_id: "tenant".to_string(),
+            auth_token: "token".to_string(),
+            auth_token_expires_at: None,
+            misc_data,
+        };
+        for before in [
+            json!({}),
+            json!({ "availableChats": { "a:1": { "serviceUrl": "https://old.example.com" } } }),
+        ] {
+            let reached = auth(before).reaching_chat("a:1", "https://smba.example.com/emea/");
+            assert_eq!(
+                reached.misc_data["availableChats"]["a:1"]["serviceUrl"],
+                json!("https://smba.example.com/emea/")
+            );
+        }
+        // Nothing to write to: left as it is.
+        assert_eq!(
+            auth(Value::Null)
+                .reaching_chat("a:1", "https://smba.example.com/")
+                .misc_data,
+            Value::Null
         );
     }
 }

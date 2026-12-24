@@ -77,6 +77,8 @@ pub struct WorkspaceDirectMessageBlocks {
     pub live_message_key: Option<String>,
     /// Optional `WorkspaceLiveMessage.contentHash` stored with the kept DM.
     pub content_hash: Option<String>,
+    /// The language it is written in, which a kept message is drawn again in; English for none.
+    pub language: Option<String>,
 }
 
 /// Extra delivery options for [`UserNotificationService::send_user_notification_with_options`].

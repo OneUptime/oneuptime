@@ -7,6 +7,7 @@ use ou_notifications::email_log::clip_text;
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
 use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_i18n::DEFAULT_LANGUAGE;
 use ou_markdown::FeedMarkdown;
 use ou_notifications::notification_line;
 use ou_notifications::slack::{
@@ -659,7 +660,8 @@ impl ChannelDispatcher {
             return;
         }
         let mut data = Map::new();
-        data.insert("language".to_owned(), Value::String("en".to_owned()));
+        let language = custom.language.as_deref().unwrap_or(DEFAULT_LANGUAGE);
+        data.insert("language".to_owned(), Value::String(language.to_owned()));
         if let Some(uid) = about.user_id {
             data.insert(
                 "directMessageUserId".to_owned(),

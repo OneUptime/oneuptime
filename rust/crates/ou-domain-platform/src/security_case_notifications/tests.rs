@@ -121,6 +121,7 @@ fn a_target_alert_says_which_target_when_it_is_due_and_why_they_are_told() {
         email: None,
         timezone: Some("Europe/Berlin".to_string()),
         clock_format: Some("24-hour".to_string()),
+        language: None,
     };
     let audience = TargetAudience {
         is_on_case: false,
