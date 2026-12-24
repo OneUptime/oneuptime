@@ -603,6 +603,10 @@ logs:
       # images are.
       tag: ""
       pullPolicy: IfNotPresent
+    # How many log tailers share the pods among them: the logs of each pod are
+    # read, and sent, by one of them. One tailer reads a few thousand
+    # containers. Each is a Deployment of its own, so change the number here
+    # and not with `kubectl scale`.
     replicas: 1
     resources:
       requests:

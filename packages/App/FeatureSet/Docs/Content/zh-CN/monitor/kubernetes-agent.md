@@ -490,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details 一个日志跟随器不足以应对集群(api 模式)
-把命名空间分配到多个发布中，每个发布都用自己的命名空间规则安装：
+Raise the number of log tailers. They share the pods among them, so the logs of each pod are read, and sent, by one of them:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-增加 `logs.api.replicas` 会增加跟随器，但每个跟随器都会读取所有允许的命名空间，因此仍需要拆分命名空间以避免重复。
+One log tailer reads a few thousand containers. Change the number with this setting, not with `kubectl scale`: each tailer is a Deployment of its own, and all pods of one Deployment read the same.
 :::
 
 ## 后续步骤

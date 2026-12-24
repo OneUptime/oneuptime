@@ -1,0 +1,100 @@
+# logs.api.replicas log tailers share the pods among them. Each is a Deployment
+# of its own that says which share is its own; the tailer reads that share alone
+# (rust/crates/ou-agent/src/k8s_logs/tests/following.rs,
+# two_tailers_share_the_pods_and_each_line_arrives_once).
+suite: several log tailers share the pods among them
+templates:
+  - templates/deployment-logs-api.yaml
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.apiKey: key-123
+  logs.mode: api
+tests:
+  - it: runs one tailer by default, which reads all pods
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: oneuptime-agent-kubernetes-agent-logs
+      - equal:
+          path: spec.replicas
+          value: 1
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: SHARD_COUNT
+      - notExists:
+          path: spec.selector.matchLabels["oneuptime.com/log-tailer"]
+
+  - it: gives each of three tailers a share of its own
+    set:
+      logs.api.replicas: 3
+    asserts:
+      - hasDocuments:
+          count: 3
+      # Two pods of one Deployment would read the same share.
+      - equal:
+          path: spec.replicas
+          value: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SHARD_COUNT
+            value: "3"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SHARD_INDEX
+            value: "0"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SHARD_INDEX
+            value: "1"
+        documentIndex: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SHARD_INDEX
+            value: "2"
+        documentIndex: 2
+
+  - it: keeps the first tailer's name and selector, which an upgrade cannot change
+    set:
+      logs.api.replicas: 2
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: metadata.name
+          value: oneuptime-agent-kubernetes-agent-logs
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: kubernetes-agent
+            app.kubernetes.io/instance: oneuptime-agent
+            component: log-collector
+
+  - it: tells the pods of the others apart, and finds them with the rest
+    set:
+      logs.api.replicas: 2
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: metadata.name
+          value: oneuptime-agent-kubernetes-agent-logs-2
+      - equal:
+          path: spec.selector.matchLabels["oneuptime.com/log-tailer"]
+          value: "2"
+      - equal:
+          path: spec.template.metadata.labels["oneuptime.com/log-tailer"]
+          value: "2"
+      - equal:
+          path: spec.template.metadata.labels.component
+          value: log-collector

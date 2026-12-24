@@ -490,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details یک دنبال‌کننده لاگ برای خوشه کافی نیست (حالت api)
-namespaceها را میان چند release تقسیم کنید، که هر کدام با قاعده‌های namespace خودش نصب شده باشد:
+Raise the number of log tailers. They share the pods among them, so the logs of each pod are read, and sent, by one of them:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-بالا بردن `logs.api.replicas` دنبال‌کننده‌های بیشتری اضافه می‌کند، اما هر کدام همه namespaceهای مجاز را می‌خواند، پس برای پرهیز از تکرار همچنان باید namespaceها را تقسیم کنید.
+One log tailer reads a few thousand containers. Change the number with this setting, not with `kubectl scale`: each tailer is a Deployment of its own, and all pods of one Deployment read the same.
 :::
 
 ## گام‌های بعدی
