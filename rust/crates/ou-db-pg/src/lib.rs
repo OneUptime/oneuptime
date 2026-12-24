@@ -127,8 +127,8 @@ pub use query_timeout::{
     PgConnFuture, TimedTransaction,
 };
 pub use release::{
-    applied_rust_migrations, apply_pending_bridge_migrations, run_release_migrations,
-    rust_schema_migrations,
+    applied_rust_migrations, apply_pending_bridge_migrations, first_rust_migration_at,
+    run_release_migrations, rust_schema_migrations,
 };
 pub use schema_migrations::{
     plan_schema_migrations, run_schema_migrations, run_schema_migrations_then,
