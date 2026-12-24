@@ -300,12 +300,57 @@ impl K8sSnapshotDedupCache {
         Self::default()
     }
 
+    /// The snapshots of one request, before they are stored.
+    pub fn of_a_request(&self) -> RequestSnapshots<'_> {
+        RequestSnapshots {
+            cache: self,
+            new: HashMap::new(),
+        }
+    }
+
+    fn holds(&self, key: &str, digest: &[u8; 32]) -> bool {
+        self.entries.lock().get(key).is_some_and(|(kept, seen_at)| {
+            kept == digest && seen_at.elapsed() < K8S_SNAPSHOT_DEDUP_TTL
+        })
+    }
+
+    fn keep(&self, snapshots: HashMap<String, [u8; 32]>) {
+        let now = Instant::now();
+        let mut entries = self.entries.lock();
+        for (key, digest) in snapshots {
+            if entries.len() >= K8S_SNAPSHOT_DEDUP_MAX_ENTRIES {
+                entries.retain(|_, (_, seen_at)| {
+                    now.duration_since(*seen_at) < K8S_SNAPSHOT_DEDUP_TTL
+                });
+                if entries.len() >= K8S_SNAPSHOT_DEDUP_MAX_ENTRIES {
+                    entries.clear();
+                }
+            }
+            entries.insert(key, (digest, now));
+        }
+    }
+}
+
+/// The Kubernetes object snapshots of one request that are not stored yet. They count as stored
+/// only once the whole request is: when it is refused, its sender sends it again.
+#[derive(Debug)]
+pub struct RequestSnapshots<'a> {
+    cache: &'a K8sSnapshotDedupCache,
+    new: HashMap<String, [u8; 32]>,
+}
+
+impl RequestSnapshots<'_> {
+    /// Remembers the snapshots of the request, whose rows are stored now.
+    pub fn stored(self) {
+        self.cache.keep(self.new);
+    }
+
     /// Returns `true` if this Kubernetes object snapshot should be skipped because an
     /// identical snapshot for the same `(project, cluster, resource, namespace, name)` was
-    /// stored within the last hour. Never suppresses `events`, `clusteroperators`, or
-    /// `clusterversions`.
+    /// stored within the last hour, or stands in the same request. Never suppresses `events`,
+    /// `clusteroperators`, or `clusterversions`.
     pub fn should_skip_unchanged(
-        &self,
+        &mut self,
         project_id: &str,
         attributes: &BTreeMap<String, String>,
         body: &str,
@@ -353,21 +398,14 @@ impl K8sSnapshotDedupCache {
         hasher.update(body.as_bytes());
         let digest: [u8; 32] = hasher.finalize().into();
 
-        let now = Instant::now();
-        let mut guard = self.entries.lock();
-        if guard.len() >= K8S_SNAPSHOT_DEDUP_MAX_ENTRIES {
-            guard.retain(|_, (_, seen_at)| now.duration_since(*seen_at) < K8S_SNAPSHOT_DEDUP_TTL);
-            if guard.len() >= K8S_SNAPSHOT_DEDUP_MAX_ENTRIES {
-                guard.clear();
-            }
+        let is_unchanged = match self.new.get(&key) {
+            Some(earlier) => *earlier == digest,
+            None => self.cache.holds(&key, &digest),
+        };
+        if !is_unchanged {
+            self.new.insert(key, digest);
         }
-        if let Some((prev_digest, seen_at)) = guard.get(&key) {
-            if *prev_digest == digest && now.duration_since(*seen_at) < K8S_SNAPSHOT_DEDUP_TTL {
-                return true;
-            }
-        }
-        guard.insert(key, (digest, now));
-        false
+        is_unchanged
     }
 }
 
@@ -1180,8 +1218,20 @@ mod tests {
         let trimmed = trim_kubernetes_object_body_json(pod_body).unwrap_or_default();
         assert!(!trimmed.contains("managedFields"));
         assert!(!trimmed.contains("last-applied-configuration"));
-        assert!(!cache.should_skip_unchanged("p1", &attrs, &trimmed));
-        assert!(cache.should_skip_unchanged("p1", &attrs, &trimmed));
+        let mut refused = cache.of_a_request();
+        assert!(!refused.should_skip_unchanged("p1", &attrs, &trimmed));
+        assert!(refused.should_skip_unchanged("p1", &attrs, &trimmed));
+        // The request is refused and sent again: nothing of it is stored yet.
+        drop(refused);
+        let mut again = cache.of_a_request();
+        assert!(!again.should_skip_unchanged("p1", &attrs, &trimmed));
+        again.stored();
+        let mut next = cache.of_a_request();
+        assert!(next.should_skip_unchanged("p1", &attrs, &trimmed));
+        let changed = trimmed.replace("prod\"", "prod\",\"labels\":{}");
+        assert!(!next.should_skip_unchanged("p1", &attrs, &changed));
+        // As it was before the change: not the same as what the request holds.
+        assert!(!next.should_skip_unchanged("p1", &attrs, &trimmed));
 
         // An object that would take too much memory once it is read is kept as it was sent.
         let ports = vec!["{\"port\":80}"; 120_000].join(",");
