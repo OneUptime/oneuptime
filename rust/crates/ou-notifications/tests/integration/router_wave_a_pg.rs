@@ -1107,6 +1107,9 @@ impl OnCallKeypadAnswers for RecordingKeypadAnswers {
         self.passes.lock().push(id);
         Ok(true)
     }
+    async fn resolve(&self, _: Uuid) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
     async fn press(&self, _: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
         Ok(None)
     }
@@ -1538,7 +1541,7 @@ async fn subscriber_preview_and_pg_events_full_sweep() -> TestResult {
         "The test email could not be sent: smtp refused"
     );
 
-    // 4. pg_events: apply_on_call_keypad_digit SQL pass-on ("2"/"3") AND relay ("1"/"2"/"9")
+    // 4. pg_events: apply_on_call_keypad_digit SQL pass-on ("2") AND relay ("1"/"2"/"3"/"9")
     let ocp_id = Uuid::new_v4();
     let exec_id = Uuid::new_v4();
     let exec_tl_id = Uuid::new_v4();
@@ -1616,12 +1619,14 @@ async fn subscriber_preview_and_pg_events_full_sweep() -> TestResult {
             .apply_on_call_keypad_digit(&Uuid::new_v4().to_string(), "1")
             .await?
     );
-    // Digit "9" returns false without changing status
-    assert!(
-        !pg_store
-            .apply_on_call_keypad_digit(&tl_pass_id.to_string(), "9")
-            .await?
-    );
+    // Digits "3" and "9" return false without changing status
+    for digit in ["3", "9"] {
+        assert!(
+            !pg_store
+                .apply_on_call_keypad_digit(&tl_pass_id.to_string(), digit)
+                .await?
+        );
+    }
     // Digit "2" passes on in PG SQL path -> updates UserOnCallLog to 'Passed On'
     assert!(
         pg_store
@@ -1635,7 +1640,7 @@ async fn subscriber_preview_and_pg_events_full_sweep() -> TestResult {
             .await?;
     assert_eq!(ulog_status, "Passed On");
 
-    // With OnCallKeypadAnswersRelay wired -> delegates "1", "2"/"3", ignores "9"
+    // With OnCallKeypadAnswersRelay wired -> delegates "1" and "2", ignores "3" and "9"
     let recorder = Arc::new(RecordingKeypadAnswers {
         acks: Mutex::new(Vec::new()),
         passes: Mutex::new(Vec::new()),
@@ -1651,14 +1656,16 @@ async fn subscriber_preview_and_pg_events_full_sweep() -> TestResult {
     );
     assert!(
         relay_store
-            .apply_on_call_keypad_digit(&tl_relay_id.to_string(), "3")
+            .apply_on_call_keypad_digit(&tl_relay_id.to_string(), "2")
             .await?
     );
-    assert!(
-        !relay_store
-            .apply_on_call_keypad_digit(&tl_relay_id.to_string(), "9")
-            .await?
-    );
+    for digit in ["3", "9"] {
+        assert!(
+            !relay_store
+                .apply_on_call_keypad_digit(&tl_relay_id.to_string(), digit)
+                .await?
+        );
+    }
     assert_eq!(recorder.acks.lock().as_slice(), &[tl_relay_id]);
     assert_eq!(recorder.passes.lock().as_slice(), &[tl_relay_id]);
 
