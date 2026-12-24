@@ -13,6 +13,7 @@ mod episode_roles;
 mod escalation_rule_entries;
 mod external_calendars;
 mod feeds;
+mod held_pages;
 mod incident_roles;
 mod incident_templates;
 mod incidents;
@@ -199,6 +200,9 @@ pub struct IncidentsHookDeps {
     /// The project's AI service, once the server hands it over. A new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub project_llm: ou_ai::ProjectLlmRelay,
+    /// What says whether OneUptime AI may respond to a new incident or alert before the policies
+    /// of an on-call rule that lets it page. Left out, it never may, and they page right away.
+    pub first_responder: ou_ai::FirstResponder,
     /// The work on incidents' call transcripts, once the server hands it over: an incident's
     /// call that is deleted takes back through it what was posted of its transcript.
     pub call_transcripts: CallTranscriptsRelay,
@@ -253,6 +257,7 @@ impl IncidentsHookDeps {
             postmortem_external_note_change: None,
             workspace_messaging: WorkspaceMessagingRelay::new(),
             project_llm: ou_ai::ProjectLlmRelay::new(),
+            first_responder: ou_ai::FirstResponder::default(),
             call_transcripts: CallTranscriptsRelay::default(),
             cache: None,
             measurement_and_analytics_sink: Arc::new(NoopMeasurementAndAnalyticsSink),
@@ -357,6 +362,13 @@ impl IncidentsHookDeps {
         self
     }
 
+    /// These deps, asking `first_responder` whether a new record's page waits for OneUptime AI.
+    #[must_use]
+    pub fn with_first_responder(mut self, first_responder: ou_ai::FirstResponder) -> Self {
+        self.first_responder = first_responder;
+        self
+    }
+
     /// These deps, taking back what was posted of a deleted call's transcript through the work on
     /// call transcripts `relay` holds.
     #[must_use]
@@ -413,6 +425,7 @@ pub fn register_model_hooks(
     feeds::register(registry, deps)?;
     lifecycle::register(registry, deps)?;
     monitor_holds::register(registry, deps)?;
+    held_pages::register(registry, deps)?;
     public_notes::register(registry, deps)?;
     postmortem_hooks::register(registry, deps)?;
     episode_roles::register(registry, &deps.workspace_messaging)?;

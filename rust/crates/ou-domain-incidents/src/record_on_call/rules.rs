@@ -10,8 +10,7 @@ pub(super) async fn load_record_snapshot(
     record_id: Uuid,
 ) -> Result<Option<RecordSnapshot>, DomainError> {
     let sql = format!(
-        r#"SELECT "title", "description", "{sev}" AS severity_id,
-                  "createdByUserId", "createdByActorType"
+        r#"SELECT "title", "description", "{sev}" AS severity_id
            FROM "{table}"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         sev = spec.severity_col,
@@ -38,13 +37,6 @@ pub(super) async fn load_record_snapshot(
     let severity_id: Option<Uuid> = row
         .try_get("severity_id")
         .map_err(pg_err("record_on_call"))?;
-    let created_by_user_id: Option<Uuid> = row.try_get("createdByUserId").ok().flatten();
-    let created_by_actor_type: Option<String> = row.try_get("createdByActorType").ok().flatten();
-    let is_created_by_person = created_by_user_id.is_some()
-        && !matches!(
-            created_by_actor_type.as_deref(),
-            Some("System" | "Monitor" | "Probe" | "ApiKey" | "Workflow")
-        );
 
     let label_sql = format!(
         r#"SELECT "labelId" FROM "{join}" WHERE "{rec_col}" = $1"#,
@@ -74,7 +66,6 @@ pub(super) async fn load_record_snapshot(
         title,
         description,
         severity_id,
-        is_created_by_person,
         label_ids,
         monitors,
         owner_ids,

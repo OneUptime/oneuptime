@@ -28,6 +28,7 @@
 //!   `policy_runs/page_again.rs` (`page_again_after_ack_timeout` clock stop + insert failure clock
 //!   restoration `L455-466`).
 
+use crate::on_call_world::{first_responder, let_ai_fix};
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
@@ -84,7 +85,9 @@ use ou_domain_incidents::policy_runs::severity_rule_backfill::{
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, UserOnCallPendingDeps,
 };
-use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
+use ou_domain_incidents::record_on_call::{
+    schedule_on_call_policies_for_new_record, schedule_on_call_policies_for_record,
+};
 use ou_domain_incidents::rule_run::{run_pass, RuleAction, RuleRunPass};
 use ou_domain_incidents::rules::{ReminderRecordKind, RuleRecordKind};
 use ou_domain_incidents::state::{
@@ -3186,18 +3189,15 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
     .await?;
 
     // Now hit record_on_call.rs aiHoldOutcome = 'Holding' UPDATE error!
-    sqlx::query(
-        r#"UPDATE "Project"
-           SET "enableAi" = TRUE,
-               "enableAutomaticIncidentInvestigation" = TRUE,
-               "enableAutomaticIncidentRemediation" = TRUE
-           WHERE "_id" = $1"#,
-    )
-    .bind(s.project_id)
-    .execute(&pool)
-    .await?;
     let ai_inc =
         insert_incident_row(&pool, &s, "W16 AI Hold", s.inc_created, s.inc_sev_low).await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId") VALUES ($1, $2)"#,
+    )
+    .bind(ai_inc)
+    .bind(let_ai_fix(&pool, s.project_id).await?)
+    .execute(&pool)
+    .await?;
     sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
         .bind(ai_inc)
         .bind(s.monitor_id)
@@ -3245,14 +3245,18 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
     )
     .execute(&pool)
     .await?;
-    let ai_sched = schedule_on_call_policies_for_record(
+    let ai_sched = schedule_on_call_policies_for_new_record(
         &pool,
+        &first_responder(),
         TriggeredRecordKind::Incident,
         s.project_id,
         ai_inc,
+        None,
     )
     .await?;
     assert!(!ai_sched.execution_log_ids.is_empty());
+    assert_eq!(ai_sched.ai_does_not_hold, None);
+    assert!(ai_sched.immediate_execution_log_ids.is_empty());
     sqlx::query(
         r#"DROP TRIGGER IF EXISTS trg_w16_fail_ai_hold_update ON "OnCallDutyPolicyExecutionLog""#,
     )

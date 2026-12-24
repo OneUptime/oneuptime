@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::Utc;
 use ou_crypto::encrypt;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -174,7 +174,7 @@ DB pool exhausted.
 }
 
 #[tokio::test]
-async fn covers_provider_resolution_encryption_and_first_responder_hold_gates() -> TestResult {
+async fn covers_provider_resolution_encryption_and_the_release_of_held_pages() -> TestResult {
     let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let now = Utc::now();
 
@@ -229,23 +229,14 @@ async fn covers_provider_resolution_encryption_and_first_responder_hold_gates() 
     assert_eq!(cfg.api_key.as_deref(), Some("sk-rotated-secret"));
     assert_eq!(cfg.model_name.as_deref(), Some("claude-sonnet"));
 
-    // 2. decide_ai_first_responder_hold: ALL 9 gates + Hold for both Incident and Alert!
+    // 2. release_first_responder_holds_in_pg_with_feed: a held page of the incident, and not
+    // the one that is over already.
     let inc_state = Uuid::new_v4();
-    let inc_sev_1 = Uuid::new_v4();
-    let inc_sev_2 = Uuid::new_v4();
-    let alert_state = Uuid::new_v4();
-    let alert_sev_1 = Uuid::new_v4();
-    let alert_sev_2 = Uuid::new_v4();
-    let mon_status = Uuid::new_v4();
-    let monitor_id = Uuid::new_v4();
-    let inc_sev1_id = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
     let inc_id = Uuid::new_v4();
-    let alert_sev1_id = Uuid::new_v4();
-    let alert_id = Uuid::new_v4();
-
     sqlx::query(
-        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived")
-           VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1, FALSE)"#,
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1)"#,
     )
     .bind(inc_state)
     .bind(project_id)
@@ -253,246 +244,35 @@ async fn covers_provider_resolution_encryption_and_first_responder_hold_gates() 
     .await?;
     sqlx::query(
         r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
-           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1),
-                  ($3, 1, $2, 'Sev2', 'sev2', '#ffaa00', 2)"#,
+           VALUES ($1, 1, $2, 'Sev2', 'sev2', '#ffaa00', 2)"#,
     )
-    .bind(inc_sev_1)
-    .bind(project_id)
-    .bind(inc_sev_2)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isArchived")
-           VALUES ($1, 1, $2, 'Triggered', '#ff0000', 1, FALSE)"#,
-    )
-    .bind(alert_state)
+    .bind(inc_sev)
     .bind(project_id)
     .execute(&pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
-           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1),
-                  ($3, 1, $2, 'Warning', 'warning', '#ffaa00', 2)"#,
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1, 1, $2, 'Sev2 Slow', 'sev2-i', $3, $4)"#,
     )
-    .bind(alert_sev_1)
-    .bind(project_id)
-    .bind(alert_sev_2)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isArchived")
-           VALUES ($1, 1, $2, 'Down', 'down', '#ff0000', 1, FALSE)"#,
-    )
-    .bind(mon_status)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "Monitor" (
-               "_id", "version", "projectId", "name", "slug", "monitorType",
-               "currentMonitorStatusId", "disableActiveMonitoring",
-               "disableActiveMonitoringBecauseOfManualIncident",
-               "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
-               "isArchived", "isOwnerNotifiedOfResourceCreation",
-               "keepMonitoringDuringIncidents", "keepResponseContent"
-           )
-           VALUES ($1, 1, $2, 'API Mon', $3, 'API', $4, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE)"#,
-    )
-    .bind(monitor_id)
-    .bind(project_id)
-    .bind(format!("mon-{}", monitor_id.simple()))
-    .bind(mon_status)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "Incident" (
-               "_id", "version", "projectId", "title", "slug", "currentIncidentStateId",
-               "incidentSeverityId", "declaredAt", "isOwnerNotifiedOfResourceCreation",
-               "isScopedToStatusPages", "linkedAlertCount", "pauseMonitoring", "createdAt"
-           )
-           VALUES
-               ($1, 1, $2, 'Sev1 Outage', 'sev1-i', $3, $4, NOW(), FALSE, FALSE, 0, FALSE, NOW() - INTERVAL '2 hours'),
-               ($5, 1, $2, 'Sev2 Slow', 'sev2-i', $3, $6, NOW(), FALSE, FALSE, 0, FALSE, NOW() - INTERVAL '2 hours')"#,
-    )
-    .bind(inc_sev1_id)
+    .bind(inc_id)
     .bind(project_id)
     .bind(inc_state)
-    .bind(inc_sev_1)
-    .bind(inc_id)
-    .bind(inc_sev_2)
+    .bind(inc_sev)
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "Alert" (
-               "_id", "version", "projectId", "title", "currentAlertStateId",
-               "alertSeverityId", "isOwnerNotifiedOfAlertCreation", "createdAt"
-           )
-           VALUES
-               ($1, 1, $2, 'Crit Alert', $3, $4, FALSE, NOW() - INTERVAL '2 hours'),
-               ($5, 1, $2, 'Warn Alert', $3, $6, FALSE, NOW() - INTERVAL '2 hours')"#,
-    )
-    .bind(alert_sev1_id)
-    .bind(project_id)
-    .bind(alert_state)
-    .bind(alert_sev_1)
-    .bind(alert_id)
-    .bind(alert_sev_2)
-    .execute(&pool)
-    .await?;
-
-    let gate = |is_alert: bool,
-                id: Uuid,
-                when: Option<&'static str>,
-                mins: Option<i32>,
-                by_person: bool| {
-        let pool = pool.clone();
-        async move {
-            decide_ai_first_responder_hold(
-                &pool, project_id, is_alert, id, when, mins, by_person, now,
-            )
-            .await
-        }
-    };
-
-    // Gate 0: rule_pages_right_away
-    assert!(matches!(
-        gate(false, inc_id, Some("Right away"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "rule_pages_right_away"
-    ));
-    // Gate 1: created_by_person
-    assert!(matches!(
-        gate(false, inc_id, Some("After OneUptime AI"), Some(5), true).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "created_by_person"
-    ));
-    // Gate 2: highest_severity (incident & alert)
-    assert!(matches!(
-        gate(false, inc_sev1_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "highest_severity"
-    ));
-    assert!(matches!(
-        gate(true, alert_sev1_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "highest_severity"
-    ));
-    // Gate 4: ai_disabled
-    assert!(matches!(
-        gate(false, inc_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "ai_disabled"
-    ));
-
-    // Turn enableAi ON -> Gate 5: automatic_investigation_disabled (incident & alert)
-    sqlx::query(r#"UPDATE "Project" SET "enableAi" = TRUE WHERE "_id" = $1"#)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    assert!(matches!(
-        gate(false, inc_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "automatic_investigation_disabled"
-    ));
-    assert!(matches!(
-        gate(true, alert_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "automatic_investigation_disabled"
-    ));
-
-    // Turn auto investigation ON -> Gate 6: automatic_remediation_disabled
-    sqlx::query(
-        r#"UPDATE "Project" SET "enableAutomaticIncidentInvestigation" = TRUE,
-           "enableAutomaticAlertInvestigation" = TRUE WHERE "_id" = $1"#,
-    )
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    assert!(matches!(
-        gate(false, inc_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "automatic_remediation_disabled"
-    ));
-    assert!(matches!(
-        gate(true, alert_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "automatic_remediation_disabled"
-    ));
-
-    // Turn auto remediation ON -> Gate 7: no_verification_signal (incident & alert)
-    sqlx::query(
-        r#"UPDATE "Project" SET "enableAutomaticIncidentRemediation" = TRUE,
-           "enableAutomaticAlertRemediation" = TRUE WHERE "_id" = $1"#,
-    )
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    assert!(matches!(
-        gate(false, inc_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "no_verification_signal"
-    ));
-    assert!(matches!(
-        gate(true, alert_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "no_verification_signal"
-    ));
-
-    // Link monitors -> Gate 8: no_unattended_fix_target
-    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
-        .bind(inc_id)
-        .bind(monitor_id)
-        .execute(&pool)
-        .await?;
-    sqlx::query(r#"UPDATE "Alert" SET "monitorId" = $2 WHERE "_id" = $1"#)
-        .bind(alert_id)
-        .bind(monitor_id)
-        .execute(&pool)
-        .await?;
-    assert!(matches!(
-        gate(false, inc_id, Some("After OneUptime AI"), Some(5), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "no_unattended_fix_target"
-    ));
-
-    // Add FullAuto rule -> Hold! (with clamping: 99 -> 30)
-    sqlx::query(
-        r#"INSERT INTO "AutoRemediationRule" (
-               "_id", "version", "projectId", "name", "triggerEntityType",
-               "executionMode", "isEnabled", "investigates", "fixes",
-               "remediationAction", "aiComposesCommands", "aiSelectsRunbook",
-               "autoResolveOnVerifiedRecovery", "openCodeFixPullRequests",
-               "openTelemetryPullRequests"
-           )
-           VALUES ($1, 1, $2, 'Auto restart', 'Incident', 'FullAuto', TRUE, TRUE, TRUE,
-                   'Runbook', FALSE, TRUE, FALSE, FALSE, FALSE)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    assert!(matches!(
-        gate(false, inc_id, Some("After OneUptime AI"), Some(99), false).await?,
-        AiFirstResponderHoldDecision::Hold {
-            hold_minutes: 30,
-            ..
-        }
-    ));
-
-    // Gate 9: recent_ai_resolved_recurrence + release_first_responder_holds_in_pg_with_feed
-    let exec_hold_id = Uuid::new_v4();
-    let exec_resolved_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
-               "_id", "version", "projectId", "triggeredByIncidentId", "status",
-               "statusMessage", "aiHoldOutcome", "userNotificationEventType",
-               "isObserverPage", "onCallPolicyExecutionRepeatCount",
-               "scheduleGapRetryCount", "testPageWalksEscalation"
+               "version", "projectId", "triggeredByIncidentId", "status",
+               "statusMessage", "aiHoldOutcome", "userNotificationEventType"
            )
            VALUES
-               ($1, 1, $2, $3, 'Waiting', 'Holding', 'Holding', 'IncidentCreated', FALSE, 0, 0, FALSE),
-               ($4, 1, $2, $3, 'Executed', 'Done', 'Resolved by AI', 'IncidentCreated', FALSE, 0, 0, FALSE)"#,
+               (1, $1, $2, 'Waiting', 'Holding', 'Holding', 'IncidentCreated'),
+               (1, $1, $2, 'Executed', 'Done', 'Resolved by AI', 'IncidentCreated')"#,
     )
-    .bind(exec_hold_id)
     .bind(project_id)
     .bind(inc_id)
-    .bind(exec_resolved_id)
     .execute(&pool)
     .await?;
-
-    assert!(matches!(
-        gate(false, inc_id, Some("After OneUptime AI"), Some(10), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "recent_ai_resolved_recurrence"
-    ));
 
     let relay = OnCallRunFeedRelay::default();
     let released = release_first_responder_holds_in_pg_with_feed(
@@ -506,33 +286,16 @@ async fn covers_provider_resolution_encryption_and_first_responder_hold_gates() 
     )
     .await?;
     assert_eq!(released, 1);
-    let released_zero =
-        release_first_responder_holds_in_pg(&pool, project_id, true, alert_id, "No holds", now)
-            .await?;
+    let released_zero = release_first_responder_holds_in_pg(
+        &pool,
+        project_id,
+        true,
+        Uuid::new_v4(),
+        "No holds",
+        now,
+    )
+    .await?;
     assert_eq!(released_zero, 0);
-
-    // Gate 3: broad_outage_detected (>= 3 recent alerts/incidents in 5 min)
-    for i in 0..3 {
-        sqlx::query(
-            r#"INSERT INTO "Alert" (
-                   "_id", "version", "projectId", "title", "currentAlertStateId",
-                   "alertSeverityId", "isOwnerNotifiedOfAlertCreation", "createdAt"
-               )
-               VALUES ($1, 1, $2, $3, $4, $5, FALSE, $6)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(format!("Burst {i}"))
-        .bind(alert_state)
-        .bind(alert_sev_2)
-        .bind(now - ChronoDuration::minutes(1))
-        .execute(&pool)
-        .await?;
-    }
-    assert!(matches!(
-        gate(false, inc_id, Some("After OneUptime AI"), Some(10), false).await?,
-        AiFirstResponderHoldDecision::PageImmediately { code, .. } if code == "broad_outage_detected"
-    ));
 
     Ok(())
 }

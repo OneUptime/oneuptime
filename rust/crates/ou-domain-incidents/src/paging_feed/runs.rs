@@ -22,14 +22,15 @@
 
 use super::effects::{person, refresh_run_message, PagingFeedDeps};
 use super::run_text::{
-    direct_page_status_markdown, is_run_status_feed_news, run_goes_on_markdown,
-    run_paged_again_markdown, run_started_markdown, run_status_markdown, run_waiting_markdown,
-    DirectPageStatusFeedTextInput, RunGoesOnFeedTextInput, RunPagedAgainFeedTextInput,
-    RunStartedFeedTextInput, RunStatusFeedTextInput, RunWaitingFeedTextInput, RUN_COMPLETED,
-    RUN_COMPLETED_NO_ONE_NOTIFIED, RUN_ERROR, RUN_EXECUTING, RUN_SCHEDULED, RUN_STARTED,
-    RUN_WAITING,
+    direct_page_status_markdown, is_run_status_feed_news, page_not_held_for_ai_markdown,
+    run_goes_on_markdown, run_paged_again_markdown, run_started_markdown, run_status_markdown,
+    run_waiting_markdown, DirectPageStatusFeedTextInput, RunGoesOnFeedTextInput,
+    RunPagedAgainFeedTextInput, RunStartedFeedTextInput, RunStatusFeedTextInput,
+    RunWaitingFeedTextInput, RUN_COMPLETED, RUN_COMPLETED_NO_ONE_NOTIFIED, RUN_ERROR,
+    RUN_EXECUTING, RUN_SCHEDULED, RUN_STARTED, RUN_WAITING,
 };
 use super::text::DirectPagePager;
+use crate::escalation::TriggeredRecordKind;
 use crate::hooks::ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE;
 use crate::policy_runs::in_flight::{
     forget_started_feed, read_started_feed_pending, remember_started_feed, StartedFeedKind,
@@ -39,11 +40,11 @@ use crate::record_locks::{LockName, LockTimes, RecordLock};
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
-use ou_db_pg::DbError;
+use ou_db_pg::{DbError, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::alert_episode_feed::AlertEpisodeFeedEventType;
 use ou_model_hooks::alert_feed::AlertFeedEventType;
-use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500, YELLOW_500};
+use ou_model_hooks::feed::{BLUE_500, GRAY_500, GREEN_500, RED_500, YELLOW_500};
 use ou_model_hooks::incident_episode_feed::IncidentEpisodeFeedEventType;
 use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::js;
@@ -1106,6 +1107,36 @@ pub async fn tell_run(deps: PagingFeedDeps<'_>, run_id: Uuid, news: RunFeedNews)
     // Every run lifecycle transition keeps the single live workspace message up to date
     // (`OnCallDutyPolicyExecutionLogService.ts`: `OnCallPolicyRunMessage.refresh(run.id)`).
     refresh_run_message(deps, Some(run.id));
+}
+
+/// Says in the feed of a new incident or alert why its page was not held for OneUptime AI though
+/// an on-call rule would have let it respond first: whoever set the rule reads there what it
+/// would need.
+pub(crate) async fn tell_why_ai_does_not_hold(
+    service: &PgService,
+    kind: TriggeredRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+    reason: &str,
+) {
+    let (event_type, feed_event) = match kind {
+        TriggeredRecordKind::Incident => (
+            WorkspaceEventType::Incident,
+            IncidentFeedEventType::ON_CALL_POLICY.as_str(),
+        ),
+        TriggeredRecordKind::Alert => (
+            WorkspaceEventType::Alert,
+            AlertFeedEventType::ON_CALL_POLICY.as_str(),
+        ),
+        _ => return,
+    };
+    let record = WorkspaceRecord::new(project_id.to_string(), event_type, record_id.to_string());
+    let markdown = page_not_held_for_ai_markdown(reason);
+    let entry = RecordEntry::new(feed_event, &markdown).color(GRAY_500);
+    let feeds = RecordFeeds::default();
+    if let Err(error) = feeds.write_checked(service, &record, entry).await {
+        tracing::error!(%project_id, %record_id, %error, "Could not say in the feed why a page was not held for OneUptime AI");
+    }
 }
 
 /// The runs `run_ids` were created (`onCreateSuccess`): each policy's run says it started

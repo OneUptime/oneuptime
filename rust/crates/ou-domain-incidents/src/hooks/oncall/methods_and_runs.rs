@@ -1044,22 +1044,14 @@ impl RunHooks {
     }
 }
 
-/// When paging starts, in Node's words for a run that waits for no hours of its own
-/// (`getOnCallPolicyRunWaitingMessage` and `WorkingHours.describeMoment`, in UTC): the day
-/// of the week within the week, else the date, with the year when it is another.
+/// When paging starts, in the words of a run that waits for a moment somebody named.
 pub(crate) fn waiting_message(paging_starts_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let days_ahead = (paging_starts_at.date_naive() - now.date_naive()).num_days();
-    let day = if (0..7).contains(&days_ahead) {
-        paging_starts_at.format("%a").to_string()
-    } else if paging_starts_at.year() == now.year() {
-        paging_starts_at.format("%a, %b %-d").to_string()
-    } else {
-        paging_starts_at.format("%a, %b %-d, %Y").to_string()
+    let hold = PagingHold {
+        until: paging_starts_at,
+        waits_for: WaitsFor::NamedMoment,
+        timezone: None,
     };
-    format!(
-        "Waiting. Paging starts {day} {} (UTC).",
-        paging_starts_at.format("%H:%M")
-    )
+    hold.message(now)
 }
 
 /// Whether `value`, a status or a message, is one Node reads as left out.
