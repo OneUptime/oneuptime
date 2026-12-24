@@ -19,6 +19,7 @@ use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::state::OnCallStore;
 use ou_model_hooks::DashboardUrl;
+use ou_notifications::workspace_bot_posts::PostBlock;
 use ou_telemetry::metric_catalog::{
     fence_key, METRIC_TYPE_CATALOG_GENERATION_NAMESPACE, METRIC_TYPE_FENCE_NAMESPACE,
 };
@@ -26,6 +27,9 @@ use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::workspace_summary::{
+    build_summary_blocks, format_duration, items, SummaryContent, SummaryFilters, SummaryKind,
+};
 use ou_workflow::{BaseModelStore, PgBaseModelStore, RunPrincipal};
 use serde_json::{json, Map, Value};
 use std::time::Instant;
@@ -422,6 +426,40 @@ impl Setup {
         Ok(points.and_then(Value::as_u64).ok_or("no count")?)
     }
 
+    /// The mean of what `metric` measured, in minutes.
+    async fn mean_minutes(&self, metric: &str) -> TestResult<i64> {
+        let sql = format!(
+            "SELECT toInt32(round(avg(value) / 60)) AS minutes
+             FROM (SELECT argMax(value, version) AS value, argMax(isDeleted, version) AS isDeleted
+                   FROM MutableMetricItem WHERE name = '{metric}'
+                   GROUP BY primaryEntityId, metricPointId)
+             WHERE NOT isDeleted"
+        );
+        let rows: Vec<Value> = self.clickhouse.query_json_rows(&sql).await?;
+        let minutes = rows.first().and_then(|row| row.get("minutes"));
+        Ok(minutes.and_then(Value::as_i64).ok_or("no mean")?)
+    }
+
+    /// What a summary of the last week says of the project's records of `kind`.
+    async fn summary(&self, kind: SummaryKind) -> TestResult<String> {
+        let now = Utc::now();
+        let content = SummaryContent {
+            kind,
+            project_id: self.project,
+            items: &[items::ALL.to_string()],
+            filters: &SummaryFilters::default(),
+            from: now - chrono::Duration::days(7),
+            zone: Default::default(),
+            dashboard_url: "https://oneuptime.example.com/dashboard",
+        };
+        let blocks = build_summary_blocks(&self.pool, &content, 7, now, "Weekly").await?;
+        let said = blocks.into_iter().filter_map(|block| match block {
+            PostBlock::Markdown(said) => Some(said),
+            _ => None,
+        });
+        Ok(said.collect::<Vec<_>>().join("\n"))
+    }
+
     async fn status_of_measurement(&self, incident: Uuid) -> TestResult<Vec<String>> {
         let statuses = sqlx::query_scalar(
             r#"SELECT "status" FROM "IncidentMeasurementValue"
@@ -750,6 +788,96 @@ async fn an_analysis_is_measured_from_the_creation_of_its_incident() -> TestResu
         Some("Time from incident creation to the AI investigation's posted root-cause analysis")
     );
     assert_eq!(unit.as_deref(), Some("seconds"));
+    Ok(())
+}
+
+/// #18693: the summaries in Slack and Microsoft Teams count how soon incidents and alerts were
+/// acknowledged and resolved as the metrics do, until a state started, also where it was entered
+/// long after that, or after the next one.
+#[tokio::test]
+async fn a_summary_counts_the_times_that_the_metrics_count() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let (project, resolved) = (setup.project, setup.resolved);
+    let acknowledged = Uuid::new_v4();
+    // The tables keep whole milliseconds.
+    let started = chrono::SubsecRound::trunc_subsecs(Utc::now(), 3) - chrono::Duration::hours(3);
+    let at = |minutes| (started + chrono::Duration::minutes(minutes)).to_rfc3339();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"UPDATE "IncidentState" SET "order" = 3 WHERE "_id" = '{resolved}';
+            INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isAcknowledgedState")
+            VALUES ('{acknowledged}', 1, '{project}', 'Acknowledged', 'acknowledged', '#f59e0b', 2, true);"##
+    )))
+    .execute(&setup.pool)
+    .await?;
+
+    // One incident was over when it was declared.
+    let incident = |state: Uuid| {
+        json!({
+            "projectId": project,
+            "title": "Checkout down",
+            "currentIncidentStateId": state,
+            "incidentSeverityId": setup.severities[0],
+            "declaredAt": at(0),
+        })
+    };
+    setup.create("Incident", incident(resolved)).await?;
+    let written_down = setup.create("Incident", incident(setup.created)).await?;
+    for (state, minutes) in [(resolved, 100), (acknowledged, 20)] {
+        let line = json!({
+            "projectId": project,
+            "incidentId": written_down,
+            "incidentStateId": state,
+            "startsAt": at(minutes),
+        });
+        setup.create("IncidentStateTimeline", line).await?;
+    }
+    // An alert is of the moment it is created.
+    let alert = setup.open_alert().await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "Alert" SET "createdAt" = '{start}' WHERE "_id" = '{alert}';
+           UPDATE "AlertStateTimeline" SET "startsAt" = '{start}' WHERE "alertId" = '{alert}';"#,
+        start = at(0)
+    )))
+    .execute(&setup.pool)
+    .await?;
+    let line = json!({
+        "projectId": project,
+        "alertId": alert,
+        "alertStateId": resolved,
+        "startsAt": at(40),
+    });
+    setup.create("AlertStateTimeline", line).await?;
+    setup.finished().await?;
+
+    for (kind, metrics, means) in [
+        (SummaryKind::Incident, "oneuptime.incident", [10, 50]),
+        (SummaryKind::Alert, "oneuptime.alert", [40, 40]),
+    ] {
+        let said = setup.summary(kind).await?;
+        for (mean, metric, minutes) in [
+            (
+                "MTTA (Mean Time to Acknowledge)",
+                "time-to-acknowledge",
+                means[0],
+            ),
+            ("MTTR (Mean Time to Resolve)", "time-to-resolve", means[1]),
+        ] {
+            let measured = setup.mean_minutes(&format!("{metrics}.{metric}")).await?;
+            assert_eq!(measured, minutes, "{metrics}.{metric}");
+            let line = format!("**{mean}:**  **{}**", format_duration(measured));
+            assert!(said.contains(&line), "{line}\nis not in\n{said}");
+        }
+        let listed: &[&str] = match kind {
+            SummaryKind::Incident => &[
+                "Ack: **System** in \\< 1m  ·  Resolved: **System** in \\< 1m",
+                "Ack: **System** in 20m  ·  Resolved: **System** in 1h 40m",
+            ],
+            _ => &["Ack: **System** in 40m  ·  Resolved: **System** in 40m"],
+        };
+        for line in listed {
+            assert!(said.contains(line), "{line}\nis not in\n{said}");
+        }
+    }
     Ok(())
 }
 
