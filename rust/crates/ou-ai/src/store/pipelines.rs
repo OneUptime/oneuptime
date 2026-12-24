@@ -1072,6 +1072,9 @@ pub struct CodeFixExceptionDetails {
     pub service_id: Option<String>,
     /// Optional owning `"Service"."name"`.
     pub service_name: Option<String>,
+    /// Optional owning `"Service"."description"`.
+    #[serde(default)]
+    pub service_description: Option<String>,
     /// Optional owning `"Service"."serviceLanguage"`.
     pub service_language: Option<String>,
     /// Optional `"Service"."repositoryUrl"`.
