@@ -59,6 +59,8 @@ ou-security.workspace = true
 ou-security-connectors.workspace = true
 ou-telemetry.workspace = true
 ou-wire.workspace = true
+# The jobs' rotation, by which a run of a job goes on where its last one stopped.
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
 # The Workflow Builder's components and checks, which Ask AI builds a workflow from a draft with
 # (`setup_actions::workflow`).
 ou-workflow = { version = "18.8.0", path = "../ou-workflow" }

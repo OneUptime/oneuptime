@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
 use base64::Engine as _;
+use ou_cache::LocalCacheBackend;
 use ou_code_host::github::app::GitHubApp;
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpRequest, CodeHostHttpResponse,
@@ -109,11 +110,11 @@ async fn pull_request_sync_covers_debug_no_hosts_missing_repo_and_deadline_stop(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let sync = PullRequestSync::new(pool.clone(), db);
+    let sync = PullRequestSync::new(pool.clone(), db, Arc::new(LocalCacheBackend::new(16)));
     assert!(format!("{sync:?}").contains("PullRequestSync"));
 
     // 1. Empty table -> due=0
-    let empty = sync.run(&|| false).await?;
+    let empty = sync.run(&JobDeadline::none()).await?;
     assert_eq!(empty.due, 0);
 
     // 2. Seed GitHub + GitLab + missing-repo open PRs with no github_app / code_hosts -> PassedBy!
@@ -156,12 +157,14 @@ async fn pull_request_sync_covers_debug_no_hosts_missing_repo_and_deadline_stop(
         .await?;
     }
 
-    let report = sync.run(&|| false).await?;
+    let report = sync.run(&JobDeadline::none()).await?;
     assert_eq!(report.due, 3);
     assert_eq!(report.passed_by, 3);
 
     // 3. Deadline immediately passed -> stopped_at_deadline = true
-    let stopped = sync.run(&|| true).await?;
+    let stopped = sync
+        .run(&JobDeadline::with_timeout(std::time::Duration::ZERO))
+        .await?;
     assert!(stopped.stopped_at_deadline);
 
     Ok(())
@@ -327,11 +330,15 @@ async fn pull_request_sync_covers_github_and_gitlab_forgejo_read_and_error_paths
         Arc::clone(&db),
         Arc::new(MockPrSyncHostTransport { fail_pr_number: 21 }),
     );
-    let sync = PullRequestSync::new(pool.clone(), Arc::clone(&db))
-        .with_github_app(gh_app)
-        .with_code_hosts(hosts);
+    let sync = PullRequestSync::new(
+        pool.clone(),
+        Arc::clone(&db),
+        Arc::new(LocalCacheBackend::new(16)),
+    )
+    .with_github_app(gh_app)
+    .with_code_hosts(hosts);
 
-    let report = sync.run(&|| false).await?;
+    let report = sync.run(&JobDeadline::none()).await?;
     assert_eq!(report.due, 6);
     assert!(report.failed >= 2, "expected GH 500 + GL fail: {report:?}");
     assert!(
@@ -359,8 +366,12 @@ async fn pull_request_sync_covers_github_and_gitlab_forgejo_read_and_error_paths
     .bind(project_id)
     .execute(&pool)
     .await?;
-    let sync_no_hosts = PullRequestSync::new(pool.clone(), Arc::clone(&db));
-    let no_hosts_report = sync_no_hosts.run(&|| false).await?;
+    let sync_no_hosts = PullRequestSync::new(
+        pool.clone(),
+        Arc::clone(&db),
+        Arc::new(LocalCacheBackend::new(16)),
+    );
+    let no_hosts_report = sync_no_hosts.run(&JobDeadline::none()).await?;
     assert!(no_hosts_report.passed_by >= 1);
 
     server.abort();
