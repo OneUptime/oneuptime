@@ -1,7 +1,9 @@
 //! Authenticated schedule, project on-call, and scheduled-maintenance calendar feed management
 //! routes with table RBAC and `@CanAccessIfCanReadOn` label/owner scoping (`#16353` / `R2-T3-06`).
 
-use super::calendar_feeds::{build_feed_status_json, publish_or_enable_feed, rotate_existing_feed};
+use super::calendar_feeds::{
+    build_feed_status_json, publish_or_enable_feed, rotate_existing_feed, tell_link_turned_on,
+};
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::state::{CalendarFeedKind, CallerPrincipal, PlatformDomainState};
 use crate::{
@@ -211,6 +213,32 @@ async fn probe_feed_update_as_caller(
     Ok(())
 }
 
+/// Turns the link `feed_id` on as the caller. The audit log is told of one that was off.
+async fn turn_link_on_as_caller(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    table_name: &str,
+    (feed_id, was_on): (&str, bool),
+    project_id: &str,
+    refusal_message: &str,
+) -> Result<(), PlatformError> {
+    probe_feed_update_as_caller(
+        state,
+        headers,
+        table_name,
+        feed_id,
+        project_id,
+        true,
+        refusal_message,
+    )
+    .await?;
+    if !was_on {
+        let by = headers.props()?;
+        tell_link_turned_on(state, table_name, feed_id, project_id, by).await;
+    }
+    Ok(())
+}
+
 /// Probes non-root `check_caller_may_create` on `table_name` with the caller's `InteractionProps`.
 async fn probe_feed_create_as_caller(
     state: &PlatformDomainState,
@@ -307,7 +335,7 @@ pub(super) async fn on_call_schedule_feed_publish(
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let schedule_id = validate_schedule_uuid(&schedule_id)?;
     if state.store.pg_pool().is_some() {
-        if let Some((existing_id, _)) = find_feed_row_as_caller(
+        if let Some((existing_id, is_enabled)) = find_feed_row_as_caller(
             &state,
             &headers,
             SCHEDULE_FEED_TABLE,
@@ -316,13 +344,12 @@ pub(super) async fn on_call_schedule_feed_publish(
         )
         .await?
         {
-            probe_feed_update_as_caller(
+            turn_link_on_as_caller(
                 &state,
                 &headers,
                 SCHEDULE_FEED_TABLE,
-                &existing_id,
+                (&existing_id, is_enabled),
                 &project_id,
-                true,
                 SCHEDULE_FEED_CHANGE_REFUSAL,
             )
             .await?;
@@ -349,9 +376,9 @@ pub(super) async fn on_call_schedule_feed_publish(
         &state,
         CalendarFeedKind::OnCallSchedule,
         &project_id,
-        None,
         Some(&schedule_id),
         &format!("On-Call Schedule {schedule_id}"),
+        headers.props()?,
     )
     .await?;
     Ok(Json(build_feed_status_json(
@@ -466,7 +493,7 @@ pub(super) async fn on_call_project_feed_publish(
         ));
     }
     if state.store.pg_pool().is_some() {
-        if let Some((existing_id, _)) = find_feed_row_as_caller(
+        if let Some((existing_id, is_enabled)) = find_feed_row_as_caller(
             &state,
             &headers,
             PROJECT_ON_CALL_FEED_TABLE,
@@ -475,13 +502,12 @@ pub(super) async fn on_call_project_feed_publish(
         )
         .await?
         {
-            probe_feed_update_as_caller(
+            turn_link_on_as_caller(
                 &state,
                 &headers,
                 PROJECT_ON_CALL_FEED_TABLE,
-                &existing_id,
+                (&existing_id, is_enabled),
                 &project_id,
-                true,
                 "You do not have permission to change the project on-call calendar feed.",
             )
             .await?;
@@ -514,8 +540,8 @@ pub(super) async fn on_call_project_feed_publish(
         CalendarFeedKind::OnCallProject,
         &project_id,
         None,
-        None,
         "Project On-Call Calendar",
+        headers.props()?,
     )
     .await?;
     Ok(Json(build_feed_status_json(
@@ -640,17 +666,16 @@ pub(super) async fn maintenance_project_feed_publish(
         ));
     }
     if state.store.pg_pool().is_some() {
-        if let Some((existing_id, _)) =
+        if let Some((existing_id, is_enabled)) =
             find_feed_row_as_caller(&state, &headers, MAINTENANCE_FEED_TABLE, &project_id, None)
                 .await?
         {
-            probe_feed_update_as_caller(
+            turn_link_on_as_caller(
                 &state,
                 &headers,
                 MAINTENANCE_FEED_TABLE,
-                &existing_id,
+                (&existing_id, is_enabled),
                 &project_id,
-                true,
                 "You do not have permission to change the scheduled maintenance calendar feed.",
             )
             .await?;
@@ -683,8 +708,8 @@ pub(super) async fn maintenance_project_feed_publish(
         CalendarFeedKind::ScheduledMaintenanceProject,
         &project_id,
         None,
-        None,
         "Project Scheduled Maintenance",
+        headers.props()?,
     )
     .await?;
     Ok(Json(build_feed_status_json(
