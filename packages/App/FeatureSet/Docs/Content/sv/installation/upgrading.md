@@ -267,7 +267,7 @@ På den stabila kanalen erbjuder [uppdateringskontrollen](/docs/self-hosted/upda
 
 ### Rulla tillbaka
 
-Att gå tillbaka till versionen du körde före en uppgradering tar tillbaka OneUptimes kod, inte dess data. Ingen databasmigrering körs baklänges: den äldre versionen körs på databasen som den nyare lämnade den, med det nyare schemat och allt som har skrivits sedan uppgraderingen. Schemamigreringar skrivs så att versionerna av huvudversionen före fortsätter att fungera på schemat de skapar, och `npm run rollback` läser dem sedan versionen den går tillbaka till innan den ändrar något. Där den äldre versionen inte kan köras på den nyare databasen återställer du i stället säkerhetskopian du tog före uppgraderingen: det som har skrivits sedan den säkerhetskopian går förlorat. Vissa huvudversioners anteckningar säger vad mer det kräver att gå tillbaka över dem, som [Gå tillbaka över en huvudversion](#gå-tillbaka-över-en-huvudversion) listar. Att gå tillbaka tar också tillbaka PostgreSQL, ClickHouse och Valkey till den äldre versionens avbildningar: [Datalagrens versioner](#datalagrens-versioner) säger vilka av de flyttarna som kan gå tillbaka på samma data.
+Att gå tillbaka till versionen du körde före en uppgradering tar tillbaka OneUptimes kod, inte dess data. Ingen databasmigrering körs baklänges: den äldre versionen körs på databasen som den nyare lämnade den, med det nyare schemat och allt som har skrivits sedan uppgraderingen. Schemamigreringar skrivs så att versionerna av huvudversionen före fortsätter att fungera på schemat de skapar, och `npm run rollback` läser dem sedan versionen den går tillbaka till innan den ändrar något. Där den äldre versionen inte kan köras på den nyare databasen återställer du i stället säkerhetskopian du tog före uppgraderingen: det som har skrivits sedan den säkerhetskopian går förlorat. Vissa huvudversioners anteckningar säger vad mer det kräver att gå tillbaka över dem, som [Gå tillbaka över en huvudversion](#gå-tillbaka-över-en-huvudversion) listar. Att gå tillbaka tar också tillbaka PostgreSQL, ClickHouse och Valkey till den äldre versionens avbildningar: [Datalagrens versioner](#datalagrens-versioner) säger vilka av de flyttarna som kan gå tillbaka på samma data. En version före 18.8.0 fortsätter inte med allt som pågick: [Gå tillbaka till en version före 18.8.0](#gå-tillbaka-till-en-version-före-1880) säger vad den lämnar kvar.
 
 | Installation | Vad du kör | Vad som finns kvar | När du ska återställa i stället |
 | --- | --- | --- | --- |
@@ -310,6 +310,15 @@ helm rollback my-oneuptime
 `helm rollback` tar tillbaka charten, dina värden och avbildningarna till revisionen före. `helm history my-oneuptime` listar revisionerna, och `helm rollback my-oneuptime <revision>` går tillbaka till en av dem. Avbildningarna går tillbaka så länge `image.tag` anger en version, som den publicerade charten sätter den: `release` följer varje version, så poddarna skulle hämta den senaste igen. Databasen förblir som den nyare versionens migrerings-Job lämnade den, och den äldre versionens poddar körs på den.
 
 Med CloudNativePG lämnar `helm.sh/resource-policy: keep` chartens `Cluster`, med dess volymer, på plats genom `helm rollback` och `helm uninstall`. CloudNativePG återställer en volymögonblicksbild som ett nytt kluster som startar från den (`bootstrap.recovery`), som chartens [PostgreSQL-anteckningar](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) beskriver.
+
+#### Gå tillbaka till en version före 18.8.0
+
+Versionerna före 18.8.0 körs på Node.js och tittar inte där versionerna därefter lägger arbete som ska göras senare. Schemalagda arbetsflöden, runbook-scheman, underhållsfönster, meddelanden och påminnelser fortsätter. Det gör inte detta:
+
+- **Arbetsflödeskörningar som väntar**, vid ett **Paus**-block eller på ett godkännande, väcks aldrig. Var och en står kvar som **Väntar** och slutar med **Fel** 10 minuter efter att den skulle ha fortsatt, utan sina återstående steg. `npm run rollback` listar dem innan den går tillbaka, och **Arbetsflöden → Körningar** visar varje projekts egna. Kör de arbetsflödena igen för hand.
+- **En incident från den sista minuten före bytet** kan larma sin jour upp till 6 minuter efter att den anmäldes.
+- **Ett schemalagt arbetsflöde kan köras två gånger** på Kubernetes, under den minut då båda versionernas poddar körs.
+- **Ett arbetsflödes schema som har skapats eller ändrats sedan uppgraderingen** kan starta upp till en timme för sent där den äldre versionen har sina köer i en egen Valkey (`VALKEY_QUEUE_HOST`). För att det ska starta i tid tar du bort nycklarna `queue:schedules-reconciled:*` i den Valkey-instansen innan du går tillbaka.
 
 #### Säkerhetskopian som tas före en uppgradering
 

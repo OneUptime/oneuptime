@@ -267,7 +267,7 @@ Op het stabiele kanaal biedt de [updatecontrole](/docs/self-hosted/update-checks
 
 ### Terugdraaien
 
-Teruggaan naar de release die u vóór een upgrade draaide, zet de code van OneUptime terug, niet de gegevens. Geen enkele databasemigratie loopt achteruit: de oudere release draait op de database zoals de nieuwere die achterliet, met het nieuwere schema en alles wat sinds de upgrade is geschreven. Schemamigraties zijn zo geschreven dat de releases van de vorige hoofdversie blijven werken op het schema dat ze maken, en `npm run rollback` leest de migraties sinds de release waarnaar het teruggaat voordat het iets wijzigt. Kan de oudere release niet op de nieuwere database draaien, zet dan in plaats daarvan de back-up terug die u vóór de upgrade maakte: wat sinds die back-up is geschreven, gaat verloren. De notities van sommige hoofdversies zeggen wat teruggaan over die versie heen nog meer vraagt, zoals [Teruggaan over een hoofdversie heen](#teruggaan-over-een-hoofdversie-heen) opsomt. Teruggaan zet ook PostgreSQL, ClickHouse en Valkey terug naar de images van de oudere release: [Versies van de datastores](#versies-van-de-datastores) zegt welke van die verplaatsingen op dezelfde gegevens terug kunnen.
+Teruggaan naar de release die u vóór een upgrade draaide, zet de code van OneUptime terug, niet de gegevens. Geen enkele databasemigratie loopt achteruit: de oudere release draait op de database zoals de nieuwere die achterliet, met het nieuwere schema en alles wat sinds de upgrade is geschreven. Schemamigraties zijn zo geschreven dat de releases van de vorige hoofdversie blijven werken op het schema dat ze maken, en `npm run rollback` leest de migraties sinds de release waarnaar het teruggaat voordat het iets wijzigt. Kan de oudere release niet op de nieuwere database draaien, zet dan in plaats daarvan de back-up terug die u vóór de upgrade maakte: wat sinds die back-up is geschreven, gaat verloren. De notities van sommige hoofdversies zeggen wat teruggaan over die versie heen nog meer vraagt, zoals [Teruggaan over een hoofdversie heen](#teruggaan-over-een-hoofdversie-heen) opsomt. Teruggaan zet ook PostgreSQL, ClickHouse en Valkey terug naar de images van de oudere release: [Versies van de datastores](#versies-van-de-datastores) zegt welke van die verplaatsingen op dezelfde gegevens terug kunnen. Een release vóór 18.8.0 gaat niet verder met alles wat bezig was: [Teruggaan naar een release vóór 18.8.0](#teruggaan-naar-een-release-vóór-1880) zegt wat hij achterlaat.
 
 | Installatie | Wat u uitvoert | Wat blijft | Wanneer u in plaats daarvan terugzet |
 | --- | --- | --- | --- |
@@ -310,6 +310,15 @@ helm rollback my-oneuptime
 `helm rollback` zet de chart, uw waarden en de images terug naar de vorige revisie. `helm history my-oneuptime` somt de revisies op, en `helm rollback my-oneuptime <revision>` gaat terug naar een ervan. De images gaan mee terug zolang `image.tag` een versie noemt, zoals de gepubliceerde chart het instelt: `release` volgt elke release, dus de pods zouden de nieuwste opnieuw ophalen. De database blijft zoals de migratie-Job van de nieuwere release die achterliet, en de pods van de oudere release draaien erop.
 
 Met CloudNativePG laat `helm.sh/resource-policy: keep` het `Cluster` van de chart, met de volumes ervan, staan bij `helm rollback` en `helm uninstall`. CloudNativePG zet een volumesnapshot terug als een nieuw cluster dat ervan start (`bootstrap.recovery`), zoals de [PostgreSQL-notities](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) van de chart beschrijven.
+
+#### Teruggaan naar een release vóór 18.8.0
+
+De releases vóór 18.8.0 draaien op Node.js en kijken niet waar de releases sindsdien werk bewaren dat pas later aan de beurt is. Geplande workflows, runbookschema's, onderhoudsvensters, aankondigingen en herinneringen gaan door. Dit niet:
+
+- **Workflowuitvoeringen die wachten**, op een **Pauze**-blok of op een goedkeuring, worden nooit gewekt. Elk ervan blijft op **Wachten** staan en eindigt 10 minuten na het moment waarop ze aan de beurt was met **Fout**, zonder de resterende stappen. `npm run rollback` somt ze op voordat het teruggaat, en **Workflows → Uitvoeringen** toont die van elk project. Voer die workflows met de hand opnieuw uit.
+- **Een incident uit de laatste minuut vóór de overstap** kan de mensen met bereikbaarheidsdienst tot 6 minuten na de melding oproepen.
+- **Een geplande workflow kan twee keer draaien** op Kubernetes, in de minuut waarin de pods van beide releases draaien.
+- **Een workflowschema dat sinds de upgrade is gemaakt of gewijzigd**, kan tot een uur te laat starten waar de oudere release zijn wachtrijen in een eigen Valkey bewaart (`VALKEY_QUEUE_HOST`). Verwijder de sleutels `queue:schedules-reconciled:*` van die Valkey voordat u teruggaat, zodat het op tijd start.
 
 #### De back-up vóór een upgrade
 
