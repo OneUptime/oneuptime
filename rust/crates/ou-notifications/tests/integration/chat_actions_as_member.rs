@@ -52,8 +52,6 @@ const TEAMS_BOT_TOKEN: &str = "teams-bot-token";
 /// The channel thread a Teams card was pressed in.
 const TEAMS_CONVERSATION: &str = "19:incidents@thread.tacv2;messageid=1700000000000";
 
-const NOT_CONNECTED: &str =
-    "Please connect your Slack account in OneUptime before performing actions.";
 const NOT_A_MEMBER: &str = "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.";
 
 fn service_of(pool: &PgPool) -> Arc<PgService> {
@@ -1147,14 +1145,8 @@ async fn a_note_form_is_opened_only_for_a_member_who_could_save_it() -> TestResu
     Ok(())
 }
 
-/// A reaction (or a pin) on a message in the incident's channel, by the Slack account `person`.
-async fn react(
-    app: &Router,
-    person: &str,
-    reaction: &str,
-    ts: &str,
-    text: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+/// `person` reacts to the message at `ts` in the incident's channel.
+async fn react(app: &Router, person: &str, reaction: &str, ts: &str) -> TestResult {
     let event = json!({
         "type": "event_callback",
         "team_id": SLACK_TEAM,
@@ -1163,12 +1155,7 @@ async fn react(
             "type": "reaction_added",
             "user": person,
             "reaction": reaction,
-            "item": {
-                "type": "message",
-                "channel": "C0INCIDENT",
-                "ts": ts,
-                "message": { "ts": ts, "text": text }
-            }
+            "item": { "type": "message", "channel": CHANNEL, "ts": ts }
         }
     });
     let reply = slack_post(
@@ -1184,69 +1171,88 @@ async fn react(
 
 #[tokio::test]
 async fn a_pin_saves_a_message_as_a_note_only_for_a_member_who_may_add_it() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let world = world(pool).await?;
-    let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
+    // Every message says when it was written.
+    let slack = FakeProvider::answering(|asked| {
+        let answer = match (asked.path.as_str(), asked.form_value("latest")) {
+            ("/conversations.history", Some(ts)) => {
+                json!({ "ok": true, "messages": [{ "ts": ts, "text": format!("At {ts}") }] })
+            }
+            _ => json!({ "ok": true }),
+        };
+        (StatusCode::OK, answer.to_string())
+    })
+    .await?;
     let app = app(&world, &slack, None);
+    let told = |count: usize| {
+        let slack = &slack;
+        async move {
+            until(|| sent(slack, "/chat.postEphemeral").len() >= count).await;
+            let told = sent(slack, "/chat.postEphemeral");
+            told.iter()
+                .map(Captured::json)
+                .collect::<Result<Vec<_>, _>>()
+        }
+    };
+    // What is saved is confirmed in the message's thread.
+    let confirmed = |ts: &'static str| {
+        let slack = &slack;
+        async move {
+            let is_confirmed = || {
+                let posted = sent(slack, "/chat.postMessage").into_iter();
+                let mut posted = posted.filter_map(|posted| posted.json().ok());
+                posted.any(|posted| posted["thread_ts"] == ts)
+            };
+            until(is_confirmed).await;
+            assert!(is_confirmed(), "{ts} is not confirmed");
+        }
+    };
 
-    react(
-        &app,
-        STRANGER,
-        "pushpin",
-        "1700000000.000100",
-        "From a stranger.",
-    )
-    .await?;
-    react(
-        &app,
-        VIEWER,
-        "pushpin",
-        "1700000000.000200",
-        "From a viewer.",
-    )
-    .await?;
-    react(
-        &app,
-        RESPONDER,
-        "pushpin",
-        "1700000000.000300",
-        "Root cause found.",
-    )
-    .await?;
-
+    react(&app, STRANGER, "pushpin", "1700000000.000100").await?;
+    told(1).await?;
+    react(&app, VIEWER, "pushpin", "1700000000.000200").await?;
+    told(2).await?;
+    react(&app, RESPONDER, "pushpin", "1700000000.000300").await?;
+    confirmed("1700000000.000300").await;
     // Pinned again, by whoever: the message is saved once, saying which message it was.
-    react(
-        &app,
-        RESPONDER,
-        "round_pushpin",
-        "1700000000.000300",
-        "Root cause found.",
-    )
-    .await?;
+    react(&app, RESPONDER, "round_pushpin", "1700000000.000300").await?;
+    react(&app, RESPONDER, "pushpin", "1700000000.000400").await?;
+    confirmed("1700000000.000400").await;
+
+    let by_responder = |ts: &str| (format!("At {ts}"), Some(world.responder));
     assert_eq!(
         notes(&world.pool, world.incident).await?,
-        vec![("Root cause found.".to_owned(), Some(world.responder))]
+        [
+            by_responder("1700000000.000300"),
+            by_responder("1700000000.000400")
+        ]
     );
     let from: Vec<Option<String>> = sqlx::query_scalar(
-        r#"SELECT "postedFromSlackMessageId" FROM "IncidentInternalNote" WHERE "incidentId" = $1"#,
+        r#"SELECT "postedFromSlackMessageId" FROM "IncidentInternalNote"
+           WHERE "incidentId" = $1 ORDER BY "createdAt""#,
     )
     .bind(world.incident)
     .fetch_all(&world.pool)
     .await?;
-    assert_eq!(from, vec![Some("1700000000.000300".to_owned())]);
+    let message = |ts: &str| Some(format!("{CHANNEL}:{ts}"));
+    assert_eq!(
+        from,
+        [message("1700000000.000300"), message("1700000000.000400")]
+    );
     // Those refused are told why, only them, in the channel.
-    let told: Vec<Value> = slack
-        .requests()
-        .into_iter()
-        .filter(|request| request.path == "/chat.postEphemeral")
-        .map(|request| request.json())
-        .collect::<Result<_, _>>()?;
+    let told = told(2).await?;
     assert_eq!(told.len(), 2, "{told:?}");
     assert_eq!(told[0]["user"], STRANGER);
-    assert_eq!(told[0]["text"], NOT_CONNECTED);
+    assert_eq!(
+        told[0]["text"],
+        "Connect your Slack account to save the message you pinned as a private note on this incident"
+    );
     assert_eq!(told[1]["user"], VIEWER);
+    assert_eq!(
+        told[1]["text"],
+        "You do not have permission to add a private note to this incident."
+    );
     Ok(())
 }
 

@@ -518,7 +518,17 @@ async fn slack_router_edge_cases_events_actions_commands_and_ai_pg() -> TestResu
     until(|| told(CHAT_AI_NOT_AVAILABLE)).await;
     assert!(told(CHAT_AI_NOT_AVAILABLE));
 
-    // Reaction added on Alert channel: 1) creates AlertInternalNote, 2) duplicate skips via note_exists, 3) empty text skips
+    // Reaction added on Alert channel: 1) creates AlertInternalNote, 2) again: it is a note
+    // already, 3) a message without words is not saved, which whoever reacted is told
+    let saved_or_not = |method: &str, words: &str| {
+        let calls = slack_calls.lock();
+        calls.iter().any(|(m, body)| {
+            m == method
+                && body["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(words))
+        })
+    };
     history_mode.store(1, Ordering::SeqCst);
     for (idx, item_ts) in ["1700.50", "1700.50", "1700.51"].iter().enumerate() {
         if idx == 2 {
@@ -543,6 +553,13 @@ async fn slack_router_edge_cases_events_actions_commands_and_ai_pg() -> TestResu
         )
         .await?;
         assert_eq!(r.status, StatusCode::OK);
+        let (method, words) = match idx {
+            0 => ("chat.postMessage", "Saved as a *private note* on"),
+            2 => ("chat.postEphemeral", "has no text to save as a note"),
+            _ => continue,
+        };
+        until(|| saved_or_not(method, words)).await;
+        assert!(saved_or_not(method, words), "{words}");
     }
     let alert_note_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "AlertInternalNote" WHERE "alertId" = $1 AND "deletedAt" IS NULL"#,

@@ -38,6 +38,7 @@ use ou_domain_platform::state::{
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::chat_members::ChatWorkspace;
 use ou_notifications::chat_project::{get_chosen_project, resolve_home_member};
+use ou_notifications::connect_requests::WorkspacePendingMessage;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tokio::net::TcpListener;
@@ -70,6 +71,10 @@ struct FakeSlackState {
     auth_test_by_token: Mutex<HashMap<String, (String, String)>>,
     /// Ephemeral replies posted to `chat.postEphemeral`.
     ephemeral_posts: Mutex<Vec<Value>>,
+    /// The one message its channels have, for `conversations.history`.
+    message: Mutex<Value>,
+    /// What was posted with `chat.postMessage`.
+    posts: Mutex<Vec<Value>>,
 }
 
 impl FakeSlackState {
@@ -351,6 +356,29 @@ async fn chat_post_ephemeral(
     Json(json!({ "ok": true }))
 }
 
+/// The message, when it is the one that is asked for.
+async fn conversations_history(
+    State(slack): State<Arc<FakeSlackState>>,
+    body: String,
+) -> Json<Value> {
+    let asked_for = form_of(&body);
+    let message = slack.message.lock().map(|message| message.clone());
+    let message = message.unwrap_or_default();
+    let is_it = asked_for.get("latest").map(String::as_str) == message["ts"].as_str();
+    let messages = if is_it { vec![message] } else { Vec::new() };
+    Json(json!({ "ok": true, "messages": messages }))
+}
+
+async fn chat_post_message(
+    State(slack): State<Arc<FakeSlackState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    if let Ok(mut posts) = slack.posts.lock() {
+        posts.push(body);
+    }
+    Json(json!({ "ok": true, "ts": "1700000501.000001" }))
+}
+
 async fn fake_slack(slack: Arc<FakeSlackState>) -> TestResult<String> {
     let app = Router::new()
         .route("/api/oauth.v2.access", post(oauth_access))
@@ -359,6 +387,12 @@ async fn fake_slack(slack: Arc<FakeSlackState>) -> TestResult<String> {
         .route("/api/auth.test", post(auth_test))
         .route("/api/views.publish", post(views_publish))
         .route("/api/chat.postEphemeral", post(chat_post_ephemeral))
+        .route("/api/chat.postMessage", post(chat_post_message))
+        .route("/api/conversations.history", post(conversations_history))
+        .route(
+            "/api/conversations.replies",
+            post(|| async { Json(json!({ "ok": false, "error": "thread_not_found" })) }),
+        )
         .with_state(slack);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
@@ -1414,6 +1448,153 @@ async fn slack_enterprise_grid_install_upgrade_reinstall_and_signin_refresh() ->
         .await?
         .ok_or("unrelated connection missing")?;
     assert_eq!(still_ws, "TOTHER");
+    Ok(())
+}
+
+/// A message that somebody pinned in Slack before their account was connected is saved as a note
+/// as soon as it is, by them: they are told so where they pinned it, and the thread is told too.
+/// One that was saved meanwhile, or is gone, is not, and they are told that.
+#[tokio::test]
+async fn a_message_pinned_before_connecting_is_saved_once_connected() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let slack = Arc::new(FakeSlackState::default());
+    if let Ok(mut message) = slack.message.lock() {
+        *message = json!({ "ts": "1700000500.000001", "bot_id": "B0CI", "username": "CI",
+            "text": "Deploy *rolled back*" });
+    }
+    let base = fake_slack(Arc::clone(&slack)).await?;
+    let (state, router) = platform_with_state(&pool, &base);
+    let [project, admin, member, incident_state, severity, incident] =
+        [(); 6].map(|()| Uuid::new_v4());
+    seed(&pool, project, admin, "ProjectAdmin").await?;
+    seed(&pool, project, member, "ProjectMember").await?;
+    for row in [
+        format!(
+            r#""IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order",
+                "isCreatedState") VALUES ('{incident_state}', 1, '{project}', 'Created', 'created',
+                '#ef4444', 1, TRUE)"#
+        ),
+        format!(
+            r#""IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ('{severity}', 1, '{project}', 'Critical', 'critical', '#dc2626', 1)"#
+        ),
+        format!(
+            r#""Incident" ("_id", "version", "projectId", "title", "slug", "incidentNumber",
+                "incidentNumberWithPrefix", "currentIncidentStateId", "incidentSeverityId")
+               VALUES ('{incident}', 1, '{project}', 'Checkout is down', 'checkout', 7, 'INC-7',
+                '{incident_state}', '{severity}')"#
+        ),
+    ] {
+        let row = format!("INSERT INTO {row}");
+        sqlx::query(sqlx::AssertSqlSafe(row)).execute(&pool).await?;
+    }
+    let (project_id, admin_id, member_id) =
+        (project.to_string(), admin.to_string(), member.to_string());
+    let install = "/api/slack/install-url?from=project-settings";
+    let headers = user_headers(&admin_id, &project_id);
+    let (url, cookie) = start(&router, install, &headers).await?;
+    let installed = format!("/api/slack/auth/{project_id}/{admin_id}");
+    come_back(&router, &installed, "install-code", &url, &cookie).await?;
+
+    for (ts, pressed, told) in [
+        (
+            "1700000500.000001",
+            "done",
+            "You saved the message as a private note on Incident INC-7",
+        ),
+        (
+            "1700000500.000001",
+            "answered",
+            "This message is already saved as a note on Incident INC-7",
+        ),
+        (
+            "1700000400.000001",
+            "answered",
+            "The message is no longer there, so nothing was saved.",
+        ),
+    ] {
+        let asked = WorkspaceConnectRequestData {
+            workspace_type: "Slack".to_owned(),
+            project_id: project_id.clone(),
+            workspace_user_id: "UMEMBER".to_owned(),
+            purpose: "save the message you pinned as a private note on this incident".to_owned(),
+            pending_action: Some(WorkspacePendingAction {
+                kind: WorkspacePendingActionKind::SavePrivateNote,
+                event_type: "Incident".to_owned(),
+                event_id: incident.to_string(),
+                message: Some(WorkspacePendingMessage {
+                    channel_id: "C0INC7".to_owned(),
+                    message_id: ts.to_owned(),
+                    team_id: None,
+                }),
+                public_note_approval: None,
+            }),
+            again: None,
+            slack: Some(WorkspaceConnectRequestSlackPlace {
+                team_id: Some("T1".to_owned()),
+                channel_id: Some("C0INC7".to_owned()),
+                thread_ts: None,
+                response_url: None,
+                direct_message_channel_id: None,
+            }),
+            teams: None,
+        };
+        let token = create_connect_request(state.workspace_cache.as_ref(), Utc::now(), asked)
+            .await
+            .map_err(|error| format!("no request to connect: {error}"))?;
+        let sign_in = format!("/api/slack/sign-in-url?connect={token}");
+        let headers = member_headers(&member_id, &project_id, "ProjectMember");
+        let (url, cookie) = start(&router, &sign_in, &headers).await?;
+        let signed_in = format!("/api/slack/auth/{project_id}/{member_id}/user");
+        let landed = come_back(&router, &signed_in, "member-code", &url, &cookie).await?;
+        assert_eq!(
+            query_param(&landed, "pressed").as_deref(),
+            Some(pressed),
+            "{landed}"
+        );
+        let answers = slack.ephemeral_posts();
+        let answer = answers.last().ok_or("no answer")?;
+        assert_eq!(
+            (&answer["channel"], &answer["user"]),
+            (&json!("C0INC7"), &json!("UMEMBER"))
+        );
+        let text = answer["text"].as_str().unwrap_or_default();
+        assert_eq!(
+            text.strip_prefix("Your Slack account is connected to OneUptime. "),
+            Some(told)
+        );
+    }
+
+    let notes: Vec<(String, Option<Uuid>, Option<String>, Value)> = sqlx::query_as(
+        r#"SELECT "note", "createdByUserId", "postedFromSlackMessageId", "savedFromChatMessage"
+           FROM "IncidentInternalNote" WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .fetch_all(&pool)
+    .await?;
+    let from = json!({
+        "workspaceType": "Slack", "authorName": "CI", "postedAt": "2023-11-14T22:21:40.000Z",
+    });
+    assert_eq!(
+        notes,
+        [(
+            "Deploy **rolled back**".to_owned(),
+            Some(member),
+            Some("C0INC7:1700000500.000001".to_owned()),
+            from
+        )]
+    );
+    let posts = slack.posts.lock().map(|posts| posts.clone());
+    let posts = posts.map_err(|_| "no posts")?;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0]["thread_ts"], "1700000500.000001");
+    let link = format!("/dashboard/{project}/incidents/{incident}|Incident INC-7>.");
+    let text = posts[0]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.starts_with("✅ Saved as a *private note* on <"),
+        "{text}"
+    );
+    assert!(text.ends_with(&link), "{text}");
     Ok(())
 }
 

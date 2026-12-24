@@ -35,6 +35,7 @@ use crate::on_call_world::{
     signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, EVE, FAY,
     PROJECT, TEAM,
 };
+use crate::slack_reaction_notes_pg::messages;
 
 pub(crate) const SERVER: &str = "https://oneuptime.example.com";
 const SIGNING_SECRET: &str = "the-signing-secret";
@@ -45,7 +46,7 @@ pub(crate) const OPS: &str = "C0OPS";
 const SOON: Duration = Duration::from_secs(20);
 
 /// What stands for a method among what Slack was asked, for a message that somebody wrote.
-const WRITTEN: &str = "written";
+pub(crate) const WRITTEN: &str = "written";
 
 /// What Slack was asked, in order: the method and what it was sent.
 #[derive(Debug, Clone, Default)]
@@ -91,7 +92,7 @@ impl Slack {
 }
 
 /// The `ts` of the message the request at `index` posted.
-fn moment(index: usize) -> String {
+pub(crate) fn moment(index: usize) -> String {
     format!("1700000000.{index:06}")
 }
 
@@ -146,7 +147,14 @@ async fn answer(Shared(slack): Shared<Slack>, uri: Uri, body: Bytes) -> Json<Val
     asked.push((method.clone(), body.clone()));
     Json(match method.as_str() {
         "chat.postMessage" => json!({ "ok": true, "channel": body["channel"], "ts": ts }),
+        // One message by its time, not a whole conversation.
+        "conversations.history" | "conversations.replies" if body["latest"].is_string() => {
+            messages(&asked, &method, &body)
+        }
         "conversations.replies" => thread(&asked, &body),
+        "conversations.info" if body["channel"] == "C0PAYMENTS" => json!({
+            "ok": true, "channel": { "id": "C0PAYMENTS", "name": "payments" },
+        }),
         "users.info" if body["user"] == "U0CAT" => json!({ "ok": true, "user": {
             "id": "U0CAT", "name": "cat", "profile": { "email": "Cat@example.com" },
         } }),
@@ -328,6 +336,7 @@ impl Chat {
         let shared: Arc<dyn CacheBackend> = on_call.cache.clone();
         let state = NotificationRouterState {
             cache: Some(shared),
+            note_claims: Some(on_call.cache.clone()),
             chat_ai,
             public_note_approvals: Some(Arc::new(on_call.public_note_asks())),
             server_products: Some(products),

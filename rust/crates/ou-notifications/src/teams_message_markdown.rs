@@ -1,75 +1,17 @@
-//! What a Microsoft Teams channel message says, as the Markdown of a note (Node's
-//! `MicrosoftTeamsMessageReader` and `ChatMessageMarkdown`).
+//! What a Microsoft Teams channel message says, read into the parts a note keeps of it (Node's
+//! `MicrosoftTeamsMessageReader`; [`crate::chat_message_markdown`] writes them as Markdown).
 //!
 //! Microsoft Graph gives a message's body as HTML. Its words are kept with their emphasis,
-//! links, lists, quotes and code; everything else of it is text, escaped as text, so nothing
-//! somebody wrote in a chat becomes markup in a note. A file or an image is a link to it,
-//! which a public note leaves out: the status page's readers cannot open it.
+//! links, lists, quotes and code; everything else of it is text.
 
 use chrono::{DateTime, Utc};
-use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::Value;
 use url::Url;
 
+use crate::chat_message_markdown::{
+    render, Block, Inline, Style, ATTACHMENT_MARK, MAX_LIST_INDENT,
+};
 use crate::email_words::{replace_html_markup_as, HtmlMarkupReading};
-
-/// What a file or an image is marked with (`ATTACHMENT_MARK`).
-const ATTACHMENT_MARK: &str = "📎 ";
-
-/// The deepest a list is drawn (`MAX_LIST_INDENT`).
-const MAX_LIST_INDENT: usize = 5;
-
-/// How some words are written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct Style {
-    bold: bool,
-    italic: bool,
-    strike: bool,
-    code: bool,
-}
-
-/// Some words of a message, or a link in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Inline {
-    text: String,
-    url: Option<String>,
-    style: Style,
-    is_attachment: bool,
-}
-
-impl Inline {
-    fn text(text: impl Into<String>, style: Style) -> Self {
-        Self {
-            text: text.into(),
-            url: None,
-            style,
-            is_attachment: false,
-        }
-    }
-
-    fn attachment(text: impl Into<String>, url: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            url: Some(url.into()),
-            style: Style::default(),
-            is_attachment: true,
-        }
-    }
-}
-
-/// A part of a message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Block {
-    Paragraph(Vec<Inline>),
-    Quote(Vec<Inline>),
-    Code(String),
-    /// An item of a list: its number in an ordered one, and how deep it is.
-    Item {
-        number: Option<usize>,
-        indent: usize,
-        inlines: Vec<Inline>,
-    },
-}
 
 /// Who wrote a message, as Microsoft Teams names them (`MicrosoftTeamsMessageAuthor`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -122,15 +64,11 @@ pub fn to_markdown(message: &Value, without_attachments: bool) -> String {
 }
 
 /// The parts of a message (`read`): its subject, its body, and what is attached to it.
-fn read(message: &Value) -> Vec<Block> {
+pub(crate) fn read(message: &Value) -> Vec<Block> {
     let mut blocks = Vec::new();
     let subject = text_of(message, "/subject");
     if !subject.is_empty() {
-        let bold = Style {
-            bold: true,
-            ..Style::default()
-        };
-        blocks.push(Block::Paragraph(vec![Inline::text(subject, bold)]));
+        blocks.push(Block::Paragraph(vec![Inline::text(subject, Style::BOLD)]));
     }
     let body = message
         .pointer("/body/content")
@@ -201,11 +139,7 @@ fn read_attachment(attachment: &Value) -> Option<Block> {
         if sender.is_empty() {
             inlines.push(Inline::text(preview, Style::default()));
         } else {
-            let bold = Style {
-                bold: true,
-                ..Style::default()
-            };
-            inlines.push(Inline::text(sender, bold));
+            inlines.push(Inline::text(sender, Style::BOLD));
             inlines.push(Inline::text(format!("\n{preview}"), Style::default()));
         }
         return Some(Block::Quote(inlines));
@@ -499,7 +433,7 @@ impl Walk<'_> {
             });
         } else if self.quote_depth > 0 {
             if let Some(Block::Quote(words)) = self.blocks.last_mut() {
-                words.push(Inline::text("\n", Style::default()));
+                words.push(Inline::text("\n\n", Style::default()));
                 words.extend(inlines);
                 return;
             }
@@ -708,255 +642,6 @@ fn read_html(html: &str, message_url: Option<&str>) -> Vec<Block> {
     walk.blocks
 }
 
-// ---------------------------------------------------------------------------
-// Markdown
-// ---------------------------------------------------------------------------
-
-/// The address a note may link to (`getLinkableAddress`): a web page or an email address.
-fn linkable(url: &str) -> Option<&str> {
-    let url = url.trim();
-    let parsed = Url::parse(url).ok()?;
-    matches!(parsed.scheme(), "http" | "https" | "mailto").then_some(url)
-}
-
-/// The words of a link (`getLinkWords`): the ones written - unless they read as the address
-/// of another site than the one it opens, when the address itself is shown.
-fn link_words(url: &str, text: &str) -> String {
-    let words = text.trim();
-    if words.is_empty() {
-        return url.to_string();
-    }
-    let lower = words.to_lowercase();
-    let address = if lower.starts_with("www.") {
-        format!("https://{words}")
-    } else if lower.starts_with("http://") || lower.starts_with("https://") {
-        words.to_string()
-    } else {
-        return words.to_string();
-    };
-    let host = |address: &str| {
-        Url::parse(address)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_lowercase))
-    };
-    match (host(&address), host(url)) {
-        (Some(shown), Some(opened)) if shown == opened => words.to_string(),
-        _ => url.to_string(),
-    }
-}
-
-/// Markdown being written: what OneUptime writes, and the message's words between, each
-/// escaped for where it stands ([`FeedMarkdown::template`]).
-#[derive(Default)]
-struct Writer {
-    literals: Vec<String>,
-    values: Vec<Piece>,
-    literal: String,
-}
-
-enum Piece {
-    Text(String),
-    Markdown(MarkdownText),
-}
-
-impl Writer {
-    fn literal(&mut self, text: &str) {
-        self.literal.push_str(text);
-    }
-
-    fn value(&mut self, piece: Piece) {
-        self.literals.push(std::mem::take(&mut self.literal));
-        self.values.push(piece);
-    }
-
-    fn finish(mut self) -> MarkdownText {
-        self.literals.push(std::mem::take(&mut self.literal));
-        let literals: Vec<&str> = self.literals.iter().map(String::as_str).collect();
-        let values: Vec<MarkdownArg<'_>> = self
-            .values
-            .iter()
-            .map(|piece| match piece {
-                Piece::Text(text) => MarkdownArg::Text(text),
-                Piece::Markdown(markdown) => MarkdownArg::Markdown(markdown),
-            })
-            .collect();
-        FeedMarkdown::template(&literals, &values)
-    }
-
-    /// Words in their emphasis. Markdown's marks hold only against a word, so the spaces at
-    /// the words' ends stay outside them.
-    fn styled(&mut self, text: &str, style: Style) {
-        let inner = text.trim();
-        if inner.is_empty() {
-            self.literal(if text.is_empty() { "" } else { " " });
-            return;
-        }
-        if text.starts_with(char::is_whitespace) {
-            self.literal(" ");
-        }
-        let mut marks: Vec<&str> = Vec::new();
-        if style.strike {
-            marks.push("~~");
-        }
-        if style.bold {
-            marks.push("**");
-        }
-        if style.italic {
-            marks.push("_");
-        }
-        for mark in &marks {
-            self.literal(mark);
-        }
-        if style.code {
-            self.value(Piece::Markdown(FeedMarkdown::code(inner)));
-        } else {
-            self.value(Piece::Text(inner.to_string()));
-        }
-        for mark in marks.iter().rev() {
-            self.literal(mark);
-        }
-        if text.ends_with(char::is_whitespace) {
-            self.literal(" ");
-        }
-    }
-
-    /// The words of a part, a line break between its lines, each line after `prefix`.
-    fn lines(&mut self, inlines: &[Inline], prefix: &str, next_prefix: &str) {
-        self.literal(prefix);
-        let mut is_line_start = true;
-        for inline in inlines {
-            if let Some(url) = &inline.url {
-                self.link(inline, url);
-                is_line_start = false;
-                continue;
-            }
-            for (at, line) in inline.text.split('\n').enumerate() {
-                if at > 0 {
-                    self.literal(&format!("  \n{next_prefix}"));
-                    is_line_start = true;
-                }
-                // A line does not start with spaces, which Markdown could read as code.
-                let line = if is_line_start {
-                    line.trim_start()
-                } else {
-                    line
-                };
-                if !line.is_empty() {
-                    self.styled(line, inline.style);
-                    is_line_start = false;
-                }
-            }
-        }
-    }
-
-    fn link(&mut self, inline: &Inline, url: &str) {
-        if inline.is_attachment {
-            self.literal(ATTACHMENT_MARK);
-        }
-        let Some(address) = linkable(url) else {
-            let words = if inline.text.trim().is_empty() {
-                url
-            } else {
-                &inline.text
-            };
-            self.styled(words, inline.style);
-            return;
-        };
-        let words = link_words(address, &inline.text);
-        self.value(Piece::Markdown(FeedMarkdown::link(
-            MarkdownArg::Text(&words),
-            address,
-        )));
-    }
-}
-
-/// A fence no line of `code` closes.
-fn fence_of(code: &str) -> String {
-    let longest = code
-        .lines()
-        .map(|line| line.trim_start().chars().take_while(|c| *c == '`').count())
-        .max()
-        .unwrap_or_default();
-    "`".repeat(longest.max(2) + 1)
-}
-
-/// The parts as Markdown (`toMarkdown`).
-fn render(blocks: &[Block], without_attachments: bool) -> String {
-    let mut markdown = String::new();
-    let mut previous_was_item = false;
-    for block in blocks {
-        let kept = |inlines: &[Inline]| -> Vec<Inline> {
-            inlines
-                .iter()
-                .filter(|inline| !(without_attachments && inline.is_attachment))
-                .cloned()
-                .collect()
-        };
-        let mut writer = Writer::default();
-        let mut is_item = false;
-        match block {
-            Block::Code(code) => {
-                let fence = fence_of(code);
-                let written = format!("{fence}\n{code}\n{fence}");
-                writer.value(Piece::Markdown(FeedMarkdown::as_markdown(&written)));
-            }
-            Block::Paragraph(inlines) => writer.lines(&trimmed(kept(inlines)), "", ""),
-            Block::Quote(inlines) => {
-                let inlines = trimmed(kept(inlines));
-                if !inlines.is_empty() {
-                    writer.lines(&inlines, "> ", "> ");
-                }
-            }
-            Block::Item {
-                number,
-                indent,
-                inlines,
-            } => {
-                let inlines = trimmed(kept(inlines));
-                if !inlines.is_empty() {
-                    is_item = true;
-                    let mark = number.map_or_else(|| "- ".to_string(), |n| format!("{n}. "));
-                    let pad = "    ".repeat(*indent);
-                    let under = format!("{pad}{}", " ".repeat(mark.len()));
-                    writer.lines(&inlines, &format!("{pad}{mark}"), &under);
-                }
-            }
-        }
-        let written = writer.finish().into_string();
-        if written.trim().is_empty() {
-            continue;
-        }
-        if !markdown.is_empty() {
-            markdown.push_str(if is_item && previous_was_item {
-                "\n"
-            } else {
-                "\n\n"
-            });
-        }
-        markdown.push_str(written.trim_end());
-        previous_was_item = is_item;
-    }
-    markdown.trim().to_string()
-}
-
-/// Words without the line breaks and spaces at their ends.
-fn trimmed(mut inlines: Vec<Inline>) -> Vec<Inline> {
-    let is_blank = |inline: &Inline| inline.url.is_none() && inline.text.trim().is_empty();
-    while inlines.first().is_some_and(is_blank) {
-        inlines.remove(0);
-    }
-    while inlines.last().is_some_and(is_blank) {
-        inlines.pop();
-    }
-    if let Some(first) = inlines.first_mut().filter(|inline| inline.url.is_none()) {
-        first.text = first.text.trim_start().to_string();
-    }
-    if let Some(last) = inlines.last_mut().filter(|inline| inline.url.is_none()) {
-        last.text = last.text.trim_end().to_string();
-    }
-    inlines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -973,9 +658,54 @@ mod tests {
     fn a_message_keeps_its_emphasis_links_and_lines() {
         assert_eq!(
             html("<p>The <strong>payments </strong>API is <em>slow</em>.<br>See <a href=\"https://acme.test/run\">the runbook</a></p>"),
-            "The **payments** API is _slow_.  \nSee [the runbook](https://acme.test/run)"
+            "The **payments** API is *slow*.  \nSee [the runbook](https://acme.test/run)"
         );
         assert_eq!(html("<p>a</p><p>b</p>"), "a\n\nb");
+    }
+
+    /// Messages people send in an incident's channel, as Microsoft Graph gives them.
+    #[test]
+    fn an_ordinary_message_reads_as_it_did_in_the_channel() {
+        for (content, note) in [
+            (
+                "<div><div><at id=\"0\">Ada Lovelace</at>&nbsp;Hello there</div></div>",
+                "@Ada Lovelace Hello there",
+            ),
+            (
+                "<p><strong>Root cause:</strong> <em>expired certificate</em> on <u>api-gateway</u> <s>maybe DNS</s></p>",
+                "**Root cause:** *expired certificate* on api-gateway ~~maybe DNS~~",
+            ),
+            (
+                "<p>See <a href=\"https://grafana.example.com/d/abc?from=now-1h&amp;to=now\">the <b>dashboard</b></a> now</p>",
+                "See [the dashboard](https://grafana.example.com/d/abc?from=now-1h&to=now) now",
+            ),
+            (
+                "<ul><li>Drained node-3</li><li>Rolled back <code>v2.4.1</code></li></ul><ol><li>Watch lag</li><li>Close the incident</li></ol>",
+                "- Drained node-3\n- Rolled back `v2.4.1`\n1. Watch lag\n2. Close the incident",
+            ),
+            (
+                "<ol><li>Fail over<ul><li>check lag</li><li>check writes</li></ul></li><li>Close</li></ol>",
+                "1. Fail over\n    - check lag\n    - check writes\n2. Close",
+            ),
+            (
+                "<ul><li><p>First line</p><p>Second line</p></li><li>Next</li></ul>",
+                "- First line  \n  Second line\n- Next",
+            ),
+            (
+                "<pre class=\"language-bash\"><code>kubectl get pods -n prod\nkubectl logs api-7d9 --tail=50</code></pre>",
+                "```\nkubectl get pods -n prod\nkubectl logs api-7d9 --tail=50\n```",
+            ),
+            (
+                "<blockquote itemscope=\"\"><strong>Bob Kahn</strong><span itemprop=\"time\"></span><p>Is the DB back?</p></blockquote><p>Yes, all green.</p>",
+                "> **Bob Kahn**\n>\n> Is the DB back?\n\nYes, all green.",
+            ),
+            (
+                "<p>Next steps:<br>1. watch lag<br/>2. close incident<br />3. postmortem</p>",
+                "Next steps:  \n1\\. watch lag  \n2\\. close incident  \n3\\. postmortem",
+            ),
+        ] {
+            assert_eq!(html(content), note);
+        }
     }
 
     #[test]
@@ -1016,7 +746,7 @@ mod tests {
         );
         assert_eq!(
             html("<blockquote><p>first</p><p>second</p></blockquote><p>after</p>"),
-            "> first  \n> second\n\nafter"
+            "> first\n>\n> second\n\nafter"
         );
         assert_eq!(
             html("<codeblock><code>let a = 1;<br>a &lt; 2</code></codeblock>"),
