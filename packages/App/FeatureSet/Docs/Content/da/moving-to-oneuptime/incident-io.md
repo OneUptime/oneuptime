@@ -63,7 +63,7 @@ Rapporten tæller, hvad der blev oprettet, inviteret og ikke overført, og viser
 | Hændelsesroller | Hændelsesroller | Den ledende rolle svarer til OneUptimes hændelsesleder, og de andre roller oprettes. OneUptime registrerer, hvem der erklærede hver hændelse, så rapportørrollen er ikke nødvendig. |
 | Brugerdefinerede felter | Brugerdefinerede hændelsesfelter | Felter med ét valg bliver rullelister, felter med flere valg rullelister med flere valg, tekst- og linkfelter tekst og numeriske felter tal, med deres valgmuligheder. |
 
-En rotation med flere personer på vagt samtidig bliver én OneUptime-vagtplan pr. person på vagt, fordi en OneUptime-vagtplan har én person på vagt ad gangen. Hver vagtpolitik, der tilkaldte vagtplanen, tilkalder dem alle.
+En rotation med flere personer på vagt samtidig bliver én OneUptime-vagtplan pr. person på vagt, fordi en OneUptime-vagtplan har én person på vagt ad gangen. Hver vagtpolitik, der tilkaldte vagtplanen, tilkalder dem alle. Et trin, der kun tilkalder én rotation i en vagtplan, tilkalder kun de OneUptime-vagtplaner, som den rotation blev til, og forhåndsvisningen fortæller, når der også er andre rotationer i samme vagtplan.
 
 ## Hvad overføres ikke
 

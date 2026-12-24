@@ -4,8 +4,10 @@
 //! schedules, and the layer each rotation is made as.
 
 use super::timezones::{canonical_timezone, is_listed_timezone};
-use super::types::TOOL_IMPORT_MAX_LAYERS_PER_SCHEDULE;
-use super::types::{ImportedRestriction, ImportedRotation, ImportedWeeklyWindow};
+use super::types::{
+    ImportedRestriction, ImportedRotation, ImportedSchedule, ImportedWeeklyWindow,
+    TOOL_IMPORT_MAX_LAYERS_PER_SCHEDULE, TOOL_IMPORT_MAX_NAME_LENGTH,
+};
 use chrono::{
     DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc,
 };
@@ -353,6 +355,97 @@ pub fn is_group_source_id_of(source_id: &str, schedule_source_id: &str) -> bool 
 /// `getGroupSourceIdKey`.
 pub fn group_source_id_key(source_id: &str) -> &str {
     source_id.split('#').next().unwrap_or(source_id)
+}
+
+/// Which of the schedules a schedule became [`group_source_id`] named, from 0.
+pub fn group_index(source_id: &str) -> usize {
+    source_id
+        .split_once('#')
+        .and_then(|(_, number)| number.parse::<usize>().ok())
+        .map_or(0, |number| number.saturating_sub(1))
+}
+
+/// One of the OneUptime schedules a schedule of the tool is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchedulePart {
+    /// What the caller knows it by: its name in the preview, its id in the import.
+    pub known_by: String,
+    /// The keys of the tool's rotations on it.
+    pub rotation_keys: Vec<String>,
+    /// How many layers it has in all.
+    pub layer_count: usize,
+}
+
+/// The OneUptime schedules a schedule becomes, by the names they are made with.
+pub fn planned_parts(schedule: &ImportedSchedule) -> Vec<SchedulePart> {
+    let groups = group_rotations_into_schedules(&schedule.rotations);
+    groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| SchedulePart {
+            known_by: group_schedule_name(
+                &schedule.name,
+                index,
+                group,
+                &groups,
+                TOOL_IMPORT_MAX_NAME_LENGTH,
+            ),
+            rotation_keys: group.iter().map(|rotation| rotation.key.clone()).collect(),
+            layer_count: group.len(),
+        })
+        .collect()
+}
+
+/// A schedule the project has, as one that a schedule of the tool is: a layer
+/// named as one of the tool's rotations, and as no other, is that rotation.
+pub fn existing_part(
+    schedule: &ImportedSchedule,
+    known_by: String,
+    layer_names: &[String],
+) -> SchedulePart {
+    let has_name_of = |rotation: &ImportedRotation, name: &str| rotation.name.trim() == name.trim();
+    let is_on_it = |rotation: &&ImportedRotation| {
+        layer_names.iter().any(|name| has_name_of(rotation, name))
+            && schedule
+                .rotations
+                .iter()
+                .all(|other| other.key == rotation.key || !has_name_of(other, &rotation.name))
+    };
+    SchedulePart {
+        known_by,
+        rotation_keys: schedule
+            .rotations
+            .iter()
+            .filter(is_on_it)
+            .map(|rotation| rotation.key.clone())
+            .collect(),
+        layer_count: layer_names.len(),
+    }
+}
+
+/// The schedules that are paged for the rotations `keys` alone, each with
+/// whether other rotations are on it too: those the rotations are on. When
+/// one of them is on none that is known, it is all of `parts`: a page that
+/// goes to too many is better than one that goes to nobody.
+pub fn parts_with_rotations<'p>(
+    parts: &'p [SchedulePart],
+    keys: &[String],
+) -> Vec<(&'p SchedulePart, bool)> {
+    let is_known = |key: &String| parts.iter().any(|part| part.rotation_keys.contains(key));
+    if keys.is_empty() || !keys.iter().all(is_known) {
+        return parts.iter().map(|part| (part, true)).collect();
+    }
+    parts
+        .iter()
+        .filter_map(|part| {
+            let meant = part
+                .rotation_keys
+                .iter()
+                .filter(|key| keys.contains(key))
+                .count();
+            (meant > 0).then_some((part, part.layer_count > meant))
+        })
+        .collect()
 }
 
 /// A local time in `tz`, moved past a gap the clocks jump over, as moment does.
@@ -870,6 +963,85 @@ mod tests {
         assert_eq!(groups[1][0].key, "all");
         let name = group_schedule_name("Primary", 1, &groups[1], &groups, 100);
         assert_eq!(name, "Primary (all)");
+    }
+
+    #[test]
+    fn a_rotation_is_found_on_the_schedule_it_was_made_on() {
+        let day = Some(ImportedRestriction::Daily {
+            start_time: "09:00".into(),
+            end_time: "17:00".into(),
+        });
+        let night = Some(ImportedRestriction::Daily {
+            start_time: "17:00".into(),
+            end_time: "09:00".into(),
+        });
+        let mut schedule = ImportedSchedule {
+            source_id: "s1".into(),
+            name: "Platform".into(),
+            description: None,
+            timezone: "UTC".into(),
+            is_enabled: true,
+            owner_team_source_ids: Vec::new(),
+            rotations: vec![
+                rotation("always", None, None),
+                rotation("day", day, None),
+                rotation("night", night, None),
+            ],
+            notes: Vec::new(),
+        };
+        let paged = |parts: &[SchedulePart], keys: &[&str]| -> Vec<(String, bool)> {
+            let keys: Vec<String> = keys.iter().map(|key| (*key).to_string()).collect();
+            parts_with_rotations(parts, &keys)
+                .into_iter()
+                .map(|(part, is_shared)| (part.known_by.clone(), is_shared))
+                .collect()
+        };
+        let named = |name: &str, is_shared: bool| (name.to_string(), is_shared);
+
+        let planned = planned_parts(&schedule);
+        assert_eq!(paged(&planned, &["always"]), vec![named("Platform", false)]);
+        assert_eq!(
+            paged(&planned, &["day"]),
+            vec![named("Platform (day)", true)]
+        );
+        assert_eq!(
+            paged(&planned, &["day", "night"]),
+            vec![named("Platform (day)", false)]
+        );
+        // One the schedule does not have: everybody rather than nobody.
+        assert_eq!(
+            paged(&planned, &["gone"]),
+            vec![named("Platform", true), named("Platform (day)", true)]
+        );
+
+        // Schedules the project has are told apart by the names of their layers.
+        let layers = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_string()).collect()
+        };
+        let existing = [
+            existing_part(&schedule, "first".into(), &layers(&["always"])),
+            existing_part(&schedule, "second".into(), &layers(&["day", "night "])),
+        ];
+        assert_eq!(paged(&existing, &["always"]), vec![named("first", false)]);
+        assert_eq!(paged(&existing, &["night"]), vec![named("second", true)]);
+        let renamed = [
+            existing_part(&schedule, "first".into(), &layers(&["always"])),
+            existing_part(&schedule, "second".into(), &layers(&["Office hours"])),
+        ];
+        assert_eq!(
+            paged(&renamed, &["night"]),
+            vec![named("first", true), named("second", true)]
+        );
+        // Two rotations of one name cannot be told apart by it.
+        if let Some(rotation) = schedule.rotations.last_mut() {
+            rotation.name = "always".into();
+        }
+        let part = existing_part(&schedule, "first".into(), &layers(&["always"]));
+        assert_eq!(part.rotation_keys, Vec::<String>::new());
+        assert_eq!(part.layer_count, 1);
+
+        assert_eq!(group_index(&group_source_id("s1", 0)), 0);
+        assert_eq!(group_index(&group_source_id("s1", 2)), 2);
     }
 
     #[test]

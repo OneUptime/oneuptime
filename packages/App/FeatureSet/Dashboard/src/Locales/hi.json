@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "एक चरण किसी टीम के एडमिन को पेज करता है। OneUptime टीम के हर सदस्य को पेज करता है।",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "एक चरण अपने लोगों को बारी-बारी से पेज करता है। OneUptime चरण के सभी लोगों को एक साथ पेज करता है।",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "एक चरण अपने लोगों को एक से ज़्यादा बार पेज करता है। OneUptime उन्हें एक बार पेज करता है, और पूरी नीति दोहराई जा सकती है।",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "{{tool}} में एक चरण केवल {{rotation}} को पेज करता है। OneUptime अनुसूची {{schedule}} में ऑन-कॉल व्यक्ति को पेज करता है, जिसमें दूसरे रोटेशन भी हैं। केवल उसी रोटेशन को पेज करने के लिए उसे एक अलग अनुसूची दें।",
   "A step pages something OneUptime cannot page. It is left out.": "एक चरण किसी ऐसी चीज़ को पेज करता है जिसे OneUptime पेज नहीं कर सकता। इसे छोड़ दिया जाता है।",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "एक चरण अगले ऑन-कॉल व्यक्ति को पेज करता है। OneUptime अभी ऑन-कॉल व्यक्ति को पेज करता है।",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "एक चरण अलर्ट को अपने आप हल कर देता है। OneUptime यह काम पेज किए गए लोगों पर छोड़ता है, इसलिए इसे छोड़ दिया जाता है।",

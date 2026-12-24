@@ -63,7 +63,7 @@ Le rapport compte ce qui a été créé, invité et non importé, et liste chaqu
 | Rôles d'incident | Rôles d'incident | Le rôle principal correspond au Responsable d'incident de OneUptime, et les autres rôles sont créés. OneUptime enregistre qui a déclaré chaque incident : le rôle de rapporteur n'est donc pas nécessaire. |
 | Champs personnalisés | Champs personnalisés des incidents | Les champs à choix unique deviennent des listes déroulantes, les champs à choix multiples des listes déroulantes à choix multiples, les champs texte et lien du texte, et les champs numériques des nombres, avec leurs options. |
 
-Une rotation où plusieurs personnes sont d'astreinte en même temps devient un planning OneUptime par personne d'astreinte, car un planning OneUptime n'a qu'une personne d'astreinte à la fois. Chaque politique d'astreinte qui alertait le planning les alerte tous.
+Une rotation où plusieurs personnes sont d'astreinte en même temps devient un planning OneUptime par personne d'astreinte, car un planning OneUptime n'a qu'une personne d'astreinte à la fois. Chaque politique d'astreinte qui alertait le planning les alerte tous. Une étape qui n'alerte qu'une rotation d'un planning n'alerte que les plannings OneUptime que cette rotation est devenue, et l'aperçu indique quand d'autres rotations se trouvent dans le même planning.
 
 ## Ce qui n'est pas importé
 

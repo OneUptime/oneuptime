@@ -133,6 +133,11 @@ export interface ImportedPolicyLevel {
   personSourceIds: Array<string>;
   teamSourceIds: Array<string>;
   scheduleSourceIds: Array<string>;
+  /*
+   * Of a schedule it pages only some rotations of, by the schedule's id: the
+   * keys of those rotations.
+   */
+  rotationKeysBySchedule?: Record<string, Array<string>> | undefined;
 }
 
 export interface ImportedPolicy {

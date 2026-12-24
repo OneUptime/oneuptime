@@ -14,13 +14,14 @@ use ou_notifications::email_address::is_valid_email_address;
 use super::monitors::{build_monitor, MonitorDefaults};
 use super::planner::normalize_import_name;
 use super::schedule_rules::{
-    group_rotations_into_schedules, group_schedule_name, group_source_id, group_source_id_key,
-    is_group_source_id_of, layer_columns, resolve_imported_timezone,
+    existing_part, group_index, group_rotations_into_schedules, group_schedule_name,
+    group_source_id, group_source_id_key, is_group_source_id_of, layer_columns,
+    parts_with_rotations, planned_parts, resolve_imported_timezone, SchedulePart,
 };
 use super::types::{
-    note, note_with, ImportedPolicyLevel, NoteCode, NoteValue, ToolImportAction, ToolImportNote,
-    ToolImportOutcome, ToolImportPlan, ToolImportPlanItem, ToolImportReport, ToolImportReportItem,
-    ToolImportResourceKind as Kind, ToolImportSnapshot, ToolImportSource,
+    note, note_with, ImportedPolicy, ImportedPolicyLevel, NoteCode, NoteValue, ToolImportAction,
+    ToolImportNote, ToolImportOutcome, ToolImportPlan, ToolImportPlanItem, ToolImportReport,
+    ToolImportReportItem, ToolImportResourceKind as Kind, ToolImportSnapshot, ToolImportSource,
     TOOL_IMPORT_MAX_LEVELS_PER_POLICY, TOOL_IMPORT_MAX_NAME_LENGTH,
 };
 use async_trait::async_trait;
@@ -935,6 +936,85 @@ impl ApplyRun<'_> {
         ids
     }
 
+    /// The schedules a level pages: all that each of its schedules became, and
+    /// of one it pages only some rotations of, those the rotations are on.
+    fn resolve_schedules(
+        &self,
+        level: &ImportedPolicyLevel,
+        parts: &HashMap<String, Vec<SchedulePart>>,
+        notes: &mut Vec<ToolImportNote>,
+    ) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for source_id in &level.schedule_source_ids {
+            let source = std::slice::from_ref(source_id);
+            let mut resolved = self.resolve_targets(Kind::OnCallSchedule, source, notes);
+            let keys = level.rotation_keys_by_schedule.get(source_id);
+            if let (Some(keys), Some(parts)) = (keys, parts.get(source_id)) {
+                resolved = parts_with_rotations(parts, keys)
+                    .into_iter()
+                    .map(|(part, _)| part.known_by.clone())
+                    .collect();
+            }
+            for id in resolved {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// What each schedule became of which a policy pages only some rotations,
+    /// by the schedule's id in the tool.
+    async fn read_schedule_parts(
+        &self,
+        policy: &ImportedPolicy,
+    ) -> Result<HashMap<String, Vec<SchedulePart>>, DbError> {
+        let source_ids: HashSet<&String> = (policy.levels.iter())
+            .flat_map(|level| level.rotation_keys_by_schedule.keys())
+            .collect();
+        let mut parts = HashMap::new();
+        if source_ids.is_empty() {
+            return Ok(parts);
+        }
+        let layer_names =
+            super::state::read_layer_names(self.input.pool, &self.input.project_id).await?;
+        for source_id in source_ids {
+            let schedules = &self.input.snapshot.schedules;
+            let Some(schedule) = schedules.iter().find(|item| &item.source_id == source_id) else {
+                continue;
+            };
+            let planned = planned_parts(schedule);
+            let became = self
+                .resolved_ids(Kind::OnCallSchedule, source_id)
+                .into_iter()
+                .map(|id| match self.made_as(&id, &planned) {
+                    Some(part) => SchedulePart {
+                        known_by: id,
+                        ..part.clone()
+                    },
+                    None => {
+                        let names = layer_names.get(&id).map_or(&[][..], Vec::as_slice);
+                        existing_part(schedule, id, names)
+                    }
+                })
+                .collect();
+            parts.insert(source_id.clone(), became);
+        }
+        Ok(parts)
+    }
+
+    /// The planned part that this import made the schedule `id` as. Its layers
+    /// do not say it: a rotation has none when nobody on it came over.
+    fn made_as<'p>(&self, id: &str, planned: &'p [SchedulePart]) -> Option<&'p SchedulePart> {
+        let record = self.records.iter().find(|record| {
+            record.kind == Kind::OnCallSchedule
+                && record.record_id == id
+                && record.run_id.as_deref() == Some(self.input.run_id.as_str())
+        })?;
+        planned.get(group_index(&record.source_id))
+    }
+
     fn resolve_owner_teams(
         &self,
         team_source_ids: &[String],
@@ -1164,6 +1244,7 @@ mod tests {
         register_model_hooks as register_incident_hooks, IncidentsHookDeps,
     };
     use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -1627,12 +1708,14 @@ mod tests {
                         person_source_ids: vec!["p-invite".into(), "p-ghost".into()],
                         team_source_ids: vec!["t-taken".into(), "t-ghost".into()],
                         schedule_source_ids: vec!["sched-1".into(), "sched-ghost".into()],
+                        rotation_keys_by_schedule: BTreeMap::new(),
                     },
                     ImportedPolicyLevel {
                         escalate_after_minutes: 20.0,
                         person_source_ids: vec!["p-ghost".into()],
                         team_source_ids: Vec::new(),
                         schedule_source_ids: Vec::new(),
+                        rotation_keys_by_schedule: BTreeMap::new(),
                     },
                 ],
                 repeat_times: 2,
@@ -1649,6 +1732,7 @@ mod tests {
                     person_source_ids: vec!["p-ghost".into()],
                     team_source_ids: Vec::new(),
                     schedule_source_ids: Vec::new(),
+                    rotation_keys_by_schedule: BTreeMap::new(),
                 }],
                 repeat_times: 0,
                 is_unreadable: None,

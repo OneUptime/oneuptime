@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "Ett steg larmar ett teams administratörer. OneUptime larmar alla medlemmar i teamet.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "Ett steg larmar sina personer i tur och ordning. OneUptime larmar alla i steget samtidigt.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "Ett steg larmar sina personer mer än en gång. OneUptime larmar dem en gång, och hela policyn kan upprepas.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "Ett steg larmar bara {{rotation}} i {{tool}}. OneUptime larmar den som har jour i schemat {{schedule}}, som även har andra rotationer. Ge rotationen ett eget schema för att larma bara den.",
   "A step pages something OneUptime cannot page. It is left out.": "Ett steg larmar något som OneUptime inte kan larma. Det utelämnas.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "Ett steg larmar den som har jour härnäst. OneUptime larmar den som har jour nu.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "Ett steg löser larmet själv. OneUptime lämnar det åt de larmade personerna, så det utelämnas.",
