@@ -21,6 +21,9 @@ use crate::voice_sms::{
 
 const API: &str = "https://api.plivo.com/v1/Account";
 
+/// How long Plivo listens before it says whether a person or voicemail answered.
+const VOICEMAIL_FOUND_WITHIN_MS: u32 = 5_000;
+
 /// The calls that ring.
 const ANSWERS: KeptCalls = KeptCalls {
     namespace: PLIVO_ANSWER_CACHE_NAMESPACE,
@@ -101,6 +104,7 @@ pub(super) async fn call(
     });
     ANSWERS.keep(log, words, shared).await;
     let callback = message.callback_url();
+    let voicemail = message.voicemail_callback_url();
     let body = object([
         ("from", Some(json!(sender))),
         ("to", Some(json!(message.to))),
@@ -108,6 +112,14 @@ pub(super) async fn call(
         ("answer_method", Some(json!("POST"))),
         ("hangup_url", callback.map(Into::into)),
         ("hangup_method", callback.map(|_| "POST".into())),
+        // With an address for what it finds out, Plivo lets the call speak meanwhile.
+        ("machine_detection", voicemail.map(|_| "true".into())),
+        (
+            "machine_detection_time",
+            voicemail.map(|_| VOICEMAIL_FOUND_WITHIN_MS.into()),
+        ),
+        ("machine_detection_url", voicemail.map(Into::into)),
+        ("machine_detection_method", voicemail.map(|_| "POST".into())),
     ]);
     Request::to(&url, headers, Some(body.to_string()))
 }

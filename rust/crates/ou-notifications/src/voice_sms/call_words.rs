@@ -35,7 +35,7 @@ pub(crate) fn words_of_an_unknown_call() -> String {
 }
 
 /// How a call says the number of a record in a project without prefixes: "#42".
-const SAY_NUMBER: &str = "number {{number}}";
+pub(super) const SAY_NUMBER: &str = "number {{number}}";
 
 impl SpokenCall {
     /// Every way Twilio may say it, in the order they are tried. A voice that understands marks
