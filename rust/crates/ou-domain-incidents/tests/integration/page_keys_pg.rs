@@ -45,6 +45,9 @@ pub const GRACE: &str = "+15550002222";
 const ITS_SECRET: &str = "dGhlIHByb2plY3QncyBzZWNyZXQ=";
 const ANOTHERS_SECRET: &str = "YW5vdGhlciBwcm9qZWN0J3Mgc2VjcmV0";
 const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+/// What a call about an incident asks, and says when no key is pressed.
+const QUESTION: &str = "Press 1 to acknowledge, or 2 to escalate.";
+const NO_KEY: &str = "You did not press a key, so this incident is not acknowledged. Good bye.";
 
 /// The settings and the secrets a project saves for its account with `provider`, which signs its
 /// webhooks with `secret`.
@@ -443,29 +446,29 @@ async fn keys_answer_a_page(provider: &'static str) -> TestResult {
 
     let last_words = |words: &str| last_words(provider, words);
     let nothing_pressed = world.hears(&keys, "").await?;
-    assert_eq!(nothing_pressed, last_words("No input received. Good bye."));
+    assert_eq!(nothing_pressed, last_words(NO_KEY));
     // A key that does nothing: the call asks again, twice.
     let mut asked_at = keys.clone();
     if provider != "Sinch" {
         for _ in 0..2 {
             let asked_again = world.hears(&asked_at, "7").await?.to_string();
-            for words in [
-                "That key does nothing.",
-                "Press 1 to acknowledge, or press 2 to escalate.",
-            ] {
+            for words in ["That key does nothing.", QUESTION] {
                 assert!(asked_again.contains(words), "{asked_again}");
             }
             asked_at = keys_go_to(&asked_again)?;
         }
     }
     let wrong_again = world.hears(&asked_at, "7").await?;
-    assert_eq!(wrong_again, last_words("Invalid input. Good bye."));
+    assert_eq!(
+        wrong_again,
+        last_words("That key does nothing, so this incident is not acknowledged. Good bye.")
+    );
     assert_eq!(world.became(&run).await?, before);
 
     for _ in 0..2 {
         assert_eq!(
             world.hears(&asked_at, "1").await?,
-            last_words("Thank you. This page has been acknowledged. Good bye.")
+            last_words("You have acknowledged this incident. Good bye")
         );
     }
     assert_eq!(
@@ -514,8 +517,10 @@ async fn plivo_reads_a_page_out_twice_and_waits_for_a_key() -> TestResult {
     let keys = keys_go_to(&script)?.replace('&', "&amp;");
     let say =
         |words: &str| format!(r#"<Speak voice="Polly.Vicki" language="en-US">{words}</Speak>"#);
-    let page = say("This is an on-call page from One Uptime for project Acme. API outage. Press 1 to acknowledge, or press 2 to escalate.");
-    let nobody = say("No input received. Good bye.");
+    let page = say(&format!(
+        "This is a call from Acme. A new Critical incident has been created. API outage. {QUESTION}"
+    ));
+    let nobody = say(NO_KEY);
     assert_eq!(
         script,
         format!(

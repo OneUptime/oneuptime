@@ -43,6 +43,10 @@ const CALL_KEYPAD_FINISH_ON_KEY: &str = "";
 const CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS: u32 = 5;
 /// The longest a prompt listens for a key (Node `MAX_PROMPT_TIMEOUT_IN_SECONDS`).
 const MAX_PROMPT_TIMEOUT_SECONDS: u32 = 60;
+/// How many times a call asks for a key again, and the seconds it waits before that (Node
+/// `CALL_PROMPT_REPEATS`, `CALL_PROMPT_REPEAT_PAUSE_IN_SECONDS`).
+const PROMPT_REPEATS: u32 = 1;
+const PROMPT_REPEAT_PAUSE_SECONDS: u32 = 5;
 /// Twilio's REST API.
 const TWILIO_API_BASE_URL: &str = "https://api.twilio.com";
 /// The file of the certificate authorities Twilio's requests trust alone (Node's
@@ -222,7 +226,8 @@ pub use twiml_speech::{
     build_twiml_for_call_with_speech, get_call_voice, get_call_voice_for_language,
     get_record_number_speech, get_speech_parts, get_spoken_call_voice, is_ssml_voice,
     is_twilio_twiml_or_voice_error, render_speech_as_text, render_speech_as_twiml_ssml,
-    to_spoken_text, write_code_for_call, CallSpeechOptions, CallVoiceGender, CallVoiceProvider,
-    CatalogCallVoice, SpeechPart, TwimlStep, CALL_CODE_CHARACTER_SEPARATOR, CALL_CODE_PAUSE,
-    CALL_LANGUAGE_VOICES, CALL_SPEECH_NUMBER_WORD, CALL_VOICES, ONEUPTIME_SPOKEN_NAME,
+    to_spoken_text, write_code_for_call, CallSentence, CallSpeechOptions, CallVoiceGender,
+    CallVoiceProvider, CatalogCallVoice, SpeechPart, TwimlStep, CALL_CODE_CHARACTER_SEPARATOR,
+    CALL_CODE_PAUSE, CALL_LANGUAGE_VOICES, CALL_SPEECH_NUMBER_WORD, CALL_VOICES,
+    ONEUPTIME_SPOKEN_NAME,
 };

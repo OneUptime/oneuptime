@@ -58,6 +58,7 @@ mod on_call_world;
 mod oncall;
 mod owner_reminders_pg;
 mod page_again_pg;
+mod page_calls_pg;
 mod page_keys_pg;
 mod page_links_pg;
 mod page_voice_pg;

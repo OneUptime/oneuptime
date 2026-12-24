@@ -581,9 +581,8 @@ async fn send_server_test(
             let dispatch = DeliveryDispatch::start(measured).via(DeliveryProvider::Twilio);
             let twilio = message_senders::twilio_client(state, &sender);
             let sent = if is_call {
-                twilio
-                    .make_call(to, &call.steps, call.language, call.voice, None, None)
-                    .await
+                let placed = twilio.place(to, &call, None, None).await;
+                placed.map(|(sid, _)| sid)
             } else {
                 twilio.send_sms(to, SERVER_TEST_SMS_TEXT, None).await
             };
