@@ -3,11 +3,14 @@
 //! when a user joins a project or verifies their email (`#14336`, matching
 //! Node's `TeamMemberService.addDefaultNotificationSettingsAndRules`,
 //! `UserNotificationSettingService.addDefaultNotificationSettingsForUser`,
+//! `UserNotificationRuleService.addDefaultNotificationRuleForUser`,
 //! and `UserService.onUpdateSuccess`).
 
-use ou_db_pg::metadata::find_table;
-use ou_db_pg::{InteractionProps, PgService};
-use serde_json::{json, Map, Value};
+use crate::user_notification_rule_defaults::{
+    add_default_notification_rules_for_verified_method_with_options, default_steps,
+    insert_default_rules, lock_defaults, DefaultLadderSource, VerifiedNotificationMethod,
+};
+use ou_db_pg::{DbError, PgService};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -238,20 +241,13 @@ pub const DEFAULT_NOTIFICATION_SETTING_EVENTS: &[(&str, bool)] = &[
     ),
 ];
 
-/// Default on-call rule types seeded for a user's initial verified email address.
-const DEFAULT_ON_CALL_RULE_TYPES: [&str; 4] = [
-    "When incident on-call policy is executed",
-    "When incident episode on-call policy is executed",
-    "When alert on-call policy is executed",
-    "When alert episode on-call policy is executed",
-];
-
 /// Default shift reminder lead time (24 hours = 1440 minutes).
 const DEFAULT_SHIFT_REMINDER_MINUTES: i32 = 1440;
 
-/// Idempotently seeds verified `UserEmail`, default `UserNotificationRule` rows,
+/// Idempotently seeds verified `UserEmail`, its default `UserNotificationRule` rows,
 /// default 24h `UserOnCallShiftReminder`, and all 55 default `UserNotificationSetting`
-/// rows for `(project_id, user_id)` in PostgreSQL.
+/// rows for `(project_id, user_id)` in PostgreSQL, then the rules of every custom
+/// channel that pages everyone. Answers how many settings it wrote.
 ///
 /// Only seeds when `User.isEmailVerified = TRUE` and `User.email` is non-empty,
 /// matching Node's `TeamMemberService.addDefaultNotificationSettingsAndRules`.
@@ -277,12 +273,16 @@ pub async fn seed_default_notification_settings_for_user(
         return Ok(0);
     }
 
+    let steps = default_steps(
+        pool,
+        project_id,
+        Some("Email"),
+        DefaultLadderSource::ReadFromProject,
+    )
+    .await;
+
     let mut tx = pool.begin().await?;
-    let lock_key = format!("default-notif-settings:{project_id}:{user_id}");
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-        .bind(&lock_key)
-        .execute(&mut *tx)
-        .await?;
+    lock_defaults(&mut tx, project_id, user_id).await?;
 
     // 1. Ensure verified `UserEmail` row exists for (projectId, userId, email).
     let existing_email_id: Option<Uuid> = sqlx::query_scalar(
@@ -318,35 +318,15 @@ pub async fn seed_default_notification_settings_for_user(
         }
     };
 
-    // 2. Ensure default `UserNotificationRule` rows exist for that email (if none exist yet).
-    let has_rules: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "UserNotificationRule"
-               WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
-           )"#,
+    // 2. The address is in the person's rules for every severity, and in the shift rules.
+    insert_default_rules(
+        &mut tx,
+        project_id,
+        user_id,
+        VerifiedNotificationMethod::Email(email_id),
+        &steps,
     )
-    .bind(project_id)
-    .bind(user_id)
-    .fetch_one(&mut *tx)
     .await?;
-    if !has_rules {
-        for rule_type in DEFAULT_ON_CALL_RULE_TYPES {
-            sqlx::query(
-                r#"INSERT INTO "UserNotificationRule"
-                   ("_id", "version", "projectId", "userId", "userEmailId",
-                    "ruleType", "notifyAfterMinutes", "createdByActorType",
-                    "createdAt", "updatedAt")
-                   VALUES ($1, 1, $2, $3, $4, $5, 0, 'System', NOW(), NOW())"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(user_id)
-            .bind(email_id)
-            .bind(rule_type)
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
 
     // 3. Ensure default 24h `UserOnCallShiftReminder` exists.
     sqlx::query(
@@ -399,7 +379,43 @@ pub async fn seed_default_notification_settings_for_user(
     }
 
     tx.commit().await?;
+    add_custom_channels_paging_everyone(pool, project_id, user_id).await;
     Ok(inserted)
+}
+
+/// Adds every custom channel that pages everyone to the rules of somebody who joins, as it was
+/// added to everybody else's when it began to (Node's `addCustomChannelsPagingEveryoneForUser`).
+/// Whether a page reaches one is asked as it is sent, so that a license renewed later finds the
+/// rules of those who joined meanwhile. A channel that cannot be added stops nobody from joining.
+async fn add_custom_channels_paging_everyone(pool: &PgPool, project_id: Uuid, user_id: Uuid) {
+    let channels: Vec<Uuid> = match sqlx::query_scalar(
+        r#"SELECT "_id" FROM "CustomNotificationChannel"
+           WHERE "isEnabled" = TRUE AND "pageEveryoneByDefault" = TRUE AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC"#,
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(channels) => channels,
+        Err(error) => {
+            tracing::error!(%project_id, %user_id, %error, "the custom channels that page everyone could not be read");
+            return;
+        }
+    };
+    for channel in channels {
+        let added = add_default_notification_rules_for_verified_method_with_options(
+            pool,
+            None,
+            project_id,
+            user_id,
+            VerifiedNotificationMethod::CustomChannel(channel),
+            DefaultLadderSource::ReadFromProject,
+        )
+        .await;
+        if let Err(error) = added {
+            tracing::error!(%project_id, %user_id, %channel, %error, "a custom channel was not added to the rules of somebody who joined");
+        }
+    }
 }
 
 /// Seeds default notification settings across every project where `user_id`
@@ -429,183 +445,23 @@ pub async fn seed_default_notification_settings_for_user_all_projects(
     Ok(total)
 }
 
-/// Service-layer equivalent of [`seed_default_notification_settings_for_user`]
-/// for `ModelHooks` that only hold a [`PgService`] reference.
+/// [`seed_default_notification_settings_for_user`] for `ModelHooks`, which hold the
+/// [`PgService`] of the database somebody joined a project in.
 pub async fn seed_default_notification_settings_via_service(
     service: &PgService,
     project_id: &str,
     user_id: &str,
-) -> Result<u64, ou_db_pg::DbError> {
-    let (Some(user_table), Some(email_table), Some(setting_table), Some(rule_table)) = (
-        find_table("User"),
-        find_table("UserEmail"),
-        find_table("UserNotificationSetting"),
-        find_table("UserNotificationRule"),
+) -> Result<u64, DbError> {
+    let (Some(pool), Ok(project_id), Ok(user_id)) = (
+        service.primary_pool(),
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(user_id.trim()),
     ) else {
         return Ok(0);
     };
-
-    let mut root = InteractionProps::root();
-    root.ignore_hooks = true;
-
-    let mut user_q = Map::new();
-    user_q.insert("_id".to_string(), Value::String(user_id.to_string()));
-    let mut user_sel = Map::new();
-    user_sel.insert("email".to_string(), Value::Bool(true));
-    user_sel.insert("isEmailVerified".to_string(), Value::Bool(true));
-    let users = service
-        .find_by(
-            user_table,
-            user_q,
-            Some(&user_sel),
-            None,
-            0,
-            1,
-            &root,
-            false,
-        )
-        .await?;
-    let Some(user_row) = users.rows.first() else {
-        return Ok(0);
-    };
-    let is_verified = user_row.get("isEmailVerified") == Some(&Value::Bool(true));
-    let email = user_row
-        .get("email")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let (true, Some(email)) = (is_verified, email) else {
-        return Ok(0);
-    };
-
-    // 1. Ensure verified `UserEmail`
-    let mut email_q = Map::new();
-    email_q.insert(
-        "projectId".to_string(),
-        Value::String(project_id.to_string()),
-    );
-    email_q.insert("userId".to_string(), Value::String(user_id.to_string()));
-    email_q.insert("email".to_string(), Value::String(email.to_string()));
-    let mut id_sel = Map::new();
-    id_sel.insert("_id".to_string(), Value::Bool(true));
-    let existing_emails = service
-        .find_by(
-            email_table,
-            email_q,
-            Some(&id_sel),
-            None,
-            0,
-            1,
-            &root,
-            false,
-        )
-        .await?;
-    let email_id = if let Some(id) = existing_emails
-        .rows
-        .first()
-        .and_then(|r| r.get("_id"))
-        .and_then(Value::as_str)
-    {
-        id.to_string()
-    } else {
-        let mut data = Map::new();
-        data.insert("projectId".to_string(), json!(project_id));
-        data.insert("userId".to_string(), json!(user_id));
-        data.insert("email".to_string(), json!(email));
-        data.insert("isVerified".to_string(), json!(true));
-        data.insert("verificationCode".to_string(), json!(""));
-        let created = service.create(email_table, data, &root, Vec::new()).await?;
-        created
-            .record
-            .get("_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-
-    // 2. Ensure default `UserNotificationRule` rows if none exist
-    if !email_id.is_empty() {
-        let mut rq = Map::new();
-        rq.insert("projectId".to_string(), json!(project_id));
-        rq.insert("userId".to_string(), json!(user_id));
-        let existing_rules = service.count_by(rule_table, rq, None, &root, false).await?;
-        if existing_rules.count == 0 {
-            for rule_type in DEFAULT_ON_CALL_RULE_TYPES {
-                let mut data = Map::new();
-                data.insert("projectId".to_string(), json!(project_id));
-                data.insert("userId".to_string(), json!(user_id));
-                data.insert("userEmailId".to_string(), json!(email_id));
-                data.insert("ruleType".to_string(), json!(rule_type));
-                data.insert("notifyAfterMinutes".to_string(), json!(0));
-                service.create(rule_table, data, &root, Vec::new()).await?;
-            }
-        }
-    }
-
-    // 3. Ensure default 24h `UserOnCallShiftReminder`
-    if let Some(rem_table) = find_table("UserOnCallShiftReminder") {
-        let mut q = Map::new();
-        q.insert("projectId".to_string(), json!(project_id));
-        q.insert("userId".to_string(), json!(user_id));
-        let existing_rem = service.count_by(rem_table, q, None, &root, false).await?;
-        if existing_rem.count == 0 {
-            let mut data = Map::new();
-            data.insert("projectId".to_string(), json!(project_id));
-            data.insert("userId".to_string(), json!(user_id));
-            data.insert(
-                "minutesBeforeShift".to_string(),
-                json!(DEFAULT_SHIFT_REMINDER_MINUTES),
-            );
-            service.create(rem_table, data, &root, Vec::new()).await?;
-        }
-    }
-
-    // 4. Insert any missing default `UserNotificationSetting` rows
-    let mut existing_q = Map::new();
-    existing_q.insert("projectId".to_string(), json!(project_id));
-    existing_q.insert("userId".to_string(), json!(user_id));
-    let mut ev_sel = Map::new();
-    ev_sel.insert("eventType".to_string(), Value::Bool(true));
-    let existing = service
-        .find_by(
-            setting_table,
-            existing_q,
-            Some(&ev_sel),
-            None,
-            0,
-            200,
-            &root,
-            false,
-        )
-        .await?;
-    let existing_events: std::collections::HashSet<String> = existing
-        .rows
-        .iter()
-        .filter_map(|r| {
-            r.get("eventType")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect();
-
-    let mut inserted = 0u64;
-    for &(event_type, alert_by_push) in DEFAULT_NOTIFICATION_SETTING_EVENTS {
-        if existing_events.contains(event_type) {
-            continue;
-        }
-        let mut data = Map::new();
-        data.insert("projectId".to_string(), json!(project_id));
-        data.insert("userId".to_string(), json!(user_id));
-        data.insert("eventType".to_string(), json!(event_type));
-        data.insert("alertByEmail".to_string(), json!(true));
-        data.insert("alertByPush".to_string(), json!(alert_by_push));
-        service
-            .create(setting_table, data, &root, Vec::new())
-            .await?;
-        inserted = inserted.saturating_add(1);
-    }
-
-    Ok(inserted)
+    seed_default_notification_settings_for_user(pool, project_id, user_id)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))
 }
 
 #[cfg(test)]

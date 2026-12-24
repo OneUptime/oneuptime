@@ -55,8 +55,8 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{ExpoPushClient, TelegramClient, WhatsAppClient};
 use ou_notifications::push_support::build_expo_push_client;
 use ou_notifications::rules::{
-    is_opted_out, NotificationChannel, UserOnCallPageStatus, UserRuleEvaluationPolicy,
-    FALLBACK_CLAIM_KEY,
+    is_opted_out, is_rule_for_severity, NotificationChannel, UserOnCallPageStatus,
+    UserRuleEvaluationPolicy, FALLBACK_CLAIM_KEY,
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -661,10 +661,8 @@ impl LiveNotificationDispatcher {
             let inc_sev: Option<Uuid> = rule.try_get("incidentSeverityId").ok().flatten();
             let alert_sev: Option<Uuid> = rule.try_get("alertSeverityId").ok().flatten();
             let rule_sev = if is_incident_sev { inc_sev } else { alert_sev };
-            if let Some(wanted) = severity_id {
-                if rule_sev != Some(wanted) {
-                    continue;
-                }
+            if !is_rule_for_severity(severity_id, rule_sev) {
+                continue;
             }
             if is_opted_out(Some(opt_out)) {
                 return Ok(PlannedPageDeliveries {

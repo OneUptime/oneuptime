@@ -64,7 +64,6 @@ pub mod telephony_config;
 pub mod twilio_errors;
 pub mod twilio_numbers;
 pub mod tzif;
-pub mod user_notification_rule_defaults;
 pub mod video_calls;
 pub mod voice_sms;
 pub mod webhook_address;
@@ -113,6 +112,7 @@ pub use messaging_push::{
     WhatsAppSendOnItsWay, WhatsAppSending, WhatsAppSendsOnTheirWay,
     WHATSAPP_AUTHENTICATION_TEMPLATES,
 };
+pub use ou_auth::user_notification_rule_defaults;
 pub use router::{
     notification_router, project_call_sms_config_to_alternative_config, server_notification_router,
     AltProviderCallbackSecrets, AuthResolverSessions, EmailEventSecrets, NotificationRouterState,

@@ -1233,6 +1233,18 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     .bind(project_id)
     .execute(&pool)
     .await?;
+    for severities in ["IncidentSeverity", "AlertSeverity"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{severities}" (_id, version, "projectId", name, slug, color, "order")
+               VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1),
+                      ($3, 1, $2, 'Minor', 'minor', '#ffcc00', 2)"#
+        )))
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+    }
     let default_team = Uuid::new_v4();
     let owners_team = Uuid::new_v4();
     let manual_team = Uuid::new_v4();
@@ -1395,14 +1407,17 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert!(verified && pw_gen);
-    let rule_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "UserNotificationRule" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    // Incidents, alerts and the episodes of both, in each of two severities; and the two rules
+    // about shifts, which have none.
+    let rules: (i64, i64) = sqlx::query_as(
+        r#"SELECT COUNT(*), COUNT(*) FILTER (WHERE "incidentSeverityId" IS NULL AND "alertSeverityId" IS NULL)
+           FROM "UserNotificationRule" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .bind(jdoe_id)
     .fetch_one(&pool)
     .await?;
-    assert!(rule_count >= 4);
+    assert_eq!(rules, (10, 2));
 
     // 4. Duplicate POST -> 409 uniqueness (#14489 #6)
     let (st, _, dup_err) = send_json(

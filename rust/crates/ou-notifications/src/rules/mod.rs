@@ -118,6 +118,16 @@ pub fn is_opted_out(is_opt_out: Option<bool>) -> bool {
     is_opt_out == Some(true)
 }
 
+/// Whether a person's rule goes for a page: those of exactly the page's severity, and all of
+/// them when the page has none. A rule that names no severity goes for no page that has one.
+/// Every pass over a person's rules asks this, so that none pages by a rule another left out.
+pub fn is_rule_for_severity<T: PartialEq>(
+    page_severity: Option<T>,
+    rule_severity: Option<T>,
+) -> bool {
+    page_severity.is_none() || page_severity == rule_severity
+}
+
 /// Whether `repeat_every_minutes` is a supported repeat interval.
 pub fn is_repeat_every_minutes(value: u32) -> bool {
     value == NO_NOTIFICATION_REPEAT || REPEAT_EVERY_MINUTES_OPTIONS.contains(&value)
@@ -1092,9 +1102,7 @@ impl UserNotificationRuleEngine {
                 r.project_id == input.project_id
                     && r.user_id == input.user_id
                     && r.event_type == input.event_type
-                    && input
-                        .severity_id
-                        .is_none_or(|event_sev| r.severity_id.as_deref() == Some(event_sev))
+                    && is_rule_for_severity(input.severity_id, r.severity_id.as_deref())
             })
             .collect();
 

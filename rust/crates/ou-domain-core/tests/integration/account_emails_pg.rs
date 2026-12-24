@@ -602,6 +602,15 @@ async fn verifying_email_via_user_update_seeds_default_notification_settings(
     .bind(&member.id)
     .execute(&world.pool)
     .await?;
+    for table in ["IncidentSeverity", "AlertSeverity"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}" ("version", "projectId", "name", "slug", "color", "order")
+               VALUES (1, $1, 'Critical', 'critical', '#dc2626', 1), (1, $1, 'Minor', 'minor', '#dc2626', 2)"#
+        )))
+        .bind(project_id)
+        .execute(&world.pool)
+        .await?;
+    }
 
     world
         .saves(&admin, &member, json!({ "isEmailVerified": true }), 0)
@@ -614,8 +623,9 @@ async fn verifying_email_via_user_update_seeds_default_notification_settings(
     .bind(&member.id)
     .fetch_one(&world.pool)
     .await?;
-    let rule_rows: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "UserNotificationRule" WHERE "projectId" = $1 AND "userId" = $2::uuid"#,
+    let rule_rows: (i64, i64) = sqlx::query_as(
+        r#"SELECT COUNT(COALESCE("incidentSeverityId", "alertSeverityId")), COUNT(*)
+           FROM "UserNotificationRule" WHERE "projectId" = $1 AND "userId" = $2::uuid"#,
     )
     .bind(project_id)
     .bind(&member.id)
@@ -636,7 +646,9 @@ async fn verifying_email_via_user_update_seeds_default_notification_settings(
     .fetch_one(&world.pool)
     .await?;
     assert_eq!(email_rows, 1);
-    assert_eq!(rule_rows, 4);
+    // In both severities of each kind, for incidents, alerts and their episodes, and the two
+    // shift rules.
+    assert_eq!(rule_rows, (8, 10));
     assert_eq!(setting_rows, 55);
     assert_eq!(reminder_rows, 1);
     Ok(())

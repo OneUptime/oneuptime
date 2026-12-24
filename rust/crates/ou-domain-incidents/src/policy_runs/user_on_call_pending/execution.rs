@@ -376,10 +376,7 @@ async fn load_matching_pending_rules(
             .into_iter()
             .filter(|r| {
                 let rule_sev = if dispatch.is_incident_sev { r.3 } else { r.4 };
-                match (dispatch.severity_id, rule_sev) {
-                    (Some(wanted), Some(actual)) => wanted == actual,
-                    _ => true,
-                }
+                is_rule_for_severity(dispatch.severity_id, rule_sev)
             })
             .collect(),
     )

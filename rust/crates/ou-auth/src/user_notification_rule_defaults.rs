@@ -1,5 +1,6 @@
-//! The notification rules a way to be reached gets once it is verified
-//! (Node's `UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).
+//! The notification rules a way to be reached gets once it is verified, and the address of an
+//! account once its owner joins a project (Node's
+//! `UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).
 //!
 //! In every incident and alert severity, a rule of each on-call rule type -
 //! an incident's, an alert's, and their episodes' - at each wait of the
@@ -13,7 +14,7 @@
 
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -287,6 +288,21 @@ pub fn default_ladder_waits_for_channel(ladder: Option<&Value>, channel: &str) -
     })
 }
 
+/// Whose rules: a person in one project.
+#[derive(Debug, Clone, Copy)]
+struct RuleOwner {
+    project_id: Uuid,
+    user_id: Uuid,
+}
+
+/// A default rule a method has not got yet.
+struct DefaultRule {
+    rule_type: &'static str,
+    /// The severity it is for and the column that names it; `None` for a shift rule.
+    severity: Option<(&'static str, Uuid)>,
+    step: DefaultRuleStep,
+}
+
 fn db(err: sqlx::Error) -> DbError {
     DbError::Database(err.to_string())
 }
@@ -307,8 +323,36 @@ async fn read_project_default_ladder(pool: &PgPool, project_id: Uuid) -> Option<
     }
 }
 
+/// The steps a method of `channel` gets in every severity of the project. A custom channel has
+/// no channel a default ladder names ([`VerifiedNotificationMethod::channel`]): it is never
+/// filtered by one.
+pub(crate) async fn default_steps(
+    pool: &PgPool,
+    project_id: Uuid,
+    channel: Option<&str>,
+    ladder: DefaultLadderSource<'_>,
+) -> Vec<DefaultRuleStep> {
+    let Some(channel) = channel else {
+        return vec![DefaultRuleStep::immediate()];
+    };
+    let loaded;
+    let ladder = match ladder {
+        DefaultLadderSource::ReadFromProject => {
+            loaded = read_project_default_ladder(pool, project_id).await;
+            loaded.as_ref()
+        }
+        DefaultLadderSource::Provided(provided) => provided,
+    };
+    default_ladder_steps_for_channel(ladder, channel)
+        .unwrap_or_else(|| vec![DefaultRuleStep::immediate()])
+}
+
 /// The ids of a project's severities of one kind, deterministically ordered.
-async fn severity_ids(pool: &PgPool, table: &str, project_id: Uuid) -> Result<Vec<Uuid>, DbError> {
+async fn severity_ids(
+    conn: &mut PgConnection,
+    table: &str,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
     let sql = format!(
         r#"SELECT "_id" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL
            ORDER BY "createdAt" ASC, "_id" ASC LIMIT $2"#
@@ -316,117 +360,132 @@ async fn severity_ids(pool: &PgPool, table: &str, project_id: Uuid) -> Result<Ve
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
         .bind(LIMIT_PER_PROJECT)
-        .fetch_all(pool)
+        .fetch_all(conn)
         .await
-        .map_err(db)
 }
 
-/// Whether the person has a rule of `rule_type` for the method, in the
-/// severity when one is given.
-async fn has_rule(
-    pool: &PgPool,
-    project_id: Uuid,
-    user_id: Uuid,
+/// The default rules `method` has not got yet: a rule at each of `steps` for every severity and
+/// on-call rule type it has none for, and the shift rules.
+async fn missing_rules(
+    conn: &mut PgConnection,
+    owner: RuleOwner,
     method: VerifiedNotificationMethod,
-    rule_type: &str,
-    severity: Option<(&str, Uuid)>,
-) -> Result<bool, DbError> {
-    let column = method.column();
-    let (severity_clause, severity_id) = match severity {
-        Some((severity_column, id)) => (format!(r#" AND "{severity_column}" = $5"#), Some(id)),
-        None => (String::new(), None),
-    };
-    let sql = format!(
-        r#"SELECT EXISTS (
-             SELECT 1 FROM "UserNotificationRule"
-             WHERE "projectId" = $1 AND "userId" = $2 AND "{column}" = $3
-               AND "ruleType" = $4 AND "deletedAt" IS NULL{severity_clause}
-           )"#
-    );
-    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(project_id)
-        .bind(user_id)
+    steps: &[DefaultRuleStep],
+) -> Result<Vec<DefaultRule>, sqlx::Error> {
+    let existing: Vec<(String, Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "ruleType", "incidentSeverityId", "alertSeverityId"
+               FROM "UserNotificationRule"
+               WHERE "projectId" = $1 AND "userId" = $2 AND "{}" = $3
+                 AND "deletedAt" IS NULL"#,
+            method.column()
+        )))
+        .bind(owner.project_id)
+        .bind(owner.user_id)
         .bind(method.id())
-        .bind(rule_type);
-    if let Some(id) = severity_id {
-        query = query.bind(id);
+        .fetch_all(&mut *conn)
+        .await?;
+
+    let mut missing = Vec::new();
+    if !steps.is_empty() {
+        let incident_severities =
+            severity_ids(&mut *conn, "IncidentSeverity", owner.project_id).await?;
+        let alert_severities = severity_ids(&mut *conn, "AlertSeverity", owner.project_id).await?;
+        for (rule_type, severity_column) in SEVERITY_SCOPED_RULE_TYPES {
+            let is_incident = severity_column == "incidentSeverityId";
+            let severities = if is_incident {
+                &incident_severities
+            } else {
+                &alert_severities
+            };
+            for &severity_id in severities {
+                let has_rule = existing.iter().any(|(kind, incident, alert)| {
+                    kind == rule_type
+                        && *(if is_incident { incident } else { alert }) == Some(severity_id)
+                });
+                if has_rule {
+                    continue;
+                }
+                missing.extend(steps.iter().map(|step| DefaultRule {
+                    rule_type,
+                    severity: Some((severity_column, severity_id)),
+                    step: step.clone(),
+                }));
+            }
+        }
     }
-    query.fetch_one(pool).await.map_err(db)
+    for rule_type in SHIFT_RULE_TYPES {
+        if !existing.iter().any(|(kind, _, _)| kind == rule_type) {
+            missing.push(DefaultRule {
+                rule_type,
+                severity: None,
+                step: DefaultRuleStep::immediate(),
+            });
+        }
+    }
+    Ok(missing)
 }
 
-/// Inserts one rule through `service` (running its model hooks and audit log)
-/// when one is given, or directly into PostgreSQL otherwise.
-struct DefaultRuleWrite<'a> {
-    project_id: Uuid,
-    user_id: Uuid,
+/// Creates one rule through `service`, which runs its model hooks and audit log.
+async fn create_rule(
+    service: &PgService,
+    owner: RuleOwner,
     method: VerifiedNotificationMethod,
-    rule_type: &'a str,
-    severity: Option<(&'a str, Uuid)>,
-    step: &'a DefaultRuleStep,
+    rule: &DefaultRule,
+) -> Result<(), DbError> {
+    let mut row = Map::new();
+    row.insert("projectId".to_string(), json!(owner.project_id.to_string()));
+    row.insert("userId".to_string(), json!(owner.user_id.to_string()));
+    row.insert(method.column().to_string(), json!(method.id().to_string()));
+    row.insert("ruleType".to_string(), json!(rule.rule_type));
+    if let Some((severity_column, severity_id)) = rule.severity {
+        row.insert(severity_column.to_string(), json!(severity_id.to_string()));
+    }
+    row.insert(
+        "notifyAfterMinutes".to_string(),
+        json!(rule.step.notify_after_minutes),
+    );
+    if matches!(method, VerifiedNotificationMethod::Push(_)) {
+        if let Some(level) = &rule.step.push_notification_level {
+            row.insert("pushNotificationLevel".to_string(), json!(level));
+        }
+        if let Some(repeat) = rule.step.repeat_every_minutes {
+            row.insert("repeatEveryMinutes".to_string(), json!(repeat));
+        }
+    }
+    let table = find_table("UserNotificationRule")
+        .ok_or_else(|| DbError::Database("UserNotificationRule table missing".to_string()))?;
+    service
+        .create(table, row, &InteractionProps::root(), Vec::new())
+        .await
+        .map(|_| ())
 }
 
-async fn write_rule(
-    pool: &PgPool,
-    service: Option<&PgService>,
-    write: DefaultRuleWrite<'_>,
-) -> Result<(), DbError> {
-    let DefaultRuleWrite {
-        project_id,
-        user_id,
-        method,
-        rule_type,
-        severity,
-        step,
-    } = write;
-    let is_push = matches!(method, VerifiedNotificationMethod::Push(_));
-    if let Some(service) = service {
-        let mut row = Map::new();
-        row.insert("projectId".to_string(), json!(project_id.to_string()));
-        row.insert("userId".to_string(), json!(user_id.to_string()));
-        row.insert(method.column().to_string(), json!(method.id().to_string()));
-        row.insert("ruleType".to_string(), json!(rule_type));
-        if let Some((severity_column, severity_id)) = severity {
-            row.insert(severity_column.to_string(), json!(severity_id.to_string()));
-        }
-        row.insert(
-            "notifyAfterMinutes".to_string(),
-            json!(step.notify_after_minutes),
-        );
-        if is_push {
-            if let Some(level) = &step.push_notification_level {
-                row.insert("pushNotificationLevel".to_string(), json!(level));
-            }
-            if let Some(repeat) = step.repeat_every_minutes {
-                row.insert("repeatEveryMinutes".to_string(), json!(repeat));
-            }
-        }
-        let table = find_table("UserNotificationRule")
-            .ok_or_else(|| DbError::Database("UserNotificationRule table missing".to_string()))?;
-        return service
-            .create(table, row, &InteractionProps::root(), Vec::new())
-            .await
-            .map(|_| ());
-    }
-
+/// Writes one rule straight into the table.
+async fn insert_rule(
+    conn: &mut PgConnection,
+    owner: RuleOwner,
+    method: VerifiedNotificationMethod,
+    rule: &DefaultRule,
+) -> Result<(), sqlx::Error> {
     let method_column = method.column();
-    let (incident_severity_id, alert_severity_id) = match severity {
+    let (incident_severity_id, alert_severity_id) = match rule.severity {
         Some(("incidentSeverityId", id)) => (Some(id), None),
-        Some(("alertSeverityId", id)) => (None, Some(id)),
-        _ => (None, None),
+        Some((_, id)) => (None, Some(id)),
+        None => (None, None),
     };
-    let notify_after_minutes = i32::try_from(step.notify_after_minutes).unwrap_or(0);
-    let push_level: Option<&str> = if is_push {
-        step.push_notification_level.as_deref()
-    } else {
-        None
-    };
-    let repeat_every: Option<i32> = if is_push {
-        step.repeat_every_minutes
-            .map(|repeat| i32::try_from(repeat).unwrap_or(0))
-    } else {
-        None
-    };
-    let sql = format!(
+    let is_push = matches!(method, VerifiedNotificationMethod::Push(_));
+    let push_level = rule
+        .step
+        .push_notification_level
+        .as_deref()
+        .filter(|_| is_push);
+    let repeat_every = rule
+        .step
+        .repeat_every_minutes
+        .filter(|_| is_push)
+        .map(|repeat| i32::try_from(repeat).unwrap_or(0));
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserNotificationRule"
            ("_id", "version", "projectId", "userId", "ruleType", "{method_column}",
             "incidentSeverityId", "alertSeverityId", "notifyAfterMinutes",
@@ -436,23 +495,55 @@ async fn write_rule(
                    COALESCE($9, '{DEFAULT_PUSH_NOTIFICATION_LEVEL}'),
                    COALESCE($10, 0),
                    $11, now(), now())"#
-    );
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(user_id)
-        .bind(rule_type)
-        .bind(method.id())
-        .bind(incident_severity_id)
-        .bind(alert_severity_id)
-        .bind(notify_after_minutes)
-        .bind(push_level)
-        .bind(repeat_every)
-        .bind(SYSTEM_ACTOR)
-        .execute(pool)
-        .await
-        .map_err(db)?;
+    )))
+    .bind(Uuid::new_v4())
+    .bind(owner.project_id)
+    .bind(owner.user_id)
+    .bind(rule.rule_type)
+    .bind(method.id())
+    .bind(incident_severity_id)
+    .bind(alert_severity_id)
+    .bind(i32::try_from(rule.step.notify_after_minutes).unwrap_or(0))
+    .bind(push_level)
+    .bind(repeat_every)
+    .bind(SYSTEM_ACTOR)
+    .execute(conn)
+    .await?;
     Ok(())
+}
+
+/// Holds a person's defaults in a project for the rest of `conn`'s transaction: of two requests
+/// that add the same rules at once, the second waits and finds them written.
+pub(crate) async fn lock_defaults(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("default-notif-settings:{project_id}:{user_id}"))
+        .execute(conn)
+        .await
+        .map(drop)
+}
+
+/// Writes the default rules `method` has not got yet in `conn`'s transaction, which holds the
+/// person's defaults ([`lock_defaults`]), and answers how many it added.
+pub(crate) async fn insert_default_rules(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    user_id: Uuid,
+    method: VerifiedNotificationMethod,
+    steps: &[DefaultRuleStep],
+) -> Result<u32, sqlx::Error> {
+    let owner = RuleOwner {
+        project_id,
+        user_id,
+    };
+    let missing = missing_rules(&mut *conn, owner, method, steps).await?;
+    for rule in &missing {
+        insert_rule(&mut *conn, owner, method, rule).await?;
+    }
+    Ok(u32::try_from(missing.len()).unwrap_or(u32::MAX))
 }
 
 /// Adds the default rules of a method just verified through `service`, reading
@@ -489,89 +580,33 @@ pub async fn add_default_notification_rules_for_verified_method_with_options(
     method: VerifiedNotificationMethod,
     ladder: DefaultLadderSource<'_>,
 ) -> Result<u32, DbError> {
-    let steps = match method.channel() {
-        // Custom channels are never filtered by a project's default ladder.
-        None => vec![DefaultRuleStep::immediate()],
-        Some(channel) => {
-            let loaded = match ladder {
-                DefaultLadderSource::ReadFromProject => {
-                    read_project_default_ladder(pool, project_id).await
-                }
-                DefaultLadderSource::Provided(_) => None,
-            };
-            let raw_ladder = match ladder {
-                DefaultLadderSource::ReadFromProject => loaded.as_ref(),
-                DefaultLadderSource::Provided(provided) => provided,
-            };
-            default_ladder_steps_for_channel(raw_ladder, channel)
-                .unwrap_or_else(|| vec![DefaultRuleStep::immediate()])
-        }
+    let steps = default_steps(pool, project_id, method.channel(), ladder).await;
+    let Some(service) = service else {
+        let mut tx = pool.begin().await.map_err(db)?;
+        lock_defaults(&mut tx, project_id, user_id)
+            .await
+            .map_err(db)?;
+        let added = insert_default_rules(&mut tx, project_id, user_id, method, &steps)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        return Ok(added);
     };
-
-    let mut added = 0u32;
-    if !steps.is_empty() {
-        let incident_severities = severity_ids(pool, "IncidentSeverity", project_id).await?;
-        let alert_severities = severity_ids(pool, "AlertSeverity", project_id).await?;
-        for (rule_type, severity_column) in SEVERITY_SCOPED_RULE_TYPES {
-            let severities = if severity_column == "incidentSeverityId" {
-                &incident_severities
-            } else {
-                &alert_severities
-            };
-            for &severity_id in severities {
-                if has_rule(
-                    pool,
-                    project_id,
-                    user_id,
-                    method,
-                    rule_type,
-                    Some((severity_column, severity_id)),
-                )
-                .await?
-                {
-                    continue;
-                }
-                for step in &steps {
-                    write_rule(
-                        pool,
-                        service,
-                        DefaultRuleWrite {
-                            project_id,
-                            user_id,
-                            method,
-                            rule_type,
-                            severity: Some((severity_column, severity_id)),
-                            step,
-                        },
-                    )
-                    .await?;
-                    added = added.saturating_add(1);
-                }
-            }
-        }
+    let owner = RuleOwner {
+        project_id,
+        user_id,
+    };
+    // Read first: the service takes a connection of its own for each rule.
+    let missing = {
+        let mut conn = pool.acquire().await.map_err(db)?;
+        missing_rules(&mut conn, owner, method, &steps)
+            .await
+            .map_err(db)?
+    };
+    for rule in &missing {
+        create_rule(service, owner, method, rule).await?;
     }
-
-    let immediate = DefaultRuleStep::immediate();
-    for rule_type in SHIFT_RULE_TYPES {
-        if has_rule(pool, project_id, user_id, method, rule_type, None).await? {
-            continue;
-        }
-        write_rule(
-            pool,
-            service,
-            DefaultRuleWrite {
-                project_id,
-                user_id,
-                method,
-                rule_type,
-                severity: None,
-                step: &immediate,
-            },
-        )
-        .await?;
-        added = added.saturating_add(1);
-    }
-    Ok(added)
+    Ok(u32::try_from(missing.len()).unwrap_or(u32::MAX))
 }
 
 #[cfg(test)]
