@@ -19,6 +19,8 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::shared_reads::{install, store_log_line, WithStore};
+
 /// `AiService` on the test database: the project's or the global provider, credits, limits and
 /// LLM logs, as the server resolves them.
 fn ai_service_on(pool: &sqlx::PgPool, llm: Arc<dyn LlmCompletionBackend>) -> Arc<dyn ProjectLlm> {
@@ -173,6 +175,8 @@ fn full_113_tool_registry_parity() {
 #[tokio::test]
 async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_responder() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, store) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3"]).await?);
     ou_jobs::PgJobQueue::new(pool.clone())
         .ensure_schema()
         .await?;
@@ -244,9 +248,13 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         .await?;
 
     // 1. Live PgClickHouseToolExecutor returns REAL PG + ClickHouse rows and refuses mutations in read-only mode.
-    let fake_ch = Arc::new(StaticClickHouseClient {
+    install();
+    let writer = Uuid::new_v4();
+    store_log_line(&store, project_id, writer, "ERROR", "DB pool exhausted").await?;
+    let made_up = StaticClickHouseClient {
         rows: vec![json!({"severityText": "ERROR", "body": "DB pool exhausted"})],
-    });
+    };
+    let fake_ch = Arc::new(WithStore(made_up, store));
     let ro_exec = PgClickHouseToolExecutor::new(
         pool.clone(),
         Some(fake_ch.clone()),

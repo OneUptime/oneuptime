@@ -35,14 +35,28 @@ impl ClickHouseQueryClient for Telemetry {
     }
 }
 
-/// Answers a shared read with the incidents that whoever it is asked as may read. The server's
-/// own reader is `ou-mcp`'s, which tests what it answers.
+/// Answers a shared read of incidents with those that whoever it is asked as may read, and one of
+/// logs with the services they are left out of. The server's own reader is `ou-mcp`'s, which
+/// tests what it answers.
 #[derive(Debug)]
 struct Incidents;
 
 #[async_trait]
 impl SharedToolReader for Incidents {
     async fn read(&self, read: SharedRead<'_>) -> Result<ToolExecutionOutcome, String> {
+        if read.tool_name == "search_logs" {
+            let left_out = read
+                .props
+                .audience()
+                .map(|audience| &audience.telemetry_blocked_ids);
+            return Ok(ToolExecutionOutcome {
+                success: true,
+                text: json!({ "leftOut": left_out }).to_string(),
+                row_count: Some(0),
+                error_message: None,
+                details: None,
+            });
+        }
         let query = Map::from_iter([("projectId".to_string(), json!(read.project_id))]);
         let select = Map::from_iter([("title".to_string(), json!(true))]);
         let found = read
@@ -209,9 +223,16 @@ async fn the_tools_of_a_run_tell_only_what_every_reader_of_its_report_may_read()
     assert!(told.contains("Login fails"), "{told}");
     assert!(!told.contains("A laptop is lost"), "{told}");
 
-    // The logs of a service set apart are left out in the question the store is asked.
-    answer(others, "search_logs", json!({})).await?;
-    answer(InteractionProps::root(), "search_logs", json!({})).await?;
+    // The logs of a service set apart are left out for them, and for nobody else.
+    let told = answer(others.clone(), "search_logs", json!({})).await?;
+    assert_eq!(told, json!({ "leftOut": [SET_APART_SERVICE] }).to_string());
+    let told = answer(InteractionProps::root(), "search_logs", json!({})).await?;
+    assert_eq!(told, json!({ "leftOut": null }).to_string());
+
+    // Its security events are left out in the question the store is asked.
+    let alice = json!({ "values": ["alice"] });
+    answer(others, "security_entity_activity", alice.clone()).await?;
+    answer(InteractionProps::root(), "security_entity_activity", alice).await?;
     let asked = telemetry
         .asked
         .lock()

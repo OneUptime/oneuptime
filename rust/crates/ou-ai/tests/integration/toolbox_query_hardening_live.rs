@@ -16,10 +16,17 @@ use ou_ai::toolbox::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
 };
 use ou_ai::ObservabilityToolExecutor;
+use ou_db_pg::{
+    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
+
+use crate::record_defaults::told;
+use crate::shared_reads::fields;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -85,16 +92,38 @@ async fn structured_ch_scoping_handles_from_and_project_id_in_search_literals() 
         .execute(&pool)
         .await?;
 
-    // Mark `ai_chat_svc` as a restricted company AI chat service.
+    // The viewer reads what is labelled `Theirs`: not `hidden_svc`.
+    let label = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "Service" ("_id", version, "projectId", "name", "slug") VALUES ($1, 1, $2, $3, $4)"#,
+        r#"INSERT INTO "Label" ("_id", version, "projectId", name, slug, color) VALUES ($1, 1, $2, 'Theirs', 'theirs', '#00ff00')"#,
     )
-    .bind(ai_chat_svc)
+    .bind(label)
     .bind(project_id)
-    .bind("Claude Enterprise")
-    .bind(format!("claude-ent-{ai_chat_svc}"))
     .execute(&pool)
     .await?;
+    for (service, name, is_theirs) in [
+        (allowed_svc, "Orders", true),
+        (hidden_svc, "Payroll", false),
+        (ai_chat_svc, "Claude Enterprise", true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", version, "projectId", "name", "slug") VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(service)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("service-{service}"))
+        .execute(&pool)
+        .await?;
+        if is_theirs {
+            sqlx::query(r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ($1, $2)"#)
+                .bind(service)
+                .bind(label)
+                .execute(&pool)
+                .await?;
+        }
+    }
+    // Mark `ai_chat_svc` as a restricted company AI chat service.
     sqlx::query(
         r#"INSERT INTO "LlmObservabilityConnection"
                ("_id", version, "projectId", "serviceId", provider, secrets, "name", "conversationReaders")
@@ -307,70 +336,54 @@ async fn structured_ch_scoping_handles_from_and_project_id_in_search_literals() 
         ch_db.database(),
     )?);
 
-    let mut scopes = BTreeMap::new();
-    scopes.insert(
-        "LogItemV3".to_string(),
-        TelemetryScope {
-            readable_ids: Some(vec![allowed_svc.to_string()]),
-            blocked_ids: Vec::new(),
-        },
-    );
-    // Include both allowed_svc and ai_chat_svc in SpanItemV3 scope to prove
-    // `without_company_ai_chats` STILL excludes `ai_chat_svc` while allowing `" FROM "`!
-    scopes.insert(
-        "SpanItemV3".to_string(),
-        TelemetryScope {
-            readable_ids: Some(vec![allowed_svc.to_string(), ai_chat_svc.to_string()]),
-            blocked_ids: Vec::new(),
-        },
-    );
-    scopes.insert(
-        "MetricItemV3".to_string(),
-        TelemetryScope {
-            readable_ids: Some(vec![allowed_svc.to_string()]),
-            blocked_ids: Vec::new(),
-        },
-    );
-    scopes.insert(
-        "ProfileItemV3".to_string(),
-        TelemetryScope {
-            readable_ids: Some(vec![allowed_svc.to_string()]),
-            blocked_ids: Vec::new(),
-        },
+    let theirs = UserTenantAccessPermission {
+        permissions: vec![UserPermission::allow("ProjectMember").with_labels([label.to_string()])],
+        is_sso_sign_in_awaited: false,
+    };
+    let viewer = InteractionProps {
+        user_tenant_access_permission: HashMap::from([(pid.clone(), theirs)]),
+        ..InteractionProps::for_user(Uuid::new_v4().to_string(), Some(pid.clone()))
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let of_the_viewer = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        Some(Arc::clone(&ch_client)),
+        caller(project_id),
+    )
+    .with_viewer_resource_access(service, viewer);
+
+    // 1. search_logs with `" FROM "` + `projectId = '<pid>'` succeeds & holds the viewer to their
+    //    services.
+    crate::shared_reads::install();
+    let searched = json!({ "bodySearchText": tricky_literal });
+    let logs = told(&of_the_viewer, project_id, "search_logs", searched).await?;
+    assert_eq!(fields(&logs, "traceId"), ["trace-allowed"], "{logs}");
+
+    // 2. query_traces with `" FROM "` + `projectId = '<pid>'` succeeds & leaves out company AI chat
+    //    spans, of a service the viewer reads too.
+    let searched = json!({ "nameSearchText": tricky_literal, "groupBy": "primaryEntityId" });
+    let traces = told(&of_the_viewer, project_id, "query_traces", searched).await?;
+    assert_eq!(
+        fields(&traces, "primaryEntityId"),
+        [allowed_svc.to_string()],
+        "{traces}"
     );
 
+    let mut scopes = BTreeMap::new();
+    for table in ["MetricItemV3", "ProfileItemV3"] {
+        scopes.insert(
+            table.to_string(),
+            TelemetryScope {
+                readable_ids: Some(vec![allowed_svc.to_string()]),
+                blocked_ids: Vec::new(),
+            },
+        );
+    }
     let exec = PgClickHouseToolExecutor::new(pool.clone(), Some(ch_client), caller(project_id))
         .with_telemetry_scopes(scopes);
-
-    // 1. search_logs with `" FROM "` + `projectId = '<pid>'` succeeds & respects telemetry_scopes.
-    let logs = exec
-        .execute_observability_tool(
-            &pid,
-            "search_logs",
-            &args_map(json!({ "bodySearchText": tricky_literal })),
-        )
-        .await?;
-    let logs_json: Value = serde_json::from_str(&logs.text)?;
-    assert_eq!(logs_json["count"], json!(1), "{}", logs.text);
-    assert_eq!(
-        logs_json["logs"][0]["serviceId"],
-        json!(allowed_svc.to_string())
-    );
-
-    // 2. query_traces with `" FROM "` + `projectId = '<pid>'` succeeds & leaves out company AI chat spans.
-    let traces = exec
-        .execute_observability_tool(
-            &pid,
-            "query_traces",
-            &args_map(json!({ "nameSearchText": tricky_literal })),
-        )
-        .await?;
-    let traces_json: Value = serde_json::from_str(&traces.text)?;
-    assert_eq!(traces_json["count"], json!(1), "{}", traces.text);
-    assert_eq!(
-        traces_json["traces"][0]["serviceId"],
-        json!(allowed_svc.to_string())
-    );
 
     // 3. baseline_anomaly succeeds under MetricItemV3 scope (MetricBaselineHourly maps to MetricItemV3).
     let baseline = exec

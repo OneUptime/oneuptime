@@ -17,17 +17,17 @@ use crate::toolbox::args::iso;
 /// rather than drop spans unseen.
 const MAX_TRACE_SPANS: u32 = 500;
 
-/// What `query_traces` ranks its groups by.
-const METRICS: [&str; 9] = [
-    "count",
-    "errorCount",
-    "avgDuration",
-    "minDuration",
-    "maxDuration",
-    "p50Duration",
-    "p90Duration",
-    "p95Duration",
-    "p99Duration",
+/// What `query_traces` ranks its groups by, and the column of the route's table it is.
+const METRICS: [(&str, &str); 9] = [
+    ("count", "count"),
+    ("errorCount", "errorCount"),
+    ("avgDuration", "avg"),
+    ("minDuration", "min"),
+    ("maxDuration", "max"),
+    ("p50Duration", "p50"),
+    ("p90Duration", "p90"),
+    ("p95Duration", "p95"),
+    ("p99Duration", "p99"),
 ];
 
 /// What `query_traces` groups spans by.
@@ -46,9 +46,9 @@ pub(super) async fn query_traces(
 ) -> Result<ToolOutput, ToolError> {
     let window = args.time_range(24, 30)?;
     let metric = args.string("metric").unwrap_or("p95Duration");
-    if !METRICS.contains(&metric) {
+    let Some((_, column)) = METRICS.into_iter().find(|(name, _)| *name == metric) else {
         return Err(ToolError::bad_data(format!("Invalid metric: {metric}")));
-    }
+    };
     let group_by = args.string("groupBy").unwrap_or("name");
     let Some(group_key) = GROUPS.into_iter().find(|group| *group == group_by) else {
         return Err(ToolError::bad_data(format!("Invalid groupBy: {group_by}")));
@@ -60,6 +60,12 @@ pub(super) async fn query_traces(
         ("endTime".to_owned(), json!(iso(window.end))),
         ("chartType".to_owned(), json!("table")),
         ("metric".to_owned(), json!(metric)),
+        // The slowest first when the latency is asked, however seldom they run: without an order
+        // the table has the busiest.
+        (
+            "tableSort".to_owned(),
+            json!({ "column": column, "direction": "desc" }),
+        ),
         ("groupBy".to_owned(), json!([group_by])),
         ("limit".to_owned(), json!(limit)),
         (
@@ -101,6 +107,8 @@ pub(super) async fn query_traces(
                 ("p90Ms", ms("p90DurationMs")),
                 ("p95Ms", ms("p95DurationMs")),
                 ("p99Ms", ms("p99DurationMs")),
+                ("minMs", ms("minDurationMs")),
+                ("maxMs", ms("maxDurationMs")),
             ]
         })
         .collect();

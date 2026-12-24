@@ -20,6 +20,8 @@ use ou_ai::code_task::telemetry::TelemetryReads;
 use ou_ai::code_task::{CodeTaskApiState, RepositoryReaders};
 use ou_ai::code_webhooks::ProductNameSource;
 use ou_ai::ProjectLlm;
+use ou_analytics_api::in_process::AnalyticsReads;
+use ou_analytics_api::AnalyticsApiState;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_billing::BillingProvider;
@@ -40,8 +42,8 @@ use ou_notifications::InstallationBrand;
 use ou_telemetry::inventory;
 
 use super::ai_and_analytics::{
-    build_ai_core, code_fix_readiness, code_host_commits, code_task_api_state, repository_readers,
-    telemetry_reads, AiCore,
+    analytics_state, build_ai_core, code_fix_readiness, code_host_commits, code_task_api_state,
+    repository_readers, telemetry_reads, AiCore,
 };
 use super::{code_hosts_block_private_addresses, github_app, Composition, Context, WiredParts};
 use crate::database::AppDatabase;
@@ -212,7 +214,8 @@ impl SharedWiring {
             parts.datastores.postgres.clone(),
             parts.database.emitters().realtime,
         );
-        let telemetry_reads = telemetry_reads(parts);
+        let analytics = analytics_state(parts, parts.resolver());
+        let telemetry_reads = telemetry_reads(Arc::clone(&analytics));
         let code_tasks = code_task_api_state(
             parts,
             &ai,
@@ -241,7 +244,9 @@ impl SharedWiring {
             report: Vec::new(),
         };
         wiring.report = wiring.hand_to_model_hooks(parts);
-        wiring.report.extend(wiring.hand_to_ai_tools(parts));
+        wiring
+            .report
+            .extend(wiring.hand_to_ai_tools(parts, &analytics));
         wiring
     }
 
@@ -315,8 +320,13 @@ impl SharedWiring {
     }
 
     /// Installs what OneUptime AI's tools reach outside `ou-ai`, in the chat, over MCP and in
-    /// the investigations and runbook steps the background jobs run.
-    fn hand_to_ai_tools(&self, parts: WiringParts<'_>) -> WiredParts {
+    /// the investigations and runbook steps the background jobs run. The telemetry they share
+    /// with the MCP server is read with `analytics`.
+    fn hand_to_ai_tools(
+        &self,
+        parts: WiringParts<'_>,
+        analytics: &AnalyticsApiState,
+    ) -> WiredParts {
         crate::cloud_live_reads::install_from_env(parts.env, parts.datastores);
         // How long an incident waited for its analysis is written with its other metrics.
         if let Some(metrics) = parts.database.metrics_behind() {
@@ -337,9 +347,10 @@ impl SharedWiring {
         // What is wrong with the setting is said where the server's own switch reads it.
         let products =
             ServerProducts::from_env(parts.database.service(), parts.env, &mut Vec::new());
-        ou_ai::shared_tool_reads::install_shared_tool_reader(Arc::new(SharedToolReads::of(
-            products,
-        )));
+        let telemetry = AnalyticsReads::of(analytics, &parts.datastores.postgres);
+        ou_ai::shared_tool_reads::install_shared_tool_reader(Arc::new(
+            SharedToolReads::of(products).with_telemetry(telemetry),
+        ));
         crate::ai_startup_backends::install_ai_toolbox_backends(
             &parts.files.app(),
             parts.datastores.postgres.clone(),

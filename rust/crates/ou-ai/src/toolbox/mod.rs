@@ -6,7 +6,6 @@
 mod action_tools;
 mod backends;
 mod ch_changes;
-mod ch_metrics_and_telemetry;
 mod clickhouse_analytics;
 mod clickhouse_tools;
 mod data_obs_and_rules;

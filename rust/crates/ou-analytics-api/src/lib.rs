@@ -5,6 +5,7 @@
 //!   `LlmConversationPrivacy` enforcement, and `SnappedWindowCache` backed by `ou-cache`.
 //! - `base_api`: Generic `BaseAnalyticsAPI` Axum router factory for all 15 CRUD
 //!   ClickHouse models plus `AuditLog` and `CloudCost` subclass extensions.
+//! - `in_process`: The routes asked by the server itself, for someone it has told apart.
 //! - `reads`: The same rows read for someone the server acts for, under their permissions.
 //! - `telemetry_api`: Complete `/telemetry/*` and `/network-traffic/*` Axum
 //!   routers.
@@ -25,6 +26,7 @@ pub mod created_row_retention;
 mod created_row_values;
 pub mod created_rows;
 pub mod hashed_address;
+pub mod in_process;
 mod kept_lists;
 pub mod llm_conversations;
 pub mod metric_baseline;

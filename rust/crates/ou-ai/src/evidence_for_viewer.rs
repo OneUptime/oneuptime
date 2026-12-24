@@ -168,6 +168,9 @@ struct Holding {
     reads: &'static [Reads],
     /// The telemetry tables the tools read, each held to the viewer's resources.
     telemetry: &'static [&'static str],
+    /// Whether the telemetry is read through the analytics routes, which hold it to the viewer
+    /// themselves ([`crate::shared_tool_reads`]). Otherwise the tool's own query is.
+    held_by_the_routes: bool,
     records: &'static [Records],
 }
 
@@ -180,6 +183,7 @@ const fn rows_of(
         tools,
         reads,
         telemetry: &[],
+        held_by_the_routes: false,
         records,
     }
 }
@@ -193,7 +197,19 @@ const fn telemetry(
         tools,
         reads,
         telemetry: tables,
+        held_by_the_routes: false,
         records: &[],
+    }
+}
+
+const fn shared_telemetry(
+    tools: &'static [&'static str],
+    reads: &'static [Reads],
+    tables: &'static [&'static str],
+) -> Holding {
+    Holding {
+        held_by_the_routes: true,
+        ..telemetry(tools, reads, tables)
     }
 }
 
@@ -203,6 +219,7 @@ static HOLDINGS: &[Holding] = &[
         tools: &["lookup_context"],
         reads: &[Reads::AnyOf(PROJECT_READERS)],
         telemetry: &["LogItemV3", "MetricItemV3", "SpanItemV3", "ExceptionItemV3"],
+        held_by_the_routes: false,
         records: &[
             Records::List("services", "Service"),
             Records::List("monitors", "Monitor"),
@@ -416,20 +433,30 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["top_exceptions"],
         &[Reads::Table("TelemetryException")],
-        &[Records::List("exceptions", "TelemetryException")],
+        &[],
     ),
-    telemetry(
+    shared_telemetry(
         &["search_logs", "log_histogram"],
         &[Reads::Table("LogItemV3")],
         &["LogItemV3"],
     ),
-    telemetry(
-        &["query_metrics", "baseline_anomaly"],
+    shared_telemetry(
+        &["query_metrics"],
         &[Reads::Table("MetricItemV3")],
         &["MetricItemV3"],
     ),
     telemetry(
-        &["query_traces", "get_trace", "query_feature_flag_impact"],
+        &["baseline_anomaly"],
+        &[Reads::Table("MetricItemV3")],
+        &["MetricItemV3"],
+    ),
+    shared_telemetry(
+        &["query_traces", "get_trace"],
+        &[Reads::Table("SpanItemV3")],
+        &["SpanItemV3"],
+    ),
+    telemetry(
+        &["query_feature_flag_impact"],
         &[Reads::Table("SpanItemV3")],
         &["SpanItemV3"],
     ),
@@ -470,6 +497,7 @@ static HOLDINGS: &[Holding] = &[
         tools: &["recent_changes"],
         reads: &[Reads::Table("Monitor")],
         telemetry: &["ChangeEventV1"],
+        held_by_the_routes: false,
         records: &[Records::About {
             key: "monitorTransitions",
             field: "monitorId",
@@ -594,6 +622,7 @@ static AI_INVESTIGATION_HOLDING: Holding = Holding {
     tools: &["get_ai_investigation"],
     reads: &[Reads::Table("AIRun")],
     telemetry: &[],
+    held_by_the_routes: false,
     records: &[],
 };
 
@@ -843,6 +872,7 @@ async fn execute_held_for_viewer(
         executor = executor.with_viewer_resource_access(Arc::clone(rt.service), scoped_viewer);
     }
     let needs_telemetry_scopes = !holding.telemetry.is_empty()
+        && !holding.held_by_the_routes
         && !(tool_name == "lookup_context"
             && args.get("type").and_then(Value::as_str) != Some("attributeKeys"));
     if needs_telemetry_scopes && !sees_everything(viewer) {
