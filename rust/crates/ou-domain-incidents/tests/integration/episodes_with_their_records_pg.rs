@@ -3,13 +3,14 @@
 //! same moment, not with the next run of a job (#16917).
 
 use crate::on_call_world::{
-    signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, DAN, PROJECT,
+    run_sql, signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, DAN, PROJECT,
 };
-use chrono::Utc;
+use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_domain_incidents::domain_jobs::auto_resolve_episodes;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -282,7 +283,7 @@ async fn an_episode_that_waits_to_be_resolved_pages_nobody() -> TestResult {
             kind.table()
         )))
         .bind(episode)
-        .bind(Utc::now() - chrono::Duration::minutes(6))
+        .bind(Utc::now() - Duration::minutes(6))
         .execute(&w.pool)
         .await?;
         settle_episodes(&w, member).await?;
@@ -355,6 +356,112 @@ async fn the_job_acknowledges_an_episode_that_its_last_open_record_left() -> Tes
                 "{member:?} {is_deleted}"
             );
             assert_only_ada_was_paged(&w, kind, episode).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Has the first entry of the record's State Timeline begin `minutes` ago.
+async fn begin(w: &OnCallWorld, kind: Kind, record: Uuid, minutes: i64) -> TestResult {
+    let (table, record_column, _) = kind.state_timeline();
+    let at = (Utc::now() - Duration::minutes(minutes)).to_rfc3339();
+    run_sql(
+        &w.pool,
+        format!(r#"UPDATE "{table}" SET "startsAt" = '{at}' WHERE "{record_column}" = '{record}'"#),
+    )
+    .await
+}
+
+/// The states of the record's State Timeline, the first first. Each ends where the next begins,
+/// and the last goes on.
+async fn states(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Vec<String>> {
+    let (table, record_column, state_column) = kind.state_timeline();
+    let states = if kind.is_of_alerts() {
+        "AlertState"
+    } else {
+        "IncidentState"
+    };
+    let entries: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT state."name", moved."startsAt", moved."endsAt"
+               FROM "{table}" moved JOIN "{states}" state ON state."_id" = moved."{state_column}"
+               WHERE moved."{record_column}" = $1 AND moved."deletedAt" IS NULL
+               ORDER BY moved."startsAt""#
+        )))
+        .bind(record)
+        .fetch_all(&w.pool)
+        .await?;
+    let ends: Vec<_> = entries.iter().map(|(_, _, ends_at)| *ends_at).collect();
+    let next: Vec<_> = entries
+        .iter()
+        .skip(1)
+        .map(|(_, starts_at, _)| Some(*starts_at))
+        .chain([None])
+        .collect();
+    assert_eq!(ends, next, "{kind:?}: {entries:?}");
+    Ok(entries.into_iter().map(|(state, _, _)| state).collect())
+}
+
+/// An episode is recorded as resolved half an hour ago. One of its records was acknowledged since
+/// then, one began since then, and the last entry of one lies ahead: all are resolved, after what
+/// their timelines say already, and nobody else is paged about any of them (#18005).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_episode_resolved_as_of_earlier_resolves_what_changed_since() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Checkout", &[(&[ADA], 5), (&[DAN], 5)]).await?;
+    for member in MEMBERS {
+        let kind = member.episode();
+        let changed = w.open(member, Severity::Critical, &[policy]).await?;
+        let began = w.open(member, Severity::Critical, &[policy]).await?;
+        let ahead = w.open(member, Severity::Critical, &[policy]).await?;
+        let records = [changed, began, ahead];
+        let episode = w.open_episode_of(member, &records, &[]).await?;
+        for record in records {
+            w.wait_for_people(member, record, 1).await?;
+        }
+        begin(&w, kind, episode, 60).await?;
+        begin(&w, member, changed, 60).await?;
+        begin(&w, member, began, 10).await?;
+        begin(&w, member, ahead, -10).await?;
+        w.move_to(member, changed, State::Acknowledged, &signed_in(BOB))
+            .await?;
+        w.settle().await;
+
+        let (table, episode_column, state_column) = kind.state_timeline();
+        let resolve = json!({
+            "projectId": PROJECT,
+            episode_column: episode,
+            state_column: kind.state(State::Resolved),
+            "startsAt": (Utc::now() - Duration::minutes(30)).to_rfc3339(),
+        });
+        w.create_row_as(table, resolve, &signed_in(BOB)).await?;
+        w.settle().await;
+
+        for (record, expected) in [
+            (changed, &["Created", "Acknowledged", "Resolved"][..]),
+            (began, &["Created", "Resolved"]),
+            (ahead, &["Created", "Resolved"]),
+        ] {
+            assert_eq!(
+                w.state_of(member, record).await?,
+                Some(member.state(State::Resolved)),
+                "{member:?} {expected:?}"
+            );
+            assert_eq!(states(&w, member, record).await?, expected, "{member:?}");
+        }
+        w.run_job(6).await?;
+        w.run_job(30).await?;
+        for record in records {
+            assert_eq!(
+                w.people_notified(member, record).await?,
+                ["Ada"],
+                "{member:?}"
+            );
+            let runs = w.runs(member, record).await?;
+            assert!(
+                runs.iter().all(|run| run.status == "Execution Completed"),
+                "{member:?}: {runs:?}"
+            );
         }
     }
     Ok(())
