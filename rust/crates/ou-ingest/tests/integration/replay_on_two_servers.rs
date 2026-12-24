@@ -44,6 +44,15 @@ impl Kept {
 
 impl Server {
     fn start(project: &str, cache: Arc<dyn ServerCache>) -> Result<Self, Error> {
+        Self::start_in_mode(project, cache, "MaskSensitiveInputsOnly")
+    }
+
+    /// One whose application has a masking mode of its own.
+    fn start_in_mode(
+        project: &str,
+        cache: Arc<dyn ServerCache>,
+        masking_mode: &str,
+    ) -> Result<Self, Error> {
         let rows = Arc::new(MemoryIngestBuffer::new());
         let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
         let storage = SessionReplayChunkStorage::new(blob, rows.clone(), false).with_cache(cache);
@@ -54,10 +63,12 @@ impl Server {
         rules.set_log_rules(project, vec![secrets]);
         let (state, policies, _) = SessionReplayState::in_memory(keys, storage);
         policies.put_project(project, true);
+        let mut view = new_application_view();
+        view.insert("sessionReplayMaskingMode".to_string(), json!(masking_mode));
         let application = RumApplicationRow {
             id: "shop-id".to_string(),
             updated_at_ms: Some(1),
-            view: new_application_view(),
+            view,
         };
         policies.put_application(project, "shop", application);
         let settings = SessionReplaySettings {
@@ -166,6 +177,46 @@ async fn a_field_is_hidden_by_its_name_whichever_server_takes_what_is_typed() ->
         let events = first.take(4, &typed, json!({})).await?.events()?;
         assert_eq!(events[0]["data"]["text"], "[REDACTED]", "{cache:?}");
         assert_eq!(kept_of_typed(&first, 5).await?, hidden, "{cache:?}");
+    }
+    Ok(())
+}
+
+/// In the mode "Mask inputs only" a server hides what every field holds, though the recorder let
+/// it through: what the page has in it at first, what the page changes it to and what is typed.
+/// What stands on a button is a text of the page, and is kept.
+#[tokio::test]
+async fn what_people_type_is_hidden_in_the_mode_that_masks_inputs() -> TestResult {
+    let field = |id: u32, attributes: Value| json!({ "type": 2, "id": id, "tagName": "input", "attributes": attributes });
+    let page = json!([{ "type": 2, "data": { "node": { "type": 0, "id": 1, "childNodes": [
+        field(13, json!({ "name": "city", "value": "Springfield" })),
+        field(14, json!({ "type": "submit", "value": "Order now" })),
+    ] } } }]);
+    let changed = json!([{ "type": 3, "data": { "source": 0, "attributes": [
+        { "id": 13, "attributes": { "value": "Springfield" } },
+        { "id": 14, "attributes": { "value": "Ordering" } },
+    ] } }]);
+    let typed = json!([{ "type": 3, "data": { "source": 5, "id": 13, "text": "Springfield" } }]);
+    let hidden = "*".repeat(11);
+    for cache in each_server_cache().await? {
+        for (mode, city) in [
+            ("MaskInputsOnly", hidden.as_str()),
+            ("MaskSensitiveInputsOnly", "Springfield"),
+        ] {
+            let project = a_project();
+            let first = Server::start_in_mode(&project, cache.clone(), mode)?;
+            let events = first.take(0, &page, json!({})).await?.events()?;
+            let fields = &events[0]["data"]["node"]["childNodes"];
+            assert_eq!(fields[0]["attributes"]["value"], city, "{mode}");
+            assert_eq!(fields[1]["attributes"]["value"], "Order now", "{mode}");
+
+            let second = Server::start_in_mode(&project, cache.clone(), mode)?;
+            let events = second.take(1, &changed, json!({})).await?.events()?;
+            let fields = &events[0]["data"]["attributes"];
+            assert_eq!(fields[0]["attributes"]["value"], city, "{mode}");
+            assert_eq!(fields[1]["attributes"]["value"], "Ordering", "{mode}");
+            let events = second.take(2, &typed, json!({})).await?.events()?;
+            assert_eq!(events[0]["data"]["text"], city, "{mode}");
+        }
     }
     Ok(())
 }
