@@ -12,6 +12,8 @@
 //! card, and its run keeps where it stands, to resume once the person decided
 //! ([`resume_turn`], Node's `resumeTurn`).
 
+mod action_gate;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -28,14 +30,13 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::agentic::{
-    toolbox_result_for_model, ActionGate, ActionVerdict, AgenticStepRunRequest, AgenticStepRunner,
-    CancellationProbe, LlmCompletionBackend, ObservabilityToolExecutor, PausedStep, ResumedUsage,
+    toolbox_result_for_model, AgenticStepRunRequest, AgenticStepRunner, CancellationProbe,
+    LlmCompletionBackend, ObservabilityToolExecutor, PausedStep, ResumedUsage,
     ToolExecutionOutcome,
 };
 use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::external_mcp::toolkit::{
-    servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpRunToolkit, CALL_MCP_TOOL,
-    LIST_MCP_TOOLS,
+    servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpChanges, McpPurpose, McpRunToolkit,
 };
 use crate::llm::{
     is_js_white_space, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMToolCall,
@@ -47,22 +48,19 @@ use crate::project_llm_backend::{
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
-use crate::setup_actions::words::{text as sentence_text, CardWords, Sentence};
 use crate::setup_actions::workflow::{
     check_workflow_draft_text, find_workflow_components, is_workflow_read, CHECK_WORKFLOW_DRAFT,
 };
 use crate::setup_actions::{
-    arguments_the_schema_takes, check_before_approval, order_for_run, setup_action, PlannedCall,
-    SetupAction, SetupActionContext,
+    order_for_run, ActionOutcome, PlannedCall, SetupAction, SetupActionContext,
 };
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::tool_frame::{fit_to_frame, frame};
 use crate::toolbox::TOOL_CREATES_NOT_WIRED_MESSAGE;
 
 use super::actions::{
-    ask_ai_action, is_action, not_served_told_model, offered_actions, ActionDecision, ActionStatus,
-    PermissionMode, ToolActions, DENIED_SUMMARY, DENIED_TOLD_MODEL, READ_ONLY_SUMMARY,
-    READ_ONLY_TOLD_MODEL,
+    ask_ai_action, not_served_told_model, offered_actions, ActionDecision, ActionStatus,
+    PermissionMode, ToolActions, DENIED_SUMMARY, DENIED_TOLD_MODEL,
 };
 use super::history::{
     apply_token_budget, replay, replay_shared, sanitize_generated_title,
@@ -76,10 +74,11 @@ use super::page_infrastructure::{
 use super::prompt::{build_system_prompt, PromptInputs};
 use super::records_seen::{
     extract_records_seen_from_citations, latest_records_seen, mark_from_earlier_answers,
-    prepare_record_seen_guard, record_seen_for_tool_result, RecordSeen,
+    record_seen_for_tool_result, RecordSeen,
 };
 use super::store::{AskAiStore, ProjectAiSettings, RunCounts, RunEvent};
 use super::tools::citation_label;
+use action_gate::{is_mcp_change, TurnActionGate};
 
 /// The AI Log's label for a turn's model calls (`OBSERVABILITY_CHAT_FEATURE`).
 pub const OBSERVABILITY_CHAT_FEATURE: &str = "Observability Chat";
@@ -785,26 +784,39 @@ impl TurnTools {
         }
     }
 
-    /// Runs a call of an action a person approved on its card (`executeToolCall` from
-    /// `runResumedTurn`), and gives what the model is shown of it.
-    async fn run_approved(&self, action: &'static dyn SetupAction, call: &LLMToolCall) -> String {
-        let tool_arguments = Value::Object(call.arguments.clone());
-        let started = self.begin(&call.name, &tool_arguments).await;
-        let outcome = self
-            .run_action(
-                action,
-                &call.arguments,
-                tool_arguments,
-                started,
-                Some(call.id.clone()),
-            )
-            .await;
-        toolbox_result_for_model(outcome)
+    /// Runs a call a person approved on its card (`executeToolCall` from `runResumedTurn`), and
+    /// gives what the model is shown of it; `None` when the conversation no longer offers it (its
+    /// mode changed to Read-only, or this server no longer makes it), and it is not made.
+    async fn run_approved(&self, call: &LLMToolCall) -> Option<String> {
+        let turn = &self.turn;
+        let action = turn.offered_action(&call.name);
+        let may_change = turn.request.permission_mode != PermissionMode::ReadOnly;
+        if action.is_none() && !(may_change && is_mcp_change(&call.name)) {
+            return None;
+        }
+        turn.tally
+            .lock()
+            .tool_actions
+            .set_status(&call.id, ActionStatus::Approved, None);
+        let arguments = Value::Object(call.arguments.clone());
+        let started = self.begin(&call.name, &arguments).await;
+        let id = Some(call.id.clone());
+        let outcome = match action {
+            Some(action) => {
+                self.run_action(action, &call.arguments, arguments, started, id)
+                    .await
+            }
+            None => {
+                let made = self.make_mcp_change(&call.arguments).await;
+                self.record_action(&call.name, &call.arguments, arguments, started, id, made)
+                    .await
+            }
+        };
+        Some(toolbox_result_for_model(outcome))
     }
 
     /// Runs one of the turn's actions (`executeToolCall` of a mutation): made as the person,
-    /// with the toolbox's gates asked again; what it made cited under the answer and its action
-    /// `call_id` marked Executed, or its failure said and its action marked Failed.
+    /// with the toolbox's gates asked again, and recorded.
     async fn run_action(
         &self,
         action: &'static dyn SetupAction,
@@ -813,19 +825,39 @@ impl TurnTools {
         started: Instant,
         call_id: Option<String>,
     ) -> ToolExecutionOutcome {
-        let turn = &self.turn;
         let tool_name = action.name();
-        let outcome = match turn.action_context(Vec::new()) {
+        let outcome = match self.turn.action_context(Vec::new()) {
             Some(ctx) => crate::setup_actions::execute(action, arguments, &ctx).await,
-            None => crate::setup_actions::ActionOutcome {
-                text_for_llm: format!(
-                    "Error executing {tool_name}: {TOOL_CREATES_NOT_WIRED_MESSAGE}. Answer with the data you already have."
-                ),
-                result: None,
-                error_message: Some(TOOL_CREATES_NOT_WIRED_MESSAGE.to_string()),
-                refusal: None,
-            },
+            None => ActionOutcome::refused(
+                format!("Error executing {tool_name}: {TOOL_CREATES_NOT_WIRED_MESSAGE}. Answer with the data you already have."),
+                TOOL_CREATES_NOT_WIRED_MESSAGE.to_string(),
+                None,
+            ),
         };
+        self.record_action(
+            tool_name,
+            arguments,
+            tool_arguments,
+            started,
+            call_id,
+            outcome,
+        )
+        .await
+    }
+
+    /// Records what a call that changes something came to: what it made cited under the answer
+    /// and its action `call_id` marked Executed, or its failure said and its action marked
+    /// Failed. Gives what the model is shown.
+    async fn record_action(
+        &self,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+        tool_arguments: Value,
+        started: Instant,
+        call_id: Option<String>,
+        outcome: ActionOutcome,
+    ) -> ToolExecutionOutcome {
+        let turn = &self.turn;
         let duration_in_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let Some(result) = outcome.result.clone() else {
             let error_message = outcome
@@ -1161,19 +1193,29 @@ async fn answer(turn: &Arc<Turn>) -> Result<TurnEnd, String> {
     run_loop(turn, messages, offered_tools, mcp.toolkit, None).await
 }
 
-/// The project's own MCP servers, for the person asking: their tools that only read.
+/// The project's own MCP servers, for the person asking: their tools that only read, and what
+/// the person may change through the others.
 async fn answer_mcp_servers(turn: &Turn) -> AnswerMcpServers {
     let request = &turn.request;
-    match &turn.deps.external_mcp {
-        Some(access) => {
-            servers_for_answer(access, request.project_id, request.may_use_mcp_servers).await
-        }
-        None => AnswerMcpServers::default(),
-    }
+    let Some(access) = &turn.deps.external_mcp else {
+        return AnswerMcpServers::default();
+    };
+    let changes = McpChanges::of(
+        &request.props,
+        request.project_id,
+        request.permission_mode == PermissionMode::ReadOnly,
+    );
+    servers_for_answer(
+        access,
+        request.project_id,
+        request.may_use_mcp_servers,
+        McpPurpose::Chat(changes),
+    )
+    .await
 }
 
-/// The tools that read which the turn offers: the person's, then page infrastructure command
-/// tools for personal conversations, then the MCP servers'.
+/// The tools beside its actions which the turn offers: the person's that read, then page
+/// infrastructure command tools for personal conversations, then the MCP servers'.
 fn turn_tool_names(
     turn: &Turn,
     mcp: &AnswerMcpServers,
@@ -1181,8 +1223,8 @@ fn turn_tool_names(
 ) -> Vec<String> {
     let mut offered_tools = turn.request.offered_tools.clone();
     attach_page_infrastructure_tools(&mut offered_tools, page_infra);
-    if mcp.toolkit.is_some() {
-        offered_tools.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
+    if let Some(toolkit) = &mcp.toolkit {
+        offered_tools.extend(toolkit.chat_tools().into_iter().map(|tool| tool.name));
     }
     offered_tools
 }
@@ -1193,12 +1235,15 @@ fn turn_tool_names(
 async fn run_loop(
     turn: &Arc<Turn>,
     messages: Vec<LLMMessage>,
-    offered_tools: Vec<String>,
+    mut offered_tools: Vec<String>,
     mcp: Option<Arc<McpRunToolkit>>,
     resumed: Option<ResumedUsage>,
 ) -> Result<TurnEnd, String> {
     let request = &turn.request;
     let store = &turn.deps.store;
+    // The MCP servers' tools are offered as the toolkit describes them, naming the servers.
+    let mcp_tools = mcp.as_ref().map_or_else(Vec::new, |mcp| mcp.chat_tools());
+    offered_tools.retain(|name| !mcp_tools.iter().any(|tool| tool.name == *name));
     let mut step = AgenticStepRunRequest::new(
         request.project_id.to_string(),
         request.feature(),
@@ -1216,8 +1261,10 @@ async fn run_loop(
     step.step_kind_label = Some("conversation".to_string());
     // The actions the conversation's mode offers, each call decided before it runs.
     step.action_tools = turn.offered_actions();
+    step.action_tools.extend(mcp_tools);
     step.action_gate = Some(Arc::new(TurnActionGate {
         turn: Arc::clone(turn),
+        mcp: mcp.clone(),
     }));
     step.resumed_usage = resumed;
 
@@ -1403,162 +1450,6 @@ async fn pause(
     Ok(TurnEnd::Paused)
 }
 
-/// Decides each call of the turn's actions before it runs (Node's `runAgentLoop` mutation
-/// gate): refused in a read-only conversation; prepared - the arguments it runs with written
-/// out, its card's words read as the person; then, where it asks for approval - a setup action
-/// in every mode, any other action in Ask for approval - checked before any card is shown and
-/// left on the answer for the person to approve. In Auto-run an action that is no setup action
-/// runs at once, with no card: running it asks the same checks.
-#[derive(Debug)]
-struct TurnActionGate {
-    turn: Arc<Turn>,
-}
-
-impl TurnActionGate {
-    /// Says on the run's activity that an action was not proposed, and why.
-    async fn refused(&self, call: &LLMToolCall, error_message: &str, refusal: Option<&str>) {
-        let mut summary = json!({ "errorMessage": error_message, "isAction": true });
-        if let Some(refusal) = refusal {
-            summary["refusal"] = json!(refusal);
-        }
-        self.turn
-            .emit(RunEvent {
-                event_type: "ToolCallFailed",
-                tool_name: Some(call.name.clone()),
-                tool_arguments: Some(Value::Object(call.arguments.clone())),
-                result_summary: Some(summary),
-                ..RunEvent::default()
-            })
-            .await;
-    }
-}
-
-#[async_trait]
-impl ActionGate for TurnActionGate {
-    fn is_action(&self, name: &str) -> bool {
-        is_action(name)
-    }
-
-    async fn gate(&self, call: &mut LLMToolCall, round: &[LLMToolCall]) -> ActionVerdict {
-        let turn = &self.turn;
-        // Withheld in a read-only conversation, and never run should the model ask anyway.
-        if turn.request.permission_mode == PermissionMode::ReadOnly {
-            turn.tally.lock().tool_actions.upsert(
-                call,
-                false,
-                ActionStatus::Denied,
-                Some(READ_ONLY_SUMMARY),
-                &CardWords::default(),
-            );
-            return ActionVerdict::Refused {
-                text: READ_ONLY_TOLD_MODEL.to_string(),
-                counted: false,
-            };
-        }
-        let not_served = || {
-            let text = not_served_told_model(&call.name);
-            (text.clone(), text)
-        };
-        let Some(action) = turn.offered_action(&call.name) else {
-            let (text, error_message) = not_served();
-            self.refused(call, &error_message, None).await;
-            return ActionVerdict::Refused {
-                text,
-                counted: true,
-            };
-        };
-        // Arguments that did not parse are never run, nor shown to be approved.
-        if let Some(parse_error) = &call.arguments_parse_error {
-            return ActionVerdict::Refused {
-                text: format!(
-                    "Error calling {}: {parse_error} Emit the tool call again with valid JSON arguments.",
-                    call.name
-                ),
-                counted: true,
-            };
-        }
-        // The setup actions of this answer: one plan, whose parts a prepare and a check read.
-        let planned: Vec<PlannedCall> = round
-            .iter()
-            .filter(|asked| {
-                asked.arguments_parse_error.is_none() && setup_action(&asked.name).is_some()
-            })
-            .map(|asked| PlannedCall {
-                name: asked.name.clone(),
-                arguments: asked.arguments.clone(),
-            })
-            .collect();
-        let Some(ctx) = turn.action_context(planned) else {
-            let (text, error_message) = not_served();
-            self.refused(call, &error_message, None).await;
-            return ActionVerdict::Refused {
-                text,
-                counted: true,
-            };
-        };
-        // A setup action or Data Security action takes from the model only what its schema
-        // takes, then what its prepare works out, read as the person: what the person approves
-        // is what runs.
-        let arguments = if action.takes_only_its_schema() {
-            arguments_the_schema_takes(action, &call.arguments)
-        } else {
-            call.arguments.clone()
-        };
-        let mut prepared = action.prepare(arguments, &ctx).await;
-        call.arguments = prepared.arguments;
-        let records_seen = turn.current_records_seen();
-        let (force_ask_unseen, unseen_note) =
-            prepare_record_seen_guard(&call.name, &mut call.arguments, &ctx, &records_seen).await;
-        if let Some(note) = unseen_note {
-            prepared.words.description.push(Sentence::of(
-                "{{note}}",
-                vec![("note", sentence_text(&note))],
-            ));
-        }
-        // Asked for approval: every action in Ask for approval, plus setup actions, high-risk
-        // Data Security actions, and unseen workflow/code edits in every mode. Auto-run runs
-        // any other at once, recorded as approved just before it runs.
-        let asks_for_approval = force_ask_unseen
-            || turn.request.permission_mode == PermissionMode::AskForApproval
-            || action.asks_in_every_mode(&call.arguments, &ctx).await;
-        if !asks_for_approval {
-            turn.tally.lock().tool_actions.upsert(
-                call,
-                false,
-                ActionStatus::Approved,
-                None,
-                &prepared.words,
-            );
-            return ActionVerdict::Run;
-        }
-        if let Some(refused) = check_before_approval(action, &call.arguments, &ctx).await {
-            let error_message = refused
-                .error_message
-                .clone()
-                .unwrap_or_else(|| refused.text_for_llm.clone());
-            self.refused(
-                call,
-                &error_message,
-                refused.refusal.map(|refusal| refusal.as_str()),
-            )
-            .await;
-            return ActionVerdict::Refused {
-                text: refused.text_for_llm,
-                counted: true,
-            };
-        }
-        // It waits for the person's approval.
-        turn.tally.lock().tool_actions.upsert(
-            call,
-            true,
-            ActionStatus::Pending,
-            None,
-            &prepared.words,
-        );
-        ActionVerdict::Pause
-    }
-}
-
 /// What a paused run kept, read back to resume it.
 #[derive(Debug)]
 struct PausedTurn {
@@ -1669,54 +1560,35 @@ async fn resume(turn: &Arc<Turn>, decisions: &[ActionDecision]) -> Result<TurnEn
         let approved = decisions
             .iter()
             .any(|decision| decision.tool_call_id == call.id && decision.approved);
-        let action = turn.offered_action(&call.name);
-        let text = match action.filter(|_| approved) {
-            Some(action) => {
-                turn.tally
-                    .lock()
-                    .tool_actions
-                    .set_status(&call.id, ActionStatus::Approved, None);
-                let text = tools.run_approved(action, &call).await;
-                // Only an action that ran is an executed one.
-                if turn.tally.lock().tool_actions.status_of(&call.id)
-                    == Some(ActionStatus::Executed.as_str())
-                {
-                    turn.emit(RunEvent {
-                        event_type: "ActionExecuted",
-                        tool_name: Some(call.name.clone()),
-                        tool_arguments: Some(Value::Object(call.arguments.clone())),
-                        ..RunEvent::default()
-                    })
-                    .await;
-                }
-                text
+        let decided = |event_type: &'static str| RunEvent {
+            event_type,
+            tool_name: Some(call.name.clone()),
+            tool_arguments: Some(Value::Object(call.arguments.clone())),
+            ..RunEvent::default()
+        };
+        let text = if !approved {
+            turn.tally.lock().tool_actions.set_status(
+                &call.id,
+                ActionStatus::Denied,
+                Some(DENIED_SUMMARY),
+            );
+            turn.emit(decided("ActionDenied")).await;
+            DENIED_TOLD_MODEL.to_string()
+        } else if let Some(text) = tools.run_approved(&call).await {
+            // Only an action that ran is an executed one.
+            if turn.tally.lock().tool_actions.status_of(&call.id)
+                == Some(ActionStatus::Executed.as_str())
+            {
+                turn.emit(decided("ActionExecuted")).await;
             }
-            None if approved => {
-                // Approved, but the conversation no longer offers it (its mode changed to
-                // Read-only, or this server no longer makes it): not made.
-                let text = not_served_told_model(&call.name);
-                turn.tally.lock().tool_actions.set_status(
-                    &call.id,
-                    ActionStatus::Failed,
-                    Some(&text),
-                );
-                text
-            }
-            None => {
-                turn.tally.lock().tool_actions.set_status(
-                    &call.id,
-                    ActionStatus::Denied,
-                    Some(DENIED_SUMMARY),
-                );
-                turn.emit(RunEvent {
-                    event_type: "ActionDenied",
-                    tool_name: Some(call.name.clone()),
-                    tool_arguments: Some(Value::Object(call.arguments.clone())),
-                    ..RunEvent::default()
-                })
-                .await;
-                DENIED_TOLD_MODEL.to_string()
-            }
+            text
+        } else {
+            let text = not_served_told_model(&call.name);
+            turn.tally
+                .lock()
+                .tool_actions
+                .set_status(&call.id, ActionStatus::Failed, Some(&text));
+            text
         };
         results.push((call.id.clone(), text));
     }

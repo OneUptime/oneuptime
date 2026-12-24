@@ -3,7 +3,10 @@
 //! Dashboard then reads through the CRUD API - every model call through the project's AI
 //! service (`ProjectLlm`) with the provider asked for, never the server's static provider.
 
+mod mcp_changes;
+
 use std::collections::VecDeque;
+use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +29,7 @@ use ou_db_pg::{
     DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_http_kit::ssrf::AllowlistEntry;
 use ou_testkit::tool_schemas::lists_without_items;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -412,6 +416,10 @@ async fn fixture_of(
     } else {
         PgAiPipelinesStore::new(pool.clone())
     };
+    // The tests' MCP servers answer on this machine.
+    let mut mcp_settings = ExternalMcpSettings::default();
+    let this_machine = AllowlistEntry::Ipv4Cidr(u32::from(Ipv4Addr::LOCALHOST), 32);
+    mcp_settings.egress.allowlist.push(this_machine);
     let mut state = AiState::with_pipeline_store(
         static_provider_config(),
         billing,
@@ -427,7 +435,7 @@ async fn fixture_of(
             "ask-ai-test-secret",
             None,
         )),
-        ExternalMcpSettings::default(),
+        mcp_settings,
     )
     .with_dashboard_url("https://oneuptime.example/dashboard");
     state = match telemetry {
@@ -1005,7 +1013,7 @@ async fn an_answer_reads_the_projects_own_mcp_servers() -> TestResult {
         None,
     )
     .await?;
-    // An address OneUptime never reaches: the answer says so instead of guessing.
+    // An address nothing answers at: the answer says so instead of guessing.
     sqlx::query(
         r#"INSERT INTO "ExternalMcpServer" (version, "projectId", name, url, "authType", "isEnabled")
            VALUES (1, $1, 'kagent', 'http://127.0.0.1:9/mcp', 'None', TRUE)"#,
