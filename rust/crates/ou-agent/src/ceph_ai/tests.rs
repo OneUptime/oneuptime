@@ -17,7 +17,7 @@ use crate::resource_ai::{
     ResourceAiConfig, ResourceCommandJob, MAX_POSTURE_STRING_LENGTH,
 };
 use crate::spawn_sandbox::{SandboxCapture, DEFAULT_SPAWN_PATH};
-use crate::test_support::write_script;
+use crate::test_support::{code_in_readme, is_quoted_from, write_script};
 use ou_config::EnvSource;
 use ou_resource_policy::{AiResourceType, ResourceCommandTier};
 use serde_json::{json, Value};
@@ -855,15 +855,12 @@ async fn a_command_that_is_ended_says_what_that_can_mean() -> TestResult {
         ..SandboxCapture::default()
     };
     let not_installed = "ceph is not installed here (/usr/bin/ceph was not found).";
+    let may_go_on = format!("Killed (timeout 2000ms). {changed}");
     for (tier, captured, expected) in [
-        (read, &out_of_time, silence.clone()),
-        (change, &out_of_time, format!("{silence} {changed}")),
+        (read, &out_of_time, silence),
+        (change, &out_of_time, may_go_on.clone()),
         (read, &after_output, "Killed (timeout 2000ms)".to_string()),
-        (
-            change,
-            &after_output,
-            format!("Killed (timeout 2000ms). {changed}"),
-        ),
+        (change, &after_output, may_go_on),
         (read, &signaled, by_a_signal.to_string()),
         (change, &signaled, format!("{by_a_signal} {changed}")),
         (change, &never_started, not_installed.to_string()),
@@ -1086,38 +1083,12 @@ fn releases_and_health_are_read_defensively() {
     }
 }
 
-/// Whether `text` holds what the guide quotes, where `...` stands for what differs.
-fn holds(text: &str, quoted: &str) -> bool {
-    let mut rest = text;
-    quoted
-        .split("...")
-        .map(str::trim)
-        .all(|part| match rest.split_once(part) {
-            Some((_, after)) => {
-                rest = after;
-                true
-            }
-            None => false,
-        })
-}
-
 /// A person looks a message up in the guide's table (`agents/CephAgent/README.md`): the agent
 /// says each of them as it stands there.
 #[tokio::test]
 async fn the_agent_says_every_message_its_guide_explains() -> TestResult {
-    let guide = "../../../agents/CephAgent/README.md";
-    let guide = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(guide))?;
-    let rows = guide
-        .lines()
-        .skip_while(|line| !line.starts_with("| What you see "))
-        .skip(2)
-        .take_while(|line| line.starts_with('|'));
-    let seen: Vec<&str> = rows.filter_map(|row| row.split('|').nth(1)).collect();
-    let quoted: Vec<&str> = seen
-        .iter()
-        .flat_map(|seen| seen.split('`').skip(1).step_by(2))
-        .collect();
-    assert!(quoted.len() >= 12, "{quoted:?}");
+    let quoted = code_in_readme("CephAgent", "| What you see ", 1)?;
+    assert!(quoted.len() >= 13, "{quoted:?}");
 
     let usual = CephConnection::from_env(&EnvSource::new());
     let unreadable = [
@@ -1132,7 +1103,7 @@ async fn the_agent_says_every_message_its_guide_explains() -> TestResult {
     for failure in FAILURES {
         said.extend([false, true].map(|is_change| advice(failure, &usual, is_change)));
     }
-    let (read, limit) = (ResourceCommandTier::Read, Duration::from_secs(30));
+    let (read, change) = (ResourceCommandTier::Read, ResourceCommandTier::RiskyWrite);
     let no_answer = SandboxCapture {
         stderr: "timed out\n".to_string(),
         exit_code: Some(1),
@@ -1142,15 +1113,16 @@ async fn the_agent_says_every_message_its_guide_explains() -> TestResult {
         timed_out: true,
         ..SandboxCapture::default()
     };
-    for captured in [no_answer, killed] {
-        said.extend(told(&usual, read, "ceph", limit, captured).error);
+    let limit = Duration::from_secs(30);
+    for (tier, captured) in [(read, no_answer), (read, killed.clone()), (change, killed)] {
+        said.extend(told(&usual, tier, "ceph", limit, captured).error);
     }
     let cluster = Cluster::new()?;
     let read_only = cluster.told_with("ceph osd set noout", &[]).await?;
     said.extend(read_only.error_message);
-    for quoted in quoted {
-        let is_said = said.iter().any(|text| holds(text, quoted));
-        assert!(is_said, "the agent never says {quoted:?}");
+    for quote in quoted {
+        let is_said = said.iter().any(|text| is_quoted_from(&quote, text));
+        assert!(is_said, "the agent never says {quote:?}");
     }
     Ok(())
 }

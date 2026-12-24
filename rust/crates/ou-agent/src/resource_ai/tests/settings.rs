@@ -183,6 +183,42 @@ fn an_openstack_agent_that_names_no_fix_mode_says_that_fixes_are_off() {
     assert_eq!(settings["fixes"], "RequireApproval");
 }
 
+/// What else is warned about, and when, is in `govc_ai::failures`.
+#[tokio::test]
+async fn a_vmware_agent_warns_in_its_log_as_it_starts() -> TestResult {
+    let logs = LogCapture::start()?;
+    let (base, one_uptime) = start_loop_fake(false).await?;
+    let env = EnvSource::from_pairs([
+        ("ONEUPTIME_URL", base.as_str()),
+        KEY,
+        serves(AiResourceType::VMwareVCenter),
+        ("VMWARE_VCENTER_NAME", "vcenter-prod"),
+        ("VCENTER_ENDPOINT", "https://admin:secret@10.0.0.5"),
+        ("VCENTER_USERNAME", "reader@vsphere.local"),
+        ("VCENTER_PASSWORD", "read-pass"),
+        ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+        ("ONEUPTIME_AI_PROTECTED_TARGETS", "/DC/vm/*"),
+    ]);
+    let config = ResourceAiConfig::from_env(&env, None);
+    let (stop, stopped) = watch::channel(false);
+    let ctx = loop_ctx(env)?;
+    let agent = tokio::spawn(run_resource_ai_loop("resource-ai", config, ctx, stopped));
+    wait_until(|| !one_uptime.lock().register_bodies.is_empty()).await?;
+    stop.send(true)?;
+    agent.await??;
+
+    let text = logs.text()?;
+    for said in [
+        "VCENTER_ENDPOINT contains a user name or password.",
+        "VCENTER_ENDPOINT reaches vCenter by its IP address (10.0.0.5)",
+        "ONEUPTIME_AI_PROTECTED_TARGETS entry \"/DC/vm/*\" is read by the object's own name",
+    ] {
+        assert_eq!(text.matches(said).count(), 1, "{said}: {text}");
+    }
+    assert!(!text.contains("secret"), "{text}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_agent_with_a_setting_missing_stays_up_and_sends_nothing() -> TestResult {
     let logs = LogCapture::start()?;

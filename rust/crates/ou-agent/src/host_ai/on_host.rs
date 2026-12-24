@@ -6,7 +6,7 @@
 //! What the agent sees of its host is here too: the kernel, systemd, and the hostname, which is
 //! the name it registers under when its settings give none.
 
-use super::HostProcess;
+use super::{failures, HostProcess};
 use crate::health::HealthState;
 use crate::posture::{shown_limit, RawProbe};
 use crate::resource_ai::{
@@ -65,6 +65,9 @@ const LOOK_COMMAND_LIMIT: Duration = Duration::from_secs(4);
 /// shows 256 characters in all.
 const QUOTED_IN_A_RESULT: usize = 160;
 const QUOTED_ON_THE_PAGE: usize = 80;
+
+/// What the log and `/status` say while the agent does not know which host it serves.
+const NAME_UNKNOWN: &str = "HOST_NAME is not set, and the agent could not read this host's name itself. Set it (or ONEUPTIME_AI_AGENT_RESOURCE_NAME) to the name the host's collector reports.";
 
 /// What the log said last of the host's name: a look a minute says the same thing once.
 static LAST_NAME_NOTE: Mutex<String> = Mutex::new(String::new());
@@ -172,7 +175,8 @@ impl HostPrograms {
         spawn_sandbox::capture(&request, |_| host_command_environment()).await
     }
 
-    /// Runs a command that the guard allowed, on the host.
+    /// Runs a command that the guard allowed, on the host. When it fails and there is something
+    /// to add to the program's own words, the error says it.
     pub(crate) async fn run(&self, guarded: &GuardedCommand) -> ResourceCommandExecutionResult {
         let program = guarded.program.as_str();
         let timeout = Duration::from_millis(guarded.timeout_in_ms.clamp(1_000, 300_000));
@@ -180,7 +184,16 @@ impl HostPrograms {
         if let Some(problem) = self.entry_problem(program, &captured, QUOTED_IN_A_RESULT) {
             return never_ran(format!("{problem}; the command never ran."));
         }
-        exec_result_from_capture(AiResourceType::Host, program, program, timeout, captured)
+        let is_out_of_time = captured.timed_out;
+        let advice = failures::advice(guarded, &captured);
+        let mut result =
+            exec_result_from_capture(AiResourceType::Host, program, program, timeout, captured);
+        if is_out_of_time {
+            let has_printed = result.has_printed();
+            result.error = Some(failures::describe_time_limit(guarded, timeout, has_printed));
+            return result;
+        }
+        result.with_advice(advice)
     }
 
     /// Why `program` never started on the host: `nsenter` is not here, could not enter the host
@@ -524,8 +537,8 @@ pub(crate) async fn await_hostname(
     health: &HealthState,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Option<String> {
-    let unknown = "HOST_NAME is not set, and the agent could not read this host's name itself. Set it (or ONEUPTIME_AI_AGENT_RESOURCE_NAME) to the name the host's collector reports.";
-    let (hostname, _) = await_identity(unknown, health, shutdown, || read_hostname(host)).await?;
+    let asked = await_identity(NAME_UNKNOWN, health, shutdown, || read_hostname(host));
+    let (hostname, _) = asked.await?;
     info!("HOST_NAME is not set; serving the host \"{hostname}\", which is this host's hostname.");
     Some(hostname)
 }

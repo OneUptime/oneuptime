@@ -412,15 +412,24 @@ pub struct KubectlExecutor {
     pub spawn_path: String,
 }
 
+/// A job that every gate let through.
+struct AllowedJob<'a> {
+    args: Vec<String>,
+    /// Whether it asks for a change of the cluster.
+    is_change: bool,
+    /// The in-cluster API server, which is set.
+    api_server: &'a (String, String),
+}
+
 impl KubectlExecutor {
     /// Validates every gate (`KubectlArgvGuard`, `KubectlPolicy`, origin/writes,
     /// `KubectlWriteScope`, cluster identifier, and mounted ServiceAccount) before execution.
     pub fn validate_job(&self, job: &ClaimedK8sJob) -> Result<Vec<String>, String> {
-        self.checked_job(job).map(|(args, _)| args)
+        self.checked_job(job).map(|allowed| allowed.args)
     }
 
-    /// [`Self::validate_job`], also handing back the in-cluster API server it proved is set.
-    fn checked_job(&self, job: &ClaimedK8sJob) -> Result<(Vec<String>, &(String, String)), String> {
+    /// [`Self::validate_job`], with what the gates found out about the job.
+    fn checked_job(&self, job: &ClaimedK8sJob) -> Result<AllowedJob<'_>, String> {
         if let Some(refusal) = get_k8s_job_refusal(job) {
             return Err(refusal);
         }
@@ -511,7 +520,11 @@ impl KubectlExecutor {
                 "{REFUSED_PREFIX}: ServiceAccount token or CA is not mounted in this pod."
             ));
         }
-        Ok((args, api_server))
+        Ok(AllowedJob {
+            args,
+            is_change: policy.tier != KubectlCommandTier::Read,
+            api_server,
+        })
     }
 
     /// Probes `kubectl version --client -o json` to populate `posture.kubectl_version`.
@@ -543,9 +556,9 @@ impl KubectlExecutor {
     /// Runs the kubectl command of `job` once every gate has let it through.
     pub(crate) async fn execute(&self, job: &ClaimedK8sJob) -> JobReport {
         match self.checked_job(job) {
-            Ok((args, api_server)) => {
+            Ok(allowed) => {
                 let timeout = Duration::from_millis(job.timeout_ms);
-                self.run(&args, api_server, timeout).await
+                self.run(&allowed, timeout).await
             }
             Err(refusal) => JobReport::never_started(refusal),
         }
@@ -553,12 +566,8 @@ impl KubectlExecutor {
 
     /// Runs kubectl with these arguments in a private directory, which also holds the
     /// kubeconfig that names the cluster and the pod's own ServiceAccount.
-    async fn run(
-        &self,
-        args: &[String],
-        api_server: &(String, String),
-        timeout: Duration,
-    ) -> JobReport {
+    async fn run(&self, allowed: &AllowedJob<'_>, timeout: Duration) -> JobReport {
+        let args = &allowed.args;
         let request = SandboxRequest {
             binary: self.kubectl_binary.clone(),
             args: Vec::new(),
@@ -568,7 +577,7 @@ impl KubectlExecutor {
         };
         let parent = self.tmp_dir.join(JOB_DIR_PARENT_NAME);
         let captured = capture_prepared_in(&parent, &request, |paths| {
-            let kubeconfig = self.write_kubeconfig(paths, api_server)?;
+            let kubeconfig = self.write_kubeconfig(paths, allowed.api_server)?;
             let mut all = vec!["--kubeconfig".to_string(), kubeconfig.clone()];
             if !names_a_request_timeout(args) {
                 let bound = compute_request_timeout_ms(millis(timeout));
@@ -580,7 +589,7 @@ impl KubectlExecutor {
             all.extend_from_slice(args);
             Ok((all, self.command_environment(paths, kubeconfig)))
         });
-        report_of(captured.await, timeout)
+        report_of(captured.await, timeout, allowed.is_change)
     }
 
     /// The kubeconfig of one command, which only the agent's own user may read.
@@ -641,7 +650,7 @@ fn names_a_request_timeout(args: &[String]) -> bool {
 
 /// What kubectl did, as OneUptime stores it. A command that was cut off begins with "Killed (",
 /// by which OneUptime knows that it ran.
-fn report_of(captured: SandboxCapture, timeout: Duration) -> JobReport {
+fn report_of(captured: SandboxCapture, timeout: Duration, is_change: bool) -> JobReport {
     if let Some(problem) = captured.setup_error {
         return JobReport::never_started(format!(
             "Could not prepare a private directory for kubectl: {problem}"
@@ -662,10 +671,14 @@ fn report_of(captured: SandboxCapture, timeout: Duration) -> JobReport {
     );
     let error_message = if captured.timed_out {
         let has_printed = !stdout.trim().is_empty() || !stderr.trim().is_empty();
-        Some(if has_printed {
-            describe_kill(timeout, true, "kubectl")
+        let killed = describe_kill(timeout);
+        // Stopping kubectl takes nothing back of what it asked the cluster for.
+        Some(if is_change {
+            format!("{killed}. The change may already have reached the cluster, which goes on with it when kubectl is gone: read with kubectl get what the command changes before running it again.")
+        } else if has_printed {
+            killed
         } else {
-            format!("Killed (timeout {}ms): kubectl produced no output at all, so the in-cluster Kubernetes API server is probably unreachable from this agent. Check network policies that apply to the agent's pod.", timeout.as_millis())
+            format!("{killed}: kubectl produced no output at all, so the in-cluster Kubernetes API server is probably unreachable from this agent. Check network policies that apply to the agent's pod.")
         })
     } else if captured.signaled {
         Some("Killed (by a signal): kubectl did not come to its end.".to_string())
