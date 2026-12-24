@@ -564,7 +564,7 @@ Förfrågan säger `Content-Type: application/json`, men kroppen är inte ett JS
 
 ## Anteckningar om egen drift
 
-En monitor som grupperar efter ett fält i innehållet håller varje förfrågan i Valkey tills det är dess tur, eller i PostgreSQL på en server utan Valkey. På en installation med egen drift begränsar tre inställningar det. Med Docker Compose anger du dem i `config.env`; med Helm under `incomingRequests` i chartets värden, som ger app- och worker-poddarna samma:
+En monitor som grupperar efter ett fält i innehållet håller varje förfrågan i PostgreSQL tills det är dess tur. På en installation med egen drift begränsar tre inställningar det. Med Docker Compose anger du dem i `config.env`; med Helm under `incomingRequests` i chartets värden, som ger app- och worker-poddarna samma:
 
 | Inställning | Helm-värde | Standard | Intervall | Vad den begränsar |
 | --- | --- | --- | --- | --- |
@@ -572,7 +572,7 @@ En monitor som grupperar efter ett fält i innehållet håller varje förfrågan
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` till `512` | Megabyten förfrågningar en monitor låter vänta. Därutöver hoppas de äldsta väntande över. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` till `1000` | Förfrågningarna ett jobb utvärderar innan monitorns jobb köas igen, bakom varje jobb som redan väntar. |
 
-Höj de två första för avsändare som skickar i kraftigare skurar, som en kärnswitch som går ner och utlöser tusentals larm på en gång, och sänk den andra för en liten Valkey. När förfrågningar hoppas över anger kortet **Monitor-sammanfattning** vilken gräns som nåddes. Ett värde som inte är ett heltal inom sitt intervall används inte: standardvärdet används, och appen loggar ett meddelande som namnger inställningen.
+Höj de två första för avsändare som skickar i kraftigare skurar, som en kärnswitch som går ner och utlöser tusentals larm på en gång, och sänk den andra för en liten databas. När förfrågningar hoppas över anger kortet **Monitor-sammanfattning** vilken gräns som nåddes. Ett värde som inte är ett heltal inom sitt intervall används inte: standardvärdet används, och appen loggar ett meddelande som namnger inställningen.
 
 ## Nästa steg
 

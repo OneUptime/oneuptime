@@ -49,7 +49,6 @@ pub use crate::monitor_sweep::{
     SWEEP_LOCK_TTL,
 };
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
-use crate::receiving_coverage::TELEMETRY_EVALUATION_MAX_DEFERRAL_MS;
 use crate::records::{criteria_of_steps, steps_of_row, MessageKey};
 use crate::telemetry_monitor::ProbeStatusMonitorEvaluator;
 use crate::waiting_messages::{id_of_message, MessagePlace};
@@ -513,6 +512,7 @@ impl IncomingRequestPendingJob {
         secret_key_hash: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<Evaluation>, IngestError> {
+        self.pending_store.take_over_those_of(secret_key_hash).await;
         let mut evaluates_every_request: Option<bool> = None;
         let mut tried: usize = 0;
         let mut last_eval: Option<Evaluation> = None;
@@ -828,20 +828,14 @@ impl IngestJob for IncomingRequestPendingJob {
     }
 }
 
-/// Queues a job for the monitors whose requests wait in PostgreSQL with none to work through them
-/// (#17510): as the server starts, and every minute.
+/// Queues a job for the monitors whose requests wait with none to work through them (#17510): as
+/// the server starts, and every minute.
 pub async fn queue_jobs_of_left_waiting(
     store: &IncomingRequestPendingStore,
     pool: &PgPool,
     queue: &dyn MonitorIngestQueueSink,
 ) -> Result<(), String> {
-    queue_pending_jobs(&store.left_waiting(pool).await?, queue).await
-}
-
-async fn queue_pending_jobs(
-    monitors: &[String],
-    queue: &dyn MonitorIngestQueueSink,
-) -> Result<(), String> {
+    let monitors = store.left_waiting(pool).await?;
     if monitors.is_empty() {
         return Ok(());
     }
@@ -1252,7 +1246,7 @@ impl CheckHeartbeat {
             guard: &guard,
             has_renewer: self.lock_renewer.is_some(),
         };
-        self.queue_jobs_of_left_waiting(None).await;
+        self.queue_jobs_of_left_waiting().await;
         let swept = self.sweep_pages(ctx, &clock).await;
         guard.release().await;
         swept.map(|(judged, dispatched_to_queue)| SweepOutcome {
@@ -1262,26 +1256,13 @@ impl CheckHeartbeat {
         })
     }
 
-    /// Has the requests that wait without a job evaluated: those in PostgreSQL, or those the
-    /// monitors of a `page` have in Valkey.
-    async fn queue_jobs_of_left_waiting(&self, page: Option<&[SweptMonitor]>) {
+    /// Has the requests that wait without a job evaluated.
+    async fn queue_jobs_of_left_waiting(&self) {
         let (Some(store), Some(queue)) = (&self.pending_store, &self.sweep_queue) else {
             return;
         };
-        let queued = match page {
-            None => queue_jobs_of_left_waiting(store, &self.pool, queue.as_ref()).await,
-            Some(page) => {
-                let keys = page.iter().filter_map(|monitor| self.reveal_key(monitor));
-                let hashes: Vec<String> = keys
-                    .map(|key| IncomingRequestPendingStore::get_secret_key_hash(&key))
-                    .collect();
-                match store.left_waiting_in_valkey(&hashes, &self.pool).await {
-                    Ok(monitors) => queue_pending_jobs(&monitors, queue.as_ref()).await,
-                    Err(error) => Err(error),
-                }
-            }
-        };
-        if let Err(error) = queued {
+        let queued = queue_jobs_of_left_waiting(store, &self.pool, queue.as_ref());
+        if let Err(error) = queued.await {
             tracing::error!(
                 %error,
                 "Could not look for incoming requests that wait without a job. The next sweep looks again."
@@ -1335,7 +1316,6 @@ impl CheckHeartbeat {
             };
             cursor = Some(last.monitor_id);
             self.remember_keys(&page, clock).await;
-            self.queue_jobs_of_left_waiting(Some(&page)).await;
             let (page_judged, page_dispatched) = self.check_page(ctx, &page, clock).await;
             judged += page_judged;
             dispatched += page_dispatched;
@@ -1344,6 +1324,44 @@ impl CheckHeartbeat {
             }
         }
         Ok((judged, dispatched))
+    }
+
+    /// Of the monitors that seem silent, those that have no request waiting for its turn. One that
+    /// waits was received, which nothing else may say once the cache has lost the arrivals.
+    async fn without_waiting_requests(
+        &self,
+        silent: Vec<(&SweptMonitor, DueMonitor)>,
+    ) -> Vec<DueMonitor> {
+        let hashes: Vec<Option<String>> = silent
+            .iter()
+            .map(|(monitor, _)| self.reveal_key(monitor))
+            .map(|key| key.map(|key| IncomingRequestPendingStore::get_secret_key_hash(&key)))
+            .collect();
+        let waiting = match &self.pending_store {
+            Some(store) => {
+                let asked: Vec<String> = hashes.iter().flatten().cloned().collect();
+                store.that_wait(&asked).await
+            }
+            None => Ok(HashSet::new()),
+        };
+        let waiting = match waiting {
+            Ok(waiting) => waiting,
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    "Could not look for incoming requests that wait, so no monitor is taken for silent. The next sweep looks again."
+                );
+                return Vec::new();
+            }
+        };
+        let has_waiting =
+            |hash: &Option<String>| hash.as_ref().is_some_and(|hash| waiting.contains(hash));
+        silent
+            .into_iter()
+            .zip(hashes)
+            .filter(|(_, hash)| !has_waiting(hash))
+            .map(|((_, due), _)| due)
+            .collect()
     }
 
     /// Reveals a swept monitor's stored secret key when key secrets are configured.
@@ -1459,7 +1477,7 @@ impl CheckHeartbeat {
     /// 2. filter to monitors whose criteria check `Incoming Request`,
     /// 3. pipelined `IncomingRequestReceivedAtStore::track_batch` + `get_keeping_since`,
     /// 4. pipelined `MonitorHeartbeatState::can_skip_evaluation_batch`,
-    /// 5. arrival-store restart grace & `ReceivingCoverage` outage grace,
+    /// 5. arrival-store restart grace, `ReceivingCoverage` outage grace & requests that wait,
     /// 6. bulk-dispatch to `MonitorIngest` (or bounded concurrent inline fallback).
     async fn check_page(
         &self,
@@ -1524,10 +1542,6 @@ impl CheckHeartbeat {
             Some(store) => store.get_keeping_since(checked_at).await,
             None => None,
         };
-        let has_lost_requests = self
-            .received_at_store
-            .as_ref()
-            .is_some_and(IncomingRequestReceivedAtStore::is_lost_with_waiting_requests);
 
         let candidates: Vec<(&SweptMonitor, Value, DateTime<Utc>)> = eligible
             .into_iter()
@@ -1567,7 +1581,7 @@ impl CheckHeartbeat {
 
         // 5. Filter out skippable, arrival-store grace, and receiving-outage grace monitors.
         let mut silence_cutoffs: HashMap<i64, DateTime<Utc>> = HashMap::new();
-        let mut due: Vec<DueMonitor> = Vec::new();
+        let mut silent: Vec<(&SweptMonitor, DueMonitor)> = Vec::new();
 
         for (monitor, request, effective_received_at) in candidates {
             if skippable_ids.contains(&monitor.monitor_id) {
@@ -1582,7 +1596,6 @@ impl CheckHeartbeat {
                 effective_received_at,
                 checked_at,
                 keeping_since,
-                has_lost_requests,
             ) {
                 tracing::debug!(
                     "Incoming request monitor {}: a request of it from before the arrival store kept arrivals may not be known. Skipping.",
@@ -1614,12 +1627,14 @@ impl CheckHeartbeat {
                     continue;
                 }
             }
-            due.push(DueMonitor {
+            let due = DueMonitor {
                 monitor_id: monitor.monitor_id,
                 project_id: monitor.project_id,
                 check: request,
-            });
+            };
+            silent.push((monitor, due));
         }
+        let due = self.without_waiting_requests(silent).await;
 
         if due.is_empty() || !clock.is_acquired() {
             return (0, 0);
@@ -1653,16 +1668,11 @@ pub fn is_within_arrival_store_grace(
     received_at: DateTime<Utc>,
     checked_at: DateTime<Utc>,
     keeping_since: Option<DateTime<Utc>>,
-    has_lost_requests: bool,
 ) -> bool {
-    let Some(keeping_since) = keeping_since.filter(|since| received_at < *since) else {
+    if keeping_since.is_none_or(|since| received_at >= since) {
         return false;
-    };
-    let window_ms = shortest_heartbeat_window_minutes(monitor_steps).saturating_mul(60_000);
-    if has_lost_requests {
-        let grace_ms = window_ms.min(TELEMETRY_EVALUATION_MAX_DEFERRAL_MS);
-        return checked_at.timestamp_millis() - keeping_since.timestamp_millis() < grace_ms;
     }
+    let window_ms = shortest_heartbeat_window_minutes(monitor_steps).saturating_mul(60_000);
     // Only the arrivals since the last one that was written to the monitor are not known.
     let written_every_secs =
         MonitorHeartbeatState::get_incoming_request_write_every_seconds(monitor_steps);
