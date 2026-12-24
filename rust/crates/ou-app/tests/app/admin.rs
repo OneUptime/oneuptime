@@ -31,6 +31,7 @@ fn user(id: &str, master_admin: bool, blocked: bool) -> UserRecord {
         name: "Someone".to_string(),
         timezone: None,
         clock_format: None,
+        language: None,
         profile_pic_id: None,
         password_hash: String::new(),
         password_salt: None,
