@@ -1146,6 +1146,22 @@ impl OnCallStore for PgOnCallStore {
             .await
     }
 
+    async fn is_triggered_record_taken(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+        goes_on_until_answered: bool,
+    ) -> Result<bool, DomainError> {
+        self.is_triggered_record_taken_impl(
+            project_id,
+            record_kind,
+            record_id,
+            goes_on_until_answered,
+        )
+        .await
+    }
+
     async fn start_ack_timeout_on_page_acknowledged(
         &self,
         execution_log_id: &str,

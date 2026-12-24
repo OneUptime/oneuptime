@@ -38,8 +38,8 @@ pub(super) async fn is_project_member(
     .await
 }
 
-/// Why a page is over whose record of `kind` is in `lifecycle`: "incident is already resolved",
-/// "this page is already acknowledged". None while the record calls for it.
+/// Why a page is over whose record of `kind` is in `lifecycle`: "incident is resolved", "this
+/// page is acknowledged". None while the record calls for it.
 pub(super) fn why_over(
     ctx: &PendingLogCtx,
     kind: PendingRecordKind,
@@ -47,15 +47,13 @@ pub(super) fn why_over(
 ) -> Option<String> {
     let noun = kind.noun();
     let goes_on_until_answered = ctx.ends_only_by_answer();
-    let is_run_acknowledged = ctx.run_acknowledged_at.is_some();
+    let is_answered = goes_on_until_answered && ctx.run_acknowledged_at.is_some();
     match lifecycle {
         RecordLifecycleState::Deleted => Some(format!("{noun} is deleted")),
-        RecordLifecycleState::Resolved => Some(format!("{noun} is already resolved")),
-        RecordLifecycleState::Acknowledged if !goes_on_until_answered || is_run_acknowledged => {
-            Some(format!("{noun} is already acknowledged"))
-        }
-        RecordLifecycleState::Open if goes_on_until_answered && is_run_acknowledged => {
-            Some("this page is already acknowledged".to_owned())
+        _ if is_answered => Some(answered_reason(ctx.page_again_number).to_string()),
+        RecordLifecycleState::Resolved => Some(format!("{noun} is resolved")),
+        RecordLifecycleState::Acknowledged if !goes_on_until_answered => {
+            Some(format!("{noun} is acknowledged"))
         }
         RecordLifecycleState::Acknowledged | RecordLifecycleState::Open => None,
     }
@@ -77,8 +75,7 @@ async fn resolve_active_record(
     let Some(reason) = why_over(ctx, record_kind, lifecycle) else {
         return Ok(Some((record_kind, record_id)));
     };
-    let ending = format!("Execution completed because {reason}.");
-    complete_pending_log(deps, ctx, &ending, report).await?;
+    complete_pending_log(deps, ctx, &page_ended_message(&reason), report).await?;
     Ok(None)
 }
 

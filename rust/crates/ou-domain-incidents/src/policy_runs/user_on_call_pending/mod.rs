@@ -20,6 +20,9 @@ use crate::live_notifications::{
 use crate::policy_runs::execute_pending::{
     record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
+use crate::policy_runs::page_endings::{
+    answered_reason, ends_only_by_answer, page_ended_message, RunOrigin,
+};
 use crate::policy_runs::rounds::{work_on, Round};
 use crate::state::{DispatchPageOutcome, DomainError, WhyNotSent};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -731,9 +734,12 @@ impl PendingLogCtx {
     }
 
     fn ends_only_by_answer(&self) -> bool {
-        self.page_again_number > 0
-            || self.is_observer_page
-            || (self.triggered_by_user_id.is_some() && self.triggered_by_workflow_id.is_none())
+        ends_only_by_answer(RunOrigin {
+            page_again_number: self.page_again_number,
+            is_observer_page: self.is_observer_page,
+            is_started_by_person: self.triggered_by_user_id.is_some(),
+            is_started_by_workflow: self.triggered_by_workflow_id.is_some(),
+        })
     }
 
     fn to_loaded_page_row(&self) -> LoadedPageRow {

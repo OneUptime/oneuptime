@@ -11,6 +11,8 @@
 //!   `PageAgainClaim` entries, atomically claims expired acknowledgement timeouts, and creates
 //!   and dispatches page-again runs (re-paging the acknowledger and current on-call responders).
 //!   `acknowledgement_clocks` starts those timeouts.
+//! - `page_endings`: which runs and pages an acknowledged record ends, and which only an
+//!   answer does.
 //! - [`stuck`]: `TimeoutStuckExecutions`, which hands a run whose start never finished to its
 //!   escalation, and ends a direct page or a test page that never started.
 //! - [`run_message`]: `OnCallPolicyRunMessage.refresh` and [`OnCallWorkspaceMessaging`], a real
@@ -35,6 +37,7 @@ pub mod handoff_posts;
 pub mod in_flight;
 pub mod jobs;
 pub mod page_again;
+pub(crate) mod page_endings;
 mod rounds;
 pub mod run_message;
 pub mod run_starter;
