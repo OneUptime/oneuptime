@@ -1,6 +1,7 @@
 //! Paginated queries, relation loading, counting, and write-target reads.
 
 use super::*;
+use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{
     id_query, CountBy, DeleteBy, FindBy, HookContext, ModelHooks, OnFind, UpdateBy,
@@ -191,7 +192,24 @@ impl PgService {
         // And the related records' columns their own read keeps from the caller.
         self.withhold_related_columns(table, select, props, &mut rows)
             .await?;
+        // And the files of theirs that the caller may not see.
+        self.keep_readable_files(table, select, props, &mut rows)
+            .await?;
         Ok((rows, plan))
+    }
+
+    /// [`file_references::keep_readable_files`], which reads whose the files are as OneUptime:
+    /// a read within a read.
+    fn keep_readable_files<'a>(
+        &'a self,
+        table: &'static PgTableDescriptor,
+        select: Option<&'a Map<String, Value>>,
+        props: &'a InteractionProps,
+        rows: &'a mut [PgRow],
+    ) -> Pin<Box<dyn Future<Output = Result<(), DbError>> + Send + 'a>> {
+        Box::pin(file_references::keep_readable_files(
+            self, table, select, props, rows,
+        ))
     }
 
     /// The rows `branches` reach, a page of them, with the related records `raw_select`
