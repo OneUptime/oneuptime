@@ -8,6 +8,7 @@ mod ai_access;
 mod ai_access_org;
 mod ai_access_status;
 mod ai_access_types;
+mod ai_agent_reset;
 mod ai_logs_insights;
 mod appliance_link;
 mod cloud;
