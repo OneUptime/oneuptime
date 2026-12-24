@@ -59,6 +59,7 @@ use ou_ingest::auth::{
     TelemetryState,
 };
 use ou_ingest::compatible;
+use ou_ingest::kubernetes_cost::KubernetesCostTable;
 use ou_ingest::monitor_ingest::{self, MonitorIngestState};
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
 use ou_ingest::pushed_alerts::{
@@ -1132,6 +1133,10 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     .with_data_pipeline_first_seen(Arc::new(DataPipelineOwnerRules::new(
         context.database.service(),
     )))
+    .with_kubernetes_costs(KubernetesCostTable::new(
+        &context.datastores.clickhouse,
+        ou_cache::redis_semaphore::Semaphore::from_backend(context.datastores.cache.as_deref()),
+    ))
     .with_pushed_connection_alerts(pushed_connection_alerts(context))
     .with_threat_stamps(Arc::new(ProjectThreatStamps {
         clickhouse: context.datastores.clickhouse.clone(),

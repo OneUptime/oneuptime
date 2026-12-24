@@ -965,57 +965,27 @@ pub(super) async fn kubernetes_cost_ingest(
         return Ok((StatusCode::OK, Json(json!({}))).into_response());
     }
 
-    let now = Utc::now();
-    let cluster_id =
-        resolve_kubernetes_cluster_id(state.pg_pool.as_ref(), &policy.project_id, cluster_name)
-            .await;
-    // Kept as long as the cluster keeps telemetry, else its project, from the start of each
-    // window (`KubernetesCostIngestService`).
-    let project = match state.otlp_service.as_deref() {
-        Some(otlp) => {
-            otlp.pipeline_config
-                .get_project_config(&policy.project_id, BudgetSignal::Metrics)
-                .await
+    let (cluster_name, report) = (cluster_name.to_string(), obj.clone());
+    // To its end, also when its agent stops waiting: rows stored without their metrics would stay
+    // without them.
+    let stored = tokio::spawn(async move {
+        store_report(&state, &policy.project_id, &cluster_name, &report).await
+    });
+    match stored.await {
+        Ok(Ok(())) => Ok((StatusCode::OK, Json(json!({}))).into_response()),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "a cluster's costs were not stored");
+            Err(json_refusal_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The costs could not be stored now. Send them again.",
+                5,
+            ))
         }
-        None => ProjectPipelineConfig::default(),
-    };
-    let retention = kubernetes_cost_retention(
-        state.pg_pool.as_ref(),
-        &policy.project_id,
-        &cluster_id,
-        &project,
-    )
-    .await;
-    let (cost_rows, metrics_req) = build_kubernetes_cost_rows_and_metrics(
-        &policy.project_id,
-        &cluster_id,
-        cluster_name,
-        obj,
-        allocations,
-        now,
-        retention.allocation_days,
-    );
-
-    write_rows_http(
-        state.ingest_buffer.as_ref(),
-        "KubernetesCostAllocationV1",
-        &cost_rows,
-    )
-    .await?;
-    if !metrics_req.resource_metrics.is_empty() {
-        // Reserved `oneuptime.kubernetes.cost.*` series, generated here: kept as long as the
-        // cluster's other metrics.
-        ingest_reserved_metrics_kept_from_their_time(
-            state.ingest_buffer.as_ref(),
-            &policy.project_id,
-            &metrics_req,
-            retention.metrics_days,
-        )
-        .await
-        .map_err(map_wire_codec_error)?;
+        Err(error) => {
+            tracing::error!(%error, "a report of a cluster's costs was cut short");
+            Err(unexplained_refusal_response(None))
+        }
     }
-
-    Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
 /// A Fivetran delivery (`verifyFivetranDelivery`): its body is read only to check the signature

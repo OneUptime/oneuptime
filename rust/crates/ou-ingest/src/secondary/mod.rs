@@ -40,15 +40,14 @@ pub(super) use crate::dbt::{
 };
 pub(super) use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 pub(super) use crate::host_collector;
+pub(super) use crate::kubernetes_cost::store_report;
 pub(super) use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
-    ingest_otlp_metrics_raw, ingest_otlp_profiles, ingest_reserved_metrics_kept_from_their_time,
-    kv_str, materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json, service_name_header,
-    OverBudget,
+    ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
+    materialize_otlp_metrics_to_json, service_name_header, OverBudget,
 };
 pub(super) use crate::secondary_decoders::{
-    build_kubernetes_cost_rows_and_metrics, cloudwatch_log_event_to_otlp, decode_pyroscope_profile,
-    decompress_pyroscope_if_needed, kubernetes_cost_retention, resolve_kubernetes_cluster_id,
+    cloudwatch_log_event_to_otlp, decode_pyroscope_profile, decompress_pyroscope_if_needed,
     unpack_pyroscope_upload, wrap_scope_logs, PyroscopeDecodeError, PyroscopeDecodeInput,
     MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
     PYROSCOPE_TOO_LARGE_MESSAGE,
@@ -123,7 +122,6 @@ pub(super) use ou_telemetry::otlp_codec::{
     ScopeLogs, ScopeMetrics,
 };
 pub(super) use ou_telemetry::otlp_http::OtlpIngestService;
-pub(super) use ou_telemetry::otlp_http::ProjectPipelineConfig;
 pub(super) use ou_telemetry::service_resolution::{
     resolve_telemetry_retention_days, TelemetryPillar, SERVICE_ENTITY_TYPE,
 };

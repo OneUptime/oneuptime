@@ -3,6 +3,7 @@
 use super::*;
 use crate::aws_firehose_metrics::StreamedSeriesMemory;
 use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
+use crate::kubernetes_cost::KubernetesCostTable;
 use crate::secondary_stores::{
     CacheDedupStore, DedupClaimOutcome, DedupNamespace, DedupStore, PgSecondaryFeedStore,
     SecondaryFeedStore,
@@ -724,6 +725,9 @@ pub struct TelemetryState {
     /// The project's threat intelligence, which marks the security events that name one of its
     /// indicators. `None` marks none.
     pub threat_stamps: Option<Arc<dyn crate::secondary::ThreatStamps>>,
+    /// The table of Kubernetes costs, looked at before a cluster's report is added to it. `None`
+    /// adds each report as it comes.
+    pub kubernetes_costs: Option<KubernetesCostTable>,
     /// Per-process memory of each connection's resources' fewest streamed AWS dimensions
     /// (`StreamedSeriesMemory`, 1h TTL, 20,000 entries).
     pub aws_stream_series_memory: Arc<Mutex<StreamedSeriesMemory>>,
@@ -790,6 +794,7 @@ impl TelemetryState {
             writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
             pushed_alerts: None,
             threat_stamps: None,
+            kubernetes_costs: None,
             aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
             stream_readings: Arc::new(LocalCacheBackend::new(1_000)),
         };
@@ -835,6 +840,7 @@ impl TelemetryState {
             writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
             pushed_alerts: None,
             threat_stamps: None,
+            kubernetes_costs: None,
             aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
             stream_readings,
         }
@@ -886,6 +892,13 @@ impl TelemetryState {
     /// on compatible and secondary ingest surfaces.
     pub fn with_budget_gate(mut self, gate: Arc<dyn IngestionBudgetGate>) -> Self {
         self.budget_gate = Some(gate);
+        self
+    }
+
+    /// Counts each window of a cluster's costs once, by what `table` holds of it.
+    #[must_use]
+    pub fn with_kubernetes_costs(mut self, table: KubernetesCostTable) -> Self {
+        self.kubernetes_costs = Some(table);
         self
     }
 
