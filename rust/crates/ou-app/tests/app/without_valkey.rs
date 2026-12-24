@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use axum::Router;
 use chrono::Utc;
 use ou_admin::delivery_ledger::ON_CALL_PAGES_FAILING_MIN_COUNT;
 use ou_admin::process_registry::{
@@ -40,6 +41,7 @@ use crate::support::{
 
 const ENCRYPTION_SECRET: &str = concat!("without-valkey-", "encryption-0123456789");
 const CLUSTER_KEY: &str = concat!("without-valkey-", "cluster-0123456789");
+const REGISTER_PROBE_KEY: &str = concat!("without-valkey-", "probes-0123456789");
 
 /// A project with two Incoming Request monitors, which open an incident when a request says that
 /// something is down: the key of each.
@@ -112,6 +114,7 @@ async fn server(services: &Services, clickhouse: &str, role: &str) -> TestResult
         ("CLICKHOUSE_DATABASE", clickhouse),
         ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
         ("ONEUPTIME_SECRET", CLUSTER_KEY),
+        ("REGISTER_PROBE_KEY", REGISTER_PROBE_KEY),
         ("VALKEY_HOST", ""),
     ];
     let server = composition(services, &settings).await?;
@@ -306,6 +309,31 @@ async fn everything_fails(server: &Composition) -> TestResult {
     Ok(())
 }
 
+/// What Health answers once it finds each of `findings`, which are written as they happen.
+async fn health_that_finds(routes: &Router, cookie: &str, findings: &[&str]) -> TestResult<Value> {
+    let started = Instant::now();
+    loop {
+        let health = get(routes, "/api/admin/health", &[("cookie", cookie)]).await?;
+        assert_eq!(health.status, StatusCode::OK, "{}", health.body);
+        let health = health.json()?;
+        let found: Vec<&str> = health["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|finding| finding["id"].as_str())
+            .collect();
+        let missing: Vec<&&str> = findings
+            .iter()
+            .filter(|id| !found.iter().any(|found| found.starts_with(**id)))
+            .collect();
+        if missing.is_empty() {
+            return Ok(health);
+        }
+        assert!(started.elapsed() < LIMIT, "{missing:?} not in {found:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// What goes wrong on a server without Valkey is in Health, and so is that the servers before it
 /// could not start (#17579).
 #[test]
@@ -334,35 +362,16 @@ fn health_says_what_goes_wrong_on_a_server_without_valkey() -> TestResult {
         let (routes, _) = server.mount().await?;
         everything_fails(&server).await?;
         let cookie = master_admin_cookie(pool, env).await?;
-        let started = Instant::now();
-        loop {
-            let health = get(&routes, "/api/admin/health", &[("cookie", &cookie)]).await?;
-            assert_eq!(health.status, StatusCode::OK, "{}", health.body);
-            let health = health.json()?;
-            let found: Vec<&str> = health["findings"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|finding| finding["id"].as_str())
-                .collect();
-            let missing: Vec<&str> = [
-                "on-call-pages-failing",
-                "process-restarting-",
-                "postgres-disk",
-                "clickhouse-inserts-refused-243",
-                "clickhouse-insert-backpressure",
-                "telemetry-refused-buffer",
-                "realtime-connection-errors",
-            ]
-            .into_iter()
-            .filter(|id| !found.iter().any(|found| found.starts_with(id)))
-            .collect();
-            if missing.is_empty() {
-                break;
-            }
-            assert!(started.elapsed() < LIMIT, "{missing:?} not in {found:?}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let findings = [
+            "on-call-pages-failing",
+            "process-restarting-",
+            "postgres-disk",
+            "clickhouse-inserts-refused-243",
+            "clickhouse-insert-backpressure",
+            "telemetry-refused-buffer",
+            "realtime-connection-errors",
+        ];
+        health_that_finds(&routes, &cookie, &findings).await?;
         server.gate.begin_shutdown();
         server.drain_background_tasks(Duration::from_secs(5)).await;
         Ok(())
@@ -409,6 +418,70 @@ fn health_checks_no_valkey_on_a_server_without_one() -> TestResult {
         assert!(!datastores.contains("Valkey"), "{datastores}");
         assert_eq!(processes["valkey"], json!({ "configured": false }));
         assert_eq!(logs["redis"]["configured"], false);
+        server.gate.begin_shutdown();
+        server.drain_background_tasks(Duration::from_secs(5)).await;
+        Ok(())
+    })
+}
+
+/// What a probe says of itself as it checks in is in Health and on its page, and no check of
+/// Health waits for a Valkey (#17581).
+#[test]
+fn what_a_probe_says_of_itself_is_known_without_valkey() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let server = server(&services, "default", "all").await?;
+        ou_app::record_this_process();
+        let (routes, _) = server.mount().await?;
+        let key = Uuid::new_v4().to_string();
+        let registration = json!({
+            "registerProbeKey": REGISTER_PROBE_KEY,
+            "probeKey": key,
+            "probeName": "Probe 1",
+        });
+        let registered = post_json(&routes, "/probe-ingest/register", &registration, &[]).await?;
+        let registered = registered.json()?;
+        let probe = registered["_id"].as_str().ok_or("no probe")?;
+        let check_in = json!({
+            "probeId": probe,
+            "probeKey": key,
+            "diagnostics": {
+                "instanceId": "copy-1",
+                "hostname": "probe-1",
+                "icmpCapable": false,
+                "icmpError": "ping is not allowed in this container",
+            },
+            "recentProblems": {
+                "instanceId": "copy-1",
+                "hostname": "probe-1",
+                "lines": [{
+                    "time": Utc::now().to_rfc3339(),
+                    "level": "ERROR",
+                    "message": "OneUptime did not answer",
+                }],
+            },
+        });
+        let alive = post_json(&routes, "/probe-ingest/alive", &check_in, &[]).await?;
+        assert_eq!(alive.status, StatusCode::OK, "{}", alive.body);
+
+        let cookie = master_admin_cookie(&server.datastores.postgres, &server.env).await?;
+        let cannot_ping = format!("probe-icmp-unavailable-{probe}");
+        let health = health_that_finds(&routes, &cookie, &[&cannot_ping]).await?;
+        let unchecked = health["unchecked"].to_string();
+        assert!(!unchecked.contains("Valkey"), "{unchecked}");
+        let page = format!("/api/probe/{probe}/global-recent-problems");
+        let started = Instant::now();
+        loop {
+            let problems = get(&routes, &page, &[("cookie", &cookie)]).await?;
+            assert_eq!(problems.status, StatusCode::OK, "{}", problems.body);
+            if problems.body.contains("OneUptime did not answer") {
+                break;
+            }
+            assert!(started.elapsed() < LIMIT, "{}", problems.body);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         server.gate.begin_shutdown();
         server.drain_background_tasks(Duration::from_secs(5)).await;
         Ok(())

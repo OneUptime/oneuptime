@@ -9,8 +9,7 @@
 
 use crate::state::ProbeRecord;
 use chrono::{DateTime, Utc};
-use fred::interfaces::LuaInterface;
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, CacheStructures};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -44,51 +43,14 @@ const MAX_POLLS_AT_ONCE_PER_COPY: u64 = 250;
 const POLLS_AT_ONCE_STEP: u64 = 5;
 const MAX_SHORTFALL_MULTIPLIER: f64 = 100.0;
 
-const HGETALL_LUA: &str = "return redis.call('HGETALL', KEYS[1])";
-
-/// Reads all field->value pairs of a Redis HASH key (`HGETALL`) when `cache`
-/// is Valkey ([`CacheBackend::as_valkey`]: the server's shared cache, where
-/// the probe ingest and Node write those hashes), or else a JSON object
-/// stored under `key` in `cache` (single-node / tests).
+/// Every field of the hash at `key` with its value, or `None` when the cache does not answer.
 pub async fn read_hash_all(
     cache: Option<&Arc<dyn CacheBackend>>,
     key: &str,
 ) -> Option<HashMap<String, String>> {
-    let cache = cache?;
-    if let Some(vk) = cache.as_valkey() {
-        let client = vk.client();
-        let fut = client.eval::<Vec<String>, _, _, _>(
-            HGETALL_LUA,
-            vec![key.to_string()],
-            Vec::<String>::new(),
-        );
-        if let Ok(Ok(flat)) = tokio::time::timeout(VALKEY_READ_TIMEOUT, fut).await {
-            let mut map = HashMap::with_capacity(flat.len() / 2);
-            let mut iter = flat.into_iter();
-            while let (Some(field), Some(val)) = (iter.next(), iter.next()) {
-                map.insert(field, val);
-            }
-            return Some(map);
-        }
-        return None;
-    }
-
-    let raw = match tokio::time::timeout(VALKEY_READ_TIMEOUT, cache.get(key)).await {
-        Ok(Ok(Some(v))) => v,
-        Ok(Ok(None)) => return Some(HashMap::new()),
-        _ => return None,
-    };
-    let parsed: Value = serde_json::from_str(&raw).ok()?;
-    let obj = parsed.as_object()?;
-    let mut map = HashMap::with_capacity(obj.len());
-    for (k, v) in obj {
-        let s = match v {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        };
-        map.insert(k.clone(), s);
-    }
-    Some(map)
+    let read = cache?.hash_entries(key);
+    let entries = tokio::time::timeout(VALKEY_READ_TIMEOUT, read).await;
+    entries.ok()?.ok()
 }
 
 /// Reads a plain string key from `cache` (Valkey, or in-process) with a 250ms timeout.
@@ -604,7 +566,17 @@ pub fn sanitize_snmp_trap_receiver(raw: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_cache::LocalCacheBackend;
+    use ou_cache::{CacheError, LocalCacheBackend};
+
+    /// Keeps `fields` as the hash at `key`.
+    async fn keep(cache: &LocalCacheBackend, key: &str, fields: Value) -> Result<(), CacheError> {
+        let ttl = Duration::from_secs(60);
+        for (field, value) in fields.as_object().into_iter().flatten() {
+            let value = value.as_str().unwrap_or_default();
+            cache.hash_set_with_expiry(key, field, value, ttl).await?;
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn probe_valkey_readers_and_capacity_verdicts_work_across_all_branches(
@@ -638,13 +610,9 @@ mod tests {
             "dispatchLagSeconds": 1,
             "monitorTestWaitSeconds": 1
         });
-        mem.set(
-            PROBE_SCHEDULING_METRICS_KEY,
-            json!({ "r1": fresh_view.to_string(), "r2": stale_view.to_string(), "bad": "{" })
-                .to_string(),
-            ttl,
-        )
-        .await?;
+        let views =
+            json!({ "r1": fresh_view.to_string(), "r2": stale_view.to_string(), "bad": "{" });
+        keep(&mem, PROBE_SCHEDULING_METRICS_KEY, views).await?;
         let (known, refused_since) = read_probe_work_status(Some(&cache), now_ms).await;
         assert!(known);
         assert_eq!(
@@ -673,16 +641,15 @@ mod tests {
         assert!(read_probe_key_refusal(Some(&cache), "bad").await.is_none());
 
         // 3. Recent problems: fresh vs stale, sorted by receivedAt DESC, hostname ASC
-        mem.set(
+        keep(
+            &mem,
             &format!("{PROBE_RECENT_PROBLEMS_PREFIX}{pid}"),
             json!({
                 "i1": json!({"receivedAt": iso_from_ms(now_ms - 10_000), "hostname": "b-host"}).to_string(),
                 "i2": json!({"receivedAt": iso_from_ms(now_ms - 10_000), "hostname": "a-host"}).to_string(),
                 "i3": json!({"receivedAt": iso_from_ms(now_ms - 90_000_000), "hostname": "old"}).to_string(),
                 "i4": "not-json"
-            })
-            .to_string(),
-            ttl,
+            }),
         )
         .await?;
         let probs = read_probe_recent_problems(Some(&cache), pid, now_ms).await;
@@ -691,7 +658,8 @@ mod tests {
         assert_eq!(probs[1]["hostname"], "b-host");
 
         // 4. Self-checks + disagreement (>80% failures across >=10 monitors)
-        mem.set(
+        keep(
+            &mem,
             &format!("{PROBE_REPLICA_DIAGNOSTICS_PREFIX}{pid}"),
             json!({
                 "rep-1": json!({
@@ -708,9 +676,7 @@ mod tests {
                     "devicePollSaturated": true
                 }).to_string(),
                 "rep-stale": json!({"receivedAt": iso_from_ms(now_ms - 400_000), "hostname": "stale"}).to_string()
-            })
-            .to_string(),
-            ttl,
+            }),
         )
         .await?;
         let cur_min = now_ms / 60_000;
@@ -720,12 +686,8 @@ mod tests {
         for idx in 0..12 {
             agree.insert(format!("m:mon-{idx}"), json!("1"));
         }
-        mem.set(
-            &format!("{PROBE_AGREEMENT_PREFIX}{pid}:{cur_min}"),
-            Value::Object(agree).to_string(),
-            ttl,
-        )
-        .await?;
+        let agreement = format!("{PROBE_AGREEMENT_PREFIX}{pid}:{cur_min}");
+        keep(&mem, &agreement, Value::Object(agree)).await?;
         let checks = read_probe_self_checks(Some(&cache), pid, now_ms).await;
         assert_eq!(checks["replicas"].as_array().map(Vec::len), Some(1));
         assert_eq!(checks["disagreement"]["failedPercent"], 90);
@@ -753,8 +715,7 @@ mod tests {
             "Unknown"
         );
         // Clear refusal so capacity evaluates
-        mem.set(PROBE_SCHEDULING_METRICS_KEY, "{}".to_string(), ttl)
-            .await?;
+        mem.delete(PROBE_SCHEDULING_METRICS_KEY).await?;
         for off in 1..=5 {
             mem.set(
                 &format!("{PROBE_DEVICE_POLLS_CLAIMED_PREFIX}{pid}:{}", cur_min - off),
@@ -775,12 +736,8 @@ mod tests {
         assert_eq!(catching["verdict"], "CatchingUp");
 
         // Unsaturated NeedsMore (suggestedPollsAtOnceEach = Null)
-        mem.set(
-            &format!("{PROBE_REPLICA_DIAGNOSTICS_PREFIX}{pid}"),
-            "{}".to_string(),
-            ttl,
-        )
-        .await?;
+        mem.delete(&format!("{PROBE_REPLICA_DIAGNOSTICS_PREFIX}{pid}"))
+            .await?;
         let unsat =
             compute_probe_device_poll_capacity(Some(&cache), &probe, 50, 100.0, now_ms).await;
         assert_eq!(unsat["verdict"], "NeedsMore");
