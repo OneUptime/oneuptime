@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
@@ -13,14 +14,15 @@ use ou_ai::llm_provider_choice::RuleLlmProviderChoice;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{
-    evaluate_rules_for_alert, evaluate_rules_for_incident, execute_queued_ai_run, LLMToolCall,
-    MessageRole, PgAiRunLimitsReader, QueuedRunServices, StopReason,
-    AI_REMEDIATION_PLANNING_FEATURE,
+    evaluate_rules_for_alert, evaluate_rules_for_incident, execute_queued_ai_run,
+    settle_stale_runs, LLMToolCall, MessageRole, PgAiRunLimitsReader, QueuedRunServices,
+    StopReason, AI_REMEDIATION_PLANNING_FEATURE,
 };
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::support::{time_of, TestResult, World};
@@ -964,6 +966,59 @@ async fn a_rule_without_an_llm_provider_or_runbooks_starts_no_pick() -> TestResu
         .fetch_one(&world.pool)
         .await?;
     assert_eq!(made, 0);
+    Ok(())
+}
+
+/// A model that is asked and does not answer.
+#[derive(Debug, Default)]
+struct SilentModel {
+    asked: Notify,
+}
+
+#[async_trait]
+impl ProjectLlm for SilentModel {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, _request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        self.asked.notify_one();
+        std::future::pending().await
+    }
+}
+
+/// `#18239`: a run of a fix that is cut off says no longer that it is alive, so that it is found
+/// and tried again.
+#[tokio::test]
+async fn a_run_of_a_fix_that_is_cut_off_is_found_and_tried_again() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+    let restart = world
+        .described_runbook("Restart checkout", "Rolls the checkout pods.", true)
+        .await?;
+    world
+        .picking_rule("Fix checkout", "Suggest", &[restart])
+        .await?;
+    evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
+    let run_id = world.run_of(world.only_fix().await?).await?;
+    let model = Arc::new(SilentModel::default());
+    tokio::select! {
+        ended = world.work(run_id, &model) => return Err(format!("the run ended: {ended:?}").into()),
+        () = model.asked.notified() => {}
+    }
+
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "lastHeartbeatAt" = now() - INTERVAL '13 minutes' WHERE "_id" = $1"#,
+    )
+    .bind(run_id)
+    .execute(&world.pool)
+    .await?;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(5 * 60)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(settle_stale_runs(&world.pool).await?, 1);
+    assert_eq!(world.run_state(run_id).await?.0, "Queued");
     Ok(())
 }
 
