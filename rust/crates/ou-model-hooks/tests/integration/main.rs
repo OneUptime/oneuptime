@@ -33,6 +33,7 @@ mod oncall_schedule_layers;
 mod openstack_alert_links;
 mod owner_feeds;
 mod owner_picks;
+mod plan_limits;
 mod public_note_notifications;
 mod r3_t2_hooks;
 mod r3_t9_hooks;

@@ -3,6 +3,7 @@
 use super::validation::*;
 use super::*;
 use crate::caller::RequestHeaders;
+use crate::dashboards_integrations::map_db_error;
 use crate::data_observability::js::js_trim;
 use crate::state::{
     PlatformDomainState, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
@@ -19,7 +20,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_markdown::safe_html_escape;
+use ou_model_hooks::resource_defaults::free_plan_subscriber_limit;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -362,18 +365,27 @@ async fn make_subscription(
     }
 
     // Billing checks when enabled: unpaid subscription & Free plan subscriber limit.
+    let mut limits: Vec<Arc<dyn CreateLimit>> = Vec::new();
     if state.config.is_billing_enabled {
         if policy.is_subscription_unpaid {
             return Err(PlatformError::BadData(
                 UNPAID_SUBSCRIPTION_MESSAGE.to_string(),
             ));
         }
-        if policy.is_free_plan
-            && policy.project_subscriber_count >= ALLOWED_SUBSCRIBERS_IN_FREE_PLAN
-        {
-            return Err(PlatformError::BadData(
-                FREE_PLAN_SUBSCRIBER_LIMIT_MESSAGE.to_string(),
-            ));
+        if policy.is_free_plan {
+            if policy.project_subscriber_count >= ALLOWED_SUBSCRIBERS_IN_FREE_PLAN {
+                return Err(PlatformError::BadData(
+                    FREE_PLAN_SUBSCRIBER_LIMIT_MESSAGE.to_string(),
+                ));
+            }
+            // Asked again as it is saved: of visitors who sign up together, each is counted here
+            // before any of the others is there.
+            if let Ok(project_id) = Uuid::parse_str(&page.project_id) {
+                let limit =
+                    free_plan_subscriber_limit(project_id, ALLOWED_SUBSCRIBERS_IN_FREE_PLAN)
+                        .map_err(map_db_error)?;
+                limits.push(Arc::new(limit));
+            }
         }
     }
 
@@ -471,7 +483,7 @@ async fn make_subscription(
         status_page_event_types: event_types,
     };
 
-    state.store.upsert_subscriber_full(full.clone()).await?;
+    state.store.add_subscriber(full.clone(), limits).await?;
 
     // `onCreateSuccess`: replace stale rows, dispatch confirmation or welcome message,
     // and emit audit, workflow (`on-create`), and realtime (`create`) hooks.
