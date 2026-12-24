@@ -1772,7 +1772,7 @@ mod tests {
             let store = ApprovalStore::default();
             let (outcome, _) = run_node(&settings(json!({})), node_id, &store, &notifier, 0).await;
             let approval_id = format!("{LOG}:{approval_id}");
-            assert_eq!(outcome.return_values["approval-id"], approval_id);
+            assert_eq!(outcome.return_values["approval-id"], approval_id.as_str());
             assert_eq!(outcome.return_values["plan-fingerprint"], fingerprint);
             let record = store.get(PROJECT, &approval_id).await.ok().flatten();
             assert_eq!(

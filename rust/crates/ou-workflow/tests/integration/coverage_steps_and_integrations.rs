@@ -2602,7 +2602,7 @@ async fn domain_steps_fallback_openstack_tiers_and_record_file_formats() -> Test
     assert!(att_out
         .return_values
         .get("leftOut")
-        .and_then(Value::as_array)
+        .and_then(JsValue::as_array)
         .is_some_and(|arr| !arr.is_empty()));
 
     Ok(())

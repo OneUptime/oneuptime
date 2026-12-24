@@ -37,7 +37,7 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
-use ou_config::js_json::JsValue;
+use ou_config::js_json::{JsObject, JsValue};
 use ou_config::EnvSource;
 use ou_http_kit::SsrfPolicy;
 use ou_jobs::EnqueueJob;
@@ -680,13 +680,13 @@ async fn every_static_component_in_registry_is_implemented_by_live_backend() -> 
             child_invoker: Arc::new(NoChild),
             logs: &mut logs,
         };
-        let result = registry.execute(&desc.id, &Map::new(), &mut ctx).await;
+        let result = registry.execute(&desc.id, &JsObject::new(), &mut ctx).await;
         match result {
             Ok(outcome) => {
                 let err_text = outcome
                     .return_values
                     .get("error")
-                    .and_then(Value::as_str)
+                    .and_then(JsValue::as_str)
                     .unwrap_or("");
                 assert!(
                     !err_text.contains("is not supported by LiveIntegrationBackend"),

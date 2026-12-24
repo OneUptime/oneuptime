@@ -755,7 +755,7 @@ async fn workflow_jobs_go_onto_the_postgres_queue_once_and_never_retry() -> Test
     let jobs = ou_jobs::PgJobQueue::new(db.connect().await?);
     let queue = PgWorkflowQueue::new(jobs.clone());
     let mut run = request("queued");
-    run.data = json!({ "from": "webhook" });
+    run.data = json!({ "from": "webhook" }).into();
     let job = QueuedWorkflowJob {
         request: run,
         delay_ms: 0,
@@ -1726,7 +1726,7 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
     )]);
     // The run starts with `nothing` holding no value.
     let mut run = request("wf");
-    run.data = json!({ "nothing": null });
+    run.data = json!({ "nothing": null }).into();
     let waiting = engine.execute(run).await?;
     assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
     let approval_id = format!("{}:a", waiting.id);
@@ -1835,7 +1835,7 @@ async fn empty_value_options_are_restricted_to_non_table_text_arguments() -> Tes
     // 1. BaseModel delete-many traversing null relation must NOT match {"monitorId": null}
     //    and MUST fail on error port via assert_ids_are_resolved.
     let mut req = request("wf-delete-null-id");
-    req.data = json!({ "model": { "monitor": null } });
+    req.data = json!({ "model": { "monitor": null } }).into();
     let log = engine.execute(req).await?;
     assert_eq!(log.workflow_status, WorkflowStatus::Error);
     let del_step = log
@@ -1910,7 +1910,7 @@ async fn empty_value_options_are_restricted_to_non_table_text_arguments() -> Tes
     // 3. In wf-non-text-args, `javascript.code` keeps the unresolved `{{...}}` literal
     //    while `javascript.arguments` (JSON) and `log.value` (Any Type) resolve empty!
     let mut req2 = request("wf-non-text-args");
-    req2.data = json!({ "model": { "monitor": null } });
+    req2.data = json!({ "model": { "monitor": null } }).into();
     let log2 = engine.execute(req2).await?;
     assert_eq!(log2.workflow_status, WorkflowStatus::Success);
     let kept2 = store.get_log(&log2.id).await?.ok_or("log2 missing")?;
@@ -1967,7 +1967,7 @@ async fn a_reference_that_resolves_to_nothing_is_said_out_loud_on_its_step() -> 
         vec![edge("t", "out", "l"), edge("l", "out", "after")],
     )]);
     let mut run = request("wf");
-    run.data = json!({ "text": "hello" });
+    run.data = json!({ "text": "hello" }).into();
     let log = engine.execute(run).await?;
 
     // The run goes on, with the references left as written.
@@ -2018,7 +2018,7 @@ async fn a_run_asked_to_fail_on_unresolved_references_stops_on_the_first() -> Te
         ],
     )]);
     let mut run = request("wf");
-    run.data = json!({ "text": "hello" });
+    run.data = json!({ "text": "hello" }).into();
     run.fail_on_unresolved_references = true;
     let log = engine.execute(run).await?;
 
@@ -2141,7 +2141,7 @@ async fn a_trigger_whose_read_runs_out_of_time_ends_the_run_as_timed_out() -> Te
     let (mut engine, _) = engine_with(vec![looked_up]);
     engine.model_store = Arc::new(TimedOutDatabase);
     let mut run = request("looked-up");
-    run.data = json!({ "_id": "00000000-0000-4000-8000-000000000001" });
+    run.data = json!({ "_id": "00000000-0000-4000-8000-000000000001" }).into();
     let log = engine.execute(run).await?;
     assert_eq!(log.workflow_status, WorkflowStatus::Timeout);
     let trace: Vec<(&str, &str)> = log
@@ -2196,7 +2196,7 @@ async fn an_argument_that_is_not_json_stops_the_run_before_its_step() -> TestRes
     };
 
     let mut run = request("plain");
-    run.data = json!({ "text": "not json" });
+    run.data = json!({ "text": "not json" }).into();
     let log = engine.execute(run).await?;
     assert_eq!(log.workflow_status, WorkflowStatus::Error);
     assert_eq!(steps(&log), ["t", "m"]);
@@ -2213,7 +2213,7 @@ async fn an_argument_that_is_not_json_stops_the_run_before_its_step() -> TestRes
     assert!(log.logs.contains(&message));
 
     let mut run = request("sensitive");
-    run.data = json!({ "text": "token {" });
+    run.data = json!({ "text": "token {" }).into();
     let log = engine.execute(run).await?;
     assert_eq!(log.workflow_status, WorkflowStatus::Error);
     let (node_id, _, _, _, message) = failed_step(&log).ok_or("no trace")?;

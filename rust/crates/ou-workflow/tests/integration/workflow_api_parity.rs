@@ -8,7 +8,7 @@ use axum::{
     Router,
 };
 use http_body_util::BodyExt as _;
-use ou_config::js_json::{JsObject, JsValue};
+use ou_config::js_json::{self, JsObject, JsValue};
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
@@ -487,7 +487,9 @@ async fn webhook_reads_its_body_as_nodes_parsers_do() -> TestResult {
     assert_eq!(thousand.status, StatusCode::OK);
     let job = f.queue.pop_front().ok_or("no run was queued")?;
     assert_eq!(
-        job.request.data["request-body"].as_object().map(Map::len),
+        job.request.data["request-body"]
+            .as_object()
+            .map(JsObject::len),
         Some(1000)
     );
     assert_eq!(
@@ -569,7 +571,7 @@ async fn huntress_requests_are_verified_as_node_verifies_them() -> TestResult {
         f.queue
             .pop_front()
             .map(|job| job.request.data["report-id"].clone()),
-        Some(Value::from("7"))
+        Some("7".into())
     );
 
     // The timestamp is signed as it was sent, leading zero and all.
@@ -927,8 +929,8 @@ fn delivered_values(
         received_at
     );
     assert!((chrono::Utc::now() - at.to_utc()).num_seconds().abs() < 60);
-    values["received-at"] = Value::from(NODE_HUNTRESS_RECEIVED_AT);
-    Ok(values)
+    values["received-at"] = NODE_HUNTRESS_RECEIVED_AT.into();
+    Ok(values.into())
 }
 
 // Common/Server/Utils/Huntress/HuntressWebhookHandler.ts handle, after the signature:
@@ -2362,7 +2364,7 @@ async fn incoming_email_is_delivered_as_node_delivers_it() -> TestResult {
     }
     let job = f_job(&f.queue)?;
     assert_eq!(job.request.data["subject"], Value::from("Disk full"));
-    assert!(!job.request.data.to_string().contains(address));
+    assert!(!js_json::stringify(&job.request.data).contains(address));
     assert!(!job.request.is_test_run);
 
     for email in [Value::Null, serde_json::json!([]), Value::from("mail")] {

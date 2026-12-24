@@ -1056,7 +1056,7 @@ mod tests {
         );
         assert_eq!(
             comment_outcome.return_values["organization-label-id"],
-            org_label_id
+            org_label_id.as_str()
         );
         assert_eq!(
             comment_outcome.return_values["note"],

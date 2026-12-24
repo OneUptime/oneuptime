@@ -721,7 +721,8 @@ mod tests {
         sensitive.carry_value(&file);
         assert!(sensitive.is_carried(&file) && sensitive.is_carried(&sorted));
 
-        let texts = get_secret_values_for_redaction(sensitive.texts());
+        let texts = sensitive.texts();
+        let texts = get_secret_values_for_redaction(texts.iter().map(String::as_str));
         let written = [
             sent,
             js_json::stringify_indented(&file),

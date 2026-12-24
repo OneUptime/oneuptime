@@ -315,9 +315,9 @@ mod tests {
         }
         let (_, _, logs) = run(json!({ "items": [1, 2, 3, 4, 5], "max-items": 2.7 }));
         assert_eq!(logs, ["For Each truncated input list from 5 to 2 items."]);
-        assert_eq!(max_items(Some(&json!(5000))), FOREACH_HARD_MAX_ITEMS);
+        assert_eq!(max_items(Some(&json!(5000).into())), FOREACH_HARD_MAX_ITEMS);
         assert_eq!(
-            max_items(Some(&json!("Infinity"))),
+            max_items(Some(&"Infinity".into())),
             FOREACH_DEFAULT_MAX_ITEMS
         );
     }
