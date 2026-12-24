@@ -382,3 +382,78 @@ fn an_oracle_database_is_read_by_a_process_of_its_own() -> Result<(), Box<dyn st
     assert_eq!(limit("Max core file size").as_deref(), Some("0"));
     Ok(())
 }
+
+/// The server starts its own binary again to draw a logo.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_logo_is_drawn_by_a_process_of_its_own() -> Result<(), Box<dyn std::error::Error>> {
+    use ou_notifications::email_logos::DRAW_LOGO_FLAG;
+    use std::io::Write as _;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let start = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
+            .args([DRAW_LOGO_FLAG, "600", "144"])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    };
+    let draw = |shapes: &str| {
+        let mut process = start()?;
+        let mut file = process.stdin.take().ok_or("no standard input")?;
+        write!(
+            file,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">{shapes}</svg>"#
+        )?;
+        drop(file);
+        Ok::<_, Box<dyn std::error::Error>>(process.wait_with_output()?)
+    };
+
+    let drawn = draw(r#"<rect width="60" height="40" fill="teal"/>"#)?;
+    let said = String::from_utf8_lossy(&drawn.stderr);
+    assert!(drawn.status.success() && said.is_empty(), "{said}");
+    assert_eq!(drawn.stdout[..8], *b"\x89PNG\r\n\x1a\n");
+    let side = |at: usize| {
+        drawn.stdout[at..at + 4]
+            .iter()
+            .fold(0, |side, byte| side * 256 + u32::from(*byte))
+    };
+    assert_eq!((side(16), side(20)), (432, 144));
+
+    let refused = draw("<text>Acme</text>")?;
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(why.contains("an SVG with words"), "{why}");
+
+    // One that no program can draw ends this process, if anything, and no other.
+    let deep = 50_000;
+    let endless = draw(&["<g opacity=\".9\">".repeat(deep), "</g>".repeat(deep)].concat())?;
+    assert!(!endless.status.success() && endless.stdout.is_empty());
+    assert!(!endless.status.core_dumped());
+
+    // It may use only so much memory, and leaves none of it on the disk.
+    let mut waiting = start()?;
+    let limits = format!("/proc/{}/limits", waiting.id());
+    let limit = |name: &str| {
+        let limits = std::fs::read_to_string(&limits).ok()?;
+        let line = limits.lines().find_map(|line| line.strip_prefix(name))?;
+        line.split_whitespace().next().map(String::from)
+    };
+    // Both are waited for: a shell that writes no core files has the second one from the start.
+    let is_limited = || {
+        limit("Max data size").as_deref() == Some("536870912")
+            && limit("Max core file size").as_deref() == Some("0")
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    while !is_limited() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(limit("Max data size").as_deref(), Some("536870912"));
+    assert_eq!(limit("Max core file size").as_deref(), Some("0"));
+    drop(waiting.stdin.take());
+    waiting.wait()?;
+    Ok(())
+}
