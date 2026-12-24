@@ -10,6 +10,7 @@
 //! - Opening the port a program answers on, over IPv4 and IPv6 ([`listen`])
 //! - The first line of every program's `main` ([`start_program`])
 
+pub mod answer_memory;
 pub mod app_metrics;
 pub mod faults;
 pub mod fleet_logs;

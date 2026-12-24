@@ -115,6 +115,33 @@ impl MemoryShare {
         Ok(asked_at.elapsed())
     }
 
+    /// Sees to it that there is memory for `bytes` in all, if it is there now, and gives nothing
+    /// back.
+    ///
+    /// # Errors
+    /// When others hold what is missing.
+    pub fn hold_at_least(&mut self, bytes: usize) -> Result<(), AllHeld> {
+        let missing = self.of.steps_for(bytes).saturating_sub(self.steps);
+        if missing == 0 || self.is_beyond {
+            return Ok(());
+        }
+        let steps = u32::try_from(missing).unwrap_or(u32::MAX);
+        if let Ok(free) = self.of.steps.try_acquire_many(steps) {
+            free.forget();
+            self.steps += missing;
+            return Ok(());
+        }
+        let place = self.of.beyond.try_acquire().map_err(|_| AllHeld)?;
+        place.forget();
+        self.is_beyond = true;
+        Ok(())
+    }
+
+    /// Whether it holds anything beyond what each has at once.
+    pub const fn has_more_than_its_own(&self) -> bool {
+        self.steps > 0 || self.is_beyond
+    }
+
     /// Gives back what is more than `bytes` need in all.
     pub fn give_back_to(&mut self, bytes: usize) {
         let needed = self.of.steps_for(bytes);
@@ -173,6 +200,26 @@ mod tests {
         drop(one);
         assert_eq!(free(all), (16, 1));
         Ok(())
+    }
+
+    #[test]
+    fn one_that_finds_nothing_left_is_told_so_at_once() {
+        let all = memory(16);
+        let (mut one, mut beyond, mut other) = (all.share(), all.share(), all.share());
+        assert_eq!(one.hold_at_least(8 * MIB), Ok(()));
+        assert!(!one.has_more_than_its_own());
+        assert_eq!(one.hold_at_least(20 * MIB), Ok(()));
+        assert_eq!(one.hold_at_least(9 * MIB), Ok(()));
+        assert_eq!((free(all), one.has_more_than_its_own()), ((4, 1), true));
+        assert_eq!(beyond.hold_at_least(100 * MIB), Ok(()));
+        assert_eq!(beyond.hold_at_least(200 * MIB), Ok(()));
+        assert_eq!((free(all), beyond.has_more_than_its_own()), ((4, 0), true));
+
+        assert_eq!(other.hold_at_least(13 * MIB), Err(AllHeld));
+        assert_eq!(other.hold_at_least(12 * MIB), Ok(()));
+        one.give_back_to(0);
+        assert_eq!(other.hold_at_least(24 * MIB), Ok(()));
+        assert_eq!(free(all), (0, 0));
     }
 
     #[tokio::test(start_paused = true)]
