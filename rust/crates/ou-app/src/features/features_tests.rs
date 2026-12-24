@@ -332,6 +332,8 @@ async fn ai_backed_runbook_step_executor_calls_real_project_llm_instead_of_echoi
         "order": 2,
         "payload": {
             "prompt": "Explain why the pod crashed.",
+            "includePreviousStepContext": true,
+            "includeTriggerContext": true,
             "maxTokens": 1024,
             "temperature": 0.1
         }
