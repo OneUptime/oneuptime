@@ -22,9 +22,16 @@ pub struct FormTooLarge;
 /// A form to send. Its receiver tells the parts apart by the boundary that `content_type` names,
 /// so that is the request's `Content-Type`, in place of one that a person wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MultipartForm {
+pub struct MultipartForm<Body = String> {
     pub content_type: String,
-    pub body: String,
+    pub body: Body,
+}
+
+/// What a field holds.
+#[derive(Debug)]
+enum Held<'a> {
+    Text(&'a str),
+    Bytes(Vec<u8>),
 }
 
 /// `body` as `multipart/form-data`, with a part for each field.
@@ -32,11 +39,39 @@ pub struct MultipartForm {
 /// # Errors
 /// When the form takes more than [`MAX_FORM_MB`].
 pub fn multipart_form(body: &JsValue) -> Result<MultipartForm, FormTooLarge> {
+    let (content_type, form) = parts_of(body, |_| None)?;
+    Ok(MultipartForm {
+        content_type,
+        body: form.text,
+    })
+}
+
+/// [`multipart_form`] of an object of a script. What is bytes in it is
+/// `{"type":"Buffer","data":[104,105]}` in its JSON, and is sent as they are, like a file.
+///
+/// # Errors
+/// When the form takes more than [`MAX_FORM_MB`].
+pub fn multipart_form_of_script(body: &JsValue) -> Result<MultipartForm<Vec<u8>>, FormTooLarge> {
+    let (content_type, form) = parts_of(body, bytes_in)?;
+    let text = form.text.as_bytes();
+    let mut body = Vec::with_capacity(text.len());
+    let mut written = 0;
+    for (place, bytes) in form.files {
+        body.extend_from_slice(&text[written..place]);
+        body.extend_from_slice(&bytes);
+        written = place;
+    }
+    body.extend_from_slice(&text[written..]);
+    Ok(MultipartForm { content_type, body })
+}
+
+/// The parts of a form, and their `Content-Type`.
+fn parts_of(body: &JsValue, bytes_of: BytesOf) -> Result<(String, FormText), FormTooLarge> {
     // Made of the body itself, so nothing in it can hold it.
     let digest = Sha256::digest(stringify(body));
     let boundary = format!("{:->26}{}", "", hex::encode(&digest[..12]));
     let mut form = FormText::default();
-    add_fields(body, &mut |name, value| {
+    add_fields(body, bytes_of, &mut |name, held| {
         form.push(&["--", &boundary])?;
         form.push(&["\r\nContent-Disposition: form-data; name=\""])?;
         for piece in name.split_inclusive(['\r', '\n', '"']) {
@@ -49,13 +84,18 @@ pub fn multipart_form(body: &JsValue) -> Result<MultipartForm, FormTooLarge> {
             };
             form.push(&[plain, escaped])?;
         }
-        form.push(&["\"\r\n\r\n", value, "\r\n"])
+        match held {
+            Held::Text(value) => form.push(&["\"\r\n\r\n", value, "\r\n"]),
+            Held::Bytes(bytes) => {
+                form.push(&["\"\r\nContent-Type: application/octet-stream\r\n\r\n"])?;
+                form.push_file(bytes)?;
+                form.push(&["\r\n"])
+            }
+        }
     })?;
     form.push(&["--", &boundary, "--\r\n"])?;
-    Ok(MultipartForm {
-        content_type: format!("multipart/form-data; boundary={boundary}"),
-        body: form.text,
-    })
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    Ok((content_type, form))
 }
 
 /// `body` as `application/x-www-form-urlencoded`.
@@ -64,8 +104,31 @@ pub fn multipart_form(body: &JsValue) -> Result<MultipartForm, FormTooLarge> {
 /// When the form takes more than [`MAX_FORM_MB`].
 pub fn url_encoded_form(body: &JsValue) -> Result<String, FormTooLarge> {
     let mut form = UrlEncodedForm::default();
-    add_fields(body, &mut |name, value| form.add(name, value))?;
+    add_texts(body, |_| None, |name, value| form.add(name, value))?;
     Ok(form.into_text())
+}
+
+/// Gives `add` the name and the value of each field that a form of a script's object has. What is
+/// bytes in the object is given as the text that they are.
+///
+/// # Errors
+/// The one of `add`, which gets no more fields after it.
+pub fn script_fields<E>(
+    body: &JsValue,
+    add: impl FnMut(&str, &str) -> Result<(), E>,
+) -> Result<(), E> {
+    add_texts(body, bytes_in, add)
+}
+
+fn add_texts<E>(
+    body: &JsValue,
+    bytes_of: BytesOf,
+    mut add: impl FnMut(&str, &str) -> Result<(), E>,
+) -> Result<(), E> {
+    add_fields(body, bytes_of, &mut |name, held| match held {
+        Held::Text(value) => add(name, value),
+        Held::Bytes(bytes) => add(name, &String::from_utf8_lossy(&bytes)),
+    })
 }
 
 /// A URL-encoded form that is written field by field.
@@ -97,10 +160,11 @@ impl UrlEncodedForm {
     }
 }
 
-/// The text of a form, and the room there is left for it.
+/// The text of a form, the files in it, each with its place in the text, and the room there is left.
 #[derive(Debug)]
 struct FormText {
     text: String,
+    files: Vec<(usize, Vec<u8>)>,
     room: TextRoom,
 }
 
@@ -108,6 +172,7 @@ impl Default for FormText {
     fn default() -> Self {
         Self {
             text: String::new(),
+            files: Vec::new(),
             room: TextRoom::of_megabytes(MAX_FORM_MB),
         }
     }
@@ -120,52 +185,86 @@ impl FormText {
         self.text.extend(pieces.iter().copied());
         Ok(())
     }
+
+    fn push_file(&mut self, bytes: Vec<u8>) -> Result<(), FormTooLarge> {
+        self.room.take(bytes.len()).map_err(|_| FormTooLarge)?;
+        self.files.push((self.text.len(), bytes));
+        Ok(())
+    }
 }
 
-/// Gives `add` the name of each field and its value as text. One within another has the names of
-/// both, `a[b]`, and the items of a list of single values are `a[]` each. A name that ends in `{}`
-/// asks for its value as JSON. What is null is left out.
-fn add_fields(
+/// The bytes that a value stands for, if it stands for bytes.
+type BytesOf = fn(&JsValue) -> Option<Vec<u8>>;
+
+/// The bytes of a value that was bytes in a script: `{"type":"Buffer","data":[104,105]}`.
+fn bytes_in(value: &JsValue) -> Option<Vec<u8>> {
+    let object = value.as_object()?;
+    if object.len() != 2 || object.get("type")?.as_str() != Some("Buffer") {
+        return None;
+    }
+    let byte = |item: &JsValue| match item {
+        JsValue::Number(byte) => Some(*byte as u8),
+        _ => None,
+    };
+    object.get("data")?.as_array()?.iter().map(byte).collect()
+}
+
+/// Gives `add` the name of each field and what it holds. One within another has the names of both,
+/// `a[b]`, and the items of a list of single values are `a[]` each. A name that ends in `{}` asks
+/// for its value as JSON. What is null is left out.
+fn add_fields<E>(
     body: &JsValue,
-    add: &mut impl FnMut(&str, &str) -> Result<(), FormTooLarge>,
-) -> Result<(), FormTooLarge> {
+    bytes_of: BytesOf,
+    add: &mut impl FnMut(&str, Held<'_>) -> Result<(), E>,
+) -> Result<(), E> {
+    let is_nested = |item: &JsValue| item.is_object_like() && bytes_of(item).is_none();
     for (key, value) in entries(body) {
         let name = key.trim_matches(is_whitespace);
         let single_items = value
             .as_array()
-            .filter(|items| name.ends_with("[]") || !items.iter().any(JsValue::is_object_like));
-        if value.is_object_like() && name.ends_with("{}") {
-            add(name, &stringify(value))?;
+            .filter(|items| name.ends_with("[]") || !items.iter().any(is_nested));
+        if let Some(bytes) = bytes_of(value) {
+            add(name, Held::Bytes(bytes))?;
+        } else if value.is_object_like() && name.ends_with("{}") {
+            add(name, Held::Text(&stringify(value)))?;
         } else if let Some(items) = single_items {
             let name = format!("{}[]", without_brackets(name));
             for item in items.iter().filter(|item| !item.is_null()) {
-                add(&name, &js_to_string(item))?;
+                match bytes_of(item) {
+                    Some(bytes) => add(&name, Held::Bytes(bytes))?,
+                    None => add(&name, Held::Text(&js_to_string(item)))?,
+                }
             }
         } else if value.is_object_like() {
             let mut name = without_brackets(&key).to_string();
-            add_fields_in(&mut name, value, add)?;
+            add_fields_in(&mut name, value, bytes_of, add)?;
         } else if !value.is_null() {
-            add(name, &js_to_string(value))?;
+            add(name, Held::Text(&js_to_string(value)))?;
         }
     }
     Ok(())
 }
 
 /// [`add_fields`] of `value`, an object or a list that is in the field `name`.
-fn add_fields_in(
+fn add_fields_in<E>(
     name: &mut String,
     value: &JsValue,
-    add: &mut impl FnMut(&str, &str) -> Result<(), FormTooLarge>,
-) -> Result<(), FormTooLarge> {
+    bytes_of: BytesOf,
+    add: &mut impl FnMut(&str, Held<'_>) -> Result<(), E>,
+) -> Result<(), E> {
     let outer = name.len();
     for (key, value) in entries(value) {
-        if value.is_object_like() {
+        let bytes = bytes_of(value);
+        if value.is_object_like() && bytes.is_none() {
             name.extend(["[", without_brackets(&key), "]"]);
-            add_fields_in(name, value, add)?;
+            add_fields_in(name, value, bytes_of, add)?;
         } else if !value.is_null() {
             let key = key.trim_matches(is_whitespace);
             name.extend(["[", without_brackets(key), "]"]);
-            add(name, &js_to_string(value))?;
+            match bytes {
+                Some(bytes) => add(name, Held::Bytes(bytes))?,
+                None => add(name, Held::Text(&js_to_string(value)))?,
+            }
         }
         name.truncate(outer);
     }
@@ -274,6 +373,56 @@ mod tests {
 
         let empty = multipart_form(&JsValue::Array(Vec::new()))?;
         assert_eq!(empty.body, format!("--{}--\r\n", boundary_of(&empty)));
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_bytes_in_a_script_is_sent_as_a_file_is() -> Result<(), FormTooLarge> {
+        let body = r#"{
+            "file": {"type":"Buffer","data":[80,75,3,255]},
+            "both": [{"type":"Buffer","data":[104]}, "x"],
+            "in": {"it": {"type":"Buffer","data":[]}},
+            "not": {"type":"Buffer","data":["a"]}
+        }"#;
+        let body = parse(body).unwrap_or_default();
+        let form = multipart_form_of_script(&body)?;
+        let boundary = form
+            .content_type
+            .trim_start_matches("multipart/form-data; boundary=");
+        let file = "\r\nContent-Type: application/octet-stream";
+        let mut expected = Vec::new();
+        for (name, kind, held) in [
+            ("file", file, &b"PK\x03\xff"[..]),
+            ("both[]", file, b"h"),
+            ("both[]", "", b"x"),
+            ("in[it]", file, b""),
+            ("not[type]", "", b"Buffer"),
+            ("not[data][0]", "", b"a"),
+        ] {
+            let head = format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"{kind}\r\n\r\n"
+            );
+            expected.extend([head.as_bytes(), held, b"\r\n"].concat());
+        }
+        expected.extend(format!("--{boundary}--\r\n").as_bytes());
+        assert_eq!(form.body, expected);
+
+        // As text, where a form holds texts only.
+        let mut fields = Vec::new();
+        script_fields(&body, |name, value| {
+            fields.push((name.to_string(), value.to_string()));
+            (fields.len() < 3).then_some(()).ok_or(())
+        })
+        .unwrap_or_default();
+        let expected = [
+            ("file", "PK\u{3}\u{fffd}"),
+            ("both[]", "h"),
+            ("both[]", "x"),
+        ];
+        assert_eq!(
+            fields,
+            expected.map(|(name, held)| (name.to_string(), held.to_string()))
+        );
         Ok(())
     }
 

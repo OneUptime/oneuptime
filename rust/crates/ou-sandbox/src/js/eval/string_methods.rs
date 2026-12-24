@@ -108,7 +108,8 @@ impl Evaluator {
         let response_config =
             axios::response_config(&lower_method, config_map, &target, &sanitized);
 
-        let query = query_of_config(config_map, &self.host.http_budget)?;
+        let params = config_map.and_then(|config| config.get("params"));
+        let query = query_of_params(params.map(Into::into).as_ref(), &self.host.http_budget)?;
         let final_url = if query.is_empty() {
             effective_url
         } else {
