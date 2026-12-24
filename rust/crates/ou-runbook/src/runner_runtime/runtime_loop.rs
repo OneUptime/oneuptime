@@ -1,7 +1,7 @@
 //! Concurrent Runner runtime loops (metrics, Prometheus, OTLP export, heartbeat, job polling, code-fix polling).
 
 use super::*;
-use crate::code_agent::{CodeFixBackendClient, RUNNER_SANDBOX_HOST_INFO_KEY};
+use crate::code_agent::{AiAgentCheckIn, CodeFixBackendClient, RUNNER_SANDBOX_HOST_INFO_KEY};
 use crate::governance::{RunbookStepType, RunnerJobOrigin};
 use crate::js_step_sandbox::GLOBAL_RUNNER_SANDBOX_HOST_INFO_KEY;
 use crate::step_dirs::{reclaim_step_dirs, remove_step_dirs};
@@ -15,6 +15,7 @@ use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied
 use ou_runtime::own_telemetry::{
     describe_serve_failure, OwnTelemetryCollector, OWN_TELEMETRY_INTERNAL_TARGET,
 };
+use ou_security::GLOBAL_AI_AGENT_GONE_MESSAGE;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -232,6 +233,7 @@ impl RunnerRuntime {
 
         let mut heartbeat_state = HeartbeatLoopState {
             last_error: None,
+            tried_as_ai_agent_after: None,
             log_lines: CheckInLines::of(this_process()),
         };
         let mut claim_state = ClaimLoopState::default();
@@ -259,6 +261,9 @@ impl RunnerRuntime {
                     if let Err(error) = sent {
                         refusals_in_a_row += u32::from(is_key_refused(&error));
                         if !is_told_what_it_is {
+                            self.try_as_an_ai_agent(&error, &standing, &mut heartbeat_state).await;
+                        }
+                        if !is_told_what_it_is && !standing.is_ai_agent() {
                             // Asked again soon, not a whole interval later: a Runner that
                             // starts before its server has work waiting for it.
                             unanswered_heartbeats = unanswered_heartbeats.saturating_add(1);
@@ -290,7 +295,7 @@ impl RunnerRuntime {
                         .as_mut()
                         .reset(tokio::time::Instant::now() + next_delay);
                 }
-                _ = code_fix_interval.tick(), if is_told_what_it_is && self.code_fix_client.is_some() => {
+                _ = code_fix_interval.tick(), if (is_told_what_it_is || standing.is_ai_agent()) && self.code_fix_client.is_some() => {
                     self.spawn_code_fix_poll_if_ready(&standing, &code_fix_sem);
                 }
             }
@@ -623,14 +628,57 @@ impl RunnerRuntime {
                 Ok(())
             }
             Err(err) => {
-                let reason = err.reason().to_string();
-                self.metrics.note_heartbeat_failed(&reason);
-                if state.last_error.as_deref() != Some(reason.as_str()) {
-                    tracing::warn!(error = %reason, "Runner heartbeat failed");
-                    state.last_error = Some(reason);
+                self.metrics.note_heartbeat_failed(err.reason());
+                let explanation = err.explanation();
+                if state.last_error.as_deref() != Some(explanation) {
+                    tracing::warn!(error = %explanation, "Runner heartbeat failed");
+                    state.last_error = Some(explanation.to_string());
                 }
                 Err(err)
             }
+        }
+    }
+
+    /// Tries the Runner's ID and key as an AI agent's, when `error` refused them as a Runner's:
+    /// a container from before Runners has an AI agent's, and goes on doing its code fixes
+    /// (Node's `_registerRunner`). They are tried once for each refusal, and with every
+    /// heartbeat while they are taken, which tells OneUptime that the agent is there.
+    async fn try_as_an_ai_agent(
+        &self,
+        error: &RunnerRuntimeError,
+        standing: &RunnerStanding,
+        state: &mut HeartbeatLoopState,
+    ) {
+        let Some(client) = self.code_fix_client.as_ref() else {
+            return;
+        };
+        let refusal = error.explanation();
+        let is_tried = state.tried_as_ai_agent_after.as_deref() == Some(refusal);
+        if !is_key_refused(error) || (is_tried && !standing.is_ai_agent()) {
+            return;
+        }
+        let is_ai_agent = match client.check_in_as_ai_agent().await {
+            AiAgentCheckIn::Taken => true,
+            AiAgentCheckIn::Refused(said) => {
+                if said.as_deref() == Some(GLOBAL_AI_AGENT_GONE_MESSAGE) {
+                    tracing::warn!("{GLOBAL_AI_AGENT_GONE_MESSAGE}");
+                }
+                false
+            }
+            AiAgentCheckIn::NoAnswer => return,
+        };
+        state.tried_as_ai_agent_after = Some(refusal.to_string());
+        if is_ai_agent {
+            self.metrics.note_heartbeat_answered();
+        }
+        if !standing.note_ai_agent(is_ai_agent) {
+            return;
+        }
+        *self.metrics.capabilities.write() = standing.capabilities();
+        if is_ai_agent {
+            tracing::warn!("Registered with legacy AI Agent credentials. Create a Runner under Runbooks > Runners and switch to its id and key \u{2014} runbook execution needs one.");
+        } else {
+            tracing::warn!("OneUptime no longer takes the ID and key of the AI agent this Runner was started with. Create a Runner under Runbooks > Runners and switch to its ID and key.");
         }
     }
 
@@ -907,6 +955,8 @@ impl RunnerRuntime {
 /// What the loop keeps from one heartbeat to the next.
 struct HeartbeatLoopState {
     last_error: Option<String>,
+    /// The refusal after which the Runner's ID and key were last tried as an AI agent's.
+    tried_as_ai_agent_after: Option<String>,
     log_lines: CheckInLines,
 }
 
