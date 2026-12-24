@@ -4,6 +4,7 @@
 //! go through is what that request stored.
 
 use crate::common::{send_json, HttpResponse, TestResult};
+use crate::form_ways_in::{FormProject, Target, WayIn};
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use base64::engine::general_purpose::STANDARD;
@@ -13,7 +14,7 @@ use ou_domain_incidents::hooks::{
     register_model_hooks as register_incident_hooks, IncidentsHookDeps,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
-use ou_domain_platform::public_form::FORM_NO_SEVERITY_MESSAGE;
+use ou_domain_platform::public_form::{FORM_NO_ALERT_SEVERITY_MESSAGE, FORM_NO_SEVERITY_MESSAGE};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
@@ -707,6 +708,99 @@ async fn a_lost_submission_is_in_the_log_with_its_reason() -> TestResult {
         form.ids(r#"SELECT "_id" FROM "FormSubmission""#).await?,
         Vec::<Uuid>::new()
     );
+    Ok(())
+}
+
+/// A form without a severity turns a report away before the report or its files are counted. So it
+/// takes one from the moment its team has set a severity, on the form or on its incident template.
+#[tokio::test]
+async fn a_report_to_a_form_without_a_severity_counts_nothing() -> TestResult {
+    let project = ou_testkit::or_skip!(FormProject::start().await?);
+    let one_an_hour = FormRateLimitConfig {
+        submit_per_form_limit: 1,
+        file_limit_bytes: FILE_ALLOWANCE,
+        ..FormRateLimitConfig::default()
+    };
+    let limit = FormRateLimit::new(Arc::new(InMemoryRateLimitStore::new()), one_an_hour);
+    let platform = project.platform()?.with_form_rate_limit(limit);
+    let router = crate::common::router(Arc::new(platform));
+
+    let low = json!({ "name": "Low", "color": "#f59e0b", "order": 2 });
+    let mut deleted = low.clone();
+    deleted["deletedAt"] = json!("2026-03-01T00:00:00Z");
+    let deleted = project.add("IncidentSeverity", deleted).await?;
+    let of_incidents = project.add("IncidentSeverity", low.clone()).await?;
+    let of_alerts = project.add("AlertSeverity", low).await?;
+    let template = |severity: Option<Uuid>| {
+        json!({
+            "templateName": "Outage", "templateDescription": "", "title": "Outage",
+            "incidentSeverityId": severity
+        })
+    };
+    let bare = project.add("IncidentTemplate", template(None)).await?;
+    let whole = project
+        .add("IncidentTemplate", template(Some(of_incidents)))
+        .await?;
+
+    let logs =
+        json!({ "id": "logs", "source": "Question", "label": "Logs", "type": "Multiple files" });
+    let file = text_file("a.txt", &"a".repeat(FILE_ALLOWANCE as usize));
+    let answers = json!({ "title": "The shop is down", "logs": [file] });
+    let mut files = 0;
+    for (target, without, with, message) in [
+        (
+            Target::Incident,
+            json!({ "incidentSeverityId": deleted }),
+            json!({ "incidentSeverityId": of_incidents }),
+            FORM_NO_SEVERITY_MESSAGE,
+        ),
+        (
+            Target::Incident,
+            json!({ "incidentTemplateId": bare }),
+            json!({ "incidentTemplateId": whole }),
+            FORM_NO_SEVERITY_MESSAGE,
+        ),
+        (
+            Target::Alert,
+            json!({}),
+            json!({ "alertSeverityId": of_alerts }),
+            FORM_NO_ALERT_SEVERITY_MESSAGE,
+        ),
+    ] {
+        let form = project
+            .add_form(
+                "Report an outage",
+                target,
+                std::slice::from_ref(&logs),
+                json!({}),
+            )
+            .await?;
+        let refused = (StatusCode::BAD_REQUEST, message.to_string());
+        for (settings, answered) in [(&without, Some(&refused)), (&with, None)] {
+            sqlx::query(r#"UPDATE "Form" SET "targetSettings" = $1 WHERE "_id" = $2"#)
+                .bind(settings)
+                .bind(form.id)
+                .execute(&project.pool)
+                .await?;
+            let sent = form.submit(&router, WayIn::Link, &answers).await?;
+            match answered {
+                Some(refused) => assert_eq!(&refusal(&sent)?, refused, "{settings}"),
+                None => {
+                    assert_eq!(sent.status, StatusCode::OK, "{settings}: {}", sent.text()?);
+                    files += 1;
+                }
+            }
+            let stored: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "File""#)
+                .fetch_one(&project.pool)
+                .await?;
+            assert_eq!(stored, files, "{settings}");
+        }
+        // That was the one report the form takes in an hour.
+        let over = form
+            .submit(&router, WayIn::Link, &json!({ "title": "Still down" }))
+            .await?;
+        assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS, "{message}");
+    }
     Ok(())
 }
 

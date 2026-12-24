@@ -2,14 +2,15 @@ use super::*;
 use crate::pg_forms_security::canonical_follow_up_type;
 use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
 use crate::public_form::{
-    build_public_form, check_stored_title_fits, create_form_target_and_submission_with_service,
-    delete_stored_form_files, get_form_questions_for_template, insert_form_branding,
-    neutralize_form_answers, pg_load_form_build_inputs, read_maintenance_window,
-    resolve_hidden_template_answers, sort_form_answers, store_submission_files,
-    validate_form_submission, CreatedFormSubmission, FormTargetSubmissionInput, FormTargetType,
-    SortedFormAnswers, FORM_CAPTCHA_TOKEN_MAX_LENGTH, FORM_CAPTCHA_TOKEN_MESSAGE,
-    FORM_CAPTCHA_TOKEN_TOO_LONG_MESSAGE, FORM_NO_ALERT_SEVERITY_MESSAGE, FORM_NO_SEVERITY_MESSAGE,
-    FORM_SUBMISSION_BODY_MESSAGE, FORM_SUBMIT_FAILED_MESSAGE,
+    build_public_form, check_stored_title_fits, check_target_severity,
+    create_form_target_and_submission_with_service, delete_stored_form_files,
+    get_form_questions_for_template, insert_form_branding, neutralize_form_answers,
+    pg_load_form_build_inputs, read_maintenance_window, resolve_hidden_template_answers,
+    sort_form_answers, store_submission_files, validate_form_submission, CreatedFormSubmission,
+    FormTargetSubmissionInput, FormTargetType, SortedFormAnswers, FORM_CAPTCHA_TOKEN_MAX_LENGTH,
+    FORM_CAPTCHA_TOKEN_MESSAGE, FORM_CAPTCHA_TOKEN_TOO_LONG_MESSAGE,
+    FORM_NO_ALERT_SEVERITY_MESSAGE, FORM_NO_SEVERITY_MESSAGE, FORM_SUBMISSION_BODY_MESSAGE,
+    FORM_SUBMIT_FAILED_MESSAGE,
 };
 use crate::state::{
     FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
@@ -302,9 +303,10 @@ pub(super) async fn reserve_per_form_hourly_submission(
     }
 }
 
-/// What a visitor is told whose submission passed every check and created nothing. A form without a
-/// severity says so itself, for the team that shared it. Any other reason is for the server's log:
-/// it tells the visitor nothing, and nobody else hears that the form loses what is sent to it.
+/// What a visitor is told whose answers are in order and whose submission creates nothing. A form
+/// without a severity says so itself, for the team that shared it. Any other reason is for the
+/// server's log: it tells the visitor nothing, and nobody else hears that the form loses what is
+/// sent to it.
 fn answer_to_a_lost_submission(form: &FormRecord, error: PlatformError) -> PlatformError {
     tracing::error!(
         form_id = %form.id,
@@ -379,10 +381,11 @@ async fn submit_structured_form(
     }
     check_stored_title_fits(&built, &answers).map_err(PlatformError::BadData)?;
 
-    read_maintenance_window(
-        FormTargetType::from_stored(&form.target_type),
-        &sort_form_answers(&built, &answers),
-    )?;
+    let sorted = sort_form_answers(&built, &answers);
+    read_maintenance_window(FormTargetType::from_stored(&form.target_type), &sorted)?;
+    check_target_severity(state.store.pg_pool(), form, &sorted)
+        .await
+        .map_err(|error| answer_to_a_lost_submission(form, error))?;
 
     reserve_per_form_hourly_submission(state, form).await?;
 
