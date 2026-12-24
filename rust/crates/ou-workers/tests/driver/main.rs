@@ -2,6 +2,7 @@
 //! PostgreSQL: scheduled runs, the queues' workers, the no-drop rule and
 //! shutdown.
 
+mod beside_node;
 mod clocks;
 mod no_drop;
 mod places;

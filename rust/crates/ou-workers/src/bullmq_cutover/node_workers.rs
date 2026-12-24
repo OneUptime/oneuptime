@@ -1,0 +1,161 @@
+//! The workers of a Node.js release of OneUptime that still run beside this server, as during a
+//! rolling update: the scheduled jobs are left to them until they have stopped (#17073).
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use fred::interfaces::{ClientLike, KeysInterface};
+use fred::types::{ClusterHash, CustomCommand};
+use ou_cache::ValkeyCacheBackend;
+use std::collections::BTreeSet;
+use std::time::Duration;
+use tokio::time::Instant;
+use tracing::{debug, info, warn};
+
+/// Node's queues with scheduled jobs.
+const NODE_SCHEDULE_QUEUES: [&str; 4] = [
+    "Worker",
+    "WorkerCritical",
+    "WorkerNotifications",
+    "Workflow",
+];
+
+/// What a Node worker sets at each of its checks for stalled jobs, for as long as until the next.
+const NODE_WORKER_CHECK_KEY: &str = "bull:Worker:stalled-check";
+
+/// How often to look whether Node's workers have stopped.
+const LOOK_FOR_NODE_EVERY: Duration = Duration::from_secs(5);
+
+/// How long scheduled jobs are left to Node's workers at most: longer than Kubernetes gives a
+/// rollout by default (ten minutes), and no longer, as workers that hang run none.
+const LEFT_TO_NODE_AT_MOST: Duration = Duration::from_secs(15 * 60);
+
+/// The workers of a Node release that run this installation's scheduled jobs, while a server of
+/// this release starts beside them (#17073).
+#[derive(Debug, Clone)]
+pub struct NodeWorkers {
+    valkey: ValkeyCacheBackend,
+    look_every: Duration,
+    at_most: Duration,
+}
+
+impl NodeWorkers {
+    /// Those connected to `valkey`.
+    pub fn on(valkey: ValkeyCacheBackend) -> Self {
+        Self {
+            valkey,
+            look_every: LOOK_FOR_NODE_EVERY,
+            at_most: LEFT_TO_NODE_AT_MOST,
+        }
+    }
+
+    /// Looks `every` so often, and waits `at_most` so long.
+    #[must_use]
+    pub fn waited_for(mut self, every: Duration, at_most: Duration) -> Self {
+        self.look_every = every;
+        self.at_most = at_most;
+        self
+    }
+
+    /// Waits while any runs, but not for ever. Answers whether it waited for some that have
+    /// stopped since.
+    pub async fn stopped(&self) -> bool {
+        let Some(releases) = self.running().await else {
+            return false;
+        };
+        let named = match releases.len() {
+            0 => "a Node.js release".to_owned(),
+            _ => Vec::from_iter(releases).join(", "),
+        };
+        let minutes = self.at_most.as_secs() / 60;
+        warn!("Servers of OneUptime {named} still run the scheduled jobs of this installation. This server leaves them to those until they have stopped, for {minutes} minutes at most.");
+        let start = Instant::now();
+        while start.elapsed() < self.at_most {
+            tokio::time::sleep(self.look_every).await;
+            if self.running().await.is_none() {
+                info!("The servers of OneUptime {named} have stopped. This server runs the scheduled jobs now.");
+                return true;
+            }
+        }
+        warn!("Servers of OneUptime {named} still run after {minutes} minutes. This server runs the scheduled jobs beside them now, so each workflow on a schedule runs twice. Stop those servers.");
+        false
+    }
+
+    /// The releases of those that run now, as far as they name one, or `None` where none runs.
+    /// A Valkey that does not list its connections, as some managed ones, tells by the key a
+    /// worker keeps there; one that does not answer tells of none.
+    pub async fn running(&self) -> Option<BTreeSet<String>> {
+        let client = self.valkey.client();
+        let list = CustomCommand::new_static("CLIENT", ClusterHash::Random, false);
+        match client.custom::<String, _>(list, vec!["LIST"]).await {
+            Ok(connections) => {
+                node_releases(&connections, client.client_config().database.unwrap_or(0))
+            }
+            Err(err) => {
+                debug!(error = %err, "Valkey does not list its connections");
+                let is_there: i64 = client.exists(NODE_WORKER_CHECK_KEY).await.unwrap_or(0);
+                (is_there > 0).then(BTreeSet::new)
+            }
+        }
+    }
+}
+
+/// The releases of the workers of Node's scheduled jobs among `connections` (`CLIENT LIST`'s
+/// answer) to `database`, or `None` where there is no such worker. BullMQ names a worker's
+/// connection after its queue, `bull:` and the name in base64, and `:w:` with the worker's own
+/// name, which is its release. Another database holds another installation's queues.
+fn node_releases(connections: &str, database: u8) -> Option<BTreeSet<String>> {
+    let workers = NODE_SCHEDULE_QUEUES.map(|queue| format!("bull:{}", BASE64.encode(queue)));
+    let mut releases = None;
+    for connection in connections.lines() {
+        let field = |name: &str| {
+            connection
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+        };
+        let Some(name) = field("name") else {
+            continue;
+        };
+        let (worker, release) = name
+            .split_once(":w:")
+            .map_or((name, None), |(worker, release)| (worker, Some(release)));
+        let is_here = field("db").is_none_or(|db| db.parse() == Ok(database));
+        if workers.iter().any(|named| named == worker) && is_here {
+            releases
+                .get_or_insert_with(BTreeSet::new)
+                .extend(release.map(str::to_owned));
+        }
+    }
+    releases
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A connection's line as Valkey writes it.
+    fn connection(name: &str, database: u8) -> String {
+        format!("id=7 addr=10.0.0.7:51234 laddr=10.0.0.1:6379 fd=9 name={name} age=61 idle=1 flags=b db={database} sub=0 cmd=bzpopmin user=default")
+    }
+
+    #[test]
+    fn a_node_worker_is_known_by_the_name_of_its_connection() {
+        let releases = |lines: &[String]| node_releases(&lines.join("\n"), 0).map(Vec::from_iter);
+        assert_eq!(releases(&[connection("", 0), connection("app", 0)]), None);
+        // A queue without scheduled jobs, and another installation's workers.
+        assert_eq!(
+            releases(&[connection("bull:VGVsZW1ldHJ5:w:18.7.6", 0)]),
+            None
+        );
+        assert_eq!(releases(&[connection("bull:V29ya2Vy:w:18.7.6", 3)]), None);
+        assert_eq!(
+            releases(&[
+                connection("bull:V29ya2Vy:w:18.7.6", 0),
+                connection("bull:V29ya2Zsb3c=:w:18.7.6", 0),
+                connection("bull:V29ya2Zsb3c=:w:18.5.0", 0),
+            ]),
+            Some(vec!["18.5.0".to_owned(), "18.7.6".to_owned()])
+        );
+        // Older releases gave their workers no name.
+        assert_eq!(releases(&[connection("bull:V29ya2Vy", 0)]), Some(vec![]));
+    }
+}

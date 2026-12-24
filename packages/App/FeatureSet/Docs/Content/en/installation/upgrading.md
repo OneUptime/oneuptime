@@ -492,23 +492,24 @@ master admin turned off ClickHouse's disk notification.
 
 :::details Read the other changes in 18
 - **When you update from a release that ran on Node.js (up to 18.7), let it
-  finish its queued jobs first, and never run its workers beside the new
-  ones.** Those releases kept their background jobs in Valkey (BullMQ);
-  OneUptime now keeps them in PostgreSQL. On Docker Compose, `npm run update`
-  and `npm run upgrade` wait up to two minutes for the old release to empty its
-  queues, say what is left, and at a terminal ask before they go on. The new
-  release finishes by itself what was still to be done for the incidents,
-  alerts, episodes and maintenance events of the day before, such as paging. It
-  also goes on with the telemetry and workflow runs still queued in the Valkey
-  that `VALKEY_HOST` names; jobs left in any other queue are not run. For the
-  standalone quickstart, set `VALKEY_HOST=valkey` in its `.env` before you
-  update; an hour later, take it out again and run
+  finish its queued jobs first.** Those releases kept their background jobs in
+  Valkey (BullMQ); OneUptime now keeps them in PostgreSQL. On Docker Compose,
+  `npm run update` and `npm run upgrade` wait up to two minutes for the old
+  release to empty its queues, say what is left, and at a terminal ask before
+  they go on. The new release finishes by itself what was still to be done for
+  the incidents, alerts, episodes and maintenance events of the day before, such
+  as paging. It also goes on with the telemetry and workflow runs still queued
+  in the Valkey that `VALKEY_HOST` names; jobs left in any other queue are not
+  run. For the standalone quickstart, set `VALKEY_HOST=valkey` in its `.env`
+  before you update; an hour later, take it out again and run
   `docker compose -f compose.quickstart.yml up -d`. On Kubernetes,
   [the chart's upgrade notes](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)
   have the command that shows whether the queues are empty. Once they are, run
-  `helm upgrade` with `deployment.updateStrategy.type: Recreate` for that
-  upgrade only: workers of both releases side by side do each scheduled job
-  twice, and send emails, pages and notifications twice.
+  `helm upgrade`. While it replaces the pods one by one, the new servers leave
+  the scheduled jobs to the old ones until those have stopped, so none runs
+  twice. Only where the queues have a Valkey of their own outside the chart
+  (`externalValkey.queue.host`), add `deployment.updateStrategy.type: Recreate`
+  for that upgrade: there the new servers do not see the old ones.
 - **From 18.8.0, the app keeps the telemetry it accepts on disk until
   ClickHouse has stored it.** Docker Compose gives it a volume for that. In a
   container whose file system is read-only, as with

@@ -64,6 +64,42 @@ Once the pods are running, this checks OneUptime from inside the cluster, and pr
   helm test {{ $.Release.Name }} --namespace {{ $.Release.Namespace }} --logs
 {{- end }}
 {{- /*
+  An upgrade from a Node.js release (#17073): until its pods are replaced they
+  run beside this release's, which leave the scheduled jobs to them until they
+  have stopped (NodeWorkers in rust/crates/ou-workers/src/bullmq_cutover.rs).
+  Such a release is known by its version or, where its tag names none
+  ("release"), by a setting only a Node.js release's chart gave its pods.
+  Under helm template, and so Argo CD, lookup finds nothing
+  (tests/notes-from-node_test.yaml).
+*/}}
+{{- $isFromNode := false }}
+{{- $appName := printf "%s-app" $.Release.Name }}
+{{- $liveApp := lookup "apps/v1" "Deployment" $.Release.Namespace $appName | default dict }}
+{{- range (dig "spec" "template" "spec" "containers" (list) $liveApp) }}
+{{- if eq (toString (get . "name")) $appName }}
+{{- $liveVersion := include "oneuptime.imageReleaseVersion" (get . "image") }}
+{{- if $liveVersion }}
+{{- $isFromNode = semverCompare "<18.8.0" $liveVersion }}
+{{- else }}
+{{- range (get . "env" | default list) }}
+{{- if eq (toString (get . "name")) "AVERAGE_LOG_ROW_SIZE_IN_BYTES" }}
+{{- $isFromNode = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $newVersion := include "oneuptime.imageReleaseVersion" (include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app")) }}
+{{- if and $newVersion (semverCompare "<18.8.0" ($newVersion | default "0.0.0")) }}
+{{- $isFromNode = false }}
+{{- end }}
+{{- if $isFromNode }}
+
+The release that ran until now is a Node.js one. While its pods are replaced, its servers run the scheduled jobs, and this release's take them over once those have stopped, or after 15 minutes. This lists the pods that run them; once the upgrade is through, none should be left that started before it:
+
+  kubectl get pods --namespace {{ $.Release.Namespace }} --selector 'app in ({{ $.Release.Name }}-app,{{ $.Release.Name }}-worker,{{ $.Release.Name }}-critical-worker)' --output 'custom-columns=POD:.metadata.name,STARTED:.status.startTime,IMAGE:.spec.containers[*].image'
+{{- end }}
+{{- /*
   diagnose.sh checks a Helm install as npm run doctor checks Docker Compose,
   with the reader's kubectl (#12817). Every OneUptime serves the one of its
   own release at /install/diagnose, and OneUptime Cloud the latest one, for
