@@ -950,6 +950,22 @@ async fn wave4g_shared_names_unique_names_used_by_and_oss_check_in() -> TestResu
     assert_eq!(check["isRequired"], false);
     assert!(check["takenBy"]["id"].is_string());
 
+    // The names that are always one of their kind in a project, each for its own reason (#16936).
+    for table in ["Team", "OnCallDutyPolicySchedule", "StatusPage", "Label"] {
+        let (st, check) = send_json(
+            &h.app,
+            Method::GET,
+            &format!("/api/unique-names/check?tableName={table}&name=Nobody%20has%20it"),
+            Some(&h.owner_jwt),
+            Some(PROJECT_A),
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{table}: {check}");
+        assert_eq!(check["isRequired"], true, "{table}");
+        assert_eq!(check["takenBy"], Value::Null, "{table}");
+    }
+
     // GET /api/unique-names/duplicates reports Monitor duplicates
     let (st, dups) = send_json(
         &h.app,

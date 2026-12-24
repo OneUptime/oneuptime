@@ -595,8 +595,10 @@ pub const LABELS_RENAMED_TOGETHER_REFUSAL: &str =
 /// How a label's name is held unique in its project (`LabelService.onBeforeUpdateUniqueCheck`).
 const LABEL_NAME_RULES: UniqueNameRules = UniqueNameRules {
     taken: label_name_taken_refusal,
+    taken_by_archived: Some(|name| {
+        archivable_value_guard::archived_namesake_refusal(&archivable_values::LABEL, name)
+    }),
     renamed_together: LABELS_RENAMED_TOGETHER_REFUSAL,
-    archivable: Some(&archivable_values::LABEL),
 };
 
 /// Hooks for `Label` (Node's `LabelService`): enforces `archivable_values::LABEL`, and holds a

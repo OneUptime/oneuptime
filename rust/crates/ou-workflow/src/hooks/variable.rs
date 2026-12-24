@@ -217,30 +217,6 @@ impl ModelHooks for WorkflowVariableHooks {
         Ok(OnCreate::new(create_by))
     }
 
-    /// A new variable never takes the name of another of its workflow's, or of another of
-    /// the project's globals (`@UniqueColumnBy(["workflowId", "projectId"])` on `name`, held
-    /// by `DatabaseService.checkUniqueColumnBy` right after `onBeforeCreateUniqueCheck`): no
-    /// index holds it, and a workflow reads its variables by name. Held here until ou-db-pg
-    /// holds `@UniqueColumnBy` for every model, as `DatabaseService` does; then it goes, as
-    /// `WorkflowVariableService` adds nothing to the decorator on a create.
-    async fn on_before_create_unique_check(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: &mut CreateBy,
-    ) -> Result<(), DbError> {
-        let data = &create_by.data;
-        let name = data.get("name").and_then(Value::as_str).unwrap_or_default();
-        let workflow_id = id_in(data, "workflowId").or(id_in(data, "workflow"));
-        let project_id = id_in(data, "projectId").or(id_in(data, "project"));
-        let scope = (project_id.as_deref(), workflow_id.as_deref());
-        match self.count_same_name(name, scope, None).await? {
-            0 => Ok(()),
-            _ => Err(name_taken(
-                "Workflow Variable with the same name already exists.".to_string(),
-            )),
-        }
-    }
-
     async fn on_create_permitted(
         &self,
         ctx: HookContext<'_>,
@@ -466,11 +442,9 @@ impl ModelHooks for WorkflowVariableHooks {
 }
 
 impl WorkflowVariableHooks {
-    /// How many variables of the project and workflow of `scope` (a global one: none), but the
-    /// variable `id`, hold `name`, compared as Node compares names
+    /// The variable of the project and workflow (a global one: none) that has `name`, other than
+    /// the variable `id`: its id. Names are compared as Node compares them
     /// (`QueryHelper.findWithSameText`): lower-cased, and the name trimmed.
-    /// The variable of the scope that has `name`, whatever the case, other than `id`: its id
-    /// (`NameTakenBy.find`'s query).
     async fn find_same_name(
         &self,
         name: &str,
@@ -489,27 +463,6 @@ impl WorkflowVariableHooks {
         .bind(workflow_id)
         .bind(id)
         .fetch_optional(&self.deps.pool)
-        .await
-        .map_err(|error| PostgresErrorTranslator::translate_sqlx(&error, Some("WorkflowVariable")))
-    }
-
-    async fn count_same_name(
-        &self,
-        name: &str,
-        (project_id, workflow_id): (Option<&str>, Option<&str>),
-        id: Option<&str>,
-    ) -> Result<i64, DbError> {
-        sqlx::query_scalar(
-            "SELECT COUNT(*) FROM \"WorkflowVariable\" WHERE LOWER(\"name\") = $1 \
-             AND \"projectId\" IS NOT DISTINCT FROM $2::uuid \
-             AND \"workflowId\" IS NOT DISTINCT FROM $3::uuid \
-             AND ($4::uuid IS NULL OR \"_id\" <> $4::uuid) AND \"deletedAt\" IS NULL",
-        )
-        .bind(js::js_trim(&name.to_lowercase()))
-        .bind(project_id)
-        .bind(workflow_id)
-        .bind(id)
-        .fetch_one(&self.deps.pool)
         .await
         .map_err(|error| PostgresErrorTranslator::translate_sqlx(&error, Some("WorkflowVariable")))
     }
