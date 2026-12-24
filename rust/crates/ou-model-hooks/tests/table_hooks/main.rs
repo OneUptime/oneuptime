@@ -4,6 +4,7 @@
 
 mod checks;
 mod monitor_rules;
+mod recording_rules;
 mod saved_views;
 mod support;
 mod teams_and_calls;
