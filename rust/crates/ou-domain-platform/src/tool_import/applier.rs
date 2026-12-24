@@ -1589,6 +1589,7 @@ mod tests {
                     key: "rot-1".into(),
                     name: "Weekday".into(),
                     starts_at: "2026-01-01T09:00:00Z".into(),
+                    first_hand_off_at: None,
                     interval_type: "Week".into(),
                     interval_count: 1,
                     restriction: Some(ImportedRestriction::Daily {
@@ -1603,6 +1604,7 @@ mod tests {
                     key: "rot-empty".into(),
                     name: "Empty Shift".into(),
                     starts_at: "2026-01-01T09:00:00Z".into(),
+                    first_hand_off_at: None,
                     interval_type: "Day".into(),
                     interval_count: 1,
                     restriction: None,
