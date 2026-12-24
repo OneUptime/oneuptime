@@ -176,35 +176,27 @@ impl BaseModelStore for InMemoryBaseModelStore {
         principal: &RunPrincipal,
         query: &Map<String, Value>,
         data: &Map<String, Value>,
+        skip: usize,
         limit: usize,
     ) -> Result<usize, WorkflowError> {
         let project_id = principal.project_id.as_str();
         let priv_set = self.private_ids.lock().clone();
         let mut records = self.records.lock();
+        let matching = records.iter_mut().filter(|((tbl, id), rec)| {
+            tbl == table_name
+                && rec.get("projectId").and_then(Value::as_str) == Some(project_id)
+                && !priv_set.contains(&(tbl.clone(), id.clone()))
+                && rec.get("isPrivate").and_then(Value::as_bool) != Some(true)
+                && Self::matches_query(rec, query)
+        });
         let mut updated = 0;
-        for ((tbl, id), rec) in records.iter_mut() {
-            if tbl != table_name {
-                continue;
-            }
-            if rec.get("projectId").and_then(Value::as_str) != Some(project_id) {
-                continue;
-            }
-            if priv_set.contains(&(tbl.clone(), id.clone()))
-                || rec.get("isPrivate").and_then(Value::as_bool) == Some(true)
-            {
-                continue;
-            }
-            if Self::matches_query(rec, query) {
-                for (k, v) in data {
-                    if k != "_id" && k != "projectId" {
-                        rec.insert(k.clone(), v.clone());
-                    }
-                }
-                updated += 1;
-                if updated >= limit {
-                    break;
+        for (_, rec) in matching.skip(skip).take(limit) {
+            for (k, v) in data {
+                if k != "_id" && k != "projectId" {
+                    rec.insert(k.clone(), v.clone());
                 }
             }
+            updated += 1;
         }
         Ok(updated)
     }

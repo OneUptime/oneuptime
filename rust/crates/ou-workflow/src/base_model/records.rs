@@ -4,25 +4,6 @@ use super::*;
 use crate::components::CustomFieldMergeUpdate;
 use crate::step_log::StepLog;
 
-/// The IDs of the records a Many step acts on.
-async fn page_ids(
-    store: &dyn BaseModelStore,
-    table: Table,
-    principal: &RunPrincipal,
-    query: &Map<String, Value>,
-    page: Page,
-) -> Result<Vec<Value>, StepError> {
-    let found = store
-        .find_many(table.name(), principal, query, None, page.end())
-        .await
-        .map_err(store_failed)?;
-    Ok(found
-        .into_iter()
-        .skip(page.skip)
-        .map(|record| record.get("_id").cloned().unwrap_or(Value::Null))
-        .collect())
-}
-
 pub(super) async fn find(
     many: bool,
     table: Table,
@@ -580,41 +561,28 @@ pub(super) async fn update(
         None
     };
 
+    let Page { skip, limit } = if many {
+        PageNumbers::read(args, logs).page()?
+    } else {
+        Page::FIRST
+    };
     let updated = if let Some(written_cf) = custom_fields_to_merge {
-        let page = if many {
-            PageNumbers::read(args, logs).page()?
-        } else {
-            Page::FIRST
-        };
         let merged = CustomFieldMergeUpdate {
             table_name: table.name(),
             principal,
             query: &query,
             data: &data,
             written_custom_fields: &written_cf,
-            skip: page.skip,
-            limit: page.limit,
+            skip,
+            limit,
         };
-        store
-            .update_many_merging_custom_fields(merged, logs)
-            .await
-            .map_err(store_failed)?
-    } else if many {
-        let page = PageNumbers::read(args, logs).page()?;
-        let mut updated = 0;
-        for id in page_ids(store, table, principal, &query, page).await? {
-            updated += store
-                .update_many(table.name(), principal, &by_id(id), &data, 1)
-                .await
-                .map_err(store_failed)?;
-        }
-        updated
+        store.update_many_merging_custom_fields(merged, logs).await
     } else {
         store
-            .update_many(table.name(), principal, &query, &data, 1)
+            .update_many(table.name(), principal, &query, &data, skip, limit)
             .await
-            .map_err(store_failed)?
-    };
+    }
+    .map_err(store_failed)?;
     logs.push(format!(
         "Updated {updated} {}(s).",
         table.singular_or("record")

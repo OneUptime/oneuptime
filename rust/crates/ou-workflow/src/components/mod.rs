@@ -414,14 +414,16 @@ pub trait BaseModelStore: Send + Sync + Debug {
             .await
     }
 
-    /// Updates matching records in `table_name` in the run's project, as the run's caller.
-    /// Returns how many it changed.
+    /// Updates up to `limit` of the records in `table_name` that match `query`, after the first
+    /// `skip`, in the run's project, as the run's caller: records it may not change are not among
+    /// them. Returns how many it changed.
     async fn update_many(
         &self,
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
         data: &Map<String, Value>,
+        skip: usize,
         limit: usize,
     ) -> Result<usize, WorkflowError>;
 
@@ -504,7 +506,7 @@ pub trait BaseModelStore: Send + Sync + Debug {
             row_patch.insert("customFields".to_string(), Value::Object(merged_cf));
             let by_id = Map::from_iter([("_id".to_string(), id)]);
             updated += self
-                .update_many(table_name, principal, &by_id, &row_patch, 1)
+                .update_many(table_name, principal, &by_id, &row_patch, 0, 1)
                 .await?;
         }
         Ok(updated)
