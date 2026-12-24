@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_base_api::{read_record_files, record_not_found, MarkdownFiles, PgMarkdownFilesResolver};
 use ou_db_pg::{
     find_column, find_table, CreateBy, DatabaseRequestType, DbError, DeleteBy, InteractionProps,
     PgRow, PgService, UpdateBy,
@@ -25,9 +26,10 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::components::{BaseModelStore, CalledAnyOf, CustomFieldMergeUpdate, StoredWorkflowFile};
+use crate::components::{BaseModelStore, CalledAnyOf, CustomFieldMergeUpdate};
 use crate::principal::{RunAsGrant, RunPrincipal, StepWrite};
 use crate::private_records::{is_about_private_record, private_record_columns};
+use crate::record_attachments::{read_record_attachments, RecordAttachments};
 use crate::step_log::StepLog;
 use crate::types::{IncidentSeveritySummary, WorkflowError};
 
@@ -127,6 +129,19 @@ impl PgBaseModelStore {
             .await
             .map_err(stored)?;
         Ok(found.into_iter().collect())
+    }
+
+    /// Refuses the row `id` of `table` the run's caller does not reach, as one that is not there.
+    async fn hold_to_reachable(
+        &self,
+        table: &PgTableDescriptor,
+        id: Uuid,
+    ) -> Result<(), WorkflowError> {
+        let unreachable = self.unreachable(table, &[id]).await?;
+        match unreachable.is_empty() {
+            true => Ok(()),
+            false => Err(stored_db(record_not_found(table))),
+        }
     }
 
     /// Up to `limit` rows of `table` matching `query` that the run's caller reads and
@@ -530,63 +545,33 @@ impl BaseModelStore for PgBaseModelStore {
         Ok(ordered)
     }
 
-    async fn load_file_by_id(
+    async fn markdown_files(
         &self,
-        project_id: &str,
-        file_id: &str,
-    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
-        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
-            return Ok(None);
-        };
-        let Ok(uuid) = Uuid::parse_str(file_id.trim()) else {
-            return Ok(None);
-        };
-        let row: Option<(String, Option<String>, Option<String>, Option<Vec<u8>>)> =
-            sqlx::query_as(
-                "SELECT \"_id\"::text, \"name\", \"fileType\", \"file\" FROM \"File\" \
-                 WHERE \"_id\" = $1 AND \"projectId\" = $2 AND \"deletedAt\" IS NULL LIMIT 1",
-            )
-            .bind(uuid)
-            .bind(project_uuid)
-            .fetch_optional(&self.pool)
+        table: &'static PgTableDescriptor,
+        principal: &RunPrincipal,
+        record_id: Uuid,
+    ) -> Result<MarkdownFiles, WorkflowError> {
+        let (_, props) = Self::caller(principal)?;
+        let files = PgMarkdownFilesResolver::new(self.pool.clone());
+        let found = read_record_files(&self.service, &files, table, record_id, &props)
             .await
-            .map_err(stored)?;
-        Ok(row.map(|(id, name, file_type, bytes)| StoredWorkflowFile {
-            id,
-            name: name.unwrap_or_else(|| "file".to_string()),
-            mime_type: file_type.unwrap_or_else(|| "application/octet-stream".to_string()),
-            bytes: bytes.unwrap_or_default(),
-        }))
+            .map_err(stored_db)?;
+        self.hold_to_reachable(table, record_id).await?;
+        Ok(found)
     }
 
-    async fn load_file_by_access_token(
+    async fn attachments(
         &self,
-        project_id: &str,
-        access_token: &str,
-    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
-        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
-            return Ok(None);
-        };
-        let token = access_token.trim();
-        if token.is_empty() {
-            return Ok(None);
-        }
-        let row: Option<(String, Option<String>, Option<String>, Option<Vec<u8>>)> =
-            sqlx::query_as(
-                "SELECT \"_id\"::text, \"name\", \"fileType\", \"file\" FROM \"File\" \
-                 WHERE \"accessToken\" = $1 AND \"projectId\" = $2 AND \"deletedAt\" IS NULL LIMIT 1",
-            )
-            .bind(token)
-            .bind(project_uuid)
-            .fetch_optional(&self.pool)
+        table: &'static PgTableDescriptor,
+        principal: &RunPrincipal,
+        record_id: Uuid,
+    ) -> Result<RecordAttachments, WorkflowError> {
+        let (_, props) = Self::caller(principal)?;
+        let found = read_record_attachments(&self.service, &self.pool, table, record_id, &props)
             .await
-            .map_err(stored)?;
-        Ok(row.map(|(id, name, file_type, bytes)| StoredWorkflowFile {
-            id,
-            name: name.unwrap_or_else(|| "file".to_string()),
-            mime_type: file_type.unwrap_or_else(|| "application/octet-stream".to_string()),
-            bytes: bytes.unwrap_or_default(),
-        }))
+            .map_err(stored_db)?;
+        self.hold_to_reachable(table, record_id).await?;
+        Ok(found)
     }
 
     async fn find_many(
