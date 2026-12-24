@@ -1864,6 +1864,30 @@ its upstream at, and what the app points at directly when pgbouncer is disabled.
 {{- end -}}
 {{- end -}}
 
+{{/*
+Where PgBouncer's oneuptime_session database leads (templates/pgbouncer.yaml):
+the backend's address, or externalPostgres.direct's when externalPostgres.host
+is a pooler itself, and the database OneUptime connects to (DATABASE_NAME).
+*/}}
+{{- define "oneuptime.pgbouncer.sessionBackend" -}}
+{{- $host := include "oneuptime.postgres.backendHost" . -}}
+{{- $port := include "oneuptime.postgres.backendPort" . -}}
+{{- $database := ((.Values.postgresOperator).cnpg).database | default "oneuptimedb" -}}
+{{- if include "oneuptime.postgres.onCnpg" . -}}
+{{- else if .Values.postgresql.enabled -}}
+{{- $database = .Values.postgresql.auth.database -}}
+{{- else -}}
+{{- $database = .Values.externalPostgres.database -}}
+{{- with .Values.externalPostgres.direct -}}
+{{- if or .host .port -}}
+{{- $host = .host | default $host -}}
+{{- $port = .port | default 5432 -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- printf "host=%s port=%v dbname='%s'" $host $port (toString $database | replace "'" "''") -}}
+{{- end -}}
+
 {{- define "oneuptime.postgres.backendUser" -}}
 {{- if or (include "oneuptime.postgres.onCnpg" .) .Values.postgresql.enabled -}}
 postgres
@@ -4190,6 +4214,18 @@ project's owners about its custom domains' certificates (#12983).
 - name: DATABASE_READ_REPLICA_PORT
   value: {{ ($extPgRead.port | default $.Values.externalPostgres.port | default "5432") | quote }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- /* PostgreSQL's own address, when externalPostgres.host is a pooler (#17260). Behind the chart's PgBouncer, its oneuptime_session database leads there. */}}
+{{- if and (not $cnpg.enabled) (not $.Values.postgresql.enabled) (or $.DirectPostgres (not $pgbouncerEnabled)) }}
+{{- $extPgDirect := ($.Values.externalPostgres).direct | default dict }}
+{{- if $extPgDirect.host }}
+- name: DATABASE_DIRECT_HOST
+  value: {{ include "oneuptime.envValue" $extPgDirect.host }}
+{{- end }}
+{{- if $extPgDirect.port }}
+- name: DATABASE_DIRECT_PORT
+  value: {{ $extPgDirect.port | quote }}
 {{- end }}
 {{- end }}
 - name: DATABASE_USERNAME

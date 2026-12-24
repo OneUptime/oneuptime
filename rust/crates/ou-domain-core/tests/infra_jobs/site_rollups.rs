@@ -7,13 +7,12 @@ use crate::support::{keyless, AnyError, TestResult};
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_core::infra_jobs::site_rollups::{
-    ProjectRollupLock, RECOMPUTE_DUE_ROLLUPS, RECOMPUTE_STALE_ROLLUPS,
-};
+use ou_domain_core::infra_jobs::site_rollups::{RECOMPUTE_DUE_ROLLUPS, RECOMPUTE_STALE_ROLLUPS};
 use ou_domain_core::network_parity::request_network_site_rollups;
 use ou_domain_core::network_site_rollup::recompute_rollup_for_site;
 use ou_domain_core::network_site_rollup::{SiteRollupOutcome, SiteRollupWriter};
 use ou_domain_incidents::hooks::IncidentsHookDeps;
+use ou_jobs::lock::SharedLock;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobKind};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -543,7 +542,8 @@ async fn a_job_that_meets_another_rollup_of_its_project_comes_again() -> TestRes
     let estate = estate(&pool, &db).await?;
     let deps = deps(&pool)?;
     let payload = json!({"data": {"projectId": estate.project}});
-    let other = ProjectRollupLock::try_acquire(&pool, estate.project)
+    let rollup = format!("network-site-rollup:{}", estate.project);
+    let other = SharedLock::try_hold(&pool, &rollup)
         .await?
         .ok_or("nothing else rolls the project up")?;
     run(&deps, RECOMPUTE_DUE_ROLLUPS, payload.clone()).await?;

@@ -869,6 +869,26 @@ impl RemediationCommandToolkit {
         None
     }
 
+    /// The slot a cluster's or a resource's unattended fixes are counted in, or why the change
+    /// waits for a person instead.
+    async fn hold_slot(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<TargetSlotLock, (RunToolOutcome, bool)> {
+        let why = match TargetSlotLock::acquire(&self.config.pool, namespace, key).await {
+            Ok(Some(lock)) => return Ok(lock),
+            Ok(None) => "another change to the same target is still being handed over".to_string(),
+            Err(error) => error.to_string(),
+        };
+        Err((
+            tool_error(format!(
+                "Could not check the hourly limit on unattended AI fixes: {why}; recorded for human approval instead."
+            )),
+            true,
+        ))
+    }
+
     async fn acquire_target_slot_and_check_guards(
         &self,
         cmd: &PlanCommand,
@@ -892,18 +912,9 @@ impl RemediationCommandToolkit {
                         false,
                     ));
                 };
-                let mut lock = TargetSlotLock::acquire(
-                    &self.config.pool,
-                    "AutoRemediationClusterSlot",
-                    &cluster_id.to_string(),
-                )
-                .await
-                .map_err(|e| {
-                    (
-                        tool_error(format!("Could not acquire cluster execution lock: {e}")),
-                        false,
-                    )
-                })?;
+                let mut lock = self
+                    .hold_slot("AutoRemediationClusterSlot", &cluster_id.to_string())
+                    .await?;
                 match get_cluster_breaker_state_conn(
                     lock.conn_mut(),
                     Some(project_id),
@@ -975,17 +986,7 @@ impl RemediationCommandToolkit {
                     ));
                 };
                 let key = format!("{}:{resource_id}", kind.as_str());
-                let mut lock =
-                    TargetSlotLock::acquire(&self.config.pool, "AutoRemediationResourceSlot", &key)
-                        .await
-                        .map_err(|e| {
-                            (
-                                tool_error(format!(
-                                    "Could not acquire resource execution lock: {e}"
-                                )),
-                                false,
-                            )
-                        })?;
+                let mut lock = self.hold_slot("AutoRemediationResourceSlot", &key).await?;
                 match get_resource_breaker_state_conn(
                     lock.conn_mut(),
                     Some(project_id),
@@ -1100,7 +1101,7 @@ impl RemediationCommandToolkit {
         mut cmd: PlanCommand,
         gitops_inspection: Option<git_ops_inspector::Inspection>,
     ) -> RunToolOutcome {
-        // Acquire advisory lock for cluster or resource target to serialize breaker + hold + enqueue.
+        // Acquire the slot of the cluster or resource target to serialize breaker + hold + enqueue.
         let mut slot_lock = match self.acquire_target_slot_and_check_guards(&cmd).await {
             Ok(lock) => lock,
             Err((outcome, needs_approval)) => {

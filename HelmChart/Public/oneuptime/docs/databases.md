@@ -250,6 +250,10 @@ reads the API's counts, and the pages of timelines, feeds and logs, from it whil
 the replica is at most a second behind and no write of the last 5 seconds could
 be missed; everything else goes to the primary.
 
+When `externalPostgres.host` is a connection pooler in transaction mode, set
+`externalPostgres.direct.host` and `.port` to PostgreSQL's own address too: see
+[Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
+
 **Backups.** Enable scheduled, online volume-snapshot backups — native, with no
 object store or extra components:
 
