@@ -901,6 +901,7 @@ impl NotificationDataStore for FaultyCallbackStore {
         Ok(Some(CallLogCallbackRecord {
             id: id.to_owned(),
             project_id: Some("p1".to_owned()),
+            provider_type: None,
             status: Some("Calling".to_owned()),
             status_callback_token: Some("cb-tok-1".to_owned()),
             user_on_call_log_timeline_id: Some("tl-1".to_owned()),

@@ -47,6 +47,7 @@ use crate::who_is_told::model::Channel;
 use axum::http::HeaderMap;
 use chrono::{Duration, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
+use ou_i18n::ServerTranslator;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::json;
 use std::collections::HashMap;
@@ -104,7 +105,7 @@ fn wave11_who_is_told_channels_keypad_names_and_paging_feed_direct_page_variants
             policy_name: "Primary".to_string(),
             ..PassOnResult::default()
         };
-        let sentence = call_answer_escalated(None, "incident", &res);
+        let sentence = call_answer_escalated(&ServerTranslator::plain(None), "incident", &res);
         assert!(!sentence.is_empty());
     }
 

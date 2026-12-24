@@ -301,9 +301,13 @@ pub fn build_telnyx_texml_with_gather(
     gather: Option<&AlternativeCallGather>,
 ) -> String {
     let Some(g) = gather.filter(|g| g.num_digits > 0) else {
-        return format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><Response>{}<Hangup/></Response>"#,
+        let said = if message.trim().is_empty() {
+            String::new()
+        } else {
             build_telnyx_say_tag(message, voice, language)
+        };
+        return format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><Response>{said}<Hangup/></Response>"#
         );
     };
     let mut attrs = vec![

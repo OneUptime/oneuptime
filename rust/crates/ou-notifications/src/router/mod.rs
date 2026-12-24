@@ -770,6 +770,10 @@ fn core_notification_routes(
             post(alt_callbacks::handle_sinch_voice_callback),
         )
         .route(
+            "/call/pressed-key/{call_log_id}/{token}",
+            post(alt_callbacks::handle_pressed_key),
+        )
+        .route(
             "/call/sip-status-callback/{call_log_id}/{token}",
             post(alt_callbacks::handle_sip_voice_gateway_status_callback),
         )
