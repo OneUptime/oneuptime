@@ -1,4 +1,4 @@
-//! Connection test, XCP-ng, and OpenStack handlers.
+//! Connection test and XCP-ng handlers.
 
 use super::helpers::*;
 use super::*;
@@ -593,100 +593,6 @@ impl ProbeIngestQueueConsumer {
         record_xcp_ng_token_expiry_in_pg(&self.deps.pool, connection_id, reported_expires_at)
             .await
             .map_err(db_err)?;
-        Ok(())
-    }
-
-    pub(super) async fn handle_openstack_checks(
-        &self,
-        probe_id: Uuid,
-        body: &Value,
-    ) -> Result<(), HandlerError> {
-        let report = body.get("report").unwrap_or(body);
-        let check_id = parse_uuid_field(report, "openStackCloudCheckId");
-        let cloud_id = parse_uuid_field(report, "openStackCloudId");
-        if check_id.is_none() && cloud_id.is_none() {
-            return Ok(());
-        }
-        let kind = report.get("kind").and_then(Value::as_str).unwrap_or("api");
-        let succeeded = report
-            .get("succeeded")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let checked_at = report
-            .get("checkedAt")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
-        let error_message = if succeeded {
-            None
-        } else {
-            report
-                .get("errorMessage")
-                .and_then(Value::as_str)
-                .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS))
-        };
-
-        let where_clause = if check_id.is_some() {
-            r#""_id" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL"#
-        } else {
-            r#""openStackCloudId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL"#
-        };
-        let target_id = match check_id.or(cloud_id) {
-            Some(id) => id,
-            None => return Ok(()),
-        };
-
-        if kind == "lifecycle" {
-            let runs = report.get("runs").filter(|v| !v.is_null());
-            let sql = format!(
-                r#"UPDATE "OpenStackCloudCheck"
-                   SET "lastLifecycleCheckAt" = $3,
-                       "lifecycleRecords" = COALESCE($4, "lifecycleRecords"),
-                       "nextLifecycleCheckAt" = $3 + make_interval(mins => GREATEST(COALESCE("lifecycleCheckIntervalInMinutes", 60), 1)::int),
-                       "lifecycleRunRequestedAt" = NULL,
-                       "checkError" = $5,
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE {where_clause}"#,
-            );
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(target_id)
-                .bind(probe_id)
-                .bind(checked_at)
-                .bind(runs)
-                .bind(error_message)
-                .execute(&self.deps.pool)
-                .await
-                .map_err(db_err)?;
-        } else {
-            let api_result = json!({
-                "succeeded": succeeded,
-                "durationMs": report.get("durationMs").and_then(Value::as_u64),
-                "checkedAt": checked_at.to_rfc3339(),
-                "errorCode": report.get("errorCode").and_then(Value::as_str),
-                "errorMessage": error_message,
-                "runs": report.get("runs"),
-            });
-            let sql = format!(
-                r#"UPDATE "OpenStackCloudCheck"
-                   SET "lastApiCheckAt" = $3,
-                       "apiCheckResult" = $4,
-                       "nextApiCheckAt" = $3 + make_interval(mins => GREATEST(COALESCE("apiCheckIntervalInMinutes", 5), 1)::int),
-                       "checkError" = $5,
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE {where_clause}"#,
-            );
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(target_id)
-                .bind(probe_id)
-                .bind(checked_at)
-                .bind(api_result)
-                .bind(error_message)
-                .execute(&self.deps.pool)
-                .await
-                .map_err(db_err)?;
-        }
         Ok(())
     }
 }

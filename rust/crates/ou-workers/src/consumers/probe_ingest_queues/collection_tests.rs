@@ -17,7 +17,7 @@ use std::error::Error;
 use std::sync::Arc;
 use uuid::Uuid;
 
-type TestResult = Result<(), Box<dyn Error>>;
+pub(super) type TestResult = Result<(), Box<dyn Error>>;
 
 const KINDS: [ProbeIngestQueueKind; 4] = [
     HostCollection,
@@ -32,9 +32,13 @@ const FINGERPRINT: &str = "0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9:0A:1B
 /// Whose it was, from where, "metrics" or "logs", and the attributes of each resource.
 type Import = (Uuid, String, &'static str, Vec<BTreeMap<String, String>>);
 
-/// What was handed to the project's ingest.
+/// What was handed to the project's ingest: decoded, and as JSON.
 #[derive(Debug, Default)]
-struct Imports(Mutex<Vec<Import>>);
+pub(super) struct Imports {
+    decoded: Mutex<Vec<Import>>,
+    /// Whose it was and from where.
+    metrics: Mutex<Vec<(Uuid, String, Value)>>,
+}
 
 fn attributes<'a>(
     resources: impl Iterator<Item = &'a Option<OtlpResource>>,
@@ -51,8 +55,15 @@ fn attributes<'a>(
 
 #[async_trait]
 impl TelemetryImporter for Imports {
-    async fn import_metrics(&self, _: Uuid, _: &str, _: &Value) -> Result<usize, String> {
-        Err("only what is decoded is expected".to_string())
+    async fn import_metrics(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        payload: &Value,
+    ) -> Result<usize, String> {
+        let import = (project_id, source_id.to_string(), payload.clone());
+        self.metrics.lock().push(import);
+        Ok(1)
     }
 
     async fn import_logs(&self, _: Uuid, _: &str, _: &Value) -> Result<usize, String> {
@@ -68,7 +79,7 @@ impl TelemetryImporter for Imports {
     ) -> Result<usize, String> {
         let of = attributes(request.resource_metrics.iter().map(|of| &of.resource));
         let import = (project_id, source_id.to_string(), "metrics", of);
-        self.0.lock().push(import);
+        self.decoded.lock().push(import);
         Ok(1)
     }
 
@@ -81,7 +92,7 @@ impl TelemetryImporter for Imports {
     ) -> Result<usize, String> {
         let of = attributes(request.resource_logs.iter().map(|of| &of.resource));
         let import = (project_id, source_id.to_string(), "logs", of);
-        self.0.lock().push(import);
+        self.decoded.lock().push(import);
         Ok(1)
     }
 
@@ -91,7 +102,7 @@ impl TelemetryImporter for Imports {
 }
 
 /// The fields of `parts` in one object: a later part's in place of an earlier one's.
-fn merged(parts: Vec<Value>) -> Value {
+pub(super) fn merged(parts: Vec<Value>) -> Value {
     let fields = parts.into_iter().filter_map(|part| match part {
         Value::Object(fields) => Some(fields),
         _ => None,
@@ -120,16 +131,16 @@ fn log_of(attributes: &[(&str, &str)]) -> Value {
 }
 
 /// A project with a probe of its own.
-struct Site {
+pub(super) struct Site {
     _database: TestPgDatabase,
-    deps: ExecutorDeps,
+    pub(super) deps: ExecutorDeps,
     imports: Arc<Imports>,
-    project: Uuid,
-    probe: Uuid,
+    pub(super) project: Uuid,
+    pub(super) probe: Uuid,
 }
 
 impl Site {
-    async fn new() -> Result<Option<Self>, Box<dyn Error>> {
+    pub(super) async fn new() -> Result<Option<Self>, Box<dyn Error>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -147,14 +158,14 @@ impl Site {
         Ok(Some(site))
     }
 
-    async fn seed(&self, table: &str, row: Value) -> Result<Uuid, Box<dyn Error>> {
+    pub(super) async fn seed(&self, table: &str, row: Value) -> Result<Uuid, Box<dyn Error>> {
         let project = self.project.to_string();
         let id = seed_row(&self.deps.pool, &project, table, row).await?;
         Ok(id.parse()?)
     }
 
     /// A probe of `project`, or one that every project shares.
-    async fn probe_of(&self, project: Option<Uuid>) -> Result<Uuid, Box<dyn Error>> {
+    pub(super) async fn probe_of(&self, project: Option<Uuid>) -> Result<Uuid, Box<dyn Error>> {
         let probe = json!({
             "name": "Probe", "key": Uuid::new_v4(), "probeVersion": "18.8.0",
             "projectId": project, "isGlobalProbe": project.is_none(),
@@ -163,7 +174,7 @@ impl Site {
     }
 
     /// Something the project's probe collects, but for what `with` says.
-    async fn record(
+    pub(super) async fn record(
         &self,
         kind: ProbeIngestQueueKind,
         with: Value,
@@ -216,16 +227,22 @@ impl Site {
     }
 
     async fn row(&self, kind: ProbeIngestQueueKind, id: Uuid) -> Result<Value, Box<dyn Error>> {
-        let sql = format!(
-            r#"SELECT to_jsonb(r) FROM "{}" AS r WHERE "_id" = $1"#,
-            table_of(kind)
-        );
+        self.row_of(table_of(kind), id).await
+    }
+
+    pub(super) async fn row_of(&self, table: &str, id: Uuid) -> Result<Value, Box<dyn Error>> {
+        let sql = format!(r#"SELECT to_jsonb(r) FROM "{table}" AS r WHERE "_id" = $1"#);
         let row = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(id);
         Ok(row.fetch_one(&self.deps.pool).await?)
     }
 
     fn imports(&self) -> Vec<Import> {
-        std::mem::take(&mut *self.imports.0.lock())
+        std::mem::take(&mut *self.imports.decoded.lock())
+    }
+
+    /// What was handed in as JSON since this was asked last.
+    pub(super) fn metrics(&self) -> Vec<(Uuid, String, Value)> {
+        std::mem::take(&mut *self.imports.metrics.lock())
     }
 }
 

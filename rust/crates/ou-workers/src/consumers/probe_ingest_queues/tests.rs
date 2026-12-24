@@ -687,34 +687,5 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
         }))
         .await?;
 
-    // 7. OpenStackChecks (api by checkId + lifecycle by cloudId).
-    let os_check_id = Uuid::new_v4();
-    seed_row(
-        &pool,
-        &project_id.to_string(),
-        "OpenStackCloudCheck",
-        json!({
-            "_id": os_check_id, "projectId": project_id, "openStackCloudId": os_cloud_id,
-            "probeId": probe_id, "apiCheckIntervalInMinutes": 5, "lifecycleCheckIntervalInMinutes": 60,
-            "isApiCheckEnabled": true, "isLifecycleCheckEnabled": true,
-            "isCredentialSet": true, "isOsProfilerKeySet": false, "isSweepPending": false, "settingsVersion": 1
-        }),
-    )
-    .await?;
-    let os_checks =
-        ProbeIngestQueueConsumer::new(deps.clone(), ProbeIngestQueueKind::OpenStackChecks);
-    os_checks
-        .process_payload(&json!({
-            "probeId": probe_id,
-            "report": { "openStackCloudCheckId": os_check_id, "kind": "api", "succeeded": true, "durationMs": 42, "runs": [] }
-        }))
-        .await?;
-    os_checks
-        .process_payload(&json!({
-            "probeId": probe_id,
-            "report": { "openStackCloudId": os_cloud_id, "kind": "lifecycle", "succeeded": false, "errorMessage": "quota exceeded", "runs": [{ "step": "boot" }] }
-        }))
-        .await?;
-
     Ok(())
 }
