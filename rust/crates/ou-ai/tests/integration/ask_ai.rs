@@ -1094,6 +1094,53 @@ async fn no_question_offers_a_tool_that_openai_refuses() -> TestResult {
     Ok(())
 }
 
+/// Whoever reads that an answer is finished can ask the next question at once, however long the
+/// server takes to close its run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_answer_makes_way_for_the_next_question() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION close_slowly() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
+           CREATE TRIGGER close_slowly BEFORE UPDATE ON "AIRun" FOR EACH ROW
+           WHEN (OLD."status" = 'Running' AND NEW."status" = 'Completed')
+           EXECUTE FUNCTION close_slowly()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer(ANSWER), Reply::Answer(ANSWER)]),
+        None,
+    )
+    .await?;
+    let asked = f.ask(the_question("Which incidents are open?")).await?;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let status = f
+                .text(
+                    r#"SELECT "status" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+                    asked.assistant_message,
+                )
+                .await?;
+            if status.as_deref() == Some("Completed") {
+                return Ok::<(), Failure>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+
+    let (status, reply) = f
+        .post(
+            "send-message",
+            json!({ "content": "And yesterday's?", "conversationId": asked.conversation.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    Ok(())
+}
+
 /// `#16996`: a model that asks for the same rows again and again is told so, then has to answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_that_goes_in_circles_ends_within_seven_model_calls() -> TestResult {

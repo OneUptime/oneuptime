@@ -2183,11 +2183,14 @@ async fn r3_t5_08_investigation_thread_prompt_and_viewer_scoped_command_tools() 
     );
     let router = build_app_pipelines_router(state);
 
+    // Asks as `uid`, waits until the answer is finished, and gives what the model was asked.
     let send_msg = |uid: Uuid, text: &'static str| {
         let auth = Arc::clone(&auth);
         let router = router.clone();
         let pool = pool.clone();
+        let captured = Arc::clone(&captured);
         async move {
+            let asked_before = captured.seen.lock().len();
             let tok = auth.sign_user_jwt(&UserSessionClaims {
                 user_id: uid.to_string(),
                 session_id: None,
@@ -2218,31 +2221,29 @@ async fn r3_t5_08_investigation_thread_prompt_and_viewer_scoped_command_tools() 
                     .as_str()
                     .ok_or("missing assistantMessageId")?,
             )?;
-            for _ in 0..100 {
-                let status: String = sqlx::query_scalar(
-                    r#"SELECT "status" FROM "AIConversationMessage" WHERE "_id" = $1"#,
-                )
-                .bind(msg_id)
-                .fetch_one(&pool)
-                .await?;
-                if status != "InProgress" {
-                    assert_eq!(status, "Completed");
-                    break;
+            let status = tokio::time::timeout(Duration::from_secs(120), async {
+                loop {
+                    let status: String = sqlx::query_scalar(
+                        r#"SELECT "status" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+                    )
+                    .bind(msg_id)
+                    .fetch_one(&pool)
+                    .await?;
+                    if status != "InProgress" {
+                        return Ok::<String, sqlx::Error>(status);
+                    }
+                    tokio::time::sleep(Duration::from_millis(40)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(40)).await;
-            }
-            Ok::<(), Box<dyn std::error::Error>>(())
+            })
+            .await??;
+            assert_eq!(status, "Completed");
+            let request = captured.seen.lock().get(asked_before).cloned();
+            request.ok_or_else(|| Box::<dyn std::error::Error>::from("the model was not asked"))
         }
     };
 
     // 1. Owner turn: aligned operational-action prompt + all 3 read-only command tools offered!
-    send_msg(owner_id, "Acknowledge this incident and check pods").await?;
-    let owner_req = captured
-        .seen
-        .lock()
-        .last()
-        .cloned()
-        .ok_or("owner LLM request missing")?;
+    let owner_req = send_msg(owner_id, "Acknowledge this incident and check pods").await?;
     let owner_sys = owner_req
         .messages
         .first()
@@ -2273,13 +2274,7 @@ async fn r3_t5_08_investigation_thread_prompt_and_viewer_scoped_command_tools() 
     }
 
     // 2. Label-scoped viewer: gets command tools AND Infrastructure-out-of-view notice!
-    send_msg(scoped_id, "List cluster pods").await?;
-    let scoped_req = captured
-        .seen
-        .lock()
-        .last()
-        .cloned()
-        .ok_or("scoped LLM request missing")?;
+    let scoped_req = send_msg(scoped_id, "List cluster pods").await?;
     let scoped_sys = scoped_req
         .messages
         .first()
@@ -2350,13 +2345,7 @@ async fn r3_t5_08_investigation_thread_prompt_and_viewer_scoped_command_tools() 
     );
 
     // 4. Restricted viewer (no cluster/host read perms): NO command tools offered!
-    send_msg(restricted_id, "Can you run kubectl?").await?;
-    let restricted_req = captured
-        .seen
-        .lock()
-        .last()
-        .cloned()
-        .ok_or("restricted LLM request missing")?;
+    let restricted_req = send_msg(restricted_id, "Can you run kubectl?").await?;
     let restricted_sys = restricted_req
         .messages
         .first()

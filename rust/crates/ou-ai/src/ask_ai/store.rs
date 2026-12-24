@@ -112,6 +112,19 @@ pub struct RunCounts {
     pub total_cost_in_usd_cents: i64,
 }
 
+/// What a finished answer says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinishedAnswer {
+    /// Its text.
+    pub content: String,
+    /// What it cites.
+    pub citations: Value,
+    /// The actions it took.
+    pub tool_actions: Value,
+    /// The cards they left.
+    pub widgets: Value,
+}
+
 /// One test page's run, as the route that records it on an answer reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestPageRun {
@@ -635,31 +648,52 @@ impl AskAiStore {
         Ok(done.rows_affected())
     }
 
-    /// Completes a run still being answered; how many runs it completed.
-    pub async fn complete_run(
+    /// Completes an answer still being written and its run, both at once: whoever reads that the
+    /// answer is finished can ask the next question. How many runs it completed: none once
+    /// Stop, or the stale-run sweeper, finished the run first.
+    pub async fn complete_answer(
         &self,
+        message_id: Uuid,
+        answer: &FinishedAnswer,
         run_id: Uuid,
         counts: RunCounts,
         manifest: Option<Value>,
     ) -> Result<u64, DbError> {
-        let sql = format!(
+        let run_sql = format!(
             r#"UPDATE "AIRun" SET "status" = 'Completed', "completedAt" = now(), "lastHeartbeatAt" = now(),
                    "llmCallCount" = $2, "toolCallCount" = $3, "totalTokens" = $4,
                    "totalCostInUSDCents" = $5, "egressManifest" = $6, "pausedState" = NULL, {}
                WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
             touched()
         );
-        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+        let message_sql = format!(
+            r#"UPDATE "AIConversationMessage" SET "contentInMarkdown" = $2, "citations" = $3,
+                   "widgets" = $5, "toolActions" = $4, "status" = 'Completed', {}
+               WHERE "_id" = $1 AND "status" = 'InProgress' AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let mut transaction = self.pool.begin().await.map_err(failed("AIRun"))?;
+        let completed = sqlx::query(sqlx::AssertSqlSafe(run_sql))
             .bind(run_id)
             .bind(as_int(counts.llm_call_count))
             .bind(as_int(counts.tool_call_count))
             .bind(as_int(counts.total_tokens))
             .bind(i32::try_from(counts.total_cost_in_usd_cents).unwrap_or(i32::MAX))
             .bind(manifest)
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await
             .map_err(failed("AIRun"))?;
-        Ok(done.rows_affected())
+        sqlx::query(sqlx::AssertSqlSafe(message_sql))
+            .bind(message_id)
+            .bind(&answer.content)
+            .bind(&answer.citations)
+            .bind(&answer.tool_actions)
+            .bind(&answer.widgets)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+        transaction.commit().await.map_err(failed("AIRun"))?;
+        Ok(completed.rows_affected())
     }
 
     /// Pauses a run being answered until a person decides the actions it proposed
@@ -916,34 +950,6 @@ impl AskAiStore {
             .await
             .map_err(failed("AIConversationMessage"))?;
         Ok(())
-    }
-
-    /// Completes an answer still being written, with its citations, the actions it took and the
-    /// cards they left.
-    pub async fn complete_message(
-        &self,
-        id: Uuid,
-        content: &str,
-        citations: Value,
-        tool_actions: Value,
-        widgets: Value,
-    ) -> Result<u64, DbError> {
-        let sql = format!(
-            r#"UPDATE "AIConversationMessage" SET "contentInMarkdown" = $2, "citations" = $3,
-                   "widgets" = $5, "toolActions" = $4, "status" = 'Completed', {}
-               WHERE "_id" = $1 AND "status" = 'InProgress' AND "deletedAt" IS NULL"#,
-            touched()
-        );
-        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(id)
-            .bind(content)
-            .bind(citations)
-            .bind(tool_actions)
-            .bind(widgets)
-            .execute(&self.pool)
-            .await
-            .map_err(failed("AIConversationMessage"))?;
-        Ok(done.rows_affected())
     }
 
     /// Moves an answer whose actions a person decided back to being written

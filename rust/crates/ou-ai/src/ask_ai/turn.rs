@@ -76,7 +76,7 @@ use super::records_seen::{
     extract_records_seen_from_citations, latest_records_seen, mark_from_earlier_answers,
     record_seen_for_tool_result, RecordSeen,
 };
-use super::store::{AskAiStore, ProjectAiSettings, RunCounts, RunEvent};
+use super::store::{AskAiStore, FinishedAnswer, ProjectAiSettings, RunCounts, RunEvent};
 use super::tools::citation_label;
 use action_gate::{is_mcp_change, TurnActionGate};
 
@@ -1360,18 +1360,20 @@ async fn run_loop(
         Value::Object(manifest)
     });
 
-    store
-        .complete_message(
-            request.assistant_message_id,
-            &content,
-            Value::Array(citations),
-            tool_actions,
-            widgets,
-        )
-        .await
-        .map_err(|error| failure_text(&error))?;
+    let answer = FinishedAnswer {
+        content,
+        citations: Value::Array(citations),
+        tool_actions,
+        widgets,
+    };
     let completed = store
-        .complete_run(request.ai_run_id, counts, manifest)
+        .complete_answer(
+            request.assistant_message_id,
+            &answer,
+            request.ai_run_id,
+            counts,
+            manifest,
+        )
         .await
         .map_err(|error| failure_text(&error))?;
     // Zero: the run is no longer this turn's (Stop, or the stale-run sweeper, finished it).
