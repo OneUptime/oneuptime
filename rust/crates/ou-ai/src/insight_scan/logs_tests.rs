@@ -264,7 +264,9 @@ async fn look_at_logs_covers_error_silent_no_trace_noisy_and_span_fallback() -> 
         },
     };
 
-    let candidates = look_at_logs(&reads, project_id, now).await?;
+    // The services of a project no look came to before.
+    let turns = || Turns::new(TelemetryAiLane::Log);
+    let candidates = look_at_logs(&reads, &mut turns(), project_id, now).await?;
     assert!(
         candidates.len() >= 4,
         "expected error + silent + no-trace + noisy candidates, got {}",
@@ -276,7 +278,7 @@ async fn look_at_logs_covers_error_silent_no_trace_noisy_and_span_fallback() -> 
         span_health: Err("clickhouse timeout".to_string()),
         ..reads
     };
-    let fallback = look_at_logs(&fallback_reads, project_id, now).await?;
+    let fallback = look_at_logs(&fallback_reads, &mut turns(), project_id, now).await?;
     assert!(!fallback.is_empty());
 
     // Empty services -> empty candidates.
@@ -284,9 +286,65 @@ async fn look_at_logs_covers_error_silent_no_trace_noisy_and_span_fallback() -> 
         log_health: Vec::new(),
         ..fallback_reads
     };
-    assert!(look_at_logs(&empty_reads, project_id, now)
+    assert!(look_at_logs(&empty_reads, &mut turns(), project_id, now)
         .await?
         .is_empty());
 
+    Ok(())
+}
+
+/// Ten services and three hosts that log more errors than any of them: every service has its
+/// finding once its turn came, and the hosts take none.
+#[tokio::test]
+async fn every_service_with_error_logs_has_its_finding_after_its_turn() -> TestResult {
+    let ids = |from: u128, count: u128| -> Vec<Uuid> {
+        (from..from + count).map(Uuid::from_u128).collect()
+    };
+    let (services, hosts) = (ids(1, 10), ids(100, 3));
+    let mut error_log_count = 1_000.0;
+    let mut log_health = Vec::new();
+    for id in services.iter().chain(&hosts) {
+        error_log_count += 100.0;
+        log_health.push(ServiceLogHealth {
+            primary_entity_id: id.to_string(),
+            log_count: 5_000.0,
+            error_log_count,
+            traced_log_count: 5_000.0,
+        });
+    }
+    let reads = StubLogReads {
+        restricted: HashSet::new(),
+        log_health,
+        span_health: Ok(Vec::new()),
+        names: services
+            .iter()
+            .map(|id| (id.to_string(), "a service".to_string()))
+            .collect(),
+        error_patterns: vec![TopErrorPattern {
+            pattern: "Database connection pool exhausted for tenant <uuid>".to_string(),
+            sample_body: "Database connection pool exhausted for tenant abc".to_string(),
+            count: 900.0,
+            severities: vec!["Error".to_string()],
+            trace_count: 50.0,
+            sample_trace_ids: Vec::new(),
+        }],
+        code_locations: Vec::new(),
+        failing_ops: Vec::new(),
+        failed_spans: Vec::new(),
+        log_counts: HashMap::new(),
+        noisy_patterns: ServiceLogPatterns::default(),
+    };
+
+    let mut turns = Turns::new(TelemetryAiLane::Log);
+    let mut found_in = HashSet::new();
+    let mut found_after_each = Vec::new();
+    for hour in 0..4 {
+        let now = Utc::now() + ChronoDuration::hours(hour);
+        let found = look_at_logs(&reads, &mut turns, Uuid::from_u128(500), now).await?;
+        found_in.extend(found.iter().filter_map(|found| found.telemetry_service_id));
+        found_after_each.push(found_in.len());
+    }
+    assert_eq!(found_after_each, [3, 6, 9, 10]);
+    assert_eq!(found_in, HashSet::from_iter(services));
     Ok(())
 }
