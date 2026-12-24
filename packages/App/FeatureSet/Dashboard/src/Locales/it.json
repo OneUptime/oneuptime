@@ -6999,7 +6999,7 @@
   "Block addresses in AWS WAF": "Blocca indirizzi in AWS WAF",
   "Block addresses in Azure WAF": "Blocca indirizzi in Azure WAF",
   "Block addresses in Cloud Armor": "Blocca indirizzi in Cloud Armor",
-  "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.": "«Blocca indirizzi» è impostato su «In autonomia», ma nessun Amministratore della sicurezza lo ha ancora confermato, quindi chiede.",
+  "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.": "«Blocca indirizzi» è impostato su «In autonomia», ma nessun Proprietario del progetto o Amministratore del progetto lo ha ancora confermato, quindi chiede.",
   "Block addresses with CrowdSec": "Blocca indirizzi con CrowdSec",
   "Block addresses without asking?": "Bloccare indirizzi senza chiedere?",
   "Block an address that attacks your app. Every block expires unless someone keeps it, and your own addresses are never blocked.": "Blocca un indirizzo che attacca la tua app. Ogni blocco scade, a meno che qualcuno non lo mantenga, e i tuoi indirizzi non vengono mai bloccati.",

@@ -6999,7 +6999,7 @@
   "Block addresses in AWS WAF": "حظر العناوين في AWS WAF",
   "Block addresses in Azure WAF": "حظر العناوين في Azure WAF",
   "Block addresses in Cloud Armor": "حظر العناوين في Cloud Armor",
-  "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.": "ضُبط «حظر العناوين» على «من تلقاء نفسه»، لكن لم يؤكد ذلك أيٌّ من مسؤولي الأمان بعد، لذا يسأل.",
+  "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.": "ضُبط «حظر العناوين» على «من تلقاء نفسه»، لكن لم يؤكد ذلك أيٌّ من مالكي المشروع أو مسؤولي المشروع بعد، لذا يسأل.",
   "Block addresses with CrowdSec": "حظر العناوين عبر CrowdSec",
   "Block addresses without asking?": "حظر العناوين دون سؤال؟",
   "Block an address that attacks your app. Every block expires unless someone keeps it, and your own addresses are never blocked.": "احظر عنوانًا يهاجم تطبيقك. تنتهي صلاحية كل حظر ما لم يُبقِه أحد، ولا تُحظر عناوينك أبدًا.",

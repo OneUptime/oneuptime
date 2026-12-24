@@ -6999,7 +6999,7 @@
   "Block addresses in AWS WAF": "Блокировать адреса в AWS WAF",
   "Block addresses in Azure WAF": "Блокировать адреса в Azure WAF",
   "Block addresses in Cloud Armor": "Блокировать адреса в Cloud Armor",
-  "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.": "Для «Блокировать адреса» выбрано «Самостоятельно», но ни один Администратор безопасности это ещё не подтвердил, поэтому OneUptime AI спрашивает.",
+  "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.": "Для «Блокировать адреса» выбрано «Самостоятельно», но ни один Владелец проекта или Администратор проекта это ещё не подтвердил, поэтому OneUptime AI спрашивает.",
   "Block addresses with CrowdSec": "Блокировать адреса с помощью CrowdSec",
   "Block addresses without asking?": "Блокировать адреса, не спрашивая?",
   "Block an address that attacks your app. Every block expires unless someone keeps it, and your own addresses are never blocked.": "Заблокируйте адрес, который атакует ваше приложение. Каждая блокировка истекает, если её никто не сохранит, а ваши собственные адреса никогда не блокируются.",

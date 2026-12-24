@@ -6999,7 +6999,7 @@
   "Block addresses in AWS WAF": "Bloker adresser i AWS WAF",
   "Block addresses in Azure WAF": "Bloker adresser i Azure WAF",
   "Block addresses in Cloud Armor": "Bloker adresser i Cloud Armor",
-  "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.": "\"Blokér adresser\" er sat til \"Selvstændigt\", men ingen Sikkerhedsadministrator har bekræftet det endnu, så den spørger.",
+  "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.": "\"Blokér adresser\" er sat til \"Selvstændigt\", men ingen Projektejer eller Projektadministrator har bekræftet det endnu, så den spørger.",
   "Block addresses with CrowdSec": "Blokér adresser med CrowdSec",
   "Block addresses without asking?": "Blokér adresser uden at spørge?",
   "Block an address that attacks your app. Every block expires unless someone keeps it, and your own addresses are never blocked.": "Blokér en adresse, der angriber din app. Hver blokering udløber, medmindre nogen beholder den, og dine egne adresser blokeres aldrig.",

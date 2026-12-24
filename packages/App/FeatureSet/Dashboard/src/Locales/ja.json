@@ -6999,7 +6999,7 @@
   "Block addresses in AWS WAF": "AWS WAF でアドレスをブロック",
   "Block addresses in Azure WAF": "Azure WAF でアドレスをブロック",
   "Block addresses in Cloud Armor": "Cloud Armor でアドレスをブロック",
-  "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.": "「アドレスをブロック」は「自動で実行」に設定されていますが、まだセキュリティ管理者が確認していないため、承認を求めます。",
+  "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.": "「アドレスをブロック」は「自動で実行」に設定されていますが、まだプロジェクト所有者もプロジェクト管理者も確認していないため、承認を求めます。",
   "Block addresses with CrowdSec": "CrowdSec でアドレスをブロック",
   "Block addresses without asking?": "確認せずにアドレスをブロックしますか？",
   "Block an address that attacks your app. Every block expires unless someone keeps it, and your own addresses are never blocked.": "アプリを攻撃するアドレスをブロックします。誰かが維持しない限りブロックはすべて期限切れになり、自分のアドレスがブロックされることはありません。",
