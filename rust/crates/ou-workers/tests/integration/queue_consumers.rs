@@ -728,6 +728,10 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
         async fn page_for_change(&self, _: &Value) -> Result<(), String> {
             Ok(())
         }
+
+        async fn go_on_with_declared_alerts(&self, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);

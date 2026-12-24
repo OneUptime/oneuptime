@@ -1,5 +1,6 @@
 //! The pages of a new record, or of a change of one, that a job starts, where the server that wrote
-//! it did not.
+//! it did not, and those of the alerts an incident was declared from, which it ends as it
+//! acknowledges them.
 
 use super::changes::RecordChange;
 use super::created_handled::tell_that_no_one_was_paged;
@@ -9,6 +10,7 @@ use super::{
     tell_on_call_rules, ScheduledRecordPolicies,
 };
 use crate::escalation::TriggeredRecordKind;
+use crate::hooks::DeclaredAlerts;
 use crate::policy_runs::run_message::runs_of_record;
 use async_trait::async_trait;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
@@ -21,7 +23,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Starts the on-call policies of new incidents, alerts and episodes for `RecordCreatedFollowUp`,
-/// and those that a change of one starts for `RecordChangedPaging`.
+/// and those that a change of one starts for `RecordChangedPaging`. Moves the alerts an incident was
+/// declared from for `DeclaredAlertsFollowUp`.
 #[derive(Debug)]
 pub struct FollowUpPaging {
     pool: PgPool,
@@ -231,5 +234,11 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
             .page(feed.deps(), &self.run_starter)
             .await
             .map_err(|err| err.to_string())
+    }
+
+    async fn go_on_with_declared_alerts(&self, alerts: &Value) -> Result<(), String> {
+        let alerts: DeclaredAlerts =
+            serde_json::from_value(alerts.clone()).map_err(|err| err.to_string())?;
+        alerts.go_on(&self.service, &self.pool).await
     }
 }
