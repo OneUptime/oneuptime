@@ -18,9 +18,8 @@ use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
 use crate::ai_rules::RuleEntity;
-use crate::auto_remediation::suggestion::Subject as RemediationSubject;
 
-use super::{decide_and_record, subject_column};
+use super::{decide_and_record, subject_column, subject_of};
 
 /// Cooldown between evaluations of the same incident or alert
 /// (`REMEDIATION_TRY_AGAIN_COOLDOWN_SECONDS`).
@@ -40,6 +39,18 @@ const RETRY_LOCK_ACQUIRE_TIMEOUT: StdDuration = StdDuration::from_secs(5);
 /// Key of the per-subject retry lock (`getRemediationRetryLockKey`).
 pub fn remediation_retry_lock_key(subject_id: Uuid) -> String {
     format!("auto-remediation-relinked-{subject_id}")
+}
+
+/// What asks for that lock, waiting `acquire_timeout` for it. Whoever holds it and is gone gives
+/// it back within [`RETRY_LOCK_TIMEOUT`].
+pub(super) fn retry_lock(subject_id: Uuid, acquire_timeout: StdDuration) -> LockRequest {
+    let mut request = LockRequest::new(
+        REMEDIATION_RETRY_LOCK_NAMESPACE,
+        remediation_retry_lock_key(subject_id),
+    );
+    request.lock_timeout = Some(RETRY_LOCK_TIMEOUT);
+    request.acquire_timeout = Some(acquire_timeout);
+    request
 }
 
 /// Refusal reason returned when Try again cannot evaluate the record now
@@ -114,10 +125,7 @@ pub async fn get_try_again_refusal(
     subject_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<Option<RemediationTryAgainRefusal>, String> {
-    let subject = match entity {
-        RuleEntity::Incident => RemediationSubject::Incident(subject_id),
-        RuleEntity::Alert => RemediationSubject::Alert(subject_id),
-    };
+    let subject = subject_of(entity, subject_id);
     if subject.is_resolved(pool).await.map_err(|error| {
         format!(
             "could not check whether the {} is resolved: {error}",
@@ -235,14 +243,7 @@ pub(crate) async fn try_again_for_subject_with_acquire_timeout(
         return Ok(RemediationTryAgainOutcome::Refused(refusal));
     }
 
-    let mut lock_req = LockRequest::new(
-        REMEDIATION_RETRY_LOCK_NAMESPACE,
-        remediation_retry_lock_key(subject_id),
-    );
-    lock_req.lock_timeout = Some(RETRY_LOCK_TIMEOUT);
-    lock_req.acquire_timeout = Some(acquire_timeout);
-
-    let held = match locks.lock(lock_req).await {
+    let held = match locks.lock(retry_lock(subject_id, acquire_timeout)).await {
         Ok(held) => held,
         Err(error) => {
             tracing::warn!(

@@ -429,6 +429,7 @@ pub(super) async fn handle_k8s_ai_register(
         };
         state.upsert_kubernetes_ai_agent(ex.clone());
         take_cluster_agent_report(&state, ex.id, body.get("posture"), false).await;
+        connected(&state, Some(Place::KubernetesCluster), ex.id).await;
         return k8s_ai_agent_identity(ex.id, &agent_key, cluster_id);
     }
 
@@ -476,6 +477,7 @@ pub(super) async fn handle_k8s_ai_register(
     };
     state.upsert_kubernetes_ai_agent(created);
     take_cluster_agent_report(&state, agent_id, body.get("posture"), true).await;
+    connected(&state, Some(Place::KubernetesCluster), agent_id).await;
     k8s_ai_agent_identity(agent_id, &agent_key, cluster_id)
 }
 
@@ -528,6 +530,9 @@ pub(super) async fn handle_k8s_ai_heartbeat(
                 tracing::error!(agent_id = %agent.id, %error, "could not look for the previous in-cluster Runner of a Kubernetes AI agent's cluster");
             }
         }
+    }
+    if !is_ai_agent_online(agent.last_alive, agent.connection_status, now) {
+        connected(&state, Some(Place::KubernetesCluster), agent.id).await;
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
@@ -1035,6 +1040,7 @@ pub(super) async fn register_resource_ai_agent_inner(
     };
     state.upsert_resource_ai_agent(agent.clone());
     take_resource_agent_report(&state, &agent, Some(posture), is_first).await;
+    connected(&state, place_of(&agent), agent.id).await;
     if let (Some(store), Some(key)) = (&state.pg_store, new_key) {
         store.tell_new_agent_key(&agent, resource_id, key).await;
     }
@@ -1117,6 +1123,9 @@ pub(super) async fn handle_resource_ai_heartbeat(
         }
     }
     take_resource_agent_report(&state, &agent, posture_of_check_in(&body), is_first).await;
+    if is_first || !is_ai_agent_online(agent.last_alive, agent.connection_status, now) {
+        connected(&state, place_of(&agent), agent.id).await;
+    }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -1434,15 +1443,26 @@ async fn take_resource_agent_report(
     reported: Option<&Value>,
     is_first: bool,
 ) {
-    let kind = resource_ai_access::AiResourceType::from_name(&agent.resource_type);
-    let (Some(store), Some(kind)) = (&state.pg_store, kind) else {
+    let (Some(store), Some(place)) = (&state.pg_store, place_of(agent)) else {
         return;
     };
     let posture = reported
         .map(|reported| stored_posture(reported, &agent.resource_type, &agent.resource_identifier));
     if posture.is_some() || is_first {
-        let place = Place::Resource(kind);
         take_report(store, place, agent.id, posture.as_ref(), is_first).await;
+    }
+}
+
+/// The kind of place a resource's AI agent works in.
+fn place_of(agent: &RegisteredResourceAiAgent) -> Option<Place> {
+    resource_ai_access::AiResourceType::from_name(&agent.resource_type).map(Place::Resource)
+}
+
+/// What waited for the agent `agent_id` of a `place` goes on: it registered, or reported again
+/// after it had stopped.
+async fn connected(state: &RunbookServerState, place: Option<Place>, agent_id: Uuid) {
+    if let (Some(store), Some(place)) = (&state.pg_store, place) {
+        store.agent_connected(place, agent_id).await;
     }
 }
 

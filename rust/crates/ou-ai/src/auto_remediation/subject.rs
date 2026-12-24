@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::suggestion::Subject;
 use super::{iso_time, RemediationServices};
+use crate::ai_rules::RuleEntity;
 use crate::hooks::table;
 
 /// The tables and columns that say where a record stands.
@@ -40,6 +41,44 @@ const ALERT: Tables = Tables {
     timeline_state: "alertStateId",
 };
 
+impl Tables {
+    /// Whether `record`, a row of [`Self::record`], is resolved, as a condition in SQL: its state
+    /// is flagged so, or sits at or below the project's first state that is
+    /// (`ResolvedStateUtil.isResolved`). One in no state of its project is not: nothing says it
+    /// is over.
+    fn is_resolved(&self) -> String {
+        let Self {
+            state,
+            current_state,
+            ..
+        } = self;
+        format!(
+            r#"EXISTS (
+                   SELECT 1 FROM "{state}" state
+                   WHERE state."_id" = record."{current_state}"
+                     AND state."projectId" = record."projectId" AND state."deletedAt" IS NULL
+                     AND (state."isResolvedState" = TRUE
+                          OR state."order" >= (
+                              SELECT resolved."order" FROM "{state}" resolved
+                              WHERE resolved."projectId" = record."projectId"
+                                AND resolved."isResolvedState" = TRUE
+                                AND resolved."deletedAt" IS NULL
+                              ORDER BY resolved."order" ASC NULLS LAST, resolved."createdAt" ASC
+                              LIMIT 1)))"#
+        )
+    }
+}
+
+/// Whether `record`, a row of the table of incidents or of alerts, is resolved, as a condition in
+/// SQL: what [`Subject::is_resolved`] asks about one.
+pub(crate) fn resolved_in_sql(entity: RuleEntity) -> String {
+    let tables = match entity {
+        RuleEntity::Incident => &INCIDENT,
+        RuleEntity::Alert => &ALERT,
+    };
+    tables.is_resolved()
+}
+
 impl Subject {
     /// What it is called in a sentence: "incident" or "alert".
     pub fn noun(self) -> &'static str {
@@ -66,28 +105,12 @@ impl Subject {
     /// state that is (`ResolvedStateUtil.isResolved`). One that is gone, or in no state of its
     /// project, is not: nothing says it is over.
     pub async fn is_resolved(self, pool: &PgPool) -> Result<bool, sqlx::Error> {
-        let Tables {
-            record,
-            state,
-            current_state,
-            ..
-        } = self.tables();
+        let tables = self.tables();
+        let (record, is_resolved) = (tables.record, tables.is_resolved());
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT EXISTS (
                    SELECT 1 FROM "{record}" record
-                   INNER JOIN "{state}" state
-                     ON state."_id" = record."{current_state}"
-                    AND state."projectId" = record."projectId" AND state."deletedAt" IS NULL
-                   WHERE record."_id" = $1 AND record."deletedAt" IS NULL
-                     AND (state."isResolvedState" = TRUE
-                          OR state."order" >= (
-                              SELECT resolved."order" FROM "{state}" resolved
-                              WHERE resolved."projectId" = record."projectId"
-                                AND resolved."isResolvedState" = TRUE
-                                AND resolved."deletedAt" IS NULL
-                              ORDER BY resolved."order" ASC NULLS LAST, resolved."createdAt" ASC
-                              LIMIT 1))
-               )"#
+                   WHERE record."_id" = $1 AND record."deletedAt" IS NULL AND {is_resolved})"#
         )))
         .bind(self.id())
         .fetch_one(pool)

@@ -196,11 +196,11 @@ pub use agentic::{
 };
 pub use daily_limits::{apply_ai_daily_limit_rules, coerce_numeric_column_value};
 pub use fix_rules::{
-    apply_rules_to_new_record, evaluate_rules_for_alert, evaluate_rules_for_incident,
-    get_try_again_refusal, remediation_retry_lock_key, try_again_for_subject,
-    RemediationTryAgainOutcome, RemediationTryAgainRefusal, RuleEvaluationOutcome,
-    IN_FLIGHT_SUGGESTION_STATUSES, REMEDIATION_RETRY_LOCK_NAMESPACE,
-    REMEDIATION_TRY_AGAIN_COOLDOWN_SECONDS,
+    apply_rules_to_new_record, decide_again_after_linking, decide_fixes_again,
+    evaluate_rules_for_alert, evaluate_rules_for_incident, get_try_again_refusal,
+    remediation_retry_lock_key, try_again_for_subject, RemediationTryAgainOutcome,
+    RemediationTryAgainRefusal, RuleEvaluationOutcome, IN_FLIGHT_SUGGESTION_STATUSES,
+    REMEDIATION_RETRY_LOCK_NAMESPACE, REMEDIATION_TRY_AGAIN_COOLDOWN_SECONDS,
 };
 pub use governance::{
     agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
