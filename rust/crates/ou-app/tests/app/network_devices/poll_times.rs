@@ -10,7 +10,6 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-const HANDED_OUT: &str = "/probe-ingest/probe/network-device/list";
 const REPORTED: &str = "/probe-ingest/probe/network-device/response/ingest";
 
 impl Network {
@@ -94,15 +93,13 @@ impl Network {
         Ok(is_reachable)
     }
 
-    /// The names of the devices that the probe is handed when it asks for those that are due.
-    async fn handed_out(&self) -> TestResult<Vec<Uuid>> {
-        let answer = self.post(HANDED_OUT, json!({})).await?;
-        let devices = answer["devices"].as_array().ok_or("no list of devices")?;
-        let ids = devices.iter().map(|device| {
-            let id = device["networkDeviceId"].as_str().unwrap_or_default();
-            Ok(Uuid::parse_str(id)?)
-        });
-        ids.collect()
+    /// The ids of the devices that the probe is handed.
+    async fn ids_handed_out(&self) -> TestResult<Vec<Value>> {
+        let devices = self.handed_out().await?;
+        let ids = devices
+            .iter()
+            .map(|device| device["networkDeviceId"].clone());
+        Ok(ids.collect())
     }
 }
 
@@ -235,7 +232,7 @@ fn a_new_device_counts_for_its_site_from_its_first_poll_on() -> TestResult {
         let device = network
             .device("10.72.0.1", json!({ "siteId": site }))
             .await?;
-        assert_eq!(network.handed_out().await?, [device]);
+        assert_eq!(network.ids_handed_out().await?, [json!(device)]);
         // The next one that is added has the site looked at again.
         network
             .device("10.72.0.2", json!({ "siteId": site }))
@@ -277,7 +274,7 @@ fn a_device_that_is_refreshed_is_new_in_the_inventory_at_once() -> TestResult {
             .await?;
             TestResult::Ok(serial_number)
         };
-        assert_eq!(network.handed_out().await?, [device]);
+        assert_eq!(network.ids_handed_out().await?, [json!(device)]);
         network.post(REPORTED, answers_with("Q2SW-0001")).await?;
         network.run("TelemetryEntity:SyncInventoryEntities").await?;
         assert_eq!(in_the_inventory().await?.as_deref(), Some("Q2SW-0001"));
@@ -285,7 +282,7 @@ fn a_device_that_is_refreshed_is_new_in_the_inventory_at_once() -> TestResult {
         let refresh = format!("/network-device/{device}/refresh");
         let asked = api.post(&refresh, json!({})).await?;
         assert_eq!(asked["isProbeReading"], json!(true));
-        assert_eq!(network.handed_out().await?, [device]);
+        assert_eq!(network.ids_handed_out().await?, [json!(device)]);
         network.post(REPORTED, answers_with("Q2SW-0002")).await?;
         assert_eq!(in_the_inventory().await?.as_deref(), Some("Q2SW-0002"));
         Ok(())
