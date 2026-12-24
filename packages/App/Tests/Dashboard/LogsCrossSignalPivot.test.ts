@@ -27,6 +27,8 @@ type PivotModule =
 type IncludesModule = typeof import("Common/Types/BaseDatabase/Includes");
 type SearchModule = typeof import("Common/Types/BaseDatabase/Search");
 type IsNullModule = typeof import("Common/Types/BaseDatabase/IsNull");
+type LessThanOrEqualModule =
+  typeof import("Common/Types/BaseDatabase/LessThanOrEqual");
 type InBetweenModule = typeof import("Common/Types/BaseDatabase/InBetween");
 type ObjectIDModule = typeof import("Common/Types/ObjectID");
 type SpanModule = typeof import("Common/Models/AnalyticsModels/Span");
@@ -37,6 +39,7 @@ let Pivot: PivotModule;
 let Includes: IncludesModule["default"];
 let Search: SearchModule["default"];
 let IsNull: IsNullModule["default"];
+let LessThanOrEqual: LessThanOrEqualModule["default"];
 let InBetween: InBetweenModule["default"];
 let ObjectID: ObjectIDModule["default"];
 let Span: SpanModule["default"];
@@ -178,6 +181,8 @@ beforeAll(async () => {
   Includes = (await import("Common/Types/BaseDatabase/Includes")).default;
   Search = (await import("Common/Types/BaseDatabase/Search")).default;
   IsNull = (await import("Common/Types/BaseDatabase/IsNull")).default;
+  LessThanOrEqual = (await import("Common/Types/BaseDatabase/LessThanOrEqual"))
+    .default;
   InBetween = (await import("Common/Types/BaseDatabase/InBetween")).default;
   ObjectID = (await import("Common/Types/ObjectID")).default;
   Span = (await import("Common/Models/AnalyticsModels/Span")).default;
@@ -870,33 +875,85 @@ describe("applyLogsFacetFiltersToQuery", () => {
     expect(pinned).toEqual({ "resource.host.name": "web-01" });
   });
 
-  test("chips applied over a typed query: a chip wins its own column, typed values on other keys survive", () => {
+  test("chips applied over a typed query: a chip wins its own column and applies beside what is typed for its attribute", () => {
     /*
      * The search bar's submit hands the viewer a query whose `attributes`
-     * hold only what was typed. The viewer re-applies the chips on top so a
-     * chip the user can see stays true — it wins over a typed value for the
-     * same key — while typed filters on other keys are kept.
+     * hold what was typed. The viewer re-applies the chips on top: a column
+     * holds one filter, the chip's, and an attribute every one of them, so
+     * neither the chip nor the text in the bar stands there unused.
      */
     const typed: Record<string, unknown> = {
-      attributes: { env: "typed", "http.method": "GET" },
+      attributes: {
+        "http.status_code": new LessThanOrEqual(599),
+        "http.method": "GET",
+      },
       severityText: "Warning",
     };
 
     Pivot.applyLogsFacetFiltersToQuery(
       typed as Parameters<typeof Pivot.applyLogsFacetFiltersToQuery>[0],
       facets({
-        "attributes.env": ["chip"],
+        "attributes.http.status_code": [">=500"],
         "attributes.k8s.namespace": ["payments"],
         severityText: ["Error"],
       }),
     );
 
-    expect(typed["attributes"]).toEqual({
-      env: "chip",
+    expect(JSON.parse(JSON.stringify(typed["attributes"]))).toEqual({
+      "http.status_code": [
+        { _type: "LessThanOrEqual", value: 599 },
+        { _type: "GreaterThanOrEqual", value: 500 },
+      ],
       "http.method": "GET",
       "k8s.namespace": "payments",
     });
     expect(typed["severityText"]).toBe("Error");
+  });
+
+  test("a chip on an attribute the page is scoped by still takes its place", () => {
+    const query: Record<string, unknown> = {
+      attributes: { "resource.host.name": "web-01", env: "prod" },
+    };
+
+    Pivot.applyLogsFacetFiltersToQuery(
+      query as Parameters<typeof Pivot.applyLogsFacetFiltersToQuery>[0],
+      facets({ "attributes.resource.host.name": ["web-02"] }),
+      { "resource.host.name": "web-01", env: "prod" },
+    );
+
+    expect(query["attributes"]).toEqual({
+      "resource.host.name": "web-02",
+      env: "prod",
+    });
+  });
+
+  test("applying the same chips again changes nothing", () => {
+    const query: Record<string, unknown> = {};
+    const chips: Map<string, Set<string>> = facets({
+      "attributes.http.status_code": [">=500"],
+      "!attributes.http.status_code": ["503"],
+    });
+
+    Pivot.applyLogsFacetFiltersToQuery(
+      query as Parameters<typeof Pivot.applyLogsFacetFiltersToQuery>[0],
+      chips,
+    );
+    const once: string = JSON.stringify(query);
+
+    Pivot.applyLogsFacetFiltersToQuery(
+      query as Parameters<typeof Pivot.applyLogsFacetFiltersToQuery>[0],
+      chips,
+    );
+
+    expect(JSON.stringify(query)).toBe(once);
+    expect(JSON.parse(once)).toEqual({
+      attributes: {
+        "http.status_code": [
+          { _type: "GreaterThanOrEqual", value: 500 },
+          { _type: "NotEqual", value: "503" },
+        ],
+      },
+    });
   });
 
   test("a body chip never becomes an Includes set", () => {
@@ -1356,19 +1413,19 @@ describe("LogsViewer wiring (source-pinned)", () => {
 
   test("URL-hydrated facet filters are compiled into the initial list query", () => {
     expect(logsViewerCode).toMatch(
-      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*base;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*initialUrlState\?\.facetFilters \|\| new Map\(\),?\s*\)/,
+      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*base;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*initialUrlState\?\.facetFilters \|\| new Map\(\),\s*pinnedAttributes,?\s*\)/,
     );
   });
 
   test("the props-sync effect keeps the applied chips compiled into the rebuilt list query", () => {
     expect(logsViewerCode).toMatch(
-      /setFilterOptions\(\s*applyLogsFacetFiltersToQuery\(\s*base,\s*appliedFacetFilters,?\s*\),?\s*\)/,
+      /setFilterOptions\(\s*applyLogsFacetFiltersToQuery\(\s*base,\s*appliedFacetFilters,\s*\(base as any\)\.attributes,?\s*\),?\s*\)/,
     );
   });
 
   test("the chip-interaction rebuild routes through the same shared compilation", () => {
     expect(logsViewerCode).toMatch(
-      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*updatedFilter;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*facets,?\s*\)/,
+      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*updatedFilter;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*facets,\s*logQueryAttributes,?\s*\)/,
     );
   });
 

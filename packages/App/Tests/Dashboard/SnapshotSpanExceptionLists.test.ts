@@ -430,13 +430,16 @@ describe("TracesViewer hosts a stored span query", () => {
   test("the un-carried scope is rendered, not merely computed", () => {
     // The module's whole "never silent" guarantee depends on a consumer.
     expect(TRACES_VIEWER).toContain(
-      "const hasScopeHint: boolean = spanScope.notCarried.length > 0;",
+      "const listOnlyFilters: Array<string> = [...spanScope.notCarried];",
+    );
+    expect(TRACES_VIEWER).toContain(
+      "const hasScopeHint: boolean = listOnlyFilters.length > 0;",
     );
     expect(TRACES_VIEWER).toContain(
       "if (!hasScopeHint) { return ( <> {viewer} {addToDashboardDialog} </> ); }",
     );
     expect(TRACES_VIEWER).toContain(
-      "{ filters: getNotCarriedList(spanScope.notCarried) },",
+      "{ filters: getNotCarriedList(listOnlyFilters) },",
     );
   });
 });

@@ -29,6 +29,7 @@ jest.mock("Common/UI/Utils/PermissionGate", () => {
   };
 });
 
+import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
@@ -50,6 +51,7 @@ import {
   getTraceChipFacetKey,
   getTraceChosenFacetKeys,
   hasTraceExclusions,
+  hasTraceExclusionsOfTheListAlone,
   readTraceExclusions,
 } from "../../FeatureSet/Dashboard/src/Components/Traces/TracesSearchCompile";
 import {
@@ -345,9 +347,39 @@ describe("the chart and the facet counts leave the same values out", () => {
     ).toEqual({ nameSearchText: "GET", excludedSpanNames: ["GET /health"] });
   });
 
-  test("a column the endpoints have no field for stays with the list", () => {
+  test("a column the endpoints have no field for stays with the list, which the page says", () => {
     expect(onPayload([["!traceId", "abc"]])).toEqual({});
     expect(onQuery([["!traceId", "abc"]])["traceId"]).toBeInstanceOf(NotEqual);
+
+    const isOfTheListAlone: (
+      entries: Array<[string, string]>,
+      kept?: Record<string, unknown>,
+    ) => boolean = (
+      entries: Array<[string, string]>,
+      kept: Record<string, unknown> = {},
+    ): boolean => {
+      return hasTraceExclusionsOfTheListAlone(
+        onQuery(entries, kept),
+        read(entries),
+      );
+    };
+
+    expect(isOfTheListAlone([["!traceId", "abc"]])).toBe(true);
+    // The endpoints have a field for each of these.
+    expect(
+      isOfTheListAlone([
+        ["!statusCode", String(SpanStatus.Error)],
+        ["!kind", "SPAN_KIND_CLIENT"],
+        ["!name", "GET /health"],
+        ["!primaryEntityId", CHECKOUT_ID],
+        ["!hostId", HOST_ID],
+        ["!attributes.http.route", "/api/*"],
+      ]),
+    ).toBe(false);
+    // A trace kept already leaves every other one out, in the list as well.
+    expect(isOfTheListAlone([["!traceId", "abc"]], { traceId: "def" })).toBe(
+      false,
+    );
   });
 });
 
@@ -407,7 +439,7 @@ describe("an attribute left out", () => {
     expect(compiled.payloadAttributes["resource.host.name"]).toBe("web-01");
   });
 
-  test("several patterns left out AND in the list; the chart, which cannot hold that, stays wider", () => {
+  test("several patterns left out AND in the list and on the wire", () => {
     const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
       chipValues: {},
       excludedChipValues: { "http.route": ["/api/*", "/internal/*"] },
@@ -416,8 +448,33 @@ describe("an attribute left out", () => {
       scope: {},
     });
 
-    expect(Array.isArray(compiled.queryAttributes["http.route"])).toBe(true);
-    expect(compiled.payloadAttributes["http.route"]).toBeUndefined();
+    expect(compiled.queryAttributes["http.route"]).toStrictEqual([
+      new NotWildcard(["/api/*"]),
+      new NotWildcard(["/internal/*"]),
+    ]);
+    expect(compiled.payloadAttributes["http.route"]).toEqual([
+      { _type: ObjectType.NotWildcard, value: ["/api/*"] },
+      { _type: ObjectType.NotWildcard, value: ["/internal/*"] },
+    ]);
+  });
+
+  test("a value left out of a range leaves it out of both", () => {
+    const compiled: TraceAttributeFilters = compileTraceAttributeFilters({
+      chipValues: { "http.status_code": [">=500"] },
+      excludedChipValues: { "http.status_code": ["503"] },
+      parsed: [],
+      legacyContainsChips: {},
+      scope: {},
+    });
+
+    expect(compiled.queryAttributes["http.status_code"]).toStrictEqual([
+      new GreaterThanOrEqual(500),
+      new NotEqual("503"),
+    ]);
+    expect(compiled.payloadAttributes["http.status_code"]).toEqual([
+      { _type: ObjectType.GreaterThanOrEqual, value: 500 },
+      { _type: ObjectType.NotEqual, value: "503" },
+    ]);
   });
 
   test("the page's own scope still owns its key outright", () => {
