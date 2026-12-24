@@ -2,7 +2,7 @@ use serde_json::{json, Map};
 
 use super::{
     arg_number, find_matching_frames, json_number_as_f64, json_number_as_i64, json_number_as_u64,
-    round_two, without_file_locations, TelemetryToolStores,
+    without_file_locations, TelemetryToolStores,
 };
 
 #[test]
@@ -65,7 +65,4 @@ fn telemetry_tool_helpers_cover_debug_parsing_file_stripping_and_frame_matching(
     assert_eq!(json_number_as_i64(Some(&json!(12.8))), 12);
     assert_eq!(json_number_as_i64(Some(&json!(" -9 "))), -9);
     assert_eq!(json_number_as_i64(None), 0);
-
-    assert_eq!(round_two(f64::NAN), 0.0);
-    assert_eq!(round_two(1.236), 1.24);
 }

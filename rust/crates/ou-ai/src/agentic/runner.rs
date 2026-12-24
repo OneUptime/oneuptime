@@ -81,6 +81,8 @@ pub struct ReadDetails {
     pub target: Option<Value>,
     /// How many secrets and personal details were hidden from the text already.
     pub redaction_count: usize,
+    /// Whether the text leaves out some of what was read, for its length.
+    pub is_truncated: bool,
 }
 
 /// Read-only observability toolbox backend scoped to a single `project_id`.
