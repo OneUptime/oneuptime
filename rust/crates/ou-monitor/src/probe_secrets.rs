@@ -15,6 +15,7 @@
 
 use crate::monitor_keys::KeySecrets;
 use data_encoding::BASE32_NOPAD;
+use ou_config::{TextRoom, TextTooLong};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -32,6 +33,9 @@ const WHOLE_SECRETS_MAP: &str = "monitorSecrets";
 pub const MONITOR_SECRET_CACHE_TTL: Duration = Duration::from_secs(30);
 /// Maximum cached entries per cache map.
 const MAX_CACHE_ENTRIES: usize = 10_000;
+/// How much the secrets a monitor's step names may come to, each as often as it is named, in MB:
+/// a probe is handed many monitors at a time.
+const MAX_SECRETS_MB: usize = 4;
 
 /// Access scopes stored in `"MonitorSecret"."monitorAccess"`.
 pub mod monitor_access {
@@ -800,6 +804,44 @@ fn escape_for_json_string(value: &str, quote: u8) -> String {
     }
 }
 
+/// Takes the room of the secrets that `value` names, each as often as it is named.
+///
+/// # Errors
+/// When there is not that much.
+fn take_room_for_secrets(
+    value: &Value,
+    values: &BTreeMap<String, String>,
+    room: &TextRoom,
+) -> Result<(), TextTooLong> {
+    let take_for = |text: &str| {
+        if !has_secret_reference(text) {
+            return Ok(());
+        }
+        find_placeholder_inners(text)
+            .into_iter()
+            .map(str::trim)
+            .try_for_each(|inner| {
+                if inner == WHOLE_SECRETS_MAP {
+                    return room.take_json(values);
+                }
+                let name = inner.strip_prefix(MONITOR_SECRETS_REFERENCE_PREFIX);
+                let secret = name.and_then(|name| values.get(name));
+                room.take(secret.map_or(0, String::len))
+            })
+    };
+    match value {
+        Value::String(text) => take_for(text),
+        Value::Array(items) => items
+            .iter()
+            .try_for_each(|item| take_room_for_secrets(item, values, room)),
+        Value::Object(fields) => fields.iter().try_for_each(|(name, value)| {
+            take_for(name)?;
+            take_room_for_secrets(value, values, room)
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
+    }
+}
+
 /// Substitutes Text secrets and attaches TOTP parameters onto a serialized
 /// `monitorSteps` JSON value (`MonitorUtil.populateSecretsInMonitorSteps`).
 ///
@@ -834,6 +876,8 @@ pub fn populate_secrets_in_monitor_steps(
     }
 
     for step in steps {
+        let room = TextRoom::of_megabytes(MAX_SECRETS_MB);
+        let has_room = take_room_for_secrets(step, &text_values, &room);
         let Some(data) = step.get_mut("value").and_then(Value::as_object_mut) else {
             continue;
         };
@@ -844,7 +888,13 @@ pub fn populate_secrets_in_monitor_steps(
 
         // 2. Fill Text secrets into every supported step field.
         let mut filled: HashSet<String> = HashSet::new();
-        if !text_values.is_empty() {
+        if let Err(too_long) = has_room {
+            let id = data.get("id").and_then(Value::as_str);
+            tracing::warn!(
+                step = id,
+                "The secrets a monitor's step names were not filled in: they come to {too_long}"
+            );
+        } else if !text_values.is_empty() {
             fill_step_fields(data, monitor_type, &text_values, &mut filled);
         }
 
@@ -1276,6 +1326,30 @@ mod tests {
             r#"{"secret":"JBSWY3DPEHPK3PXP","algorithm":"SHA1","digits":6,"periodInSeconds":0}"#
         )
         .is_none());
+    }
+
+    /// A step whose secrets come to more than a probe is handed for one is left as it is written.
+    #[test]
+    fn what_the_secrets_of_a_step_come_to_has_a_limit() {
+        let secret = DecryptedMonitorSecret {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            name: "Key".to_string(),
+            secret_value: "k".repeat(1024 * 1024),
+            secret_type: secret_type::TEXT.to_string(),
+            monitor_access: monitor_access::ALL_MONITORS.to_string(),
+        };
+        let filled = |times: usize| {
+            let body = "{{monitorSecrets.Key}}".repeat(times);
+            let mut steps = sample_api_steps("https://example.com", json!({}), &body, Some("Text"));
+            let secrets = std::slice::from_ref(&secret);
+            populate_secrets_in_monitor_steps(&mut steps, Some("API"), secrets, true);
+            let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
+            let body = step["requestBody"].as_str().map(str::len);
+            (body, step.get("secretValuesToHide").is_some())
+        };
+        assert_eq!(filled(4), (Some(4 * 1024 * 1024), true));
+        assert_eq!(filled(5), (Some(5 * 22), false));
     }
 
     /// A secret of letters of more than one byte is no setup key and no link: it is none.

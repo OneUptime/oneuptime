@@ -105,3 +105,31 @@ fn long_titles_are_cut_as_node_cuts_them() -> TestResult {
     assert!(format!("{:?}", identity(&fixture, &fixture["runs"][0])).contains("Shop"));
     Ok(())
 }
+
+/// Loops in loops read a check's values where they are and make no copies of them.
+#[cfg(target_os = "linux")]
+#[test]
+fn loops_in_loops_copy_no_values() -> TestResult {
+    let monitor = MonitorIdentity {
+        monitor_type: "API".to_string(),
+        ..MonitorIdentity::default()
+    };
+    let body = serde_json::json!({
+        "rows": [{"name": "disk"}],
+        "log": "x".repeat(5 * 1024 * 1024),
+    });
+    let map = storage_map(
+        &monitor,
+        &serde_json::json!({ "responseBody": body.to_string() }),
+    );
+    let template = format!(
+        "{}{{{{name}}}}{}",
+        "{{#each responseBody.rows}}".repeat(90),
+        "{{/each}}".repeat(90)
+    );
+    let before = ou_testkit::most_memory_kb()?;
+    assert_eq!(render_text(Some(&template), &map).text, "disk");
+    let grown = ou_testkit::most_memory_kb()? - before;
+    assert!(grown < 50_000, "{grown} kB");
+    Ok(())
+}

@@ -85,6 +85,10 @@ fn entry(key: &str, value: Json) -> (String, Json) {
     (key.to_string(), value)
 }
 
+fn own(value: &Json, key: &str) -> Option<Json> {
+    value.own(key).map(Cow::into_owned)
+}
+
 #[test]
 fn keeps_keys_in_javascripts_order() {
     assert_eq!(
@@ -139,12 +143,12 @@ fn writes_values_as_javascript_does() {
     assert_eq!(pretty(&Json::Number(f64::NAN), 0), "null");
     assert_eq!(quoted("\u{8}\u{c}\r\t\\"), "\"\\b\\f\\r\\t\\\\\"");
     assert_eq!(
-        Json::from(&json!(1)).own("x"),
+        own(&Json::from(&json!(1)), "x"),
         None,
         "a number has no keys of its own"
     );
     assert_eq!(
-        Json::String("ab".to_string()).own("1"),
+        own(&Json::String("ab".to_string()), "1"),
         Some(Json::String("b".to_string()))
     );
 }
@@ -204,16 +208,16 @@ fn reads_values_as_javascript_reads_them() {
     // What Node finds of each: an object's own key, an array's or a
     // string's index (in UTF-16 units) or length, nothing of the rest.
     let object = Json::from(&json!({"a": 1}));
-    assert_eq!(object.own("a"), Some(Json::Number(1.0)));
-    assert_eq!(object.own("b"), None);
-    assert_eq!(value.own("length"), Some(Json::Number(6.0)));
-    assert_eq!(value.own("1"), Some(Json::Bool(true)));
+    assert_eq!(own(&object, "a"), Some(Json::Number(1.0)));
+    assert_eq!(own(&object, "b"), None);
+    assert_eq!(own(&value, "length"), Some(Json::Number(6.0)));
+    assert_eq!(own(&value, "1"), Some(Json::Bool(true)));
     let text = Json::String("h\u{e9}\u{1f600}".to_string());
-    assert_eq!(text.own("length"), Some(Json::Number(4.0)));
-    assert_eq!(text.own("1"), Some(Json::String("\u{e9}".to_string())));
-    assert_eq!(text.own("9"), None);
-    assert_eq!(text.own("x"), None);
-    assert_eq!(Json::Null.own("length"), None);
+    assert_eq!(own(&text, "length"), Some(Json::Number(4.0)));
+    assert_eq!(own(&text, "1"), Some(Json::String("\u{e9}".to_string())));
+    assert_eq!(own(&text, "9"), None);
+    assert_eq!(own(&text, "x"), None);
+    assert_eq!(own(&Json::Null, "length"), None);
     // `{}` for what JSON cannot write.
     let written = Json::Object(vec![
         entry("list", value.clone()),
@@ -248,7 +252,7 @@ fn finds_paths_as_node_finds_them() {
     // A key holding dots: the shortest that spells the path.
     assert_eq!(
         dotted_key(&map, &["a", "b", "c"], 0),
-        Some((Json::String("short".to_string()), 1))
+        Some((&Json::String("short".to_string()), 1))
     );
     assert_eq!(dotted_key(&Json::Null, &["a"], 0), None);
     assert_eq!(
@@ -271,6 +275,47 @@ fn finds_paths_as_node_finds_them() {
     assert_eq!(deep_find(&map, "x[last]"), None);
     assert_eq!(deep_find(&map, "none.a"), None);
     assert_eq!(deep_find(&map, ".a"), None);
+}
+
+/// A loop in a loop reads what the element has before what the check has.
+#[test]
+fn a_loop_in_a_loop_reads_its_element_first() {
+    let map = Json::from(&json!({
+        "name": "check",
+        "rows": [{"name": "r1", "rows": [{"x": 1}]}, {"name": "r2"}],
+        "a.b": [{"x": 3}],
+    }));
+    let template = "{{#each rows}}{{name}}:{{#each rows}}{{x}}{{name}},{{/each}}{{#each a.b}}{{x}}{{/each}};{{/each}}";
+    assert_eq!(
+        process(Some(template), &map),
+        "r1:1r1,3;r2:{{x}}r1,{{x}}r2,3;"
+    );
+}
+
+/// What a text takes of the values it names has a limit, and the text says so.
+#[test]
+fn what_a_text_takes_of_its_values_has_a_limit() {
+    const NOTE: &str =
+        "\n\nSome values are left out here: with them this would be more than 16 MB of text.";
+    let long = "x".repeat(1024 * 1024);
+    let map = Json::from(&json!({
+        "responseBody": long,
+        "rows": vec![json!({"name": "disk", "sizes": [1, 2]}); 100],
+    }));
+    let named = |times: usize| process(Some(&"{{responseBody}}\n".repeat(times)), &map);
+
+    assert_eq!(named(16).len(), 16 * (long.len() + 1));
+    let cut = named(17);
+    assert_eq!(cut.len(), 16 * (long.len() + 1) + 17 + NOTE.len());
+    assert!(cut.ends_with(&format!("x\n{{{{responseBody}}}}\n{NOTE}")));
+
+    // Loops in loops, with a million rounds between them.
+    for inner in ["{{name}}", "{{#each sizes}}{{this}}{{/each}}", ""] {
+        let open = "{{#each rows}}".repeat(3);
+        let template = format!("{open}{inner}.{}", "{{/each}}".repeat(3));
+        let text = process(Some(&template), &map);
+        assert!(text.ends_with(NOTE), "{inner:?}: {} bytes", text.len());
+    }
 }
 
 #[test]
@@ -323,7 +368,7 @@ fn maps_each_checked_type_as_node_maps_it() {
         ]
     ));
     assert_eq!(
-        website.own("responseBody"),
+        own(&website, "responseBody"),
         Some(Json::from(&json!({"ok": true})))
     );
     assert!(!has(&website, &["monitorDescription"]) && !has(&website, &["monitorSlug"]));
@@ -335,7 +380,7 @@ fn maps_each_checked_type_as_node_maps_it() {
     assert!(!has(&ping, &["responseBody"]));
     let certificate = map("SSL Certificate");
     assert_eq!(
-        certificate.own("expiresAt"),
+        own(&certificate, "expiresAt"),
         Some(Json::String("2027-01-01T00:00:00.000Z".to_string()))
     );
     assert!(has(
@@ -371,8 +416,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         "emailBody": 123
     }));
     let email_titled = title_storage_map("Incoming Email", &email_map);
-    assert!(email_titled
-        .own("emailSubject")
+    assert!(own(&email_titled, "emailSubject")
         .and_then(|v| match v {
             Json::String(s) => Some(s.ends_with("...")),
             _ => None,
@@ -437,29 +481,25 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
     });
     let sm = storage_map(&monitor, &req_check);
     let tpl = "{{#each requestBody.groups}}{{@index}}:{{name}}({{#each tags}}{{this}},{{/each}}){{/each}}|{{#each requestBody.nums}}{{this}};{{/each}}|{{#eachno_ws x}}{{/each}}|{{#each unclosed\n}}|{{#each missing}}x{{/each}}|{{#each requestBody.nums}}unclosed|{{no_close";
-    let rendered = match replace_in_place(tpl, &sm) {
+    let rendered = match replace_in_place(tpl, &sm, &TextRoom::of_megabytes(1)) {
         Replaced::Text(s) => s,
         Replaced::Whole(v) => write_text(&v),
     };
     assert!(rendered.contains("0:g1(t1,t2,)"), "{rendered}");
     assert!(rendered.contains("10;20;"), "{rendered}");
-    assert_eq!(
-        merge_object_scopes(&Json::Null, &Json::from(&json!({"a": 1}))),
-        Json::from(&json!({"a": 1}))
-    );
     assert!(is_loop_control_tag("#each items"));
     assert!(is_loop_control_tag("/each"));
     assert!(is_loop_control_tag("@index"));
     assert!(!is_loop_control_tag("#eachx"));
     assert_eq!(
-        replace_placeholders_in_text("{{unclosed", false, &|_| None),
+        replace_placeholders_in_text("{{unclosed", false, &TextRoom::of_megabytes(1), &|_| None),
         "{{unclosed"
     );
 
     // 5. storage_map_before_check + all remaining storage_map monitor types
     let before = storage_map_before_check(&monitor);
     assert_eq!(
-        before.own("monitorSlug"),
+        own(&before, "monitorSlug"),
         Some(Json::String("m".to_string()))
     );
 
@@ -480,7 +520,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         json!({"onlyCheckForIncomingEmailReceivedAt": true, "emailReceivedAt": "2026-01-01T00:00:00Z"}),
     );
     assert_eq!(
-        em_empty.own("emailReceivedAt"),
+        own(&em_empty, "emailReceivedAt"),
         Some(Json::String(String::new()))
     );
     let em_bad_date = mk(
@@ -488,7 +528,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         json!({"emailSubject": "Hi", "emailReceivedAt": {"_type": "DateTime", "value": "bad"}}),
     );
     assert_eq!(
-        em_bad_date.own("emailReceivedAt"),
+        own(&em_bad_date, "emailReceivedAt"),
         Some(Json::String(String::new()))
     );
 
@@ -499,7 +539,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
             "customCodeMonitorResponse": {"executionTimeInMs": 42, "logMessages": ["ok"]}
         }),
     );
-    assert_eq!(cc.own("executionTimeInMs"), Some(Json::Number(42.0)));
+    assert_eq!(own(&cc, "executionTimeInMs"), Some(Json::Number(42.0)));
     let syn = mk(
         "Synthetic Monitor",
         json!({
@@ -520,7 +560,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         }),
     );
     assert_eq!(
-        esp1.own("componentName"),
+        own(&esp1, "componentName"),
         Some(Json::String("API".to_string()))
     );
     let esp2 = mk(
@@ -532,7 +572,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         }),
     );
     assert_eq!(
-        esp2.own("componentName"),
+        own(&esp2, "componentName"),
         Some(Json::String("Auth, Billing".to_string()))
     );
     let esp3 = mk(
@@ -544,7 +584,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         }),
     );
     assert_eq!(
-        esp3.own("componentNames"),
+        own(&esp3, "componentNames"),
         Some(Json::Array(vec![Json::String("Solo".to_string())]))
     );
 
@@ -553,7 +593,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         "Exceptions",
         json!({"exceptionCount": 3, "exceptions": [{"message": "boom"}]}),
     );
-    assert_eq!(exc.own("exceptionCount"), Some(Json::Number(3.0)));
+    assert_eq!(own(&exc, "exceptionCount"), Some(Json::Number(3.0)));
 
     // Network Device: tables (skip empty key, columns, isHealthy=false, status=down), systemInfo overwrite, SNMP traps (rising + falling RMON, interface OID, non-string value)
     let nd = mk(
@@ -583,11 +623,11 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         }),
     );
     assert_eq!(
-        nd.own("trapAlarmDirection"),
+        own(&nd, "trapAlarmDirection"),
         Some(Json::String("rising".to_string()))
     );
     assert_eq!(
-        nd.own("trapInterface"),
+        own(&nd, "trapInterface"),
         Some(Json::String("eth0".to_string()))
     );
     let nd_fall = mk(
@@ -597,7 +637,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         }),
     );
     assert_eq!(
-        nd_fall.own("trapAlarmDirection"),
+        own(&nd_fall, "trapAlarmDirection"),
         Some(Json::String("falling".to_string()))
     );
 
@@ -646,7 +686,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         ),
     ] {
         let ps = mk("Probe Status", payload);
-        let summary = match ps.own("probeStatusSummary") {
+        let summary = match own(&ps, "probeStatusSummary") {
             Some(Json::String(s)) => s,
             other => format!("{other:?}"),
         };

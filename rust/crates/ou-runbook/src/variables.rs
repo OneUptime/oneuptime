@@ -11,6 +11,7 @@ use crate::kubectl_policy::js_trim;
 use crate::ssh_step::SshHostKey;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine as _;
+use ou_config::{TextRoom, MAX_FILLED_MB};
 use ou_http_kit::encode_uri_component;
 use ou_http_kit::tls::is_certificate_pem;
 use serde::{Deserialize, Serialize};
@@ -828,6 +829,23 @@ pub struct RunbookVariableResolution {
     pub secret_values: Vec<String>,
 }
 
+impl RunbookVariableResolution {
+    /// Why a step cannot have its `texts` filled in, when the values they name, each as often as
+    /// it is named, come to more than [`MAX_FILLED_MB`].
+    pub fn refusal_of_long_values(&self, texts: &[&str]) -> Option<String> {
+        let room = TextRoom::of_megabytes(MAX_FILLED_MB);
+        let mut named = texts
+            .iter()
+            .flat_map(|text| find_template_placeholders(text, usize::MAX))
+            .filter_map(|placeholder| read_runbook_variable_reference(placeholder.inner))
+            .filter_map(|reference| self.variables.get(&reference.key()));
+        let too_long = named.find_map(|variable| room.take(variable.value.len()).err())?;
+        Some(format!(
+            "This step was not run: with the values of its variables it would come to {too_long}. Name a long value less often, or shorten it."
+        ))
+    }
+}
+
 impl fmt::Debug for RunbookVariableResolution {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunbookVariableResolution")
@@ -1029,6 +1047,9 @@ pub fn prepare_job_variables(
         return PreparedJobVariables::Refused {
             refusal: describe_runbook_variable_problems(&problems),
         };
+    }
+    if let Some(refusal) = resolution.refusal_of_long_values(&get_runbook_job_variable_texts(job)) {
+        return PreparedJobVariables::Refused { refusal };
     }
 
     let fill = |text: &str| -> String {

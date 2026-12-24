@@ -14,10 +14,12 @@ mod tests;
 pub use storage_map::*;
 
 use crate::json::{js_number_text, parse_int};
+use ou_config::{TextRoom, MAX_FILLED_MB};
 use ou_markdown::escape::{break_diagram_words, neutralize_chat_control_sequences, WORD_JOINER};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::fmt;
 
 /// Maximum `{{#each}}` blocks expanded per expansion (`MAX_EACH_BLOCKS_PER_EXPANSION`).
@@ -177,6 +179,14 @@ impl Json {
         serde_json::from_str(text).ok()
     }
 
+    /// Whether there is room for it as [`write_text`] writes it, which then is taken.
+    pub fn fits(&self, room: &TextRoom) -> bool {
+        match self {
+            Json::String(text) => room.take(text.len()).is_ok(),
+            value => room.take_json(value).is_ok(),
+        }
+    }
+
     /// `Boolean(value)`.
     pub(super) fn is_truthy(&self) -> bool {
         match self {
@@ -190,32 +200,34 @@ impl Json {
 
     /// `readOwnValue(value, key)`: an object's own key, an array's or a
     /// string's index or `length`.
-    pub(super) fn own(&self, key: &str) -> Option<Json> {
+    pub(super) fn own(&self, key: &str) -> Option<Cow<'_, Json>> {
         match self {
             Json::Object(entries) => entries
                 .iter()
                 .find(|(own, _)| own == key)
-                .map(|(_, value)| value.clone()),
-            Json::Array(items) if key == "length" => Some(Json::Number(items.len() as f64)),
-            Json::Array(items) if is_index_key(key) => key
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| items.get(index))
-                .cloned(),
+                .map(|(_, value)| Cow::Borrowed(value)),
+            Json::Array(items) if key == "length" => {
+                Some(Cow::Owned(Json::Number(items.len() as f64)))
+            }
+            Json::Array(items) if is_index_key(key) => {
+                items.get(key.parse::<usize>().ok()?).map(Cow::Borrowed)
+            }
             Json::String(text) if key == "length" => {
-                Some(Json::Number(text.encode_utf16().count() as f64))
+                let units = text.encode_utf16().count();
+                Some(Cow::Owned(Json::Number(units as f64)))
             }
             Json::String(text) if is_index_key(key) => {
-                let units: Vec<u16> = text.encode_utf16().collect();
-                let index = key.parse::<usize>().ok()?;
-                units
-                    .get(index)
-                    .map(|unit| Json::String(String::from_utf16_lossy(&[*unit])))
+                let unit = text.encode_utf16().nth(key.parse::<usize>().ok()?)?;
+                let character = String::from_utf16_lossy(&[unit]);
+                Some(Cow::Owned(Json::String(character)))
             }
             _ => None,
         }
     }
 }
+
+/// What one round of a loop counts as beside its body.
+const ROUND: usize = 64;
 
 /// `JSON.stringify(text)`'s quoting.
 pub(super) fn quoted(text: &str) -> String {
@@ -342,11 +354,15 @@ pub(super) fn placeholders(text: &str) -> Vec<Placeholder<'_>> {
 
 /// `VMUtil.findDottedKey`: an object's key holding dots that spells the
 /// path's next segments, the shortest first.
-pub(super) fn dotted_key(current: &Json, paths: &[&str], start: usize) -> Option<(Json, usize)> {
+pub(super) fn dotted_key<'a>(
+    current: &'a Json,
+    paths: &[&str],
+    start: usize,
+) -> Option<(&'a Json, usize)> {
     let Json::Object(entries) = current else {
         return None;
     };
-    let mut found: Option<(Json, usize)> = None;
+    let mut found: Option<(&Json, usize)> = None;
     for (key, value) in entries.iter().filter(|(key, _)| key.contains('.')) {
         let segments: Vec<&str> = key.split('.').collect();
         let last = start + segments.len() - 1;
@@ -360,30 +376,70 @@ pub(super) fn dotted_key(current: &Json, paths: &[&str], start: usize) -> Option
                 .enumerate()
                 .all(|(offset, segment)| paths[start + offset] == *segment)
         {
-            found = Some((value.clone(), last));
+            found = Some((value, last));
         }
     }
     found
 }
 
-/// What `path` names in the values of a check; `None` where it names nothing.
+/// A copy of what `path` names in the values of a check ([`value_named`]).
 pub fn deep_find(map: &Json, path: &str) -> Option<Json> {
-    value_at(map, path).or_else(|| text_an_api_answered(map, path))
+    value_named(map, path).map(Cow::into_owned)
+}
+
+/// What `path` names in the values of a check; `None` where it names nothing.
+pub fn value_named<'a>(map: &'a Json, path: &str) -> Option<Cow<'a, Json>> {
+    value_at(&[map], path).or_else(|| text_an_api_answered(map, path))
 }
 
 /// The Node.js probe reported the text an API answers with as `{"data": "the text"}`, so
 /// `{{responseBody.data}}` in what people wrote then goes on naming it.
-fn text_an_api_answered(map: &Json, path: &str) -> Option<Json> {
+fn text_an_api_answered<'a>(map: &'a Json, path: &str) -> Option<Cow<'a, Json>> {
     let body = (path == "responseBody.data").then(|| map.own("responseBody"));
     body.flatten()
-        .filter(|body| matches!(body, Json::String(_)))
+        .filter(|body| matches!(body.as_ref(), Json::String(_)))
 }
 
-/// `VMUtil.deepFind`: what `path` names in `map` (`a.b`, `list[0]`,
-/// `list[last]`, a key holding dots); `None` where Node finds `undefined`.
-fn value_at(map: &Json, path: &str) -> Option<Json> {
+/// Where the next part of a path is looked up.
+enum Within<'s, 'a> {
+    /// In the first of these that has it.
+    Layers(&'s [&'a Json]),
+    Value(Cow<'a, Json>),
+}
+
+impl<'a> Within<'_, 'a> {
+    /// [`Json::own`] of a value that is truthy.
+    fn own(&self, key: &str) -> Option<Cow<'a, Json>> {
+        let of = |value: &'a Json| value.is_truthy().then(|| value.own(key)).flatten();
+        match self {
+            Within::Layers(layers) => layers.iter().find_map(|layer| of(layer)),
+            Within::Value(Cow::Borrowed(value)) => of(value),
+            Within::Value(Cow::Owned(value)) => {
+                let found = value.is_truthy().then(|| value.own(key)).flatten()?;
+                Some(Cow::Owned(found.into_owned()))
+            }
+        }
+    }
+
+    fn dotted_key(&self, paths: &[&str], start: usize) -> Option<(&'a Json, usize)> {
+        match self {
+            Within::Layers(layers) => layers
+                .iter()
+                .filter_map(|layer| dotted_key(layer, paths, start))
+                .min_by_key(|(_, last)| *last),
+            Within::Value(Cow::Borrowed(value)) => dotted_key(value, paths, start),
+            // A number or a character, which has no keys.
+            Within::Value(Cow::Owned(_)) => None,
+        }
+    }
+}
+
+/// `VMUtil.deepFind`: what `path` names (`a.b`, `list[0]`, `list[last]`, a key holding dots) in
+/// `layers`, read as one object in which the keys of a layer hide those of the layers after it;
+/// `None` where Node finds `undefined`.
+fn value_at<'a>(layers: &[&'a Json], path: &str) -> Option<Cow<'a, Json>> {
     let paths: Vec<&str> = path.split('.').collect();
-    let mut current = map.clone();
+    let mut within = Within::Layers(layers);
     let mut i = 0;
     while i < paths.len() {
         let key = paths[i];
@@ -391,72 +447,82 @@ fn value_at(map: &Json, path: &str) -> Option<Json> {
             return None;
         }
         if let (Some(open), Some(close)) = (key.find('['), key.find(']')) {
-            let array_key = &key[..open];
+            let Some(Cow::Borrowed(Json::Array(items))) = within.own(&key[..open]) else {
+                return None;
+            };
             // Nothing between the brackets when `]` comes first.
-            let index_text = key.get(open + 1..close).unwrap_or_default();
-            let list = current
-                .is_truthy()
-                .then(|| current.own(array_key))
-                .flatten();
-            let index = if index_text == "last" {
-                match &list {
-                    Some(Json::Array(items)) => Some(items.len() as i64 - 1),
-                    _ => return None,
-                }
-            } else {
-                parse_int(index_text)
+            let index = match key.get(open + 1..close).unwrap_or_default() {
+                "last" => items.len().checked_sub(1),
+                index => parse_int(index).and_then(|index| usize::try_from(index).ok()),
             };
-            let element = match (&list, index) {
-                (Some(Json::Array(items)), Some(index)) if index >= 0 => {
-                    items.get(index as usize).filter(|item| item.is_truthy())
-                }
-                _ => None,
-            };
-            current = element?.clone();
-        } else if let Some(value) = current.is_truthy().then(|| current.own(key)).flatten() {
-            current = value;
+            let element = items.get(index?).filter(|item| item.is_truthy())?;
+            within = Within::Value(Cow::Borrowed(element));
+        } else if let Some(value) = within.own(key) {
+            within = Within::Value(value);
         } else {
-            let (value, last) = dotted_key(&current, &paths, i)?;
-            current = value;
+            let (value, last) = within.dotted_key(&paths, i)?;
+            within = Within::Value(Cow::Borrowed(value));
             i = last;
         }
         i += 1;
     }
-    Some(current)
+    match within {
+        Within::Value(value) => Some(value),
+        Within::Layers(_) => None,
+    }
 }
 
 /// What `VMUtil.replaceValueInPlace` makes of a template.
-pub(super) enum Replaced {
+pub(super) enum Replaced<'a> {
     /// The template is one placeholder, and this is its value as it is.
-    Whole(Json),
+    Whole(Cow<'a, Json>),
     Text(String),
 }
 
 /// What the body of an `{{#each}}` block is rendered against, for one element.
-pub(super) struct EachLoopScope {
-    pub(super) lookup_chain: Vec<Json>,
-    pub(super) each_path_scope: Json,
-    pub(super) this_element: Option<Json>,
+struct EachLoopScope<'a> {
+    /// Where a name is looked up: in the element, in those of the loops around it, and in the
+    /// values of the check.
+    lookup_chain: Vec<&'a Json>,
+    this_element: Option<&'a Json>,
 }
 
-pub(super) fn find_value_in_chain(chain: &[Json], path: &str) -> Option<Json> {
-    for scope in chain {
-        if let Some(val) = deep_find(scope, path) {
-            return Some(val);
+impl<'a> EachLoopScope<'a> {
+    fn value_named(&self, path: &str) -> Option<Cow<'a, Json>> {
+        self.lookup_chain
+            .iter()
+            .find_map(|scope| value_named(scope, path))
+    }
+
+    /// The list a loop goes over. The elements and the values are read as one object.
+    fn list_named(&self, path: &str) -> Option<&'a [Json]> {
+        let is_object = |scope: &&Json| matches!(scope, Json::Object(_));
+        let objects: Vec<&Json> = self
+            .lookup_chain
+            .iter()
+            .copied()
+            .filter(is_object)
+            .collect();
+        match value_at(&objects, path)? {
+            Cow::Borrowed(Json::Array(items)) => Some(items),
+            _ => None,
         }
     }
-    None
-}
 
-pub(super) fn merge_object_scopes(base: &Json, overlay: &Json) -> Json {
-    let mut entries = match base {
-        Json::Object(e) => e.clone(),
-        _ => Vec::new(),
-    };
-    if let Json::Object(over) = overlay {
-        entries.extend(over.iter().cloned());
+    /// The scope of `element` of a loop in this one.
+    fn within(&self, element: &'a Json) -> Self {
+        let mut lookup_chain = self.lookup_chain.clone();
+        let mut this_element = self.this_element;
+        if matches!(element, Json::Object(_) | Json::Array(_)) {
+            lookup_chain.insert(0, element);
+        } else {
+            this_element = this_element.or(Some(element));
+        }
+        Self {
+            lookup_chain,
+            this_element,
+        }
     }
-    object(entries)
 }
 
 pub(super) fn is_js_whitespace(ch: char) -> bool {
@@ -513,10 +579,13 @@ pub(super) fn find_each_opening(text: &str, from: usize) -> Option<Placeholder<'
     None
 }
 
-pub(super) fn replace_placeholders_in_text(
+/// `text` with its placeholders filled in. One that names nothing stays as it is written, and so
+/// does one whose value there is no `room` for.
+pub(super) fn replace_placeholders_in_text<'a>(
     text: &str,
     skip_loop_tags: bool,
-    lookup: &dyn Fn(&str) -> Option<Json>,
+    room: &TextRoom,
+    lookup: &dyn Fn(&str) -> Option<Cow<'a, Json>>,
 ) -> String {
     if !text.contains("{{") {
         return text.to_string();
@@ -532,7 +601,7 @@ pub(super) fn replace_placeholders_in_text(
             continue;
         }
         out.push_str(&text[pos..ph.start]);
-        match lookup(js_trim(ph.inner)) {
+        match lookup(js_trim(ph.inner)).filter(|value| value.fits(room)) {
             Some(value) => out.push_str(&write_text(&value)),
             None => out.push_str(ph.text),
         }
@@ -542,20 +611,24 @@ pub(super) fn replace_placeholders_in_text(
     out
 }
 
-pub(super) fn replace_loop_variables(scope: &EachLoopScope, body: &str) -> String {
+fn replace_loop_variables(scope: &EachLoopScope<'_>, body: &str, room: &TextRoom) -> String {
+    const THIS: &str = "{{this}}";
     let replace_vars = |chunk: &str| {
-        replace_placeholders_in_text(chunk, true, &|path| {
-            find_value_in_chain(&scope.lookup_chain, path)
-        })
+        replace_placeholders_in_text(chunk, true, room, &|path| scope.value_named(path))
     };
-    let Some(this_val) = &scope.this_element else {
+    let Some(this_element) = scope.this_element else {
         return replace_vars(body);
     };
-    let written = write_text(this_val);
-    body.split("{{this}}")
-        .map(replace_vars)
-        .collect::<Vec<_>>()
-        .join(&written)
+    let written = write_text(this_element);
+    let mut replaced = String::new();
+    for (index, chunk) in body.split(THIS).enumerate() {
+        if index > 0 {
+            let has_room = room.take(written.len()).is_ok();
+            replaced.push_str(if has_room { &written } else { THIS });
+        }
+        replaced.push_str(&replace_vars(chunk));
+    }
+    replaced
 }
 
 /// Where the body of the block starting at `body_start` ends and where the block does, counting
@@ -584,11 +657,13 @@ fn find_each_closing(template: &str, body_start: usize) -> Option<(usize, usize)
 /// Walks `template` once, front to back, expanding `{{#each path}}...{{/each}}` blocks
 /// (`VMUtil.renderEachLoops`). `loops_around` loops hold the template: each is a step of the
 /// stack, so within as many as one budget expands, those further in stay as they are written.
-pub(super) fn render_each_loops(
+/// A loop ends at the element whose body there is no `room` for.
+fn render_each_loops(
     template: &str,
-    scope: &EachLoopScope,
+    scope: &EachLoopScope<'_>,
     budget: &mut usize,
     loops_around: usize,
+    room: &TextRoom,
     render_text_chunk: &dyn Fn(&str) -> String,
 ) -> String {
     let mut output = String::new();
@@ -613,7 +688,7 @@ pub(super) fn render_each_loops(
         };
         position = block_end;
 
-        let Some(Json::Array(items)) = deep_find(&scope.each_path_scope, array_path) else {
+        let Some(items) = scope.list_named(array_path) else {
             continue;
         };
 
@@ -621,44 +696,25 @@ pub(super) fn render_each_loops(
         let mut expanded = String::new();
 
         for (index, element) in items.iter().enumerate() {
+            if room.take(ROUND + loop_body.len()).is_err() {
+                break;
+            }
             let iteration_body = loop_body.replace("{{@index}}", &index.to_string());
-            let is_object_element = matches!(element, Json::Object(_) | Json::Array(_));
-            let iteration_scope = if is_object_element {
-                let mut lookup_chain = Vec::with_capacity(scope.lookup_chain.len() + 1);
-                lookup_chain.push(element.clone());
-                lookup_chain.extend(scope.lookup_chain.iter().cloned());
-                EachLoopScope {
-                    lookup_chain,
-                    each_path_scope: merge_object_scopes(&scope.each_path_scope, element),
-                    this_element: scope.this_element.clone(),
-                }
-            } else {
-                EachLoopScope {
-                    lookup_chain: scope.lookup_chain.clone(),
-                    each_path_scope: scope.each_path_scope.clone(),
-                    this_element: scope.this_element.clone().or_else(|| Some(element.clone())),
-                }
+            let iteration_scope = scope.within(element);
+            // The loops in the body for an element with fields have a budget of their own.
+            let mut nested_budget = MAX_EACH_BLOCKS_PER_EXPANSION;
+            let budget = match element {
+                Json::Object(_) | Json::Array(_) => &mut nested_budget,
+                _ => &mut *budget,
             };
-
-            let part = if is_object_element {
-                let mut nested_budget = MAX_EACH_BLOCKS_PER_EXPANSION;
-                render_each_loops(
-                    &iteration_body,
-                    &iteration_scope,
-                    &mut nested_budget,
-                    loops_around + 1,
-                    &|chunk| replace_loop_variables(&iteration_scope, chunk),
-                )
-            } else {
-                render_each_loops(
-                    &iteration_body,
-                    &iteration_scope,
-                    budget,
-                    loops_around + 1,
-                    &|chunk| replace_loop_variables(&iteration_scope, chunk),
-                )
-            };
-            expanded.push_str(&part);
+            expanded.push_str(&render_each_loops(
+                &iteration_body,
+                &iteration_scope,
+                budget,
+                loops_around + 1,
+                room,
+                &|chunk| replace_loop_variables(&iteration_scope, chunk, room),
+            ));
         }
 
         if !expanded.is_empty() {
@@ -674,38 +730,46 @@ pub(super) fn render_each_loops(
 }
 
 /// `VMUtil.replaceValueInPlace(map, template, false)` including `{{#each}}` loop expansion.
-pub(super) fn replace_in_place(template: &str, map: &Json) -> Replaced {
+pub(super) fn replace_in_place<'a>(template: &str, map: &'a Json, room: &TextRoom) -> Replaced<'a> {
     if !(template.contains("{{") && template.contains("}}")) {
         return Replaced::Text(template.to_string());
     }
     let all = placeholders(template);
     if let Some(first) = all.first().filter(|first| first.text == js_trim(template)) {
-        if let Some(value) = deep_find(map, js_trim(first.inner)) {
+        let value = value_named(map, js_trim(first.inner));
+        if let Some(value) = value.filter(|value| value.fits(room)) {
             return Replaced::Whole(value);
         }
     }
     let scope = EachLoopScope {
-        lookup_chain: vec![map.clone()],
-        each_path_scope: map.clone(),
+        lookup_chain: vec![map],
         this_element: None,
     };
     let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
-    let rendered = render_each_loops(template, &scope, &mut budget, 0, &|chunk| {
-        replace_placeholders_in_text(chunk, false, &|path| deep_find(map, path))
+    let rendered = render_each_loops(template, &scope, &mut budget, 0, room, &|chunk| {
+        replace_placeholders_in_text(chunk, false, room, &|path| value_named(map, path))
     });
     Replaced::Text(rendered)
 }
 
 /// `MonitorTemplateUtil.processTemplateString`: `""` for none, the value of
 /// a template that is one placeholder as `String(value)` (`""` for `null`).
+/// A text that values were left out of ([`MAX_FILLED_MB`]) says so at its end.
 pub(super) fn process(template: Option<&str>, map: &Json) -> String {
     let Some(template) = template.filter(|template| !template.is_empty()) else {
         return String::new();
     };
-    match replace_in_place(template, map) {
-        Replaced::Whole(Json::Null) => String::new(),
+    let room = TextRoom::of_megabytes(MAX_FILLED_MB);
+    let text = match replace_in_place(template, map, &room) {
+        Replaced::Whole(value) if *value == Json::Null => String::new(),
         Replaced::Whole(value) => write_text(&value),
         Replaced::Text(text) => text,
+    };
+    match room.check() {
+        Ok(()) => text,
+        Err(too_long) => {
+            format!("{text}\n\nSome values are left out here: with them this would be {too_long}.")
+        }
     }
 }
 

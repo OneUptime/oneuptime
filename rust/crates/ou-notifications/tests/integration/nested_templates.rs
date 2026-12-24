@@ -1,5 +1,5 @@
-//! A sender's own email text that nests blocks, `else if`s or expressions without end: refused in
-//! words, not followed a step of the thread's stack for every level.
+//! A sender's own email text that nests blocks, `else if`s or expressions without end, or that
+//! grows without end: refused in words.
 
 use ou_notifications::email_templates::render_email_text;
 use ou_testkit::on_a_server_thread;
@@ -69,4 +69,39 @@ fn a_text_nested_far_deeper_than_people_write_is_rendered() -> TestResult {
         "Checkout is down"
     );
     Ok(())
+}
+
+/// What an email's own text comes to with its values has a limit, however it grows.
+#[test]
+fn a_text_that_grows_without_end_is_refused() {
+    let long = "x".repeat(1024 * 1024);
+    let values = json!({
+        "long": long,
+        "lines": "\n".repeat(200_000),
+        "rows": vec![json!({"name": "disk"}); 1_000],
+    });
+    let rendered = |text: &str| {
+        render_email_text(text, &values)
+            .map(|text| text.len())
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(rendered(&"{{long}}".repeat(15)), Ok(15 * long.len()));
+
+    let loops = within("{{#each @root.rows}}", 2, "{{name}}", "{{/each}}");
+    // Each partial hands the next one its text twice.
+    let mut doubled = "{{> twice0 text=long}}".to_string();
+    for level in 0..5 {
+        let next = level + 1;
+        doubled += &format!(
+            "{{{{#*inline \"twice{level}\"}}}}{{{{> twice{next} text=(concat text text)}}}}{{{{/inline}}}}"
+        );
+    }
+    doubled += "{{#*inline \"twice5\"}}{{text.length}}{{/inline}}";
+    let indented = format!(
+        "{{{{#*inline \"lines\"}}}}{{{{{{lines}}}}}}{{{{/inline}}}}\n{}{{{{> lines}}}}\n",
+        " ".repeat(100)
+    );
+    let grown = ["{{long}}".repeat(17), loops, doubled, indented].map(|text| rendered(&text));
+    let refused = "With its values, this email is more than 16 MB of text".to_string();
+    assert_eq!(grown, [(); 4].map(|()| Err(refused.clone())));
 }

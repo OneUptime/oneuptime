@@ -125,6 +125,18 @@ impl<'a> Gateway<'a> {
         missing(&format!("{}: {why}", self.label()))
     }
 
+    /// `template` with its placeholders filled in.
+    fn filled(
+        &self,
+        template: &str,
+        values: &[(&str, impl AsRef<str>)],
+        escape: Escape,
+    ) -> Result<String, TelephonyError> {
+        render(template, values, escape).map_err(|too_long| {
+            self.refused(&format!("With its values, the request is {too_long}."))
+        })
+    }
+
     fn server(&self) -> Server<'_> {
         self.message.config.named_server()
     }
@@ -195,7 +207,7 @@ impl<'a> Gateway<'a> {
         let values = self.values();
         let mut headers = HeaderMap::from_iter(self.sign_in(is_cgi)?);
         self.add_own_headers(&mut headers, &values)?;
-        let mut address = render(&address, &values, Escape::Form);
+        let mut address = self.filled(&address, &values, Escape::Form)?;
         let mut body = None;
         if method != Method::GET {
             let content_type = saved.setting("contentType");
@@ -208,9 +220,9 @@ impl<'a> Gateway<'a> {
             }
             let escape = Escape::of_type(content_type);
             let template = template.as_deref().unwrap_or(self.usual_body(escape));
-            body = Some(render(template, &values, escape));
+            body = Some(self.filled(template, &values, escape)?);
         } else if let Some(template) = template.filter(|_| !is_cgi) {
-            let query = render(&template, &values, Escape::Form);
+            let query = self.filled(&template, &values, Escape::Form)?;
             let query = query.strip_prefix('?').unwrap_or(&query);
             if !query.is_empty() {
                 address.push(if address.contains('?') { '&' } else { '?' });
@@ -331,7 +343,7 @@ impl<'a> Gateway<'a> {
                 continue;
             }
             // What an incident is called must not start another header.
-            let value = render(&text_of(&value), values, Escape::Raw);
+            let value = self.filled(&text_of(&value), values, Escape::Raw)?;
             let value = value
                 .split(['\r', '\n'])
                 .filter(|line| !line.is_empty())

@@ -440,6 +440,10 @@ impl DefaultWorkerStepExecutor {
             if !resolution.problems.is_empty() {
                 return Err(describe_runbook_variable_problems(&resolution.problems));
             }
+            let texts = get_http_step_variable_texts(&step.payload);
+            if let Some(refusal) = resolution.refusal_of_long_values(&texts) {
+                return Err(refusal);
+            }
             let filled = fill_http_step_payload(&step.payload, |reference| {
                 resolution
                     .variables
