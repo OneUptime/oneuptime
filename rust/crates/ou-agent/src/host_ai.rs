@@ -10,7 +10,7 @@
 //!
 //! How the agent starts the host's programs, and what it sees of the host, is in `on_host`.
 
-use crate::resource_ai::{merge_targets, GuardedCommand};
+use crate::resource_ai::{merge_targets, GuardedCommand, ResourceAiConfig};
 use ou_config::EnvSource;
 use ou_resource_policy::{get_write_scope_refusal, AiResourceType, ResourceCommandTier};
 use std::fs;
@@ -264,16 +264,14 @@ pub fn parse_proc_cgroup_units(text: &str) -> Vec<String> {
     units
 }
 
-/// The targets the executor for `resource_type` never changes, joined with the configured ones:
-/// for a host what [`HostProcess::protected_targets`] finds, for a container engine what
-/// [`crate::docker_ai::DockerProcess::protected_targets`] finds; for the other types, still only
-/// the configured list.
-pub fn executor_protected_targets(
-    resource_type: Option<AiResourceType>,
-    configured: &[String],
-    env: &EnvSource,
-) -> Vec<String> {
-    match resource_type {
+/// What the agent of `config` never changes, as it knows it now: the configured targets and what
+/// it needs itself. For a host that is what [`HostProcess::protected_targets`] finds, for a
+/// container engine what [`crate::docker_ai::DockerProcess::protected_targets`] finds, and for a
+/// cloud what [`crate::cloud_ai::protected_targets`] does, which knows the agent's own service
+/// once the agent has looked at its cloud. So it is asked for every change, and never kept.
+pub fn executor_protected_targets(config: &ResourceAiConfig, env: &EnvSource) -> Vec<String> {
+    let configured = &config.protected_targets;
+    match config.resource_type {
         Some(AiResourceType::Host) => HostProcess::system().protected_targets(configured),
         Some(
             AiResourceType::DockerHost
@@ -282,6 +280,9 @@ pub fn executor_protected_targets(
         ) => crate::docker_ai::DockerProcess::system().protected_targets(configured),
         Some(AiResourceType::VMwareVCenter) => {
             merge_targets(&[&vcenter_endpoint_protected_targets(env), configured])
+        }
+        Some(kind) if kind.is_cloud() => {
+            merge_targets(&[configured, &crate::cloud_ai::protected_targets(config, env)])
         }
         _ => merge_targets(&[configured]),
     }
@@ -505,11 +506,10 @@ mod tests {
         );
         assert!(vcenter_endpoint_protected_targets(&env("https://10.0.0.5")).is_empty());
         assert!(vcenter_endpoint_protected_targets(&env("https://[2001:db8::5]")).is_empty());
-        let targets = executor_protected_targets(
-            Some(AiResourceType::VMwareVCenter),
-            &["db-*".to_string()],
-            &env("https://vcsa.example.com"),
-        );
+        let env = env("https://vcsa.example.com");
+        let mut config = ResourceAiConfig::from_env(&env, Some(AiResourceType::VMwareVCenter));
+        config.protected_targets = vec!["db-*".to_string()];
+        let targets = executor_protected_targets(&config, &env);
         assert_eq!(targets, vec!["vcsa.example.com", "vcsa", "db-*"]);
         // Read by the VM's own name, whatever path a change names it by.
         let argv: Vec<String> = ["govc", "vm.power", "-off", "/DC/vm/infra/vcsa"]

@@ -28,6 +28,7 @@ pub mod settings;
 pub mod xml;
 
 use crate::ai_agent::jobs::StopRequest;
+use crate::host_ai::executor_protected_targets;
 use crate::resource_ai::{
     evaluate_resource_argv, merge_targets, redact_output, refusal_prefix, GuardedCommand,
     PrepareGuard, ResourceAiConfig, ResourceCommandExecutionResult,
@@ -657,8 +658,7 @@ async fn change(
             // The write scope of a second target a change must touch (an Azure SQL failover
             // group's other side): the same rule the guard applied to the one the command names
             // (`checkSecondTarget`).
-            let protected =
-                merge_targets(&[&config.protected_targets, &protected_targets(config, env)]);
+            let protected = executor_protected_targets(config, env);
             let check_target = |target: &str| {
                 let mut result = guarded.policy.clone();
                 result.targets = vec![target.to_string()];
@@ -708,7 +708,7 @@ fn describe_dry_run_write_refusal(
         _ => PrepareGuard::describe_write_refusal(
             config,
             &result,
-            &merge_targets(&[&config.protected_targets, &protected_targets(config, env)]),
+            &executor_protected_targets(config, env),
             guarded.resource_type,
         ),
     }
