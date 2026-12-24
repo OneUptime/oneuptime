@@ -45,7 +45,7 @@ async fn calls_without_an_id_go_to_the_collection_path() -> TestResult {
         .ok_or("OneUptime needs an incident's severity")?;
     assert_eq!(
         create.message,
-        "API error (400): incidentSeverityId is required. Fill in Incident Severity Id, then try again."
+        "API error (400): incidentSeverityId is required. Fill in Incident Severity ID, then try again."
     );
     let keyless = ApiClient::new(&server.url, "")?
         .count("/incident", json!({}))
