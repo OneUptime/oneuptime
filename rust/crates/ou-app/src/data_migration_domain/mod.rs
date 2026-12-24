@@ -1,13 +1,14 @@
 //! Domain-engine-backed data migration runner (`ou-app`), implementing
 //! [`ou_setup::migrations_17x::DomainDataMigrationRunner`] for all 39
 //! domain-backed migrations (9 `17.x` + 30 pre-`17.0.0`) by delegating to the
-//! canonical Rust domain crates.
+//! canonical Rust domain crates, and for this server's own repairs.
 
 mod migrations_17x;
 mod pre17_access_billing;
 mod pre17_analytics_platform;
 mod pre17_monitors_network;
 mod pre17_security_runbooks;
+mod repairs;
 
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
@@ -155,6 +156,9 @@ impl AppDomainDataMigrationRunner {
         {
             return res;
         }
+        if let Some(res) = repairs::run_repair(name, &self.deps).await {
+            return res;
+        }
         Err(format!("unknown domain data migration \"{name}\""))
     }
 }
@@ -167,6 +171,7 @@ impl DomainDataMigrationRunner for AppDomainDataMigrationRunner {
 
 #[cfg(test)]
 mod tests {
+    use ou_setup::data_migrations::REPAIRS;
     use ou_setup::migrations_17x::DOMAIN_DATA_MIGRATIONS_17X;
     use ou_setup::migrations_pre17::DOMAIN_DATA_MIGRATIONS_PRE17;
     use std::collections::BTreeSet;
@@ -179,12 +184,14 @@ mod tests {
             include_str!("pre17_monitors_network.rs"),
             include_str!("pre17_security_runbooks.rs"),
             include_str!("pre17_analytics_platform.rs"),
+            include_str!("repairs.rs"),
         ];
 
         let mut seen = BTreeSet::new();
         for name in DOMAIN_DATA_MIGRATIONS_17X
             .iter()
             .chain(DOMAIN_DATA_MIGRATIONS_PRE17.iter())
+            .chain(&REPAIRS)
         {
             assert!(seen.insert(*name), "duplicate domain migration {name}");
             let arrow_pattern = format!("\"{name}\" =>");
@@ -198,6 +205,6 @@ mod tests {
                 "domain migration {name} expected exactly 1 dispatch arm across domain modules, found {matches}"
             );
         }
-        assert_eq!(seen.len(), 39);
+        assert_eq!(seen.len(), 39 + REPAIRS.len());
     }
 }

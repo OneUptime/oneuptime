@@ -11,6 +11,7 @@
 //! earlier Rust release made without it gets it as the Node release runs
 //! it, from the data migration step ([`update_global_config_from_env`]).
 
+use crate::data_migrations::REPAIRS;
 use crate::node_values;
 use ou_config::setup::{ClickhouseCapacitySettings, MessagingSettings};
 use ou_crypto::encrypt;
@@ -315,7 +316,7 @@ pub fn baseline_values(
 /// The baseline a new database is made from, as the Node release leaves a
 /// new database once `UpdateGlobalConfigFromEnv` ran: its settings row
 /// written over with what the migration writes from this server's
-/// configuration. When the configuration holds a value the migration
+/// configuration, and [`REPAIRS`], of which it needs none, recorded. When the configuration holds a value the migration
 /// refuses, the baseline leaves the migration unrecorded and the row as it
 /// was before it, for the data migration step to run it and fail on it as
 /// the Node release does, until the configuration is fixed.
@@ -324,6 +325,7 @@ pub fn baseline_for(
     messaging: Result<&Map<String, Value>, &str>,
     capacity: &CapacitySeed,
 ) -> Baseline {
+    let baseline = baseline.with_data_migrations(&REPAIRS);
     match messaging {
         Ok(messaging) => baseline.with_global_config_values(&baseline_values(messaging, capacity)),
         Err(_) => {
@@ -553,6 +555,9 @@ mod tests {
             .data_migrations()
             .iter()
             .any(|name| name == UPDATE_GLOBAL_CONFIG_FROM_ENV));
+        assert!(used
+            .data_migrations()
+            .ends_with(&REPAIRS.map(str::to_string)));
         assert_eq!(
             used.global_config()["smtpUsername"],
             messaging["smtpUsername"]

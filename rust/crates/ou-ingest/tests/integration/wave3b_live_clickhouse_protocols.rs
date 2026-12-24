@@ -11,6 +11,7 @@
 //! table back to prove zero schema errors, non-zero future `retentionDate`, canonical severity,
 //! and real decoded fields!
 
+use crate::otlp_service::Pipeline;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -795,8 +796,13 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
         {"metadata":{"event_type":"USER_LOGIN"},"security_result":[{"severity":"CRITICAL"}]},
         {"scenario":"crowdsecurity/http-probing","decisions":[{"type":"ban"}]}
     ]);
+    let pipeline = Pipeline::in_memory()?;
+    let siem_state = state
+        .clone()
+        .with_otlp_service(Arc::clone(&pipeline.service));
+    let siem = secondary::router(siem_state);
     let (st, _, _) = send(
-        &sec_app,
+        &siem,
         Request::builder()
             .method(Method::POST)
             .uri("/security-events/v1/ingest")

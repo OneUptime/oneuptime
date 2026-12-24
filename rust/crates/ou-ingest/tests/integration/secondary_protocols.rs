@@ -1,3 +1,4 @@
+use crate::otlp_service::Pipeline;
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -24,9 +25,11 @@ use ou_ingest::secondary_decoders::{
 };
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter, WireCodecError};
 use ou_network_events::syslog::message::parse_syslog_message;
+use ou_security::request_body::BodyRefusal;
 use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::RpmRateLimiter;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
@@ -975,13 +978,25 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         {"title": "Generic finding", "severity": "Low", "user": "carol", "ip": "192.0.2.99"}
     ])
     .to_string();
+    // Filed under a service of the project's, which is one PostgreSQL knows.
+    let pipeline = Pipeline::in_memory()?;
+    let siem_state = state
+        .clone()
+        .with_otlp_service(Arc::clone(&pipeline.service));
+    let siem = secondary::router(siem_state);
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "11111111-1111-1111-1111-111111111111",
+        "siem-secret",
+    ));
+    let siem_basic = format!("Basic {}", BASE64_STD.encode("u:siem-secret"));
     assert_eq!(
         send(
-            &app,
+            &siem,
             Request::builder()
                 .method(Method::POST)
                 .uri("/security-events/v1/ingest")
-                .header("authorization", &basic)
+                .header("authorization", &siem_basic)
                 .body(Body::from(sec_events))?,
         )
         .await?
@@ -1581,7 +1596,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send(
@@ -2412,6 +2427,18 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
     store.upsert_key(TelemetryKeyPolicy::server("k-br-s", "proj-s", "br-spec"));
     store.set_cluster_key("cluster-spec-secret-999");
     let app = secondary::router(state.clone());
+    // Security events are filed under a service of the project's, one PostgreSQL knows.
+    let siem_project = "11111111-1111-1111-1111-111111111111";
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "k-siem",
+        siem_project,
+        "srv-siem",
+    ));
+    let pipeline = Pipeline::in_memory()?;
+    let siem_state = state
+        .clone()
+        .with_otlp_service(Arc::clone(&pipeline.service));
+    let siem = secondary::router(siem_state);
 
     // 1. Pyroscope edge cases: Bearer auth, Basic user-only, multipart (valid + missing file),
     //    empty body, folded without counts, non-UTF8 invalid pprof, gzipped packed-varint pprof + unknown fields,
@@ -2569,11 +2596,11 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
     // Security Events single object
     assert_eq!(
         send(
-            &app,
+            &siem,
             Request::builder()
                 .method(Method::POST)
                 .uri("/security-events/v1/ingest")
-                .header("x-oneuptime-token", "srv-spec")
+                .header("x-oneuptime-token", "srv-siem")
                 .body(Body::from(r#"{"title":"Single Sec Event"}"#))?,
         )
         .await?
@@ -2626,11 +2653,11 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
     for body in ["{bad", "42"] {
         assert_eq!(
             send(
-                &app,
+                &siem,
                 Request::builder()
                     .method(Method::POST)
                     .uri("/security-events/v1/ingest")
-                    .header("x-oneuptime-token", "srv-spec")
+                    .header("x-oneuptime-token", "srv-siem")
                     .body(Body::from(body))?,
             )
             .await?
@@ -2640,11 +2667,11 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
     }
     assert_eq!(
         send(
-            &app,
+            &siem,
             Request::builder()
                 .method(Method::POST)
                 .uri("/security-events/v1/ingest")
-                .header("x-oneuptime-token", "srv-spec")
+                .header("x-oneuptime-token", "srv-siem")
                 .header("x-oneuptime-security-event-format", "ocsf")
                 .body(Body::from(r#"{"events":[{"activity_name":"Login"}]}"#,))?,
         )
@@ -2654,11 +2681,11 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
     );
     assert_eq!(
         send(
-            &app,
+            &siem,
             Request::builder()
                 .method(Method::POST)
                 .uri("/security-events/v1/ingest")
-                .header("x-oneuptime-token", "srv-spec")
+                .header("x-oneuptime-token", "srv-siem")
                 .body(Body::from(
                     r#"[{"cluster_name":"c","workload_name":"w","message":"nv msg"},{"message":"gen msg"}]"#,
                 ))?,
@@ -3719,7 +3746,8 @@ async fn security_events_ingest_normalizes_cef_and_leef_lines_with_retention() -
         "11111111-1111-1111-1111-111111111111",
         "sec-cef-key",
     ));
-    let app = secondary::router(state);
+    let pipeline = Pipeline::in_memory()?;
+    let app = secondary::router(state.with_otlp_service(Arc::clone(&pipeline.service)));
 
     let cef_body = "CEF:0|Security|ThreatManager|1.0|100|Worm Successfully Stopped|8|src=203.0.113.55 suser=mallory msg=Blocked lateral move";
     let (st_cef, _, _) = send(
@@ -3802,6 +3830,215 @@ async fn syslog_lines_in_any_language_are_logged() -> TestResult {
         .filter_map(|row| row["body"].as_str().map(str::to_string))
         .collect();
     assert_eq!(logged, messages);
+    Ok(())
+}
+
+/// Syslog as the guide sends it (#16953): JSON with a list of messages, or with a text whose
+/// lines are messages, plain or compressed.
+#[tokio::test]
+async fn syslog_is_read_from_json_as_the_guide_sends_it() -> TestResult {
+    const GUIDE: &str =
+        include_str!("../../../../../packages/App/FeatureSet/Docs/Content/en/telemetry/syslog.md");
+    let (_, guide) = GUIDE.split_once("```json\n").ok_or("the guide's body")?;
+    let (guide, _) = guide.split_once("\n```").ok_or("its end")?;
+    let messages = serde_json::from_str::<Value>(guide)?["messages"].take();
+    let lines: Vec<&str> = messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let lines = lines.join("\n");
+    let compressed = |text: &str| -> std::io::Result<Vec<u8>> {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(text.as_bytes())?;
+        gz.finish()
+    };
+
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-sj", "proj-sj", "syslog-key"));
+    let app = secondary::router(state);
+    let post = |body: Vec<u8>, is_compressed: bool| {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/syslog/v1/logs")
+            .header("x-oneuptime-token", "syslog-key")
+            .header("content-type", "application/json; charset=utf-8");
+        if is_compressed {
+            request = request.header("content-encoding", "gzip");
+        }
+        request.body(Body::from(body))
+    };
+    for (body, is_compressed) in [
+        (guide.as_bytes().to_vec(), false),
+        (messages.to_string().into_bytes(), false),
+        (json!({ "message": lines }).to_string().into_bytes(), false),
+        (
+            json!([{ "syslog": lines }, 5]).to_string().into_bytes(),
+            false,
+        ),
+        (compressed(&lines)?, true),
+        (compressed(guide)?, true),
+    ] {
+        let (status, _, answer) = send(&app, post(body, is_compressed)?).await?;
+        assert_eq!(status, StatusCode::OK, "{answer:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?,
+            json!({ "ingested": 2 })
+        );
+        let mut logs: Vec<Value> = buffer
+            .rows_for_table("LogItemV3")
+            .iter()
+            .map(|row| {
+                let of = |name: &str| &row["attributes"][name];
+                json!([
+                    row["body"],
+                    row["severityText"],
+                    of("syslog.severity.name"),
+                    of("syslog.hostname"),
+                    of("syslog.appName"),
+                    of("resource.service.name"),
+                ])
+            })
+            .collect();
+        logs.sort_by_key(Value::to_string);
+        assert_eq!(
+            logs,
+            [
+                json!([
+                    "502 on /api/login",
+                    "Error",
+                    "critical",
+                    "web-01",
+                    "nginx",
+                    "nginx"
+                ]),
+                json!([
+                    "connection received from 10.0.0.12",
+                    "Information",
+                    "notice",
+                    "db-01",
+                    "postgres",
+                    "postgres"
+                ]),
+            ]
+        );
+        let times = buffer.rows_for_table("LogItemV3");
+        assert!(
+            times
+                .iter()
+                .any(|row| row["time"].to_string().contains("2025-03-02 14:48:05.003")),
+            "{times:?}"
+        );
+        buffer.clear();
+    }
+
+    let no_messages = json!({ "error": "No syslog messages found in request." });
+    let not_json = json!({ "error": BodyRefusal::NotJson.to_string() });
+    for (body, refusal) in [
+        ("", &no_messages),
+        ("{}", &no_messages),
+        ("[]", &no_messages),
+        (r#"{"events":["<34>1 lost"]}"#, &no_messages),
+        (r#"{"messages":["  ",7]}"#, &no_messages),
+        (r#"{"messages":["<34>1 cut off"#, &not_json),
+        ("<34>1 not JSON", &not_json),
+        (r#""<34>1 a text""#, &not_json),
+    ] {
+        let (status, _, answer) = send(&app, post(body.as_bytes().to_vec(), false)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            &serde_json::from_slice::<Value>(&answer)?,
+            refusal,
+            "{body}"
+        );
+    }
+    assert!(buffer.rows_for_table("LogItemV3").is_empty());
+    Ok(())
+}
+
+/// A record as Fluentd's Kubernetes filter makes it (#16924): each field under the name the docs
+/// give it, linked to its trace, and in the service the request names, or `Fluentd`.
+#[tokio::test]
+async fn a_fluentd_record_keeps_its_fields_its_trace_and_a_service() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k", "proj", "sec-key"));
+    let app = secondary::router(state);
+    let record = json!([{
+        "log": "order failed",
+        "stream": "stderr",
+        "level": "error",
+        "container_name": "web",
+        "kubernetes": {
+            "pod_name": "web-1",
+            "namespace_name": "default",
+            "labels": { "app": "web" },
+        },
+        "trace_id": "0af7651916cd43dd8448eb211c80319c",
+        "span_id": "b7ad6b7169203331",
+        "list": [1, 2],
+    }]);
+    for (header, service) in [(None, "Fluentd"), (Some("checkout"), "checkout")] {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/fluentd/v1/logs")
+            .header("x-oneuptime-token", "sec-key")
+            .header("content-type", "application/json");
+        if let Some(name) = header {
+            request = request.header("x-oneuptime-service-name", name);
+        }
+        let (status, _, _) = send(&app, request.body(Body::from(record.to_string()))?).await?;
+        assert_eq!(status, StatusCode::OK);
+        let row = buffer.rows_for_table("LogItemV3").pop().ok_or("a row")?;
+        assert_eq!(row["body"], "order failed");
+        assert_eq!(row["severityText"], "Error");
+        assert_eq!(row["traceId"], "0af7651916cd43dd8448eb211c80319c");
+        assert_eq!(row["spanId"], "b7ad6b7169203331");
+        let attributes = row["attributes"].as_object().ok_or("its attributes")?;
+        let fields: BTreeMap<&str, &str> = attributes
+            .iter()
+            .filter_map(|(name, value)| Some((name.strip_prefix("fluentd.")?, value.as_str()?)))
+            .collect();
+        assert_eq!(
+            fields,
+            BTreeMap::from([
+                ("container_name", "web"),
+                ("kubernetes.labels.app", "web"),
+                ("kubernetes.namespace_name", "default"),
+                ("kubernetes.pod_name", "web-1"),
+                ("list", "[1,2]"),
+                ("stream", "stderr"),
+            ])
+        );
+        assert_eq!(attributes["oneuptime.service.name"], service);
+    }
+    // A request that holds no record is told so.
+    for (content_type, nothing) in [
+        ("application/json", "[]"),
+        ("application/json", "{}"),
+        ("application/json", ""),
+        ("text/plain", " \n"),
+    ] {
+        let (status, _, body) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/fluentd/v1/logs")
+                .header("x-oneuptime-token", "sec-key")
+                .header("content-type", content_type)
+                .body(Body::from(nothing))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{nothing:?}");
+        let body: Value = serde_json::from_slice(&body)?;
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|message| message
+                    .starts_with("The request holds no log records OneUptime reads.")),
+            "{body}"
+        );
+    }
     Ok(())
 }
 

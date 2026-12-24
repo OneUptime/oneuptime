@@ -374,7 +374,7 @@ fn is_iso_time_start(value: &str) -> bool {
 }
 
 // When the record happened, as the device says: an epoch number or an ISO 8601 time.
-fn read_device_time(record: &DeviceRecord) -> Option<DateTime<Utc>> {
+pub(crate) fn read_device_time(record: &DeviceRecord) -> Option<DateTime<Utc>> {
     let value = if record.format == SecurityLogFormat::Cef {
         read_field(&record.fields, &["rt", "deviceReceiptTime", "end", "start"])
     } else {
@@ -431,17 +431,21 @@ pub enum DeviceReason {
     HighSeverity,
 }
 
-/// `SecurityDeviceLogParser.read`: the record a line holds when it is a security event.
-pub fn read(line: &SecurityLogLine) -> Option<(DeviceRecord, DeviceReason)> {
-    let body = line.body.as_str();
-
-    let record = if find_cef_start(body).is_some() {
+/// The CEF or LEEF record a line holds.
+pub(crate) fn record_of(body: &str) -> Option<DeviceRecord> {
+    if find_cef_start(body).is_some() {
         parse_cef(body).map(from_cef)
     } else if find_leef_start(body).is_some() {
         parse_leef(body).map(from_leef)
     } else {
         None
-    }?;
+    }
+}
+
+/// `SecurityDeviceLogParser.read`: the record a line holds when it is a security event.
+pub fn read(line: &SecurityLogLine) -> Option<(DeviceRecord, DeviceReason)> {
+    let body = line.body.as_str();
+    let record = record_of(body)?;
 
     let lower_line = js_lower(body);
     let named_fields: Vec<String> = [

@@ -1,149 +1,14 @@
-//! Fluent and Syslog (HTTP/UDP/TCP RFC 3164 & 5424) ingestion.
+//! Syslog (HTTP/UDP/TCP RFC 3164 & 5424) ingestion.
 
 use super::*;
+use ou_config::js;
+use ou_security::request_body::BodyRefusal;
 use tokio::sync::Semaphore;
 use tokio::time::Instant as TokioInstant;
 
 // ============================================================================
-// 1. Fluent (`POST /fluentd/v1/logs`)
+// 1. A JSON record as a log
 // ============================================================================
-
-pub(super) async fn fluent_ingest(
-    State(state): State<TelemetryState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    if state.shedding.is_ingestion_disabled() {
-        return Ok(ingestion_disabled_ok_response());
-    }
-    let token = read_oneuptime_token(&headers);
-    let policy = authenticate_http(
-        state.key_store.as_ref(),
-        &headers,
-        token.as_deref(),
-        TelemetryIngestSurface::Fluent,
-    )
-    .await?;
-    check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
-
-    let content_type = header_str(&headers, "content-type")
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if content_type.contains("msgpack") {
-        return Err(json_refusal(
-            StatusCode::BAD_REQUEST,
-            "MessagePack format is not supported on /fluentd/v1/logs. Send JSON, NDJSON, or plain text.",
-        ));
-    }
-
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let text = std::str::from_utf8(&decoded)
-        .map_err(|_| json_refusal(StatusCode::BAD_REQUEST, "Fluent body must be valid UTF-8."))?;
-    let records = parse_fluent_records(&content_type, text)
-        .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
-
-    let now = Utc::now();
-    let now_ns = datetime_to_unix_nano(now);
-    let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
-    let mut total_records = 0usize;
-    for rec in records {
-        let (svc, host, otlp_rec) = fluent_record_to_otlp_log(rec, now_ns);
-        grouped.entry((svc, host)).or_default().push(otlp_rec);
-        total_records += 1;
-    }
-    let resource_logs: Vec<ResourceLogs> = grouped
-        .into_iter()
-        .map(|((svc, host), log_records)| {
-            let mut res_attrs = Vec::new();
-            if !svc.is_empty() {
-                res_attrs.push(kv_str("service.name", svc));
-            }
-            if !host.is_empty() {
-                res_attrs.push(kv_str("host.name", host));
-            }
-            ResourceLogs {
-                resource: (!res_attrs.is_empty()).then_some(OtlpResource {
-                    attributes: res_attrs,
-                    dropped_attributes_count: 0,
-                }),
-                scope_logs: vec![ScopeLogs {
-                    scope: Some(InstrumentationScope {
-                        name: "oneuptime-fluent-ingest".to_string(),
-                        ..InstrumentationScope::default()
-                    }),
-                    log_records,
-                    schema_url: String::new(),
-                }],
-                schema_url: String::new(),
-            }
-        })
-        .collect();
-    if !resource_logs.is_empty() {
-        let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(
-            &state,
-            &policy,
-            &headers,
-            &req,
-            decoded.len() as u64,
-            OverBudget::Refused(TelemetryIngestSurface::Fluent),
-        )
-        .await?;
-    }
-
-    Ok((StatusCode::OK, Json(json!({ "ingested": total_records }))).into_response())
-}
-
-pub(super) fn parse_fluent_records(content_type: &str, text: &str) -> Result<Vec<Value>, String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    if content_type.starts_with("text/") {
-        return Ok(trimmed
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| json!({ "message": l }))
-            .collect());
-    }
-
-    if content_type.contains("ndjson") || content_type.contains("json-lines") {
-        let mut out = Vec::new();
-        for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            match serde_json::from_str::<Value>(line) {
-                Ok(v) => out.push(v),
-                Err(_) => out.push(json!({ "message": line })),
-            }
-        }
-        return Ok(out);
-    }
-
-    // Try single JSON document (object or array)
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        return match val {
-            Value::Array(arr) => Ok(arr),
-            Value::Object(_) => Ok(vec![val]),
-            other => Ok(vec![json!({ "message": other.to_string() })]),
-        };
-    }
-
-    // Try concatenated JSON stream (Fluent Bit `json_stream` or line-delimited JSON)
-    let stream = serde_json::Deserializer::from_str(trimmed).into_iter::<Value>();
-    let mut records = Vec::new();
-    for item in stream {
-        match item {
-            Ok(v) => records.push(v),
-            Err(_) => {
-                return Err(
-                    "Invalid JSON body on /fluentd/v1/logs (expected JSON object, array, stream, or NDJSON)."
-                        .to_string(),
-                );
-            }
-        }
-    }
-    Ok(records)
-}
 
 pub(super) fn parse_flexible_timestamp_ns(val: Option<&Value>, now_ns: u64) -> u64 {
     match val {
@@ -645,6 +510,66 @@ pub(super) fn syslog_severity_to_otel(sev: Option<u16>) -> (&'static str, u8) {
     }
 }
 
+/// What a request that holds no syslog message is answered, in Node's words.
+const NO_SYSLOG_MESSAGES_MESSAGE: &str = "No syslog messages found in request.";
+
+/// The syslog messages of a request: JSON as the guide sends it, or lines of text. A compressed
+/// body may hold lines whatever type its sender gives it.
+fn read_syslog_messages(
+    headers: &HeaderMap,
+    text: &str,
+) -> Result<Vec<ParsedSyslogMessage>, Response> {
+    let header = |name: &str| header_str(headers, name).unwrap_or("").to_ascii_lowercase();
+    let mut messages = Vec::new();
+    match js_json::from_str::<Value>(text) {
+        Ok(sent @ (Value::Array(_) | Value::Object(_))) => push_syslog(&sent, &mut messages),
+        _ if !text.is_empty()
+            && header("content-type").contains("json")
+            && header("content-encoding").is_empty() =>
+        {
+            return Err(BodyRefusal::NotJson.into_response());
+        }
+        _ => push_syslog_lines(text, &mut messages),
+    }
+    if messages.is_empty() {
+        return Err(json_refusal(
+            StatusCode::BAD_REQUEST,
+            NO_SYSLOG_MESSAGES_MESSAGE,
+        ));
+    }
+    Ok(messages)
+}
+
+/// Adds the messages `sent` holds, as Node's `normalizeMessages` found them: the lines of a
+/// text, and what a list or an object's `messages`, `message` or `syslog` holds.
+fn push_syslog(sent: &Value, messages: &mut Vec<ParsedSyslogMessage>) {
+    match sent {
+        Value::String(text) => push_syslog_lines(text, messages),
+        Value::Array(items) => {
+            for item in items {
+                push_syslog(item, messages);
+            }
+        }
+        Value::Object(fields) => {
+            let list = |name: &str| fields.get(name).filter(|value| value.is_array());
+            let text = |name: &str| fields.get(name).filter(|value| value.is_string());
+            let held = list("messages")
+                .or_else(|| text("message"))
+                .or_else(|| list("syslog"))
+                .or_else(|| text("syslog"));
+            if let Some(held) = held {
+                push_syslog(held, messages);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// Adds the message of each line of `text` that is not blank.
+fn push_syslog_lines(text: &str, messages: &mut Vec<ParsedSyslogMessage>) {
+    messages.extend(text.lines().map(js::trim).filter_map(parse_syslog_message));
+}
+
 pub(super) async fn syslog_http_ingest(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
@@ -667,38 +592,15 @@ pub(super) async fn syslog_http_ingest(
     let text = String::from_utf8_lossy(&decoded);
     let now_ns = datetime_to_unix_nano(Utc::now());
     let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
-    let mut total = 0usize;
-    let mut parsed_lines: Vec<ParsedSyslogMessage> = Vec::new();
+    let messages = read_syslog_messages(&headers, &text)?;
 
-    // Accept either JSON array/object carrying syslog lines or raw newline-delimited syslog lines
-    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(text.trim()) {
-        for item in arr {
-            let line = item
-                .as_str()
-                .map(ToString::to_string)
-                .or_else(|| {
-                    item.get("message")
-                        .or_else(|| item.get("raw"))
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string)
-                })
-                .unwrap_or_else(|| item.to_string());
-            if let Some(parsed) = parse_syslog_message(&line) {
-                parsed_lines.push(parsed);
-            }
-        }
-    } else {
-        parsed_lines.extend(text.lines().filter_map(parse_syslog_message));
-    }
-
-    // Each line with the network device of the project it names, if the project has it.
+    // Each message with the network device of the project it names, if the project has it.
     let project_id = Uuid::parse_str(policy.project_id.trim()).ok();
-    for parsed in &parsed_lines {
+    for parsed in &messages {
         let reading = read_syslog_message(state.pg_pool.as_ref(), project_id, parsed).await;
         let (svc, host, rec) =
             syslog_to_otlp_record(parsed, &reading, service_name_header(&headers), now_ns);
         grouped.entry((svc, host)).or_default().push(rec);
-        total += 1;
     }
 
     let resource_logs: Vec<ResourceLogs> = grouped
@@ -729,19 +631,17 @@ pub(super) async fn syslog_http_ingest(
         })
         .collect();
 
-    if !resource_logs.is_empty() {
-        let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(
-            &state,
-            &policy,
-            &headers,
-            &req,
-            decoded.len() as u64,
-            OverBudget::Refused(TelemetryIngestSurface::Syslog),
-        )
-        .await?;
-    }
-    Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
+    let req = OtlpLogsRequest { resource_logs };
+    ingest_otlp_logs(
+        &state,
+        &policy,
+        &headers,
+        &req,
+        decoded.len() as u64,
+        OverBudget::Refused(TelemetryIngestSurface::Syslog),
+    )
+    .await?;
+    Ok((StatusCode::OK, Json(json!({ "ingested": messages.len() }))).into_response())
 }
 
 /// Maximum single TCP syslog line or RFC 6587 octet-counted frame length (1 MiB).

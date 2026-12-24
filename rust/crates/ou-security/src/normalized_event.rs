@@ -1,8 +1,9 @@
 //! The shape every security event takes before it is a row (`NormalizedSecurityEvent.ts`).
 //!
 //! A 1:1 port of Node's `NormalizedSecurityEvent` interface: what the log parsers
-//! (`crate::log_parsers`) make of a line, before the scan stores it. It is not the ClickHouse
-//! row: `crate::event_normalizer::NormalizedSecurityEvent` is that, made by ingest.
+//! (`crate::log_parsers`) make of a line, and the normalizers (`crate::event_normalizer`,
+//! `crate::connector_normalizers`) of an event sent to OneUptime or read from a product. Its
+//! ClickHouse row is `ou-telemetry`'s (`security_event_rows`).
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};

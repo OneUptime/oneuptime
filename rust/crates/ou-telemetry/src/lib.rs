@@ -63,6 +63,7 @@ pub mod scrub_built_in_patterns;
 pub mod scrub_json_keys;
 mod scrub_json_text;
 pub mod scrub_rules;
+pub mod security_event_rows;
 pub mod security_vault;
 pub mod service_resolution;
 pub mod source_maps;

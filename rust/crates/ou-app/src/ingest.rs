@@ -50,6 +50,7 @@ use ou_db_ch::{
     WalRecord,
 };
 use ou_domain_platform::security_connections::SecurityConnections;
+use ou_domain_platform::threat_intel::enricher::enrich_normalized_events;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_ingest::auth::{
@@ -69,7 +70,7 @@ use ou_ingest::replay_valkey::{
     charge_in_process, ChargeError, ReplayCounter, ReplayValkey, ValkeyError, ValkeyReplay,
 };
 use ou_ingest::rum_metrics::{IngestRumMetricStore, RumMetrics};
-use ou_ingest::secondary;
+use ou_ingest::secondary::{self, ThreatStamps};
 pub use ou_ingest::secondary::{MqttBroker, MqttTcpConfig, MqttTcpServerHandle};
 use ou_ingest::secondary_stores::DataPipelineFirstSeen;
 use ou_ingest::session_replay::{
@@ -88,7 +89,7 @@ use ou_monitor::incoming_request_stores::{
 use ou_monitor::ingest_loss::{self, IngestLossLedger, STORAGE_REFUSED};
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
 use ou_realtime::RealtimeModelEventEmitter;
-use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFormat};
+use ou_security::normalized_event::NormalizedEvent;
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
@@ -1040,13 +1041,8 @@ impl PushedConnectionAlerts for ConnectionPushedAlerts {
         &self,
         project_id: Uuid,
         connection: &PushedConnection,
-        events: &[Value],
-        format: Option<SecurityEventFormat>,
+        events: Vec<NormalizedEvent>,
     ) -> Result<PushedAlertsStored, String> {
-        let events = events
-            .iter()
-            .filter_map(|event| normalize_connection_event(event, format))
-            .collect();
         match self
             .connections
             .receive_pushed_alerts(project_id, connection.id, events)
@@ -1058,6 +1054,19 @@ impl PushedConnectionAlerts for ConnectionPushedAlerts {
                 Err("The alerts could not be stored. Send them again.".to_string())
             }
         }
+    }
+}
+
+/// The projects' threat intelligence, as the ingest marks the security events sent to it.
+#[derive(Debug)]
+struct ProjectThreatStamps {
+    clickhouse: ClickHouseClient,
+}
+
+#[async_trait]
+impl ThreatStamps for ProjectThreatStamps {
+    async fn stamp(&self, project_id: Uuid, events: &mut [NormalizedEvent]) {
+        enrich_normalized_events(&self.clickhouse, project_id, events).await;
     }
 }
 
@@ -1125,7 +1134,10 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     .with_data_pipeline_first_seen(Arc::new(DataPipelineOwnerRules::new(
         context.database.service(),
     )))
-    .with_pushed_connection_alerts(pushed_connection_alerts(context));
+    .with_pushed_connection_alerts(pushed_connection_alerts(context))
+    .with_threat_stamps(Arc::new(ProjectThreatStamps {
+        clickhouse: context.datastores.clickhouse.clone(),
+    }));
     if let Some(runtime) = context.otlp {
         state = state
             .with_otlp_service(Arc::clone(&runtime.service))
@@ -1513,6 +1525,7 @@ mod tests {
     use ou_cache::LocalCacheBackend;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_ingest::replay_valkey::is_session_erased;
+    use ou_security::event_normalizer::SecurityEventFormat;
     use ou_telemetry_jobs::rum::tombstone::{
         erased_sessions_key, write_erasure_tombstones_with_cache,
     };
@@ -2008,8 +2021,10 @@ mod tests {
                     id: Uuid::new_v4(),
                     format: Some(SecurityEventFormat::Ocsf),
                 },
-                &[json!({ "title": "Alert", "severity": "High" })],
-                Some(SecurityEventFormat::Ocsf),
+                vec![NormalizedEvent {
+                    message: "Alert".to_string(),
+                    ..NormalizedEvent::default()
+                }],
             )
             .await
             .is_err());
@@ -2040,8 +2055,7 @@ mod tests {
                         id: Uuid::new_v4(),
                         format: Some(SecurityEventFormat::Ocsf),
                     },
-                    &[],
-                    Some(SecurityEventFormat::Ocsf),
+                    Vec::new(),
                 )
                 .await;
         }

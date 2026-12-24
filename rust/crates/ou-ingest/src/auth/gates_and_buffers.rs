@@ -640,6 +640,9 @@ pub struct TelemetryState {
     /// app's security connections (`PushedConnectionAlerts`). `None` keeps them as the project's
     /// events.
     pub pushed_alerts: Option<Arc<dyn crate::pushed_alerts::PushedConnectionAlerts>>,
+    /// The project's threat intelligence, which marks the security events that name one of its
+    /// indicators. `None` marks none.
+    pub threat_stamps: Option<Arc<dyn crate::secondary::ThreatStamps>>,
     /// Per-process memory of each connection's resources' fewest streamed AWS dimensions
     /// (`StreamedSeriesMemory`, 1h TTL, 20,000 entries).
     pub aws_stream_series_memory: Arc<Mutex<StreamedSeriesMemory>>,
@@ -705,6 +708,7 @@ impl TelemetryState {
             writer_sheds: WriterSheds::default(),
             writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
             pushed_alerts: None,
+            threat_stamps: None,
             aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
             stream_readings: None,
         };
@@ -755,6 +759,7 @@ impl TelemetryState {
             writer_sheds: WriterSheds::default(),
             writer_insert_turns: Arc::new(Semaphore::new(DEFAULT_WRITER_CONCURRENT_INSERTS)),
             pushed_alerts: None,
+            threat_stamps: None,
             aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
             stream_readings,
         }
@@ -788,6 +793,16 @@ impl TelemetryState {
         pushed_alerts: Arc<dyn crate::pushed_alerts::PushedConnectionAlerts>,
     ) -> Self {
         self.pushed_alerts = Some(pushed_alerts);
+        self
+    }
+
+    /// Marks the security events that name an indicator of the project's with `threat_stamps`:
+    /// the app's threat intelligence, in production.
+    pub fn with_threat_stamps(
+        mut self,
+        threat_stamps: Arc<dyn crate::secondary::ThreatStamps>,
+    ) -> Self {
+        self.threat_stamps = Some(threat_stamps);
         self
     }
 

@@ -10,7 +10,7 @@
 //! migrations ([`crate::migrations_pre17`]), `UpdateGlobalConfigFromEnv`
 //! ([`crate::global_config`]), the 29 `17.x` migrations
 //! ([`crate::migrations_17x`]), and the 25 `18.x` migrations
-//! ([`crate::migrations_18x`]).
+//! ([`crate::migrations_18x`]). This server's own ([`REPAIRS`]) run after them.
 
 use crate::failure_log::{record_migration_failure, MigrationFailureType};
 use crate::global_config::{
@@ -35,6 +35,12 @@ use std::time::{Duration, Instant};
 /// How long a run waits for another process's data migrations
 /// (`DEFAULT_ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS`).
 pub const DATA_MIGRATION_LOCK_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// Data migrations the Node release has none of: one-time repairs of what an earlier build of
+/// this server stored wrongly, run after the Node release's by the domain runner. A new database
+/// is made with them recorded. Each is named with a `:`, as the records of the workers' one-time
+/// jobs are: a database without them is not taken for one an older release left half migrated.
+pub const REPAIRS: [&str; 1] = ["Repair:SecurityEventsKeptAsLongAsTheirProject"];
 
 /// What a `MigratedBy` record's name starts with (`MIGRATED_BY_RECORD_PREFIX`).
 const MIGRATED_BY_RECORD_PREFIX: &str = "MigratedBy:";
@@ -170,7 +176,7 @@ async fn executed_names(pool: &PgPool) -> Result<BTreeSet<String>, sqlx::Error> 
 }
 
 /// Records a data migration as run, as `DataMigrationService.create` does.
-async fn record_executed(pool: &PgPool, name: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn record_executed(pool: &PgPool, name: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO \"DataMigrations\" (\"version\", \"name\", \"executed\", \"executedAt\", \"createdByActorType\") \
          VALUES (1, $1, true, now(), 'System')",
@@ -212,6 +218,7 @@ async fn record_migrated_by(
 fn pending(executed: Option<&BTreeSet<String>>) -> Vec<&'static str> {
     DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
         .iter()
+        .chain(&REPAIRS)
         .copied()
         .filter(|name| executed.is_none_or(|executed| !executed.contains(*name)))
         .collect()
@@ -233,6 +240,7 @@ pub async fn plan_data_migrations(
                 .iter()
                 .chain(MIGRATIONS_17X.iter())
                 .chain(MIGRATIONS_18X.iter())
+                .chain(&REPAIRS)
                 .map(|name| (*name).to_string())
                 .collect();
             if step.global_config.messaging.is_ok() {
@@ -383,6 +391,11 @@ async fn run_one(pool: &PgPool, name: &str, step: &DataMigrationStep<'_>) -> Res
             step.global_config.capacity,
         )
         .await?;
+    } else if REPAIRS.contains(&name) {
+        step.domain_runner
+            .ok_or("a repair requires a domain migration runner, which was not provided")?
+            .run_domain_migration(name)
+            .await?;
     } else if let Some(result) = run_pre17_data_migration(
         name,
         pool,
@@ -408,6 +421,7 @@ async fn run_one(pool: &PgPool, name: &str, step: &DataMigrationStep<'_>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::migrations_17x::DomainMigrationFuture;
     use crate::run_record::RunPhase;
     use crate::test_support::{migrated, node_fixture, refuse, TestResult};
     use ou_db_pg::Baseline;
@@ -591,6 +605,47 @@ mod tests {
         Ok(())
     }
 
+    #[derive(Debug, Default)]
+    struct RanBy(std::sync::Mutex<Vec<String>>);
+
+    impl DomainDataMigrationRunner for RanBy {
+        fn run_domain_migration<'a>(&'a self, name: &'a str) -> DomainMigrationFuture<'a> {
+            Box::pin(async move {
+                self.0.lock().map_err(error_text)?.push(name.to_string());
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_database_is_repaired_once() -> TestResult {
+        ou_testkit::trace_everything();
+        let messaging = messaging();
+        let capacity = CapacitySeed::default();
+        let step = step(&[], Ok(&messaging), &capacity, DATA_MIGRATION_LOCK_WAIT);
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        sqlx::query("DELETE FROM \"DataMigrations\" WHERE \"name\" = ANY($1)")
+            .bind(REPAIRS.map(str::to_string))
+            .execute(&pool)
+            .await?;
+        let recorder = recorder_of(&pool).await;
+        let without_runner = run_data_migrations(&pool, &recorder, &step).await;
+        assert!(without_runner.is_err_and(|err| err.contains("requires a domain migration runner")));
+
+        let runner = RanBy::default();
+        let step = DataMigrationStep {
+            domain_runner: Some(&runner),
+            ..step
+        };
+        let report = run_data_migrations(&pool, &recorder, &step).await?;
+        assert_eq!(report.ran, REPAIRS);
+        let again = run_data_migrations(&pool, &recorder, &step).await?;
+        assert!(again.ran.is_empty());
+        assert_eq!(*runner.0.lock().map_err(error_text)?, REPAIRS);
+        pool.close().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_migration_that_fails_stops_the_run() -> TestResult {
         ou_testkit::trace_everything();
@@ -709,6 +764,7 @@ mod tests {
             DataMigrationReport {
                 ran: DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
                     .iter()
+                    .chain(&REPAIRS)
                     .map(|name| (*name).to_string())
                     .collect(),
                 ..DataMigrationReport::default()
@@ -768,20 +824,17 @@ mod tests {
 
     #[test]
     fn only_what_has_not_run_is_pending() {
-        assert_eq!(pending(None), DATA_MIGRATIONS_RUN_BY_THIS_RELEASE);
-        let all_ran: BTreeSet<String> = DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect();
+        // The Node release's, then this server's repairs.
+        let all = [DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, &REPAIRS].concat();
+        assert_eq!(pending(None), all);
+        let all_ran: BTreeSet<String> = all.iter().map(|name| (*name).to_string()).collect();
         assert!(pending(Some(&all_ran)).is_empty());
-        assert_eq!(
-            pending(Some(&BTreeSet::new())),
-            DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
-        );
+        assert_eq!(pending(Some(&BTreeSet::new())), all);
         let mut only_historical_ran: BTreeSet<String> = MIGRATIONS_PRE17
             .iter()
             .chain(MIGRATIONS_17X.iter())
             .chain(MIGRATIONS_18X.iter())
+            .chain(&REPAIRS)
             .map(|name| (*name).to_string())
             .collect();
         assert_eq!(

@@ -562,6 +562,17 @@ impl Baseline {
         baseline
     }
 
+    /// This baseline with the data migrations `names` recorded too: what a
+    /// release runs once on an older database, and a new one has no need of.
+    /// The fingerprint stays the baseline's.
+    pub fn with_data_migrations(&self, names: &[&str]) -> Baseline {
+        let mut baseline = self.clone();
+        baseline
+            .data_migrations
+            .extend(names.iter().map(|name| (*name).to_string()));
+        baseline
+    }
+
     /// SHA-256 of the four files: which baseline an interrupted run applied.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
@@ -1254,6 +1265,17 @@ mod tests {
             b.data_migrations().len() - 1
         );
         assert_eq!(pending.fingerprint(), b.fingerprint());
+        // Or with a release's own, which an older database lacks and is not refused for.
+        let own = b.with_data_migrations(&["Repair:One"]);
+        assert_eq!(
+            own.data_migrations().last().map(String::as_str),
+            Some("Repair:One")
+        );
+        assert_eq!(own.fingerprint(), b.fingerprint());
+        assert!(matches!(
+            decide(&migrated(&["First1", "Second2"], &["SeedOne"]), &own),
+            Ok(BaselineStep::AlreadyApplied { .. })
+        ));
         // A row that is not an object (never one parse accepts) is left as it is.
         let mut odd = b.clone();
         odd.global_config = serde_json::json!(["not", "a", "row"]);

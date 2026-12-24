@@ -12,6 +12,7 @@ mod google_workspace;
 mod ingest_dialects;
 mod microsoft;
 mod neuvector;
+mod node_security_events;
 mod okta;
 mod splunk_and_elastic;
 mod support;

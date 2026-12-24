@@ -1,9 +1,10 @@
 //! The alerts a product sends through its connection (`SecurityEventsIngestService.ts`,
 //! `PushedConnectionAlerts.ts`): a request that names a connection, by `?connection=` or the
 //! header, is refused when it is none of the project's that receives alerts, and its alerts are
-//! handed to the app's security connections in its product's format - not stored as the project's
-//! plain events.
+//! handed to the app's security connections as its product's format reads them - not stored as the
+//! project's plain events.
 
+use crate::otlp_service::Pipeline;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -15,6 +16,7 @@ use ou_ingest::pushed_alerts::{
 };
 use ou_ingest::secondary;
 use ou_security::event_normalizer::SecurityEventFormat;
+use ou_security::normalized_event::NormalizedEvent;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -28,9 +30,9 @@ const CONNECTION: &str = "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f";
 const NOT_A_CONNECTION_ID: &str = "The connection this request names is not a connection's ID.";
 const NO_SUCH_CONNECTION: &str = "This project has no connection of that ID that receives alerts.";
 
-/// What the app's connections were handed: the project, the connection, how many alerts and in
-/// what format.
-type Received = (Uuid, Uuid, usize, Option<SecurityEventFormat>);
+/// What the app's connections were handed: the project, the connection, and the rule each alert
+/// is of.
+type Received = (Uuid, Uuid, Vec<String>);
 
 /// The project's one CrowdSec connection, as the app finds it.
 #[derive(Debug, Default)]
@@ -62,12 +64,12 @@ impl PushedConnectionAlerts for Connections {
         &self,
         project_id: Uuid,
         connection: &PushedConnection,
-        events: &[Value],
-        format: Option<SecurityEventFormat>,
+        events: Vec<NormalizedEvent>,
     ) -> Result<PushedAlertsStored, String> {
+        let rules = events.iter().map(|event| event.rule_name.clone()).collect();
         self.received
             .lock()
-            .push((project_id, connection.id, events.len(), format));
+            .push((project_id, connection.id, rules));
         Ok(PushedAlertsStored {
             rows: events.iter().map(|_| json!({ "stored": true })).collect(),
         })
@@ -92,21 +94,26 @@ fn alerts() -> Value {
 }
 
 struct App {
+    _pipeline: Pipeline,
     router: axum::Router,
     connections: Arc<Connections>,
     buffer: Arc<MemoryIngestBuffer>,
 }
 
-fn app() -> App {
+fn app() -> Result<App, Box<dyn std::error::Error>> {
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", PROJECT, "sec-key"));
     let connections = Arc::new(Connections::default());
-    let state = state.with_pushed_connection_alerts(connections.clone());
-    App {
+    let pipeline = Pipeline::in_memory()?;
+    let state = state
+        .with_pushed_connection_alerts(connections.clone())
+        .with_otlp_service(Arc::clone(&pipeline.service));
+    Ok(App {
+        _pipeline: pipeline,
         router: secondary::router(state),
         connections,
         buffer,
-    }
+    })
 }
 
 async fn post(
@@ -144,7 +151,7 @@ fn connection() -> Uuid {
 
 #[tokio::test]
 async fn alerts_naming_their_connection_are_handed_to_it_in_its_products_format() -> TestResult {
-    let app = app();
+    let app = app()?;
     let (status, body) = post(
         &app,
         &format!("/security-events/v1/ingest?connection={CONNECTION}"),
@@ -157,8 +164,7 @@ async fn alerts_naming_their_connection_are_handed_to_it_in_its_products_format(
         [(
             project(),
             connection(),
-            2,
-            Some(SecurityEventFormat::CrowdSec)
+            vec!["SSH Bruteforce".to_string(), "HTTP Probing".to_string()]
         )]
     );
     // The connection keeps them: none is stored again as a plain event.
@@ -168,7 +174,7 @@ async fn alerts_naming_their_connection_are_handed_to_it_in_its_products_format(
 
 #[tokio::test]
 async fn the_header_names_it_too_and_a_format_the_request_names_wins() -> TestResult {
-    let app = app();
+    let app = app()?;
     let (status, _) = post(
         &app,
         "/security-events/v1/ingest?format=generic",
@@ -178,19 +184,15 @@ async fn the_header_names_it_too_and_a_format_the_request_names_wins() -> TestRe
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         *app.connections.received.lock(),
-        [(
-            project(),
-            connection(),
-            2,
-            Some(SecurityEventFormat::Generic)
-        )]
+        // As any JSON is read: a scenario is no rule's name.
+        [(project(), connection(), vec![String::new(), String::new()])]
     );
     Ok(())
 }
 
 #[tokio::test]
 async fn a_connection_that_is_none_of_the_projects_is_refused_with_what_to_do() -> TestResult {
-    let app = app();
+    let app = app()?;
     for (uri, header, refusal) in [
         (
             "/security-events/v1/ingest?connection=not-an-id".to_string(),
@@ -214,7 +216,7 @@ async fn a_connection_that_is_none_of_the_projects_is_refused_with_what_to_do() 
 
 #[tokio::test]
 async fn alerts_naming_no_connection_are_the_projects_events() -> TestResult {
-    let app = app();
+    let app = app()?;
     let (status, body) = post(&app, "/security-events/v1/ingest", None).await?;
     assert_eq!((status, body), (StatusCode::OK, json!({ "ingested": 2 })));
     assert!(app.connections.received.lock().is_empty());
