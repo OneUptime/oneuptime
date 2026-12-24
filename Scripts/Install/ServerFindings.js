@@ -432,14 +432,19 @@ const serverFindings = (response, publicUrl, words) => {
     const isQueueWorkersChecked =
       Array.isArray(answer.checked) &&
       answer.checked.indexOf("queue-workers") !== -1;
+    // A server that runs without Valkey, as its answer says, asked none.
+    const datastores =
+      answer.valkey && answer.valkey.configured === false
+        ? "PostgreSQL and ClickHouse"
+        : "PostgreSQL, ClickHouse and Valkey";
 
     findings.push(
       finding(
         "server-healthy",
         "ok",
-        isQueueWorkersChecked
-          ? "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
-          : "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up.",
+        `${datastores} answer, migrations are complete${
+          isQueueWorkersChecked ? ", the queues are moving" : ""
+        } and the server is set up.`,
       ),
     );
 
