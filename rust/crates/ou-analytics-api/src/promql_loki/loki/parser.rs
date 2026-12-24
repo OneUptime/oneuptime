@@ -20,6 +20,9 @@ use super::pipeline::{
 
 pub(super) const LOGQL_RANGE_SERIES_PREFIX: &str = "__logql_range_";
 
+/// The refusal of a query nested deeper than [`MAX_PROMQL_DEPTH`].
+const LOGQL_TOO_DEEP: &str = "LogQL query is nested too deeply";
+
 /// Public parsed LogQL log pipeline (retained for backwards-compatible public API).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogPipeline {
@@ -276,7 +279,10 @@ struct LogQLParser<'a> {
 impl<'a> LogQLParser<'a> {
     fn new(src: &'a str) -> Self {
         Self {
-            p: PromParser::new(src),
+            p: PromParser {
+                too_deep: LOGQL_TOO_DEEP,
+                ..PromParser::new(src)
+            },
             ranges: Vec::new(),
         }
     }
@@ -420,27 +426,26 @@ impl<'a> LogQLParser<'a> {
     }
 
     fn parse_label_filter_or(&mut self) -> Result<LogQLLabelFilterExpr, String> {
-        let mut left = self.parse_label_filter_and()?;
+        let first = self.parse_label_filter_and()?;
+        let mut others = Vec::new();
         while self.p.consume_keyword("or") {
-            let right = self.parse_label_filter_and()?;
-            left = LogQLLabelFilterExpr::Or(Box::new(left), Box::new(right));
+            others.push(self.parse_label_filter_and()?);
         }
-        Ok(left)
+        Ok(joined(first, others, LogQLLabelFilterExpr::Or))
     }
 
     fn parse_label_filter_and(&mut self) -> Result<LogQLLabelFilterExpr, String> {
-        let mut left = self.parse_label_filter_primary()?;
+        let first = self.parse_label_filter_primary()?;
+        let mut others = Vec::new();
         loop {
             if self.p.consume_keyword("and") || self.p.consume_str(",") {
-                let right = self.parse_label_filter_primary()?;
-                left = LogQLLabelFilterExpr::And(Box::new(left), Box::new(right));
+                others.push(self.parse_label_filter_primary()?);
                 continue;
             }
             // Adjacent label filters `| a="1" b="2"` (implicit AND)
             let saved = self.p.pos;
             if self.p.peek_char() == Some('(') {
-                let right = self.parse_label_filter_primary()?;
-                left = LogQLLabelFilterExpr::And(Box::new(left), Box::new(right));
+                others.push(self.parse_label_filter_primary()?);
                 continue;
             }
             if let Ok(next_ident) = self.p.parse_ident() {
@@ -452,8 +457,7 @@ impl<'a> LogQLParser<'a> {
                 let has_op = self.peek_label_filter_op().is_some();
                 self.p.pos = saved;
                 if !is_kw && has_op {
-                    let right = self.parse_label_filter_primary()?;
-                    left = LogQLLabelFilterExpr::And(Box::new(left), Box::new(right));
+                    others.push(self.parse_label_filter_primary()?);
                     continue;
                 }
             } else {
@@ -461,7 +465,7 @@ impl<'a> LogQLParser<'a> {
             }
             break;
         }
-        Ok(left)
+        Ok(joined(first, others, LogQLLabelFilterExpr::And))
     }
 
     fn peek_label_filter_op(&mut self) -> Option<&'static str> {
@@ -474,7 +478,10 @@ impl<'a> LogQLParser<'a> {
 
     fn parse_label_filter_primary(&mut self) -> Result<LogQLLabelFilterExpr, String> {
         if self.p.consume_str("(") {
-            let inner = self.parse_label_filter_or()?;
+            self.p.descend()?;
+            let inner = self.parse_label_filter_or();
+            self.p.depth -= 1;
+            let inner = inner?;
             if !self.p.consume_str(")") {
                 return Err("expected ')' in LogQL label filter".to_string());
             }
@@ -653,6 +660,7 @@ impl<'a> LogQLParser<'a> {
 
     fn parse_metric_expr_inner(&mut self, min_prec: u8) -> Result<RichPromExpr, String> {
         let mut lhs = self.parse_metric_unary()?;
+        let mut height = self.p.height;
         while let Some((op, prec, right_assoc, op_len)) = self.p.peek_binary_op() {
             if prec < min_prec {
                 break;
@@ -669,6 +677,7 @@ impl<'a> LogQLParser<'a> {
             } else {
                 self.parse_metric_expr(prec + 1)?
             };
+            height = self.p.over(height)?;
             lhs = RichPromExpr::Binary {
                 op,
                 return_bool,
@@ -677,28 +686,19 @@ impl<'a> LogQLParser<'a> {
                 rhs: Box::new(rhs),
             };
         }
+        self.p.height = height;
         Ok(lhs)
     }
 
     fn parse_metric_unary(&mut self) -> Result<RichPromExpr, String> {
-        let mut negs = 0usize;
-        loop {
-            if self.p.consume_str("-") {
-                negs += 1;
-            } else if self.p.consume_str("+") {
-                continue;
-            } else {
-                break;
-            }
-        }
-        let mut expr = self.parse_metric_primary()?;
-        for _ in 0..negs {
-            expr = RichPromExpr::UnaryNeg(Box::new(expr));
-        }
-        Ok(expr)
+        let negs = self.p.parse_signs()?;
+        let expr = self.parse_metric_primary()?;
+        self.p.negated(expr, negs)
     }
 
     fn parse_metric_primary(&mut self) -> Result<RichPromExpr, String> {
+        // A leaf, unless what is read below holds more.
+        self.p.height = 1;
         let Some(ch) = self.p.peek_char() else {
             return Err("unexpected end of LogQL metric expression".to_string());
         };
@@ -738,9 +738,11 @@ impl<'a> LogQLParser<'a> {
         }
         if self.p.consume_str("(") {
             let mut args = Vec::new();
+            let mut height = 0;
             if !self.p.consume_str(")") {
                 loop {
                     args.push(self.parse_metric_expr(1)?);
+                    height = height.max(self.p.height);
                     if self.p.consume_str(",") {
                         continue;
                     }
@@ -750,6 +752,8 @@ impl<'a> LogQLParser<'a> {
                     return Err(format!("expected ',' or ')' in call to {ident}"));
                 }
             }
+            self.p.height = height;
+            self.p.height = self.p.over(0)?;
             return Ok(RichPromExpr::Call { name: ident, args });
         }
 
@@ -841,8 +845,10 @@ impl<'a> LogQLParser<'a> {
             op,
             PromAggOp::Topk | PromAggOp::Bottomk | PromAggOp::Quantile | PromAggOp::CountValues
         );
+        let mut param_height = 0;
         let (param, expr) = if needs_param {
             let p = self.parse_metric_expr(1)?;
+            param_height = self.p.height;
             if !self.p.consume_str(",") {
                 return Err(format!(
                     "expected ',' after parameter in {op:?} aggregation"
@@ -856,6 +862,7 @@ impl<'a> LogQLParser<'a> {
         if !self.p.consume_str(")") {
             return Err("expected ')' closing LogQL aggregation".to_string());
         }
+        self.p.height = self.p.over(param_height)?;
         if grouping.is_none() {
             grouping = self.p.try_parse_grouping()?;
         }
@@ -866,4 +873,16 @@ impl<'a> LogQLParser<'a> {
             expr: Box::new(expr),
         })
     }
+}
+
+/// `first` alone, or with the `others` after it as the one filter `join` makes of them.
+fn joined(
+    first: LogQLLabelFilterExpr,
+    others: Vec<LogQLLabelFilterExpr>,
+    join: fn(Vec<LogQLLabelFilterExpr>) -> LogQLLabelFilterExpr,
+) -> LogQLLabelFilterExpr {
+    if others.is_empty() {
+        return first;
+    }
+    join(std::iter::once(first).chain(others).collect())
 }

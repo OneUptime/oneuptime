@@ -18,13 +18,14 @@
 
 use crate::caller::RequestCaller;
 use crate::pprof::{hydrate_profile_sample_rows, parse_frame};
+use crate::profile_trees::{answer_with_trees, CallTree, Frame, Time, TimeInBoth};
 use crate::scope::{TelemetryReadScope, TelemetryServiceFilter};
 use crate::telemetry_api::{
     authorize_guarded_read, extract_opt_string_vec, json_to_u64, validate_attribute_key,
 };
 use crate::{AnalyticsApiError, AnalyticsApiState};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
@@ -45,181 +46,9 @@ const MAX_HOT_SPOT_SERVICES: usize = 6;
 
 #[derive(Debug, Clone)]
 struct HydratedStackGroup {
-    /// Root-first frames: `(function_name, file_name, line_number, frame_type)`.
-    frames_root_first: Vec<(String, String, i64, String)>,
+    frames_root_first: Vec<Frame>,
     total_value: u64,
     sample_count: u64,
-}
-
-#[derive(Debug, Default)]
-struct FlameNodeBuilder {
-    function_name: String,
-    file_name: String,
-    line_number: i64,
-    frame_type: String,
-    self_value: u64,
-    total_value: u64,
-    children: BTreeMap<(String, String, i64), FlameNodeBuilder>,
-}
-
-impl FlameNodeBuilder {
-    fn root() -> Self {
-        Self {
-            function_name: "root".to_string(),
-            file_name: String::new(),
-            line_number: 0,
-            frame_type: String::new(),
-            self_value: 0,
-            total_value: 0,
-            children: BTreeMap::new(),
-        }
-    }
-
-    fn insert_stack(&mut self, frames: &[(String, String, i64, String)], value: u64) {
-        self.total_value = self.total_value.saturating_add(value);
-        if frames.is_empty() {
-            self.self_value = self.self_value.saturating_add(value);
-            return;
-        }
-        let mut cursor = self;
-        for (idx, (func, file, line, ftype)) in frames.iter().enumerate() {
-            let key = (func.clone(), file.clone(), *line);
-            let child = cursor.children.entry(key).or_insert_with(|| Self {
-                function_name: func.clone(),
-                file_name: file.clone(),
-                line_number: *line,
-                frame_type: ftype.clone(),
-                self_value: 0,
-                total_value: 0,
-                children: BTreeMap::new(),
-            });
-            child.total_value = child.total_value.saturating_add(value);
-            if idx + 1 == frames.len() {
-                child.self_value = child.self_value.saturating_add(value);
-            }
-            cursor = child;
-        }
-    }
-
-    fn to_json(&self) -> Value {
-        let mut kids: Vec<&FlameNodeBuilder> = self.children.values().collect();
-        kids.sort_by(|a, b| {
-            b.total_value
-                .cmp(&a.total_value)
-                .then_with(|| a.function_name.cmp(&b.function_name))
-        });
-        json!({
-            "functionName": self.function_name,
-            "fileName": self.file_name,
-            "lineNumber": self.line_number,
-            "selfValue": self.self_value,
-            "totalValue": self.total_value,
-            "children": kids.into_iter().map(Self::to_json).collect::<Vec<_>>(),
-            "frameType": self.frame_type,
-        })
-    }
-}
-
-#[derive(Debug, Default)]
-struct DiffNodeBuilder {
-    function_name: String,
-    file_name: String,
-    line_number: i64,
-    frame_type: String,
-    baseline_value: u64,
-    comparison_value: u64,
-    self_baseline_value: u64,
-    self_comparison_value: u64,
-    children: BTreeMap<(String, String, i64), DiffNodeBuilder>,
-}
-
-impl DiffNodeBuilder {
-    fn root() -> Self {
-        Self {
-            function_name: "root".to_string(),
-            ..Self::default()
-        }
-    }
-
-    fn insert_stack(
-        &mut self,
-        frames: &[(String, String, i64, String)],
-        value: u64,
-        is_comparison: bool,
-    ) {
-        if is_comparison {
-            self.comparison_value = self.comparison_value.saturating_add(value);
-        } else {
-            self.baseline_value = self.baseline_value.saturating_add(value);
-        }
-        if frames.is_empty() {
-            if is_comparison {
-                self.self_comparison_value = self.self_comparison_value.saturating_add(value);
-            } else {
-                self.self_baseline_value = self.self_baseline_value.saturating_add(value);
-            }
-            return;
-        }
-        let mut cursor = self;
-        for (idx, (func, file, line, ftype)) in frames.iter().enumerate() {
-            let key = (func.clone(), file.clone(), *line);
-            let child = cursor.children.entry(key).or_insert_with(|| Self {
-                function_name: func.clone(),
-                file_name: file.clone(),
-                line_number: *line,
-                frame_type: ftype.clone(),
-                ..Self::default()
-            });
-            if is_comparison {
-                child.comparison_value = child.comparison_value.saturating_add(value);
-                if idx + 1 == frames.len() {
-                    child.self_comparison_value = child.self_comparison_value.saturating_add(value);
-                }
-            } else {
-                child.baseline_value = child.baseline_value.saturating_add(value);
-                if idx + 1 == frames.len() {
-                    child.self_baseline_value = child.self_baseline_value.saturating_add(value);
-                }
-            }
-            cursor = child;
-        }
-    }
-
-    fn to_json(&self) -> Value {
-        let delta = (self.comparison_value as i64) - (self.baseline_value as i64);
-        let delta_percent = if self.baseline_value == 0 {
-            if self.comparison_value == 0 {
-                0.0
-            } else {
-                100.0
-            }
-        } else {
-            ((delta as f64) / (self.baseline_value as f64)) * 100.0
-        };
-        let self_delta = (self.self_comparison_value as i64) - (self.self_baseline_value as i64);
-        let mut kids: Vec<&DiffNodeBuilder> = self.children.values().collect();
-        kids.sort_by(|a, b| {
-            let a_max = a.comparison_value.max(a.baseline_value);
-            let b_max = b.comparison_value.max(b.baseline_value);
-            b_max
-                .cmp(&a_max)
-                .then_with(|| a.function_name.cmp(&b.function_name))
-        });
-        json!({
-            "functionName": self.function_name,
-            "fileName": self.file_name,
-            "lineNumber": self.line_number,
-            "baselineValue": self.baseline_value,
-            "comparisonValue": self.comparison_value,
-            "delta": delta,
-            "deltaPercent": (delta_percent * 100.0).round() / 100.0,
-            "selfBaselineValue": self.self_baseline_value,
-            "selfComparisonValue": self.self_comparison_value,
-            "selfDelta": self_delta,
-            "children": kids.into_iter().map(Self::to_json).collect::<Vec<_>>(),
-            "frameType": self.frame_type,
-        })
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -475,6 +304,12 @@ fn resolve_sample_window(
     }
 }
 
+/// An answer that is JSON already.
+fn json_text(text: String) -> Response {
+    let content_type = (header::CONTENT_TYPE, "application/json");
+    (StatusCode::OK, [content_type], text).into_response()
+}
+
 /// `POST /telemetry/profiles/flamegraph`
 pub async fn profiles_flamegraph(
     State(st): State<Arc<AnalyticsApiState>>,
@@ -516,19 +351,17 @@ pub async fn profiles_flamegraph(
     )
     .await?;
 
-    let mut root = FlameNodeBuilder::root();
+    let mut tree = CallTree::<Time>::new();
     for grp in &groups {
-        root.insert_stack(&grp.frames_root_first, grp.total_value);
+        tree.add_stack(&grp.frames_root_first, |time, ends_here| {
+            time.add(grp.total_value, ends_here);
+        });
     }
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "flamegraph": root.to_json(),
-            "truncated": truncated,
-        })),
-    )
-        .into_response())
+    Ok(json_text(answer_with_trees(
+        Map::from_iter([("truncated".to_owned(), json!(truncated))]),
+        &[("flamegraph", &tree.to_json())],
+    )))
 }
 
 /// `POST /telemetry/profiles/function-list`
@@ -810,22 +643,22 @@ pub async fn profiles_diff_flamegraph(
     )
     .await?;
 
-    let mut root = DiffNodeBuilder::root();
+    let mut tree = CallTree::<TimeInBoth>::new();
     for grp in &base_groups {
-        root.insert_stack(&grp.frames_root_first, grp.total_value, false);
+        tree.add_stack(&grp.frames_root_first, |time, ends_here| {
+            time.baseline.add(grp.total_value, ends_here);
+        });
     }
     for grp in &comp_groups {
-        root.insert_stack(&grp.frames_root_first, grp.total_value, true);
+        tree.add_stack(&grp.frames_root_first, |time, ends_here| {
+            time.comparison.add(grp.total_value, ends_here);
+        });
     }
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "diffFlamegraph": root.to_json(),
-            "truncated": base_trunc || comp_trunc,
-        })),
-    )
-        .into_response())
+    Ok(json_text(answer_with_trees(
+        Map::from_iter([("truncated".to_owned(), json!(base_trunc || comp_trunc))]),
+        &[("diffFlamegraph", &tree.to_json())],
+    )))
 }
 
 /// `POST /telemetry/profiles/function-focus`
@@ -841,18 +674,25 @@ pub async fn profiles_function_focus(
         "Invalid Project ID",
     )
     .await?;
-    let focus = function_focus_of(&st, &project_id, &scope, &raw_body).await?;
-    Ok((StatusCode::OK, Json(focus)).into_response())
+    let max_frames = raw_body
+        .get("maxFrames")
+        .and_then(Value::as_u64)
+        .and_then(|frames| usize::try_from(frames).ok())
+        .unwrap_or(usize::MAX);
+    let focus = function_focus_of(&st, &project_id, &scope, &raw_body, max_frames).await?;
+    Ok(json_text(focus))
 }
 
 /// What `POST /telemetry/profiles/function-focus` answers for a caller held to the profiles'
-/// read scope in `project_id`.
+/// read scope in `project_id`, as JSON: the callers and the callees at most `max_frames` away
+/// from the function, the time of those further away with the last of them.
 pub(crate) async fn function_focus_of(
     st: &AnalyticsApiState,
     project_id: &str,
     scope: &TelemetryReadScope,
     raw_body: &Value,
-) -> Result<Value, AnalyticsApiError> {
+    max_frames: usize,
+) -> Result<String, AnalyticsApiError> {
     let safe = copy_safe_json_value(raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
@@ -889,8 +729,8 @@ pub(crate) async fn function_focus_of(
     )
     .await?;
 
-    let mut callers = FlameNodeBuilder::root();
-    let mut callees = FlameNodeBuilder::root();
+    let mut callers = CallTree::<Time>::new();
+    let mut callees = CallTree::<Time>::new();
     let mut total_value: u64 = 0;
     let mut self_value: u64 = 0;
     let mut sample_count: u64 = 0;
@@ -919,29 +759,39 @@ pub(crate) async fn function_focus_of(
             self_value = self_value.saturating_add(grp.total_value);
         }
 
+        let count = |time: &mut Time, ends_here| time.add(grp.total_value, ends_here);
         // Callers tree walks upward from the focused function toward the root (reversed prefix).
-        let caller_chain: Vec<(String, String, i64, String)> =
-            grp.frames_root_first[..pos].iter().rev().cloned().collect();
-        callers.insert_stack(&caller_chain, grp.total_value);
+        let caller_chain: Vec<Frame> = grp.frames_root_first[..pos]
+            .iter()
+            .rev()
+            .take(max_frames)
+            .cloned()
+            .collect();
+        callers.add_stack(&caller_chain, count);
 
         // Callees tree walks downward from the focused function toward the leaf.
         let callee_chain = &grp.frames_root_first[pos + 1..];
-        callees.insert_stack(callee_chain, grp.total_value);
+        callees.add_stack(&callee_chain[..callee_chain.len().min(max_frames)], count);
     }
 
-    Ok(json!({
-        "functionName": target_fn,
-        "fileName": resolved_file,
-        "lineNumber": resolved_line,
-        "totalValue": total_value,
-        "selfValue": self_value,
-        "sampleCount": sample_count,
-        "windowTotal": window_total,
-        "windowSampleCount": window_sample_count,
-        "callers": callers.to_json(),
-        "callees": callees.to_json(),
-        "truncated": truncated,
-    }))
+    let fields = Map::from_iter([
+        ("functionName".to_owned(), json!(target_fn)),
+        ("fileName".to_owned(), json!(resolved_file)),
+        ("lineNumber".to_owned(), json!(resolved_line)),
+        ("totalValue".to_owned(), json!(total_value)),
+        ("selfValue".to_owned(), json!(self_value)),
+        ("sampleCount".to_owned(), json!(sample_count)),
+        ("windowTotal".to_owned(), json!(window_total)),
+        ("windowSampleCount".to_owned(), json!(window_sample_count)),
+        ("truncated".to_owned(), json!(truncated)),
+    ]);
+    Ok(answer_with_trees(
+        fields,
+        &[
+            ("callers", &callers.to_json()),
+            ("callees", &callees.to_json()),
+        ],
+    ))
 }
 
 /// `POST /telemetry/profiles/breakdown`
@@ -1770,31 +1620,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn diff_node_builder_and_profile_param_helpers_cover_all_branches() {
-        let mut root = DiffNodeBuilder {
-            function_name: "(root)".into(),
-            ..DiffNodeBuilder::default()
-        };
-        // Empty frames on both baseline and comparison
-        root.insert_stack(&[], 10, false);
-        root.insert_stack(&[], 25, true);
-        // Nested frames on baseline and comparison, plus comparison-only & zero-only node
-        let stack_a = vec![
-            ("main".into(), "main.rs".into(), 10, "app".into()),
-            ("work".into(), "work.rs".into(), 20, "app".into()),
-        ];
-        let stack_b = vec![("new_fn".into(), "new.rs".into(), 5, "app".into())];
-        root.insert_stack(&stack_a, 100, false);
-        root.insert_stack(&stack_a, 150, true);
-        root.insert_stack(&stack_b, 40, true);
-        let j = root.to_json();
-        assert_eq!(j["baselineValue"], 110);
-        assert_eq!(j["comparisonValue"], 215);
-        assert_eq!(j["children"].as_array().map(Vec::len), Some(2));
-
-        let empty_node = DiffNodeBuilder::default();
-        assert_eq!(empty_node.to_json()["deltaPercent"], 0.0);
-
+    fn profile_param_helpers_cover_all_branches() {
         let body: Map<String, Value> = json!({
             "profileTypes": ["cpu"],
             "profileType": "heap",

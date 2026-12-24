@@ -12,6 +12,11 @@ use yaml_rust2::scanner::TScalarStyle;
 /// again, would otherwise make a few lines into more than memory holds.
 const MAX_VALUES: usize = 100_000;
 
+/// How deep a text may nest its lists and maps, those an alias brings with them: every level is
+/// copied, compared and freed a step of the stack deeper, and a stack that runs out ends the
+/// process. A rule nests less than ten.
+const MAX_LEVELS: usize = 100;
+
 /// A value of the YAML.
 #[derive(Debug, Clone, PartialEq)]
 pub enum YamlValue {
@@ -82,6 +87,15 @@ impl YamlValue {
             Self::List(items) => 1 + items.iter().map(Self::count).sum::<usize>(),
             Self::Map(entries) => 1 + entries.iter().map(|(_, v)| v.count()).sum::<usize>(),
             _ => 1,
+        }
+    }
+
+    /// How many lists and maps deep it goes.
+    fn levels(&self) -> usize {
+        match self {
+            Self::List(items) => 1 + items.iter().map(Self::levels).max().unwrap_or(0),
+            Self::Map(entries) => 1 + entries.iter().map(|(_, v)| v.levels()).max().unwrap_or(0),
+            _ => 0,
         }
     }
 }
@@ -358,6 +372,13 @@ pub fn load_all(text: &str) -> Result<Vec<YamlValue>, String> {
     loop {
         let (event, mark) = parser.next_token().map_err(|error| error.to_string())?;
         let at = |reason: String| format!("{reason} ({}:{})", mark.line(), mark.col() + 1);
+        let around = stack.len();
+        let fits = |levels: usize| {
+            if around + levels > MAX_LEVELS {
+                return Err(at("it is nested too deeply".to_owned()));
+            }
+            Ok(())
+        };
         let mut is_merge_key = false;
         let (anchor, value) = match event {
             Event::StreamStart | Event::Nothing | Event::DocumentStart | Event::DocumentEnd => {
@@ -368,6 +389,7 @@ pub fn load_all(text: &str) -> Result<Vec<YamlValue>, String> {
                 if !matches!(tag_name(tag.as_ref()).map_err(at)?.as_str(), "" | "seq") {
                     return Err(at("unacceptable node kind for a tag".to_owned()));
                 }
+                fits(1)?;
                 stack.push(Frame::List(anchor, Vec::new()));
                 continue;
             }
@@ -375,6 +397,7 @@ pub fn load_all(text: &str) -> Result<Vec<YamlValue>, String> {
                 if !matches!(tag_name(tag.as_ref()).map_err(at)?.as_str(), "" | "map") {
                     return Err(at("unacceptable node kind for a tag".to_owned()));
                 }
+                fits(1)?;
                 stack.push(Frame::Map {
                     anchor,
                     entries: Vec::new(),
@@ -397,6 +420,7 @@ pub fn load_all(text: &str) -> Result<Vec<YamlValue>, String> {
                     .cloned()
                     .ok_or_else(|| at("unidentified alias".to_owned()))?;
                 values += value.count();
+                fits(value.levels())?;
                 (0, value)
             }
         };
@@ -518,5 +542,26 @@ mod tests {
         }
         let refused = load_all(&bomb).err().unwrap_or_default();
         assert!(refused.contains("too many values"), "{refused}");
+    }
+
+    /// The levels an alias brings count where it stands.
+    #[test]
+    fn lists_in_lists_are_read_a_hundred_deep_whether_written_or_an_alias() {
+        let nested = |levels: usize| format!("{}x{}", "[".repeat(levels), "]".repeat(levels));
+        let written = |levels: usize| load_all(&format!("a: {}", nested(levels)));
+        assert!(written(99).is_ok());
+        let refused = written(100).err().unwrap_or_default();
+        assert!(refused.contains("nested too deeply (1:"), "{refused}");
+
+        let with_alias = |levels: usize| {
+            load_all(&format!(
+                "a: &deep {}\nb: {}\n",
+                nested(60),
+                nested(levels).replace('x', "*deep")
+            ))
+        };
+        assert!(with_alias(39).is_ok());
+        let refused = with_alias(40).err().unwrap_or_default();
+        assert!(refused.contains("nested too deeply (2:"), "{refused}");
     }
 }

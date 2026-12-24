@@ -399,6 +399,8 @@ pub(super) struct PromParser<'a> {
     pub(super) depth: usize,
     /// How many levels the expression read last holds, itself included.
     pub(super) height: usize,
+    /// The refusal of an expression nested deeper than [`MAX_PROMQL_DEPTH`].
+    pub(super) too_deep: &'static str,
 }
 
 impl<'a> PromParser<'a> {
@@ -408,13 +410,14 @@ impl<'a> PromParser<'a> {
             pos: 0,
             depth: 0,
             height: 0,
+            too_deep: PROMQL_TOO_DEEP,
         }
     }
 
     /// Steps into a nested expression, refusing one nested too deeply.
     pub(super) fn descend(&mut self) -> Result<(), String> {
         if self.depth >= MAX_PROMQL_DEPTH {
-            return Err(PROMQL_TOO_DEEP.to_string());
+            return Err(self.too_deep.to_string());
         }
         self.depth += 1;
         Ok(())
@@ -425,9 +428,38 @@ impl<'a> PromParser<'a> {
     pub(super) fn over(&self, lhs_height: usize) -> Result<usize, String> {
         let height = lhs_height.max(self.height) + 1;
         if height > MAX_PROMQL_DEPTH {
-            return Err(PROMQL_TOO_DEEP.to_string());
+            return Err(self.too_deep.to_string());
         }
         Ok(height)
+    }
+
+    /// The signs before an operand: how many of them turn it around, refused
+    /// past [`MAX_PROMQL_DEPTH`].
+    pub(super) fn parse_signs(&mut self) -> Result<usize, String> {
+        let mut negs = 0usize;
+        loop {
+            if self.consume_str("-") {
+                negs += 1;
+                if self.depth + negs > MAX_PROMQL_DEPTH {
+                    return Err(self.too_deep.to_string());
+                }
+            } else if !self.consume_str("+") {
+                return Ok(negs);
+            }
+        }
+    }
+
+    /// `expr`, the one read last, turned around `negs` times.
+    pub(super) fn negated(
+        &mut self,
+        mut expr: RichPromExpr,
+        negs: usize,
+    ) -> Result<RichPromExpr, String> {
+        for _ in 0..negs {
+            self.height = self.over(0)?;
+            expr = RichPromExpr::UnaryNeg(Box::new(expr));
+        }
+        Ok(expr)
     }
 
     pub(super) fn rest(&self) -> &'a str {
@@ -642,30 +674,9 @@ impl<'a> PromParser<'a> {
     }
 
     fn parse_rich_unary(&mut self) -> Result<RichPromExpr, String> {
-        let mut negs = 0usize;
-        loop {
-            if self.consume_str("-") {
-                negs += 1;
-                if self.depth + negs > MAX_PROMQL_DEPTH {
-                    return Err(PROMQL_TOO_DEEP.to_string());
-                }
-            } else if self.consume_str("+") {
-                continue;
-            } else {
-                break;
-            }
-        }
-        let mut expr = self.parse_rich_primary()?;
-        let mut height = self.height;
-        for _ in 0..negs {
-            height += 1;
-            if height > MAX_PROMQL_DEPTH {
-                return Err(PROMQL_TOO_DEEP.to_string());
-            }
-            expr = RichPromExpr::UnaryNeg(Box::new(expr));
-        }
-        self.height = height;
-        Ok(expr)
+        let negs = self.parse_signs()?;
+        let expr = self.parse_rich_primary()?;
+        self.negated(expr, negs)
     }
 
     fn parse_rich_primary(&mut self) -> Result<RichPromExpr, String> {
@@ -948,8 +959,10 @@ impl<'a> PromParser<'a> {
             op,
             PromAggOp::Topk | PromAggOp::Bottomk | PromAggOp::Quantile | PromAggOp::CountValues
         );
+        let mut param_height = 0;
         let (param, expr) = if needs_param {
             let p = self.parse_rich_expr()?;
+            param_height = self.height;
             if !self.consume_str(",") {
                 return Err(format!(
                     "expected ',' after parameter in {op:?} aggregation"
@@ -963,7 +976,7 @@ impl<'a> PromParser<'a> {
         if !self.consume_str(")") {
             return Err("expected ')' closing aggregation expression".to_string());
         }
-        let height = self.over(0)?;
+        let height = self.over(param_height)?;
         if grouping.is_none() {
             grouping = self.try_parse_grouping()?;
         }

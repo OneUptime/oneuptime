@@ -17,6 +17,7 @@ use sqlx::PgPool;
 
 use crate::base_api::{bind_post_auth_read_query, compile_count, serialize_analytics_row_for_wire};
 use crate::caller::caller_of;
+use crate::profile_trees::READABLE_FRAMES;
 use crate::profiles_api::{function_focus_of, function_list_of, profile_types_of};
 use crate::query_rewrites::{bind_security_watchlists_naming_missing, WatchlistBindError};
 use crate::read_scope::{PgResourceScopeStore, ReadScopes};
@@ -222,12 +223,14 @@ pub async fn function_list(
 }
 
 /// One function's part of a window, with who calls it and what it calls, as
-/// `POST /telemetry/profiles/function-focus` answers `body` for `props`.
+/// `POST /telemetry/profiles/function-focus` answers `body` for `props`, as many frames away as
+/// can be read back.
 pub async fn function_focus(
     state: &AnalyticsApiState,
     props: &InteractionProps,
     body: &Value,
 ) -> Result<Value, AnalyticsApiError> {
     let (project_id, scope) = profile_scope(state, props, "ProfileSampleItemV3").await?;
-    function_focus_of(state, &project_id, &scope, body).await
+    let focus = function_focus_of(state, &project_id, &scope, body, READABLE_FRAMES).await?;
+    serde_json::from_str(&focus).map_err(|error| AnalyticsApiError::Internal(error.to_string()))
 }
