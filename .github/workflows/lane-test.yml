@@ -1,0 +1,54 @@
+name: Lane Test
+on:
+  push:
+    branches: ["lane-test/**"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  agent:
+    name: agent ${{ matrix.target }}
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    env:
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+      - working-directory: rust
+        run: cargo clippy --locked -p oneuptime-agent --all-targets --target "${{ matrix.target }}" -- -D warnings
+  workspace:
+    name: workspace
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - working-directory: rust
+        run: cargo check --locked --workspace --all-targets
+  service:
+    name: service
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      APP_VERSION: "1.0.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - working-directory: rust
+        run: cargo build --locked --bin oneuptime-agent
+      - run: sudo bash ./Scripts/PackageManagers/TestServiceLifecycle.sh rust/target/debug/oneuptime-agent "$RUNNER_TEMP/service-logs"
+      - if: failure()
+        run: tail -n 60 "$RUNNER_TEMP"/service-logs/* /var/log/oneuptime-infrastructure-agent/*.log || true
