@@ -598,7 +598,7 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `PROBE_HOST_IP_ADDRESSES` | 無 | 不使用主機網路的探測器的主機 IP 位址，以逗號分隔：每次回報時與探測器自身的位址一起列出。請參閱 [執行探測器](#執行探測器)。 |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | 探測器在單次批次請求中傳送給 OneUptime 的最大檢查結果數，範圍 1 到 200。 |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探測器傳送未滿批次檢查結果前的最長等待時間（毫秒），範圍 0 到 10000。 |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送檢查結果數，範圍 1 到 50000。這些結果合計最多佔用 256 MB。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 忙碌或無法連線時探測器在記憶體中暫存的最大未傳送檢查結果數，範圍 1 到 50000。這些結果合計最多佔用 256 MB。 |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 探測器在單次批次請求中傳送給 OneUptime 的最大網路裝置輪詢結果數，範圍 1 到 100。 |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 探測器傳送未滿批次網路裝置輪詢結果前的最長等待時間（毫秒），範圍 0 到 10000。 |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送網路裝置輪詢結果數，範圍 1 到 20000。這些結果合計最多佔用 256 MB。 |
@@ -650,6 +650,8 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則訊息，預設 `600` 則。超過後，對於傳送量不到其十分之一的裝置，它仍會轉送其訊息，最多再轉送同樣多的數量；對於它讀取為網路事件的訊息也是如此，最多再轉送同樣多的數量。它會捨棄其餘的訊息，並記錄捨棄了多少則，以及哪個位址傳送得最多。
 
 無法連線到 OneUptime 時（包括探測器先於 OneUptime 啟動時），探測器會保留收到的 SNMP Trap、Syslog 訊息和流記錄，並在 OneUptime 回應後從最早的開始傳送。最多保留 2,000 則 Trap、5,000 則訊息和 15,000 筆流記錄，內容較大時會更少；超過後會捨棄最早的，並記錄捨棄了多少則。它們只保存在探測器的記憶體中，因此重新啟動探測器會遺失它們。
+
+探測器也會保留其間各項檢查發現的內容，並連同每次檢查的時間一起傳送。結果會等到其監測器該進行下一次檢查時為止，最長一天；如果之後有更新的結果，就會略過舊的。最多有 `PROBE_INGEST_MAX_QUEUE_SIZE` 個結果等待，它們同樣只保存在探測器的記憶體中。
 
 `PROBE_NAME` 和 `PROBE_DESCRIPTION` 只由使用 `REGISTER_PROBE_KEY` 自行註冊的探測器讀取，例如自行託管的安裝為所有專案執行的探測器。自訂探測器的名稱和描述取自儀表板。
 

@@ -598,7 +598,7 @@ The limits a synthetic monitor runs within (how many run at once, their memory a
 | `PROBE_HOST_IP_ADDRESSES` | none | The host's IP addresses, separated by commas, for a probe without host networking: listed beside the probe's own each time it checks in. See [Run the probe](#run-the-probe). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Maximum monitor check results the probe groups into one batch request to OneUptime, from 1 to 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximum wait, in milliseconds, before the probe sends a partial batch of check results, from 0 to 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximum unsent check results buffered in memory on the probe while OneUptime is busy, from 1 to 50000. Together they take at most 256 MB. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximum unsent check results buffered in memory on the probe while OneUptime is busy or cannot be reached, from 1 to 50000. Together they take at most 256 MB. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximum network device poll results the probe groups into one batch request to OneUptime, from 1 to 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximum wait, in milliseconds, before the probe sends a partial batch of network device poll results, from 0 to 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximum unsent network device poll results buffered in memory on the probe while OneUptime is busy, from 1 to 20000. Together they take at most 256 MB. |
@@ -650,6 +650,8 @@ Inside a container, a port is reachable from other machines only with host netwo
 The syslog receiver forwards at most `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messages a minute, `600` by default. Past that it still forwards the messages of a device that sent less than a tenth of that, up to as many again, and those it reads as network events, up to as many again. It drops the rest, and logs how many it dropped and which address sent the most.
 
 While OneUptime cannot be reached, also when the probe starts before OneUptime does, the probe keeps the SNMP traps, syslog messages and flow records that come in, and sends them once OneUptime answers, the oldest first. It keeps up to 2,000 traps, 5,000 messages and 15,000 flow records, fewer when they are large; past that it drops the oldest and logs how many. They are only in the probe's memory, so restarting the probe loses them.
+
+The probe also keeps what its checks find meanwhile, and sends it with the time of each check. A result waits until its monitor is due for its next check, at most a day, and is left out when a newer one follows. At most `PROBE_INGEST_MAX_QUEUE_SIZE` results wait, also only in the probe's memory.
 
 `PROBE_NAME` and `PROBE_DESCRIPTION` are read only by probes that register themselves with `REGISTER_PROBE_KEY`, such as the probes a self-hosted installation runs for every project. A custom probe takes its name and description from the dashboard.
 

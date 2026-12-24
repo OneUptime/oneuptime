@@ -598,7 +598,7 @@ De limieten waarbinnen een synthetische monitor draait (hoeveel tegelijk, hun ge
 | `PROBE_HOST_IP_ADDRESSES` | geen | De IP-adressen van de host, gescheiden door komma's, voor een sonde zonder hostnetwerk: bij elke melding naast die van de sonde opgesomd. Zie [De sonde starten](#de-sonde-starten). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Maximaal aantal controleresultaten dat de sonde groepeert in één batchverzoek naar OneUptime, van 1 tot 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale wachttijd in milliseconden voordat de sonde een onvolledige batch verstuurt, van 0 tot 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximaal aantal niet-verzonden controleresultaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 50000. Samen nemen ze hooguit 256 MB in. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximaal aantal niet-verzonden controleresultaten in het geheugen van de sonde wanneer OneUptime druk of niet bereikbaar is, van 1 tot 50000. Samen nemen ze hooguit 256 MB in. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximaal aantal pollingresultaten van netwerkapparaten dat de sonde groepeert in één batchverzoek naar OneUptime, van 1 tot 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximale wachttijd in milliseconden voordat de sonde een onvolledige batch resultaten van netwerkapparaten verstuurt, van 0 tot 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximaal aantal niet-verzonden pollingresultaten van netwerkapparaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 20000. Samen nemen ze hooguit 256 MB in. |
@@ -650,6 +650,8 @@ In een container is een poort vanaf andere machines alleen bereikbaar met hostne
 De syslog-ontvanger stuurt hoogstens `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` berichten per minuut door, standaard `600`. Daarboven stuurt hij nog steeds de berichten door van een apparaat dat er minder dan een tiende van stuurde, tot nog eens zoveel, en de berichten die hij als netwerkgebeurtenis leest, tot nog eens zoveel. De rest laat hij vallen, en hij logt hoeveel hij heeft laten vallen en welk adres de meeste stuurde.
 
 Zolang OneUptime niet bereikbaar is, ook wanneer de sonde eerder start dan OneUptime, bewaart de sonde de SNMP-traps, syslog-berichten en flowrecords die binnenkomen, en stuurt ze door zodra OneUptime antwoordt, de oudste eerst. De sonde bewaart tot 2.000 traps, 5.000 berichten en 15.000 flowrecords, minder als ze groot zijn; daarboven laat ze de oudste vallen en logt ze hoeveel. Ze staan alleen in het geheugen van de sonde en gaan dus verloren wanneer de sonde opnieuw start.
+
+De sonde bewaart ook wat haar controles intussen vinden, en stuurt het door met het tijdstip van elke controle. Een resultaat wacht tot het tijd is voor de volgende controle van zijn monitor, hooguit een dag, en vervalt als er een nieuwer op volgt. Er wachten hooguit `PROBE_INGEST_MAX_QUEUE_SIZE` resultaten, ook die alleen in het geheugen van de sonde.
 
 `PROBE_NAME` en `PROBE_DESCRIPTION` worden alleen gelezen door sondes die zich zelf registreren met `REGISTER_PROBE_KEY`, zoals de sondes die een zelf gehoste installatie voor elk project draait. Een aangepaste sonde neemt zijn naam en beschrijving over uit het dashboard.
 
