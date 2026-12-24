@@ -358,19 +358,6 @@ impl DeliveryLedger {
             last_day,
         })
     }
-
-    /// The counts by the minute of the hour `now` is in and of the hour
-    /// before it, which hold the last hour.
-    pub async fn read_last_hour(&self, now: DateTime<Utc>) -> Result<Vec<MinuteCount>, String> {
-        let this_hour = hour_start_ms(now.timestamp_millis());
-        let mut minutes = Vec::new();
-        for hour_ms in [this_hour - HOUR_MS, this_hour] {
-            let minutes_key = self.minutes_key(hour_ms);
-            let entries = bounded(WRITE_TIMEOUT, self.cache.hash_entries(&minutes_key)).await?;
-            minutes.extend(to_minute_counts(&entries));
-        }
-        Ok(minutes)
-    }
 }
 
 /// A minutes hash's counts (`toMinuteCounts`): a field this release does not
