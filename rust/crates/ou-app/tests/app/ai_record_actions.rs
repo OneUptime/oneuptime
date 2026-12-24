@@ -104,6 +104,7 @@ impl World {
         Ok(Some(Self {
             ctx: SetupActionContext {
                 project_id: project,
+                conversation: None,
                 props: signed_in(project, owner, vec![UserPermission::allow("ProjectOwner")]),
                 service,
                 pool: pool.clone(),
