@@ -19,12 +19,15 @@ use crate::data_observability::check_alerts::{
 };
 use crate::data_observability::check_rules::DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES;
 use crate::data_observability::event_monitor::{
-    build_event_monitor_steps, created_id, live_record, numbers_taken_name, EventMonitorStep,
+    build_event_monitor_steps, created_id, numbers_taken_name, EventMonitorStep,
 };
 use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::read_scope::{db, iso, table};
 use crate::data_observability::reconciliation_compare::{
     DRIFTED_METRIC, RECONCILIATION_ID_ATTRIBUTE,
+};
+use crate::data_observability::record_monitor::{
+    left_as_it_is, LiveMonitor, MonitorTexts, RecordSays,
 };
 use chrono::{DateTime, Utc};
 use ou_db_pg::{CreateBy, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
@@ -95,6 +98,40 @@ pub fn does_measure_need_column(measure: &str) -> bool {
     measure == "Sum" || measure == "Distinct Count"
 }
 
+/// What the monitor of a reconciliation says.
+fn data_reconciliation_texts(reconciliation_name: &str) -> MonitorTexts {
+    MonitorTexts {
+        query_title: format!("Drifted - {reconciliation_name}"),
+        query_description: format!(
+            "Whether the two tables of {reconciliation_name} have drifted beyond its tolerance."
+        ),
+        legend: reconciliation_name.to_string(),
+        incident_title: format!("[Data] {reconciliation_name} has drifted"),
+        incident_description: format!(
+            "The two tables of the reconciliation {reconciliation_name} no longer agree within its tolerance. Reconciliations in Data Observability shows both values and the difference."
+        ),
+        criteria_name: format!("{reconciliation_name} has drifted"),
+        criteria_description: "Triggers when the latest comparison finds the two tables drifted beyond the tolerance.".to_string(),
+    }
+}
+
+/// What a reconciliation says of its monitor. Its tolerance is in the comparison already, so a
+/// save leaves the monitor's own condition alone.
+pub(super) fn reconciliation_says<'a>(
+    reconciliation_id: &'a str,
+    reconciliation_name: &str,
+    interval_in_minutes: i64,
+) -> RecordSays<'a> {
+    RecordSays {
+        metric_name: DRIFTED_METRIC,
+        attribute: (RECONCILIATION_ID_ATTRIBUTE, reconciliation_id),
+        rolling_time: Some(data_check_rolling_time(interval_in_minutes)),
+        condition: None,
+        texts: data_reconciliation_texts(reconciliation_name),
+        texts_for: Box::new(data_reconciliation_texts),
+    }
+}
+
 /// `buildDataReconciliationMonitorStep`, as `MonitorSteps` writes it, with the ids `new_id`
 /// makes. A comparison is an event: its result decides until the next one; the window is a data
 /// check's of the reconciliation's interval, holding the latest comparisons.
@@ -111,21 +148,11 @@ pub fn build_data_reconciliation_monitor_steps(
             metric_name: DRIFTED_METRIC,
             attribute: (RECONCILIATION_ID_ATTRIBUTE, reconciliation_id),
             rolling_time: data_check_rolling_time(interval_in_minutes),
-            query_title: format!("Drifted - {reconciliation_name}"),
-            query_description: format!(
-                "Whether the two tables of {reconciliation_name} have drifted beyond its tolerance."
-            ),
-            legend: reconciliation_name,
             unhealthy_status_id: &seed.offline_monitor_status_id,
             online_status_id: &seed.online_monitor_status_id,
             incident_severity_id: &seed.incident_severity_id,
             alert_severity_id: &seed.alert_severity_id,
-            incident_title: format!("[Data] {reconciliation_name} has drifted"),
-            incident_description: format!(
-                "The two tables of the reconciliation {reconciliation_name} no longer agree within its tolerance. Reconciliations in Data Observability shows both values and the difference."
-            ),
-            criteria_name: format!("{reconciliation_name} has drifted"),
-            criteria_description: "Triggers when the latest comparison finds the two tables drifted beyond the tolerance.",
+            texts: data_reconciliation_texts(reconciliation_name),
         },
         new_id,
     )
@@ -261,13 +288,16 @@ pub async fn sync_data_reconciliation(
     };
     let source_data_check_id = ctx.sync_side(Side::Source).await?;
     let target_data_check_id = ctx.sync_side(Side::Target).await?;
-    let monitor_id = ctx.sync_monitor().await?;
+    let (monitor_id, is_in_step) = ctx.sync_monitor().await?;
     // Both read at their stores' next collections: together.
     for id in [source_data_check_id, target_data_check_id] {
         let data = Map::from_iter([("nextRunAt".to_string(), json!(iso(now)))]);
         service
             .update_columns_by_id_without_hooks(table("DataCheck")?, id, data)
             .await?;
+    }
+    if !is_in_step {
+        return Err(left_as_it_is("reconciliation"));
     }
     Ok(ReconciliationSync {
         source_data_check_id,
@@ -400,9 +430,9 @@ impl SyncOf<'_> {
         Ok(check_id)
     }
 
-    /// `syncMonitor`: the monitor over the reconciliation's drift, as the caller.
-    async fn sync_monitor(&self) -> Result<Uuid, DbError> {
-        let seed = read_project_seed_or(self.pool, self.project_id, MISSING_STATUSES).await?;
+    /// `syncMonitor`: the monitor over the reconciliation's drift, made or changed as the caller,
+    /// and whether it is in step with the reconciliation now.
+    async fn sync_monitor(&self) -> Result<(Uuid, bool), DbError> {
         let shown_name = if self.reconciliation.name.is_empty() {
             "Reconciliation"
         } else {
@@ -410,31 +440,25 @@ impl SyncOf<'_> {
         };
         let name =
             clamp_utf16(&format!("{shown_name} - Reconciliation"), MAX_NAME_LENGTH).into_owned();
+        let id_text = self.reconciliation_id.to_string();
+        let live_id = self.reconciliation.monitor_id;
+        if let Some(monitor) = LiveMonitor::read(self.pool, self.project_id, live_id).await? {
+            let interval = self.reconciliation.interval();
+            let says = reconciliation_says(&id_text, shown_name, interval);
+            let is_in_step = monitor
+                .follow(self.service, &name, &says, self.props)
+                .await?;
+            return Ok((monitor.id, is_in_step));
+        }
+        let monitors = table("Monitor")?;
+        let seed = read_project_seed_or(self.pool, self.project_id, MISSING_STATUSES).await?;
         let steps = build_data_reconciliation_monitor_steps(
-            &self.reconciliation_id.to_string(),
+            &id_text,
             shown_name,
             self.reconciliation.interval(),
             &seed,
             || Uuid::new_v4().to_string(),
         );
-        let monitors = table("Monitor")?;
-        if let Some(monitor_id) = live_record(
-            self.pool,
-            "Monitor",
-            self.project_id,
-            self.reconciliation.monitor_id,
-        )
-        .await?
-        {
-            let data = Map::from_iter([
-                ("name".to_string(), json!(name)),
-                ("monitorSteps".to_string(), steps),
-            ]);
-            let mut update_by = UpdateBy::by_id(monitor_id, data, self.props.clone());
-            update_by.misc_data_props = numbers_taken_name();
-            self.service.update_by(monitors, update_by).await?;
-            return Ok(monitor_id);
-        }
         let description = format!(
             "Alerts when the two tables of the reconciliation \"{}\" drift beyond its tolerance, from Data Observability.",
             self.reconciliation.name
@@ -457,7 +481,7 @@ impl SyncOf<'_> {
                 Map::from_iter([("monitorId".to_string(), json!(monitor_id.to_string()))]),
             )
             .await?;
-        Ok(monitor_id)
+        Ok((monitor_id, true))
     }
 }
 
