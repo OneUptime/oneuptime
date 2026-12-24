@@ -459,12 +459,12 @@ impl Evaluator {
                     self.call_builtin_fn(*name, args, depth).await
                 }
                 JsValue::Native(NativeHandle::NativeMethod(pair)) => {
-                    let (receiver, method) = pair.as_ref();
+                    let (receiver, method, _) = pair.as_ref();
                     self.call_native_method(receiver, method, args, depth, callee)
                         .await
                 }
                 JsValue::Native(NativeHandle::ValueMethod(pair)) => {
-                    let (receiver, method) = pair.as_ref();
+                    let (receiver, method, _) = pair.as_ref();
                     let effective_receiver = match receiver {
                         JsValue::Native(NativeHandle::Prototype(_)) => this_val,
                         _ if !matches!(this_val, JsValue::Undefined) => this_val,
@@ -567,7 +567,7 @@ impl Evaluator {
             bound_args: Vec::new(),
             super_class: None,
             prototype_obj: Some(SharedCell::new_object(JsObjectData::new())),
-            props: Arc::new(OnceLock::new()),
+            props: OnceLock::new(),
             charged: JsFunction::charge(NAME.len()),
         });
         Ok(JsValue::Function(func))
@@ -756,7 +756,7 @@ impl Evaluator {
                         "RangeError: Invalid DataView length".to_string(),
                     ));
                 }
-                Ok(JsValue::Native(NativeHandle::DataView(Arc::new(
+                Ok(JsValue::Native(NativeHandle::DataView(Counted::shared(
                     DataViewData {
                         buffer: Arc::clone(buf),
                         byte_offset,
@@ -1014,6 +1014,13 @@ impl Evaluator {
         depth: usize,
     ) -> Result<(), SandboxError> {
         let effective_this = func.bound_this.clone().unwrap_or(this_val);
+        let own_names = match func.is_arrow {
+            true => 0,
+            false => {
+                3 + usize::from(current_class.is_some()) + usize::from(func.super_class.is_some())
+            }
+        };
+        scope.lock().make_room(own_names + func.code.params.len());
         if !func.is_arrow {
             EnvFrame::define(scope, "this".to_string(), effective_this)?;
             EnvFrame::define(
@@ -1284,9 +1291,9 @@ impl Evaluator {
                             r as u32
                         }
                     };
-                    Ok(JsValue::string(format_bigint_radix(*b, radix)))
+                    Ok(JsValue::string(format_bigint_radix(**b, radix)))
                 }
-                "toLocaleString" => self.locale_bigint(*b, &args),
+                "toLocaleString" => self.locale_bigint(**b, &args),
                 "valueOf" => Ok(JsValue::BigInt(b)),
                 _ => Err(callee.not_a_function()),
             },
@@ -1475,7 +1482,7 @@ impl Evaluator {
                     bound_args,
                     super_class: func.super_class.clone(),
                     prototype_obj: None,
-                    props: Arc::new(OnceLock::new()),
+                    props: OnceLock::new(),
                     charged,
                 });
                 Ok(JsValue::Function(bound))

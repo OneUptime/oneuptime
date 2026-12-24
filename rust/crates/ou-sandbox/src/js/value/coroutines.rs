@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Bytes a promise costs beside its value: the cell, and what counts and
 /// finds it.
-pub const PROMISE_BYTES: usize = size_of::<JsPromise>() + 48;
+pub const PROMISE_BYTES: usize = heap::block_of::<JsPromise>() + heap::NOTED_BYTES;
 
 /// Code of the script that runs until it waits, and goes on from there.
 pub struct Code(Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send>>);
@@ -173,8 +173,8 @@ impl Drop for JsPromise {
         heap::release(PROMISE_BYTES);
         match std::mem::replace(self.state.get_mut(), PromiseState::Pending(Vec::new())) {
             PromiseState::Pending(reactions) => {
-                for reaction in reactions {
-                    heap::let_go(Held::Reaction(reaction));
+                if !reactions.is_empty() {
+                    heap::let_go(Held::Reactions(reactions));
                 }
             }
             PromiseState::Settled(Ok(value) | Err(Rejection { reason: value, .. })) => {
@@ -311,6 +311,7 @@ impl Combined {
 pub struct Resolver {
     promise: Arc<JsPromise>,
     used: AtomicBool,
+    _charged: Charged,
 }
 
 impl Resolver {
@@ -319,6 +320,7 @@ impl Resolver {
         Arc::new(Self {
             promise,
             used: AtomicBool::new(false),
+            _charged: Charged::new(heap::block_of::<Self>()),
         })
     }
 
@@ -512,18 +514,21 @@ pub struct ListIterator {
     /// `"Array Iterator"`, `"Map Iterator"` and the like.
     pub tag: &'static str,
     source: Source,
-    /// What the items cost that it holds itself.
+    /// What it costs, with the items that it holds itself.
     _charged: Charged,
 }
 
 impl ListIterator {
+    /// Bytes it takes beside the items that it holds itself.
+    const BYTES: usize = heap::block_of::<Mutex<Self>>();
+
     /// An iterator named `tag` over `items`.
     pub fn over(tag: &'static str, items: Vec<JsValue>) -> Self {
-        let bytes = items.len().saturating_mul(size_of::<JsValue>());
+        let bytes = heap::allocated(items.capacity().saturating_mul(size_of::<JsValue>()));
         Self {
             tag,
             source: Source::Items(items.into_iter()),
-            _charged: Charged::new(bytes),
+            _charged: Charged::new(Self::BYTES.saturating_add(bytes)),
         }
     }
 
@@ -532,7 +537,7 @@ impl ListIterator {
         Self {
             tag: "Array Iterator",
             source: Source::Array(cell.clone(), 0, part),
-            _charged: Charged::new(0),
+            _charged: Charged::new(Self::BYTES),
         }
     }
 
@@ -541,7 +546,7 @@ impl ListIterator {
         Self {
             tag: "Map Iterator",
             source: Source::Map(Arc::clone(cell), Cursor::default(), part),
-            _charged: Charged::new(0),
+            _charged: Charged::new(Self::BYTES),
         }
     }
 
@@ -550,7 +555,7 @@ impl ListIterator {
         Self {
             tag: "Set Iterator",
             source: Source::Set(Arc::clone(cell), Cursor::default(), part),
-            _charged: Charged::new(0),
+            _charged: Charged::new(Self::BYTES),
         }
     }
 

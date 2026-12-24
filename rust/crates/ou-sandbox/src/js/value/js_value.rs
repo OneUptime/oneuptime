@@ -16,7 +16,7 @@ pub enum NativeHandle {
     Crypto,
     /// What `crypto.createHash` and `crypto.createHmac` return in VMRunner's
     /// shim, shared by every copy of the handle.
-    Hash(Arc<HashState>),
+    Hash(Arc<Counted<HashState>>),
     /// What `crypto.randomBytes(size)` returns in VMRunner's shim.
     RandomBytes(f64),
     /// `http` / `https` stub namespaces (`http.Agent`, `https.Agent`).
@@ -76,7 +76,7 @@ pub enum NativeHandle {
     /// Built-in prototype sentinel (`Object.prototype`, `Error.prototype`, etc.).
     Prototype(BuiltinProto),
     /// A mutable date `new Date(...)` made: milliseconds since 1970 UTC, NaN if invalid.
-    Date(Arc<Mutex<f64>>),
+    Date(Arc<Counted<Mutex<f64>>>),
     /// ES6 `Map` instance (insertion-ordered key-value pairs, tracked & cycle-broken).
     Map(MapCell),
     /// ES6 `Set` instance (insertion-ordered unique values, tracked & cycle-broken).
@@ -88,9 +88,9 @@ pub enum NativeHandle {
     /// ES6 `ArrayBuffer` instance (tracked in `MemoryTracker`).
     ArrayBuffer(ArrayBufferCell),
     /// ES6 `TypedArray` view over an `ArrayBuffer`.
-    TypedArray(Arc<TypedArrayData>),
+    TypedArray(Arc<Counted<TypedArrayData>>),
     /// ES6 `DataView` over an `ArrayBuffer`.
-    DataView(Arc<DataViewData>),
+    DataView(Arc<Counted<DataViewData>>),
     /// ES6 `Proxy` instance.
     Proxy(Arc<ProxyData>),
     /// What a built-in value's `entries()`, `keys()`, `values()` or `matchAll()` gives.
@@ -108,20 +108,30 @@ pub enum NativeHandle {
     /// Bound `reject` function for `new Promise((resolve, reject) => ...)`.
     PromiseReject(Arc<Resolver>),
     /// Bound method on a native namespace (boxed to keep `JsValue <= 40` bytes).
-    NativeMethod(Box<(NativeHandle, String)>),
+    NativeMethod(Box<(NativeHandle, String, Charged)>),
     /// Callable method read from a JS value or built-in prototype (`p.then`, `Object.prototype.hasOwnProperty`, etc.).
-    ValueMethod(Box<(JsValue, String)>),
+    ValueMethod(Box<(JsValue, String, Charged)>),
 }
 
 impl NativeHandle {
     /// Convenience constructor for a boxed `NativeMethod`.
     pub fn method(receiver: NativeHandle, method: impl Into<String>) -> Self {
-        Self::NativeMethod(Box::new((receiver, method.into())))
+        let method = method.into();
+        let charged = Self::charge_method(&method);
+        Self::NativeMethod(Box::new((receiver, method, charged)))
     }
 
     /// Convenience constructor for a boxed `ValueMethod`.
     pub fn value_method(receiver: JsValue, method: impl Into<String>) -> Self {
-        Self::ValueMethod(Box::new((receiver, method.into())))
+        let method = method.into();
+        let charged = Self::charge_method(&method);
+        Self::ValueMethod(Box::new((receiver, method, charged)))
+    }
+
+    /// Charges what a method that was read from a value costs.
+    fn charge_method(name: &String) -> Charged {
+        const METHOD: usize = heap::allocated(size_of::<(JsValue, String, Charged)>());
+        Charged::new(METHOD.saturating_add(heap::allocated(name.capacity())))
     }
 
     /// How `String()` prints this handle.
@@ -290,7 +300,7 @@ pub fn received_type(value: &JsValue) -> String {
         JsValue::Bool(flag) => format!("type boolean ({flag})"),
         JsValue::Number(n) if *n == 0.0 && n.is_sign_negative() => "type number (-0)".to_string(),
         JsValue::Number(n) => format!("type number ({})", number_to_js_string(*n)),
-        JsValue::BigInt(b) => format!("type bigint ({b}n)"),
+        JsValue::BigInt(b) => format!("type bigint ({}n)", ***b),
         JsValue::Symbol(s) => format!("type symbol ({})", s.display()),
         JsValue::Array(_) => "an instance of Array".to_string(),
         JsValue::Native(NativeHandle::Date(_)) => "an instance of Date".to_string(),
@@ -317,7 +327,7 @@ pub enum JsValue {
     /// IEEE-754 double
     Number(f64),
     /// Arbitrary-precision signed integer (128-bit boxed in `Arc` to keep `JsValue <= 40` bytes)
-    BigInt(Arc<i128>),
+    BigInt(Arc<Counted<i128>>),
     /// Unique ECMAScript `Symbol`
     Symbol(Arc<JsSymbol>),
     /// Copy-on-write UTF-8 string
@@ -343,7 +353,7 @@ pub enum JsValue {
 impl JsValue {
     /// A mutable `Date` instance holding `ms` milliseconds since 1970 UTC.
     pub fn date(ms: f64) -> Self {
-        Self::Native(NativeHandle::Date(Arc::new(Mutex::new(ms))))
+        Self::Native(NativeHandle::Date(Counted::shared(Mutex::new(ms))))
     }
 
     /// Whether letting go of this value may let go of other values with it
@@ -384,7 +394,7 @@ impl JsValue {
 
     /// Creates a `BigInt` value.
     pub fn bigint(v: i128) -> Self {
-        Self::BigInt(Arc::new(v))
+        Self::BigInt(Counted::shared(v))
     }
 
     /// Converts a property key `JsValue` (string, number, or `Symbol`) into the
@@ -412,7 +422,10 @@ impl JsValue {
     }
 
     /// A reference-shared array carrying extra properties (e.g. RegExp match result).
-    pub fn array_with_extra(items: Vec<JsValue>, extra: BTreeMap<String, JsValue>) -> Self {
+    pub fn array_with_extra<const N: usize>(
+        items: Vec<JsValue>,
+        extra: [(&'static str, JsValue); N],
+    ) -> Self {
         Self::Array(SharedCell::new_array(JsArrayData::with_extra(items, extra)))
     }
 
@@ -506,7 +519,7 @@ impl JsValue {
             Self::Undefined | Self::Null => false,
             Self::Bool(b) => *b,
             Self::Number(n) => *n != 0.0 && !n.is_nan(),
-            Self::BigInt(b) => **b != 0,
+            Self::BigInt(b) => ***b != 0,
             Self::String(s) => !s.is_empty(),
             Self::Symbol(_)
             | Self::Bytes(_)
@@ -533,7 +546,7 @@ impl JsValue {
                 }
             }
             Self::Number(n) => *n,
-            Self::BigInt(b) => **b as f64,
+            Self::BigInt(b) => ***b as f64,
             Self::Native(NativeHandle::Date(t)) => *t.lock(),
             Self::String(s) if clock::read(s.len()).is_ok() => string_to_number(s),
             Self::Array(_) => string_to_number(&self.to_js_string()),
@@ -728,7 +741,7 @@ impl JsValue {
             (Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Number(a), Self::Number(b)) => a == b,
-            (Self::BigInt(a), Self::BigInt(b)) => a == b,
+            (Self::BigInt(a), Self::BigInt(b)) => ***a == ***b,
             (Self::Symbol(a), Self::Symbol(b)) => a.id == b.id,
             (Self::String(a), Self::String(b)) => {
                 Shared::ptr_eq(a, b) || (is_read(a.len(), b.len()) && a.as_str() == b.as_str())
@@ -754,10 +767,10 @@ impl JsValue {
             (Self::Bool(b), right) => Self::Number(if *b { 1.0 } else { 0.0 }).loose_eq(right),
             (left, Self::Bool(b)) => left.loose_eq(&Self::Number(if *b { 1.0 } else { 0.0 })),
             (Self::BigInt(a), Self::Number(b)) | (Self::Number(b), Self::BigInt(a)) => {
-                b.is_finite() && b.fract() == 0.0 && (**a as f64) == *b
+                b.is_finite() && b.fract() == 0.0 && (***a as f64) == *b
             }
             (Self::BigInt(a), Self::String(s)) | (Self::String(s), Self::BigInt(a)) => {
-                s.trim().parse::<i128>().is_ok_and(|v| v == **a)
+                s.trim().parse::<i128>().is_ok_and(|v| v == ***a)
             }
             (Self::Number(a), Self::String(_)) => *a == other.to_number(),
             (Self::String(_), Self::Number(b)) => self.to_number() == *b,
@@ -1012,11 +1025,10 @@ impl JsonCopy<'_> {
         depth: usize,
     ) -> Result<Option<Json>, SandboxError> {
         clock::walk(1)?;
-        self.take(size_of::<Json>())?;
         Ok(match value {
             JsValue::Native(NativeHandle::Date(time)) => match date::iso_string(*time.lock()) {
                 Some(iso) => {
-                    self.take(iso.len())?;
+                    self.take(allocated(iso.len()))?;
                     Some(Json::String(iso))
                 }
                 None => Some(Json::Null),
@@ -1044,13 +1056,12 @@ impl JsonCopy<'_> {
                     return Err(SandboxError::RuntimeError(TOO_DEEP_TO_COPY.to_string()));
                 }
                 let bytes = ta.buffer.lock();
+                self.take(bytes_of_json_object(0, ta.length))?;
                 let mut out = JsonObject::new();
                 for i in 0..ta.length {
                     let element = ta.kind.read_element(&bytes, ta.byte_offset, i);
                     if let Some(jv) = self.copy(&element, depth + 1)? {
-                        let key = i.to_string();
-                        self.take(OBJECT_ENTRY_BYTES.saturating_add(key.len()))?;
-                        out.insert(key, jv);
+                        out.insert(i.to_string(), jv);
                     }
                 }
                 Some(out.into())
@@ -1067,11 +1078,11 @@ impl JsonCopy<'_> {
             JsValue::Number(n) if n.is_finite() => Some(Json::Number(*n)),
             JsValue::Number(_) => Some(Json::Null),
             JsValue::String(s) => {
-                self.take(s.len())?;
+                self.take(allocated(s.len()))?;
                 Some(Json::String(s.to_string()))
             }
             JsValue::Bytes(bytes) => {
-                self.take(bytes.len().saturating_mul(BYTE_ENTRY_BYTES))?;
+                self.take(bytes_of_json_object(0, bytes.len()))?;
                 let entry = |(index, byte): (usize, &u8)| {
                     (index.to_string(), Json::Number(f64::from(*byte)))
                 };
@@ -1080,10 +1091,13 @@ impl JsonCopy<'_> {
             }
             JsValue::Array(cell) => {
                 self.enter(cell.addr(), depth)?;
-                let items = cell.snapshot();
-                let mut out = Vec::with_capacity(items.len());
-                for item in &items {
-                    out.push(self.copy(item, depth + 1)?.unwrap_or_default());
+                let len = cell.len();
+                self.take(allocated(len.saturating_mul(size_of::<Json>())))?;
+                let mut out = Vec::with_capacity(len);
+                for index in 0..len {
+                    let item = cell.lock().items.get(index).cloned();
+                    let copied = item.map(|item| self.copy(&item, depth + 1));
+                    out.push(copied.transpose()?.flatten().unwrap_or_default());
                 }
                 self.visited.pop();
                 Some(Json::Array(out))
@@ -1092,13 +1106,19 @@ impl JsonCopy<'_> {
                 self.enter(cell.addr(), depth)?;
                 let entries = cell.lock().enumerable_entries_cloned();
                 clock::walk(entries.len())?;
-                let mut out = JsonObject::new();
+                let is_place = |(name, _): &&(String, JsValue)| {
+                    heap::parse_canonical_array_index(name).is_some()
+                };
+                let places = entries.iter().filter(is_place).count();
+                let names = entries.len() - places;
+                self.take(bytes_of_json_object(names, places))?;
+                let mut out = JsonObject::with_room_for(names);
                 for (k, v) in entries {
                     if is_symbol_property_key(&k) {
                         continue;
                     }
                     if let Some(jv) = self.copy(&v, depth + 1)? {
-                        self.take(OBJECT_ENTRY_BYTES.saturating_add(k.len()))?;
+                        self.take(allocated(k.len()))?;
                         out.insert(k, jv);
                     }
                 }
@@ -1113,6 +1133,26 @@ impl JsonCopy<'_> {
 /// the script has the time for it.
 fn is_read(one: usize, other: usize) -> bool {
     one == other && clock::read(one).is_ok()
+}
+
+/// Bytes that a JSON object takes for so many `names` besides their characters, and for so many
+/// `places` (names that are an index). The names are in a list and a table that is at most seven
+/// eighths full, the places in blocks for eleven, which hold six and more.
+fn bytes_of_json_object(names: usize, places: usize) -> usize {
+    const FIELDS: usize = allocated(size_of::<[usize; 12]>());
+    const NAME: usize = size_of::<(u64, String, Json)>();
+    const BLOCK: usize = allocated(12 * (size_of::<u32>() + size_of::<Json>()));
+    if names + places == 0 {
+        return 0;
+    }
+    let of_names = match names {
+        0 => 0,
+        _ => {
+            let table = (names * 8).div_ceil(7).next_power_of_two().max(4);
+            allocated(names * NAME) + allocated((table + 2) * (size_of::<usize>() + 1))
+        }
+    };
+    FIELDS + of_names + places.div_ceil(6) * BLOCK
 }
 
 pub(super) fn native_strict_eq(a: &NativeHandle, b: &NativeHandle) -> bool {
