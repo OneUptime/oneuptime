@@ -33,6 +33,7 @@ use url::Url;
 
 mod collector;
 mod engines;
+mod pricing;
 mod readings;
 mod services;
 
@@ -86,7 +87,8 @@ pub struct K8sCostConfig {
     pub cost_engine_url: String,
     /// Whether to discover and prefer an existing Kubecost/OpenCost in the cluster (`COST_PREFER_EXISTING_ENGINE`).
     pub prefer_existing_engine: bool,
-    /// Optional pricing rate card label (`COST_ENGINE_RATE_CARD`).
+    /// Whether the chart gave the OpenCost it brought a rate card, `true` or `false`
+    /// (`COST_ENGINE_RATE_CARD`).
     pub rate_card: Option<String>,
     /// Optional explicit allocation path override (`COST_ALLOCATION_PATH`).
     pub cost_allocation_path: Option<String>,
