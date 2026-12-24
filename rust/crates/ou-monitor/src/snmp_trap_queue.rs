@@ -4,13 +4,16 @@
 //! A trap says what happened, not how things are, so none is skipped for a newer one, and "down"
 //! is judged before the "up" that followed it. The traps that a probe has from one address wait in
 //! a list of their own ([`ou_jobs::ListItems`]), and one job at a time works through it, on
-//! whichever server. A trap that could not be judged stays first until it was, or is given up.
+//! whichever server. A trap that could not be judged stays first until it was, or is given up
+//! ([`crate::tries`]).
 
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
+use crate::records::MessageKey;
 use crate::snmp_trap_routing::{
     file_snmp_trap, judge_snmp_trap, lookup_device_tiers_by_probe_and_source, trap_of_device,
     DeviceTiers, SnmpTrapHistory, TrapEvaluation,
 };
+use crate::tries::wait_for_next_try;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::js;
@@ -45,11 +48,8 @@ const MAX_TRAPS_PER_JOB: usize = 500;
 /// How long a job goes on before it queues again. A server that stops gives its jobs longer.
 const JOB_WORKS_FOR: Duration = Duration::from_secs(20);
 
-/// How often a trap is tried (`MAX_ATTEMPTS_PER_TRAP`).
-const MAX_ATTEMPTS_PER_TRAP: i32 = 3;
-
-/// How long a trap that failed waits for its second try; twice as long for the third.
-const TRIED_AGAIN_AFTER: Duration = Duration::from_secs(5);
+/// How often a trap is begun that is never finished: its server ended each time.
+const MOST_UNFINISHED_TRIES: i32 = 3;
 
 /// How soon a trap is tried again whose monitor is busy with another check.
 const BUSY_MONITOR_TRIED_AGAIN_AFTER: Duration = Duration::from_secs(1);
@@ -106,13 +106,16 @@ struct WaitingTrap {
     /// What it is still to be judged by. None until it is filed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     evaluations: Option<Vec<WaitingEvaluation>>,
+    /// How often it could not be filed.
+    #[serde(default)]
+    failures: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct WaitingEvaluation {
     #[serde(flatten)]
     by: TrapEvaluation,
-    failures: i32,
+    failures: u64,
 }
 
 impl WaitingTrap {
@@ -136,9 +139,12 @@ impl WaitingTrap {
     }
 }
 
-/// How long a trap waits after its `failures`th failure.
-fn wait_after(failures: i32) -> Duration {
-    TRIED_AGAIN_AFTER * 2_u32.pow(failures.clamp(1, MAX_ATTEMPTS_PER_TRAP).unsigned_abs() - 1)
+/// What tells a trap, which waits as `item`, from every other that is judged by the same step for
+/// the same device: what it opens is opened once, however often it is judged.
+fn key_of(item: &ListItem, by: &TrapEvaluation) -> MessageKey {
+    let came = item.created_at.timestamp_micros();
+    let trap = json!([item.id, came, by.monitor_step_id, by.network_device_id]);
+    MessageKey::of(&by.monitor_id.to_string(), &trap.to_string())
 }
 
 /// Judges the traps that wait.
@@ -235,11 +241,14 @@ impl WaitingSnmpTraps {
                 return self.done(&item).await;
             }
         };
-        if item.attempts > MAX_ATTEMPTS_PER_TRAP {
-            tracing::error!(
-                "{} was begun {MAX_ATTEMPTS_PER_TRAP} times and never finished; giving up on it.",
-                trap.in_words(None)
-            );
+        if item.attempts > MOST_UNFINISHED_TRIES {
+            let error =
+                format!("It was begun {MOST_UNFINISHED_TRIES} times and was never finished.");
+            tracing::error!("{}: giving up on it. {error}", trap.in_words(None));
+            for evaluation in trap.evaluations.iter().flatten() {
+                let monitor_id = Some(evaluation.by.monitor_id);
+                self.evaluator.give_up_message(monitor_id, &error).await?;
+            }
             return self.done(&item).await;
         }
         let evaluations = match trap.evaluations.take() {
@@ -254,12 +263,10 @@ impl WaitingSnmpTraps {
                         .await?;
                     trap.evaluations.take().unwrap_or_default()
                 }
-                Err(error) => return self.not_filed(&item, &trap, &error).await,
+                Err(error) => return self.not_filed(&item, trap, &error).await,
             },
         };
-        let (left, wait) = self
-            .judge_by(&trap, evaluations, item.created_at, until)
-            .await;
+        let (left, wait) = self.judge_by(&item, &trap, evaluations, until).await?;
         if left.is_empty() {
             return self.done(&item).await;
         }
@@ -299,14 +306,16 @@ impl WaitingSnmpTraps {
         Ok(filed.evaluations.into_iter().map(waiting).collect())
     }
 
-    /// Judges a trap by each of `evaluations`: what is left of them, and for how long it waits.
+    /// Judges a trap, which waits as `item`, by each of `evaluations`: what is left of them, and
+    /// for how long it waits.
     async fn judge_by(
         &self,
+        item: &ListItem,
         trap: &WaitingTrap,
         evaluations: Vec<WaitingEvaluation>,
-        received_at: DateTime<Utc>,
         until: Instant,
-    ) -> (Vec<WaitingEvaluation>, Duration) {
+    ) -> Result<(Vec<WaitingEvaluation>, Duration), JobError> {
+        let received_at: DateTime<Utc> = item.created_at;
         let is_young = Utc::now() - received_at < WAITS_FOR_BUSY_MONITOR;
         let mut left = Vec::new();
         let mut wait = Duration::ZERO;
@@ -323,8 +332,11 @@ impl WaitingSnmpTraps {
                     new.insert(trap_of_device(&self.pool, device_id, &trap.snmp_trap).await)
                 }
             };
+            let evaluator = self
+                .evaluator
+                .of_message(Some(key_of(item, &evaluation.by)));
             let judged = judge_snmp_trap(
-                &self.evaluator,
+                &evaluator,
                 trap.probe_id,
                 of_device,
                 received_at,
@@ -334,7 +346,8 @@ impl WaitingSnmpTraps {
             let Err(error) = judged else {
                 continue;
             };
-            if is_young && matches!(error, EvaluationError::Locked(_)) {
+            let is_busy = matches!(error, EvaluationError::Locked(_));
+            if is_young && is_busy {
                 wait = wait.max(BUSY_MONITOR_TRIED_AGAIN_AFTER);
                 left.push(evaluation);
                 continue;
@@ -342,43 +355,45 @@ impl WaitingSnmpTraps {
             evaluation.failures += 1;
             let words = trap.in_words(Some(&evaluation.by.network_device_name));
             let (monitor_id, failures) = (evaluation.by.monitor_id, evaluation.failures);
-            if failures >= MAX_ATTEMPTS_PER_TRAP {
+            // A monitor that is still busy was waited for already.
+            let may_pass = !is_busy && error.may_pass();
+            let Some(not_for) = wait_for_next_try(failures, may_pass) else {
                 tracing::error!(
                     "{words} could not be judged by monitor {monitor_id} in {failures} tries; giving up on it: {error}"
                 );
                 self.evaluator
-                    .give_up_check(Some(monitor_id), &error.to_string())
-                    .await;
+                    .give_up_message(Some(monitor_id), &error.to_string())
+                    .await?;
                 continue;
-            }
+            };
             tracing::warn!(
-                "{words} could not be judged by monitor {monitor_id}, and is tried again: {error}"
+                "{words} could not be judged by monitor {monitor_id}, and is tried again in {not_for:?}: {error}"
             );
-            wait = wait.max(wait_after(failures));
+            wait = wait.max(not_for);
             left.push(evaluation);
         }
-        (left, wait)
+        Ok((left, wait))
     }
 
     /// A trap whose devices or monitors could not be read.
     async fn not_filed(
         &self,
         item: &ListItem,
-        trap: &WaitingTrap,
+        mut trap: WaitingTrap,
         error: &sqlx::Error,
     ) -> Result<Option<Duration>, JobError> {
         let words = trap.in_words(None);
-        if item.attempts >= MAX_ATTEMPTS_PER_TRAP {
+        trap.failures += 1;
+        let Some(wait) = wait_for_next_try(trap.failures, ou_jobs::may_pass(error)) else {
             tracing::error!(
                 "{words} could not be processed in {} tries; giving up on it: {error}",
-                item.attempts
+                trap.failures
             );
             return self.done(item).await;
-        }
-        tracing::warn!("{words} could not be processed, and is tried again: {error}");
-        let wait = wait_after(item.attempts);
+        };
+        tracing::warn!("{words} could not be processed, and is tried again in {wait:?}: {error}");
         self.queue
-            .try_again_in_list(item.id, &item.payload, item.attempts, wait)
+            .try_again_in_list(item.id, &trap.payload(), 0, wait)
             .await?;
         Ok(Some(wait))
     }
@@ -462,13 +477,5 @@ mod tests {
             ]
         );
         assert_eq!(traps_by_sender("probe-1", &[]), []);
-    }
-
-    #[test]
-    fn a_trap_waits_longer_the_oftener_it_failed() {
-        let waits: Vec<u64> = (1..=3)
-            .map(|failures| wait_after(failures).as_secs())
-            .collect();
-        assert_eq!(waits, [5, 10, 20]);
     }
 }

@@ -162,30 +162,30 @@ pub enum JobError {
 }
 
 impl JobError {
-    /// Whether PostgreSQL was not reached, did not answer, or could not take the statement just
-    /// then: the same one may go through a moment later.
+    /// Whether it is an error that passes ([`may_pass`]).
     pub fn may_pass(&self) -> bool {
-        let Self::Sqlx(error) = self else {
-            return false;
-        };
-        match error {
-            sqlx::Error::Io(_)
-            | sqlx::Error::Tls(_)
-            | sqlx::Error::PoolTimedOut
-            | sqlx::Error::WorkerCrashed => true,
-            sqlx::Error::Database(refusal) => refusal.code().is_some_and(|code| {
-                // No connection, a server that stops or has just started, too many connections,
-                // a statement stopped for its time, a lock not had in time, a deadlock, and a
-                // standby that is becoming the primary.
-                code.starts_with("08")
-                    || code.starts_with("57P")
-                    || matches!(
-                        &*code,
-                        "53300" | "57014" | "55P03" | "40001" | "40P01" | "25006"
-                    )
-            }),
-            _ => false,
-        }
+        matches!(self, Self::Sqlx(error) if may_pass(error))
+    }
+}
+
+/// Whether PostgreSQL was not reached, did not answer, or could not take the statement just
+/// then: the same one may go through a moment later.
+pub fn may_pass(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_)
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::WorkerCrashed => true,
+        sqlx::Error::Database(refusal) => refusal.code().is_some_and(|code| {
+            // No connection, a server that stops or has just started, too little memory or
+            // disk or too many connections, a statement stopped for its time, a lock not had
+            // in time, a deadlock, and a standby that is becoming the primary.
+            ["08", "57P", "53"]
+                .iter()
+                .any(|class| code.starts_with(class))
+                || matches!(&*code, "57014" | "55P03" | "40001" | "40P01" | "25006")
+        }),
+        _ => false,
     }
 }
 

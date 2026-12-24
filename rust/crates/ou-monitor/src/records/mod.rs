@@ -35,12 +35,14 @@ use ou_domain_core::openstack_notice_writer::{
 };
 use ou_domain_core::openstack_reach::openstack_scoped_rules::{self, ScopedRulesMatch};
 use ou_domain_core::openstack_reach::AlertContext;
+use ou_jobs::{JobError, PgJobQueue};
 use ou_markdown::OPENSTACK_REACH_HEADING;
 use ou_workers::monitor_resources::{
     configured_resources, device_id_for_monitor, linked_resources, resolve_many_series,
     series_resources, ResolvedResources, ResourceKind,
 };
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::cmp::Ordering;
@@ -79,7 +81,8 @@ impl Default for RecordEvidence<'_> {
 }
 
 /// An incident or an alert, with the names Node gives its tables and texts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum RecordKind {
     Incident,
     Alert,
@@ -231,6 +234,47 @@ pub enum RecordsError {
     Database(#[from] sqlx::Error),
     #[error("The monitor's incidents and alerts could not be written: {0}")]
     Write(#[from] DbError),
+    /// The incidents and alerts that wait to be written ([`waiting`]).
+    #[error("The monitor's incidents and alerts that wait to be opened could not be read or written: {0}")]
+    Waiting(#[from] JobError),
+}
+
+impl RecordsError {
+    /// Whether the same may go through a moment later.
+    pub(crate) fn may_pass(&self) -> bool {
+        match self {
+            Self::NoResolvedState => false,
+            Self::Database(error) => ou_jobs::may_pass(error),
+            Self::Write(error) => write_may_pass(error),
+            Self::Waiting(error) => error.may_pass(),
+        }
+    }
+
+    /// It, as the people of the monitor read it. What a database says of its failure is for the
+    /// log of the server.
+    pub(crate) fn in_words(&self) -> String {
+        match self {
+            Self::NoResolvedState => self.to_string(),
+            Self::Write(error) if !write_may_pass(error) => error.to_string(),
+            Self::Database(_) | Self::Write(_) | Self::Waiting(_) => {
+                "The database of OneUptime failed. The server's own log says what went wrong."
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// Whether a write that failed may go through a moment later. A [`DbError::Database`] says no
+/// more than that PostgreSQL failed: most of them pass.
+pub(crate) const fn write_may_pass(error: &DbError) -> bool {
+    matches!(
+        error,
+        DbError::Database(_)
+            | DbError::ServiceUnavailable(_)
+            | DbError::QueryTimeout(_)
+            | DbError::Conflict(_)
+            | DbError::TooManyRequests(_)
+    )
 }
 
 /// A project's incident or alert state, as Node reads one for its order.
@@ -899,17 +943,22 @@ mod cloud_parents;
 mod data_alerts;
 mod emails;
 mod formatting;
+mod message;
 mod series_pass;
 mod series_rollup;
 mod store;
+mod waiting;
 
 use cloud_parents::SeriesOfParents;
 pub(crate) use emails::{EmailRecord, EmailRecords};
 use formatting::*;
+pub(crate) use message::MessageKey;
 pub(crate) use series_pass::{OwnRecords, RecordToOpen, SeriesToOpen};
 pub(crate) use series_rollup::name_of_series;
 pub(crate) use store::read_project_states;
 pub use store::MonitorRecords;
+use waiting::{is_written, NewRecord};
+pub(crate) use waiting::{WaitingRecord, WAITING_RECORDS_QUEUE};
 
 #[cfg(test)]
 mod tests {

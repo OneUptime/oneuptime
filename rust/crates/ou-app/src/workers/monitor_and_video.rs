@@ -21,6 +21,8 @@ use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::snmp_trap_queue::WaitingSnmpTraps;
 use ou_monitor::snmp_trap_routing::SnmpTrapHistory;
 use ou_monitor::telemetry_monitor::{IncomingEmailIngestJob, ServerMonitorIngestJob};
+use ou_monitor::waiting_messages::WaitingMessages;
+use ou_monitor::waiting_records::WaitingRecords;
 use ou_telemetry::named_logs::NamedLogFiler;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
@@ -122,12 +124,16 @@ pub(super) struct MonitorRawIngestConsumers {
     pub(super) evaluator: PgMonitorEvaluator,
     pub(super) server_monitor_job: Arc<ServerMonitorIngestJob>,
     pub(super) incoming_email_job: Arc<IncomingEmailIngestJob>,
+    /// The jobs whose reports are sent once.
+    pub(super) message_jobs: Vec<Arc<dyn IngestJob>>,
 }
 
 /// Registers all 7 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
 /// `server-monitor-ingest`, `incoming-email`, `probe-monitor-test`, `probe-snmp-trap-list`,
 /// `probe-snmp-trap`, `probe-network-device-poll`, and `probe-network-device-poll-batch`
 /// (`#14020`, `#14428`).
+/// Beside them it works what waits while a monitor cannot be judged, or while what it opens cannot
+/// be written (`#17754`).
 pub(super) fn register_monitor_raw_ingest_consumers(
     runtime: &WorkerRuntime,
     consumers: MonitorRawIngestConsumers,
@@ -139,6 +145,7 @@ pub(super) fn register_monitor_raw_ingest_consumers(
         evaluator,
         server_monitor_job,
         incoming_email_job,
+        message_jobs,
     } = consumers;
     let dict = runtime.dictionary();
     // Each has the time any job has: a report that is cut off while it is judged is judged again.
@@ -171,6 +178,8 @@ pub(super) fn register_monitor_raw_ingest_consumers(
     );
 
     WaitingSnmpTraps::new(pool.clone(), snmp_trap_history, evaluator.clone()).register(runtime);
+    WaitingMessages::new(pool.clone(), message_jobs).register(runtime);
+    WaitingRecords::new(evaluator.clone()).register(runtime);
 
     let device_poll_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeNetworkDevicePollConsumer {
         pool: pool.clone(),
@@ -215,7 +224,9 @@ impl WorkerJobHandler for RawServerMonitorIngestConsumer {
         let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
         match self.inner.apply(data).await {
             Ok(_) | Err(IngestError::Dropped(_)) => Ok(()),
-            Err(IngestError::Retry(err)) => Err(HandlerError::Failed(err)),
+            Err(IngestError::Retry(err) | IngestError::Passing(err)) => {
+                Err(HandlerError::Failed(err))
+            }
         }
     }
 }
@@ -239,10 +250,12 @@ impl WorkerJobHandler for RawIncomingEmailConsumer {
             };
             data[field] = json!(value);
         }
-        if let Err(IngestError::Retry(error)) = self.inner.apply(&data).await {
-            return Err(HandlerError::Failed(error));
+        match self.inner.apply(&data).await {
+            Ok(_) | Err(IngestError::Dropped(_)) => Ok(()),
+            Err(IngestError::Retry(error) | IngestError::Passing(error)) => {
+                Err(HandlerError::Failed(error))
+            }
         }
-        Ok(())
     }
 }
 

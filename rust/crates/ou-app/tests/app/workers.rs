@@ -144,6 +144,8 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
         ou_monitor::ingest_jobs::jobs::INCOMING_REQUEST_INGEST,
         ou_monitor::telemetry_monitor::extra_ingest_jobs::SERVER_MONITOR_INGEST,
         ou_monitor::telemetry_monitor::extra_ingest_jobs::INCOMING_EMAIL_INGEST,
+        "monitor-waiting-message",
+        "monitor-waiting-record",
         ou_monitor::telemetry_monitor::TELEMETRY_MONITOR_EVALUATION_JOB,
         ou_monitor::telemetry_monitor::EVALUATE_TELEMETRY_MONITOR_JOB,
         ou_workflow::WORKFLOW_RUN_JOB_NAME,
