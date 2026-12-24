@@ -320,7 +320,8 @@ pub struct ExecutionLogRecord {
     pub status: OnCallDutyPolicyStatus,
     /// Human-readable status message.
     pub status_message: String,
-    /// Order of the last executed escalation rule (0 before first rule).
+    /// The place of the level the run is on: 0 while it has begun none, for which the database
+    /// keeps no place.
     pub last_executed_escalation_rule_order: i32,
     /// ID of the last executed escalation rule.
     pub last_executed_escalation_rule_id: Option<String>,
@@ -426,6 +427,13 @@ impl ExecutionLogRecord {
     /// acknowledged (`isOnCallPageAnsweredAsAPage`). An observer says they have seen it instead.
     pub(crate) fn is_answered_as_a_page(&self) -> bool {
         self.ends_only_by_answer() && !self.is_observer_page
+    }
+
+    /// The place of the level the run is on, which it keeps when that level is deleted. None
+    /// while it has begun no level (`hasOnCallRunStartedALevel`).
+    pub(crate) fn level_order(&self) -> Option<i32> {
+        let order = self.last_executed_escalation_rule_order;
+        (order != 0 || self.last_executed_escalation_rule_id.is_some()).then_some(order)
     }
 
     /// Where the run stands.

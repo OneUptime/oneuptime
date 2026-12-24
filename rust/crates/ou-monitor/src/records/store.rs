@@ -1116,7 +1116,7 @@ impl MonitorRecords {
             r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
                    "_id", "projectId", "onCallDutyPolicyId", "{triggered_col}",
                    "status", "statusMessage", "userNotificationEventType",
-                   "lastExecutedEscalationRuleOrder", "executeNextEscalationRuleInMinutes",
+                   "executeNextEscalationRuleInMinutes",
                    "onCallPolicyExecutionRepeatCount", "pagingStartsAt",
                    "isObserverPage", "testPageWalksEscalation",
                    "version", "createdByActorType", "createdAt", "updatedAt"
@@ -1124,7 +1124,7 @@ impl MonitorRecords {
                VALUES (
                    $1, $2, $3, $4,
                    $5, $6, $7,
-                   0, 0,
+                   0,
                    1, CASE WHEN $8 THEN now() ELSE NULL END,
                    FALSE, FALSE,
                    1, 'System', now(), now()
