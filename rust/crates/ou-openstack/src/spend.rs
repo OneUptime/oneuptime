@@ -32,7 +32,8 @@ pub const DAYS_KEPT: usize = 62;
 /// Months kept (`OPENSTACK_SPEND_MONTHS_KEPT`).
 pub const MONTHS_KEPT: usize = 13;
 
-/// The facts a project's CloudKitty ratings are kept under, one per region (`rated:<region>`).
+/// The facts a project's CloudKitty ratings are kept under, one per region (`rated:<region>`):
+/// empty for a region whose CloudKitty is counted for another region that shares it.
 pub const RATED_FACT_PREFIX: &str = "rated:";
 
 /// `OPENSTACK_RATED_FACTS_SQL`: a project row's `rated:` facts, as one object.
