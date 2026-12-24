@@ -336,12 +336,12 @@ pub async fn read_sources(
     }
 }
 
-/// The proxies a project trusts (`SecurityTrustedProxies.getForProject`), kept for a minute.
-pub async fn trusted_proxies_of(deps: &ExecutorDeps, project_id: Uuid) -> TrustedProxies {
-    read_trusted_proxies(deps, project_id).await.0
-}
+/// What a scan says that stores nothing until the proxies can be read again.
+pub(crate) const PROXIES_NOT_READ: &str =
+    "The proxies the project trusts could not be read just now.";
 
-/// [`trusted_proxies_of`], and whether they are all of them: false when some could not be read.
+/// The proxies a project trusts (`SecurityTrustedProxies.getForProject`), kept for a minute, and
+/// whether they are all of them: false when some could not be read.
 pub(crate) async fn read_trusted_proxies(
     deps: &ExecutorDeps,
     project_id: Uuid,

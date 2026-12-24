@@ -252,6 +252,16 @@ pub(crate) fn stored_too_late_notice(did_not: &str, (from, until): Arrived) -> S
 
 /// How far behind a scan falls before it skips what it did not get to.
 pub const MAX_SCAN_BACKLOG: TimeDelta = TimeDelta::hours(24);
+/// How long an event waits for what could not be read about it: the proxies its address came
+/// through, who its hashed address or user was, the trace of its request. Every scan reads it
+/// again until then. After that it is stored without, which is better than not at all.
+const MAX_WAIT_FOR_DETAILS: TimeDelta = TimeDelta::hours(1);
+
+/// Whether what arrived from `cursor` on may wait for the scan after the one at `clock`.
+pub(crate) fn may_wait_for_details(cursor: DateTime<Utc>, clock: DateTime<Utc>) -> bool {
+    clock - cursor < MAX_WAIT_FOR_DETAILS
+}
+
 /// How long a source, a rule or a feed says that something was skipped. The next scan comes
 /// within minutes and skips nothing, so what only the last one says is gone before anybody opens
 /// the page.

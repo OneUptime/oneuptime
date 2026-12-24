@@ -30,7 +30,8 @@ use crate::refused_telemetry::{
     REFUSED_TELEMETRY_RESULT_KEY,
 };
 use crate::security_arrivals::{
-    iso, read_page_end, read_storing, ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
+    iso, may_wait_for_details, read_page_end, read_storing, ArrivalPlace, PartialWindow, Skipped,
+    MAX_SCAN_BACKLOG,
 };
 use crate::security_data_arrivals::{Pipeline, AUDIT_LOG, NETWORK_FLOWS, RUM_SESSIONS, SPANS};
 use crate::security_event_dedupe::{
@@ -43,7 +44,7 @@ use crate::security_event_rows::{
 use crate::security_project_turns::Turn;
 use crate::security_sensitive_files::{SensitiveFileScan, SensitiveFileSites};
 use crate::security_threat_intel_lookup::find_active_indicators_by_values;
-use crate::security_trusted_proxies::trusted_proxies_of;
+use crate::security_trusted_proxies::{read_trusted_proxies, PROXIES_NOT_READ};
 use crate::threat_intel::enricher::has_indicators_for_project;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -591,6 +592,8 @@ struct Store<'a> {
     cluster: String,
     service: Option<TelemetryServiceMetadata>,
     sites: SensitiveFileSites,
+    /// What time it is for the scan: behind the real time while the storing of records is.
+    clock: DateTime<Utc>,
 }
 
 impl Store<'_> {
@@ -601,14 +604,21 @@ impl Store<'_> {
         window: &TelemetryScanWindow,
     ) -> Result<Vec<NormalizedEvent>, String> {
         let mut events = if self.kind == SecurityTelemetrySourceKind::Traces {
-            traces::prepare_events(
+            let (events, unread) = traces::prepare_events(
                 self.deps,
                 self.clickhouse,
                 self.project_id,
                 &mut self.sites,
                 events,
             )
-            .await
+            .await;
+            if let Some(error) = unread {
+                if may_wait_for_details(window.arrived_after, self.clock) {
+                    return Err(error);
+                }
+                tracing::warn!(project_id = %self.project_id, %error, "SecurityTelemetryScanner: events are stored without what could not be read about them for an hour");
+            }
+            events
         } else {
             events
         };
@@ -732,7 +742,11 @@ async fn scan_source(
     let mut windows = 0u64;
     let mut partial = PartialWindow::default();
     let proxies = if kind == SecurityTelemetrySourceKind::Traces {
-        trusted_proxies_of(deps, source.project_id).await
+        let (proxies, are_all_read) = read_trusted_proxies(deps, source.project_id).await;
+        if !are_all_read && may_wait_for_details(cursor, clock) {
+            return Err(PROXIES_NOT_READ.to_string());
+        }
+        proxies
     } else {
         TrustedProxies::default()
     };
@@ -752,6 +766,7 @@ async fn scan_source(
             SensitiveFileScan::Traces,
             now.timestamp_millis(),
         ),
+        clock,
     };
     'windows: while if plan.whole_windows_only {
         cursor + plan.window <= until
