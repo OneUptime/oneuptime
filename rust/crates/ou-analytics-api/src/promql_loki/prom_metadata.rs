@@ -10,10 +10,12 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use chrono::Utc;
-use ou_db_ch::{ParamOptions, QuerySettings, Statement};
+use ou_db_ch::{granules_with_any_attribute_key, ParamOptions, Statement};
 use serde_json::{json, Value};
 
-use super::matcher_sql::{keys_of_labels, single_value_of_label};
+use super::matcher_sql::{
+    keys_of_labels, keys_of_single_value, single_value_of_label, values_of_keys,
+};
 use super::metric_catalog::{
     found_in_time, held_metrics, listed_metrics, stored_metrics, HeldMetric,
 };
@@ -24,13 +26,14 @@ use super::metric_names::{
 };
 use super::metric_sql::{Measurements, MetricSource, ReadWindow, Reading};
 use super::prom_http::{
-    authorize_counted_reader, parse_prom_time_ms, prom_error, prom_eval_error_response,
-    prom_success, MultiParams,
+    authorize_counted_reader, list_success, parse_prom_time_ms, prom_error,
+    prom_eval_error_response, MultiParams,
 };
 use super::{
     AnalyticsApiState, CompatibleQueryApi, PromEvalError, RequestCaller, TelemetryServiceFilter,
     VectorSelector,
 };
+use crate::kept_lists::{list_budget, whole_list, FoundList, Keep, SortedBy, PROJECT_LIST};
 use crate::scope::CallerContext;
 
 /// The most answers one request gets (`PROMETHEUS_METADATA_LIMIT`).
@@ -157,48 +160,94 @@ impl<'a> Reader<'a> {
         Ok(answers.into_iter().take(asked.limit).collect())
     }
 
-    /// The text column `answer` of the rows of both tables' statements.
-    async fn answers_of_statements(
+    /// A list kept of the text column `answer` of both tables, sorted, as far as `of_points` and
+    /// `of_measurements` answer it.
+    async fn kept_answers(
         &self,
-        statements: [Statement; 2],
-    ) -> Result<BTreeSet<String>, PromEvalError> {
+        keep: Keep,
+        question: &Value,
+        of_points: impl FnOnce() -> Statement,
+        of_measurements: impl FnOnce() -> Statement,
+    ) -> Result<FoundList<String>, PromEvalError> {
+        let read = || async {
+            let client = &self.state.client;
+            let (points, measurements) = (of_points(), of_measurements());
+            let (budget, whole) = (list_budget(PROJECT_LIST), whole_list());
+            let (points, measurements) = tokio::try_join!(
+                client.query_statement_within_budget(&points, &budget),
+                client.query_statement_within_budget(&measurements, &whole)
+            )?;
+            let answers = |rows| {
+                FoundList::of(rows, METADATA_LIMIT, |row| {
+                    let answer = row.get("answer").and_then(Value::as_str);
+                    let answer = answer.filter(|answer| !answer.is_empty());
+                    answer.map(ToString::to_string)
+                })
+            };
+            let mut answers = answers(&points).and(answers(&measurements));
+            answers.entries.sort_unstable();
+            answers.entries.dedup();
+            Ok(answers)
+        };
+        let list = self
+            .state
+            .lists
+            .list(keep, &self.project_id, question, read);
+        Ok(list.await?)
+    }
+
+    /// What a kept list of `window` is a list of, for the caller.
+    fn question(&self, list: &str, window: ReadWindow) -> Value {
+        json!({
+            "list": list,
+            "window": [window.start_ms, window.end_ms],
+            "scope": self.filter.cache_key(),
+        })
+    }
+
+    /// The attributes the caller's metrics have.
+    async fn attributes(&self, window: ReadWindow) -> Result<FoundList<String>, PromEvalError> {
+        let window = window.widened(Keep::Names);
         let source = self.source();
-        let settings = QuerySettings::suggestion();
-        let [points, latest] = statements;
-        let (points, latest) = tokio::try_join!(
-            source.rows_of(&points, &settings),
-            source.rows_of(&latest, &settings)
-        )?;
-        Ok(points
-            .iter()
-            .chain(&latest)
-            .filter_map(|row| row.get("answer").and_then(Value::as_str))
-            .filter(|answer| !answer.is_empty())
-            .map(ToString::to_string)
-            .collect())
+        let end = format!(" ORDER BY answer LIMIT {METADATA_LIMIT}");
+        let of_points = || {
+            let mut points = Statement::from_sql(
+                "SELECT arrayJoin(groupUniqArrayArray(attributeKeys)) AS answer FROM ",
+            );
+            window.append_newest_first(&mut points, SortedBy::MetricName, |points, part, _| {
+                points.push_sql("SELECT attributeKeys FROM ");
+                source.append_points(points, part);
+            });
+            points.push_sql(&end);
+            points
+        };
+        let of_measurements = || {
+            let mut latest = Statement::from_sql(
+                "SELECT arrayJoin(groupUniqArrayArray(mapKeys(latestAttributes))) AS answer FROM ",
+            );
+            source.append_latest_points(&mut latest, window, Measurements::AllBut(&[]));
+            latest.push_sql(&end);
+            latest
+        };
+        let question = self.question("metric attributes", window);
+        self.kept_answers(Keep::Names, &question, of_points, of_measurements)
+            .await
     }
 
     /// The labels the caller's metrics have.
-    async fn label_names(&self, window: ReadWindow) -> Result<BTreeSet<String>, PromEvalError> {
-        let source = self.source();
-        let order = format!(" ORDER BY answer LIMIT {METADATA_LIMIT}");
-        let mut points =
-            Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS answer FROM ");
-        source.append_points(&mut points, window);
-        points.push_sql(&order);
-        let mut latest = Statement::from_sql(
-            "SELECT DISTINCT arrayJoin(mapKeys(latestAttributes)) AS answer FROM ",
-        );
-        source.append_latest_points(&mut latest, window, Measurements::AllBut(&[]));
-        latest.push_sql(&order);
-
-        let keys = self.answers_of_statements([points, latest]).await?;
-        Ok(keys
+    async fn label_names(&self, window: ReadWindow) -> Result<FoundList<String>, PromEvalError> {
+        let attributes = self.attributes(window).await?;
+        let names: BTreeSet<String> = attributes
+            .entries
             .iter()
             .filter(|key| !is_ignored_attribute(key))
             .map(|key| to_promql_label_name(key))
             .chain(STRUCTURAL_LABELS.map(ToString::to_string))
-            .collect())
+            .collect();
+        Ok(FoundList {
+            entries: names.into_iter().collect(),
+            ..attributes
+        })
     }
 
     /// The values one label has among the caller's metrics, their name aside.
@@ -210,48 +259,79 @@ impl<'a> Reader<'a> {
         &self,
         label: &str,
         window: ReadWindow,
-    ) -> Result<BTreeSet<String>, PromEvalError> {
+    ) -> Result<FoundList<String>, PromEvalError> {
         if is_label_of_ignored_attribute(label) {
-            return Ok(BTreeSet::new());
+            return Ok(FoundList {
+                entries: Vec::new(),
+                is_complete: true,
+            });
         }
+        // Where it is known which attributes make the label, the points without them are not read.
+        let keys = match keys_of_single_value(label) {
+            Some(keys) => keys,
+            None => {
+                let mut keys = self.attributes(window).await?.entries;
+                keys.retain(|key| to_promql_label_name(key) == label);
+                keys
+            }
+        };
+        let window = window.widened(Keep::Values);
         let source = self.source();
-        let values = |attributes: &str| {
-            let mut stmt = Statement::from_sql("SELECT DISTINCT ");
-            match single_value_of_label(label, attributes) {
-                Some(value) => {
-                    stmt.append(&value);
-                }
-                None => {
-                    stmt.push_sql("arrayJoin(mapValues(mapFilter((k, v) -> match(k, ");
-                    stmt.push_text_param(
-                        &keys_of_labels(std::iter::once(label)),
-                        ParamOptions::plain(),
-                    );
-                    stmt.push_sql(&format!("), {attributes})))"));
-                }
+        let append_value = |stmt: &mut Statement, attributes: &str| {
+            stmt.push_sql("SELECT DISTINCT ");
+            if let Some(value) = single_value_of_label(label, attributes) {
+                stmt.append(&value);
+            } else if keys.is_empty() {
+                stmt.push_sql("arrayJoin(mapValues(mapFilter((k, v) -> match(k, ");
+                let pattern = keys_of_labels(std::iter::once(label));
+                stmt.push_text_param(&pattern, ParamOptions::plain());
+                stmt.push_sql(&format!("), {attributes})))"));
+            } else {
+                stmt.append(&values_of_keys(&keys, attributes));
             }
             stmt.push_sql(" AS answer FROM ");
-            stmt
         };
-        // One of them may be empty: no value.
-        let order = format!(" ORDER BY answer LIMIT {}", METADATA_LIMIT + 1);
-        let mut points = values("attributes");
-        source.append_points(&mut points, window);
-        points.push_sql(&order);
-        let mut latest = values("latestAttributes");
-        source.append_latest_points(&mut latest, window, Measurements::AllBut(&[]));
-        latest.push_sql(&order);
-        self.answers_of_statements([points, latest]).await
+        let end = format!(" ORDER BY answer LIMIT {METADATA_LIMIT}");
+        let of_points = || {
+            let mut points = Statement::from_sql("SELECT DISTINCT answer FROM ");
+            window.append_newest_first(&mut points, SortedBy::MetricName, |points, part, _| {
+                append_value(points, "attributes");
+                source.append_points(points, part);
+                if !keys.is_empty() {
+                    points.push_sql(" AND ");
+                    points.append(&granules_with_any_attribute_key(&keys));
+                }
+            });
+            points.push_sql(" WHERE answer != ''");
+            points.push_sql(&end);
+            points
+        };
+        let of_measurements = || {
+            let mut latest = Statement::new();
+            append_value(&mut latest, "latestAttributes");
+            source.append_latest_points(&mut latest, window, Measurements::AllBut(&[]));
+            latest.push_sql(&end);
+            latest
+        };
+        let mut question = self.question("metric label values", window);
+        question["label"] = json!(label);
+        self.kept_answers(Keep::Values, &question, of_points, of_measurements)
+            .await
     }
 
     /// The names of the caller's metrics, one for each series: of those the catalogue lists for
     /// them, and of those with points in the window that it does not.
-    async fn metric_names(&self, window: ReadWindow) -> Result<BTreeSet<String>, PromEvalError> {
+    async fn metric_names(&self, window: ReadWindow) -> Result<FoundList<String>, PromEvalError> {
         let metrics = self.described_metrics(window).await?;
-        Ok(metrics
+        let names: BTreeSet<String> = metrics
+            .entries
             .iter()
             .flat_map(|metric| prometheus_series_names(&metric.stored, metric.named_point_type()))
-            .collect())
+            .collect();
+        Ok(FoundList {
+            entries: names.into_iter().collect(),
+            is_complete: metrics.is_complete,
+        })
     }
 
     /// The metrics the caller may see, with what is known of each: once for each type of point
@@ -259,7 +339,7 @@ impl<'a> Reader<'a> {
     async fn described_metrics(
         &self,
         window: ReadWindow,
-    ) -> Result<Vec<DescribedMetric>, PromEvalError> {
+    ) -> Result<FoundList<DescribedMetric>, PromEvalError> {
         let listed = listed_metrics(self.state, &self.caller, &self.project_id).await?;
         let stored = stored_metrics(self.state.into(), &self.project_id).await?;
         let held = held_metrics(&self.source(), window, &[]).await;
@@ -273,7 +353,11 @@ impl<'a> Reader<'a> {
             .iter()
             .map(|metric| (metric.name.as_str(), metric.description.as_str()))
             .collect();
-        let held_names: BTreeSet<&str> = held.iter().map(|metric| metric.name.as_str()).collect();
+        let held_names: BTreeSet<&str> = held
+            .entries
+            .iter()
+            .map(|metric| metric.name.as_str())
+            .collect();
         let described = |metric: &HeldMetric| {
             let name = metric.name.as_str();
             // Its unit is part of its name, whoever reads its points.
@@ -291,7 +375,7 @@ impl<'a> Reader<'a> {
                 point_type: metric.point_type.clone(),
             }
         };
-        let mut metrics: Vec<DescribedMetric> = held.iter().map(described).collect();
+        let mut metrics: Vec<DescribedMetric> = held.entries.iter().map(described).collect();
         metrics.extend(
             listed
                 .iter()
@@ -303,7 +387,10 @@ impl<'a> Reader<'a> {
                     point_type: None,
                 }),
         );
-        Ok(metrics)
+        Ok(FoundList {
+            entries: metrics,
+            is_complete: held.is_complete,
+        })
     }
 }
 
@@ -338,9 +425,17 @@ impl DescribedMetric {
     }
 }
 
-/// An answer in the API's shape, or its refusal.
-fn answered(answer: Result<Value, PromEvalError>) -> Response {
-    answer.map_or_else(prom_eval_error_response, prom_success)
+/// A list in the API's shape, told whether it is complete, or its refusal.
+fn answered(answer: Result<(Value, bool), PromEvalError>) -> Response {
+    answer.map_or_else(prom_eval_error_response, |(data, is_complete)| {
+        list_success(data, is_complete)
+    })
+}
+
+/// The first `limit` entries of a list, as [`answered`] takes them.
+fn first_of(list: FoundList<String>, limit: usize) -> (Value, bool) {
+    let entries: Vec<String> = list.entries.into_iter().take(limit).collect();
+    (json!(entries), list.is_complete)
 }
 
 /// `/series`: the label sets of the series `match[]` selects.
@@ -369,7 +464,7 @@ pub(super) async fn prom_series(
     let series = reader
         .answers(&asked, Reading::LabelSets, |labels| [labels])
         .await;
-    answered(series.map(|series| json!(series)))
+    answered(series.map(|series| (json!(series), true)))
 }
 
 /// `/labels`: the label names of the series `match[]` selects, or of every metric.
@@ -387,14 +482,15 @@ pub(super) async fn prom_labels(
     let names = async {
         let asked = Asked::of(&params)?;
         if !asked.selectors.is_empty() {
-            return reader
-                .answers(&asked, Reading::LabelNames, LabelMap::into_keys)
-                .await;
+            let names = reader.answers(&asked, Reading::LabelNames, LabelMap::into_keys);
+            return Ok((json!(names.await?), true));
         }
-        let names = reader.label_names(asked.window).await?;
-        Ok(names.into_iter().take(asked.limit).collect())
+        Ok(first_of(
+            reader.label_names(asked.window).await?,
+            asked.limit,
+        ))
     };
-    answered(names.await.map(|names| json!(names)))
+    answered(names.await)
 }
 
 /// `/label/{name}/values`: one label's values among the series `match[]` selects, or among every
@@ -415,20 +511,19 @@ pub(super) async fn prom_label_values(
     let values = async {
         let asked = Asked::of(&params)?;
         if !asked.selectors.is_empty() {
-            return reader
-                .answers(&asked, Reading::LabelValues(&label), |mut labels| {
-                    labels.remove(&label)
-                })
-                .await;
+            let values = reader.answers(&asked, Reading::LabelValues(&label), |mut labels| {
+                labels.remove(&label)
+            });
+            return Ok((json!(values.await?), true));
         }
         let values = if label == METRIC_NAME_LABEL {
             reader.metric_names(asked.window).await?
         } else {
             reader.label_values(&label, asked.window).await?
         };
-        Ok(values.into_iter().take(asked.limit).collect())
+        Ok(first_of(values, asked.limit))
     };
-    answered(values.await.map(|values| json!(values)))
+    answered(values.await)
 }
 
 /// `/metadata`: each metric's type, help and unit, under the name Prometheus gives the metric. A
@@ -451,8 +546,9 @@ pub(super) async fn prom_metadata(
             start_ms: now_ms - DEFAULT_WINDOW_MS,
             end_ms: now_ms,
         };
+        let metrics = reader.described_metrics(window).await?;
         let mut families: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-        for metric in reader.described_metrics(window).await? {
+        for metric in metrics.entries {
             let family = prometheus_family_name(&metric.stored, metric.named_point_type());
             if family.is_empty() || wanted.is_some_and(|wanted| *wanted != family) {
                 continue;
@@ -467,7 +563,8 @@ pub(super) async fn prom_metadata(
                 entries.push(entry);
             }
         }
-        Ok(families.into_iter().take(limit).collect::<BTreeMap<_, _>>())
+        let families: BTreeMap<_, _> = families.into_iter().take(limit).collect();
+        Ok((json!(families), metrics.is_complete))
     };
-    answered(metadata.await.map(|families| json!(families)))
+    answered(metadata.await)
 }

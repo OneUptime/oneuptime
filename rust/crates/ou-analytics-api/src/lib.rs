@@ -24,6 +24,7 @@ pub mod compatible_query_limit;
 pub mod created_row_retention;
 pub mod created_rows;
 pub mod hashed_address;
+mod kept_lists;
 pub mod llm_conversations;
 pub mod metric_baseline;
 pub(crate) mod network_traffic;
@@ -39,6 +40,7 @@ pub mod read_scope;
 pub mod reads;
 pub mod scope;
 pub mod session_replay;
+mod shared_reads;
 pub mod source_maps;
 pub mod telemetry_ai;
 pub mod telemetry_api;
@@ -52,6 +54,7 @@ use axum::middleware::{self, Next};
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::{Json, Router};
 use caller::CallerResolver;
+use kept_lists::KeptLists;
 use ou_db_ch::{
     ClickHouseClient, ClickHouseError, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS,
 };
@@ -143,6 +146,8 @@ pub struct AnalyticsApiState {
     session_replay_daily_byte_limit: u64,
     /// The metrics each project's catalogue lists, as PromQL's names are read by.
     stored_metrics: promql_loki::StoredMetricsCache,
+    /// The lists people choose from, kept in [`Self::cache`].
+    lists: KeptLists,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -180,6 +185,7 @@ impl AnalyticsApiState {
             is_billing_enabled,
             session_replay_daily_byte_limit,
             stored_metrics: promql_loki::StoredMetricsCache::default(),
+            lists: KeptLists::default(),
         }
     }
 
@@ -250,6 +256,7 @@ impl AnalyticsApiState {
 
     /// Replaces the cache backend (e.g. with a Valkey-backed `SnappedWindowCache`).
     pub fn with_cache(mut self, cache: SnappedWindowCache) -> Self {
+        self.lists = KeptLists::new(cache.clone());
         self.cache = cache;
         self
     }

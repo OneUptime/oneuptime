@@ -122,6 +122,8 @@ Cada consulta está acotada, para que un panel con muchos gráficos no pueda sob
 | Registros que lee una consulta de registros, cuando los filtros tras sus analizadores descartan algunos | 20 000 |
 | Registros que lee por sí misma una consulta de métricas, cuando ClickHouse no puede contarlos | 100 000 |
 | Series con las que responde una consulta de métricas | 500 |
+| Etiquetas o valores que puede contener una lista | 10 000 |
+| Registros con los que se forma una lista de etiquetas, valores o series, primero los más recientes | 10 000 000 o 2 GB |
 | Puntos en una serie de una consulta de rango | 11 000 |
 | Registros que devuelve una lectura | 64 MB |
 | Tiempo que puede tardar una lectura | 30 segundos |

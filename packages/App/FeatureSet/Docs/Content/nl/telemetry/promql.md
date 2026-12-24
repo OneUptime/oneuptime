@@ -145,6 +145,8 @@ Elke query is begrensd, zodat een dashboard met veel panelen OneUptime niet kan 
 | Punten in één reeks van een bereikquery | 11.000 |
 | Meetwaarden die één query mag lezen en vasthouden | 5.000.000 |
 | Metriekpunten die één selector mag lezen | 1.000.000 |
+| Metrieken, labels of waarden die één lijst kan bevatten | 10.000 |
+| Metriekpunten waaruit een lijst van labels of waarden wordt gemaakt, de nieuwste eerst | 10.000.000 of 2 GB |
 | Tijd die een leesactie mag duren | 30 seconden |
 | Tijd die het evalueren mag duren | 30 seconden |
 | Hoe ver een selector terugkijkt naar de laatste meetwaarde van een reeks | 5 minuten |

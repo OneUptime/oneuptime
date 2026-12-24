@@ -31,6 +31,7 @@ mod result_names;
 mod scope_and_cache;
 mod session_replay_access;
 mod telemetry_api;
+mod telemetry_lists;
 mod trace_metrics;
 mod wave4_turn2;
 mod wave4d_telemetry_and_exceptions;

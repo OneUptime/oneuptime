@@ -87,6 +87,30 @@ pub(in crate::promql_loki) fn single_value_of_label(
     )))
 }
 
+/// The attributes [`single_value_of_label`] reads, for a label it has a value of.
+pub(in crate::promql_loki) fn keys_of_single_value(label: &str) -> Option<Vec<String>> {
+    let keys = match label {
+        "job" => vec!["job", "resource.service.name", "resource.service.namespace"],
+        "instance" => vec!["instance", "resource.service.instance.id"],
+        _ if label.contains('_') => return None,
+        _ => vec![label],
+    };
+    Some(keys.into_iter().map(ToString::to_string).collect())
+}
+
+/// What a row holds under each of `keys`, a row for each. Empty where it has none.
+pub(in crate::promql_loki) fn values_of_keys(keys: &[String], attributes: &str) -> Statement {
+    let mut values = Statement::from_sql("arrayJoin([");
+    for (place, key) in keys.iter().enumerate() {
+        values.push_sql(if place > 0 { ", " } else { "" });
+        values.push_sql(&format!("{attributes}["));
+        values.push_text_param(key, ParamOptions::plain());
+        values.push_sql("]");
+    }
+    values.push_sql("])");
+    values
+}
+
 /// Adds `<function>((k, v) -> <v is not empty, passes, and is of the label>, keys, values)`.
 fn append_over_attributes(
     stmt: &mut Statement,

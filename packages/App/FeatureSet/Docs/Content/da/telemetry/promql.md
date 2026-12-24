@@ -145,6 +145,8 @@ Hver forespørgsel er afgrænset, så et dashboard med mange paneler ikke kan ov
 | Punkter i én serie i en intervalforespørgsel | 11.000 |
 | Målinger, én forespørgsel må læse og holde | 5.000.000 |
 | Metrikpunkter, én selektor må læse | 1.000.000 |
+| Metrikker, etiketter eller værdier, én liste kan have | 10.000 |
+| Metrikpunkter, en liste over etiketter eller værdier laves af, de nyeste først | 10.000.000 eller 2 GB |
 | Tid, en læsning må tage | 30 sekunder |
 | Tid, evalueringen må tage | 30 sekunder |
 | Hvor langt tilbage en selektor kigger efter en series seneste måling | 5 minutter |

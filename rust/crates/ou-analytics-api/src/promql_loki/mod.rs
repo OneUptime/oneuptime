@@ -45,15 +45,13 @@ pub(super) use crate::{
     attach_request_id, unexplained_failure, AnalyticsApiError, AnalyticsApiState,
 };
 pub(super) use axum::body::Bytes;
-pub(super) use axum::extract::{Path, Query as AxumQuery, RawQuery, State};
+pub(super) use axum::extract::{Query as AxumQuery, RawQuery, State};
 pub(super) use axum::http::{header, StatusCode};
 pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::routing::get;
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{Datelike, TimeZone, Timelike, Utc};
-pub(super) use ou_db_ch::{
-    parse_datetime_str, ClickHouseError, ParamOptions, QuerySettings, Statement,
-};
+pub(super) use ou_db_ch::{parse_datetime_str, ClickHouseError, ParamOptions, Statement};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use std::collections::{BTreeMap, BTreeSet};
 pub(super) use std::sync::Arc;

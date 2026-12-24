@@ -15,6 +15,20 @@ pub(super) fn prom_success(data: Value) -> Response {
         .into_response()
 }
 
+/// What a list says of itself where it may lack something.
+const NOT_ALL_LISTED: &str =
+    "This list may not be complete: it is made from the newest data in the time \
+     range, and a long list is cut. Shorten the time range, or add label matchers, to find the rest.";
+
+/// A list as both APIs answer it.
+pub(super) fn list_success(data: Value, is_complete: bool) -> Response {
+    let mut answer = json!({ "status": "success", "data": data });
+    if !is_complete {
+        answer["warnings"] = json!([NOT_ALL_LISTED]);
+    }
+    Json(answer).into_response()
+}
+
 pub(super) fn prom_error(status: StatusCode, error_type: &str, msg: &str) -> Response {
     (
         status,
