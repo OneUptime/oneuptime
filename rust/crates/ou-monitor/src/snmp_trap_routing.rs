@@ -288,36 +288,6 @@ pub async fn lookup_device_tiers_by_probe_and_source(
     Ok(classify_device_tiers(devices, &target).await)
 }
 
-/// Performs 3-tier lookup across all devices in `project_id` (fallback for project probes).
-pub async fn lookup_device_tiers_by_project_and_source(
-    pool: &PgPool,
-    project_id: Uuid,
-    source_ip: &str,
-) -> Result<DeviceTiers, sqlx::Error> {
-    let target = canonicalize_ip_or_host(source_ip);
-    if target.is_empty() {
-        return Ok(DeviceTiers::default());
-    }
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "hostname", "otherAddresses",
-                  "snmpV3ContextName", "snmpEngineId", "vendor", "sysObjectId", "sysDescr"
-           FROM "NetworkDevice"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND COALESCE("isArchived", FALSE) = FALSE"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await?;
-
-    let devices = rows
-        .iter()
-        .map(candidate_device_from_row)
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(classify_device_tiers(devices, &target).await)
-}
-
 async fn classify_device_tiers(devices: Vec<TrapCandidateDevice>, target_ip: &str) -> DeviceTiers {
     let mut tiers = DeviceTiers::default();
     let mut dns_candidates = Vec::new();
