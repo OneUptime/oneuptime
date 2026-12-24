@@ -330,8 +330,11 @@ fn crowdsec(held: Arc<Mutex<Vec<Value>>>) -> Arc<FakeApi> {
                 json!([])
             }
             ("DELETE", path) => {
-                let id = path.trim_start_matches("/v1/decisions/");
-                held.retain(|alert| alert["decisions"][0]["id"].to_string() != id);
+                let id = path
+                    .trim_start_matches("/v1/decisions/")
+                    .parse::<u64>()
+                    .ok();
+                held.retain(|alert| alert["decisions"][0]["id"].as_u64() != id);
                 json!({ "nbDeleted": "1" })
             }
             _ => json!([]),
