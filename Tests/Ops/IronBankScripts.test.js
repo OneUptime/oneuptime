@@ -322,7 +322,16 @@ describe("PinRelease.js", () => {
 
     test.each([
       ["App", ["/usr/local/bin/oneuptime"], "/usr/local/bin/oneuptime"],
-      ["Probe", ["/usr/local/bin/oneuptime", "--role", "probe"], "probe"],
+      [
+        "Probe",
+        [
+          "/usr/local/bin/oneuptime-network-rights",
+          "/usr/local/bin/oneuptime",
+          "--role",
+          "probe",
+        ],
+        "probe",
+      ],
       [
         "Runner",
         ["/usr/bin/tini", "--", "/usr/local/bin/oneuptime-runner"],

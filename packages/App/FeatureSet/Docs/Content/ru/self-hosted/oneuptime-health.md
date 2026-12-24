@@ -817,19 +817,21 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 Зонд не может отправлять нативные ICMP-пинги, поэтому мониторы Ping переключаются на запасной способ или завершаются ошибкой. Зонду нужна привилегия `NET_RAW` или `net.ipv4.ping_group_range`, в который входит его пользователь.
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-Зонды OneUptime `probe-1` и `probe-2` получают `NET_RAW`. Для зонда, который вы запускаете сами, добавьте `--cap-add NET_RAW` к его `docker run` или `cap_add: [NET_RAW]` к его сервису Compose.
+Зонды OneUptime `probe-1` и `probe-2` получают `NET_RAW`. Если в замечании названо `no-new-privileges`, ваши файлы Compose старше образа зонда: выполните `npm run update`, и оба будут одного выпуска. Для зонда, который вы запускаете сами, добавьте `--cap-add NET_RAW` к его `docker run` или `cap_add: [NET_RAW]` к его сервису Compose.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Чарт даёт своим зондам `NET_RAW`. Уровень Pod Security admission или политика, которые её отбрасывают, не дают пингам работать: разрешите её для подов зонда или задайте sysctl `net.ipv4.ping_group_range` равным `0 2147483647` в их контексте безопасности пода.
+Чарт даёт своим зондам `NET_RAW` и задаёт для их подов sysctl `net.ipv4.ping_group_range` равным `0 2147483647`, поэтому они пингуют и там, где политика отбирает эту привилегию. Если зонд всё равно не может пинговать, добавьте этот sysctl в `probes.<name>.podSecurityContext.sysctls` в значениях Helm: заданный там список заменяет список чарта.
 :::
 
 ### Синтетический браузер зонда

@@ -21,7 +21,9 @@
 #            write to.
 #   Probe    the Rust `oneuptime` binary, `oneuptime-healthcheck`, and the
 #            network tools (`ping`, `traceroute`, `dig`) run, it runs as
-#            nonroot (65532), and `oneuptime-open-port` may open port 162.
+#            nonroot (65532), `oneuptime-network-rights` starts it with the
+#            rights to ping and to open port 162, and no program has the
+#            setuid or setgid bit.
 #
 # Usage:
 #   bash Scripts/IronBank/smoke_test.sh <App|Ingress|Runner|Probe> <image>
@@ -63,7 +65,9 @@ Runner)
 Probe)
 	run /usr/local/bin/oneuptime --version
 	run sh -c 'test -x /usr/local/bin/oneuptime-healthcheck && ping -V && traceroute --version && dig -v'
-	run sh -c 'getcap /usr/local/bin/oneuptime-open-port | grep -F cap_net_bind_service=ep'
+	run /usr/local/bin/oneuptime-network-rights sh -c 'ping -c 1 127.0.0.1 && fping 127.0.0.1'
+	run sh -c 'getcap /usr/local/bin/oneuptime-network-rights | grep -F cap_net_bind_service,cap_net_raw=p'
+	run sh -c 'test -z "$(find / -xdev -type f -perm /6000 2>/dev/null)"'
 	run sh -c 'test "$(id -u)" = 65532 && echo "runs as nonroot (65532)"'
 	;;
 *)

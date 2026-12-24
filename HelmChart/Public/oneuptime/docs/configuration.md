@@ -1086,11 +1086,9 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.dnsConfig`                          | Per-probe [`dnsConfig`](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config) override. Unset by default — the probe inherits the chart-wide `dnsConfig` (see below). A per-probe value fully replaces the chart-wide default (not merged). | `nil` (inherits chart-wide) |
 | `probes.<key>.dnsPolicy`                          | Per-probe `dnsPolicy` override. Unset by default — inherits the chart-wide `dnsPolicy`. | `nil` (inherits chart-wide) |
 
-Synthetic executions always run in short-lived processes and browser workers.
-The image's default root Probe supervisor additionally assigns each execution a
-unique, low-privilege UID. An explicit non-root Probe override remains supported,
-but workers then share the Probe UID and lose that extra UID boundary;
-`platform.preset` runs the Probe that way (see [Pod Security](#pod-security)). The stock
+Synthetic executions always run in short-lived processes and browser workers, in
+a container of their own beside the probe's. That container runs as user `65532`
+without any capability, so the workers share one user. The stock
 `RuntimeDefault` seccomp profile keeps the chart portable but blocks the
 user-namespace calls both browsers' additional OS sandbox layer requires:
 Chromium's sandbox must then stay disabled, and Firefox falls back to its
@@ -1189,7 +1187,7 @@ On a cluster that enforces Pod Security, set `platform.preset` (see
 | `platform.preset`          | `restricted`, `openshift` or `gke-autopilot`: runs every pod under Pod Security `restricted`, OpenShift's `restricted-v2` SCC or GKE Autopilot. Empty runs the pods as before. | `""` |
 | `podSecurityContext`       | Pod security context.      | `{}`    |
 | `containerSecurityContext` | Container security context.| `{}`    |
-| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides. Keeps the root supervisor able to drop worker UIDs while applying `allowPrivilegeEscalation: false`, reduced capabilities, and `RuntimeDefault` seccomp. Not used under `platform.preset`. | see `values.yaml` |
+| `probeContainerSecurityContext` | Probe-only container security defaults, merged beneath chart-wide and per-probe overrides: `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp and a few capabilities. The probe runs as its image's user, `65532`, and uses two of them: `NET_RAW` to ping and to capture packets, and `NET_BIND_SERVICE` for receivers on ports below 1024. Not used under `platform.preset`. | see `values.yaml` |
 | `probes.<key>.serviceAccountName` | The service account a probe's pods run as. Empty: the namespace's default. | `""` |
 | `nodeSelector`             | Node selector.             | `{}`    |
 | `tolerations`              | Tolerations.               | `[]`    |
@@ -1253,12 +1251,14 @@ of your own.
 
 What changes under a preset:
 
-- **The probe** runs as user `65532`, without the capabilities its root
-  supervisor adds (`probeContainerSecurityContext` is not used). Its synthetic
-  workers then share its user, and ping uses unprivileged ICMP sockets, which
-  the pod's `net.ipv4.ping_group_range` sysctl opens to it (a safe sysctl, which
-  every level allows). Where ICMP still fails, the Admin Dashboard's
-  OneUptime Health shows that the probe cannot ping.
+- **The probe** runs without any capability (`probeContainerSecurityContext` is
+  not used). It still pings, and still opens ports below 1024: two sysctls of its
+  pod, `net.ipv4.ping_group_range` and `net.ipv4.ip_unprivileged_port_start`, let
+  its user do both. They are safe sysctls, which every level allows, the second
+  one from Kubernetes 1.24. The probe cannot capture packets, and network
+  discovery starts one `ping` for each address, which costs it more CPU. Where
+  ICMP still fails, the Admin Dashboard's OneUptime Health shows that the probe
+  cannot ping.
 - **The global Runner** runs each step as the Runner's own user: switching users
   needs the `SETUID` and `SETGID` capabilities. The Runner's log says so.
 - **ClamAV** starts with its image's entrypoint for a user other than root,
@@ -1311,10 +1311,10 @@ cloudnative-pg:
     runAsGroup: null
 ```
 
-**Keeping the probe's root supervisor on OpenShift.** The root supervisor gives
-each synthetic execution a user of its own. To keep it under
-`platform.preset: openshift`, give the probe a service account with an SCC that
-allows root and those capabilities, and nothing else:
+**Giving the probe its capabilities on OpenShift.** Under
+`platform.preset: openshift` the probe pings without them. To let it capture
+packets and scan large networks with less CPU as well, give it a service account
+with an SCC that allows its user and its two capabilities, and nothing else:
 
 ```yaml
 apiVersion: security.openshift.io/v1
@@ -1330,9 +1330,10 @@ allowHostPID: false
 allowHostPorts: false
 readOnlyRootFilesystem: false
 requiredDropCapabilities: ["ALL"]
-allowedCapabilities: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+allowedCapabilities: ["NET_BIND_SERVICE", "NET_RAW"]
 runAsUser:
-  type: RunAsAny
+  type: MustRunAs
+  uid: 65532
 seLinuxContext:
   type: MustRunAs
 fsGroup:
@@ -1356,11 +1357,10 @@ probes:
   one:
     serviceAccountName: oneuptime-probe
     podSecurityContext:
-      runAsNonRoot: false
-      runAsUser: 0
+      runAsUser: 65532
     containerSecurityContext:
       capabilities:
-        add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+        add: ["NET_BIND_SERVICE", "NET_RAW"]
 ```
 
 ### Spreading replicas across nodes

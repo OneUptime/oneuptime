@@ -39,6 +39,9 @@ pub fn get_icmp_batch_interval_ms(icmp_concurrency: usize) -> u64 {
 
 /// Pings a batch of addresses using a single `fping` process (`DiscoveryPing.probeMany` parity).
 /// Returns `Ok(None)` if `fping` is not installed (`NotFound`).
+///
+/// A system may let fping send its pings and keep the answers from it, and fping then ends as if
+/// nobody were there. So where nobody answers, it has to hear this machine itself.
 pub async fn probe_hosts_fping(
     hosts: &[String],
     interval_ms: u64,
@@ -47,6 +50,25 @@ pub async fn probe_hosts_fping(
     if hosts.is_empty() {
         return Ok(Some(HashSet::new()));
     }
+    let answered = run_fping(hosts, interval_ms, fping_bin).await?;
+    if answered.as_ref().is_some_and(HashSet::is_empty) {
+        let itself = [Ipv4Addr::LOCALHOST.to_string()];
+        let heard = run_fping(&itself, interval_ms, fping_bin).await?;
+        if heard.is_some_and(|heard| heard.is_empty()) {
+            return Err(
+                "fping hears nobody, not even this probe itself, so its answers were not used."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(answered)
+}
+
+async fn run_fping(
+    hosts: &[String],
+    interval_ms: u64,
+    fping_bin: &str,
+) -> Result<Option<HashSet<String>>, String> {
     let asked: HashSet<&str> = hosts.iter().map(String::as_str).collect();
     let interval = interval_ms.max(1);
     let sending_ms = (hosts.len() as u64)
