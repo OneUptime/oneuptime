@@ -1,6 +1,9 @@
 //! Telemetry logs query, export, histogram, facet, and preview handlers.
 
 use super::*;
+use ou_ai::insight_scan::log_pattern::{
+    clamp_pattern, push_pattern_equality, push_pattern_expression,
+};
 
 // ============================================================================
 // Logs Endpoints
@@ -354,116 +357,6 @@ pub(super) async fn logs_analytics(
     }
 }
 
-/// Ordered normalization rules for Logs Insights error pattern clustering
-/// (`Common/Utils/Telemetry/LogErrorPattern.ts:LOG_ERROR_PATTERN_RULES`).
-/// Order is load-bearing: timestamps before numbers, URLs before emails/IPs,
-/// 16+ char hex tokens before numbers, numbers before whitespace collapse.
-pub(super) const LOG_ERROR_PATTERN_RULES: &[(&str, &str)] = &[
-    (
-        r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?",
-        "<timestamp>",
-    ),
-    (
-        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-        "<uuid>",
-    ),
-    (r#"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+"#, "<url>"),
-    (r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<email>"),
-    (r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}", "<ip>"),
-    (r"\b[0-9a-fA-F]{16,}\b", "<hex>"),
-    (r"\d+(\.\d+)?", "<num>"),
-    (r"\s+", " "),
-];
-
-/// Maximum Unicode code-point length of a normalized error pattern (`LogErrorPattern.ts`).
-pub(super) const LOG_ERROR_PATTERN_MAX_LENGTH: usize = 300;
-const LOG_ERROR_PATTERN_PREFILTER_RUN_LIMIT: usize = 8;
-const LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH: usize = 3;
-
-/// Appends the parameterized ClickHouse error-pattern clustering expression
-/// (`LogErrorPatternSql.ts:buildLogErrorPatternExpression`):
-/// `trimBoth(substringUTF8(trimBoth(replaceRegexpAll(...ifNull(body, '')...)), 1, 300))`.
-pub(super) fn append_log_error_pattern_expr(stmt: &mut Statement) {
-    stmt.push_sql("trimBoth(substringUTF8(trimBoth(");
-    for _ in LOG_ERROR_PATTERN_RULES {
-        stmt.push_sql("replaceRegexpAll(");
-    }
-    stmt.push_sql("ifNull(body, '')");
-    for &(pattern, replacement) in LOG_ERROR_PATTERN_RULES {
-        stmt.push_sql(", ");
-        stmt.push_text_param(pattern, ParamOptions::plain());
-        stmt.push_sql(", ");
-        stmt.push_text_param(replacement, ParamOptions::plain());
-        stmt.push_sql(")");
-    }
-    stmt.push_sql(&format!("), 1, {LOG_ERROR_PATTERN_MAX_LENGTH}))"));
-}
-
-/// Clamps a caller-supplied error pattern to `LOG_ERROR_PATTERN_MAX_LENGTH` Unicode code points.
-pub(super) fn clamp_log_error_pattern(pattern: &str) -> String {
-    pattern.chars().take(LOG_ERROR_PATTERN_MAX_LENGTH).collect()
-}
-
-/// Extracts literal runs between `<placeholder>` tokens and whitespace that every raw body
-/// matching `pattern` must contain verbatim (`LogErrorPattern.ts:getErrorPatternLiteralRuns`, #12267).
-pub(super) fn extract_error_pattern_literal_runs(pattern: &str) -> Vec<String> {
-    if pattern.is_empty() {
-        return Vec::new();
-    }
-    let bytes = pattern.as_bytes();
-    let mut segments: Vec<&str> = Vec::new();
-    let mut seg_start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_lowercase() {
-                j += 1;
-            }
-            if j > i + 1 && j < bytes.len() && bytes[j] == b'>' {
-                segments.push(&pattern[seg_start..i]);
-                i = j + 1;
-                seg_start = i;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    segments.push(&pattern[seg_start..]);
-
-    let mut runs: Vec<String> = Vec::new();
-    for segment in segments {
-        for token in segment.split_whitespace() {
-            if !token.is_empty() {
-                runs.push(token.to_string());
-            }
-        }
-    }
-    // A pattern at max length may have been truncated mid-placeholder (`... <timest`); drop tail run.
-    if pattern.encode_utf16().count() >= LOG_ERROR_PATTERN_MAX_LENGTH {
-        runs.pop();
-    }
-    let mut seen: HashSet<String> = HashSet::new();
-    runs.retain(|r| seen.insert(r.clone()));
-    runs.sort_by_key(|a| std::cmp::Reverse(a.chars().count()));
-    runs
-}
-
-/// Appends `AND position(assumeNotNull(body), {run}) > 0` prefilters before regex normalization
-/// so ClickHouse skips normalizing non-matching rows (`LogErrorPatternSql.ts`, #12267).
-pub(super) fn append_log_error_pattern_prefilter(stmt: &mut Statement, clamped_pattern: &str) {
-    let runs: Vec<String> = extract_error_pattern_literal_runs(clamped_pattern)
-        .into_iter()
-        .filter(|run| run.chars().count() >= LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH)
-        .take(LOG_ERROR_PATTERN_PREFILTER_RUN_LIMIT)
-        .collect();
-    for run in runs {
-        stmt.push_sql(" AND position(assumeNotNull(body), ");
-        stmt.push_text_param(&run, ParamOptions::plain());
-        stmt.push_sql(") > 0");
-    }
-}
-
 fn append_default_error_severity_filter(stmt: &mut Statement, body: &Map<String, Value>) {
     let has_explicit_sev =
         extract_opt_string_vec(body, "severityTexts").is_some_and(|v| !v.is_empty());
@@ -488,7 +381,7 @@ pub(super) async fn logs_error_patterns(
         .clamp(1, 200);
 
     let mut stmt = Statement::from_sql("SELECT ");
-    append_log_error_pattern_expr(&mut stmt);
+    push_pattern_expression(&mut stmt);
     stmt.push_sql(
         " AS pattern, \
          argMax(ifNull(body, ''), time) AS sampleBody, \
@@ -551,7 +444,7 @@ pub(super) async fn logs_error_pattern_correlation(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AnalyticsApiError::BadData("pattern is required".into()))?
         .to_string();
-    let pattern = clamp_log_error_pattern(&raw_pattern);
+    let pattern = clamp_pattern(&raw_pattern);
     let bucket_mins = compute_bucket_minutes(
         req.start,
         req.end,
@@ -575,11 +468,7 @@ pub(super) async fn logs_error_pattern_correlation(
 
     let append_pattern_where = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
         append_error_scope(stmt)?;
-        append_log_error_pattern_prefilter(stmt, &pattern);
-        stmt.push_sql(" AND ");
-        append_log_error_pattern_expr(stmt);
-        stmt.push_sql(" = ");
-        stmt.push_text_param(&pattern, ParamOptions::plain());
+        push_pattern_equality(stmt, &pattern);
         Ok(())
     };
 
@@ -637,7 +526,7 @@ pub(super) async fn logs_error_pattern_correlation(
     // 6. Co-occurring patterns restricted to the exact time buckets where the target pattern fired
     // (`LogAggregationService.ts:buildErrorPatternCoOccurrenceStatement`, GLOBAL IN for distributed safety).
     let mut co_stmt = Statement::from_sql("SELECT ");
-    append_log_error_pattern_expr(&mut co_stmt);
+    push_pattern_expression(&mut co_stmt);
     co_stmt.push_sql(
         " AS pattern, argMax(ifNull(body, ''), time) AS sampleBody, count() AS count FROM ",
     );
@@ -645,7 +534,7 @@ pub(super) async fn logs_error_pattern_correlation(
     co_stmt.push_sql(".LogItemV3");
     append_error_scope(&mut co_stmt)?;
     co_stmt.push_sql(" AND ");
-    append_log_error_pattern_expr(&mut co_stmt);
+    push_pattern_expression(&mut co_stmt);
     co_stmt.push_sql(" != ");
     co_stmt.push_text_param(&pattern, ParamOptions::plain());
     co_stmt.push_sql(&format!(

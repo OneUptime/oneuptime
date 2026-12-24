@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::correlator::hash_hex_64;
 use super::exception_text::sanitize_exception_message;
 use super::lane_look::LaneLook;
 use super::log_insight::{
@@ -981,6 +982,30 @@ impl ClickHouseLogReads<'_> {
             .map_err(|error| error.to_string())
     }
 
+    /// The rows of a read that puts a service's lines through the pattern rules, asked under a
+    /// name of its own: while ClickHouse still works on what the last scan asked, it is not asked
+    /// again. `question` tells the reads of one scan apart.
+    async fn pattern_rows(
+        &self,
+        statement: &Statement,
+        question: &str,
+        project_id: Uuid,
+        service_id: &str,
+    ) -> Result<Vec<Value>, String> {
+        let database = self.clickhouse.database();
+        self.clickhouse
+            .query_statement_json_values_unless_running(
+                statement,
+                &log_insight_settings(),
+                &format!("{database}-log-insight-{question}-{project_id}-{service_id}"),
+            )
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                "the last scan's read is still running, so it was not started again".to_string()
+            })
+    }
+
     /// The rows of a grouped pattern read, as the gates read them.
     fn patterns_of(rows: &[Value]) -> Vec<TopErrorPattern> {
         rows.iter()
@@ -1082,7 +1107,10 @@ impl LogReads for ClickHouseLogReads<'_> {
         statement
             .push_sql(" GROUP BY pattern HAVING pattern != '' ORDER BY cnt DESC LIMIT ")
             .push_param(ChParamType::UInt64, limit.max(1).to_string());
-        Ok(Self::patterns_of(&self.rows(&statement).await?))
+        let rows = self
+            .pattern_rows(&statement, "errors", project_id, service_id)
+            .await?;
+        Ok(Self::patterns_of(&rows))
     }
 
     async fn error_pattern_code_locations(
@@ -1111,8 +1139,9 @@ impl LogReads for ClickHouseLogReads<'_> {
                 ") GROUP BY filePath, functionName, lineNumber HAVING filePath != '' ORDER BY cnt DESC LIMIT ",
             )
             .push_param(ChParamType::UInt64, CODE_LOCATION_LIMIT.to_string());
+        let question = format!("places-{}", hash_hex_64(pattern));
         Ok(self
-            .rows(&statement)
+            .pattern_rows(&statement, &question, project_id, service_id)
             .await?
             .iter()
             .map(|row| ErrorPatternCodeLocation {
@@ -1244,7 +1273,9 @@ impl LogReads for ClickHouseLogReads<'_> {
                 ChParamType::UInt64,
                 LOG_INSIGHT_NOISY_PATTERN_ROWS.to_string(),
             );
-        let rows = self.rows(&statement).await?;
+        let rows = self
+            .pattern_rows(&statement, "noise", project_id, service_id)
+            .await?;
         let sampled_log_count = rows
             .iter()
             .map(|row| number(row, "sampled"))
