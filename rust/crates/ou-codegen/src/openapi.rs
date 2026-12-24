@@ -7,8 +7,8 @@ use flate2::read::GzDecoder;
 use flate2::{Compression, GzBuilder};
 use ou_db_pg::{effective_column_permissions, effective_relation_permissions, DatabaseRequestType};
 use ou_schema_ir::{
-    is_api_excluded_permissions, ChColumnDescriptor, PgColumnDescriptor, PgRelationDescriptor,
-    PgTableDescriptor,
+    api_singular_name, is_api_excluded_permissions, ChColumnDescriptor, PgColumnDescriptor,
+    PgRelationDescriptor, PgTableDescriptor,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -232,67 +232,6 @@ fn gunzip(gzip: &[u8]) -> Result<Vec<u8>, OpenApiError> {
     Ok(raw)
 }
 
-/// Preserved `ModelApiName` singular names for models renamed on screen (`packages/Common/Utils/ModelApiName.ts`),
-/// keyed by exact PostgreSQL `table_name`.
-///
-/// The OpenAPI spec tags every model with its kept API singular name so Terraform resources,
-/// CLI commands, and relations remain stable when screen labels change (`#6817`, `#7474`).
-const API_SINGULAR_NAMES: &[(&str, &str)] = &[
-    ("DockerSwarmCluster", "DockerSwarm Cluster"),
-    (
-        "DockerSwarmClusterLabelRule",
-        "DockerSwarm Cluster Label Rule",
-    ),
-    (
-        "DockerSwarmClusterOwnerRule",
-        "DockerSwarm Cluster Owner Rule",
-    ),
-    (
-        "DockerSwarmClusterOwnerTeam",
-        "DockerSwarm Cluster Team Owner",
-    ),
-    (
-        "DockerSwarmClusterOwnerUser",
-        "DockerSwarm Cluster User Owner",
-    ),
-    (
-        "OnCallDutyPolicyEscalationRuleSchedule",
-        "Schedule's On-Call Duty Escalation Rule",
-    ),
-    (
-        "OnCallDutyPolicyEscalationRuleTeam",
-        "Team On-Call Duty Escalation Rule",
-    ),
-    (
-        "OnCallDutyPolicyEscalationRuleUser",
-        "User's On-Call Duty Escalation Rule",
-    ),
-    ("OnCallDutyPolicyExecutionLog", "On-Call Duty Execution Log"),
-    (
-        "OnCallDutyPolicyExecutionLogTimeline",
-        "On-Call Duty Execution Log Timeline",
-    ),
-    ("OnCallDutyPolicyFeed", "On Call Duty Policy Feed"),
-    ("OnCallDutyPolicyOwnerTeam", "OnCallDutyPolicy Team Owner"),
-    ("OnCallDutyPolicyOwnerUser", "OnCallDutyPolicy User Owner"),
-    ("OnCallDutyPolicySchedule", "On-Call Policy Schedule"),
-    ("OnCallDutyPolicyTimeLog", "On Call Time Log"),
-    ("ScheduledMaintenance", "Scheduled Maintenance Event"),
-    (
-        "ScheduledMaintenanceInternalNote",
-        "Scheduled Event Internal Note",
-    ),
-    (
-        "ScheduledMaintenancePublicNote",
-        "Scheduled Event Public Note",
-    ),
-    ("TelemetryIngestionKey", "Telemetry Ingestion Key"),
-    (
-        "TelemetryIngestionKeyRefusal",
-        "Telemetry Ingestion Key Refusal",
-    ),
-];
-
 /// Built-in enum values for `TableColumnType::CustomFieldType` (`ModelSchema.ts`).
 const CUSTOM_FIELD_TYPE_VALUES: &[&str] = &[
     "Text",
@@ -363,18 +302,6 @@ const WORKFLOW_STATUS_VALUES: &[&str] = &[
     "Workflow Count Exceeded",
     "Not Scheduled",
 ];
-
-/// Returns the kept API singular name for a PostgreSQL table, matching `ModelApiName.getApiSingularName`.
-pub fn api_singular_name(table_name: &'static str, singular_name: &'static str) -> &'static str {
-    if let Some((_, api_name)) = API_SINGULAR_NAMES.iter().find(|(t, _)| *t == table_name) {
-        return api_name;
-    }
-    if !singular_name.is_empty() {
-        singular_name
-    } else {
-        table_name
-    }
-}
 
 fn is_written_only_by_oneuptime(col: &PgColumnDescriptor) -> bool {
     col.computed || col.server_owned == Some("always")
@@ -513,9 +440,7 @@ fn is_relation_open_to(
 }
 
 fn relation_tag_for_table(target_table: &'static str) -> &'static str {
-    ou_schema_ir::find_pg_table(target_table).map_or(target_table, |t| {
-        api_singular_name(t.table_name, t.singular_name)
-    })
+    ou_schema_ir::find_pg_table(target_table).map_or(target_table, api_singular_name)
 }
 
 fn schema_type(

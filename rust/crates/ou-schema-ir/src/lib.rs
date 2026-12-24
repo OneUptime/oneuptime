@@ -3,6 +3,7 @@
 
 mod answer_envelope;
 pub mod api_categories;
+mod api_names;
 pub mod document;
 pub mod validate;
 
@@ -11,6 +12,7 @@ pub use api_categories::{
     api_resource_category, is_valid_openapi_spec_group, table_matches_openapi_groups,
     API_RESOURCE_CATEGORY_ORDER, CORE_OPENAPI_TABLES, OPENAPI_SPEC_GROUPS,
 };
+pub use api_names::{api_plural_name, api_singular_name};
 
 pub use document::{
     OrderedJsonObject, SchemaIrChColumn, SchemaIrChModel, SchemaIrColumnAccessControl,
