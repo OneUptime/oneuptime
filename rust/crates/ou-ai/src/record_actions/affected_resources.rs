@@ -154,6 +154,12 @@ fn resource_of_page(page: Option<&PageContext>) -> Option<Named> {
     Some(Named { kind, id })
 }
 
+/// The resource an incident or alert declared on `page` is linked to, when it has one: its kind,
+/// as a call names it, and its id.
+pub(crate) fn resource_declared_on(page: &PageContext) -> Option<(&'static str, Uuid)> {
+    resource_of_page(Some(page)).map(|named| (named.kind.name, named.id))
+}
+
 /// What a call asks to link, and what of it could not be read. `None` when the call leaves the
 /// argument out; an empty list links nothing.
 fn read_argument(value: Option<&Value>) -> Option<(Vec<Named>, Vec<String>)> {
