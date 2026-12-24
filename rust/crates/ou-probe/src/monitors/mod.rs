@@ -244,6 +244,18 @@ impl MonitorExecutor {
         self.browser_runner.sync_runner_concurrency().await
     }
 
+    /// Asks the browser runner how many runs it makes at once, and one that does not answer again
+    /// every `interval`: until it does the probe takes no synthetic monitors. Runs until dropped.
+    pub async fn watch_browser_runner(&self, interval: Duration) {
+        let _ = self.sync_browser_runner_concurrency().await;
+        loop {
+            tokio::time::sleep(interval).await;
+            if !self.playwright_status().0 {
+                let _ = self.sync_browser_runner_concurrency().await;
+            }
+        }
+    }
+
     /// Overrides the synthetic retry delay (used by tests for fast retry verification).
     #[cfg(test)]
     pub(crate) fn with_synthetic_retry_delay(mut self, delay: Duration) -> Self {
