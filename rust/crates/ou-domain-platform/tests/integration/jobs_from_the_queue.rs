@@ -2,7 +2,7 @@
 //! holds of it. An executor that looks for its work in the wrong place does nothing and fails
 //! nothing, so nobody hears of it (#17444).
 
-use crate::common::stored_jobs::StoredJobs;
+use crate::common::stored_jobs::{Ended, StoredJobs};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
@@ -61,7 +61,7 @@ async fn server() -> TestResult<Option<Server>> {
         return Ok(None);
     };
     let found: Option<(TestClickHouseDatabase, ClickHouseClient)> =
-        ou_db_ch::testing::fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?;
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SecurityEventItemV1", "SpanItemV3"]).await?;
     let Some((clickhouse, ch)) = found else {
         return Ok(None);
     };
@@ -272,9 +272,9 @@ impl ProjectLlm for NoAi {
     }
 }
 
-/// A job that ends the same with what the queue holds of it and without never read it. A new
-/// one-off job of the crate is missing in `queue_one_of_each`, and fails this test, until it is
-/// queued there.
+/// A job that fails, or ends the same with what the queue holds of it and without, did not read
+/// it. A new one-off job of the crate is missing in `queue_one_of_each`, and fails this test,
+/// until it is queued there.
 #[tokio::test]
 async fn every_job_does_its_work_from_what_the_queue_holds_of_it() -> TestResult {
     let server = ou_testkit::or_skip!(server().await?);
@@ -302,14 +302,14 @@ async fn every_job_does_its_work_from_what_the_queue_holds_of_it() -> TestResult
         let mut emptied = entry.clone();
         emptied["data"] = json!({});
         let without = worker.run_alone(&emptied).await?;
-        println!("{} | {with:?} | {without:?}", entry["jobName"]);
-        if with.is_empty() || with.iter().any(|end| without.contains(end)) {
+        let did_its_work = |end: &Ended| end.is_ok() && !without.contains(end);
+        if with.is_empty() || !with.iter().all(did_its_work) {
             idle.push((entry, with));
         }
     }
     assert!(
         idle.is_empty(),
-        "these do not read what the queue holds of them: {idle:#?}"
+        "these did not do what the queue holds of them: {idle:#?}"
     );
     Ok(())
 }
