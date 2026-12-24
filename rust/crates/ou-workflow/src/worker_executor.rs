@@ -21,38 +21,27 @@ use crate::run_queue::WORKFLOW_RUN_JOB_NAME;
 use crate::scheduler::{
     truncate_to_minute, WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
 };
-use crate::types::{
-    ExecuteWorkflowRequest, ResumeState, WorkflowError, WorkflowRunAs, DEFAULT_WORKFLOW_TIMEOUT_MS,
-};
+use crate::types::{ExecuteWorkflowRequest, ResumeState, WorkflowError, WorkflowRunAs};
 
 /// Executes queued `Workflow:Run` jobs from `ou_workers::WorkerRuntime` using [`WorkflowEngine`].
 #[derive(Clone)]
 pub struct WorkflowJobExecutor {
     engine: Arc<WorkflowEngine>,
-    timeout_ms: u64,
 }
 
 impl fmt::Debug for WorkflowJobExecutor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WorkflowJobExecutor")
-            .field("timeout_ms", &self.timeout_ms)
+            .field("timeout_ms", &self.engine.config.workflow_timeout_ms)
             .finish()
     }
 }
 
 impl WorkflowJobExecutor {
-    /// Creates a `WorkflowJobExecutor` backed by `engine` with the default 2-minute timeout.
+    /// Creates a `WorkflowJobExecutor` backed by `engine`, whose settings say how long a run may
+    /// take.
     pub fn new(engine: Arc<WorkflowEngine>) -> Self {
-        Self {
-            engine,
-            timeout_ms: DEFAULT_WORKFLOW_TIMEOUT_MS,
-        }
-    }
-
-    /// Overrides how long a run may take.
-    pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
-        self.timeout_ms = timeout_ms;
-        self
+        Self { engine }
     }
 
     /// Registers this executor on `runtime` for:
@@ -63,10 +52,12 @@ impl WorkflowJobExecutor {
     ///   job on [`QueueName::Workflow`] that evaluates and enqueues due scheduled workflows
     ///   (`#14457` Finding 2)
     ///
-    /// Also marks [`QueueName::Workflow`] as worked. What a run waits for memory is not counted
-    /// as its time, so its job may take that much longer.
+    /// Also marks [`QueueName::Workflow`] as worked. The engine ends a run whose time is up and
+    /// saves its log, so its job may take as long as the engine lets it, and as long as it may
+    /// wait for memory, which is not counted as its time.
     pub fn register_on(self: &Arc<Self>, runtime: &WorkerRuntime) {
-        let job_timeout_ms = self.timeout_ms.saturating_add(LONGEST_WAIT_MS);
+        let run_ms = self.engine.config.workflow_timeout_ms;
+        let job_timeout_ms = run_ms.saturating_add(LONGEST_WAIT_MS);
         runtime.dictionary().register_handler(
             WORKFLOW_RUN_JOB_NAME,
             Some(job_timeout_ms),
@@ -79,7 +70,6 @@ impl WorkflowJobExecutor {
         );
         let timeout_handler: Arc<dyn WorkerJobHandler> = Arc::new(WorkflowTimeoutJobsHandler {
             engine: Arc::clone(&self.engine),
-            workflow_timeout_ms: self.timeout_ms,
         });
         runtime.dictionary().register_handler(
             WORKFLOW_TIMEOUT_JOB_NAME,
@@ -340,7 +330,6 @@ impl DomainJobExecutor for WorkflowJobExecutor {
 #[derive(Debug)]
 struct WorkflowTimeoutJobsHandler {
     engine: Arc<WorkflowEngine>,
-    workflow_timeout_ms: u64,
 }
 
 #[async_trait]
@@ -352,7 +341,7 @@ impl WorkerJobHandler for WorkflowTimeoutJobsHandler {
             ));
         }
         let sweeper = TimeoutJobsSweeper {
-            workflow_timeout_ms: self.workflow_timeout_ms,
+            workflow_timeout_ms: self.engine.config.workflow_timeout_ms,
             ..TimeoutJobsSweeper::default()
         };
         let report = sweeper
