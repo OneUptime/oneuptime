@@ -46,8 +46,8 @@ pub(crate) struct CheckMatch<'a> {
 pub(crate) struct CheckJudgement {
     pub(crate) is_met: bool,
     pub(crate) message: String,
-    /// Whether the checks it is judged by could not be read. It is not met then, and nobody
-    /// knows whether it should be.
+    /// Whether what it is judged by, the checks before this one or the same hour of the earlier
+    /// weeks, could not be read. It is not met then, and nobody knows whether it should be.
     pub(crate) is_unread: bool,
 }
 
@@ -71,11 +71,16 @@ impl CheckJudgement {
         Self::of(true, message)
     }
 
-    pub(super) fn not_met(message: String) -> Self {
+    pub(crate) fn not_met(message: String) -> Self {
         Self::of(false, message)
     }
 
-    /// The judgement of checks that could not be read.
+    /// What was found, when it is met.
+    pub(crate) fn finding(self) -> Option<String> {
+        self.is_met.then_some(self.message)
+    }
+
+    /// The judgement by what could not be read.
     pub(crate) fn unread(message: String) -> Self {
         Self {
             is_unread: true,

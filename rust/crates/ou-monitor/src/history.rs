@@ -15,6 +15,7 @@
 
 use crate::anomaly::hour_baseline::{BaselineWindow, JudgedHour};
 use crate::anomaly::metric_history::{HistoryQuery, KeptBaselines, MetricHistory};
+use crate::anomaly::payload::Normal;
 use crate::criteria::{check_on, js_number, stored_id};
 use crate::criteria_types::{extra_check_on, percentile_of};
 use crate::evaluation_summary::MonitorEvaluationCriteriaResult;
@@ -622,12 +623,20 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
             .read(&history, JudgedHour::of(query.measured_at), window)
             .await
             .map_err(|error| error.to_string())?;
-        let named = query.interfaces.iter().filter_map(|name| {
+        let mut named = BTreeMap::new();
+        for name in query.interfaces {
             let labels = Map::from_iter([(INTERFACE_NAME_ATTRIBUTE.to_string(), json!(name))]);
-            let normal = baselines.of_series(&compute_series_fingerprint(&labels))?;
-            Some(((*name).to_string(), normal))
-        });
-        Ok(named.collect())
+            match baselines.of_series(&compute_series_fingerprint(&labels)) {
+                Some(Normal::Known(normal)) => {
+                    named.insert((*name).to_string(), normal);
+                }
+                Some(Normal::Unread) => {
+                    return Err("the rows of its checks could not be read".to_string());
+                }
+                Some(Normal::StillLearned) | None => {}
+            }
+        }
+        Ok(named)
     }
 
     async fn record_match_history(

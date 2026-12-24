@@ -1,20 +1,48 @@
 //! Judges a value by what is normal for it: a condition of the type "Anomalously High",
-//! "Anomalously Low" or "Anomalous". Without a baseline, or with one that is still being
-//! learned, it is not met.
+//! "Anomalously Low" or "Anomalous".
+//!
+//! While what is normal is still being learned, such a condition is not met, and says so. While
+//! the earlier weeks cannot be read, nobody knows whether it is met: it is undecided, as one
+//! over a window of checks that cannot be read.
 
 use super::*;
 use crate::anomaly::count_stats::{asks_for_fewer, asks_for_more};
-use crate::anomaly::count_window::{CountBaseline, CountBreach};
-use crate::anomaly::exception_history::{days_of_exceptions, ExceptionBaseline};
+use crate::anomaly::count_window::CountBreach;
+use crate::anomaly::exception_history::days_of_exceptions;
 use crate::anomaly::hour_baseline::{BaselineWindow, HourBaseline, JudgedHour};
 use crate::anomaly::payload::{
-    baselines_of, QueryBaseline, COUNT_BASELINES, EXCEPTION_BASELINES, METRIC_BASELINES,
+    baselines_of, Normal, NormalCount, NormalExceptions, QueryBaseline, COUNT_BASELINES,
+    EXCEPTION_BASELINES, METRIC_BASELINES,
 };
 use crate::anomaly::settings::AnomalySettings;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The interfaces a finding names after the one that is furthest from normal.
 const MAX_OTHER_INTERFACES: usize = 5;
+
+/// What the monitor's log says of a condition that had nothing to compare with.
+const UNREAD: &str =
+    "What is normal at this hour of the week could not be read, so this was not judged.";
+const STILL_LEARNED: &str = "OneUptime is still learning what is normal at this hour of the \
+     week, so this was not judged yet.";
+
+/// The judgement of a value whose earlier weeks could not be read.
+pub(crate) fn unread() -> CheckJudgement {
+    CheckJudgement::unread(UNREAD.to_string())
+}
+
+fn still_learned() -> CheckJudgement {
+    CheckJudgement::not_met(STILL_LEARNED.to_string())
+}
+
+/// The baseline, or the judgement of a value that has none.
+fn baseline_of<T>(normal: Normal<T>) -> Result<T, CheckJudgement> {
+    match normal {
+        Normal::Known(baseline) => Ok(baseline),
+        Normal::StillLearned => Err(still_learned()),
+        Normal::Unread => Err(unread()),
+    }
+}
 
 /// What the texts of a Logs or Traces monitor call what it counts.
 #[derive(Debug, Clone, Copy)]
@@ -29,16 +57,25 @@ pub(super) fn judge_count_anomaly(
     count: f64,
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> CheckJudgement {
     let settings = AnomalySettings::of(filter);
-    let baseline = baselines_of::<CountBaseline>(response, COUNT_BASELINES)
+    let normal = baselines_of::<NormalCount>(response, COUNT_BASELINES)
         .into_iter()
-        .find(|baseline| {
-            baseline.window_days == settings.window_days
-                && baseline.min_samples == settings.min_samples
-        })?;
-    let CountBreach { distance, windows } =
-        baseline.find_breach(count, &settings, text_of(filter, "filterType"))?;
+        .find(|normal| {
+            normal.window_days == settings.window_days && normal.min_samples == settings.min_samples
+        });
+    // One of a week or more has no earlier week to compare with.
+    let Some(normal) = normal else {
+        return None.into();
+    };
+    let baseline = match baseline_of(normal.normal) {
+        Ok(baseline) => baseline,
+        Err(not_judged) => return not_judged,
+    };
+    let breach = baseline.find_breach(count, &settings, text_of(filter, "filterType"));
+    let Some(CountBreach { distance, windows }) = breach else {
+        return None.into();
+    };
     let Counted {
         subject,
         per_minute,
@@ -48,7 +85,7 @@ pub(super) fn judge_count_anomaly(
     } else {
         "mean"
     };
-    Some(format!(
+    let finding = format!(
         "{subject} {} over the last {} seconds ({:.2} {per_minute}) is {:.2}σ {} the same-hour \
          baseline ({center} {:.2} {per_minute}, σ {:.2}, {} samples over {} days, sensitivity {}).",
         js_number(count),
@@ -61,7 +98,8 @@ pub(super) fn judge_count_anomaly(
         js_number(windows),
         baseline.window_days,
         settings.sensitivity.name(),
-    ))
+    );
+    Some(finding).into()
 }
 
 /// Whether the count of an Exceptions check is anomalous (`ExceptionLearnedBaseline.judge`).
@@ -69,46 +107,64 @@ pub(super) fn judge_exception_anomaly(
     count: f64,
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> CheckJudgement {
     let settings = AnomalySettings::of(filter);
-    let baseline = baselines_of::<ExceptionBaseline>(response, EXCEPTION_BASELINES)
+    let normal = baselines_of::<NormalExceptions>(response, EXCEPTION_BASELINES)
         .into_iter()
-        .find(|baseline| baseline.window_days == days_of_exceptions(&settings))?;
-    let distance = baseline.find_breach(count, &settings, text_of(filter, "filterType"))?;
-    Some(baseline.describe_breach(count, &distance, &settings))
+        .find(|normal| normal.window_days == days_of_exceptions(&settings));
+    // One of a week or more has no earlier week to compare with.
+    let Some(normal) = normal else {
+        return None.into();
+    };
+    let baseline = match baseline_of(normal.normal) {
+        Ok(baseline) if baseline.is_reliable(&settings) => baseline,
+        Ok(_) => return still_learned(),
+        Err(not_judged) => return not_judged,
+    };
+    let distance = baseline.find_breach(count, &settings, text_of(filter, "filterType"));
+    distance
+        .map(|distance| baseline.describe_breach(count, &distance, &settings))
+        .into()
 }
 
 /// Whether a data point of a metric is anomalous, each judged by its own hour
-/// (`MetricMonitorCriteria.evaluateAnomaly`). The first one that is says so.
+/// (`MetricMonitorCriteria.evaluateAnomaly`). The first one that is says so. When none is, it is
+/// unknown as long as one of them is of an hour that could not be read.
 pub(super) fn judge_metric_anomaly(
     response: &Value,
     filter: &Map<String, Value>,
     meta: &MetricAliasMeta,
     points: &[(Option<i64>, f64)],
-) -> Option<String> {
+) -> CheckJudgement {
     // A formula has no history of its own to compare with.
     if meta.is_formula {
-        return None;
+        return None.into();
     }
     let settings = AnomalySettings::of(filter);
     let window = BaselineWindow::of(&settings);
     let query = meta.index.unwrap_or(0);
-    let normal: BTreeMap<JudgedHour, HourBaseline> =
+    let normal: BTreeMap<JudgedHour, Normal<HourBaseline>> =
         baselines_of::<QueryBaseline>(response, METRIC_BASELINES)
             .into_iter()
-            .filter(|baseline| {
-                baseline.query == query && baseline.window == window && baseline.normal.is_reliable
-            })
+            .filter(|baseline| baseline.query == query && baseline.window == window)
             .map(|baseline| (baseline.hour, baseline.normal))
             .collect();
+    let points: Vec<(DateTime<Utc>, f64, Normal<HourBaseline>)> = points
+        .iter()
+        .filter_map(|(time, value)| {
+            let time = DateTime::from_timestamp_millis((*time)?)?;
+            Some((time, *value, *normal.get(&JudgedHour::of(time))?))
+        })
+        .collect();
     let aggregation = meta.query_aggregation_type.as_deref().unwrap_or_default();
     let is_total =
         aggregation.eq_ignore_ascii_case("Sum") || aggregation.eq_ignore_ascii_case("Count");
     let read = read_window(response);
     let filter_type = text_of(filter, "filterType");
-    points.iter().find_map(|(time, value)| {
-        let time = DateTime::from_timestamp_millis((*time)?)?;
-        let normal = normal.get(&JudgedHour::of(time))?;
+    let finding = points.iter().find_map(|(time, value, normal)| {
+        let Normal::Known(normal) = normal else {
+            return None;
+        };
         let (lowest, highest) = normal.band(settings.sensitivity.sigmas())?;
         // A sum or a count is what has arrived so far, so only a bucket inside the window with a
         // whole bucket after it can read low.
@@ -122,7 +178,17 @@ pub(super) fn judge_metric_anomaly(
         let is_out = (asks_for_more(filter_type) && *value > highest)
             || (asks_for_fewer(filter_type) && can_read_low && *value < lowest);
         is_out.then(|| describe_data_point(*value, normal, meta, window.days, &settings))
-    })
+    });
+    let mut hours = points.iter().map(|(_, _, normal)| normal);
+    if finding.is_some() || points.is_empty() {
+        finding.into()
+    } else if hours.clone().any(|normal| matches!(normal, Normal::Unread)) {
+        unread()
+    } else if hours.all(|normal| matches!(normal, Normal::StillLearned)) {
+        still_learned()
+    } else {
+        None.into()
+    }
 }
 
 fn describe_data_point(
@@ -159,13 +225,13 @@ fn describe_data_point(
 }
 
 /// An interface of a network device that is outside its own band.
-struct InterfaceBreach<'a> {
+struct MeasuredInterface<'a> {
     name: &'a str,
     used_percent: f64,
     normal: HourBaseline,
 }
 
-impl InterfaceBreach<'_> {
+impl MeasuredInterface<'_> {
     /// How many spreads from normal: a flat history has none, and is the furthest of all.
     fn sigmas(&self) -> f64 {
         if self.normal.stddev > 0.0 {
@@ -215,26 +281,34 @@ pub(crate) fn judge_interface_anomaly(
     response: &Value,
     filter: &Map<String, Value>,
     normal: &BTreeMap<String, HourBaseline>,
-) -> Option<String> {
+) -> CheckJudgement {
     let settings = AnomalySettings::of(filter);
     let filter_type = text_of(filter, "filterType");
-    let mut breaches: Vec<InterfaceBreach<'_>> = interfaces_asked_about(response, filter)
+    let known: Vec<MeasuredInterface<'_>> = interfaces_asked_about(response, filter)
         .filter_map(|interface| {
             let name = interface_name(interface);
-            let used_percent = interface.get("utilizationPercent")?.as_f64()?;
-            let normal = *normal.get(name).filter(|normal| normal.is_reliable)?;
-            let (lowest, highest) = normal.band(settings.sensitivity.sigmas())?;
-            let is_out = (asks_for_more(filter_type) && used_percent > highest)
-                || (asks_for_fewer(filter_type) && used_percent < lowest);
-            is_out.then_some(InterfaceBreach {
+            Some(MeasuredInterface {
                 name,
-                used_percent,
-                normal,
+                used_percent: interface.get("utilizationPercent")?.as_f64()?,
+                normal: *normal.get(name).filter(|normal| normal.is_reliable)?,
             })
         })
         .collect();
+    if known.is_empty() {
+        return still_learned();
+    }
+    let is_out = |interface: &MeasuredInterface<'_>| {
+        let band = interface.normal.band(settings.sensitivity.sigmas());
+        band.is_some_and(|(lowest, highest)| {
+            (asks_for_more(filter_type) && interface.used_percent > highest)
+                || (asks_for_fewer(filter_type) && interface.used_percent < lowest)
+        })
+    };
+    let mut breaches: Vec<MeasuredInterface<'_>> = known.into_iter().filter(is_out).collect();
     breaches.sort_by(|a, b| b.sigmas().total_cmp(&a.sigmas()));
-    let (furthest, others) = breaches.split_first()?;
+    let Some((furthest, others)) = breaches.split_first() else {
+        return None.into();
+    };
     let mut finding = furthest.describe(settings.window_days, settings.sensitivity.name());
     if !others.is_empty() {
         let named = others.iter().take(MAX_OTHER_INTERFACES);
@@ -250,7 +324,7 @@ pub(crate) fn judge_interface_anomaly(
             names.join(", "),
         ));
     }
-    Some(finding)
+    Some(finding).into()
 }
 
 /// The names of the interfaces a condition is about that a walk measured.
