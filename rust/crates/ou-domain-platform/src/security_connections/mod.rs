@@ -36,6 +36,7 @@ use crate::security_event_forward::send::{DestinationTransport, LiveDestinationT
 use ou_cache::redis_semaphore::Semaphore;
 use ou_config::should_block_private_addresses;
 use ou_http_kit::outbound_user_agent;
+use ou_security_connectors::alert_closing::SOURCE_ALERTS_PER_CLOSE_LIMIT;
 use ou_security_connectors::transport::GuardedTransport;
 use ou_security_connectors::{connector, ConnectorTransport, Provider, SecurityEventConnector};
 use ou_workers::ExecutorDeps;
@@ -52,6 +53,8 @@ pub struct SecurityConnections {
     transport: Arc<dyn ConnectorTransport>,
     /// The way out to the SIEMs security events are sent to, which a destination's test takes.
     destinations: Arc<dyn DestinationTransport>,
+    /// How many of a closed case's alerts one job closes in their product.
+    alerts_per_close: usize,
 }
 
 impl fmt::Debug for SecurityConnections {
@@ -78,6 +81,7 @@ impl SecurityConnections {
             deps,
             transport: Arc::new(GuardedTransport::new(block_private, user_agent)),
             destinations,
+            alerts_per_close: SOURCE_ALERTS_PER_CLOSE_LIMIT,
         }
     }
 
@@ -92,6 +96,13 @@ impl SecurityConnections {
     #[must_use]
     pub fn with_destination_transport(mut self, transport: Arc<dyn DestinationTransport>) -> Self {
         self.destinations = transport;
+        self
+    }
+
+    /// The same, closing `alerts` of a case with one job: a test's few.
+    #[must_use]
+    pub fn with_alerts_per_close(mut self, alerts: usize) -> Self {
+        self.alerts_per_close = alerts.max(1);
         self
     }
 

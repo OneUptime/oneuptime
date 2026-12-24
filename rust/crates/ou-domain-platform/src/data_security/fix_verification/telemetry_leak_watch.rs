@@ -36,6 +36,8 @@ use ou_database_agent::rows::js_date_parse;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PgService;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_workers::execution::JobDeadline;
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -69,8 +71,8 @@ use crate::data_security::telemetry_scrub_target::ScrubRuleSignal;
 
 /// The most findings of one store a fix is watched at (`MAX_LEAK_PLACES_PER_STORE`).
 pub const MAX_LEAK_PLACES_PER_STORE: i64 = 200;
-/// Maximum verified fixes read in one hourly watch (`LIMIT_MAX`).
-const MAX_VERIFIED_FIXES: i64 = 10_000;
+/// What the hourly watch over verified fixes keeps its place under.
+const WATCH_VERIFIED_FIXES: &str = "DataSecurity:WatchVerifiedLeakFixes";
 
 /// One telemetry store a leak fix watches (`TelemetryLeakFixStore`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1058,70 +1060,94 @@ async fn note_verdict(
     .await;
 }
 
-/// Hourly regression watch across every verified `TelemetryLeak` fix (both AI fixes and linked
-/// Data Security fixes) (`TelemetryLeakFixWatch.watchVerifiedFixes`).
+/// Every hour, whether the leak of a verified `TelemetryLeak` fix has come back, for all of them
+/// (both AI fixes and linked Data Security fixes) (`TelemetryLeakFixWatch.watchVerifiedFixes`):
+/// in turn, from after the one the last run came to, while there is time. How many it left to the
+/// next run.
 pub async fn watch_verified_fixes(
     verifier: &FixProductionVerifier,
     run: &mut VerifierRun,
     started: Instant,
     out_of_time: &(dyn Fn() -> bool + Sync),
-) {
-    let pool = verifier.pool();
-    let ai_rows: Result<Vec<(Uuid, Uuid, Option<Value>)>, sqlx::Error> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "productionBaseline"
-           FROM "AIAgentTaskPullRequest"
+) -> usize {
+    let fixes: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "AIAgentTaskPullRequest"
            WHERE "productionCheck" = $1 AND "productionStatus" = $2 AND "deletedAt" IS NULL
-           LIMIT $3"#,
+           UNION ALL
+           SELECT "_id" FROM "DataSecurityIssuePullRequest"
+           WHERE "productionCheck" = $1 AND "productionStatus" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(FixProductionCheck::TelemetryLeak.as_str())
     .bind(FixProductionStatus::Verified.as_str())
-    .bind(MAX_VERIFIED_FIXES)
-    .fetch_all(pool)
+    .fetch_all(verifier.pool())
     .await;
-    let linked_rows: Result<Vec<(Uuid, Uuid, Option<Value>)>, sqlx::Error> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "productionBaseline"
-           FROM "DataSecurityIssuePullRequest"
-           WHERE "productionCheck" = $1 AND "productionStatus" = $2 AND "deletedAt" IS NULL
-           LIMIT $3"#,
-    )
-    .bind(FixProductionCheck::TelemetryLeak.as_str())
-    .bind(FixProductionStatus::Verified.as_str())
-    .bind(MAX_VERIFIED_FIXES)
-    .fetch_all(pool)
-    .await;
-
-    let fixes = match (ai_rows, linked_rows) {
-        (Ok(mut ai), Ok(linked)) => {
-            ai.extend(linked);
-            ai
-        }
-        (Err(error), _) | (_, Err(error)) => {
+    let fixes = match fixes {
+        Ok(fixes) => fixes,
+        Err(error) => {
             tracing::error!(
                 "Fix verification: could not read the verified telemetry leak fixes to watch: {error}"
             );
-            return;
+            return 0;
         }
     };
 
-    for (fix_id, project_id, raw_baseline) in fixes {
+    let last = match verifier.cache() {
+        Some(cache) => read_cursor(cache, WATCH_VERIFIED_FIXES).await,
+        None => None,
+    };
+    let fixes = order_for_rotation(fixes, |id| Some(id.to_string()), last.as_deref());
+    let mut rotation = verifier
+        .cache()
+        .map(|cache| RotationRun::new(cache, WATCH_VERIFIED_FIXES));
+    let total = fixes.len();
+    for (index, (key, fix_id)) in fixes.into_iter().enumerate() {
         if started.elapsed() >= RUN_TIME_BUDGET || out_of_time() {
-            return;
+            let left = total - index;
+            tracing::warn!(
+                "Fix verification: out of time with {left} fixed telemetry leak(s) not looked at again; the next hour's watch goes on with them."
+            );
+            return left;
         }
-        let Some(baseline) = raw_baseline
-            .as_ref()
-            .and_then(|b| b.get("telemetryLeak"))
-            .and_then(|s| serde_json::from_value::<TelemetryLeakFixBaseline>(s.clone()).ok())
-        else {
-            continue;
-        };
-        if let Err(error) =
-            watch_verified_fix(verifier, fix_id, project_id, &baseline, run.now).await
-        {
+        if let Some(rotation) = rotation.as_mut() {
+            rotation.begin(&key, &JobDeadline::none()).await;
+        }
+        if let Err(error) = watch_fix(verifier, fix_id, run.now).await {
             tracing::error!(
                 "Fix verification: could not watch verified fix {fix_id} for its leak coming back; it is watched again next hour: {error}"
             );
         }
     }
+    0
+}
+
+/// One of the fixes [`watch_verified_fixes`] found, by what it was measured against. One that is
+/// gone meanwhile, or was not measured, is nothing to watch.
+async fn watch_fix(
+    verifier: &FixProductionVerifier,
+    fix_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let fix: Option<(Uuid, Option<Value>)> = sqlx::query_as(
+        r#"SELECT "projectId", "productionBaseline" FROM "AIAgentTaskPullRequest"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+           UNION ALL
+           SELECT "projectId", "productionBaseline" FROM "DataSecurityIssuePullRequest"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(fix_id)
+    .fetch_optional(verifier.pool())
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some((project_id, Some(measured))) = fix else {
+        return Ok(());
+    };
+    let Some(baseline) = measured
+        .get("telemetryLeak")
+        .and_then(|leak| serde_json::from_value::<TelemetryLeakFixBaseline>(leak.clone()).ok())
+    else {
+        return Ok(());
+    };
+    watch_verified_fix(verifier, fix_id, project_id, &baseline, now).await
 }
 
 /// Checks one verified telemetry-leak fix for the leak coming back (`watchVerifiedFix`).

@@ -462,6 +462,41 @@ async fn what_is_found_is_triaged_by_itself_as_its_products_rules_say() -> TestR
 }
 
 #[tokio::test]
+async fn what_needs_no_triage_stands_in_front_of_no_other_and_fifty_run_at_a_time() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    // More than one statement reads, worse than the new one, and not found any more.
+    for _ in 0..60 {
+        f.found(Found {
+            severity: "Critical",
+            last: 60,
+            first: 90,
+            ..NEW_EXCEPTION
+        })
+        .await?;
+    }
+    let new = f.found(NEW_EXCEPTION).await?;
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 1);
+    assert_eq!(f.triaged().await?, vec![new]);
+
+    // Fifty are on their way at a time; the others follow as those end.
+    for _ in 0..60 {
+        f.found(NEW_EXCEPTION).await?;
+    }
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 49);
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 0);
+    sqlx::query(r#"UPDATE "AIRun" SET status = 'Completed'"#)
+        .execute(&f.pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "AIInsight" SET "triageCompletedAt" = now() WHERE "triageAiRunId" IS NOT NULL"#,
+    )
+    .execute(&f.pool)
+    .await?;
+    assert_eq!(start_waiting_triages(&f.starter(), f.project).await?, 11);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_pull_request_that_waits_for_its_verdict_has_its_problem_triaged() -> TestResult {
     let f = ou_testkit::or_skip!(fixture().await?);
     // Traces opens its pull requests on its own; its one rule fixes without asking, and

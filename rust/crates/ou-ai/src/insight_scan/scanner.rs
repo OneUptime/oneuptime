@@ -468,7 +468,9 @@ impl InsightScanner {
                             state.last_started = Some(project.id);
                         }
                     }
-                    let summary = self.scan_project_in_run(&project, run_started_at).await;
+                    let summary = self
+                        .scan_project_in_run(&project, run_started_at, out_of_time)
+                        .await;
                     round.lock().summary.add(&summary);
                 })
                 .await;
@@ -525,14 +527,17 @@ impl InsightScanner {
     /// `Detected` are routed first, then every detector runs on its own - one failing does not
     /// blind the others - the new rows are routed, and what waits for a triage gets one.
     pub async fn scan_project(&self, project: &ScannedProject) -> ProjectScanSummary {
-        self.scan_project_in_run(project, Utc::now()).await
+        self.scan_project_in_run(project, Utc::now(), &|| false)
+            .await
     }
 
-    /// The same, in a run that began at `run_started_at`.
+    /// The same, in a run that began at `run_started_at` and has time until `out_of_time` says
+    /// otherwise.
     async fn scan_project_in_run(
         &self,
         project: &ScannedProject,
         run_started_at: chrono::DateTime<Utc>,
+        out_of_time: &(dyn Fn() -> bool + Send + Sync),
     ) -> ProjectScanSummary {
         let (mut summary, due) = self.find_insights(project, run_started_at).await;
         if let Some(project_llm) = &self.project_llm {
@@ -556,7 +561,7 @@ impl InsightScanner {
                 let look = look_of_lane(lane);
                 look.is_on_every_scan() || due.contains(&look)
             };
-            match start_waiting_fixes(code, project.id, &is_lane_due).await {
+            match start_waiting_fixes(code, project.id, &is_lane_due, out_of_time).await {
                 Ok(sweep) => summary.fixes += sweep.fixes_started,
                 Err(error) => tracing::error!(
                     project_id = %project.id,

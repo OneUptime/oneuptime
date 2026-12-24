@@ -283,6 +283,37 @@ fn daily_cost_rows_and_grouping_match_node() -> TestResult {
 }
 
 #[test]
+fn a_read_asks_for_the_resources_of_its_page_alone() -> TestResult {
+    let machines = ["i-1", "i-2", "i-3"].map(|instance| ResourceRow {
+        id: Uuid::new_v4(),
+        name: instance.to_string(),
+        provider: "aws".to_string(),
+        resource_type: "AWS::EC2::Instance".to_string(),
+        cloud_properties: Some(json!({ "InstanceType": "m5.2xlarge" })),
+        telemetry_attributes: Some(json!({ "InstanceId": instance, "cloud.region": "us-east-1" })),
+        provider_resource_id: format!("arn:aws:ec2:us-east-1:123456789012:instance/{instance}"),
+        cloud_account_id: "123456789012".to_string(),
+        cloud_region: "us-east-1".to_string(),
+        is_archived: false,
+    });
+    let groups = group_for_reads(select_candidates(&machines, &HashSet::new()));
+    let [group] = groups.as_slice() else {
+        return Err(format!("{} groups", groups.len()).into());
+    };
+    assert_eq!(
+        group.filter.keys().collect::<Vec<_>>(),
+        vec!["cloud.region"]
+    );
+    let names = ["i-1", "i-2", "i-3"].map(str::to_string).to_vec();
+    assert_eq!(members_filter(group), Some(("InstanceId", names)));
+
+    // What all of a group have in common names the only one already.
+    let one = group_for_reads(select_candidates(&machines[..1], &HashSet::new()));
+    assert_eq!(one.first().map(members_filter), Some(None));
+    Ok(())
+}
+
+#[test]
 fn size_ladders_verdicts_and_memory_tiebreaks_cover_all_edge_branches() -> TestResult {
     // Remaining AWS sizes (cache., 8xlarge, 16xlarge, 32xlarge, 48xlarge, 18xlarge, 9xlarge, 12xlarge, bad)
     assert_eq!(

@@ -111,6 +111,9 @@ pub struct RightSizingWriteResult {
     pub kept: usize,
     /// Stale or orphaned right-sizing rows deleted.
     pub removed: usize,
+    /// The last resource sized by a run that stopped before the end: the next one goes on
+    /// behind it.
+    pub stopped_after: Option<Uuid>,
 }
 
 pub(super) fn read_attributes(value: Option<&Value>) -> BTreeMap<String, String> {
@@ -128,17 +131,14 @@ pub(super) fn read_attributes(value: Option<&Value>) -> BTreeMap<String, String>
     out
 }
 
-/// `CloudRightSizingWriter.selectCandidates`: selects up to [`CLOUD_RIGHT_SIZING_MAX_RESOURCES`]
-/// active, known-size, non-burstable resources not already covered by a cloud recommender.
+/// `CloudRightSizingWriter.selectCandidates`: selects the active, known-size, non-burstable
+/// resources not already covered by a cloud recommender.
 pub fn select_candidates(
     resources: &[ResourceRow],
     covered_by_recommender: &HashSet<Uuid>,
 ) -> Vec<Candidate> {
     let mut candidates = Vec::new();
     for resource in resources {
-        if candidates.len() >= CLOUD_RIGHT_SIZING_MAX_RESOURCES {
-            break;
-        }
         if resource.is_archived || covered_by_recommender.contains(&resource.id) {
             continue;
         }
@@ -228,6 +228,26 @@ pub fn group_for_reads(candidates: Vec<Candidate>) -> Vec<ReadGroup> {
         result.push(group);
     }
     result
+}
+
+/// The attribute that tells the group's members apart best, with their values of it. A read that
+/// asks for these alone answers for every member, however many others report the same metrics.
+/// `None` when no attribute tells them apart.
+pub(super) fn members_filter(group: &ReadGroup) -> Option<(&str, Vec<String>)> {
+    group
+        .keys
+        .iter()
+        .filter(|key| !group.filter.contains_key(*key))
+        .map(|key| {
+            let values: BTreeSet<&String> = group
+                .candidates
+                .iter()
+                .filter_map(|candidate| candidate.telemetry_attributes.get(key))
+                .collect();
+            (key.as_str(), values)
+        })
+        .max_by_key(|(_, values)| values.len())
+        .map(|(key, values)| (key, values.into_iter().cloned().collect()))
 }
 
 /// One aggregated group row returned by [`query_window_by_attributes`].
@@ -487,6 +507,10 @@ pub(super) async fn read_observations(
         if group.keys.len() > CLOUD_RIGHT_SIZING_MAX_GROUP_KEYS {
             continue;
         }
+        let members = members_filter(&group);
+        let in_filter = members
+            .as_ref()
+            .map(|(key, values)| (*key, values.as_slice()));
         let cpu_aggs = [
             AggregationType::P95,
             AggregationType::Max,
@@ -497,7 +521,7 @@ pub(super) async fn read_observations(
             names: &group.profile.cpu.names,
             aggregations: &cpu_aggs,
             filter: &group.filter,
-            in_filter: None,
+            in_filter,
             group_by_keys: &group.keys,
             start,
             end: now,
@@ -536,7 +560,7 @@ pub(super) async fn read_observations(
                 names: &memory.names,
                 aggregations: mem_aggs,
                 filter: &group.filter,
-                in_filter: None,
+                in_filter,
                 group_by_keys: &group.keys,
                 start,
                 end: now,
@@ -844,61 +868,10 @@ pub fn to_record(candidate: &Candidate, sizing: &RightSizing) -> Option<RightSiz
     })
 }
 
-pub(super) async fn load_resources(
-    pool: &PgPool,
-    project_id: Uuid,
-    connection_id: Uuid,
-    provider: &str,
-) -> Result<Vec<ResourceRow>, sqlx::Error> {
-    let types: Vec<String> = right_sizing_profiles()
-        .into_iter()
-        .filter(|profile| profile.provider == provider)
-        .map(|profile| profile.resource_type.to_string())
-        .collect();
-    if types.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = sqlx::query(
-        r#"SELECT "_id", COALESCE("name", '') AS "name", COALESCE("cloudProvider", '') AS "cloudProvider",
-                  COALESCE("cloudResourceType", '') AS "cloudResourceType",
-                  "cloudProperties", "telemetryAttributes",
-                  COALESCE("providerResourceId", '') AS "providerResourceId",
-                  COALESCE("cloudAccountId", '') AS "cloudAccountId",
-                  COALESCE("cloudRegion", '') AS "cloudRegion",
-                  COALESCE("isArchived", FALSE) AS "isArchived"
-           FROM "CloudResource"
-           WHERE "projectId" = $1
-             AND "cloudConnectionId" = $2
-             AND "cloudResourceKind" = 'resource'
-             AND "cloudResourceType" = ANY($3)
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $4"#,
-    )
-    .bind(project_id)
-    .bind(connection_id)
-    .bind(&types)
-    .bind(LIMIT_MAX as i64)
-    .fetch_all(pool)
-    .await?;
-
-    let mut resources = Vec::with_capacity(rows.len());
-    for row in rows {
-        resources.push(ResourceRow {
-            id: row.try_get("_id")?,
-            name: row.try_get("name")?,
-            provider: row.try_get("cloudProvider")?,
-            resource_type: row.try_get("cloudResourceType")?,
-            cloud_properties: row.try_get("cloudProperties")?,
-            telemetry_attributes: row.try_get("telemetryAttributes")?,
-            provider_resource_id: row.try_get("providerResourceId")?,
-            cloud_account_id: row.try_get("cloudAccountId")?,
-            cloud_region: row.try_get("cloudRegion")?,
-            is_archived: row.try_get("isArchived")?,
-        });
-    }
-    Ok(resources)
-}
+/// The resources of the connection `$2` that have a type of `$3`, behind the one `$4`.
+const SIZED_RESOURCES: &str = r#""projectId" = $1 AND "cloudConnectionId" = $2
+                 AND "cloudResourceKind" = 'resource' AND "cloudResourceType" = ANY($3)
+                 AND "deletedAt" IS NULL AND ($4::uuid IS NULL OR "_id" > $4)"#;
 
 pub(super) async fn keep_records(
     pool: &PgPool,
@@ -1006,183 +979,283 @@ pub(super) async fn keep_records(
     kept
 }
 
-pub(super) async fn run_right_sizing_inner(
-    pool: &PgPool,
-    clickhouse: Option<&ClickHouseClient>,
-    project_id: Uuid,
-    connection_id: Uuid,
-    provider: &str,
-    account_rows: &HashMap<String, Uuid>,
-    now: DateTime<Utc>,
-) -> Result<RightSizingWriteResult, sqlx::Error> {
-    let Some(ch) = clickhouse else {
-        return Ok(RightSizingWriteResult::default());
-    };
-    let mut result = RightSizingWriteResult::default();
-    let resources = load_resources(pool, project_id, connection_id, provider).await?;
-    let resource_ids: Vec<Uuid> = resources.iter().map(|r| r.id).collect();
-
-    let mut covered: HashSet<Uuid> = HashSet::new();
-    let mut kept_rows: HashMap<String, Uuid> = HashMap::new();
-    if !resource_ids.is_empty() {
-        let existing = sqlx::query(
-            r#"SELECT "_id", "recommendationId", "cloudResourceId", "kind"
-               FROM "CloudCostRecommendation"
-               WHERE "projectId" = $1
-                 AND "cloudResourceId" = ANY($2)
-                 AND "deletedAt" IS NULL
-               LIMIT $3"#,
-        )
-        .bind(project_id)
-        .bind(&resource_ids)
-        .bind(LIMIT_MAX as i64)
-        .fetch_all(pool)
-        .await?;
-        for row in existing {
-            let id: Uuid = row.try_get("_id")?;
-            let rec_id: String = row.try_get("recommendationId")?;
-            let Some(resource_id) = row.try_get::<Option<Uuid>, _>("cloudResourceId")? else {
-                continue;
-            };
-            let kind: String = row.try_get("kind")?;
-            if is_right_sizing_recommendation_id(&rec_id) {
-                kept_rows.insert(rec_id, id);
-            } else if is_recommender_size_recommendation(&kind, &rec_id) {
-                covered.insert(resource_id);
-            }
-        }
-    }
-
-    let candidates = select_candidates(&resources, &covered);
-    let mut records: Vec<RightSizingRecord> = Vec::new();
-    if !candidates.is_empty() {
-        let observations = read_observations(ch, project_id, &candidates, now).await;
-        let read_candidates: Vec<&Candidate> = candidates
-            .iter()
-            .filter(|c| observations.contains_key(&c.id))
-            .collect();
-        let costs = if read_candidates.is_empty() {
-            HashMap::new()
-        } else {
-            read_daily_costs(ch, project_id, &read_candidates, now).await
-        };
-        let host_memory = if read_candidates.is_empty() {
-            HashMap::new()
-        } else {
-            read_host_memory(pool, ch, project_id, &read_candidates, now).await
-        };
-
-        for candidate in &candidates {
-            let Some(cloud_obs) = observations.get(&candidate.id) else {
-                continue;
-            };
-            let observation = match host_memory.get(&candidate.id) {
-                Some(host_reading) => with_memory_reading(cloud_obs, Some(host_reading)),
-                None => cloud_obs.clone(),
-            };
-            let cost_key = resource_key(candidate.provider, &candidate.provider_resource_id);
-            let sizing = build_cloud_right_sizing(
-                &candidate.profile,
-                Some(&candidate.size),
-                &observation,
-                costs.get(&cost_key),
-            );
-            if sizing.verdict == RightSizingVerdict::NotEnoughHistory {
-                continue;
-            }
-            result.judged += 1;
-            if sizing.memory_source == Some(MemorySource::Host) {
-                result.sized_on_host_memory += 1;
-            }
-            if let Some(record) = to_record(candidate, &sizing) {
-                records.push(record);
-            }
-        }
-    }
-
-    result.kept = keep_records(
-        pool,
-        project_id,
-        provider,
-        account_rows,
-        &records,
-        &kept_rows,
-        now,
-    )
-    .await;
-
-    // Remove stale OneUptime right-sizing rows (no longer over-provisioned, covered by cloud
-    // recommender, archived, or too few readings) and orphaned rows whose resource was deleted.
-    let written: HashSet<&str> = records
-        .iter()
-        .map(|r| r.recommendation_id.as_str())
-        .collect();
-    let stale: Vec<Uuid> = kept_rows
-        .iter()
-        .filter(|(rec_id, _)| !written.contains(rec_id.as_str()))
-        .map(|(_, id)| *id)
-        .collect();
-    if !stale.is_empty() {
-        let deleted = sqlx::query(
-            r#"DELETE FROM "CloudCostRecommendation"
-               WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
-        )
-        .bind(project_id)
-        .bind(&stale)
-        .execute(pool)
-        .await?
-        .rows_affected();
-        result.removed += deleted as usize;
-    }
-    let orphaned = sqlx::query(
-        r#"DELETE FROM "CloudCostRecommendation"
-           WHERE "projectId" = $1
-             AND "provider" = $2
-             AND "source" = $3
-             AND "cloudResourceId" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(provider)
-    .bind(SAVINGS_SOURCE_ONEUPTIME)
-    .execute(pool)
-    .await?
-    .rows_affected();
-    result.removed += orphaned as usize;
-
-    Ok(result)
+/// OneUptime's own right-sizing of one connection's resources (`CloudRightSizingWriter.run`).
+#[derive(Debug, Clone, Copy)]
+pub struct RightSizingRun<'a> {
+    /// Where the resources and the recommendations are.
+    pub pool: &'a PgPool,
+    /// Where the readings are: without it nothing is sized.
+    pub clickhouse: Option<&'a ClickHouseClient>,
+    /// The project of the connection.
+    pub project_id: Uuid,
+    /// The connection whose resources are sized.
+    pub connection_id: Uuid,
+    /// Its cloud: `aws`, `azure` or `gcp`.
+    pub provider: &'a str,
+    /// The rows of the project's accounts of this cloud, by id in it.
+    pub account_rows: &'a HashMap<String, Uuid>,
+    /// The time the readings are looked back from.
+    pub now: DateTime<Utc>,
+    /// How many resources are read, judged and kept at a time.
+    pub resources_per_page: usize,
+    /// The last resource sized by the run before, when that one stopped before the end.
+    pub after: Option<Uuid>,
+    /// No page but the first is begun after this.
+    pub until: Instant,
 }
 
-/// `CloudRightSizingWriter.run`: computes OneUptime's own right-sizing recommendations for a
-/// connection's resources and keeps `CloudCostRecommendation` (`source = "OneUptime"`) in step.
-/// Never fails the surrounding savings read: any error is logged and a zeroed result returned.
-pub async fn run_right_sizing(
-    pool: &PgPool,
-    clickhouse: Option<&ClickHouseClient>,
-    project_id: Uuid,
-    connection_id: Uuid,
-    provider: &str,
-    account_rows: &HashMap<String, Uuid>,
-    now: DateTime<Utc>,
-) -> RightSizingWriteResult {
-    match run_right_sizing_inner(
-        pool,
-        clickhouse,
-        project_id,
-        connection_id,
-        provider,
-        account_rows,
-        now,
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => {
-            tracing::error!(
-                connection_id = %connection_id,
-                "Cloud connection {connection_id}: OneUptime's right-sizing could not be kept: {error}"
-            );
-            RightSizingWriteResult::default()
+impl RightSizingRun<'_> {
+    /// Computes the recommendations and keeps `CloudCostRecommendation` (`source =
+    /// "OneUptime"`) in step, page by page until no resource is left or the time is over. Never
+    /// fails the surrounding savings read: what fails is logged.
+    pub async fn run(&self) -> RightSizingWriteResult {
+        let mut result = RightSizingWriteResult::default();
+        let Some(clickhouse) = self.clickhouse else {
+            return result;
+        };
+        let connection_id = self.connection_id;
+        let per_page = self.resources_per_page.max(1);
+        let mut after = self.after;
+        loop {
+            let resources = match self.load_resources(after, per_page).await {
+                Ok(resources) => resources,
+                Err(error) => {
+                    tracing::error!(%connection_id, "Cloud connection {connection_id}: OneUptime's right-sizing could not read its resources; the next one goes on here: {error}");
+                    result.stopped_after = after;
+                    break;
+                }
+            };
+            after = resources.last().map(|resource| resource.id).or(after);
+            if let Err(error) = self.size(clickhouse, &resources, &mut result).await {
+                tracing::error!(%connection_id, "Cloud connection {connection_id}: OneUptime's right-sizing of {} resources could not be kept: {error}", resources.len());
+            }
+            if resources.len() < per_page {
+                break;
+            }
+            if Instant::now() >= self.until {
+                let left = self.count_resources_after(after).await;
+                if !matches!(left, Ok(0)) {
+                    let left = left.map_or_else(|error| error.to_string(), |left| left.to_string());
+                    tracing::warn!(%connection_id, left, "Cloud connection {connection_id}: the time of OneUptime's right-sizing is over; it did not come to the resources that are left, the next one goes on there");
+                    result.stopped_after = after;
+                }
+                break;
+            }
         }
+        match self.remove_orphaned().await {
+            Ok(removed) => result.removed += removed,
+            Err(error) => {
+                tracing::error!(%connection_id, "Cloud connection {connection_id}: OneUptime's right-sizing of resources that are gone could not be removed: {error}");
+            }
+        }
+        result
+    }
+
+    /// The types of this cloud OneUptime sizes.
+    fn resource_types(&self) -> Vec<String> {
+        right_sizing_profiles()
+            .into_iter()
+            .filter(|profile| profile.provider == self.provider)
+            .map(|profile| profile.resource_type.to_string())
+            .collect()
+    }
+
+    /// How many resources of the connection are behind `after`.
+    async fn count_resources_after(&self, after: Option<Uuid>) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "CloudResource" WHERE {SIZED_RESOURCES}"#
+        )))
+        .bind(self.project_id)
+        .bind(self.connection_id)
+        .bind(self.resource_types())
+        .bind(after)
+        .fetch_one(self.pool)
+        .await
+    }
+
+    /// The first `limit` resources of the connection behind `after`.
+    async fn load_resources(
+        &self,
+        after: Option<Uuid>,
+        limit: usize,
+    ) -> Result<Vec<ResourceRow>, sqlx::Error> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id", COALESCE("name", '') AS "name", COALESCE("cloudProvider", '') AS "cloudProvider",
+                      COALESCE("cloudResourceType", '') AS "cloudResourceType",
+                      "cloudProperties", "telemetryAttributes",
+                      COALESCE("providerResourceId", '') AS "providerResourceId",
+                      COALESCE("cloudAccountId", '') AS "cloudAccountId",
+                      COALESCE("cloudRegion", '') AS "cloudRegion",
+                      COALESCE("isArchived", FALSE) AS "isArchived"
+               FROM "CloudResource"
+               WHERE {SIZED_RESOURCES}
+               ORDER BY "_id" ASC
+               LIMIT $5"#
+        )))
+        .bind(self.project_id)
+        .bind(self.connection_id)
+        .bind(self.resource_types())
+        .bind(after)
+        .bind(limit as i64)
+        .fetch_all(self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ResourceRow {
+                    id: row.try_get("_id")?,
+                    name: row.try_get("name")?,
+                    provider: row.try_get("cloudProvider")?,
+                    resource_type: row.try_get("cloudResourceType")?,
+                    cloud_properties: row.try_get("cloudProperties")?,
+                    telemetry_attributes: row.try_get("telemetryAttributes")?,
+                    provider_resource_id: row.try_get("providerResourceId")?,
+                    cloud_account_id: row.try_get("cloudAccountId")?,
+                    cloud_region: row.try_get("cloudRegion")?,
+                    is_archived: row.try_get("isArchived")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Judges a page of resources and keeps their rows in step.
+    async fn size(
+        &self,
+        ch: &ClickHouseClient,
+        resources: &[ResourceRow],
+        result: &mut RightSizingWriteResult,
+    ) -> Result<(), sqlx::Error> {
+        let (pool, project_id, now) = (self.pool, self.project_id, self.now);
+        let resource_ids: Vec<Uuid> = resources.iter().map(|r| r.id).collect();
+
+        let mut covered: HashSet<Uuid> = HashSet::new();
+        let mut kept_rows: HashMap<String, Uuid> = HashMap::new();
+        if !resource_ids.is_empty() {
+            let existing = sqlx::query(
+                r#"SELECT "_id", "recommendationId", "cloudResourceId", "kind"
+                   FROM "CloudCostRecommendation"
+                   WHERE "projectId" = $1
+                     AND "cloudResourceId" = ANY($2)
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .bind(&resource_ids)
+            .fetch_all(pool)
+            .await?;
+            for row in existing {
+                let id: Uuid = row.try_get("_id")?;
+                let rec_id: String = row.try_get("recommendationId")?;
+                let Some(resource_id) = row.try_get::<Option<Uuid>, _>("cloudResourceId")? else {
+                    continue;
+                };
+                let kind: String = row.try_get("kind")?;
+                if is_right_sizing_recommendation_id(&rec_id) {
+                    kept_rows.insert(rec_id, id);
+                } else if is_recommender_size_recommendation(&kind, &rec_id) {
+                    covered.insert(resource_id);
+                }
+            }
+        }
+
+        let candidates = select_candidates(resources, &covered);
+        let mut records: Vec<RightSizingRecord> = Vec::new();
+        if !candidates.is_empty() {
+            let observations = read_observations(ch, project_id, &candidates, now).await;
+            let read_candidates: Vec<&Candidate> = candidates
+                .iter()
+                .filter(|c| observations.contains_key(&c.id))
+                .collect();
+            let costs = if read_candidates.is_empty() {
+                HashMap::new()
+            } else {
+                read_daily_costs(ch, project_id, &read_candidates, now).await
+            };
+            let host_memory = if read_candidates.is_empty() {
+                HashMap::new()
+            } else {
+                read_host_memory(pool, ch, project_id, &read_candidates, now).await
+            };
+
+            for candidate in &candidates {
+                let Some(cloud_obs) = observations.get(&candidate.id) else {
+                    continue;
+                };
+                let observation = match host_memory.get(&candidate.id) {
+                    Some(host_reading) => with_memory_reading(cloud_obs, Some(host_reading)),
+                    None => cloud_obs.clone(),
+                };
+                let cost_key = resource_key(candidate.provider, &candidate.provider_resource_id);
+                let sizing = build_cloud_right_sizing(
+                    &candidate.profile,
+                    Some(&candidate.size),
+                    &observation,
+                    costs.get(&cost_key),
+                );
+                if sizing.verdict == RightSizingVerdict::NotEnoughHistory {
+                    continue;
+                }
+                result.judged += 1;
+                if sizing.memory_source == Some(MemorySource::Host) {
+                    result.sized_on_host_memory += 1;
+                }
+                if let Some(record) = to_record(candidate, &sizing) {
+                    records.push(record);
+                }
+            }
+        }
+
+        result.kept += keep_records(
+            pool,
+            project_id,
+            self.provider,
+            self.account_rows,
+            &records,
+            &kept_rows,
+            now,
+        )
+        .await;
+
+        // Remove stale OneUptime right-sizing rows: no longer over-provisioned, covered by a cloud
+        // recommender, archived, or too few readings.
+        let written: HashSet<&str> = records
+            .iter()
+            .map(|r| r.recommendation_id.as_str())
+            .collect();
+        let stale: Vec<Uuid> = kept_rows
+            .iter()
+            .filter(|(rec_id, _)| !written.contains(rec_id.as_str()))
+            .map(|(_, id)| *id)
+            .collect();
+        if !stale.is_empty() {
+            let deleted = sqlx::query(
+                r#"DELETE FROM "CloudCostRecommendation"
+                   WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
+            )
+            .bind(project_id)
+            .bind(&stale)
+            .execute(pool)
+            .await?
+            .rows_affected();
+            result.removed += deleted as usize;
+        }
+        Ok(())
+    }
+
+    /// Removes the right-sizing rows whose resource was deleted.
+    async fn remove_orphaned(&self) -> Result<usize, sqlx::Error> {
+        let deleted = sqlx::query(
+            r#"DELETE FROM "CloudCostRecommendation"
+               WHERE "projectId" = $1
+                 AND "provider" = $2
+                 AND "source" = $3
+                 AND "cloudResourceId" IS NULL"#,
+        )
+        .bind(self.project_id)
+        .bind(self.provider)
+        .bind(SAVINGS_SOURCE_ONEUPTIME)
+        .execute(self.pool)
+        .await?
+        .rows_affected();
+        Ok(deleted as usize)
     }
 }
 
@@ -1191,6 +1264,28 @@ mod coverage_push_tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A run with time for every resource of an AWS connection.
+    fn sizing<'a>(
+        pool: &'a PgPool,
+        clickhouse: Option<&'a ClickHouseClient>,
+        (project_id, connection_id): (Uuid, Uuid),
+        account_rows: &'a HashMap<String, Uuid>,
+        now: DateTime<Utc>,
+    ) -> RightSizingRun<'a> {
+        RightSizingRun {
+            pool,
+            clickhouse,
+            project_id,
+            connection_id,
+            provider: "aws",
+            account_rows,
+            now,
+            resources_per_page: CLOUD_RIGHT_SIZING_RESOURCES_PER_PAGE,
+            after: None,
+            until: Instant::now() + std::time::Duration::from_secs(120),
+        }
+    }
 
     #[test]
     fn coverage_push_runner_pure_helpers() -> TestResult {
@@ -1389,20 +1484,15 @@ mod coverage_push_tests {
         let host_id = Uuid::new_v4();
 
         // None ClickHouse returns default immediately
-        let none_res = run_right_sizing(
-            &pool,
-            None,
-            project_id,
-            conn_id,
-            "aws",
-            &HashMap::new(),
-            now,
-        )
-        .await;
+        let ids = (project_id, conn_id);
+        let no_accounts = HashMap::new();
+        let none_res = sizing(&pool, None, ids, &no_accounts, now).run().await;
         assert_eq!(none_res, RightSizingWriteResult::default());
-        assert!(load_resources(&pool, project_id, conn_id, "unknown-cloud")
-            .await?
-            .is_empty());
+        let unknown_cloud = RightSizingRun {
+            provider: "unknown-cloud",
+            ..sizing(&pool, None, ids, &no_accounts, now)
+        };
+        assert!(unknown_cloud.load_resources(None, 10).await?.is_empty());
 
         sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'RsProj', $2, 1)"#)
             .bind(project_id)
@@ -1558,39 +1648,27 @@ mod coverage_push_tests {
 
         let account_rows = HashMap::from([("123456789012".to_string(), account_row_id)]);
         // First run: INSERTs recommendation, removes stale + orphan
-        let r1 = run_right_sizing(
-            &pool,
-            Some(&ch),
-            project_id,
-            conn_id,
-            "aws",
-            &account_rows,
-            now,
-        )
-        .await;
+        let r1 = sizing(&pool, Some(&ch), ids, &account_rows, now)
+            .run()
+            .await;
         assert_eq!(r1.judged, 1);
         assert_eq!(r1.sized_on_host_memory, 1);
         assert_eq!(r1.kept, 1);
         assert!(r1.removed >= 2);
 
         // Second run: UPDATEs existing recommendation
-        let r2 = run_right_sizing(
-            &pool,
-            Some(&ch),
-            project_id,
-            conn_id,
-            "aws",
-            &account_rows,
-            now,
-        )
-        .await;
+        let r2 = sizing(&pool, Some(&ch), ids, &account_rows, now)
+            .run()
+            .await;
         assert_eq!(r2.kept, 1);
 
         // Broken ClickHouse exercises error branches in read_observations, read_host_memory, read_daily_costs
         let mut bad_ch_cfg = ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1");
         bad_ch_cfg.request_timeout = std::time::Duration::from_millis(200);
         let bad_ch = ClickHouseClient::new(bad_ch_cfg)?;
-        let res_list = load_resources(&pool, project_id, conn_id, "aws").await?;
+        let res_list = sizing(&pool, Some(&ch), ids, &account_rows, now)
+            .load_resources(None, 10)
+            .await?;
         let cands = select_candidates(&res_list, &HashSet::new());
         let cand_refs: Vec<&Candidate> = cands.iter().collect();
         assert!(read_observations(&bad_ch, project_id, &cands, now)

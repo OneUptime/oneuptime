@@ -9,8 +9,9 @@
 //! The case's hooks only queue a job ([`case_closed_job`]) and never wait on, or fail because of,
 //! another product. The job first reads which connections the case's alerts came from and queues
 //! one job for each, so a product that is slow or rate limited is tried again (with backoff) on
-//! its own, without closing the others' alerts twice. A case reopened before its job runs closes
-//! nothing.
+//! its own, without closing the others' alerts twice. A job closes one portion of a connection's
+//! alerts and queues the next, until none is left; the timeline says it once, at the end. A case
+//! reopened before its job runs closes nothing, and one reopened between two portions no more.
 
 use super::connection::Connection;
 use super::SecurityConnections;
@@ -26,8 +27,8 @@ use ou_model_hooks::feed::{GREEN_500, RED_500, YELLOW_500};
 use ou_model_hooks::DashboardUrl;
 use ou_security_connectors::alert_closing::{
     close_alerts, closes_alerts_in, Pause, Sleep, SourceAlertCloseResult, SourceAlertClosing,
-    SOURCE_ALERTS_PER_CLOSE_LIMIT,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -51,6 +52,72 @@ const VERDICTS: [&str; 4] = [
     "Undetermined",
 ];
 
+/// The alerts of a case `$2` that came through the connection `$4`, by the product's own id, after
+/// the id `$5`.
+const ALERTS_AFTER: &str = r#""projectId" = $1 AND "securityCaseId" = $2 AND "source" = $3
+    AND "securityEventConnectionId" = $4 AND "deletedAt" IS NULL AND btrim("eventUid") > $5"#;
+
+/// How far the closing of a connection's alerts has come: what one job hands to the next.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Progress {
+    /// The last alert of the portion before; empty at the start.
+    after: String,
+    closed: usize,
+    not_found: usize,
+    refused: usize,
+}
+
+impl Progress {
+    /// Read from a job's data: the start, when it says nothing.
+    fn read(data: &Value) -> Self {
+        data.get("progress")
+            .and_then(|progress| serde_json::from_value(progress.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    /// What the closing came to so far, with `portion` and the alerts `left` after it.
+    fn with(&self, portion: SourceAlertCloseResult, left: usize) -> SourceAlertCloseResult {
+        SourceAlertCloseResult {
+            closed: self.closed + portion.closed,
+            not_found: self.not_found + portion.not_found,
+            refused: self.refused + portion.refused,
+            not_tried: portion.not_tried + left,
+            ..portion
+        }
+    }
+}
+
+/// One connection's alerts of one case.
+#[derive(Debug, Clone, Copy)]
+struct AlertsOf {
+    project_id: Uuid,
+    case_id: Uuid,
+    connection_id: Uuid,
+}
+
+impl AlertsOf {
+    /// The job that closes them, from where `progress` says.
+    fn job(self, progress: Option<&Progress>) -> EnqueueJob {
+        let mut data = json!({
+            "kind": "connection",
+            "projectId": self.project_id.to_string(),
+            "securityCaseId": self.case_id.to_string(),
+            "connectionId": self.connection_id.to_string(),
+        });
+        // A job that is tried again queues the next one again: it waits only once.
+        let mut key = None;
+        if let Some(progress) = progress {
+            data["progress"] = json!(progress);
+            key = Some(format!(
+                "{SECURITY_CASE_SOURCE_ALERTS_JOB}:{}:{}:{}",
+                self.case_id, self.connection_id, progress.after
+            ));
+        }
+        job(data, SECURITY_CASE_SOURCE_ALERTS_ATTEMPTS, key)
+    }
+}
+
 /// A closed case, as its alerts are closed with it.
 struct ClosedCase {
     verdict: String,
@@ -58,8 +125,8 @@ struct ClosedCase {
     label: String,
 }
 
-fn job(data: Value, attempts: i32) -> EnqueueJob {
-    let mut job = worker_job(SECURITY_CASE_SOURCE_ALERTS_JOB, data, Duration::ZERO, None);
+fn job(data: Value, attempts: i32, key: Option<String>) -> EnqueueJob {
+    let mut job = worker_job(SECURITY_CASE_SOURCE_ALERTS_JOB, data, Duration::ZERO, key);
     job.max_attempts = attempts;
     job
 }
@@ -69,7 +136,12 @@ pub fn case_closed_job(project_id: &str, case_id: &str) -> EnqueueJob {
     job(
         json!({ "kind": "case", "projectId": project_id, "securityCaseId": case_id }),
         CASE_JOB_ATTEMPTS,
+        None,
     )
+}
+
+fn alerts_not_read(error: sqlx::Error) -> String {
+    format!("The security case's alerts could not be read: {error}")
 }
 
 fn id_in(data: &Value, key: &str) -> Option<Uuid> {
@@ -128,21 +200,52 @@ pub fn source_alerts_closed_markdown(
     FeedMarkdown::join(&parts, " ")
 }
 
+/// How many alerts a closing that stopped had closed, and how many it leaves open in their product.
+fn where_it_stopped(result: &SourceAlertCloseResult) -> MarkdownText {
+    let closed = result.closed.to_string();
+    let open = result.refused + result.not_tried;
+    let open_text = open.to_string();
+    let mut parts = Vec::new();
+    if result.closed > 0 {
+        parts.push(FeedMarkdown::template(
+            &[" It closed ", " before it stopped."],
+            &[MarkdownArg::Text(&closed)],
+        ));
+    }
+    if open > 0 {
+        parts.push(FeedMarkdown::template(
+            &[" ", " still open there."],
+            &[
+                MarkdownArg::Text(&open_text),
+                MarkdownArg::Text(if open == 1 { "alert is" } else { "alerts are" }),
+            ],
+        ));
+    }
+    let parts: Vec<MarkdownArg<'_>> = parts.iter().map(MarkdownArg::Markdown).collect();
+    FeedMarkdown::join(&parts, "")
+}
+
+/// What the timeline says when no more alerts are closed, because of `why`, though some were.
+pub fn source_alerts_stopped_markdown(why: &str, result: &SourceAlertCloseResult) -> MarkdownText {
+    FeedMarkdown::template(
+        &[
+            "Stopped closing the case's alerts in the product they came from, because ",
+            ".",
+            "",
+        ],
+        &[
+            MarkdownArg::Text(why),
+            MarkdownArg::Markdown(&where_it_stopped(result)),
+        ],
+    )
+}
+
 /// What the timeline says when the closing stopped (`sourceAlertsFailedMarkdown`).
 pub fn source_alerts_failed_markdown(
     product_name: &str,
     connection_name: &str,
     result: &SourceAlertCloseResult,
 ) -> MarkdownText {
-    let closed = result.closed.to_string();
-    let closed_part = if result.closed > 0 {
-        FeedMarkdown::template(
-            &[" It closed ", " before it stopped."],
-            &[MarkdownArg::Text(&closed)],
-        )
-    } else {
-        FeedMarkdown::template(&[""], &[])
-    };
     FeedMarkdown::template(
         &[
             "Could not close the case's alerts in **",
@@ -155,7 +258,7 @@ pub fn source_alerts_failed_markdown(
             MarkdownArg::Text(product_name),
             MarkdownArg::Text(connection_name),
             MarkdownArg::Text(&result.failure),
-            MarkdownArg::Markdown(&closed_part),
+            MarkdownArg::Markdown(&where_it_stopped(result)),
         ],
     )
 }
@@ -199,13 +302,18 @@ impl SecurityConnections {
             let Some(connection_id) = id_in(data, "connectionId") else {
                 return Ok("The job names no connection: nothing to close.".to_string());
             };
+            let alerts = AlertsOf {
+                project_id,
+                case_id,
+                connection_id,
+            };
             let closed = self
-                .close_connection_alerts(project_id, case_id, connection_id, is_last_attempt, pause)
+                .close_connection_alerts(alerts, &Progress::read(data), is_last_attempt, pause)
                 .await?;
             return Ok(match closed {
                 Some(result) => format!(
-                    "Closed {} of case {case_id}'s alerts through the connection {connection_id}",
-                    result.closed
+                    "Closed {} of case {case_id}'s alerts through the connection {connection_id}, {} left",
+                    result.closed, result.not_tried
                 ),
                 None => format!(
                     "Case {case_id} has no alerts to close through the connection {connection_id}"
@@ -231,12 +339,17 @@ impl SecurityConnections {
         if self.read_closed_case(project_id, case_id).await?.is_none() {
             return Ok(Vec::new());
         }
-        let mut connection_ids: Vec<Uuid> = Vec::new();
-        for (connection_id, _) in self.read_case_alerts(project_id, case_id).await? {
-            if !connection_ids.contains(&connection_id) {
-                connection_ids.push(connection_id);
-            }
-        }
+        let connection_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "securityEventConnectionId" FROM "SecurityDetection"
+               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "source" = $3
+                 AND "securityEventConnectionId" IS NOT NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(case_id)
+        .bind(SOURCE_CONNECTED_PRODUCT)
+        .fetch_all(&self.deps.pool)
+        .await
+        .map_err(alerts_not_read)?;
         let mut queued = Vec::new();
         for connection_id in connection_ids {
             let Some(connection) = Connection::read(&self.deps.service, connection_id).await?
@@ -246,53 +359,62 @@ impl SecurityConnections {
             if connection.project_id != project_id || !closes_alerts(&connection) {
                 continue;
             }
-            let job = job(
-                json!({
-                    "kind": "connection",
-                    "projectId": project_id.to_string(),
-                    "securityCaseId": case_id.to_string(),
-                    "connectionId": connection_id.to_string(),
-                }),
-                SECURITY_CASE_SOURCE_ALERTS_ATTEMPTS,
-            );
-            let what = format!(
-                "SecurityCaseSourceAlerts: could not queue the closing of case {case_id}'s alerts:"
-            );
-            enqueue(Some(&self.deps.pool), &job, &what).await;
+            let alerts = AlertsOf {
+                project_id,
+                case_id,
+                connection_id,
+            };
+            self.queue_portion(alerts, None).await;
             queued.push(connection_id);
         }
         Ok(queued)
     }
 
-    /// One connection's alerts of the case, closed in its product (`closeConnectionAlerts`). A
-    /// failure that may pass (rate limited, unreachable) is handed back to the queue while tries
-    /// are left; the case's timeline says what happened once, when the closing is done or has
-    /// been given up on.
+    /// Queues the job that closes `alerts` from where `progress` says: whether it is queued.
+    async fn queue_portion(&self, alerts: AlertsOf, progress: Option<&Progress>) -> bool {
+        let what = format!(
+            "SecurityCaseSourceAlerts: could not queue the closing of case {}'s alerts:",
+            alerts.case_id
+        );
+        enqueue(Some(&self.deps.pool), &alerts.job(progress), &what).await
+    }
+
+    /// One portion of a connection's alerts of the case, closed in its product, and the next one
+    /// queued (`closeConnectionAlerts`): what the closing came to so far. A failure that may pass
+    /// (rate limited, unreachable) is handed back to the queue while tries are left; the case's
+    /// timeline says what happened once, when the last alert is closed or the rest has been given
+    /// up on.
     async fn close_connection_alerts(
         &self,
-        project_id: Uuid,
-        case_id: Uuid,
-        connection_id: Uuid,
+        alerts: AlertsOf,
+        before: &Progress,
         is_last_attempt: bool,
         pause: &dyn Pause,
     ) -> Result<Option<SourceAlertCloseResult>, String> {
+        let AlertsOf {
+            project_id,
+            case_id,
+            connection_id,
+        } = alerts;
         let Some(case) = self.read_closed_case(project_id, case_id).await? else {
-            return Ok(None);
+            return self
+                .stop_closing(alerts, before, "the case was opened again")
+                .await;
         };
         let Some(connection) = Connection::read(&self.deps.service, connection_id)
             .await?
             .filter(|connection| connection.project_id == project_id && closes_alerts(connection))
         else {
-            return Ok(None);
+            return self
+                .stop_closing(
+                    alerts,
+                    before,
+                    "their connection does not close alerts any more",
+                )
+                .await;
         };
-        let alert_ids: Vec<String> = self
-            .read_case_alerts(project_id, case_id)
-            .await?
-            .into_iter()
-            .filter(|(from, event_uid)| *from == connection_id && !event_uid.is_empty())
-            .map(|(_, event_uid)| event_uid)
-            .collect();
-        if alert_ids.is_empty() {
+        let alert_ids = self.read_portion(alerts, &before.after).await?;
+        if alert_ids.is_empty() && before.after.is_empty() {
             return Ok(None);
         }
         let settings = connection.settings()?;
@@ -307,7 +429,7 @@ impl SecurityConnections {
             case_url: DashboardUrl::from_env(&self.deps.env)
                 .add_route(&format!("/{project_id}/security-events/cases/{case_id}")),
         };
-        let Some(result) = close_alerts(
+        let Some(portion) = close_alerts(
             &settings,
             &alert_ids,
             &closing,
@@ -319,9 +441,24 @@ impl SecurityConnections {
         else {
             return Ok(None);
         };
-        if !result.failure.is_empty() && result.retryable && !is_last_attempt {
+        if !portion.failure.is_empty() && portion.retryable && !is_last_attempt {
             // The queue tries again after its backoff; nothing is written yet.
-            return Err(result.failure);
+            return Err(portion.failure);
+        }
+        let after = alert_ids.last().unwrap_or(&before.after);
+        let left = self.count_after(alerts, after).await?;
+        let result = before.with(portion, left);
+        if result.failure.is_empty() && left > 0 {
+            let next = Progress {
+                after: after.clone(),
+                closed: result.closed,
+                not_found: result.not_found,
+                refused: result.refused,
+            };
+            if !self.queue_portion(alerts, Some(&next)).await {
+                return Err("The case's next alerts could not be queued.".to_string());
+            }
+            return Ok(Some(result));
         }
         let product_name = connection
             .provider
@@ -343,11 +480,34 @@ impl SecurityConnections {
         } else {
             GREEN_500
         };
+        self.say_on_timeline(alerts, &markdown, color).await;
+        Ok(Some(result))
+    }
+
+    /// No more of the alerts are closed, because of `why`. When some were, the case's timeline
+    /// says so, and how many are still open.
+    async fn stop_closing(
+        &self,
+        alerts: AlertsOf,
+        before: &Progress,
+        why: &str,
+    ) -> Result<Option<SourceAlertCloseResult>, String> {
+        if before.after.is_empty() {
+            return Ok(None);
+        }
+        let left = self.count_after(alerts, &before.after).await?;
+        let result = before.with(SourceAlertCloseResult::default(), left);
+        let markdown = source_alerts_stopped_markdown(why, &result);
+        self.say_on_timeline(alerts, &markdown, YELLOW_500).await;
+        Ok(Some(result))
+    }
+
+    async fn say_on_timeline(&self, alerts: AlertsOf, markdown: &MarkdownText, color: &str) {
         create_security_case_feed_item(
             &self.deps.service,
             &SecurityCaseFeedItem {
-                project_id: &project_id.to_string(),
-                security_case_id: &case_id.to_string(),
+                project_id: &alerts.project_id.to_string(),
+                security_case_id: &alerts.case_id.to_string(),
                 feed_info_in_markdown: markdown.as_str(),
                 event_type: EVENT_RESPONSE_ACTION,
                 more_information_in_markdown: None,
@@ -357,7 +517,6 @@ impl SecurityConnections {
             },
         )
         .await;
-        Ok(Some(result))
     }
 
     /// The case, while it is closed; none once it is reopened or gone (`readClosedCase`).
@@ -399,34 +558,37 @@ impl SecurityConnections {
         }))
     }
 
-    /// The case's detections that are a connected product's alerts, by their connection and the
-    /// product's own id (`readCaseAlerts`).
-    async fn read_case_alerts(
-        &self,
-        project_id: Uuid,
-        case_id: Uuid,
-    ) -> Result<Vec<(Uuid, String)>, String> {
-        let most = i64::try_from((SOURCE_ALERTS_PER_CLOSE_LIMIT * 5).min(1000)).unwrap_or(1000);
-        let rows = sqlx::query(
-            r#"SELECT "securityEventConnectionId", "eventUid" FROM "SecurityDetection"
-               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "source" = $3
-                 AND "securityEventConnectionId" IS NOT NULL AND "deletedAt" IS NULL
-               ORDER BY "_id" ASC LIMIT $4"#,
-        )
-        .bind(project_id)
-        .bind(case_id)
+    /// The next of the alerts to close, each once, by the product's own id: what one job closes.
+    async fn read_portion(&self, alerts: AlertsOf, after: &str) -> Result<Vec<String>, String> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT DISTINCT btrim("eventUid") AS "alertId" FROM "SecurityDetection"
+               WHERE {ALERTS_AFTER} ORDER BY "alertId" LIMIT $6"#
+        )))
+        .bind(alerts.project_id)
+        .bind(alerts.case_id)
         .bind(SOURCE_CONNECTED_PRODUCT)
-        .bind(most)
+        .bind(alerts.connection_id)
+        .bind(after)
+        .bind(self.alerts_per_close as i64)
         .fetch_all(&self.deps.pool)
         .await
-        .map_err(|error| format!("The security case's alerts could not be read: {error}"))?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| {
-                let connection: Uuid = row.try_get("securityEventConnectionId").ok()?;
-                let event_uid: Option<String> = row.try_get("eventUid").unwrap_or(None);
-                Some((connection, event_uid.unwrap_or_default()))
-            })
-            .collect())
+        .map_err(alerts_not_read)
+    }
+
+    /// How many of the alerts come after the one of the id `after`.
+    async fn count_after(&self, alerts: AlertsOf, after: &str) -> Result<usize, String> {
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(DISTINCT btrim("eventUid")) FROM "SecurityDetection"
+               WHERE {ALERTS_AFTER}"#
+        )))
+        .bind(alerts.project_id)
+        .bind(alerts.case_id)
+        .bind(SOURCE_CONNECTED_PRODUCT)
+        .bind(alerts.connection_id)
+        .bind(after)
+        .fetch_one(&self.deps.pool)
+        .await
+        .map_err(alerts_not_read)?;
+        Ok(usize::try_from(left).unwrap_or_default())
     }
 }
