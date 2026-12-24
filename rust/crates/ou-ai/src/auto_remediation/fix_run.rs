@@ -30,7 +30,7 @@ use crate::agentic::{
 };
 use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
-use crate::ask_ai::prompt::build_run_system_prompt;
+use crate::ask_ai::prompt::{build_run_system_prompt, RunActs};
 use crate::external_mcp::toolkit::{McpRunToolkit, CALL_MCP_TOOL, LIST_MCP_TOOLS};
 use crate::investigation::{Attempt, QueuedRunServices, RunTaken, ATTEMPT_SUPERSEDED};
 use crate::investigation_engine::{
@@ -197,7 +197,7 @@ async fn prepare_fix_step_request(
     }
     let mut system = format!(
         "{}\n\n{}",
-        build_run_system_prompt(Utc::now(), &prompt_offered),
+        build_run_system_prompt(Utc::now(), &prompt_offered, RunActs::WithItsOwnTools),
         persona
     );
     for instructions in &additional_instructions {

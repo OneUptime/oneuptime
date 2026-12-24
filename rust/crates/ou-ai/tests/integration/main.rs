@@ -36,6 +36,7 @@ mod code_webhooks_github;
 mod command_switches;
 mod declared_code_changes_live;
 mod evidence_for_viewer;
+mod find_dashboard_page;
 mod fix_production_verify;
 mod fix_rules_and_lasting_mcp_rollback_live;
 mod github_run_outcomes;
