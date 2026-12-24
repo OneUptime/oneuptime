@@ -3837,6 +3837,7 @@ dependencies = [
  "ou-runtime",
  "ou-schema-ir",
  "ou-security",
+ "ou-security-connectors",
  "ou-sqlx",
  "ou-telemetry",
  "ou-testkit",
@@ -4417,6 +4418,7 @@ name = "ou-model-hooks"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "brotli",
