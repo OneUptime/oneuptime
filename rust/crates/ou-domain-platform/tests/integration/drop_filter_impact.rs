@@ -2,15 +2,18 @@
 //! and `/api/telemetry/traces/drop-filter-impact`), through the router over a PostgreSQL and a
 //! ClickHouse database of the test's own: the last day's records the query matches, read as
 //! ingest reads it, what Security Events reads of them, its rules that fire at a count, and who
-//! may ask.
+//! may ask. What an API client is told beforehand (`POST /telemetry/logs/drop-filter-estimate`)
+//! counts the same logs.
 use crate::common;
 use crate::common::{
     api_key_headers, member_headers, outsider_headers, send_json, user_headers, HttpResponse,
     TestResult,
 };
+use crate::public_metrics_are_the_teams_pg_ch::AnOwnerOf;
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
+use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_ch::ClickHouseConfig;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -27,6 +30,7 @@ use uuid::Uuid;
 
 const LOGS: &str = "/api/telemetry/logs/drop-filter-impact";
 const TRACES: &str = "/api/telemetry/traces/drop-filter-impact";
+const LOGS_ESTIMATE: &str = "/telemetry/logs/drop-filter-estimate";
 
 /// The platform's router over `pool`, counting in `clickhouse`.
 fn platform_over(pool: &PgPool, clickhouse: &TestClickHouseDatabase) -> (Router, Arc<TwinStore>) {
@@ -105,6 +109,32 @@ fn span_row(project: &str, service: &str, name: &str, time: DateTime<Utc>) -> Va
     })
 }
 
+/// A search for `searched` in the shop of `project`: a request its server answered.
+fn search_row(project: &str, service: &str, searched: &str, time: DateTime<Utc>) -> Value {
+    let mut row = span_row(project, service, "GET /search", time);
+    row["kind"] = json!("SPAN_KIND_SERVER");
+    row["attributes"] = json!({ "url.path": "/search", "url.query": format!("q={searched}") });
+    row
+}
+
+/// A detection rule of `project` that fires at `threshold` events of one address.
+fn detection_rule(
+    project: &str,
+    id: &str,
+    name: &str,
+    threshold: i64,
+    enabled: bool,
+    distinct: Option<&str>,
+) -> Value {
+    json!({
+        "_id": id, "projectId": project, "name": name, "sigmaRuleYaml": "title: t", "isEnabled": enabled,
+        "isRealTime": false, "evaluationIntervalInMinutes": 5, "groupByField": "principalIp",
+        "matchCountThreshold": threshold, "distinctCountField": distinct,
+        "shouldCreateAlert": true, "shouldCreateIncident": false,
+        "shouldWriteDetectionFinding": true, "shouldCreateCase": true,
+    })
+}
+
 async fn store_rows(ch: &ou_db_ch::ClickHouseClient, table: &str, rows: &[Value]) -> TestResult {
     let written: Vec<String> = rows.iter().map(Value::to_string).collect();
     ch.insert_json_each_row_bytes(table, written.join("\n").as_bytes())
@@ -165,7 +195,12 @@ async fn a_filter_counts_the_last_days_logs_it_matches_as_ingest_reads_it() -> T
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let (router, store) = platform_over(&pool, &ch_db);
-    let project = Uuid::new_v4().to_string();
+    let project_id = Uuid::new_v4();
+    let project = project_id.to_string();
+    let analytics = analytics_router(Arc::new(AnalyticsApiState::new(
+        ch.clone(),
+        Arc::new(AnOwnerOf(project_id)),
+    )));
     let other_project = Uuid::new_v4().to_string();
     let service = Uuid::new_v4().to_string();
     let now = Utc::now();
@@ -266,6 +301,9 @@ async fn a_filter_counts_the_last_days_logs_it_matches_as_ingest_reads_it() -> T
         let (_, answer) = post(&router, LOGS, &owner, ask(query)).await?;
         assert_eq!(answer["count"]["matched"], matched, "{query}: {answer}");
         assert_eq!(answer["count"]["total"], 3, "{query}");
+        let (_, estimate) = post(&analytics, LOGS_ESTIMATE, &[], ask(query)).await?;
+        assert_eq!(estimate["matchingLogs"], matched, "{query}: {estimate}");
+        assert_eq!(estimate["totalLogs"], 3, "{query}");
     }
 
     // A query ingest cannot read takes nothing, and nothing reads what it takes.
@@ -342,13 +380,7 @@ async fn a_sample_names_the_rules_that_fire_at_a_count() -> TestResult {
         )
         .await?;
     let rule = |id: &str, name: &str, threshold: i64, enabled: bool, distinct: Option<&str>| {
-        json!({
-            "_id": id, "projectId": project, "name": name, "sigmaRuleYaml": "title: t", "isEnabled": enabled,
-            "isRealTime": false, "evaluationIntervalInMinutes": 5, "groupByField": "principalIp",
-            "matchCountThreshold": threshold, "distinctCountField": distinct,
-            "shouldCreateAlert": true, "shouldCreateIncident": false,
-            "shouldWriteDetectionFinding": true, "shouldCreateCase": true,
-        })
+        detection_rule(&project, id, name, threshold, enabled, distinct)
     };
     let brute_force = Uuid::new_v4().to_string();
     let spraying = Uuid::new_v4().to_string();
@@ -418,45 +450,54 @@ async fn a_sample_names_the_rules_that_fire_at_a_count() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_trace_filter_counts_spans_and_says_what_it_could_not_check() -> TestResult {
+async fn a_trace_filter_counts_the_spans_security_events_reads() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let (router, store) = platform_over(&pool, &ch_db);
     let project = Uuid::new_v4().to_string();
     let service = Uuid::new_v4().to_string();
     let now = Utc::now();
-    store_rows(
-        &ch,
-        "SpanItemV3Local",
-        &[
-            span_row(&project, &service, "GET /health", now - Duration::hours(1)),
-            span_row(
-                &project,
-                &service,
-                "POST /checkout",
-                now - Duration::hours(2),
-            ),
-        ],
-    )
-    .await?;
+    // Thirty searches of the last half an hour, eighteen of them an attack.
+    let mut rows = vec![span_row(
+        &project,
+        &service,
+        "POST /checkout",
+        now - Duration::hours(2),
+    )];
+    for n in 0..30 {
+        let searched = if n < 18 {
+            "shoes' union select email from customers"
+        } else {
+            "shoes"
+        };
+        let time = now - Duration::minutes(n + 1);
+        rows.push(search_row(&project, &service, searched, time));
+    }
+    store_rows(&ch, "SpanItemV3Local", &rows).await?;
     let owner = user_headers("trace-filter-owner", &project);
-    let ask = json!({ "filterQuery": "name = 'GET /health'", "action": "sample", "samplePercentage": 25 });
+    let ask = json!({ "filterQuery": "name = 'GET /search'" });
+
+    // Security Events reads nothing of this project.
     let (status, answer) = post(&router, TRACES, &owner, ask.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["signal"], "trace");
-    assert_eq!(
-        count_of(&answer),
-        (
-            json!("counted"),
-            json!(2),
-            json!(1),
-            Value::Null,
-            json!(false)
-        )
-    );
+    let counted = |read: Value| (json!("counted"), json!(31), json!(30), read, json!(false));
+    assert_eq!(count_of(&answer), counted(Value::Null));
     assert_eq!(answer["securityEvents"]["isChecked"], true);
-    // With the Traces source on, what its scan reads of the spans is not worked out here: said
-    // to be unchecked, never none.
+    assert_eq!(answer["securityEvents"]["sources"], json!([]));
+
+    // "Your logs" follows a log line into its request's span, and scans no span itself.
+    store
+        .seed_row(
+            "SecurityLogSource",
+            json!({ "projectId": project, "isEnabled": true }),
+        )
+        .await?;
+    let (_, answer) = post(&router, TRACES, &owner, ask.clone()).await?;
+    assert_eq!(count_of(&answer), counted(Value::Null));
+    assert_eq!(answer["securityEvents"]["sources"], json!(["logs"]));
+
+    // The Traces source does: the attacks among the searches are what the filter takes from it.
     store
         .seed_row(
             "SecurityTelemetrySource",
@@ -464,13 +505,47 @@ async fn a_trace_filter_counts_spans_and_says_what_it_could_not_check() -> TestR
         )
         .await?;
     let (_, answer) = post(&router, TRACES, &owner, ask).await?;
-    assert_eq!(answer["securityEvents"]["isChecked"], false);
-    assert_eq!(answer["securityEvents"]["sources"], json!([]));
+    assert_eq!(count_of(&answer), counted(json!(18)));
     assert_eq!(
-        answer["securityEvents"]["thresholdRules"]["isChecked"],
-        false
+        answer["securityEvents"],
+        json!({
+            "isChecked": true,
+            "sources": ["logs", "traces"],
+            "thresholdRules": { "rules": [], "hiddenCount": 0, "isChecked": true },
+            "keepsWhatSecurityEventsReads": false,
+        })
     );
+
+    // A quarter of them kept: the rule that fires at twelve needs about 48.
+    let wave = Uuid::new_v4().to_string();
+    store
+        .seed_row(
+            "DetectionRule",
+            detection_rule(&project, &wave, "A wave of attacks", 12, true, None),
+        )
+        .await?;
+    let sample =
+        |query: &str| json!({ "filterQuery": query, "action": "sample", "samplePercentage": 25 });
+    let (_, answer) = post(&router, TRACES, &owner, sample("name = 'GET /search'")).await?;
+    assert_eq!(answer["count"]["securityEventsRead"], 18);
+    assert_eq!(
+        answer["securityEvents"]["thresholdRules"],
+        json!({
+            "rules": [
+                { "id": wave, "name": "A wave of attacks", "threshold": 12, "windowInMinutes": 5, "neededWhenSampled": 48, "countsDistinct": false },
+            ],
+            "hiddenCount": 0,
+            "isChecked": true,
+        })
+    );
+    // A sample of spans it does not read leaves its rules as they are.
+    let (_, answer) = post(&router, TRACES, &owner, sample("name = 'POST /checkout'")).await?;
     assert_eq!(answer["count"]["matched"], 1);
+    assert_eq!(answer["count"]["securityEventsRead"], 0);
+    assert_eq!(
+        answer["securityEvents"]["thresholdRules"]["rules"],
+        json!([])
+    );
     Ok(())
 }
 
