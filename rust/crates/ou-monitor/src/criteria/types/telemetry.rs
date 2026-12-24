@@ -1,4 +1,5 @@
 use super::*;
+use crate::history::OverTimeType;
 use serde_json::json;
 
 // ============================================================================
@@ -223,109 +224,112 @@ pub(super) fn judge_llm_filter(response: &Value, filter: &Map<String, Value>) ->
     )
 }
 
+/// The query or formula of a check that a criteria's metric alias names, or the first query when
+/// it names none of them (`MetricMonitorCriteria.resolveAlias`, `buildContext`).
+#[derive(Debug, Default)]
 pub(super) struct MetricAliasMeta {
     pub(super) index: Option<usize>,
     pub(super) is_formula: bool,
+    /// The metric of a query; a formula has none of its own.
     pub(super) metric_name: Option<String>,
     pub(super) legend_unit: Option<String>,
     pub(super) native_unit: Option<String>,
     pub(super) query_aggregation_type: Option<String>,
+    /// The formula itself, and what its owner called it or the query.
+    expression: Option<String>,
+    title: Option<String>,
+}
+
+impl MetricAliasMeta {
+    /// The metric a sentence is about, by its own name.
+    pub(super) fn name(&self) -> &str {
+        let name = self.metric_name.as_deref().or(self.expression.as_deref());
+        name.or(self.title.as_deref()).unwrap_or("Metric")
+    }
+
+    /// The metric a sentence is about, as its owner calls it.
+    fn display_name(&self) -> &str {
+        self.title.as_deref().unwrap_or_else(|| self.name())
+    }
+
+    /// The unit its values are in: the one its query or formula names, or the metric's own.
+    pub(super) fn unit(&self) -> Option<&str> {
+        self.legend_unit.as_deref().or(self.native_unit.as_deref())
+    }
+
+    /// How a sentence writes its values in `unit`. The name of a formula says nothing of them.
+    pub(super) fn number_style<'a>(&'a self, unit: Option<&'a str>) -> NumberStyle<'a> {
+        NumberStyle {
+            unit,
+            metric_name: (!self.is_formula).then(|| self.name()),
+        }
+    }
 }
 
 pub(super) fn resolve_metric_alias_meta(response: &Value, alias: Option<&str>) -> MetricAliasMeta {
-    let query_configs = response
-        .pointer("/metricViewConfig/queryConfigs")
-        .and_then(Value::as_array);
-    let formula_configs = response
-        .pointer("/metricViewConfig/formulaConfigs")
-        .and_then(Value::as_array);
-    let results = response.get("metricResult").and_then(Value::as_array);
-    let native_units = response
-        .get("nativeUnitsByMetricName")
-        .and_then(Value::as_object);
+    let configs = |pointer| response.pointer(pointer).and_then(Value::as_array);
+    let queries = configs("/metricViewConfig/queryConfigs").map_or(&[][..], Vec::as_slice);
+    let formulas = configs("/metricViewConfig/formulaConfigs").map_or(&[][..], Vec::as_slice);
+    let results = array_at(response, "metricResult");
+    let wanted = alias.map(|alias| alias.trim().trim_start_matches('$'));
+    let is_wanted = |variable: Option<&Value>| {
+        let variable = variable.and_then(Value::as_str);
+        variable.zip(wanted).is_some_and(|(variable, wanted)| {
+            variable
+                .trim_start_matches('$')
+                .eq_ignore_ascii_case(wanted)
+        })
+    };
+    let place_in = |configs: &[Value]| {
+        configs
+            .iter()
+            .map(|config| config.pointer("/metricAliasData/metricVariable"))
+            .position(is_wanted)
+    };
 
-    let wanted = alias.map(|a| a.trim().trim_start_matches('$'));
-    let mut index: Option<usize> = None;
-    let mut is_formula = false;
-    let mut metric_name: Option<String> = None;
-    let mut legend_unit: Option<String> = None;
-    let mut native_unit: Option<String> = None;
-    let mut query_agg: Option<String> = None;
-
-    if let Some(qcs) = query_configs {
-        let q_idx = match wanted {
-            Some(w) => qcs.iter().position(|c| {
-                c.pointer("/metricAliasData/metricVariable")
-                    .and_then(Value::as_str)
-                    .is_some_and(|a| a.trim_start_matches('$').eq_ignore_ascii_case(w))
-            }),
-            None => (!qcs.is_empty()).then_some(0),
+    let query = match wanted {
+        Some(_) => place_in(queries),
+        None => (!queries.is_empty()).then_some(0),
+    };
+    let formula = place_in(formulas).filter(|_| query.is_none());
+    let index = query
+        .or(formula.map(|formula| queries.len() + formula))
+        .or_else(|| {
+            results
+                .iter()
+                .position(|result| is_wanted(result.get("alias")))
+        });
+    let text_at = |config: Option<&Value>, pointer: &str| {
+        let text = config?.pointer(pointer)?.as_str()?.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    if let Some(formula) = formula {
+        let formula = formulas.get(formula);
+        return MetricAliasMeta {
+            index,
+            is_formula: true,
+            legend_unit: text_at(formula, "/metricAliasData/legendUnit"),
+            expression: text_at(formula, "/metricFormulaData/metricFormula"),
+            title: text_at(formula, "/metricAliasData/title"),
+            ..MetricAliasMeta::default()
         };
-        if let Some(i) = q_idx {
-            index = Some(i);
-            let qc = &qcs[i];
-            legend_unit = qc
-                .pointer("/metricAliasData/legendUnit")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            metric_name = qc
-                .pointer("/metricQueryData/filterData/metricName")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            native_unit = metric_name
-                .as_deref()
-                .and_then(|name| native_units?.get(&name.to_lowercase()))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            query_agg = qc
-                .pointer("/metricQueryData/filterData/aggegationType")
-                .or_else(|| qc.pointer("/metricQueryData/filterData/aggregationType"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-        }
     }
-
-    if index.is_none() {
-        if let (Some(w), Some(fcs)) = (wanted, formula_configs) {
-            let offset = query_configs.map_or(0, Vec::len);
-            if let Some(fi) = fcs.iter().position(|f| {
-                f.pointer("/metricAliasData/metricVariable")
-                    .and_then(Value::as_str)
-                    .is_some_and(|a| a.trim_start_matches('$').eq_ignore_ascii_case(w))
-            }) {
-                index = Some(offset + fi);
-                is_formula = true;
-                legend_unit = fcs[fi]
-                    .pointer("/metricAliasData/legendUnit")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-            }
-        }
-    }
-
-    if index.is_none() {
-        if let (Some(w), Some(res)) = (wanted, results) {
-            index = res.iter().position(|r| {
-                r.get("alias")
-                    .and_then(Value::as_str)
-                    .is_some_and(|a| a.trim_start_matches('$').eq_ignore_ascii_case(w))
-            });
-        }
-    }
-
+    let query = queries.get(index.unwrap_or(0));
+    let metric_name = text_at(query, "/metricQueryData/filterData/metricName");
+    let native_unit = metric_name.as_deref().and_then(|name| {
+        let units = response.get("nativeUnitsByMetricName");
+        text_at(units?.get(name.to_lowercase()), "")
+    });
     MetricAliasMeta {
         index,
-        is_formula,
-        metric_name,
-        legend_unit,
+        is_formula: false,
+        legend_unit: text_at(query, "/metricAliasData/legendUnit"),
         native_unit,
-        query_aggregation_type: query_agg,
+        query_aggregation_type: text_at(query, "/metricQueryData/filterData/aggegationType")
+            .or_else(|| text_at(query, "/metricQueryData/filterData/aggregationType")),
+        metric_name,
+        expression: None,
+        title: text_at(query, "/metricAliasData/title"),
     }
 }
 
@@ -361,10 +365,11 @@ pub(crate) fn compared_result(
         .filter(|condition| text_of(condition, "checkOn") == extra_check_on::METRIC_VALUE)
         .find_map(|condition| option_text(condition.get("metricMonitorOptions"), "metricAlias"))?;
     let meta = resolve_metric_alias_meta(check, Some(alias));
+    let index = meta.index;
     Some(ComparedResult {
-        index: meta.index,
-        unit: meta.legend_unit,
-        metric_name: meta.metric_name,
+        index,
+        unit: meta.legend_unit.filter(|_| index.is_some()),
+        metric_name: meta.metric_name.filter(|_| index.is_some()),
     })
 }
 
@@ -599,40 +604,6 @@ fn monitor_freshness(
     }
 }
 
-/// The values of a window compared with the threshold (`CompareCriteria.compareCriteriaNumbers`).
-fn compare_window(filter: &Map<String, Value>, values: &[f64], threshold: f64) -> Option<String> {
-    let compare = |value: f64| {
-        let filter_type = text_of(filter, "filterType");
-        cmp_num(
-            extra_check_on::METRIC_VALUE,
-            Some(value),
-            Some(threshold),
-            filter_type,
-        )
-    };
-    let sum: f64 = values.iter().sum();
-    match metric_aggregation_type(filter) {
-        Some("Any Value") => values.iter().find_map(|value| compare(*value)),
-        Some("Sum") => compare(sum),
-        Some("Average") => compare(sum / values.len() as f64),
-        Some("Maximum Value") => compare(values.iter().copied().reduce(f64::max)?),
-        Some("Minimum Value") => compare(values.iter().copied().reduce(f64::min)?),
-        Some("Percentile") => {
-            let options = filter.get("evaluateOverTimeOptions");
-            let percentile = option_number(options.and_then(|options| options.get("percentile")));
-            compare(percentile_of(values, percentile)?)
-        }
-        // "All Values", and a criteria that does not say how it reads its window.
-        _ => {
-            let mut finding = None;
-            for value in values {
-                finding = Some(compare(*value)?);
-            }
-            finding
-        }
-    }
-}
-
 /// The given percentile of the values, between the two closest ranks. One that is not between 0
 /// and 100 is read as the 95th (`CompareCriteria.getPercentileOf`).
 pub(crate) fn percentile_of(values: &[f64], percentile: Option<f64>) -> Option<f64> {
@@ -703,32 +674,31 @@ fn judge_metric_points(
     points: Vec<(Option<i64>, f64)>,
     criteria_already_in_effect: bool,
 ) -> Option<String> {
-    let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let options = filter.get("metricMonitorOptions");
-    let alias = option_text(options, "metricAlias");
 
     // Whether there is data at all: before the threshold and the no-data policy, which these two
     // do not ask for.
+    let name = meta.name();
+    let no_data = format!("No data received for {name} in the evaluation window.");
     if ft == extra_filter_type::IS_EMPTY {
-        return points.is_empty().then(|| {
-            format!(
-                "No data received for {} in the evaluation window.",
-                alias.unwrap_or("metric")
-            )
-        });
+        return points.is_empty().then_some(no_data);
     }
     if ft == extra_filter_type::IS_NOT_EMPTY {
-        return (!points.is_empty()).then(|| {
-            format!(
-                "{} sent {} value(s) in the evaluation window.",
-                alias.unwrap_or("Metric"),
-                points.len()
-            )
-        });
+        return match points.len() {
+            0 => None,
+            1 => Some(format!("{name} sent 1 value in the evaluation window.")),
+            count => Some(format!(
+                "{name} sent {count} values in the evaluation window."
+            )),
+        };
     }
     let no_data_policy = option_text(options, "onNoDataPolicy").unwrap_or("Ignore");
-    let no_data = || Some("No metric data received in the evaluation window.".to_string());
+    let no_data = || {
+        Some(format!(
+            "{no_data} The criteria is set to match without data."
+        ))
+    };
     if is_anomaly_filter_type(ft) {
         let is_told = no_data_policy == "Trigger" && !meta.is_formula;
         return is_told.then(no_data).flatten();
@@ -736,18 +706,29 @@ fn judge_metric_points(
 
     // A criteria without a threshold never matches, whatever its no-data policy.
     let threshold = parse_float(filter.get("value"))?;
+    // The worker converted the values from the metric's own unit to the query's, when it has one;
+    // the threshold is in the unit chosen for it.
+    let sample_unit = meta.unit();
+    let display_unit = option_text(options, "thresholdUnit").or(sample_unit);
+    let style = meta.number_style(display_unit);
+    let condition = Condition {
+        filter_type: ft,
+        threshold,
+    };
+    let label = SentenceValue::from(meta.display_name());
+    let window_type = metric_aggregation_type(filter).and_then(OverTimeType::named);
+    let percentile = percentile_of_filter(filter);
     if points.is_empty() {
         return match no_data_policy {
             "Trigger" => no_data(),
-            "Treat As Zero" => cmp_num(check_on, Some(0.0), Some(threshold), ft),
+            "Treat As Zero" if condition.is_met_by(0.0) => {
+                let subject = reduced(label, window_type, percentile);
+                Some(number_found(subject, style, 0.0, condition)?.english())
+            }
             _ => None,
         };
     }
 
-    // The worker converted the values from the metric's own unit to the query's, when it has one;
-    // the threshold is in the unit chosen for it.
-    let sample_unit = meta.legend_unit.as_deref().or(meta.native_unit.as_deref());
-    let display_unit = option_text(options, "thresholdUnit").or(sample_unit);
     let points: Vec<(Option<i64>, f64)> = points
         .into_iter()
         .map(|(time, value)| (time, convert_metric_unit(value, sample_unit, display_unit)))
@@ -768,26 +749,24 @@ fn judge_metric_points(
         // A response that does not say what window it read is forecast over what its data spans.
         let spanned = |ms: Option<i64>| ms.unwrap_or(0);
         let times = || timed.iter().map(|(time, _)| *time);
-        return evaluate_metric_forecast(
-            alias.unwrap_or(check_on),
-            &MetricForecastInput {
-                points: &timed,
-                window_start_ms: window
-                    .map_or_else(|| spanned(times().min()), |window| window.start_ms),
-                window_end_ms: window
-                    .map_or_else(|| spanned(times().max()), |window| window.end_ms),
-                horizon_hours: forecast_horizon_in_hours(filter),
-                threshold,
-                filter_type: ft,
-                data_point_ms: window.map_or(0, |window| window.data_point_ms),
-                monitor_newest_data_point_ms: freshness.newest_data_point_ms,
-                arrival: freshness.arrival,
-            },
-        );
+        let input = MetricForecastInput {
+            points: &timed,
+            window_start_ms: window
+                .map_or_else(|| spanned(times().min()), |window| window.start_ms),
+            window_end_ms: window.map_or_else(|| spanned(times().max()), |window| window.end_ms),
+            horizon_hours: forecast_horizon_in_hours(filter),
+            threshold,
+            filter_type: ft,
+            data_point_ms: window.map_or(0, |window| window.data_point_ms),
+            monitor_newest_data_point_ms: freshness.newest_data_point_ms,
+            arrival: freshness.arrival,
+        };
+        let trend = evaluate_metric_forecast(&input)?;
+        return Some(forecast_found(meta.display_name(), style, &input, trend));
     }
 
     let values: Vec<f64> = points.iter().map(|(_, value)| *value).collect();
-    let finding = compare_window(filter, &values, threshold)?;
+    let finding = window_found(label, style, &values, (window_type, percentile), condition)?;
 
     // Every value of the window meets the condition, and its data has to cover the window too:
     // `every` is true of a single reading. Only the first match waits. A series the criteria is
@@ -809,12 +788,16 @@ fn judge_metric_points(
         // healthy values leave the window first.
         let waits = match shortfall {
             Some(WindowShortfall::Stale) => true,
-            Some(_) => metric_aggregation_type(filter) == Some("All Values"),
+            Some(_) => window_type == Some(OverTimeType::AllValues),
             None => false,
         };
         if waits {
             return None;
         }
     }
-    Some(finding)
+    Some(finding.english())
 }
+
+#[cfg(test)]
+#[path = "metric_reasons_tests.rs"]
+mod reasons_tests;

@@ -176,6 +176,22 @@ pub struct StepVerdict {
     pub undecided_criteria_ids: Vec<String>,
 }
 
+impl StepVerdict {
+    /// Names the window of telemetry that was judged in every root cause: its logs, metrics or
+    /// spans are found where the check found them.
+    pub(crate) fn name_window(&mut self, window: &str) {
+        let first = self.first_met.iter_mut().chain(&mut self.status_met);
+        let of_criteria = first.chain(&mut self.met).map(|met| &mut met.root_cause);
+        let of_series = self
+            .series_matches
+            .iter_mut()
+            .map(|series| &mut series.root_cause);
+        for root_cause in of_criteria.chain(of_series) {
+            root_cause.push_str(&format!("\n**Window Judged**: {window}\n"));
+        }
+    }
+}
+
 /// The monitor a check is judged for, and when (certificate expiry is
 /// judged against the time of judging, as Node judges it).
 #[derive(Debug, Clone, Copy)]
@@ -1572,6 +1588,7 @@ mod async_eval;
 mod over_time;
 mod per_series;
 mod time_server;
+mod words;
 
 pub(crate) use async_eval::judge_step_async_read_only;
 use async_eval::*;
