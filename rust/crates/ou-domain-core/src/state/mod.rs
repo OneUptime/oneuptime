@@ -72,6 +72,7 @@ use ou_db_pg::{
     AuditEvent, AuditUpdate, InteractionProps, PermissionRefreshRelay, PlanType,
     SignInSettingsClearedAudit,
 };
+use ou_notifications::paging_methods::PagingMethods;
 #[cfg(any(test, feature = "testkit"))]
 use ou_security::InMemoryRateLimitStore;
 use ou_security::{
@@ -423,6 +424,10 @@ pub struct CoreDomainState {
     /// What starts OneUptime AI's Code tasks for a saving's pull request (`ou_ai`'s, as the
     /// server wires them); none answers that the server does not open one.
     pub cloud_savings_code_tasks: Option<Arc<dyn crate::cloud_savings::code_fix::SavingsCodeTasks>>,
+    /// Whether somebody can still be paged without a method of theirs, as On-Call Readiness
+    /// says it: what an administrator reads before removing it. `None` until a deployment wires
+    /// it, and then the answer is that nothing can say.
+    pub paging_methods: Option<Arc<dyn PagingMethods>>,
     /// Starting value of `SERVER_PRODUCTS` environment variable.
     pub server_products_env: String,
     /// Whether `DISABLE_TELEMETRY_INGESTION` is enabled.
@@ -606,6 +611,7 @@ impl CoreDomainState {
             },
             code_webhooks: None,
             cloud_savings_code_tasks: None,
+            paging_methods: None,
             server_products_env: String::new(),
             disable_telemetry_ingestion: false,
             monitor_locks: local_cache,
@@ -726,6 +732,7 @@ impl CoreDomainState {
             github_app,
             code_webhooks: None,
             cloud_savings_code_tasks: None,
+            paging_methods: None,
             server_products_env,
             disable_telemetry_ingestion,
             challenges: Arc::new(CacheChallengeStore::new(Arc::clone(&cache))),
@@ -780,13 +787,16 @@ impl CoreDomainState {
 
     /// What this state was built with, for the server's start-up report:
     /// whether the probes' status is read from Valkey, where the probe ingest
-    /// writes it.
+    /// writes it, and whether On-Call Readiness is asked before a method is removed.
     pub fn wiring(&self) -> Vec<(&'static str, bool)> {
         let in_valkey = self
             .cache
             .as_ref()
             .is_some_and(|cache| cache.as_valkey().is_some());
-        vec![("probe_status_in_valkey", in_valkey)]
+        vec![
+            ("probe_status_in_valkey", in_valkey),
+            ("asks_readiness_of_removals", self.paging_methods.is_some()),
+        ]
     }
 
     /// Attaches a `ClickHouseClient` for host log session & Meraki traffic queries (`#14156`, `#14157`).
