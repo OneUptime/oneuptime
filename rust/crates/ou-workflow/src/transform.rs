@@ -3,16 +3,15 @@
 //! replacement, a split or join, a change of case, a trim).
 //!
 //! A regular expression is JavaScript's, as everywhere people write one
-//! (`ou_model_hooks::linear_pattern`). Three things differ from Node:
+//! (`ou_model_hooks::linear_pattern`). Two things differ from Node:
 //!
 //! - An empty match never splits a character, where Node's engine moves on
 //!   one UTF-16 unit.
 //! - Dates are read in JavaScript's date time string format and as RFC 2822
 //!   (see [`parse_date_text`]); V8 also reads looser forms such as
 //!   `Dec 25, 2025` and `2025/12/25`, which are not read here.
-//! - Join reads a list written as JSON; Node also reads JSON5 there.
 
-use ou_config::js_json::{self, JsObject, JsValue};
+use ou_config::js_json::{JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
 use ou_model_hooks::linear_pattern::{
     describe_pattern_problem_reason, linear_regexp, linear_regexp_with_groups, LinearRefusal,
@@ -23,6 +22,7 @@ use crate::components::{
     ComponentRunOutcome, TRANSFORM_MAX_REGEX_INPUT_LEN, TRANSFORM_MAX_REGEX_PATTERN_LEN,
 };
 use crate::js;
+use crate::json_tolerant::parse_tolerant;
 use crate::step_log::StepLog;
 
 const MS_PER_DAY: i64 = 86_400_000;
@@ -454,8 +454,12 @@ fn to_array_for_join(value: Option<&JsValue>) -> Vec<JsValue> {
         None | Some(JsValue::Null) => Vec::new(),
         Some(JsValue::Array(items)) => items.clone(),
         Some(JsValue::String(text)) if js::js_trim(text).is_empty() => Vec::new(),
-        Some(JsValue::String(text)) => match js_json::parse(js::js_trim(text)) {
-            Some(JsValue::Array(items)) => items,
+        // Not read through for a list, however long it is.
+        Some(JsValue::String(text)) if !js::js_trim(text).starts_with(['[', '/']) => {
+            vec![text.as_str().into()]
+        }
+        Some(JsValue::String(text)) => match parse_tolerant(js::js_trim(text)) {
+            Ok(JsValue::Array(items)) => items,
             _ => vec![text.as_str().into()],
         },
         Some(other) => vec![other.clone()],
@@ -1292,6 +1296,16 @@ mod tests {
                 true,
             ),
             (join(json!("[1, \"x\"]"), Value::Null), json!("1, x"), true),
+            (
+                join(json!("['eu', 'us', ] // regions"), Value::Null),
+                json!("eu, us"),
+                true,
+            ),
+            (
+                join(json!("[eu, us]"), Value::Null),
+                json!("[eu, us]"),
+                true,
+            ),
             (join(json!("  "), Value::Null), json!(""), false),
             (join(json!(" plain "), Value::Null), json!(" plain "), true),
             (
