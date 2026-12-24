@@ -13,8 +13,10 @@ use crate::live_clients::{decrypt_secrets_text, meraki_region_spec, MerakiRegion
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_runtime::job_places::WaitsOutside;
+use ou_workers::execution::JobDeadline;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::net::IpAddr;
 use std::time::{Duration as StdDuration, Instant};
 use url::Url;
@@ -414,7 +416,8 @@ impl MerakiFailure {
 pub enum ListError {
     /// Meraki, or the way to it, answered so.
     Provider(MerakiFailure),
-    /// The run reached its limit of requests or time (`MerakiBudgetSpent`).
+    /// The run reached its limit of requests or time (`MerakiBudgetSpent`), or its job was told
+    /// to stop.
     BudgetSpent,
 }
 
@@ -569,6 +572,8 @@ pub struct MerakiClient {
     api_key: String,
     max_requests: usize,
     deadline: Instant,
+    /// The deadline of the job the run is part of.
+    job: JobDeadline,
     request_timeout: StdDuration,
     requests_per_second: f64,
     slowest: f64,
@@ -606,6 +611,7 @@ impl MerakiClient {
             api_key: api_key.to_string(),
             max_requests: budget.max_requests,
             deadline: Instant::now() + budget.max_duration,
+            job: JobDeadline::none(),
             request_timeout: MERAKI_REQUEST_TIMEOUT,
             requests_per_second: fastest,
             slowest,
@@ -619,6 +625,13 @@ impl MerakiClient {
     #[must_use]
     pub fn with_request_timeout(mut self, limit: StdDuration) -> Self {
         self.request_timeout = limit;
+        self
+    }
+
+    /// The same client in a job, which asks nothing more once `job` ends.
+    #[must_use]
+    pub fn with_deadline(mut self, job: &JobDeadline) -> Self {
+        self.job = job.clone();
         self
     }
 
@@ -636,17 +649,28 @@ impl MerakiClient {
         redact(text, &self.api_key)
     }
 
+    /// What `waiting` came to. A run that has to stop before it came does not wait for it.
+    async fn in_time<T>(&self, waiting: impl Future<Output = T>) -> Result<T, ListError> {
+        tokio::select! {
+            biased;
+            came = waiting => Ok(came),
+            () = self.job.cancelled() => Err(ListError::BudgetSpent),
+            () = tokio::time::sleep_until(self.deadline.into()) => Err(ListError::BudgetSpent),
+        }
+    }
+
     /// `takeTurn`: within the budget, and spaced as the rate allows.
     async fn take_turn(&mut self) -> Result<(), ListError> {
         let now = Instant::now();
-        if self.used >= self.max_requests || now >= self.deadline {
+        if self.used >= self.max_requests || now >= self.deadline || self.job.has_passed() {
             return Err(ListError::BudgetSpent);
         }
         let spacing = StdDuration::from_secs_f64(1.0 / self.requests_per_second);
         if let Some(last) = self.last_request_started_at {
             let next = last + spacing;
             if next > now {
-                tokio::time::sleep(next - now).outside().await;
+                self.in_time(tokio::time::sleep(next - now).outside())
+                    .await?;
             }
         }
         let started = Instant::now();
@@ -668,29 +692,24 @@ impl MerakiClient {
         loop {
             self.take_turn().await?;
             attempts += 1;
-            let sent = self
+            let request = self
                 .http
                 .get(url)
                 .timeout(self.request_timeout)
                 .header("Authorization", format!("Bearer {}", self.api_key))
-                .header("Accept", "application/json")
-                .send()
-                .await;
-            let answered = match sent {
-                Ok(response) => {
-                    let status = response.status().as_u16();
-                    let headers = response.headers().clone();
-                    // A body that breaks off is an answer that did not arrive.
-                    response.text().await.map(|text| (status, headers, text))
-                }
-                Err(err) => Err(err),
+                .header("Accept", "application/json");
+            let answer = async {
+                let response = request.send().await?;
+                let status = response.status().as_u16();
+                let headers = response.headers().clone();
+                // A body that breaks off is an answer that did not arrive.
+                Ok::<_, reqwest::Error>((status, headers, response.text().await?))
             };
-            match answered {
+            match self.in_time(answer).await? {
                 Ok(answer) => return Ok(answer),
                 Err(_) if attempts <= 1 => {
-                    tokio::time::sleep(StdDuration::from_secs(1))
-                        .outside()
-                        .await
+                    self.in_time(tokio::time::sleep(StdDuration::from_secs(1)).outside())
+                        .await?;
                 }
                 Err(err) => {
                     return Err(ListError::Provider(MerakiFailure::new(
@@ -784,14 +803,13 @@ impl MerakiClient {
                 if Instant::now() + wait >= self.deadline {
                     return Err(ListError::BudgetSpent);
                 }
-                tokio::time::sleep(wait).outside().await;
+                self.in_time(tokio::time::sleep(wait).outside()).await?;
                 continue;
             }
             if status >= 500 && server_error_retries < MAX_SERVER_ERROR_RETRIES {
                 server_error_retries += 1;
-                tokio::time::sleep(StdDuration::from_secs(u64::from(server_error_retries)))
-                    .outside()
-                    .await;
+                let wait = StdDuration::from_secs(u64::from(server_error_retries));
+                self.in_time(tokio::time::sleep(wait).outside()).await?;
                 continue;
             }
             return Err(ListError::Provider(MerakiFailure {
@@ -1051,6 +1069,7 @@ mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::get;
     use axum::Router;
+    use ou_workers::execution::DeadlineReason;
     use serde_json::json;
     use tokio::net::TcpListener;
 
@@ -1404,6 +1423,60 @@ mod tests {
         assert!(asked_at.elapsed() < StdDuration::from_secs(9));
         assert!(client.was_rate_limited());
         assert_eq!(client.request_count(), 1);
+        Ok(())
+    }
+
+    /// A Meraki that has `job` told to stop as soon as it is asked for something. On `/busy` it
+    /// then asks to be left alone for a while; nothing else is ever answered.
+    async fn meraki_as_the_job_stops(job: JobDeadline) -> Result<MerakiEndpoint, std::io::Error> {
+        let app = Router::new().fallback(move |uri: axum::http::Uri| {
+            let job = job.clone();
+            async move {
+                job.end(DeadlineReason::Shutdown("the server stops".to_string()));
+                if !uri.path().ends_with("/busy") {
+                    std::future::pending::<()>().await;
+                }
+                (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "50")], "{}")
+            }
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = MerakiEndpoint::fixed(&format!("http://{}", listener.local_addr()?));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(endpoint)
+    }
+
+    /// Told to stop, or at the end of its time, a run waits neither for the answer to a request
+    /// nor until Meraki may be asked again.
+    #[tokio::test]
+    async fn a_run_that_has_to_stop_waits_for_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        for (path, is_told, seconds) in [
+            ("/busy", true, 300),
+            ("/silent", true, 300),
+            ("/silent", false, 1),
+        ] {
+            let job = JobDeadline::none();
+            let endpoint = meraki_as_the_job_stops(job.clone()).await?;
+            let budget = MerakiBudget {
+                max_requests: 20,
+                max_duration: StdDuration::from_secs(seconds),
+            };
+            let mut client = MerakiClient::new(endpoint, "secret-api-key", budget)
+                .map_err(|e| format!("{e:?}"))?;
+            if is_told {
+                client = client.with_deadline(&job);
+            }
+            // A request is given up after a minute at the earliest.
+            let answer = tokio::time::timeout(
+                StdDuration::from_secs(30),
+                client.get(path, "list of organizations"),
+            )
+            .await
+            .map_err(|_| format!("{path} was waited for"))?;
+            assert!(matches!(answer, Err(ListError::BudgetSpent)), "{answer:?}");
+            assert_eq!(client.request_count(), 1, "{path}");
+        }
         Ok(())
     }
 

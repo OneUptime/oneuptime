@@ -6,15 +6,20 @@ use crate::support::{
     booted, config, drive, eventually, queue_db, quick, runtime_in_memory, runtime_on, Probe,
     TestResult, WITHIN,
 };
+use async_trait::async_trait;
 use ou_jobs::EnqueueJob;
 use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
+use ou_workers::execution::DeadlineReason;
 use ou_workers::owner_dispatch::InMemoryOwnerProbeRunner;
 use ou_workers::queues::QueueName;
 use ou_workers::{
     DriverSettings, InMemoryQueueBackend, WorkerError, WorkerQueueBackend, WorkerRunReport,
 };
+use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,6 +76,61 @@ async fn shutdown_waits_for_the_running_jobs() -> TestResult {
     assert!(report.unfinished.is_empty());
     assert_eq!(status(&pool, id).await?, "completed");
     assert!(*runtime.shutdown_begun().borrow());
+    Ok(())
+}
+
+/// A job that takes minutes and can go on in its next run: it stops once it is told to.
+#[derive(Debug, Default)]
+struct GoesOnLater {
+    has_started: AtomicBool,
+    /// Why it stopped, and whether its own deadline had ended then.
+    stopped: Mutex<Option<(Option<DeadlineReason>, bool)>>,
+}
+
+#[async_trait]
+impl WorkerJobHandler for GoesOnLater {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let deadline = ctx.deadline_or_shutdown();
+        self.has_started.store(true, Ordering::SeqCst);
+        deadline.cancelled().await;
+        *self.stopped.lock() = Some((deadline.reason(), ctx.deadline.has_passed()));
+        Ok(())
+    }
+}
+
+/// A job that asks to hear of the shutdown stops as it begins and ends well within the drain.
+/// The deadline that every other job looks at does not end with the shutdown: those are waited
+/// for.
+#[tokio::test]
+async fn a_job_that_can_go_on_later_stops_as_the_shutdown_begins() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let job = Arc::new(GoesOnLater::default());
+    let handler: Arc<dyn WorkerJobHandler> = job.clone();
+    runtime
+        .dictionary()
+        .register_handler("Test:GoesOnLater", Some(600_000), handler);
+    let id = queue_job(&pool, "Test:GoesOnLater").await?;
+    let settings = DriverSettings {
+        drain: WITHIN,
+        ..quick()
+    };
+    let driving = drive(&runtime, settings);
+    eventually("start", WITHIN, || async {
+        Ok(job.has_started.load(Ordering::SeqCst))
+    })
+    .await?;
+    assert!(job.stopped.lock().is_none());
+
+    let report = driving.stop(2 * WITHIN).await?;
+    assert!(report.unfinished.is_empty(), "{:?}", report.unfinished);
+    assert_eq!(status(&pool, id).await?, "completed");
+    let stopped = job.stopped.lock().take();
+    assert!(
+        matches!(stopped, Some((Some(DeadlineReason::Shutdown(_)), false))),
+        "{stopped:?}"
+    );
     Ok(())
 }
 
