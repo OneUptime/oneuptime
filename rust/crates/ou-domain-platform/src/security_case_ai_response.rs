@@ -13,7 +13,7 @@ use crate::security_case_ai_hold::{
     end_hold, review, AiHoldOutcome, ACTIVE_AI_RESPONSE_STATES, EVENT_AI_RESPONSE, ORANGE_500,
 };
 use crate::security_case_ai_look::limits::HAND_OFF_STEP_KEY;
-use crate::security_case_ai_triage::AiVerdict;
+use crate::security_case_follow_ups::TriageToFollow;
 use crate::security_case_notifications::{
     ai_handed_off_job, hand_off_sentence, is_setup_test_grouping_key,
 };
@@ -770,24 +770,21 @@ pub async fn get_case_not_started_reason(
     None
 }
 
-/// What follows from a triage that has just kept its read on the case
+/// What follows from a triage that keeps its read on the case
 /// (`SecurityCaseResponse.startAfterTriage`): OneUptime AI works a case it read as Likely
 /// Malicious where the project lets it, people are told why where it cannot, and a case whose data
 /// held text written to steer an AI goes to people at once. A case held while OneUptime AI
-/// responds first goes to them too when nothing comes of the read. Never fails the triage.
+/// responds first goes to them too when nothing comes of the read. Asked again, it does what is
+/// not done yet.
+///
+/// # Errors
+///
+/// When the case could neither be taken up nor handed over right now.
 pub(crate) async fn start_after_triage(
     req: &StartLookRequest<'_>,
-    verdict: AiVerdict,
-    is_steering_text_found: bool,
-) {
-    if let Err(error) = take_up_after_triage(req, verdict, is_steering_text_found).await {
-        tracing::error!(
-            project_id = %req.project_id,
-            case_id = %req.case_id,
-            %error,
-            "SecurityCaseResponse: could not take up a security case after its triage"
-        );
-    }
+    triage: &TriageToFollow,
+) -> Result<(), String> {
+    take_up_after_triage(req, triage).await?;
     let reviewed = review(
         req.pool,
         req.service,
@@ -805,12 +802,12 @@ pub(crate) async fn start_after_triage(
             "SecurityCaseAiHold: could not review the hold of a case after its triage; the next review does"
         );
     }
+    Ok(())
 }
 
 async fn take_up_after_triage(
     req: &StartLookRequest<'_>,
-    verdict: AiVerdict,
-    is_steering_text_found: bool,
+    triage: &TriageToFollow,
 ) -> Result<(), String> {
     use ResponseNotStartedCode as Code;
     let StartLookRequest {
@@ -848,9 +845,19 @@ async fn take_up_after_triage(
     {
         return Ok(());
     }
-    let hand_off = if is_steering_text_found {
+    let hand_off = |reason| HandOffRequest {
+        pool,
+        service,
+        project_id,
+        case_id,
+        reason,
+        by_user_id: None,
+        ai_name,
+        now,
+    };
+    let is_for_people = if triage.is_steering_text_found {
         Some("SteeringText")
-    } else if verdict != AiVerdict::LikelyMalicious {
+    } else if !triage.is_likely_malicious {
         return Ok(());
     } else {
         // It would work the case, but cannot.
@@ -860,29 +867,41 @@ async fn take_up_after_triage(
             Some(Code::InsufficientAiBalance | Code::ProjectDailyLimitReached) => {
                 Some("OutOfCredits")
             }
+            Some(code @ Code::EligibilityCheckFailed) => return Err(code.message().to_string()),
             _ => None,
         }
     };
-    if let Some(reason) = hand_off {
-        return hand_to_people(&HandOffRequest {
-            pool,
-            service,
-            project_id,
-            case_id,
-            reason,
-            by_user_id: None,
-            ai_name,
-            now,
-        })
-        .await
-        .map(|_| ());
+    if let Some(reason) = is_for_people {
+        return hand_to_people(&hand_off(reason)).await.map(|_| ());
     }
-    if reason.is_none() && !is_response_active(state.as_deref()) {
-        if let Err(code) = start_look(req, true).await {
-            return Err(format!("the first look was not started: {}", code.as_str()));
+    if reason.is_some() || is_response_active(state.as_deref()) {
+        return Ok(());
+    }
+    let has_looked: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "AIRun"
+               WHERE "projectId" = $1 AND "runType" = 'SecurityCaseResponse'
+                 AND "triggeredBySecurityCaseId" = $2 AND "createdAt" >= $3
+           )"#,
+    )
+    .bind(project_id)
+    .bind(case_id)
+    .bind(triage.triaged_at)
+    .fetch_one(pool)
+    .await
+    .map_err(read)?;
+    if has_looked {
+        return Ok(());
+    }
+    match start_look(req, true).await {
+        Ok(_) => Ok(()),
+        // It hands the case to people itself, but for one it could not.
+        Err(Code::ProjectDailyLimitReached) => {
+            let handed = hand_to_people(&hand_off("OutOfCredits")).await;
+            handed.map(|_| ())
         }
+        Err(code) => Err(format!("The first look was not started: {}", code.as_str())),
     }
-    Ok(())
 }
 
 /// Starts OneUptime AI response for a person pressing Respond with AI

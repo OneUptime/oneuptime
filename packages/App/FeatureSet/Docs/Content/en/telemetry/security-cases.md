@@ -358,6 +358,8 @@ Any enabled playbook can also be run by hand, with **Run Playbook** on a case. A
 
 A disabled playbook runs neither by itself nor by hand.
 
+OneUptime keeps what a case has to start together with the case. When the database does not answer or the server restarts right then, it tries again for about 40 minutes, and each playbook still starts once. A playbook that could not be started is named on the case's **Timeline**: start it with **Run Playbook**.
+
 ### Steps
 
 | Category | Step | What it does |
@@ -578,7 +580,7 @@ The step says why, beside it. Most often your app sends OneUptime no traces or l
 :::
 
 :::details A playbook did not run
-Check that it is enabled, that its **Trigger** fits (Case Opened runs once, as a case opens), and that the case meets its **For Cases At Least**, **Only For Detections From** and **Only For These Detection Rules** settings. A case opened by hand has no detection, so a playbook limited to a source or to rules does not run on it.
+Look at the case's **Timeline** first: a playbook that OneUptime could not start is named there, and you start it with **Run Playbook**. Check that it is enabled, that its **Trigger** fits (Case Opened runs once, as a case opens), and that the case meets its **For Cases At Least**, **Only For Detections From** and **Only For These Detection Rules** settings. A case opened by hand has no detection, so a playbook limited to a source or to rules does not run on it.
 :::
 
 :::details A Contain step failed

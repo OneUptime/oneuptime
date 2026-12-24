@@ -78,6 +78,7 @@ mod security_case_ai_and_notify_pg;
 mod security_case_connections_and_context_edges;
 mod security_case_connections_pg_ch;
 mod security_case_context_pg_ch;
+mod security_case_follow_ups_pg;
 mod security_case_hooks_14834;
 mod security_case_notifications_pg;
 mod security_case_pull_request_follower;

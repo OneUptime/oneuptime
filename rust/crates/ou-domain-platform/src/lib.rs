@@ -92,6 +92,7 @@ pub mod security_case_connections;
 pub mod security_case_context;
 mod security_case_entity_activity;
 pub mod security_case_event_evidence;
+mod security_case_follow_ups;
 pub mod security_case_incident_links;
 pub mod security_case_ingest;
 pub mod security_case_matches;
@@ -125,6 +126,7 @@ pub mod security_playbook_ai_fix;
 pub mod security_playbook_blocklist;
 pub mod security_playbook_containment;
 pub mod security_playbook_decision;
+mod security_playbook_launches;
 pub mod security_playbook_one_step;
 pub mod security_playbook_webhook;
 mod security_project_turns;
@@ -682,13 +684,14 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 }
 
 /// Registers every real `ou-domain-platform` background worker executor, passing `project_llm`
-/// into security detection executors so newly opened cases trigger automatic OneUptime AI triage
-/// using the server's AI provider & budget checks.
+/// to those that triage new security cases and work them with OneUptime AI, so the server's AI
+/// provider and budget checks say whether they may.
 pub fn register_executors_with_ai(
     registry: &mut DomainExecutorRegistry,
     deps: &ExecutorDeps,
     project_llm: Option<Arc<dyn ou_ai::ProjectLlm>>,
 ) {
+    security_case_follow_ups::register(registry, deps, project_llm.clone());
     let mut detection_exec = security_detection::SecurityDetectionAndOpsExecutor::new(deps.clone());
     if let Some(llm) = project_llm {
         detection_exec = detection_exec.with_project_llm(llm);

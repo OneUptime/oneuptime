@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["Saken sier hva<br/>som ble blokkert, hvor<br/>og hvor raskt"]
 ```
 
-En policy reagerer på en deteksjon idet den registreres i saken sin, noen sekunder etter at regelen utløses. Blokkeringen havner på [blokkeringslisten](/docs/telemetry/security-cases#blokkeringsliste) din slik playbook-steget **Blokker adressen** gjør, med policyens navn som oppretter: destinasjonene som håndhever blokkeringslisten din, holder den, den vises på sakens tidslinje og i revisjonsloggen, og den utløper av seg selv. Den trenger ingen godkjenning: den som slo på policyen, godkjente blokkeringene.
+En policy reagerer på en deteksjon idet den registreres i saken sin, noen sekunder etter at regelen utløses. Blokkeringen havner på [blokkeringslisten](/docs/telemetry/security-cases#blokkeringsliste) din slik playbook-steget **Blokker adressen** gjør, med policyens navn som oppretter: destinasjonene som håndhever blokkeringslisten din, holder den, den vises på sakens tidslinje og i revisjonsloggen, og den utløper av seg selv. Den trenger ingen godkjenning: den som slo på policyen, godkjente blokkeringene. En avgjørelse som ikke kan tas der og da, fordi databasen ikke svarer eller serveren starter på nytt, prøves igjen i omtrent 40 minutter. Kan den fortsatt ikke tas, sier saken det, og en person avgjør hva som skjer med adressen.
 
 ## Før du begynner
 
@@ -100,7 +100,7 @@ En egen policy starter avslått, kjører en ukes prøveperiode som en ferdig og 
 ## Feilsøking
 
 :::details En policy er på, men blokkerte ikke en adresse
-Se på tidslinjen til saken: en policy som lot en adresse være, sier hvorfor, for eksempel at en pålogget bruker hadde brukt den. Sjekk at en destinasjon håndhever blokkeringslisten din, og at reglene til policyen viser **Sanntid** på kortet.
+Se på tidslinjen til saken: en policy som lot en adresse være, sier hvorfor, for eksempel at en pålogget bruker hadde brukt den. Sjekk at en destinasjon håndhever blokkeringslisten din, og at reglene til policyen viser **Sanntid** på kortet. Sier tidslinjen at OneUptime ikke kunne lese det avgjørelsen trenger, blokkerer du adressen selv fra saken.
 :::
 
 :::details Siden sier at timens automatiske blokkeringer er brukt opp

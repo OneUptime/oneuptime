@@ -19,6 +19,7 @@ use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
 use ou_domain_platform::detection_rule_evaluator::real_time::evaluate_real_time;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::sigma_clickhouse::compile as compile_sigma;
+use ou_domain_platform::testing::follow_ups::run_follow_ups;
 use ou_jobs::PgJobQueue;
 use ou_security::sigma::parse_rule as parse_sigma_rule;
 use ou_security::sigma::screen::{screen_row, ScreenVerdict};
@@ -1699,6 +1700,7 @@ async fn detection_rules_link_alerts_and_incidents_to_entities_and_queue_ai_tria
     assert_eq!(inc_services, vec![service_id]);
 
     // Newly opened case must have a Queued Investigation AIRun + AIInvestigation job!
+    run_follow_ups(&deps, None).await?;
     let case_id: Uuid = sqlx::query_scalar(
         r#"SELECT "_id" FROM "SecurityCase" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )

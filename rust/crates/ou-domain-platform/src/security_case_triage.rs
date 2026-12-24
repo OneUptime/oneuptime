@@ -1,10 +1,11 @@
 //! Automatic and manual OneUptime AI triage of security cases, matching Node's
 //! `Common/Server/Utils/AI/Security/SecurityCaseTriage.ts`.
 //!
-//! When a detection opens a new case (and is not a setup test), `triage_new_case` checks
-//! the project's AI switches, LLM provider, AI credits / daily limits, and active runs, then
-//! records a `Queued` `AIRun` (`runType = 'Investigation'`, `triggeredBySecurityCaseId`) and
-//! enqueues it onto the `AIInvestigation` worker queue (`ou_ai::run_queue::send_to_workers`).
+//! When a detection opens a new case (and is not a setup test), a job written with the case
+//! ([`crate::security_case_follow_ups`]) runs `triage_new_case`: it checks the project's AI
+//! switches, LLM provider, AI credits / daily limits, and active runs, then records a `Queued`
+//! `AIRun` (`runType = 'Investigation'`, `triggeredBySecurityCaseId`) and enqueues it onto the
+//! `AIInvestigation` worker queue (`ou_ai::run_queue::send_to_workers`).
 
 use chrono::{DateTime, Datelike, Utc};
 use ou_ai::run_queue::send_to_workers;
@@ -266,15 +267,46 @@ pub async fn start_triage(
 }
 
 /// Triages a newly opened case when the project's automatic triage switch is on
-/// (`SecurityCaseTriage.triageNewCase`). Never fails: a case opens whether or not it is triaged.
+/// (`SecurityCaseTriage.triageNewCase`). One that was triaged already, or is closed by now, is
+/// left as it is.
+///
+/// # Errors
+///
+/// When it could not be told whether the case may be triaged now, or the triage could not be
+/// queued.
 pub async fn triage_new_case(
     pool: &PgPool,
     project_llm: Option<&dyn ProjectLlm>,
     project_id: Uuid,
     security_case_id: Uuid,
-) -> Option<Uuid> {
+) -> Result<Option<Uuid>, String> {
+    let waits_for_its_triage: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "SecurityCase" c
+               WHERE c."_id" = $1 AND c."projectId" = $2
+                 AND c."deletedAt" IS NULL AND c."closedAt" IS NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM "AIRun" r
+                     WHERE r."projectId" = $2 AND r."runType" = 'Investigation'
+                       AND r."triggeredBySecurityCaseId" = $1
+                 )
+           )"#,
+    )
+    .bind(security_case_id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| format!("Whether the case was triaged could not be read: {error}"))?;
+    if !waits_for_its_triage {
+        return Ok(None);
+    }
     match start_triage(pool, project_llm, project_id, security_case_id, true).await {
-        TriageStartResult::Started { run_id } => Some(run_id),
+        TriageStartResult::Started { run_id } => Ok(Some(run_id)),
+        TriageStartResult::NotStarted {
+            code:
+                code
+                @ (TriageNotStartedCode::EligibilityCheckFailed | TriageNotStartedCode::NotEnqueued),
+        } => Err(code.message().to_string()),
         TriageStartResult::NotStarted { code } => {
             tracing::debug!(
                 %project_id,
@@ -282,7 +314,7 @@ pub async fn triage_new_case(
                 reason = code.as_str(),
                 "AI: not triaging new security case"
             );
-            None
+            Ok(None)
         }
     }
 }

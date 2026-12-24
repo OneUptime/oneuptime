@@ -46,9 +46,7 @@ use uuid::Uuid;
 // ============================================================================
 
 pub use crate::detection_rule_evaluator::real_time::{evaluate_real_time, run_real_time_job, Try};
-pub use crate::detection_rule_evaluator::{
-    evaluate_due_detection_rules, evaluate_due_detection_rules_with_ai, DetectionEvalSummary,
-};
+pub use crate::detection_rule_evaluator::{evaluate_due_detection_rules, DetectionEvalSummary};
 
 // ============================================================================
 // 2. Connected security products (`crate::security_connections`), the log and telemetry scans
@@ -254,7 +252,7 @@ impl SecurityDetectionAndOpsExecutor {
         }
     }
 
-    /// Attaches the project AI service used to gate automatic security case triage.
+    /// Attaches the project AI service that says whether OneUptime AI may look at a case now.
     #[must_use]
     pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
         self.project_llm = Some(project_llm);
@@ -294,14 +292,9 @@ impl SecurityDetectionAndOpsExecutor {
                     .remaining_ms(now)
                     .map_or(StdDuration::from_secs(9 * 60), StdDuration::from_millis)
                     .saturating_sub(StdDuration::from_secs(60));
-                let s = evaluate_due_detection_rules_with_ai(
-                    &self.deps,
-                    self.project_llm.as_deref(),
-                    now,
-                    budget,
-                )
-                .await
-                .map_err(HandlerError::Failed)?;
+                let s = evaluate_due_detection_rules(&self.deps, now, budget)
+                    .await
+                    .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: s.rules_evaluated,
                     summary: format!(
@@ -324,7 +317,6 @@ impl SecurityDetectionAndOpsExecutor {
                     .map_or(StdDuration::from_secs(5 * 60), StdDuration::from_millis);
                 let (events, s) = run_real_time_job(
                     &self.deps,
-                    self.project_llm.as_deref(),
                     job_data(ctx),
                     time_left,
                     Try::of_job(ctx.attempt, ctx.max_attempts),

@@ -358,6 +358,8 @@ Jedes aktivierte Playbook lässt sich auch per Hand ausführen, mit **Playbook a
 
 Ein deaktiviertes Playbook läuft weder von selbst noch per Hand.
 
+OneUptime bewahrt zusammen mit dem Fall auf, was er zu starten hat. Antwortet die Datenbank gerade nicht oder startet der Server genau dann neu, versucht OneUptime es etwa 40 Minuten lang erneut, und jedes Playbook startet trotzdem nur einmal. Ein Playbook, das nicht gestartet werden konnte, steht in der **Zeitachse** des Falls: Starten Sie es mit **Playbook ausführen**.
+
 ### Schritte
 
 | Kategorie | Schritt | Was er tut |
@@ -578,7 +580,7 @@ Der Schritt sagt daneben, warum. Meist sendet Ihre App OneUptime keine Traces od
 :::
 
 :::details Ein Playbook ist nicht gelaufen
-Prüfen Sie, dass es aktiviert ist, dass sein **Auslöser** passt (Case Opened läuft einmal, wenn ein Fall eröffnet wird) und dass der Fall seine Einstellungen **Für Fälle mindestens**, **Nur für Erkennungen aus** und **Nur für diese Erkennungsregeln** erfüllt. Ein per Hand eröffneter Fall hat keine Erkennung, also läuft ein Playbook, das auf eine Quelle oder auf Regeln beschränkt ist, nicht darauf.
+Sehen Sie zuerst in der **Zeitachse** des Falls nach: Ein Playbook, das OneUptime nicht starten konnte, ist dort genannt, und Sie starten es mit **Playbook ausführen**. Prüfen Sie, dass es aktiviert ist, dass sein **Auslöser** passt (Case Opened läuft einmal, wenn ein Fall eröffnet wird) und dass der Fall seine Einstellungen **Für Fälle mindestens**, **Nur für Erkennungen aus** und **Nur für diese Erkennungsregeln** erfüllt. Ein per Hand eröffneter Fall hat keine Erkennung, also läuft ein Playbook, das auf eine Quelle oder auf Regeln beschränkt ist, nicht darauf.
 :::
 
 :::details Ein Eindämmungsschritt ist fehlgeschlagen

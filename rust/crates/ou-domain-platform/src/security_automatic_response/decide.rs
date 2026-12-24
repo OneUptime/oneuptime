@@ -1,10 +1,12 @@
 //! Automatic response, as the detection is made (Node's
 //! `Server/Utils/SecurityAutomaticResponse/SecurityAutomaticResponse.ts`).
 //!
-//! The case ingest hands every detection it recorded to [`screen`], before any playbook runs: a
-//! detection a policy in its trial run or on may act on gets a decision job
-//! (`SecurityAutomaticResponse:Decide`), queued at once so nothing a policy does holds up the next
-//! project's detections.
+//! The case ingest asks [`ActivePolicies`] about every detection it records: for one that a policy
+//! in its trial run or on may act on, a decision job (`SecurityAutomaticResponse:Decide`) is
+//! written with the detection. So nothing a policy does holds up the next project's detections,
+//! and no decision is lost when the server stops right then. A decision that could not be made is
+//! made again ([`NotDecided`]), and one that could not be made at all is left to a person, which
+//! the case says ([`leave_to_a_person`]).
 //!
 //! [`decide`] decides under the project's lock, so two decisions never both take the hour's last
 //! block, and runs every guardrail in order:
@@ -42,8 +44,11 @@ use super::policy::{
     SOURCE_DETECTION_RULE,
 };
 use super::repeat_offenders::{next_duration, read_record};
-use super::signed_in::{SignedInCheck, SignedInReader, SignedInSource, SignedInUser};
-use crate::security_data_hooks::common::{enqueue, worker_job};
+use super::signed_in::{
+    read_failed_message, SignedInCheck, SignedInReader, SignedInSource, SignedInUser,
+};
+use crate::security_case_follow_ups::follow_up;
+use crate::security_data_hooks::common::id_of;
 use crate::security_data_hooks::security_block::find_covering_block_row;
 use crate::security_data_hooks::security_block_rules::{
     check_failed_message, checked_value, reach_of, read_indicator, read_value, IndicatorValue,
@@ -56,21 +61,26 @@ use crate::security_protected_addresses::{
 };
 use crate::security_signals::matched_events::{read_matched_events, MatchedEvents};
 use crate::security_threat_intel_lookup::find_active_indicators_by_values;
-use crate::security_trusted_proxies::trusted_proxies_of;
+use crate::security_trusted_proxies::read_trusted_proxies;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_cache::redis_semaphore::{LockRequest, Semaphore, SemaphoreError};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_db_pg::{find_table, InteractionProps, PgRow};
+use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_db_pg::{
+    find_table, DbError, InteractionProps, PgRow, PostgresErrorTranslator, RecordActorType,
+};
+use ou_jobs::EnqueueJob;
 use ou_markdown::MarkdownText;
 use ou_security::log_parsers::client_address_trust::{
     is_vouched_proxy, read_client_address_trust, read_forwarded_by, ClientAddressTrust,
     TrustedProxies, MAX_FORWARDED_BY,
 };
+use ou_wire::storable_json;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
-use std::collections::BTreeSet;
+use sqlx::{PgConnection, PgPool, Row};
+use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
@@ -79,6 +89,10 @@ pub const DECIDE_JOB: &str = "SecurityAutomaticResponse:Decide";
 
 /// One decision's turn on a worker, at most (`SECURITY_AUTOMATIC_RESPONSE_DECIDE_TIMEOUT_IN_MS`).
 pub const DECIDE_TIMEOUT: StdDuration = StdDuration::from_secs(5 * 60);
+
+/// How long a decision waits for the project's other ones before it leaves its worker to
+/// something else ([`NotDecided::NotItsTurn`]).
+const LONGEST_WAIT: StdDuration = StdDuration::from_secs(5);
 
 /// How long an address a guardrail spared is not decided about again by the same policy: an
 /// hour (`SECURITY_AUTOMATIC_RESPONSE_SPARED_AGAIN_AFTER_MS`).
@@ -191,8 +205,17 @@ pub struct Decision {
 /// crate runs.
 #[async_trait]
 pub trait OneStepBlockStarter: Send + Sync {
-    /// Starts the run, as OneUptime; its id, or why it could not start.
-    async fn start(&self, request: OneStepBlock) -> Result<Uuid, String>;
+    /// Starts the run, as OneUptime, and writes the policy's `record` of it with it: both of them
+    /// or neither. The run's id.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not start: refused, or not right now ([`DbError::is_refusal`]).
+    async fn start(
+        &self,
+        request: OneStepBlock,
+        record: Arc<dyn WritesWithRecord>,
+    ) -> Result<Uuid, DbError>;
 }
 
 /// A policy's block, as its run is started.
@@ -231,6 +254,21 @@ struct PolicyRow {
     turned_on_at: Option<DateTime<Utc>>,
     turned_on_by_user_id: Option<Uuid>,
     definition: PolicyDefinition,
+}
+
+impl PolicyRow {
+    fn is_trial_run(&self) -> bool {
+        self.mode.as_deref() == Some("TrialRun")
+    }
+
+    /// What its record and its cases call it.
+    fn display_name(&self) -> String {
+        let name = self.name.as_deref().map(str::trim);
+        name.filter(|name| !name.is_empty())
+            .unwrap_or(self.definition.name.as_str())
+            .trim()
+            .to_string()
+    }
 }
 
 fn policy_of(row: &sqlx::postgres::PgRow) -> Result<PolicyRow, sqlx::Error> {
@@ -273,98 +311,69 @@ async fn active_policies(pool: &PgPool, project_id: Uuid) -> Result<Vec<PolicyRo
     rows.iter().map(policy_of).collect()
 }
 
-/// As detections are recorded: each that a policy in its trial run or on may act on gets a
-/// decision job. Cheap - what the policy matches, on the facts the detection was recorded with;
-/// the job reads the rest. How many jobs were queued. Never fails: a detection is recorded
-/// whatever a policy makes of it (`SecurityAutomaticResponse.screen`).
-pub async fn screen(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    detections: &[RecordedDetection],
-) -> usize {
-    let detections: Vec<&RecordedDetection> = detections
-        .iter()
-        .filter(|detection| !detection.is_setup_test)
-        .collect();
-    if detections.is_empty() || is_security_events_off(deps).await {
-        return 0;
-    }
-    let policies = match active_policies(&deps.pool, project_id).await {
-        Ok(policies) => policies,
-        Err(error) => {
-            tracing::error!(%project_id, %error, "SecurityAutomaticResponse: the project's detections could not be screened");
-            return 0;
+/// A project's policies in their trial run or on, as its detections are recorded.
+#[derive(Debug, Default)]
+pub(crate) struct ActivePolicies(Vec<PolicyRow>);
+
+impl ActivePolicies {
+    /// # Errors
+    ///
+    /// When they could not be read: no policy would act on a detection recorded without them.
+    pub(crate) async fn read(deps: &ExecutorDeps, project_id: Uuid) -> Result<Self, String> {
+        if is_security_events_off(deps).await {
+            return Ok(Self::default());
         }
-    };
-    if policies.is_empty() {
-        return 0;
+        let policies = active_policies(&deps.pool, project_id).await;
+        policies
+            .map(Self)
+            .map_err(|error| format!("The automatic response policies could not be read: {error}"))
     }
-    let mut jobs: Vec<DecideJob> = Vec::new();
-    for detection in detections {
+
+    /// The decisions to make about a detection that is recorded `now`: one for each policy that may
+    /// act on it (`SecurityAutomaticResponse.screen`). What the policy matches is looked at here, on
+    /// the facts the detection is recorded with; the job reads the rest. A policy decides about an
+    /// address once a minute, however many detections of the address arrive in it: a decision of
+    /// the minute that still waits keeps its place, and another adds nothing.
+    pub(crate) fn decisions_about(
+        &self,
+        project_id: Uuid,
+        detection: &RecordedDetection,
+        now: DateTime<Utc>,
+    ) -> Vec<EnqueueJob> {
+        let minute = now.timestamp().div_euclid(60);
         let rule = detection.detection_rule_id.map(|id| id.to_string());
-        for policy in &policies {
+        let facts = DetectionFacts {
+            source: &detection.source,
+            detection_rule_id: rule.as_deref(),
+            mitre_techniques: &detection.mitre_techniques,
+            group_value: detection.group_value.as_deref(),
+            outcomes: None,
+            is_threat_intel_listed: is_listed_by_threat_intel_detection(&detection.source),
+            principal_addresses: None,
+            is_setup_test: detection.is_setup_test,
+        };
+        let decide = |policy: &PolicyRow| {
             // What only the job can read - outcomes so far, the project's feeds - is left to it.
             let mut matches = policy.definition.matches.clone();
             matches.requires_every_request_turned_away = false;
-            let facts = DetectionFacts {
-                source: &detection.source,
-                detection_rule_id: rule.as_deref(),
-                mitre_techniques: &detection.mitre_techniques,
-                group_value: detection.group_value.as_deref(),
-                outcomes: None,
-                is_threat_intel_listed: is_listed_by_threat_intel_detection(&detection.source),
-                principal_addresses: None,
-                is_setup_test: detection.is_setup_test,
-            };
-            let Ok(address) = match_detection(&matches, &facts) else {
-                continue;
-            };
-            jobs.push(DecideJob {
+            let address = match_detection(&matches, &facts).ok()?;
+            let key = format!(
+                "security-automatic-response-{}-{address}-{minute}",
+                policy.id
+            );
+            let decision = DecideJob {
                 project_id,
                 policy_id: policy.id,
                 security_case_id: detection.security_case_id,
                 security_detection_id: detection.security_detection_id,
                 address,
-            });
-        }
+            };
+            let mut job = follow_up(DECIDE_JOB, decision.to_json());
+            job.idempotency_key = Some(key);
+            Some(job)
+        };
+        self.0.iter().filter_map(decide).collect()
     }
-    enqueue_decisions(Some(&deps.pool), &jobs, Utc::now()).await
-}
-
-/// Decision jobs, at once and together: one per policy and address a minute, however many
-/// detections of the address arrive in it - the first's. A decision of the minute still waiting
-/// keeps its place, and the job adds nothing. How many it handed to the queue
-/// (`SecurityAutomaticResponse.enqueue`).
-pub async fn enqueue_decisions(
-    pool: Option<&PgPool>,
-    jobs: &[DecideJob],
-    now: DateTime<Utc>,
-) -> usize {
-    let minute = now.timestamp().div_euclid(60);
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut queued = 0;
-    for job in jobs {
-        let id = format!(
-            "security-automatic-response-{}-{}-{minute}",
-            job.policy_id, job.address
-        );
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let mut queued_job = worker_job(DECIDE_JOB, job.to_json(), StdDuration::ZERO, None);
-        queued_job.idempotency_key = Some(id);
-        queued_job.max_attempts = 1;
-        if enqueue(
-            pool,
-            &queued_job,
-            "SecurityAutomaticResponse: a decision could not be queued:",
-        )
-        .await
-        {
-            queued += 1;
-        }
-    }
-    queued
 }
 
 /// What a project protects, as the worker reads it: OneUptime Cloud's probe addresses
@@ -392,6 +401,18 @@ pub struct DecideDeps<'a> {
     pub protected: &'a ProtectedAddresses,
     /// What starts a policy's block.
     pub starter: &'a dyn OneStepBlockStarter,
+    /// Whether another try follows soon: what a check could not read is asked for again then,
+    /// before the address counts as one it cannot tell about.
+    pub asks_again: bool,
+}
+
+/// Why a decision was not made. It is made again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotDecided {
+    /// The project's other decisions come first: it is to look again in a moment.
+    NotItsTurn,
+    /// Something it needs could not be read or written.
+    Failed(String),
 }
 
 impl std::fmt::Debug for DecideDeps<'_> {
@@ -402,13 +423,16 @@ impl std::fmt::Debug for DecideDeps<'_> {
 
 /// A decision: under the project's lock, every guardrail in order, then what the policy does.
 /// `None` when there was nothing to decide - the policy is off now, the address is blocked
-/// already or was decided about lately, or the detection is not the policy's after all
-/// (`SecurityAutomaticResponse.decide`).
+/// already or was decided about lately, the case was closed meanwhile, or the detection is not the
+/// policy's after all (`SecurityAutomaticResponse.decide`).
 ///
 /// # Errors
 ///
-/// The project's lock could not be taken, or what the decision reads or records could not be.
-pub async fn decide(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<Decision>, String> {
+/// The project's lock was not to be had, or what the decision reads or records could not be.
+pub async fn decide(
+    with: &DecideDeps<'_>,
+    job: &DecideJob,
+) -> Result<Option<Decision>, NotDecided> {
     // Switched off since the detection was screened: nothing is decided.
     if is_security_events_off(with.deps).await {
         return Ok(None);
@@ -416,11 +440,11 @@ pub async fn decide(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<Dec
     let semaphore = Semaphore::from_backend(with.deps.valkey.as_deref());
     let mut request = LockRequest::new("SecurityAutomaticResponse", job.project_id.to_string());
     request.lock_timeout = Some(DECIDE_TIMEOUT);
-    request.acquire_timeout = Some(StdDuration::from_secs(60));
-    let held = semaphore
-        .lock(request)
-        .await
-        .map_err(|error| format!("The project's lock could not be taken: {error}"))?;
+    request.acquire_timeout = Some(LONGEST_WAIT);
+    let held = semaphore.lock(request).await.map_err(|error| match error {
+        SemaphoreError::Timeout { .. } => NotDecided::NotItsTurn,
+        error => NotDecided::Failed(format!("The project's lock could not be taken: {error}")),
+    })?;
     // Switched off while the decision waited for the project's lock: nothing is decided.
     let decided = if is_security_events_off(with.deps).await {
         Ok(None)
@@ -430,7 +454,39 @@ pub async fn decide(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<Dec
     if let Err(error) = semaphore.release(&held).await {
         tracing::warn!(project_id = %job.project_id, %error, "SecurityAutomaticResponse: could not give back the project's lock; it runs out by itself");
     }
-    decided
+    decided.map_err(NotDecided::Failed)
+}
+
+/// Says on the case that a decision could not be made, for `why`, and that a person has to look at
+/// the address: no other try follows.
+pub async fn leave_to_a_person(deps: &ExecutorDeps, job: &DecideJob, why: &str) {
+    tracing::error!(project_id = %job.project_id, policy_id = %job.policy_id, address = %job.address, "SecurityAutomaticResponse: the policy could not decide about the address: {why}");
+    let policy = match read_policy(&deps.pool, job.project_id, job.policy_id).await {
+        Ok(Some(policy)) if is_active_mode(policy.mode.as_deref()) => Some(policy),
+        // It would not act any more.
+        Ok(_) => return,
+        Err(_) => None,
+    };
+    let name = policy.as_ref().map(PolicyRow::display_name);
+    let line = spared_markdown(
+        &job.address,
+        name.as_deref().unwrap_or("automatic response"),
+        &describe_undecided(&job.address),
+        policy.is_some_and(|policy| policy.is_trial_run()),
+    );
+    write_timeline(
+        deps,
+        job.project_id,
+        job.security_case_id,
+        &line,
+        YELLOW_500,
+    )
+    .await;
+}
+
+/// What a case says of an address no decision could be made about.
+fn describe_undecided(address: &str) -> String {
+    format!("OneUptime tried several times and could not read or write what the decision needs. Look at {address} yourself, and block it from this case if it should be.")
 }
 
 /// The detection as a decision reads it.
@@ -443,6 +499,8 @@ struct DetectionRow {
     matched: Option<MatchedEvents>,
     first_seen_at: Option<DateTime<Utc>>,
     security_case_id: Option<Uuid>,
+    /// Its case was closed or deleted since: a person has decided about it.
+    is_case_over: bool,
 }
 
 async fn read_policy(
@@ -472,10 +530,14 @@ async fn read_detection(
     detection_id: Uuid,
 ) -> Result<Option<DetectionRow>, String> {
     let row = sqlx::query(
-        r#"SELECT "title", "source", "detectionRuleId", "mitreTechniques", "groupValue",
-                  "matchedEvents", "firstSeenAt", "securityCaseId"
-           FROM "SecurityDetection"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        r#"SELECT d."title", d."source", d."detectionRuleId", d."mitreTechniques",
+                  d."groupValue", d."matchedEvents", d."firstSeenAt", d."securityCaseId",
+                  EXISTS (SELECT 1 FROM "SecurityCase" c
+                          WHERE c."_id" = d."securityCaseId"
+                            AND (c."closedAt" IS NOT NULL OR c."deletedAt" IS NOT NULL)
+                  ) AS "isCaseOver"
+           FROM "SecurityDetection" d
+           WHERE d."_id" = $1 AND d."projectId" = $2 AND d."deletedAt" IS NULL"#,
     )
     .bind(detection_id)
     .bind(project_id)
@@ -506,6 +568,7 @@ async fn read_detection(
             matched: read_matched_events(matched.as_ref()),
             first_seen_at: row.try_get("firstSeenAt")?,
             security_case_id: row.try_get("securityCaseId")?,
+            is_case_over: row.try_get("isCaseOver")?,
         })
     };
     read().map(Some).map_err(|error| error.to_string())
@@ -583,17 +646,22 @@ pub fn read_unvouched_forwarding(
 /// the project does not vouch for: the first one it finds. A detection that kept no events cannot
 /// say how its address was read, and is answered as one whose proxies OneUptime cannot name
 /// (`SecurityAutomaticResponse.findUnvouchedForwarding`).
-pub async fn find_unvouched_forwarding(
+///
+/// # Errors
+///
+/// When it came through a proxy the project may well vouch for: not all of its proxies could be
+/// read.
+async fn find_unvouched_forwarding(
     deps: &ExecutorDeps,
     project_id: Uuid,
     address: &str,
     matched: Option<&MatchedEvents>,
-) -> Option<UnvouchedForwarding> {
+) -> Result<Option<UnvouchedForwarding>, String> {
     let kept = matched
         .map(|matched| matched.events.as_slice())
         .unwrap_or_default();
     if kept.is_empty() {
-        return Some(UnvouchedForwarding { hop: String::new() });
+        return Ok(Some(UnvouchedForwarding { hop: String::new() }));
     }
     let empty = Map::new();
     let attributes_of = |event: &Map<String, Value>| -> Map<String, Value> {
@@ -619,12 +687,26 @@ pub async fn find_unvouched_forwarding(
         })
         .collect();
     if forwarded.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let proxies = trusted_proxies_of(deps, project_id).await;
-    forwarded
+    let (proxies, is_complete) = read_trusted_proxies(deps, project_id).await;
+    let unvouched = forwarded
         .iter()
-        .find_map(|attributes| read_unvouched_forwarding(attributes, &proxies))
+        .find_map(|attributes| read_unvouched_forwarding(attributes, &proxies));
+    if unvouched.is_some() && !is_complete {
+        return Err("The project's trusted proxies could not be read.".to_string());
+    }
+    Ok(unvouched)
+}
+
+/// What a case says of an address when the project's proxies could not be read.
+fn unread_proxies_message(value: &str) -> String {
+    format!("OneUptime could not read the project's trusted proxies just now, so it cannot tell whether {value} is the client's own words. It is left for a person.")
+}
+
+/// What a case says of an address when the project's threat intel could not be read.
+fn unread_threat_intel_message(value: &str) -> String {
+    format!("OneUptime could not read the project's threat intel just now, so it cannot tell whether it lists {value}. It is left for a person.")
 }
 
 /// Why a policy left an address for a person because of a proxy (`describeAutomaticResponseUnvouched`).
@@ -834,32 +916,26 @@ async fn is_block_on_its_way(
     }))
 }
 
-/// Whether the project's threat intel lists an address right now; not known to be listed when it
-/// cannot be read (`SecurityAutomaticResponse.isListedByThreatIntel`).
+/// Whether the project's threat intel lists an address right now
+/// (`SecurityAutomaticResponse.isListedByThreatIntel`).
+///
+/// # Errors
+///
+/// When it cannot be read.
 async fn is_listed_by_threat_intel(
     deps: &ExecutorDeps,
     project_id: Uuid,
     address: &str,
     now: DateTime<Utc>,
-) -> bool {
-    let Some(clickhouse) = deps.clickhouse.as_ref() else {
-        tracing::warn!(%project_id, "SecurityAutomaticResponse: could not read the project's threat intel: no ClickHouse");
-        return false;
-    };
-    match find_active_indicators_by_values(
-        clickhouse,
-        &project_id.to_string(),
-        &[address.trim().to_lowercase()],
-        now,
-    )
-    .await
-    {
-        Ok(indicators) => !indicators.is_empty(),
-        Err(error) => {
-            tracing::warn!(%project_id, %error, "SecurityAutomaticResponse: could not read the project's threat intel");
-            false
-        }
-    }
+) -> Result<bool, String> {
+    let clickhouse = deps.clickhouse.as_ref().ok_or("There is no ClickHouse.")?;
+    let addresses = [address.trim().to_lowercase()];
+    let listed =
+        find_active_indicators_by_values(clickhouse, &project_id.to_string(), &addresses, now)
+            .await;
+    listed
+        .map(|indicators| !indicators.is_empty())
+        .map_err(|error| error.to_string())
 }
 
 /// Whether the policy decided about the address lately, so it is left as it is: a block it made,
@@ -996,24 +1072,19 @@ pub async fn read_limit(pool: &PgPool, project_id: Uuid) -> Result<i64, String> 
     Ok(read_hourly_limit(limit.flatten().map(Value::from).as_ref()))
 }
 
-/// The page at the limit, once an hour a project: the first time its policies stop, its security
-/// owners are paged about `policy_name` leaving `address` alone; until an hour has passed since,
-/// the next stops say they were (`SecurityAutomaticResponse.pageAtLimit`).
+/// The page at the limit: the project's security owners are paged about `policy_name` leaving
+/// `address` alone (`SecurityAutomaticResponse.pageAtLimit`). Whether anyone was.
 async fn page_at_limit(
     deps: &ExecutorDeps,
-    job: &DecideJob,
+    project_id: Uuid,
     policy_name: &str,
     address: &str,
     limit: i64,
-    now: DateTime<Utc>,
-) -> Result<bool, String> {
-    if was_paged_this_hour(&deps.pool, job.project_id, now).await? {
-        return Ok(false);
-    }
+) -> bool {
     let count = describe_block_count(limit);
     let title = format!("Automatic response stopped at its limit of {count} an hour");
     let description = limit_page_description_markdown(policy_name, address, limit);
-    Ok(owners::page(deps, job.project_id, &title, description.as_str()).await)
+    owners::page(deps, project_id, &title, description.as_str()).await
 }
 
 /// One line on the case's timeline, as OneUptime. Never fails.
@@ -1046,7 +1117,6 @@ struct ActionRecord<'a> {
     duration: Option<BlockDuration>,
     prior_block_count: Option<i64>,
     detail: Option<&'a str>,
-    paged_at: Option<DateTime<Utc>>,
 }
 
 /// The decision about one address of one detection, as it reads its facts.
@@ -1063,11 +1133,8 @@ struct Deciding<'a> {
 }
 
 impl Deciding<'_> {
-    /// Records what the policy did about the address, as OneUptime: the model gives no role a
-    /// write.
-    async fn record(&self, record: ActionRecord<'_>) -> Result<Uuid, String> {
-        let table = find_table("SecurityAutomaticResponseAction")
-            .ok_or("Unknown table: SecurityAutomaticResponseAction")?;
+    /// What the policy did about the address, as its record keeps it.
+    fn action_row(&self, record: &ActionRecord<'_>) -> PgRow {
         let mut data = PgRow::new();
         data.insert(
             "projectId".to_string(),
@@ -1111,12 +1178,15 @@ impl Deciding<'_> {
         if let Some(detail) = record.detail {
             data.insert("detail".to_string(), json!(detail));
         }
-        if let Some(at) = record.paged_at {
-            data.insert(
-                "pagedAt".to_string(),
-                json!(at.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            );
-        }
+        data
+    }
+
+    /// Records what the policy did about the address, as OneUptime: the model gives no role a
+    /// write.
+    async fn record(&self, record: ActionRecord<'_>) -> Result<Uuid, String> {
+        let table = find_table("SecurityAutomaticResponseAction")
+            .ok_or("Unknown table: SecurityAutomaticResponseAction")?;
+        let data = self.action_row(&record);
         let created = self
             .with
             .deps
@@ -1132,9 +1202,15 @@ impl Deciding<'_> {
             .ok_or_else(|| "The decision was recorded without an id.".to_string())
     }
 
-    async fn update_action(&self, action_id: Uuid, data: PgRow) -> Result<(), String> {
+    /// Writes on its record that the project's owners were paged about the address.
+    async fn note_paged(&self, action_id: Uuid, now: DateTime<Utc>) -> Result<(), String> {
         let table = find_table("SecurityAutomaticResponseAction")
             .ok_or("Unknown table: SecurityAutomaticResponseAction")?;
+        let mut data = PgRow::new();
+        data.insert(
+            "pagedAt".to_string(),
+            json!(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        );
         self.with
             .deps
             .service
@@ -1164,7 +1240,6 @@ impl Deciding<'_> {
                 duration: None,
                 prior_block_count: None,
                 detail: Some(&detail),
-                paged_at: None,
             })
             .await?;
         let line = spared_markdown(&self.address, &self.policy_name, &detail, self.is_trial_run);
@@ -1180,6 +1255,78 @@ impl Deciding<'_> {
             detail: Some(detail),
             action_id: Some(action_id),
             ..self.decision(outcome, None)
+        })
+    }
+
+    /// OneUptime could not tell about the address, since it could not read `what`: it is asked for
+    /// again while another try follows soon, and the address is left to a person after that, as
+    /// `detail` says.
+    async fn could_not_read(
+        &self,
+        what: &str,
+        error: &str,
+        detail: String,
+    ) -> Result<Decision, String> {
+        if self.with.asks_again {
+            return Err(format!("Could not read {what}: {error}"));
+        }
+        tracing::warn!(project_id = %self.job.project_id, policy = %self.policy.id, address = %self.address, error, "SecurityAutomaticResponse: could not read {what}, so the address is left to a person");
+        self.spare(Outcome::SparedCannotTell, detail).await
+    }
+}
+
+/// The record of a block, written with the block's run.
+#[derive(Debug)]
+struct BlockRecord {
+    id: Uuid,
+    row: PgRow,
+}
+
+impl BlockRecord {
+    fn of(deciding: &Deciding<'_>, record: &ActionRecord<'_>) -> Self {
+        let id = Uuid::new_v4();
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut row = deciding.action_row(record);
+        row.insert("_id".to_string(), json!(id));
+        row.insert("version".to_string(), json!(1));
+        row.insert("createdAt".to_string(), json!(now));
+        row.insert("updatedAt".to_string(), json!(now));
+        row.insert(
+            "createdByActorType".to_string(),
+            json!(RecordActorType::System.as_str()),
+        );
+        Self { id, row }
+    }
+}
+
+#[async_trait]
+impl WritesWithRecord for BlockRecord {
+    fn columns(&self) -> &'static [&'static str] {
+        &["_id"]
+    }
+
+    async fn write(
+        &self,
+        conn: &mut PgConnection,
+        _before: &PgRow,
+        run: &PgRow,
+    ) -> Result<(), DbError> {
+        let mut row = self.row.clone();
+        row.insert(
+            "securityPlaybookRunId".to_string(),
+            json!(id_of(run, "_id")),
+        );
+        sqlx::query(
+            r#"INSERT INTO "SecurityAutomaticResponseAction"
+               SELECT * FROM jsonb_populate_record(NULL::"SecurityAutomaticResponseAction", $1)"#,
+        )
+        .bind(&*storable_json(&Value::Object(row)))
+        .execute(conn)
+        .await
+        .map(|_| ())
+        .map_err(|error| {
+            let table = Some("SecurityAutomaticResponseAction");
+            PostgresErrorTranslator::translate_sqlx(&error, table)
         })
     }
 }
@@ -1228,25 +1375,34 @@ async fn check_automatic_response_guardrails(
         .as_ref()
         .is_some_and(|found| !found.unread_sources.is_empty())
     {
+        let unread = check.protection.map(|found| found.unread_sources);
+        let unread = format!("{:?}", unread.unwrap_or_default());
         return Ok(GuardrailVerdict::Spared(
             deciding
-                .spare(Outcome::SparedCannotTell, check_failed_message(address))
+                .could_not_read("what is protected", &unread, check_failed_message(address))
                 .await?,
         ));
     }
 
     // Never an address a proxy nothing vouches for forwarded: left for a person.
-    if let Some(unvouched) =
-        find_unvouched_forwarding(deps, job.project_id, address, detection_matched).await
-    {
-        return Ok(GuardrailVerdict::Spared(
-            deciding
-                .spare(
-                    Outcome::SparedUnvouchedProxy,
-                    describe_unvouched(address, &unvouched),
-                )
-                .await?,
-        ));
+    match find_unvouched_forwarding(deps, job.project_id, address, detection_matched).await {
+        Ok(None) => {}
+        Ok(Some(unvouched)) => {
+            let detail = describe_unvouched(address, &unvouched);
+            return Ok(GuardrailVerdict::Spared(
+                deciding
+                    .spare(Outcome::SparedUnvouchedProxy, detail)
+                    .await?,
+            ));
+        }
+        Err(error) => {
+            let detail = unread_proxies_message(address);
+            return Ok(GuardrailVerdict::Spared(
+                deciding
+                    .could_not_read("the proxies", &error, detail)
+                    .await?,
+            ));
+        }
     }
 
     // Never an address a signed-in user used in the last 30 days.
@@ -1257,27 +1413,35 @@ async fn check_automatic_response_guardrails(
                 clickhouse,
                 encryption_secret: deps.service.encryption_secret(),
             }
-            .check(
+            .read_check(
                 job.project_id,
                 address,
-                now,
-                now - Duration::milliseconds(SIGNED_IN_ADDRESS_LOOKBACK_IN_MS),
+                (
+                    now - Duration::milliseconds(SIGNED_IN_ADDRESS_LOOKBACK_IN_MS),
+                    now,
+                ),
             )
             .await
         }
-        None => SignedInCheck::CannotTell(super::signed_in::read_failed_message(address)),
+        None => Err("There is no ClickHouse.".to_string()),
     };
-    match signed_in {
-        SignedInCheck::SignedIn(users) => Ok(GuardrailVerdict::Spared(
+    let spared = match signed_in {
+        Ok(SignedInCheck::None) => return Ok(GuardrailVerdict::Proceed),
+        Ok(SignedInCheck::SignedIn(users)) => {
+            let detail = describe_signed_in(address, &users);
+            deciding.spare(Outcome::SparedSignedIn, detail).await?
+        }
+        Ok(SignedInCheck::CannotTell(reason)) => {
+            deciding.spare(Outcome::SparedCannotTell, reason).await?
+        }
+        Err(error) => {
+            let detail = read_failed_message(address);
             deciding
-                .spare(Outcome::SparedSignedIn, describe_signed_in(address, &users))
-                .await?,
-        )),
-        SignedInCheck::CannotTell(reason) => Ok(GuardrailVerdict::Spared(
-            deciding.spare(Outcome::SparedCannotTell, reason).await?,
-        )),
-        SignedInCheck::None => Ok(GuardrailVerdict::Proceed),
-    }
+                .could_not_read("who signed in from the address", &error, detail)
+                .await?
+        }
+    };
+    Ok(GuardrailVerdict::Spared(spared))
 }
 
 async fn execute_automatic_block(
@@ -1293,17 +1457,15 @@ async fn execute_automatic_block(
     let policy = deciding.policy;
     let definition = &policy.definition;
 
+    let record = ActionRecord {
+        outcome,
+        duration: Some(duration),
+        prior_block_count: Some(prior),
+        detail: None,
+    };
     // A trial run records what it would have done, and does nothing else.
     if deciding.is_trial_run {
-        let action_id = deciding
-            .record(ActionRecord {
-                outcome,
-                duration: Some(duration),
-                prior_block_count: Some(prior),
-                detail: None,
-                paged_at: None,
-            })
-            .await?;
+        let action_id = deciding.record(record).await?;
         let line = trial_markdown(
             definition.block_action,
             &deciding.address,
@@ -1319,61 +1481,54 @@ async fn execute_automatic_block(
     }
 
     // On: the block, through the engine, as a person's block from a case is.
-    let action_id = deciding
-        .record(ActionRecord {
-            outcome,
-            duration: Some(duration),
-            prior_block_count: Some(prior),
-            detail: None,
-            paged_at: None,
-        })
-        .await?;
-    let started = with
-        .starter
-        .start(OneStepBlock {
-            project_id: job.project_id,
-            security_case_id: deciding.case_id,
-            policy_id: policy.id,
-            policy_name: deciding.policy_name.clone(),
-            step: automatic_response_step(
-                definition.block_action,
-                duration,
-                policy.turned_on_by_user_id,
-                policy.turned_on_at,
-                now,
-            ),
-            targets: vec![json!({
-                "type": "IP Address",
-                "value": deciding.address,
-                "reason": "Grouped On",
-                "state": "Proposed",
-            })],
-        })
-        .await;
-    match started {
+    let block = Arc::new(BlockRecord::of(deciding, &record));
+    let request = OneStepBlock {
+        project_id: job.project_id,
+        security_case_id: deciding.case_id,
+        policy_id: policy.id,
+        policy_name: deciding.policy_name.clone(),
+        step: automatic_response_step(
+            definition.block_action,
+            duration,
+            policy.turned_on_by_user_id,
+            policy.turned_on_at,
+            now,
+        ),
+        targets: vec![json!({
+            "type": "IP Address",
+            "value": deciding.address,
+            "reason": "Grouped On",
+            "state": "Proposed",
+        })],
+    };
+    let record_with_it = Arc::<BlockRecord>::clone(&block);
+    match with.starter.start(request, record_with_it).await {
         Ok(run_id) => {
-            let mut data = PgRow::new();
-            data.insert(
-                "securityPlaybookRunId".to_string(),
-                json!(run_id.to_string()),
-            );
-            deciding.update_action(action_id, data).await?;
+            let actions = "SecurityAutomaticResponseAction";
+            deps.service.announce_insert(actions, &[block.id]).await;
             Ok(Decision {
-                action_id: Some(action_id),
+                action_id: Some(block.id),
                 run_id: Some(run_id),
                 ..deciding.decision(outcome, Some(duration))
             })
         }
+        // It may work in a moment, and nothing of it is written.
+        Err(error) if !error.is_refusal() => {
+            Err(format!("The block could not be started: {error}"))
+        }
         Err(error) => {
+            let error = error.to_string();
             let detail = if error.trim().is_empty() {
                 "The block could not be started.".to_string()
             } else {
                 error
             };
-            let mut data = PgRow::new();
-            data.insert("outcome".to_string(), json!(Outcome::Failed.as_str()));
-            data.insert("detail".to_string(), json!(detail));
-            deciding.update_action(action_id, data).await?;
+            let record = ActionRecord {
+                outcome: Outcome::Failed,
+                detail: Some(&detail),
+                ..record
+            };
+            let action_id = deciding.record(record).await?;
             let line = spared_markdown(&deciding.address, &deciding.policy_name, &detail, false);
             write_timeline(deps, job.project_id, deciding.case_id, &line, RED_500).await;
             Ok(Decision {
@@ -1394,23 +1549,18 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
     if !is_active_mode(policy.mode.as_deref()) {
         return Ok(None);
     }
-    let is_trial_run = policy.mode.as_deref() == Some("TrialRun");
+    let is_trial_run = policy.is_trial_run();
     let definition = &policy.definition;
-    let policy_name = policy
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(definition.name.as_str())
-        .trim()
-        .to_string();
 
     let Some(detection) =
         read_detection(&deps.pool, job.project_id, job.security_detection_id).await?
     else {
         return Ok(None);
     };
-    let Some(case_id) = detection.security_case_id else {
+    let Some(case_id) = detection
+        .security_case_id
+        .filter(|_| !detection.is_case_over)
+    else {
         return Ok(None);
     };
     let source = detection
@@ -1418,16 +1568,14 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         .clone()
         .filter(|source| !source.is_empty())
         .unwrap_or_else(|| SOURCE_DETECTION_RULE.to_string());
-    let listed = is_listed_by_threat_intel_detection(&source);
-    let is_threat_intel_listed = if definition.matches.requires_threat_intel {
-        if listed == Some(true) {
-            Some(true)
-        } else {
-            Some(is_listed_by_threat_intel(deps, job.project_id, &job.address, now).await)
+    let mut unread_threat_intel = None;
+    let mut is_threat_intel_listed = is_listed_by_threat_intel_detection(&source);
+    if definition.matches.requires_threat_intel && is_threat_intel_listed != Some(true) {
+        match is_listed_by_threat_intel(deps, job.project_id, &job.address, now).await {
+            Ok(is_listed) => is_threat_intel_listed = Some(is_listed),
+            Err(error) => unread_threat_intel = Some(error),
         }
-    } else {
-        listed
-    };
+    }
     let principals = principal_addresses(detection.matched.as_ref());
     let rule = detection.detection_rule_id.map(|id| id.to_string());
     let facts = DetectionFacts {
@@ -1450,7 +1598,7 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         with,
         job,
         policy: &policy,
-        policy_name,
+        policy_name: policy.display_name(),
         is_trial_run,
         case_id,
         detection_title: detection.title.clone().unwrap_or_default(),
@@ -1462,6 +1610,12 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
         GuardrailVerdict::Proceed => {}
         GuardrailVerdict::Skip => return Ok(None),
         GuardrailVerdict::Spared(decision) => return Ok(Some(decision)),
+    }
+    // Known-bad addresses are what the policy is for, and whether this is one could not be read.
+    if let Some(error) = unread_threat_intel {
+        let detail = unread_threat_intel_message(&address);
+        let left = deciding.could_not_read("the project's threat intel", &error, detail);
+        return left.await.map(Some);
     }
 
     // Repeat offenders get longer blocks; the shortest length is the safe one.
@@ -1481,11 +1635,8 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
     if count_blocks_this_hour(&deps.pool, job.project_id, policy.id, is_trial_run, now).await?
         >= limit
     {
-        let was_paged = if is_trial_run {
-            false
-        } else {
-            page_at_limit(deps, job, &deciding.policy_name, &address, limit, now).await?
-        };
+        // Once an hour a project: until then the next stops say its owners were paged.
+        let was_paged = was_paged_this_hour(&deps.pool, job.project_id, now).await?;
         let detail = describe_limit(limit, is_trial_run);
         let action_id = deciding
             .record(ActionRecord {
@@ -1493,16 +1644,23 @@ async fn decide_locked(with: &DecideDeps<'_>, job: &DecideJob) -> Result<Option<
                 duration: Some(duration),
                 prior_block_count: Some(prior),
                 detail: Some(&detail),
-                paged_at: was_paged.then_some(now),
             })
             .await?;
-        let said_paged = was_paged || was_paged_this_hour(&deps.pool, job.project_id, now).await?;
+        // Recorded first, so a decision that is made again pages nobody a second time.
+        let is_paged = !is_trial_run
+            && !was_paged
+            && page_at_limit(deps, job.project_id, &deciding.policy_name, &address, limit).await;
+        if is_paged {
+            if let Err(error) = deciding.note_paged(action_id, now).await {
+                tracing::error!(project_id = %job.project_id, %action_id, %error, "SecurityAutomaticResponse: that the project's owners were paged could not be written down, so the next stop at the limit pages them again");
+            }
+        }
         let line = limit_markdown(
             definition.block_action,
             &address,
             &deciding.policy_name,
             limit,
-            (said_paged, is_trial_run),
+            (was_paged || is_paged, is_trial_run),
         );
         write_timeline(deps, job.project_id, case_id, &line, YELLOW_500).await;
         return Ok(Some(Decision {
