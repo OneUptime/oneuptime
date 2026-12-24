@@ -177,7 +177,7 @@ docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.soc
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-在 Unraid 中開啟 Docker 並點擊 Add Stack。將 `https://oneuptime.com/compose.quickstart.yml` 貼到 Compose 分頁中，並替換底部的 `volumes:` 區塊，讓每個磁碟區都繫結到這些資料夾：
+在 Unraid 中開啟 Docker，點擊 Add Stack，並將堆疊命名為 `oneuptime`。將 `https://oneuptime.com/compose.quickstart.yml` 貼到 Compose 分頁中，並將底部的 `volumes:` 區塊替換為下面的內容：資料與密鑰會存到這些資料夾中，其他磁碟區則留在 `docker.img` 中：
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,6 +205,16 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
+```
+
+堆疊的 Compose 檔案旁邊還需要 `compose.quickstart.seccomp.json`，也就是探測器瀏覽器的安全設定檔：沒有它，什麼都不會啟動。在 Unraid 的終端機中將它下載到堆疊的資料夾（這是名為 `oneuptime` 的堆疊的資料夾；如果你選了其他名稱或資料夾，請使用該資料夾）：
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
 Unraid 的 WebGUI 佔用了 80 與 443 連接埠，因此請在 ENV 分頁中將 OneUptime 移至其他連接埠，並將 `HOST` 設為你的 Unraid 位址與連接埠（或在反向代理後方設定 `HOST=oneuptime.example.com`、`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 與 `TRUSTED_PROXY_HOPS=2`）：
