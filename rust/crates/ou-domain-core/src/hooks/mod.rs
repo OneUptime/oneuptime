@@ -27,8 +27,7 @@ pub use views_timelines::*;
 
 pub(super) use crate::account_emails::AccountEmailHooks;
 pub(super) use crate::billing_projects::{
-    recharge_if_balance_is_low, AI_AUTO_RECHARGE_FAILED_PREFIX, DIRECT_PLAN_UPDATE_REFUSED_MESSAGE,
-    SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+    BalanceRechargesRelay, DIRECT_PLAN_UPDATE_REFUSED_MESSAGE,
 };
 pub(super) use crate::monitors_parity::validate_monitor_steps_sync_fields;
 pub(super) use crate::monitors_probes::{
@@ -81,6 +80,7 @@ pub(super) use ou_notifications::email_templates::EmailRenderSettings;
 pub(super) use ou_notifications::operator_slack::{
     OperatorSlackWebhooks, ProjectCreatedNotice, ProjectDeletedNotice,
 };
+pub(super) use ou_notifications::sms_or_call_auto_recharge::AutoRechargeChange;
 pub(super) use ou_notifications::smtp_egress::EgressPolicy;
 pub(super) use ou_security::malware_scan::MalwareScanner;
 pub(super) use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -216,6 +216,8 @@ pub struct ProjectBillingConfig {
     pub subscription_plans: SubscriptionPlans,
     /// Live (or relay-backed) payment provider.
     pub billing_provider: Option<Arc<dyn BillingProvider>>,
+    /// Recharges a balance that is low as Auto Recharge of it is turned on.
+    pub balance_recharges: BalanceRechargesRelay,
     /// Shared cache backend (Valkey or single-node local cache).
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// Optional PostgreSQL pool for background analytics / marketing event enqueueing.
@@ -233,6 +235,7 @@ impl std::fmt::Debug for ProjectBillingConfig {
             .field("billing_settings", &self.billing_settings)
             .field("plans_count", &self.subscription_plans.plans().len())
             .field("has_billing_provider", &self.billing_provider.is_some())
+            .field("balance_recharges", &self.balance_recharges)
             .field("has_cache", &self.cache.is_some())
             .field("has_pool", &self.pool.is_some())
             .field("operator_slack", &self.operator_slack)

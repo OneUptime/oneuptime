@@ -108,8 +108,36 @@ type Listener = Arc<dyn Fn(&Call) + Send + Sync>;
 #[derive(Default)]
 struct Script {
     replies: HashMap<String, VecDeque<Reply>>,
+    /// The cards customers hold, the default first.
+    cards: HashMap<String, Vec<String>>,
     calls: Vec<Call>,
     listener: Option<Listener>,
+}
+
+impl Script {
+    /// What Stripe says of the cards a customer holds, to a request that reads them.
+    fn cards_held(&self, call: &Call) -> Option<Reply> {
+        let route = call.route();
+        if route == "GET /payment_methods" {
+            let query: HashMap<String, String> = url::form_urlencoded::parse(call.query.as_bytes())
+                .into_owned()
+                .collect();
+            let cards = self.cards.get(query.get("customer")?)?;
+            let is_card = query.get("type").is_some_and(|kind| kind == "card");
+            let held: Vec<Value> = cards
+                .iter()
+                .filter(|_| is_card)
+                .map(|id| json!({"id": id, "card": {"brand": "visa", "last4": "4242"}}))
+                .collect();
+            return Some(list(json!(held), false));
+        }
+        let customer = route.strip_prefix("GET /customers/")?;
+        let default = self.cards.get(customer)?.first();
+        Some(reply(
+            200,
+            json!({"id": customer, "invoice_settings": {"default_payment_method": default}}),
+        ))
+    }
 }
 
 impl fmt::Debug for Script {
@@ -134,6 +162,19 @@ impl MockStripe {
             .entry(route.to_string())
             .or_default()
             .extend(replies);
+    }
+
+    /// Queues `replies` for `route` in place of what is left of its queue.
+    pub fn reset(&self, route: &str, replies: Vec<Reply>) {
+        self.0.lock().replies.remove(route);
+        self.on(route, replies);
+    }
+
+    /// From now on `customer` holds `cards`, the first its default: what a read of them is
+    /// answered where no reply is queued for it.
+    pub fn customer_holds(&self, customer: &str, cards: &[&str]) {
+        let cards = cards.iter().map(|card| card.to_string()).collect();
+        self.0.lock().cards.insert(customer.to_string(), cards);
     }
 
     /// Tells `listener` of each request from now on, before it is answered.
@@ -193,7 +234,8 @@ async fn answer(State(mock): State<MockStripe>, request: Request) -> Response {
         let next = script
             .replies
             .get_mut(&call.route())
-            .and_then(VecDeque::pop_front);
+            .and_then(VecDeque::pop_front)
+            .or_else(|| script.cards_held(&call));
         script.calls.push(call);
         next
     }

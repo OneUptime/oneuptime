@@ -61,6 +61,7 @@ use ou_db_pg::{
     ReadReplicaRouter, RealtimeEventEmitter, RehashOnUse, SqlxPgExecutor, WorkflowTriggerEmitter,
     WorkspaceMessagingRelay,
 };
+use ou_domain_core::billing_projects::BalanceRechargesRelay;
 use ou_domain_core::hooks::{
     CoreHookDeps, ProjectBillingConfig, PublicNoteApproverReconcilerRelay,
 };
@@ -916,6 +917,9 @@ pub struct AppDatabase {
     pub(super) licensing: LicensingRelay,
     pub(super) enterprise_features: Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>,
     pub(super) billing_provider: BillingProviderRelay,
+    /// What recharges a project's balances for whoever asked: filled once OneUptime AI, which
+    /// recharges the AI credits, is built, where the server bills its projects.
+    pub(super) balance_recharges: BalanceRechargesRelay,
     pub(super) workspace_messaging: WorkspaceMessagingRelay,
     /// What counts and sends a new private user's invitation: filled once the identity routes,
     /// whose mail and counts it uses, are built.
@@ -1000,12 +1004,14 @@ impl AppDatabase {
         );
         let subscription_plans = subscription_plans_from_env(env, env_names);
         let billing_provider: Arc<dyn BillingProvider> = Arc::new(billing_relay.clone());
+        let balance_recharges = BalanceRechargesRelay::default();
         let saas_analytics = Arc::new(SaasAnalytics::from_env(env, module.is_some()));
         let project_billing = ProjectBillingConfig {
             billing_enabled,
             billing_settings: billing_settings.clone(),
             subscription_plans: subscription_plans.clone(),
             billing_provider: Some(Arc::clone(&billing_provider)),
+            balance_recharges: balance_recharges.clone(),
             cache: Some(datastores.cache_backend()),
             pool: Some(datastores.postgres.clone()),
             saas_analytics: Arc::clone(&saas_analytics),
@@ -1245,6 +1251,7 @@ impl AppDatabase {
             licensing,
             enterprise_features,
             billing_provider: billing_relay,
+            balance_recharges,
             workspace_messaging,
             private_user_invitations,
             status_page_subscriber_messages,
@@ -1390,6 +1397,12 @@ impl AppDatabase {
     /// Returns the live [`BillingProvider`] once installed during Enterprise boot, if any.
     pub fn billing_provider(&self) -> Option<Arc<dyn BillingProvider>> {
         self.billing_provider.inner.read().clone()
+    }
+
+    /// Where the project's hooks and the core routes find what recharges a balance for whoever
+    /// asked, for [`crate::balance_recharges`] to fill.
+    pub(crate) fn balance_recharges(&self) -> BalanceRechargesRelay {
+        self.balance_recharges.clone()
     }
 
     /// Hands the project's AI service to the model hooks: a new incident's or alert's

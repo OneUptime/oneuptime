@@ -1,7 +1,7 @@
 //! Live PostgreSQL integration tests for `#16207` (`CORE-P2-1`):
 //! - `project_defaults/async_guards.rs`: all 9 async project/policy validation guards
 //! - `project_defaults/leave_project.rs`: leave-project cleanup + `smallint` `"order"` regression
-//! - `billing_projects.rs`: recharge, marketplace/fallback change-plan, extend-trial invoice voiding,
+//! - `billing_projects.rs`: marketplace/fallback change-plan, extend-trial invoice voiding,
 //!   adjust-balance (Add/Deduct/Set on SmsOrCall & AI), admin-invoices, admin-void-invoice, delete-project
 //! - `projects/companion.rs`, `projects/names_impact.rs`, `projects/team_members.rs`
 
@@ -20,9 +20,9 @@ use ou_base_api::{
 use ou_billing::{
     BillingError, BillingProvider, BillingSettings, BillingSubscription, ChangePlanOutcome,
     ChangePlanRequest, ExtendTrialRequest, Invoice, InvoiceCharge, InvoicePaymentResult,
-    MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
-    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
+    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
+    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
@@ -43,9 +43,7 @@ use ou_db_pg::{
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::billing_projects::{
-    billing_error_to_domain, format_usd_amount_text, recharge_if_balance_is_low,
-    recharge_sms_or_call_balance, PlanChanged, ProjectBillingHooks,
-    SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+    billing_error_to_domain, format_usd_amount_text, PlanChanged, ProjectBillingHooks,
 };
 use ou_domain_core::custom_domain_certificates::orders::{
     CertificateAuthority, CertificateOrderError, CertificateOrderFailureCause,
@@ -174,8 +172,6 @@ async fn req_json(
 
 #[derive(Debug, Default)]
 struct MockBillingState {
-    has_payment_methods: bool,
-    charge_fail: Option<String>,
     invoices: Vec<Invoice>,
     get_invoices_fail: Option<String>,
     void_fail_ids: HashSet<String>,
@@ -183,24 +179,11 @@ struct MockBillingState {
     fallback_change_plan: bool,
     extend_trial_fallback: bool,
     cancelled_subs: Vec<String>,
-    marketplace_recharges: Vec<f64>,
-    charges: Vec<f64>,
 }
 
 #[derive(Debug, Default)]
 struct MockBilling {
     inner: Mutex<MockBillingState>,
-}
-
-impl MockBilling {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(MockBillingState {
-                has_payment_methods: true,
-                ..MockBillingState::default()
-            }),
-        })
-    }
 }
 
 #[async_trait]
@@ -319,7 +302,7 @@ impl BillingProvider for MockBilling {
         Ok(Vec::new())
     }
     async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
-        Ok(self.inner.lock().has_payment_methods)
+        Ok(true)
     }
     async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
         Ok(())
@@ -375,24 +358,9 @@ impl BillingProvider for MockBilling {
     }
     async fn generate_invoice_and_charge_customer(
         &self,
-        charge: InvoiceCharge<'_>,
+        _: InvoiceCharge<'_>,
     ) -> Result<(), BillingError> {
-        let mut st = self.inner.lock();
-        if let Some(ref msg) = st.charge_fail {
-            return Err(BillingError::BadData(msg.clone()));
-        }
-        st.charges.push(charge.amount_in_usd);
-        Ok(())
-    }
-    async fn record_marketplace_balance_recharge(
-        &self,
-        recharge: MarketplaceBalanceRecharge<'_>,
-    ) -> Result<String, BillingError> {
-        self.inner
-            .lock()
-            .marketplace_recharges
-            .push(recharge.amount_in_usd);
-        Ok("mkt_recharge_1".to_string())
+        Err(BillingError::NotEnabled)
     }
 }
 
@@ -1147,12 +1115,12 @@ async fn leave_project_respects_smallint_post_resolved_states_and_cleans_resourc
 }
 
 // ============================================================================
-// 3. billing_projects.rs — recharge, change_plan, extend_trial, adjust_balance,
+// 3. billing_projects.rs — change_plan, extend_trial, adjust_balance,
 //    admin_invoices, admin_void_invoice, delete_project
 // ============================================================================
 
 #[tokio::test]
-async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestResult {
+async fn billing_projects_routes_cover_full_lifecycle() -> TestResult {
     let (_db, pool_owned) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let pool = &pool_owned;
 
@@ -1187,120 +1155,8 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
         ou_domain_core::DomainError::Internal(_)
     ));
 
-    let provider = MockBilling::new();
+    let provider = Arc::new(MockBilling::default());
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
-    let pid_str = Uuid::new_v4().to_string();
-
-    // recharge_if_balance_is_low branches
-    assert_eq!(
-        recharge_if_balance_is_low(
-            provider.as_ref(),
-            Some(&cache),
-            &ou_domain_core::billing_projects::AutoRechargeRequest {
-                project_id: &pid_str,
-                customer_id: Some("cus_1"),
-                current_balance_cents: 100,
-                recharge_by_usd: 0,
-                when_falls_below_usd: 10,
-                item_text: "SMS",
-                failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-                ignore_recent_failure: false,
-            },
-        )
-        .await?,
-        None
-    );
-    assert_eq!(
-        recharge_if_balance_is_low(
-            provider.as_ref(),
-            Some(&cache),
-            &ou_domain_core::billing_projects::AutoRechargeRequest {
-                project_id: &pid_str,
-                customer_id: Some("cus_1"),
-                current_balance_cents: 5000,
-                recharge_by_usd: 20,
-                when_falls_below_usd: 10,
-                item_text: "SMS",
-                failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-                ignore_recent_failure: false,
-            },
-        )
-        .await?,
-        None
-    );
-    assert!(recharge_if_balance_is_low(
-        provider.as_ref(),
-        Some(&cache),
-        &ou_domain_core::billing_projects::AutoRechargeRequest {
-            project_id: &pid_str,
-            customer_id: None,
-            current_balance_cents: 100,
-            recharge_by_usd: 20,
-            when_falls_below_usd: 10,
-            item_text: "SMS",
-            failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-            ignore_recent_failure: false,
-        },
-    )
-    .await
-    .is_err());
-
-    // Failure marks cache; subsequent call without ignore_recent_failure returns Ok(None);
-    // call with ignore_recent_failure=true succeeds and clears cache!
-    provider.inner.lock().charge_fail = Some("card declined".to_string());
-    assert!(recharge_if_balance_is_low(
-        provider.as_ref(),
-        Some(&cache),
-        &ou_domain_core::billing_projects::AutoRechargeRequest {
-            project_id: &pid_str,
-            customer_id: Some("cus_1"),
-            current_balance_cents: 100,
-            recharge_by_usd: 20,
-            when_falls_below_usd: 10,
-            item_text: "SMS",
-            failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-            ignore_recent_failure: false,
-        },
-    )
-    .await
-    .is_err());
-    assert_eq!(
-        recharge_if_balance_is_low(
-            provider.as_ref(),
-            Some(&cache),
-            &ou_domain_core::billing_projects::AutoRechargeRequest {
-                project_id: &pid_str,
-                customer_id: Some("cus_1"),
-                current_balance_cents: 100,
-                recharge_by_usd: 20,
-                when_falls_below_usd: 10,
-                item_text: "SMS",
-                failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-                ignore_recent_failure: false,
-            },
-        )
-        .await?,
-        None
-    );
-    provider.inner.lock().charge_fail = None;
-    assert_eq!(
-        recharge_if_balance_is_low(
-            provider.as_ref(),
-            Some(&cache),
-            &ou_domain_core::billing_projects::AutoRechargeRequest {
-                project_id: &pid_str,
-                customer_id: Some("cus_1"),
-                current_balance_cents: 100,
-                recharge_by_usd: 25,
-                when_falls_below_usd: 10,
-                item_text: "SMS",
-                failure_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-                ignore_recent_failure: true,
-            },
-        )
-        .await?,
-        Some(2500)
-    );
 
     // Build PG-backed CoreDomainState with billing enabled, mock provider & hooks
     let master_id = insert_user(pool, "master@bill.test", "Master", true).await?;
@@ -1413,26 +1269,7 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
     let state = Arc::new(state);
     let app = build_router(state.clone());
 
-    // 3a. recharge_sms_or_call_balance (card + marketplace + missing payment method)
-    provider.inner.lock().has_payment_methods = false;
-    assert!(
-        recharge_sms_or_call_balance(&state, &project_id.to_string(), 15.0)
-            .await
-            .is_err()
-    );
-    provider.inner.lock().has_payment_methods = true;
-    recharge_sms_or_call_balance(&state, &project_id.to_string(), 15.0).await?;
-    recharge_sms_or_call_balance(&state, &mkt_project_id.to_string(), 25.0).await?;
-    assert_eq!(provider.inner.lock().marketplace_recharges, vec![25.0]);
-    let bal_after: i32 = sqlx::query_scalar(
-        r#"SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1"#,
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await?;
-    assert_eq!(bal_after, 2000);
-
-    // 3b. Marketplace change_plan (custom pricing refused for non-master, same plan refused, valid plan calls hooks!)
+    // 3a. Marketplace change_plan (custom pricing refused for non-master, same plan refused, valid plan calls hooks!)
     let (st, _) = req_json(
         &app,
         Method::PUT,
@@ -1465,7 +1302,7 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hooks.marketplace_changes.lock().len(), 1);
 
-    // 3c. Card change_plan fallback path (BillingError::NotEnabled from change_plan_full) + bad endTrialAt on admin-change-plan
+    // 3b. Card change_plan fallback path (BillingError::NotEnabled from change_plan_full) + bad endTrialAt on admin-change-plan
     let (st, _) = req_json(
         &app,
         Method::PUT,
@@ -1488,7 +1325,7 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // 3d. extend_trial with voidOpenInvoices=true (one voided, one failed to void, plus error cases)
+    // 3c. extend_trial with voidOpenInvoices=true (one voided, one failed to void, plus error cases)
     let now = Utc::now();
     provider.inner.lock().invoices = vec![
         Invoice {
@@ -1567,7 +1404,7 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
         Some(1)
     );
 
-    // 3e. adjust_balance (Add, Deduct, Deduct-too-much, Set, AI & SmsOrCall, validation errors)
+    // 3d. adjust_balance (Add, Deduct, Deduct-too-much, Set, AI & SmsOrCall, validation errors)
     for bad in [
         json!({ "data": { "balanceType": "Nope", "adjustmentType": "Add", "amountInUSD": 1, "reason": "r" } }),
         json!({ "data": { "balanceType": "AI", "adjustmentType": "Nope", "amountInUSD": 1, "reason": "r" } }),
@@ -1623,7 +1460,7 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["newBalanceInUSDCents"], json!(0));
 
-    // 3f. admin_invoices & admin_void_invoice
+    // 3e. admin_invoices & admin_void_invoice
     let (st, inv_body) = req_json(
         &app,
         Method::GET,
@@ -1662,7 +1499,7 @@ async fn billing_projects_routes_and_recharges_cover_full_lifecycle() -> TestRes
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // 3g. delete_project (tenant mismatch refused, valid cancels flat & metered subs + deletes)
+    // 3f. delete_project (tenant mismatch refused, valid cancels flat & metered subs + deletes)
     let (st, _) = req_json(
         &app,
         Method::POST,

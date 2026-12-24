@@ -20,6 +20,7 @@ use ou_auth::crypto_tokens::{
     DecodeOptions, JsonWebToken, JsonWebTokenPurpose, ResellerClaims, TokenSigningKey,
 };
 use ou_base_api::session_token::is_valid_email;
+use ou_billing::payment_not_completed_message;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
 use ou_db_pg::{
@@ -206,7 +207,7 @@ impl PgNotificationRechargeService {
                 .await
                 .map_err(|err| match err {
                     BillingError::StripeApi { message, .. } => {
-                        BillingError::BadData(format_payment_not_completed_message(&message))
+                        BillingError::BadData(payment_not_completed_message(&message))
                     }
                     other => other,
                 })?;
@@ -832,7 +833,7 @@ async fn pg_invoice_pay(
             match payment_err {
                 BillingError::StripeApi { message, .. } => thrown(
                     StatusCode::BAD_REQUEST,
-                    &format_payment_not_completed_message(&message),
+                    &payment_not_completed_message(&message),
                 ),
                 other => billing_error_response(other, &headers),
             }

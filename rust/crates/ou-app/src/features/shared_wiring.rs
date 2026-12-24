@@ -22,6 +22,7 @@ use ou_ai::code_webhooks::ProductNameSource;
 use ou_ai::ProjectLlm;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{AuthResolver, PgAuthResolver};
+use ou_billing::BillingProvider;
 use ou_config::{AppConfig, EnvSource};
 use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
@@ -123,6 +124,14 @@ impl<'a> WiringParts<'a> {
             auth: Some(self.auth),
             identity: None,
         }
+    }
+
+    /// The payment provider the projects are charged through, where the server has one.
+    pub(crate) fn billing_provider(&self) -> Option<Arc<dyn BillingProvider>> {
+        self.edition
+            .module()
+            .and_then(|module| module.billing_provider(&self.enterprise()))
+            .or_else(|| self.database.billing_provider())
     }
 
     /// Where the dashboard is, for links.
@@ -232,6 +241,9 @@ impl SharedWiring {
         // A new incident's or alert's automatic investigation asks the project's AI service
         // whether today's AI budget still lets one be queued (`InvestigationQueue.enqueue`).
         database.set_project_llm(Arc::clone(&self.ai.ai_service) as Arc<dyn ProjectLlm>);
+        // A balance somebody recharges by hand, or by saving Auto Recharge, is recharged by what
+        // the messages and OneUptime AI ask when it is low.
+        crate::balance_recharges::install(parts, &self.ai.billing);
         // Who a saved schedule or user override puts on call is told at once.
         database.set_schedule_change_teller(Arc::clone(&self.incidents.schedule_change_teller));
         // So is who a change of one layer, or somebody who leaves the project, puts on call.

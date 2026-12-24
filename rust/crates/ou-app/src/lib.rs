@@ -26,6 +26,7 @@ pub mod ai_startup_backends;
 pub mod approval_inbox;
 pub mod assets;
 pub mod auth;
+pub mod balance_recharges;
 pub mod boot;
 pub mod call_transcripts;
 pub mod cloud_live_reads;

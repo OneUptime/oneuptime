@@ -20,8 +20,9 @@ use ou_billing::{
     UNEXPECTED_INVOICE_DISCOUNT,
 };
 use ou_ee::billing::{
-    StripeBillingProvider, DEFAULT_STRIPE_INVOICE_FOOTER, PAYMENT_METHOD_TYPES,
-    PAYMENT_READ_MAX_RETRIES, PINNED_STRIPE_VERSION, RETIRED_LICENSED_METERED_PRICE_IDS,
+    StripeBillingProvider, DEFAULT_STRIPE_INVOICE_FOOTER, NO_PAYMENT_METHODS_MESSAGE,
+    PAYMENT_METHOD_TYPES, PAYMENT_READ_MAX_RETRIES, PINNED_STRIPE_VERSION,
+    RETIRED_LICENSED_METERED_PRICE_IDS,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -1916,6 +1917,15 @@ async fn a_promo_code_is_valid_as_stripe_says_and_refused_in_its_words() -> Test
     Ok(())
 }
 
+/// The routes of the requests of `calls` that write something, in order.
+fn written(calls: &[Call]) -> Vec<String> {
+    calls
+        .iter()
+        .filter(|call| call.method == "POST")
+        .map(Call::route)
+        .collect()
+}
+
 #[tokio::test]
 async fn prepaid_invoice_clears_discounts_and_voids_on_discount_or_payment_failure() -> TestResult {
     let mock = MockStripe::default();
@@ -1997,13 +2007,18 @@ async fn prepaid_invoice_clears_discounts_and_voids_on_discount_or_payment_failu
         vec![reply(200, json!({"id": "in_pay_fail", "status": "void"}))],
     );
 
+    mock.customer_holds("cus_ai", &["pm_ai"]);
     let charge = InvoiceCharge {
         customer_id: "cus_ai",
         item_text: "AI Balance Recharge",
         amount_in_usd: 25.0,
     };
     stripe.generate_invoice_and_charge_customer(charge).await?;
-    let calls = mock.take_calls();
+    let calls: Vec<Call> = mock
+        .take_calls()
+        .into_iter()
+        .filter(|call| call.method == "POST")
+        .collect();
     assert_eq!(calls.len(), 4);
     assert_eq!(
         calls[0].form(),
@@ -2026,6 +2041,7 @@ async fn prepaid_invoice_clears_discounts_and_voids_on_discount_or_payment_failu
     );
     assert_eq!(calls[2].path, "/invoices/in_ok/finalize");
     assert_eq!(calls[3].path, "/invoices/in_ok/pay");
+    assert_eq!(calls[3].form(), pairs(&[("payment_method", "pm_ai")]));
 
     // 2. Missing invoice id -> INVOICE_NOT_GENERATED.
     assert_eq!(
@@ -2250,6 +2266,7 @@ async fn prepaid_invoice_paid_by_customer_credit_balance_skips_pay_and_void() ->
         )],
     );
 
+    mock.customer_holds("cus_credit", &["pm_credit"]);
     let charge = InvoiceCharge {
         customer_id: "cus_credit",
         item_text: "SMS or Call Balance Recharge",
@@ -2303,9 +2320,8 @@ async fn prepaid_invoice_paid_by_customer_credit_balance_skips_pay_and_void() ->
     // 3. Partial credit balance calls /pay for the remaining balance and succeeds.
     let partial_id = stripe.create_and_pay_prepaid_invoice(charge).await?;
     assert_eq!(partial_id, "in_credit_partial_ok");
-    let calls = mock.take_calls();
     assert_eq!(
-        calls.iter().map(Call::route).collect::<Vec<_>>(),
+        written(&mock.take_calls()),
         vec![
             "POST /invoices",
             "POST /invoiceitems",
@@ -2322,9 +2338,8 @@ async fn prepaid_invoice_paid_by_customer_credit_balance_skips_pay_and_void() ->
             message: "Your card was declined.".to_string(),
         })
     );
-    let calls = mock.take_calls();
     assert_eq!(
-        calls.iter().map(Call::route).collect::<Vec<_>>(),
+        written(&mock.take_calls()),
         vec![
             "POST /invoices",
             "POST /invoiceitems",
@@ -2357,9 +2372,8 @@ async fn prepaid_invoice_paid_by_customer_credit_balance_skips_pay_and_void() ->
             message: "You can only pass in open invoices. This invoice isn't open.".to_string(),
         })
     );
-    let calls = mock.take_calls();
     assert_eq!(
-        calls.iter().map(Call::route).collect::<Vec<_>>(),
+        written(&mock.take_calls()),
         vec![
             "POST /invoices",
             "POST /invoiceitems",
@@ -2369,5 +2383,206 @@ async fn prepaid_invoice_paid_by_customer_credit_balance_skips_pay_and_void() ->
         ]
     );
 
+    Ok(())
+}
+
+/// Nobody is there to be asked for another card while a balance is recharged, so the next one
+/// pays when the default is declined, three at most (#17139).
+#[tokio::test]
+async fn a_recharge_goes_on_to_the_next_card_when_one_is_declined() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+    let declined = |message: &str| refusal(402, "card_error", Some("card_declined"), message);
+    let paid = || reply(200, json!({"id": "in_1", "status": "paid"}));
+    let coded = |code: &str, message: &str| refusal(402, "card_error", Some(code), message);
+
+    struct Case<'a> {
+        what: &'a str,
+        cards: &'a [&'a str],
+        answers: Vec<Reply>,
+        /// The cards the invoice is paid with, in order.
+        tried: &'a [&'a str],
+        /// `None` once the invoice is paid.
+        refused: Option<BillingError>,
+    }
+    let cases = [
+        Case {
+            what: "the default card pays",
+            cards: &["pm_1", "pm_2"],
+            answers: vec![paid()],
+            tried: &["pm_1"],
+            refused: None,
+        },
+        Case {
+            what: "the second pays when the default is declined",
+            cards: &["pm_1", "pm_2"],
+            answers: vec![declined("Your card was declined."), paid()],
+            tried: &["pm_1", "pm_2"],
+            refused: None,
+        },
+        Case {
+            what: "the third pays when the first two are declined",
+            cards: &["pm_1", "pm_2", "pm_3"],
+            answers: vec![
+                declined("Your card was declined."),
+                coded("expired_card", "Your card has expired."),
+                paid(),
+            ],
+            tried: &["pm_1", "pm_2", "pm_3"],
+            refused: None,
+        },
+        Case {
+            what: "a fourth is not tried",
+            cards: &["pm_1", "pm_2", "pm_3", "pm_4"],
+            answers: vec![
+                declined("Your card was declined."),
+                declined("Your card was declined."),
+                coded("insufficient_funds", "Your card has insufficient funds."),
+                paid(),
+            ],
+            tried: &["pm_1", "pm_2", "pm_3"],
+            refused: Some(stripe_refused(402, "Your card has insufficient funds.")),
+        },
+        Case {
+            what: "a card whose holder must confirm the payment is not followed by another",
+            cards: &["pm_1", "pm_2"],
+            answers: vec![
+                coded(
+                    "invoice_payment_intent_requires_action",
+                    "This payment requires additional user action.",
+                ),
+                paid(),
+            ],
+            tried: &["pm_1"],
+            refused: Some(stripe_refused(
+                402,
+                "This payment requires additional user action.",
+            )),
+        },
+        Case {
+            what: "a card its bank wants the holder for is, since nobody can be asked",
+            cards: &["pm_1", "pm_2"],
+            answers: vec![
+                coded(
+                    "authentication_required",
+                    "Your card requires authentication.",
+                ),
+                paid(),
+            ],
+            tried: &["pm_1", "pm_2"],
+            refused: None,
+        },
+        Case {
+            what: "a refusal that is not about the payment method is the invoice's",
+            cards: &["pm_1", "pm_2"],
+            answers: vec![
+                refusal(
+                    400,
+                    "invalid_request_error",
+                    None,
+                    "Invoice is already paid",
+                ),
+                paid(),
+            ],
+            tried: &["pm_1"],
+            refused: Some(stripe_refused(400, "Invoice is already paid")),
+        },
+        Case {
+            what: "a customer whose last card is gone",
+            cards: &[],
+            answers: Vec::new(),
+            tried: &[],
+            refused: Some(BillingError::BadData(
+                NO_PAYMENT_METHODS_MESSAGE.to_string(),
+            )),
+        },
+    ];
+
+    for case in cases {
+        let what = case.what;
+        // The invoice a card paid stays; one that none paid is voided, or its own dunning
+        // charges it later for a balance nobody was given.
+        mock.on("POST /invoices", vec![reply(200, json!({"id": "in_1"}))]);
+        mock.on(
+            "POST /invoiceitems",
+            vec![reply(200, json!({"id": "ii_1"}))],
+        );
+        mock.on(
+            "POST /invoices/in_1/finalize",
+            vec![reply(200, json!({"id": "in_1", "status": "open"}))],
+        );
+        mock.reset("POST /invoices/in_1/pay", case.answers);
+        mock.customer_holds("cus_1", case.cards);
+
+        let charged = stripe
+            .create_and_pay_prepaid_invoice(InvoiceCharge {
+                customer_id: "cus_1",
+                item_text: "SMS or Call Balance Recharge",
+                amount_in_usd: 25.0,
+            })
+            .await;
+
+        let calls = mock.take_calls();
+        let tried: Vec<(String, String)> = calls
+            .iter()
+            .filter(|call| call.path == "/invoices/in_1/pay")
+            .flat_map(Call::form)
+            .collect();
+        let expected: Vec<(&str, &str)> = case
+            .tried
+            .iter()
+            .map(|card| ("payment_method", *card))
+            .collect();
+        assert_eq!(tried, pairs(&expected), "{what}");
+        let voided = calls
+            .iter()
+            .filter(|call| call.path == "/invoices/in_1/void")
+            .count();
+        match case.refused {
+            None => {
+                assert_eq!(charged, Ok("in_1".to_string()), "{what}");
+                assert_eq!(voided, 0, "{what}");
+            }
+            Some(refusal) => {
+                assert_eq!(charged, Err(refusal), "{what}");
+                assert_eq!(voided, 1, "{what}");
+            }
+        }
+    }
+
+    // An invoice Stripe does not void either: whoever asked reads why the card did not pay.
+    mock.on("POST /invoices", vec![reply(200, json!({"id": "in_2"}))]);
+    mock.on(
+        "POST /invoiceitems",
+        vec![reply(200, json!({"id": "ii_2"}))],
+    );
+    mock.on(
+        "POST /invoices/in_2/finalize",
+        vec![reply(200, json!({"id": "in_2", "status": "open"}))],
+    );
+    mock.on(
+        "POST /invoices/in_2/pay",
+        vec![declined("Your card was declined.")],
+    );
+    mock.on(
+        "POST /invoices/in_2/void",
+        vec![refusal(
+            400,
+            "invalid_request_error",
+            None,
+            "You can only void open invoices.",
+        )],
+    );
+    mock.customer_holds("cus_1", &["pm_1"]);
+    assert_eq!(
+        stripe
+            .create_and_pay_prepaid_invoice(InvoiceCharge {
+                customer_id: "cus_1",
+                item_text: "SMS or Call Balance Recharge",
+                amount_in_usd: 25.0,
+            })
+            .await,
+        Err(stripe_refused(402, "Your card was declined."))
+    );
     Ok(())
 }
