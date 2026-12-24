@@ -473,6 +473,7 @@ async fn list_and_group_objects(
     let mut groups: HashMap<String, PatternGroup> = HashMap::new();
     let mut listed_keys: HashSet<String> = HashSet::new();
     let mut listed: usize = 0;
+    let mut archived: usize = 0;
     let mut next_token: Option<String> = None;
     let mut listing_finished = false;
     let mut is_complete = true;
@@ -552,6 +553,7 @@ async fn list_and_group_objects(
             }
             group.objects.push(object);
         }
+        archived += page.archived.len();
         listed_keys.extend(page.archived);
 
         next_token = page.next_token;
@@ -560,12 +562,17 @@ async fn list_and_group_objects(
             break;
         }
         if listed >= max_listed {
-            warn(format!(
-                "Listed the first {listed} objects of {}; the patterns of the objects after them were not sampled.",
-                reader.description()
-            ));
             break;
         }
+    }
+    // It ends for its length as well: that of the objects to read, or of its pages, which archived
+    // objects fill too.
+    if is_complete && !listing_finished {
+        warn(format!(
+            "Listed the first {} objects of {}; the patterns of the objects after them were not sampled.",
+            listed + archived,
+            reader.description()
+        ));
     }
 
     let mut ordered: Vec<PatternGroup> = Vec::new();
@@ -2621,6 +2628,34 @@ mod tests {
             list_delay_ms: 0,
             read_delay_ms: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn a_scan_whose_list_ends_among_archived_objects_says_what_it_left() -> TestResult {
+        let soon = Utc::now() + Duration::minutes(5);
+        let setup = make_setup(100, 4_096, 100_000, soon, None, false);
+        let page = |number: usize| ObjectStoreListPage {
+            objects: Vec::new(),
+            next_token: Some((number + 1).to_string()),
+            archived: vec![format!("2019/{number:03}.csv")],
+        };
+        let endless = FakeObjectReader {
+            pages: (0..100).map(|number| Ok(page(number))).collect(),
+            ..bucket(&[], &[], None)
+        };
+        let scan = sample_object_store(&endless, &[], None, &setup).await;
+        assert_eq!(
+            scan.warnings,
+            ["Listed the first 11 objects of s3://bucket; the patterns of the objects after them were not sampled."]
+        );
+        let known = ou_testkit::ScanWarnings::read()?;
+        assert!(known.unknown(&scan.warnings).is_empty());
+
+        // One that ends has nothing to say.
+        let archive = bucket(&[], &["2019/001.csv"], None);
+        let scan = sample_object_store(&archive, &[], None, &setup).await;
+        assert_eq!(scan.warnings, Vec::<String>::new());
+        Ok(())
     }
 
     #[tokio::test]
