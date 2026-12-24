@@ -21,7 +21,9 @@ futures.workspace = true
 hex.workspace = true
 http.workspace = true
 hyper.workspace = true
+image.workspace = true
 md-5.workspace = true
+moxcms.workspace = true
 ou-auth.workspace = true
 ou-base-api.workspace = true
 # The payment provider Auto Recharge charges a project's SMS and call balance through.
@@ -45,6 +47,7 @@ percent-encoding.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
+resvg.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
