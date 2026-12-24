@@ -33,7 +33,7 @@ use ou_model_hooks::runbook_access::{
 use ou_model_hooks::runbook_execution::run_started_by;
 use ou_security::http_guards::count_json_values;
 use ou_security::request_body::{media_type_of, read_body};
-use ou_security::{RateLimitGranularity, RequestBodyLimit};
+use ou_security::RequestBodyLimit;
 use serde::de::IgnoredAny;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
@@ -341,11 +341,6 @@ pub(super) fn normalize_ip_candidate(candidate: &str) -> Option<String> {
     value.parse::<IpAddr>().ok().map(|_| value.to_string())
 }
 
-/// What a runbook webhook call is told while the shared counter cannot be reached (Node's
-/// `RunbookWebhookMessages.counterUnavailable`).
-pub const RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE: &str =
-    "Runbook webhooks cannot start runs right now. Try again in a minute.";
-
 /// Why a runbook webhook call was not counted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WebhookBudgetRefusal {
@@ -357,29 +352,12 @@ pub(super) enum WebhookBudgetRefusal {
 
 /// What a webhook call is counted against (`RunbookWebhookRateLimit`'s counters).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WebhookCount {
-    /// The caller's address, across every runbook (`consumeForAddress`).
-    Address,
+pub(super) enum WebhookCount<'a> {
+    /// Its caller, by address and, for IPv6, by network, across every runbook
+    /// (`consumeForAddress`).
+    Caller(&'a str),
     /// The runbook the call would run (`consumeForRunbook`).
-    Runbook,
-}
-
-impl WebhookCount {
-    /// Node's name for the counter.
-    pub(super) const fn scope(self) -> &'static str {
-        match self {
-            Self::Address => "address",
-            Self::Runbook => "runbook",
-        }
-    }
-
-    /// Whose count refused the call: the client's, or the runbook's own.
-    pub(super) const fn granularity(self) -> RateLimitGranularity {
-        match self {
-            Self::Address => RateLimitGranularity::Address,
-            Self::Runbook => RateLimitGranularity::Fixed,
-        }
-    }
+    Runbook(Uuid),
 }
 
 impl WebhookBudgetRefusal {
@@ -507,19 +485,17 @@ pub(super) fn map_inputs_refusal(refusal: RunbookInputsRefusal) -> Response {
     match refusal {
         RunbookInputsRefusal::TooLarge => json_error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "The request body is larger than 64 KB, so the runbook was not started.",
+            webhook_messages::BODY_TOO_LARGE,
         ),
-        RunbookInputsRefusal::TooDeep => json_error(
-            StatusCode::BAD_REQUEST,
-            "The request body is nested too deeply (max 32 levels).",
-        ),
-        RunbookInputsRefusal::NulCharacter => json_error(
-            StatusCode::BAD_REQUEST,
-            "A value in the request body contains a NUL character.",
-        ),
+        RunbookInputsRefusal::TooDeep => {
+            json_error(StatusCode::BAD_REQUEST, webhook_messages::BODY_TOO_DEEP)
+        }
+        RunbookInputsRefusal::NulCharacter => {
+            json_error(StatusCode::BAD_REQUEST, webhook_messages::NUL_CHARACTER)
+        }
         RunbookInputsRefusal::NotAnObject => json_error(
             StatusCode::BAD_REQUEST,
-            "Send a JSON object as the request body, or no body.",
+            webhook_messages::BODY_NOT_AN_OBJECT,
         ),
     }
 }
@@ -969,7 +945,7 @@ pub(super) async fn handle_cancel_execution(
 pub(super) async fn handle_webhook_get_refused() -> Response {
     let mut resp = json_error(
         StatusCode::METHOD_NOT_ALLOWED,
-        "Send a POST request to start this runbook. A GET request never starts it.",
+        webhook_messages::GET_NOT_ALLOWED,
     );
     resp.headers_mut()
         .insert(header::ALLOW, HeaderValue::from_static("POST"));
@@ -1004,6 +980,28 @@ fn webhook_inputs(headers: &HeaderMap, body: &[u8]) -> Result<Value, Response> {
     }
 }
 
+/// What a webhook call is answered when the engine did not start its run
+/// (`getStartRefusalException`).
+fn map_webhook_start_error(err: EngineError) -> Response {
+    match err {
+        EngineError::RunbookNotFound => {
+            json_error(StatusCode::NOT_FOUND, webhook_messages::NOT_FOUND)
+        }
+        EngineError::RunbookDisabled => {
+            json_error(StatusCode::FORBIDDEN, webhook_messages::RUNBOOK_OFF)
+        }
+        EngineError::NoSteps => json_error(StatusCode::BAD_REQUEST, webhook_messages::NO_STEPS),
+        EngineError::QueueDispatchFailed(why) => {
+            tracing::error!(%why, "The run of a webhook call could not be queued");
+            json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE,
+            )
+        }
+        other => map_engine_error(other),
+    }
+}
+
 /// Whether `text` is a JSON object, found without keeping what it holds.
 fn is_json_object(text: &str) -> bool {
     let json = text.trim_start_matches('\u{feff}').trim_start();
@@ -1011,7 +1009,7 @@ fn is_json_object(text: &str) -> bool {
 }
 
 /// `POST /runbook/webhook/{runbookId}/{secretKey}` enforcing the exact 8-step security order:
-/// 1. IP rate-limit
+/// 1. Rate-limit of the caller's address and, for IPv6, of its network
 /// 2. Constant-time SHA-256 secret compare
 /// 3. `404` anti-oracle on missing runbook / bad UUID / missing or mismatched secret
 /// 4. `403` if webhook or runbook disabled, or owning project is blocked
@@ -1028,19 +1026,12 @@ pub(super) async fn handle_webhook_post(
 ) -> Response {
     let now = Utc::now();
 
-    // Step 1: IP rate-limit (even for wrong keys / missing runbooks).
+    // Step 1: rate-limit of the caller (even for wrong keys / missing runbooks).
     if let Err(refusal) = state
-        .consume_webhook_budget(
-            WebhookCount::Address,
-            &format!("ip:{}", client.key()),
-            state.security.webhook_ip_per_minute,
-            now,
-        )
+        .count_webhook_call(WebhookCount::Caller(&client.key()))
         .await
     {
-        return refusal.into_response(
-            "Too many calls to runbook webhooks from your network. Try again in a minute.",
-        );
+        return refusal.into_response(webhook_messages::TOO_MANY_CALLS);
     }
 
     // Step 2 & 3: Constant-time SHA-256 secret compare + 404 anti-oracle.
@@ -1060,25 +1051,16 @@ pub(super) async fn handle_webhook_post(
         timing_safe_equal(&secret_key, stored_secret) && is_webhook_secret_key_shape(stored_secret);
 
     let Some(runbook) = runbook.filter(|_| matched) else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "No runbook webhook answers at this URL.",
-        );
+        return json_error(StatusCode::NOT_FOUND, webhook_messages::NOT_FOUND);
     };
 
     // Step 4: 403 if webhook or runbook is disabled, or owning project is blocked
     // (caller holds valid secret key — anti-oracle 404 already ran above).
     if !runbook.is_webhook_enabled {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "This runbook's webhook is turned off, so the runbook was not started.",
-        );
+        return json_error(StatusCode::FORBIDDEN, webhook_messages::WEBHOOK_OFF);
     }
     if !runbook.is_enabled {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "This runbook is turned off, so it was not started.",
-        );
+        return json_error(StatusCode::FORBIDDEN, webhook_messages::RUNBOOK_OFF);
     }
     if let Some(store) = &state.pg_store {
         let blocked: Option<bool> = match sqlx::query_scalar(
@@ -1109,17 +1091,11 @@ pub(super) async fn handle_webhook_post(
 
     // Step 6: Per-runbook rate-limit.
     if let Err(refusal) = state
-        .consume_webhook_budget(
-            WebhookCount::Runbook,
-            &format!("rb:{}", runbook.id),
-            state.security.webhook_runbook_per_minute,
-            now,
-        )
+        .count_webhook_call(WebhookCount::Runbook(runbook.id))
         .await
     {
-        return refusal.into_response(
-            "This runbook's webhook rate limit was exceeded. Try again in a minute.",
-        );
+        let limit = state.security.webhook_runbook_per_minute;
+        return refusal.into_response(&webhook_messages::too_many_starts(limit));
     }
 
     // Step 7: Concurrency cap (`RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS`).
@@ -1133,7 +1109,7 @@ pub(super) async fn handle_webhook_post(
     if active_runs >= state.security.webhook_max_active_runs {
         return json_error(
             StatusCode::TOO_MANY_REQUESTS,
-            "This runbook already has too many active runs started by its webhook.",
+            &webhook_messages::too_many_active_runs(state.security.webhook_max_active_runs),
         );
     }
 
@@ -1168,7 +1144,7 @@ pub(super) async fn handle_webhook_post(
             })),
         )
             .into_response(),
-        Err(err) => map_engine_error(err),
+        Err(err) => map_webhook_start_error(err),
     }
 }
 

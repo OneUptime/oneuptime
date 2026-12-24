@@ -828,7 +828,7 @@ async fn every_runbook_route_says_under_error_why_it_refused() -> TestResult {
         (
             format!("/runbook/webhook/{run}/no-key"),
             StatusCode::NOT_FOUND,
-            "No runbook webhook answers at this URL.",
+            "No runbook webhook answers at this URL. Copy the URL again from the runbook's Triggers page: it changes when someone resets it.",
         ),
         (
             format!("/runbook/webhook-secret/{run}"),
@@ -905,7 +905,7 @@ async fn a_step_action_or_a_cancel_needs_a_signed_in_caller_and_a_run_id() -> Te
         (status, body),
         (
             StatusCode::BAD_REQUEST,
-            refusal("A value in the request body contains a NUL character.")
+            refusal("A value in the request body contains a NUL character, which a step cannot receive, so the runbook was not started.")
         )
     );
     Ok(())

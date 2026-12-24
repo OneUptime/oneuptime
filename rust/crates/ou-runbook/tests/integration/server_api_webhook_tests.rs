@@ -18,8 +18,8 @@ use ou_runbook::{
     RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE,
 };
 use ou_security::{
-    DistinctRefusal, GzipRequestBody, InMemoryRateLimitStore, RateLimitStore, RateLimitStoreError,
-    RequestBodyLimit,
+    DistinctRefusal, GzipRequestBody, InMemoryRateLimitStore, ManualClock, RateLimitStore,
+    RateLimitStoreError, RequestBodyLimit,
 };
 use serde_json::{json, Value};
 use std::io::Write as _;
@@ -55,11 +55,7 @@ struct Webhook {
 
 impl Webhook {
     fn new(security: ServerSecurityConfig) -> Self {
-        Self::with_steps(security, vec![manual_step()])
-    }
-
-    fn with_steps(security: ServerSecurityConfig, steps: Vec<RunbookStep>) -> Self {
-        Self::counted_by(security, steps, None)
+        Self::counted_by(security, vec![manual_step()], None)
     }
 
     /// A webhook whose calls are counted in `counter`, the counter every replica shares, when
@@ -128,6 +124,16 @@ impl Webhook {
         self.send(builder.body(Body::from(body))?, None).await
     }
 
+    /// Changes the runbook whose webhook it is.
+    fn change(&self, change: impl FnOnce(&mut Runbook)) -> TestResult {
+        let id = self.url.split('/').nth(3).ok_or("no runbook in the URL")?;
+        let id = Uuid::parse_str(id)?;
+        let mut runbook = self.engine.get_runbook(id).ok_or("runbook not stored")?;
+        change(&mut runbook);
+        self.engine.upsert_runbook(runbook);
+        Ok(())
+    }
+
     /// The inputs of the run that a call with `body` starts, a body `content_type` says it is.
     async fn inputs_from(
         &self,
@@ -175,6 +181,12 @@ impl Webhook {
         let execution = self.engine.get_execution(id).ok_or("run not stored")?;
         Ok(json!(execution.trigger_details))
     }
+}
+
+/// A counter whose minute does not end.
+fn one_minute() -> Arc<dyn RateLimitStore> {
+    let clock = ManualClock::new(1_798_200_000_000);
+    Arc::new(InMemoryRateLimitStore::with_clock(Arc::new(clock)))
 }
 
 fn one_call_per_address(trusted_proxy_hops: usize) -> ServerSecurityConfig {
@@ -319,19 +331,153 @@ async fn a_webhook_call_the_runbook_cannot_take_is_refused() -> TestResult {
         (status, body),
         (
             StatusCode::BAD_REQUEST,
-            refusal("Send a JSON object as the request body, or no body.")
+            refusal("Send a JSON object as the request body, or no body: its top-level values become the run's inputs.")
         )
     );
+    Ok(())
+}
 
-    let empty = Webhook::with_steps(roomy(), Vec::new());
-    let (status, _, body) = empty.call_with(b"{}").await?;
-    assert_eq!(
-        (status, body),
+/// What a call is told that starts no run, whole: the log of the tool that called may be the only
+/// place where it is read. The limits are those that the documentation gives.
+#[tokio::test]
+async fn a_refused_call_is_told_what_to_do_about_it() -> TestResult {
+    type Change = fn(&mut Runbook);
+    let as_it_is: Change = |_| {};
+    let limits = ServerSecurityConfig::default;
+    let mut nested = json!("web-1");
+    for _ in 0..34 {
+        nested = json!({ "host": nested });
+    }
+    let log = "a".repeat(RUNBOOK_INPUTS_MAX_BYTES);
+    let cases: [(ServerSecurityConfig, Change, usize, Value, StatusCode, &str); 9] = [
         (
+            limits(),
+            |runbook| runbook.is_enabled = false,
+            0,
+            json!({}),
+            StatusCode::FORBIDDEN,
+            "This runbook is turned off, so it was not started. Turn it on with Run this runbook, under the runbook's Settings.",
+        ),
+        (
+            limits(),
+            |runbook| runbook.is_webhook_enabled = false,
+            0,
+            json!({}),
+            StatusCode::FORBIDDEN,
+            "This runbook's webhook is turned off, so the runbook was not started. Turn it on under the runbook's Triggers.",
+        ),
+        (
+            limits(),
+            |runbook| runbook.webhook_secret_key = Some(generate_webhook_secret_key()),
+            0,
+            json!({}),
+            StatusCode::NOT_FOUND,
+            "No runbook webhook answers at this URL. Copy the URL again from the runbook's Triggers page: it changes when someone resets it.",
+        ),
+        (
+            limits(),
+            |runbook| runbook.steps.clear(),
+            0,
+            json!({}),
             StatusCode::BAD_REQUEST,
-            refusal("Runbook has no steps to run")
+            "This runbook has no steps to run, so it was not started. Add steps under the runbook's Steps.",
+        ),
+        (
+            limits(),
+            as_it_is,
+            10,
+            json!({}),
+            StatusCode::TOO_MANY_REQUESTS,
+            "This runbook already has 10 runs started by its webhook that are queued, running or waiting for someone, so this call did not start another. Wait for one to end, or cancel one.",
+        ),
+        (
+            ServerSecurityConfig {
+                webhook_max_active_runs: 50,
+                ..limits()
+            },
+            as_it_is,
+            30,
+            json!({}),
+            StatusCode::TOO_MANY_REQUESTS,
+            "This runbook's webhook started 30 runs in the last minute, so this call did not start another. Try again in a minute.",
+        ),
+        (
+            limits(),
+            as_it_is,
+            0,
+            nested,
+            StatusCode::BAD_REQUEST,
+            "The request body is nested too deeply, so the runbook was not started. Send at most 32 levels of objects and lists.",
+        ),
+        (
+            limits(),
+            as_it_is,
+            0,
+            json!({ "log": log }),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The request body is larger than 64 KB, so the runbook was not started. Send only the values the runbook needs.",
+        ),
+        (
+            limits(),
+            as_it_is,
+            0,
+            json!({ "host": "web\u{0}1" }),
+            StatusCode::BAD_REQUEST,
+            "A value in the request body contains a NUL character, which a step cannot receive, so the runbook was not started.",
+        ),
+    ];
+    for (security, change, starts_before, body, refused_with, why) in cases {
+        let webhook = Webhook::counted_by(security, vec![manual_step()], Some(one_minute()));
+        for _ in 0..starts_before {
+            let (status, _, answer) = webhook.call_with(b"{}").await?;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        webhook.change(change)?;
+        let (status, _, answer) = webhook.call_as(&[], body.to_string().into_bytes()).await?;
+        assert_eq!((status, answer), (refused_with, refusal(why)));
+    }
+
+    let webhook = Webhook::new(limits());
+    let get = Request::get(&webhook.url).body(Body::empty())?;
+    let (status, headers, answer) = webhook.send(get, None).await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::METHOD_NOT_ALLOWED,
+            refusal("Send a POST request to start this runbook. A GET request never starts it, so a link preview cannot run it by accident.")
         )
     );
+    assert_eq!(headers[header::ALLOW], "POST");
+    Ok(())
+}
+
+/// Every address of an IPv6 network has its own allowance, and the network has one for ten
+/// addresses: the page says 120 calls a minute from one address and 1200 from one /64.
+#[tokio::test]
+async fn the_addresses_of_one_ipv6_network_share_the_networks_allowance() -> TestResult {
+    let two_an_address = ServerSecurityConfig {
+        webhook_ip_per_minute: 2,
+        ..roomy()
+    };
+    let webhook = Webhook::counted_by(two_an_address, vec![manual_step()], Some(one_minute()));
+    for call in 0..20 {
+        let address = format!("2001:db8:0:1::{:x}", call % 10 + 1);
+        let (status, _, answer) = webhook.call(&[address.as_str()], None).await?;
+        assert_eq!(status, StatusCode::OK, "{address}: {answer}");
+    }
+    let (status, headers, answer) = webhook.call(&["2001:db8:0:1:ffff::"], None).await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            refusal("Too many calls to runbook webhooks from your network. Try again in a minute.")
+        )
+    );
+    assert!(headers.contains_key(header::RETRY_AFTER));
+
+    // Another network has an allowance of its own.
+    let (status, _, answer) = webhook.call(&["2001:db8:0:2::1"], None).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
     Ok(())
 }
 
@@ -454,7 +600,7 @@ async fn a_json_object_is_read_whatever_its_type_says() -> TestResult {
 async fn a_call_leaves_the_rate_window_a_minute_after_it_came() -> TestResult {
     let (engine, _queue) = RunbookExecutionEngine::in_memory();
     let state = RunbookServerState::new(Arc::new(engine));
-    let limiter = &state.webhook_limiter;
+    let limiter = &state.registration_limiter;
     let (key, t0) = ("ip:203.0.113.9", Utc::now());
     let at = |seconds: i64| t0 + TimeDelta::seconds(seconds);
     assert_eq!(limiter.try_consume(key, 2, t0), Ok(()));
