@@ -2405,7 +2405,7 @@ async fn audit_batch3_custom_role_sync_backup_api_key_cloud_and_wave4_guards() -
             row_obj(json!({
                 "projectId": pid,
                 "name": "TOTP Ok",
-                "secretType": "OneTimePassword",
+                "secretType": "TOTP",
                 "secretValue": "JBSWY3DPEHPK3PXP",
             })),
             &owner,
@@ -3335,7 +3335,7 @@ async fn audit_batch6_global_config_wave4_guards_and_resource_rules() -> TestRes
     );
 
     // 2. wave4_defaults_and_checks/validations_and_guards: UserNotificationRule, UserNotificationSetting,
-    // OnCallRuleHooks, ReminderIntervalValidationHooks, AutoRemediationRuleHooks, Team built-in & UserEmailChange
+    // OnCallRuleHooks, AutoRemediationRuleHooks, Team built-in & UserEmailChange
     let u1_id = seed(
         &pool,
         &pid,
@@ -4243,12 +4243,12 @@ async fn audit_batch7_resource_defaults_slo_owners_openstack_and_misc_hooks() ->
                     "schemaVersion": 1,
                     "filterCondition": "All",
                     "filters": [
-                        { "field": "name", "operator": "NotEquals", "value": "skip" },
-                        { "field": "name", "operator": "DoesNotContain", "value": "tmp" },
-                        { "field": "name", "operator": "StartsWith", "value": "api" },
-                        { "field": "name", "operator": "EndsWith", "value": "prod" },
-                        { "field": "name", "operator": "MatchesPattern", "value": "api-.*" },
-                        { "field": "name", "operator": "DoesNotMatchPattern", "value": "dev-.*" }
+                        { "field": "monitorNamePattern", "operator": "NotEquals", "value": "skip" },
+                        { "field": "monitorNamePattern", "operator": "DoesNotContain", "value": "tmp" },
+                        { "field": "monitorNamePattern", "operator": "StartsWith", "value": "api" },
+                        { "field": "monitorNamePattern", "operator": "EndsWith", "value": "prod" },
+                        { "field": "monitorNamePattern", "operator": "MatchesPattern", "value": "api-.*" },
+                        { "field": "monitorNamePattern", "operator": "DoesNotMatchPattern", "value": "dev-.*" }
                     ]
                 }
             })),

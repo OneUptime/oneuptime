@@ -604,6 +604,28 @@ impl HolidayCalendarHooks {
     }
 }
 
+/// A calendar's name without the white space around it; one that is blank is none.
+fn trim_name(data: &mut PgRow) {
+    if let Some(Value::String(name)) = data.get_mut("name") {
+        *name = js::trim(name).to_string();
+    }
+}
+
+/// The link a write gives a calendar, and its host; none for a calendar without one
+/// (`isNoLink`, `checkLink`).
+fn written_link(value: Option<&Value>) -> Result<Option<(String, String)>, DbError> {
+    let link = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(link)) if js::trim(link).is_empty() => return Ok(None),
+        // What is no text is no link.
+        Some(link) => link.as_str().unwrap_or(""),
+    };
+    match normalize_external_calendar_link(link) {
+        Ok(link) => Ok(Some(link)),
+        Err(problem) => refuse(problem),
+    }
+}
+
 #[async_trait]
 impl ModelHooks for HolidayCalendarHooks {
     async fn on_before_create(
@@ -631,15 +653,8 @@ impl ModelHooks for HolidayCalendarHooks {
             ));
         }
 
-        if let Some(raw_url) = create_by
-            .data
-            .get("calendarUrl")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let (normalized, host) = normalize_external_calendar_link(raw_url)
-                .map_err(|e| DbError::BadData(e.to_string()))?;
+        trim_name(&mut create_by.data);
+        if let Some((normalized, host)) = written_link(create_by.data.get("calendarUrl"))? {
             create_by
                 .data
                 .insert("calendarUrl".to_string(), json!(normalized));
@@ -659,30 +674,14 @@ impl ModelHooks for HolidayCalendarHooks {
         _ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if let Some(name) = update_by
-            .data
-            .get("name")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_string())
-        {
-            update_by.data.insert("name".to_string(), json!(name));
-        }
+        trim_name(&mut update_by.data);
         if !update_by.data.contains_key("calendarUrl") {
             return Ok(OnUpdate::new(update_by));
         }
-        let maybe_url = update_by
-            .data
-            .get("calendarUrl")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
 
         // Derived/computed columns (`update: []`) are staged in `server_set_columns` so RBAC
         // checks only the caller's payload and non-root calendar edits succeed (`A4-T2-01`).
-        if let Some(raw_url) = maybe_url {
-            let (normalized, host) = normalize_external_calendar_link(&raw_url)
-                .map_err(|e| DbError::BadData(e.to_string()))?;
+        if let Some((normalized, host)) = written_link(update_by.data.get("calendarUrl"))? {
             update_by
                 .data
                 .insert("calendarUrl".to_string(), json!(normalized));
@@ -903,6 +902,16 @@ pub(super) struct HolidayCalendarIdsCarryForward {
     pub(super) entries: Vec<(Uuid, Uuid)>,
 }
 
+/// A holiday has a name (`HolidayService.readName`).
+fn name_holiday(data: &mut PgRow) -> Result<(), DbError> {
+    trim_name(data);
+    let name = data.get("name").and_then(Value::as_str).unwrap_or("");
+    if name.is_empty() {
+        return refuse("Name the holiday.");
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl ModelHooks for HolidayHooks {
     async fn on_before_create(
@@ -910,6 +919,7 @@ impl ModelHooks for HolidayHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        name_holiday(&mut create_by.data)?;
         let starts_on = create_by
             .data
             .get("startsOn")
@@ -983,6 +993,9 @@ impl ModelHooks for HolidayHooks {
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
 
+        if update_by.data.contains_key("name") {
+            name_holiday(&mut update_by.data)?;
+        }
         let mut entries = Vec::new();
         for row in &rows {
             if !update_by.props.is_root && row.get("isFromCalendarLink") == Some(&Value::Bool(true))

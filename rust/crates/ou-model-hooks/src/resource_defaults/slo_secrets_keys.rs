@@ -1,6 +1,7 @@
 //! ServiceLevelObjectiveHooks, MonitorSecretHooks, ProbeHooks, and TelemetryIngestionKeyHooks.
 
 use super::*;
+use crate::global_config::settle_ingestion_budgets;
 
 // ============================================================================
 // ServiceLevelObjectiveHooks
@@ -1114,6 +1115,7 @@ impl ModelHooks for TelemetryIngestionKeyHooks {
                 exp.map_or(Value::Null, Value::String),
             );
         }
+        settle_ingestion_budgets(&mut create_by.data)?;
 
         Ok(OnCreate::new(create_by))
     }
@@ -1194,6 +1196,7 @@ impl ModelHooks for TelemetryIngestionKeyHooks {
                 exp.map_or(Value::Null, Value::String),
             );
         }
+        settle_ingestion_budgets(&mut update_by.data)?;
 
         Ok(OnUpdate::new(update_by))
     }

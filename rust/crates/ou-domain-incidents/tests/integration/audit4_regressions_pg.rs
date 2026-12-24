@@ -611,7 +611,7 @@ async fn a4_t2_01_non_root_scheduled_maintenance_and_holiday_calendar_updates_pg
                 obj(json!({
                     "startsAt": new_starts.to_rfc3339(),
                     "sendSubscriberNotificationsOnBeforeTheEvent": [
-                        { "intervalType": "Hour", "intervalCount": 1 }
+                        { "_type": "Recurring", "value": { "intervalType": "Hour", "intervalCount": { "_type": "PositiveNumber", "value": 1 } } }
                     ],
                 })),
                 non_root.clone(),

@@ -30,6 +30,7 @@ use ou_db_pg::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, user_markdown, FeedItem};
+use ou_model_hooks::js;
 use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -529,7 +530,7 @@ impl ModelHooks for DataStoreHooks {
             Some(info.kind),
         )?;
         if info.provider != provider::SELF_MANAGED
-            && (connection.is_some() || truthy_text_of(data, "probeConnectionVariable").is_some())
+            && (connection.is_some() || !js::is_falsy(data.get("probeConnectionVariable")))
         {
             return refuse("Only a self-managed database is scanned with a connection string.");
         }

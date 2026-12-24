@@ -7,7 +7,7 @@ pub(super) use crate::live_clients::{
 pub(super) use crate::openstack_notices::NoticeAddress;
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;
-pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+pub(super) use chrono::{DateTime, SecondsFormat, Utc};
 pub(super) use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,

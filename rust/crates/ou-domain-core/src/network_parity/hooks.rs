@@ -622,6 +622,65 @@ pub(super) fn record_discovered_name(data: &mut PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
+/// The most addresses a device has besides the one it is polled at
+/// (`NetworkDeviceOtherAddressesUtil`).
+const MAX_OTHER_ADDRESSES: usize = 10;
+
+/// Puts the addresses a write gives a device into the form its traps, logs and flows are
+/// matched by, and refuses what no datagram comes from.
+pub(super) fn settle_addresses(data: &mut PgRow) -> Result<(), DbError> {
+    let bad = |refusal: &str| Err(DbError::BadData(refusal.to_string()));
+    let settled = match data.get("macAddress") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(mac)) if mac.trim().is_empty() => Some(Value::Null),
+        Some(Value::String(mac)) => {
+            let mac = normalize_mac_address(mac).map_err(|e| DbError::BadData(e.to_string()))?;
+            Some(json!(mac))
+        }
+        Some(_) => return bad("MAC Address must be text."),
+    };
+    if let Some(mac) = settled {
+        data.insert("macAddress".to_string(), mac);
+        // A learned address is corrected by the next ARP table, a typed one is kept.
+        let is_learned = data.entry("isMacAddressLearned");
+        is_learned.or_insert(Value::Bool(false));
+    }
+
+    let others = match data.get("otherAddresses") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::String(others)) => others,
+        Some(_) => return bad("Other Addresses must be text."),
+    };
+    let mut addresses: Vec<String> = Vec::new();
+    let mut others_are_not: Vec<&str> = Vec::new();
+    let typed = others.split(|c: char| matches!(c, ',' | ';') || c.is_whitespace());
+    for typed in typed.filter(|typed| !typed.is_empty()) {
+        match typed.parse::<IpAddr>() {
+            Ok(address) => {
+                let address = address.to_canonical().to_string();
+                if !addresses.contains(&address) {
+                    addresses.push(address);
+                }
+            }
+            Err(_) => others_are_not.push(typed),
+        }
+    }
+    if !others_are_not.is_empty() {
+        return bad(&format!(
+            "Other Addresses takes IP addresses only, separated by commas. Not an IP address: {}.",
+            others_are_not.join(", ")
+        ));
+    }
+    if addresses.len() > MAX_OTHER_ADDRESSES {
+        return bad(&format!(
+            "Other Addresses takes up to {MAX_OTHER_ADDRESSES} addresses."
+        ));
+    }
+    let settled = Some(addresses.join(", ")).filter(|addresses| !addresses.is_empty());
+    data.insert("otherAddresses".to_string(), json!(settled));
+    Ok(())
+}
+
 pub(super) struct NetworkDeviceDeleteCarry {
     pub(super) devices: Vec<(Uuid, Uuid, Option<Uuid>)>,
 }
@@ -633,16 +692,7 @@ impl ModelHooks for NetworkDeviceHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if let Some(raw_mac) = create_by
-            .data
-            .get("macAddress")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        {
-            let norm =
-                normalize_mac_address(raw_mac).map_err(|e| DbError::BadData(e.to_string()))?;
-            create_by.data.insert("macAddress".to_string(), json!(norm));
-        }
+        settle_addresses(&mut create_by.data)?;
         enforce_device_oid_limits(&create_by.data)?;
         record_discovered_name(&mut create_by.data)?;
         let manufacturer = ManufacturerInputs::of_row(&create_by.data).manufacturer();
@@ -721,16 +771,7 @@ impl ModelHooks for NetworkDeviceHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if let Some(raw_mac) = update_by
-            .data
-            .get("macAddress")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        {
-            let norm =
-                normalize_mac_address(raw_mac).map_err(|e| DbError::BadData(e.to_string()))?;
-            update_by.data.insert("macAddress".to_string(), json!(norm));
-        }
+        settle_addresses(&mut update_by.data)?;
         enforce_device_oid_limits(&update_by.data)?;
 
         let becomes_monitor_backed = has_monitor_method(&update_by.data);

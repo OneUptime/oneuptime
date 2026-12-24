@@ -2,7 +2,14 @@ use super::call_sms_providers::{
     default_use, secrets_to_store, settle_settings, use_of, use_problem,
 };
 use super::*;
-use ou_model_hooks::global_config::{project_provider_type_error, used_for_error};
+use crate::cloud_savings::target::is_aws_region;
+use ou_db_pg::unwrap_typed_wire_scalar;
+use ou_model_hooks::global_config::{
+    check_new_project_twilio, check_project_twilio_update, project_provider_type_error,
+    settle_project_twilio, used_for_error,
+};
+use ou_model_hooks::js;
+use ou_notifications::node_url::hostname_from_text;
 
 // ---------- 9. ProjectCallSMSConfigHooks ----------
 
@@ -268,7 +275,10 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
         create_by
             .data
             .insert("usedFor".to_string(), json!(used_for));
-        if provider != TWILIO {
+        if provider == TWILIO {
+            settle_project_twilio(&mut create_by.data)?;
+            check_new_project_twilio(&create_by.data)?;
+        } else {
             let mut config =
                 parse_json_object(create_by.data.get("providerConfig"), "providerConfig")?;
             let mut secrets =
@@ -364,6 +374,7 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         refuse_unknown_provider_and_use(&update_by.data)?;
+        settle_project_twilio(&mut update_by.data)?;
         let writes = |columns: &[&str]| columns.iter().any(|c| update_by.data.contains_key(*c));
         let writes_settings = writes(&["providerConfig", "providerSecrets"]);
         let writes_provider = writes_settings || writes(&["providerType", "usedFor"]);
@@ -374,10 +385,17 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
         let mut made_default_ids: Vec<Uuid> = Vec::new();
 
         if needs_rows {
-            let select: Map<String, Value> = ["_id", "projectId", "providerType", "usedFor"]
-                .iter()
-                .map(|c| ((*c).to_string(), Value::Bool(true)))
-                .collect();
+            let select: Map<String, Value> = [
+                "_id",
+                "projectId",
+                "providerType",
+                "usedFor",
+                "twilioPrimaryPhoneNumber",
+                "twilioSmsPhoneNumbers",
+            ]
+            .iter()
+            .map(|c| ((*c).to_string(), Value::Bool(true)))
+            .collect();
             let rows = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
@@ -408,6 +426,13 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
                     if rows.len() == 1 {
                         update_by.data.extend(settled);
                     }
+                }
+            }
+            for row in &rows {
+                let provider = update_by.data.get("providerType");
+                let provider = provider.or_else(|| row.get("providerType"));
+                if provider.and_then(Value::as_str).unwrap_or(TWILIO) == TWILIO {
+                    check_project_twilio_update(row, &update_by.data)?;
                 }
             }
         }
@@ -556,62 +581,89 @@ pub(super) struct SmtpUpdateCarry {
     pub(super) reset_health: bool,
 }
 
+/// The columns of how a config signs in to Amazon SES (`AMAZON_SES_SIGN_IN_COLUMNS`).
+const AMAZON_SES_SIGN_IN_COLUMNS: [&str; 6] = [
+    "transportType",
+    "amazonSesAuthenticationType",
+    "amazonSesRoleArn",
+    "amazonSesRegion",
+    "amazonSesAccessKeyId",
+    "amazonSesSecretAccessKey",
+];
+
+/// How a config signs in to Amazon SES, held to what can work and put into the form it is
+/// stored in (`applyAmazonSesAuthenticationRules`): an IAM role needs its ARN and its region,
+/// and keeps no access key.
 pub(super) fn apply_amazon_ses_rules(
     data: &mut Map<String, Value>,
     existing: Option<&Map<String, Value>>,
 ) -> Result<(), DbError> {
-    let transport = data
-        .get("transportType")
-        .and_then(Value::as_str)
-        .or_else(|| existing.and_then(|e| e.get("transportType").and_then(Value::as_str)))
-        .map(str::trim)
-        .unwrap_or("SMTP");
-    if !transport.eq_ignore_ascii_case("Amazon SES") {
+    const ROLE_ARN_INVALID: &str = "Enter the ARN of an IAM role in your AWS account, such as arn:aws:iam::123456789012:role/OneUptimeSes.";
+    let bad = |refusal: &str| Err(DbError::BadData(refusal.to_string()));
+    match data.get("amazonSesAuthenticationType") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(way)) if way.is_empty() => {
+            let way = "amazonSesAuthenticationType".to_string();
+            data.insert(way, json!("Access Key"));
+        }
+        Some(Value::String(way)) if matches!(way.as_str(), "Access Key" | "IAM Role") => {}
+        Some(_) => {
+            return bad("Amazon SES's Authentication Type must be \"Access Key\" or \"IAM Role\".")
+        }
+    }
+    match data.get("amazonSesRoleArn") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(arn)) => {
+            let arn = arn.trim();
+            if !arn.is_empty() && !is_valid_role_arn_str(arn) {
+                return bad(ROLE_ARN_INVALID);
+            }
+            let arn = Some(arn).filter(|arn| !arn.is_empty()).map(str::to_string);
+            data.insert("amazonSesRoleArn".to_string(), json!(arn));
+        }
+        Some(_) => return bad(ROLE_ARN_INVALID),
+    }
+
+    let after = |column: &str| {
+        let value = data.get(column).or_else(|| existing?.get(column));
+        value.and_then(Value::as_str).map(str::trim).unwrap_or("")
+    };
+    if after("amazonSesAuthenticationType") != "IAM Role" {
         return Ok(());
     }
-    let auth_type = data
-        .get("amazonSesAuthenticationType")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            existing.and_then(|e| e.get("amazonSesAuthenticationType").and_then(Value::as_str))
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Access Key")
-        .to_string();
-
-    if !matches!(auth_type.as_str(), "Access Key" | "IAM Role") {
-        return Err(DbError::BadData(
-            "amazonSesAuthenticationType must be \"Access Key\" or \"IAM Role\".".to_string(),
-        ));
+    if after("transportType") == "Amazon SES" {
+        if !is_valid_role_arn_str(after("amazonSesRoleArn")) {
+            return bad(ROLE_ARN_INVALID);
+        }
+        if !is_aws_region(&after("amazonSesRegion").to_lowercase()) {
+            return bad(
+                "Enter the AWS Region your sender's identity is verified in, such as us-east-1.",
+            );
+        }
     }
-    data.insert("amazonSesAuthenticationType".to_string(), json!(auth_type));
+    data.insert("amazonSesAccessKeyId".to_string(), Value::Null);
+    data.insert("amazonSesSecretAccessKey".to_string(), Value::Null);
+    Ok(())
+}
 
-    if auth_type == "IAM Role" {
-        let role_arn = data
-            .get("amazonSesRoleArn")
-            .and_then(Value::as_str)
-            .or_else(|| existing.and_then(|e| e.get("amazonSesRoleArn").and_then(Value::as_str)))
-            .map(str::trim)
-            .unwrap_or("");
-        if !is_valid_role_arn_str(role_arn) {
+/// Refuses a server no email can be sent through: a host name that is none, and a port there is
+/// not. A config may be saved without either; the first email says what is missing.
+fn check_mail_server(data: &mut Map<String, Value>) -> Result<(), DbError> {
+    if let Some(host) = data.get("hostname").filter(|host| !host.is_null()) {
+        let host = unwrap_typed_wire_scalar(host)?;
+        let host = hostname_from_text(&js::to_string(&host)).map_err(DbError::BadData)?;
+        data.insert("hostname".to_string(), json!(host));
+    }
+    if let Some(port) = data.get("port").filter(|port| !port.is_null()) {
+        let port = js::to_number(&unwrap_typed_wire_scalar(port)?);
+        if port < 0.0 {
             return Err(DbError::BadData(
-                "Enter a valid Amazon SES IAM role ARN.".to_string(),
+                "positiveNumber cannot be less than 0".to_string(),
             ));
         }
-        let region = data
-            .get("amazonSesRegion")
-            .and_then(Value::as_str)
-            .or_else(|| existing.and_then(|e| e.get("amazonSesRegion").and_then(Value::as_str)))
-            .map(str::trim)
-            .unwrap_or("");
-        if region.is_empty() {
-            return Err(DbError::BadData(
-                "amazonSesRegion is required for Amazon SES IAM Role.".to_string(),
-            ));
+        if !(0.0..=65_535.0).contains(&port) {
+            return Err(DbError::BadData("Port is not in valid format.".to_string()));
         }
-        data.insert("amazonSesAccessKeyId".to_string(), Value::Null);
-        data.insert("amazonSesSecretAccessKey".to_string(), Value::Null);
     }
     Ok(())
 }
@@ -623,6 +675,7 @@ impl ModelHooks for ProjectSMTPConfigHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        check_mail_server(&mut create_by.data)?;
         apply_amazon_ses_rules(&mut create_by.data, None)?;
         Ok(OnCreate::new(create_by))
     }
@@ -632,33 +685,32 @@ impl ModelHooks for ProjectSMTPConfigHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        check_mail_server(&mut update_by.data)?;
         let reset_health = PROJECT_SMTP_SENDING_COLUMNS
             .iter()
             .any(|c| update_by.data.contains_key(*c));
-        let touches_ses = [
-            "transportType",
-            "amazonSesAuthenticationType",
-            "amazonSesRoleArn",
-            "amazonSesRegion",
-            "amazonSesAccessKeyId",
-            "amazonSesSecretAccessKey",
-        ]
-        .iter()
-        .any(|c| update_by.data.contains_key(*c));
-        if touches_ses {
-            let select: Map<String, Value> =
-                std::iter::once(("_id".to_string(), Value::Bool(true))).collect();
-            let rows = ctx
+        if AMAZON_SES_SIGN_IN_COLUMNS
+            .iter()
+            .any(|column| update_by.data.contains_key(*column))
+        {
+            let select: Map<String, Value> = AMAZON_SES_SIGN_IN_COLUMNS
+                .iter()
+                .map(|column| ((*column).to_string(), Value::Bool(true)))
+                .collect();
+            let configs = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            if let Some(existing_id) = rows.first().and_then(|r| extract_uuid_value(r.get("_id"))) {
-                let full_existing = ctx
-                    .service
-                    .find_one_by_id(ctx.table, existing_id, None, &InteractionProps::root())
-                    .await?;
-                let existing = full_existing.as_ref().unwrap_or(&rows[0]);
-                apply_amazon_ses_rules(&mut update_by.data, Some(existing))?;
+            let sent = update_by.data.clone();
+            for (at, config) in configs.iter().enumerate() {
+                let mut written = sent.clone();
+                apply_amazon_ses_rules(&mut written, Some(config))?;
+                if at > 0 && written != update_by.data {
+                    return Err(DbError::BadData(
+                        "Change how one SMTP config signs in to Amazon SES at a time: these configs sign in in different ways.".to_string(),
+                    ));
+                }
+                update_by.data = written;
             }
         }
         Ok(OnUpdate::with_carry_forward(
@@ -886,6 +938,90 @@ pub fn register_connection_and_credential_hooks(
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
+
+    #[test]
+    fn a_config_names_a_server_that_can_be_one() {
+        let refusal = |written: Value| {
+            let mut data = written.as_object().cloned().unwrap_or_default();
+            check_mail_server(&mut data)
+                .err()
+                .map(|error| error.to_string())
+        };
+        for (written, said) in [
+            (
+                json!({ "hostname": "   " }),
+                "Hostname  is not in valid format.",
+            ),
+            (
+                json!({ "hostname": "https://smtp.example.com" }),
+                "Hostname https://smtp.example.com is not in valid format.",
+            ),
+            (
+                json!({ "port": -1 }),
+                "positiveNumber cannot be less than 0",
+            ),
+            (json!({ "port": "70000" }), "Port is not in valid format."),
+        ] {
+            assert_eq!(refusal(written).as_deref(), Some(said));
+        }
+        for written in [
+            json!({}),
+            json!({ "hostname": null, "port": null }),
+            json!({ "hostname": "", "port": 0 }),
+            json!({ "hostname": " smtp.example.com ", "port": "587" }),
+            json!({ "hostname": { "_type": "Hostname", "value": "mail_1.example.com." } }),
+        ] {
+            assert_eq!(refusal(written.clone()), None, "{written}");
+        }
+    }
+
+    #[test]
+    fn a_config_signs_in_to_amazon_ses_in_a_way_that_can_work() {
+        let map = |value: Value| value.as_object().cloned().unwrap_or_default();
+        let refusal = |written: Value, stored: Value| {
+            apply_amazon_ses_rules(&mut map(written), Some(&map(stored)))
+                .err()
+                .map(|refusal| refusal.to_string())
+        };
+        let role = "arn:aws:iam::123456789012:role/OneUptimeSes";
+        let ses = json!({
+            "transportType": "Amazon SES",
+            "amazonSesAuthenticationType": "IAM Role",
+            "amazonSesRoleArn": role,
+            "amazonSesRegion": "us-east-1",
+        });
+        let smtp = json!({ "transportType": "SMTP" });
+        let kind = "Amazon SES's Authentication Type must be \"Access Key\" or \"IAM Role\".";
+        let arn = "Enter the ARN of an IAM role in your AWS account, such as arn:aws:iam::123456789012:role/OneUptimeSes.";
+        let region =
+            "Enter the AWS Region your sender's identity is verified in, such as us-east-1.";
+        for (written, stored, answer) in [
+            (
+                json!({ "amazonSesAuthenticationType": "   " }),
+                &smtp,
+                Some(kind),
+            ),
+            (
+                json!({ "amazonSesAuthenticationType": 5 }),
+                &ses,
+                Some(kind),
+            ),
+            (json!({ "amazonSesRoleArn": 12345 }), &smtp, Some(arn)),
+            (json!({ "amazonSesRoleArn": "my-role" }), &smtp, Some(arn)),
+            (json!({ "amazonSesRoleArn": " " }), &ses, Some(arn)),
+            (json!({ "amazonSesRegion": "Europe" }), &ses, Some(region)),
+            (json!({ "amazonSesRegion": "eu-west-1" }), &ses, None),
+            (json!({ "amazonSesRoleArn": null }), &smtp, None),
+            (
+                json!({ "amazonSesAuthenticationType": "Access Key" }),
+                &ses,
+                None,
+            ),
+        ] {
+            let refused = refusal(written.clone(), stored.clone());
+            assert_eq!(refused.as_deref(), answer, "{written}");
+        }
+    }
 
     #[tokio::test]
     async fn cloud_parity_notification_hooks_and_mod_helpers_coverage_push(
