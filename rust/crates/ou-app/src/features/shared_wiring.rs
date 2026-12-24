@@ -24,6 +24,7 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_billing::BillingProvider;
 use ou_config::{AppConfig, EnvSource};
+use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::on_call_duty::DomainOnCallDuty;
@@ -31,6 +32,7 @@ use ou_domain_incidents::policy_runs::run_starter::RunTeller;
 use ou_domain_platform::data_security::actions::ask_ai::AskAiButtons;
 use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
+use ou_mcp::SharedToolReads;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{DashboardUrl, ScheduleRosterRefresher};
 use ou_notifications::on_call_pages::OnCallPages;
@@ -332,6 +334,12 @@ impl SharedWiring {
         ou_ai::data_security_actions::install_data_security_buttons(Arc::new(AskAiButtons::new(
             Arc::clone(&self.platform),
         )));
+        // What is wrong with the setting is said where the server's own switch reads it.
+        let products =
+            ServerProducts::from_env(parts.database.service(), parts.env, &mut Vec::new());
+        ou_ai::shared_tool_reads::install_shared_tool_reader(Arc::new(SharedToolReads::of(
+            products,
+        )));
         crate::ai_startup_backends::install_ai_toolbox_backends(
             &parts.files.app(),
             parts.datastores.postgres.clone(),
@@ -371,6 +379,10 @@ impl SharedWiring {
             (
                 "presses_data_security_buttons",
                 ou_ai::data_security_actions::data_security_buttons().is_some(),
+            ),
+            (
+                "shares_mcp_reads",
+                ou_ai::shared_tool_reads::installed_shared_tool_reader().is_some(),
             ),
         ]
     }

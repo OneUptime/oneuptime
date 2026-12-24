@@ -84,6 +84,7 @@ impl ObservabilityToolExecutor for StubObsTools {
             text: format!("result of {tool_name}"),
             row_count: Some(1),
             error_message: None,
+            details: None,
         })
     }
 }

@@ -1686,6 +1686,7 @@ mod tests {
                 .to_string(),
                 row_count: Some(1),
                 error_message: None,
+                details: None,
             })
         }
     }

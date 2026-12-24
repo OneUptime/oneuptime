@@ -281,6 +281,7 @@ impl ObservabilityToolExecutor for StubObsExecutor {
             text: "{}".to_string(),
             row_count: Some(0),
             error_message: None,
+            details: None,
         })
     }
 }

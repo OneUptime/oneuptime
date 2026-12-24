@@ -21,4 +21,5 @@ mod resources;
 mod responses;
 mod rum;
 mod security;
+mod shared_reads;
 mod telemetry;

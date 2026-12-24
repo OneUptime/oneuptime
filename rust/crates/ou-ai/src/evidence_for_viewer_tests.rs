@@ -2,6 +2,7 @@
 //! what every one of them may read, and nothing that an owner or a label keeps from one.
 
 use super::*;
+use crate::shared_tool_reads::{install_shared_tool_reader, SharedRead, SharedToolReader};
 use ou_db_pg::{PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission};
 use std::sync::Mutex;
 
@@ -31,6 +32,40 @@ impl ClickHouseQueryClient for Telemetry {
         Ok(vec![
             json!({ "time": "2026-12-18 10:00:00", "body": "pool exhausted" }),
         ])
+    }
+}
+
+/// Answers a shared read with the incidents that whoever it is asked as may read. The server's
+/// own reader is `ou-mcp`'s, which tests what it answers.
+#[derive(Debug)]
+struct Incidents;
+
+#[async_trait]
+impl SharedToolReader for Incidents {
+    async fn read(&self, read: SharedRead<'_>) -> Result<ToolExecutionOutcome, String> {
+        let query = Map::from_iter([("projectId".to_string(), json!(read.project_id))]);
+        let select = Map::from_iter([("title".to_string(), json!(true))]);
+        let found = read
+            .service
+            .find_by(
+                find_table("Incident").ok_or("no incidents")?,
+                query,
+                Some(&select),
+                None,
+                0,
+                10,
+                read.props,
+                false,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: json!(found.rows).to_string(),
+            row_count: Some(found.rows.len()),
+            error_message: None,
+            details: None,
+        })
     }
 }
 
@@ -168,6 +203,7 @@ async fn the_tools_of_a_run_tell_only_what_every_reader_of_its_report_may_read()
     assert!(told.contains("salaries"), "{told}");
 
     // The private incident it investigates, whose readers they are, and no other private one.
+    install_shared_tool_reader(Arc::new(Incidents));
     let told = answer(others.clone(), "query_incidents", json!({})).await?;
     assert!(told.contains("Checkout is slow"), "{told}");
     assert!(told.contains("Login fails"), "{told}");

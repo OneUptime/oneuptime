@@ -158,20 +158,6 @@ enum Records {
     /// The probes under `probes`: the project's, each a record of `Probe`, and the global ones,
     /// which every project reads (Node reads those as OneUptime).
     Probes,
-    /// The record the arguments name (the first of `args` that is an id): when the viewer may
-    /// not read it, it is not found.
-    Asked {
-        args: &'static [&'static str],
-        table: &'static str,
-        not_found: NotFound,
-    },
-}
-
-/// What a tool answers about a record the viewer may not read.
-#[derive(Debug, Clone, Copy)]
-enum NotFound {
-    /// This sentence, `{id}` the record's id, as Node's tool answered (`dataForLlm`).
-    Sentence(&'static str),
 }
 
 /// How one or more tools are held to what the viewer may read.
@@ -222,50 +208,21 @@ static HOLDINGS: &[Holding] = &[
             Records::List("monitors", "Monitor"),
         ],
     },
+    // The MCP server's reads ask for each record as the viewer reads it, so nothing of their
+    // answers is left to hold back here.
     rows_of(
-        &["query_incidents", "search_incidents"],
-        &[Reads::Table("Incident")],
-        &[Records::List("incidents", "Incident")],
-    ),
-    rows_of(
-        &["get_incident_timeline"],
-        &[Reads::Table("Incident")],
         &[
-            Records::Asked {
-                args: &["incidentId", "id"],
-                table: "Incident",
-                not_found: NotFound::Sentence("Incident {id} was not found in this project."),
-            },
-            Records::Kinds {
-                key: "timeline",
-                kind: "kind",
-                tables: &[
-                    ("stateChange", "IncidentStateTimeline"),
-                    ("feed", "IncidentFeed"),
-                ],
-            },
+            "query_incidents",
+            "search_incidents",
+            "get_incident_timeline",
         ],
+        &[Reads::Table("Incident")],
+        &[],
     ),
     rows_of(
-        &["query_alerts", "search_alerts"],
+        &["query_alerts", "search_alerts", "get_alert_timeline"],
         &[Reads::Table("Alert")],
-        &[Records::List("alerts", "Alert")],
-    ),
-    rows_of(
-        &["get_alert_timeline"],
-        &[Reads::Table("Alert")],
-        &[
-            Records::Asked {
-                args: &["alertId", "id"],
-                table: "Alert",
-                not_found: NotFound::Sentence("Alert {id} was not found in this project."),
-            },
-            Records::Kinds {
-                key: "timeline",
-                kind: "kind",
-                tables: &[("stateChange", "AlertStateTimeline"), ("feed", "AlertFeed")],
-            },
-        ],
+        &[],
     ),
     rows_of(
         &["query_monitors"],
@@ -923,7 +880,7 @@ async fn execute_held_for_viewer(
     if !outcome.success || holding.records.is_empty() {
         return Ok(outcome);
     }
-    hold_records(rt.service, viewer, holding.records, args, outcome).await
+    hold_records(rt.service, viewer, holding.records, outcome).await
 }
 
 /// The incident or alert the subject of a run is or names itself, which its readers may read
@@ -1139,43 +1096,8 @@ async fn hold_records(
     service: &PgService,
     viewer: &InteractionProps,
     records: &[Records],
-    args: &Map<String, Value>,
     outcome: ToolExecutionOutcome,
 ) -> Result<ToolExecutionOutcome, String> {
-    // Check `Records::Asked` first so plain-text not-found answers from viewer-scoped PG tools
-    // (such as `get_incident_timeline` / `get_alert_timeline`) return cleanly without failing JSON parsing.
-    for held in records {
-        if let Records::Asked {
-            args: names,
-            table,
-            not_found,
-        } = *held
-        {
-            let Some(id) = names.iter().find_map(|name| {
-                args.get(*name)
-                    .and_then(Value::as_str)
-                    .and_then(|id| Uuid::parse_str(id.trim()).ok())
-            }) else {
-                continue;
-            };
-            if readable(service, viewer, table, &[id.to_string()])
-                .await?
-                .contains(&id)
-            {
-                continue;
-            }
-            match not_found {
-                NotFound::Sentence(sentence) => {
-                    return Ok(ToolExecutionOutcome {
-                        success: true,
-                        text: sentence.replace("{id}", &id.to_string()),
-                        row_count: Some(0),
-                        error_message: None,
-                    });
-                }
-            }
-        }
-    }
     let Ok(Value::Object(mut answer)) = serde_json::from_str::<Value>(&outcome.text) else {
         // An answer the records cannot be found in is not shown.
         return Err(EVIDENCE_NOT_LOADED_MESSAGE.to_string());
@@ -1276,7 +1198,6 @@ async fn hold_records(
                 })
                 .await?;
             }
-            Records::Asked { .. } => {}
         }
     }
     if let Some(count) = answer.get("count").and_then(Value::as_u64) {
@@ -1290,6 +1211,7 @@ async fn hold_records(
             .row_count
             .map(|count| count.saturating_sub(left_out)),
         error_message: None,
+        details: None,
     })
 }
 
@@ -1370,8 +1292,7 @@ mod tests {
                 let tables: Vec<&str> = match *records {
                     Records::List(_, table)
                     | Records::About { table, .. }
-                    | Records::InObject { table, .. }
-                    | Records::Asked { table, .. } => vec![table],
+                    | Records::InObject { table, .. } => vec![table],
                     Records::AboutWithNested { table, nested, .. } => std::iter::once(table)
                         .chain(nested.iter().map(|(_, _, _, t)| *t))
                         .collect(),
@@ -1576,7 +1497,6 @@ mod tests {
                 is_sso_sign_in_awaited: false,
             },
         );
-        let empty_args = Map::new();
 
         // 1. Freshness post-filter strips forbidden DataAsset from `"tables"`.
         let freshness_holding = holding("get_data_table_freshness").ok_or("freshness holding")?;
@@ -1584,7 +1504,6 @@ mod tests {
             &service,
             &viewer,
             freshness_holding.records,
-            &empty_args,
             ToolExecutionOutcome {
                 success: true,
                 text: json!({
@@ -1597,6 +1516,7 @@ mod tests {
                 .to_string(),
                 row_count: Some(2),
                 error_message: None,
+                details: None,
             },
         )
         .await?;
@@ -1614,7 +1534,6 @@ mod tests {
             &service,
             &viewer,
             lineage_holding.records,
-            &empty_args,
             ToolExecutionOutcome {
                 success: true,
                 text: json!({
@@ -1644,6 +1563,7 @@ mod tests {
                 .to_string(),
                 row_count: Some(2),
                 error_message: None,
+                details: None,
             },
         )
         .await?;
@@ -1659,7 +1579,6 @@ mod tests {
             &service,
             &viewer,
             draft_holding.records,
-            &empty_args,
             ToolExecutionOutcome {
                 success: true,
                 text: json!({
@@ -1679,6 +1598,7 @@ mod tests {
                 .to_string(),
                 row_count: Some(2),
                 error_message: None,
+                details: None,
             },
         )
         .await?;

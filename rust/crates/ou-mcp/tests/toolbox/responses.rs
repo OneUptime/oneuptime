@@ -22,7 +22,7 @@ pub(crate) fn id(name: &str) -> String {
 }
 
 /// What every row has beside what a test says of it.
-fn with(project: &str, name: &str, more: Value) -> Value {
+pub(crate) fn with(project: &str, name: &str, more: Value) -> Value {
     let mut row = json!({ "_id": id(name), "version": 1, "projectId": project });
     if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {
         row.extend(more.clone());
@@ -116,7 +116,7 @@ async fn seed_responses(pool: &PgPool) -> TestResult {
 
 /// An incident or an alert of `project`, opened `ago`, in `state`.
 #[allow(clippy::too_many_arguments)]
-async fn open(
+pub(crate) async fn open(
     pool: &PgPool,
     table: &str,
     project: &str,
@@ -149,6 +149,12 @@ pub(crate) async fn seeded(
     pool: &PgPool,
     client: ou_db_ch::ClickHouseClient,
 ) -> Result<Mcp, Box<dyn std::error::Error>> {
+    seed_records(pool).await?;
+    mcp(pool, client, "")
+}
+
+/// The records of [`seeded`].
+pub(crate) async fn seed_records(pool: &PgPool) -> TestResult {
     seed(pool).await?;
     seed_responses(pool).await?;
     open(
@@ -242,8 +248,7 @@ pub(crate) async fn seeded(
         Duration::hours(2),
         json!({}),
     )
-    .await?;
-    mcp(pool, client, "")
+    .await
 }
 
 #[tokio::test]
@@ -599,7 +604,10 @@ async fn a_timeline_is_what_was_done_and_by_whom_the_newest_last() -> TestResult
         )
         .await?;
     let data = newest["data"].as_str().ok_or("data")?;
-    assert!(data.starts_with("Showing the newest 2 of 5 fetched timeline entries (each source capped at 2), oldest first.\n"), "{newest}");
+    assert!(
+        data.starts_with("Showing the newest 2 of 5 timeline entries, oldest first. The earlier ones are left out.\n"),
+        "{newest}"
+    );
     assert!(
         data.contains("We are looking into it") && data.contains("Paged the on-call policy"),
         "{newest}"

@@ -6,10 +6,12 @@ use crate::ask_ai::carried_records::CarriedRecords;
 use crate::data_security_actions::data_security_action;
 use crate::record_actions::record_action;
 use crate::setup_actions::SetupAction;
+use crate::shared_tool_reads::{self, SharedRead};
 use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
+use ou_db_pg::ReadAudience;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
@@ -358,7 +360,9 @@ impl PgClickHouseToolExecutor {
 
     /// Returns the `PgService` and `InteractionProps` for PostgreSQL read tools: viewer-scoped
     /// when `viewer_resource_access` is set, otherwise a project-pinned root `PgService` over
-    /// `self.pool` so autonomous and viewer-scoped calls run identical relational queries.
+    /// `self.pool` so autonomous and viewer-scoped calls run identical relational queries. A run
+    /// whose report everyone who may read its subject reads
+    /// ([`ToolCallerContext::shared_report_of`]) reads no other private incident or alert.
     pub(super) fn pg_reader(&self) -> (Arc<ou_db_pg::PgService>, ou_db_pg::InteractionProps) {
         if let Some((service, props)) = &self.viewer_resource_access {
             return (Arc::clone(service), props.clone());
@@ -367,9 +371,44 @@ impl PgClickHouseToolExecutor {
             Arc::new(ou_db_pg::SqlxPgExecutor::new(self.pool.clone(), None)),
             ou_db_pg::PgServiceConfig::without_key(),
         ));
-        let mut props = ou_db_pg::InteractionProps::root();
-        props.tenant_id = Some(self.caller.project_id.to_string());
+        let project_id = self.caller.project_id;
+        let props = match self.caller.shared_report_of {
+            Some(subject_id) => {
+                let subject = vec![subject_id.to_string()];
+                ReadAudience {
+                    named: BTreeMap::from([
+                        ("Incident".to_string(), subject.clone()),
+                        ("Alert".to_string(), subject),
+                    ]),
+                    ..ReadAudience::of_project(project_id)
+                }
+                .read_props()
+            }
+            None => ou_db_pg::InteractionProps {
+                tenant_id: Some(project_id.to_string()),
+                ..ou_db_pg::InteractionProps::root()
+            },
+        };
         (service, props)
+    }
+
+    /// One of the reads shared with the MCP server ([`crate::shared_tool_reads`]), as whom these
+    /// tools read.
+    async fn tool_shared_read(
+        &self,
+        tool_name: &str,
+        args: &Value,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let (service, props) = self.pg_reader();
+        let none = Map::new();
+        shared_tool_reads::run(SharedRead {
+            service: &service,
+            project_id: self.caller.project_id,
+            props: &props,
+            tool_name,
+            arguments: args.as_object().unwrap_or(&none),
+        })
+        .await
     }
 
     /// Searches and reads OneUptime documentation through `reader` rather than the server's.
@@ -526,10 +565,12 @@ impl PgClickHouseToolExecutor {
     ) -> Option<Result<ToolExecutionOutcome, String>> {
         Some(match tool_name {
             "lookup_context" => self.tool_lookup_context(args).await,
-            "query_incidents" | "search_incidents" => self.tool_query_incidents(args).await,
-            "get_incident_timeline" => self.tool_incident_timeline(args).await,
-            "query_alerts" | "search_alerts" => self.tool_query_alerts(args).await,
-            "get_alert_timeline" => self.tool_alert_timeline(args).await,
+            "query_incidents"
+            | "search_incidents"
+            | "get_incident_timeline"
+            | "query_alerts"
+            | "search_alerts"
+            | "get_alert_timeline" => self.tool_shared_read(tool_name, args).await,
             "query_monitors" => self.tool_query_monitors(args).await,
             "query_slos" => self.tool_query_slos_full(args).await,
             "top_exceptions" => self.tool_top_exceptions_full(args).await,
@@ -871,6 +912,7 @@ pub(super) fn json_outcome(val: Value, row_count: usize) -> ToolExecutionOutcome
         text: val.to_string(),
         row_count: Some(row_count),
         error_message: None,
+        details: None,
     }
 }
 

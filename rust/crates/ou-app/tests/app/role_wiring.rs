@@ -31,7 +31,7 @@ use crate::hooks_and_backends::StaticLic;
 use crate::support::{config, image, on_a_stack_of_its_own, Services, TestResult, LIMIT};
 
 /// What every process holds, by the names its start-up log gives them.
-const SHARED_PARTS: [&str; 18] = [
+const SHARED_PARTS: &[&str] = &[
     "asks_project_ai_from_hooks",
     "tells_schedule_changes",
     "works_out_schedule_rosters",
@@ -50,6 +50,7 @@ const SHARED_PARTS: [&str; 18] = [
     "reads_docs",
     "writes_code",
     "presses_data_security_buttons",
+    "shares_mcp_reads",
 ];
 
 /// An Enterprise module whose license lets the installation show its own name while it is on.
@@ -149,7 +150,8 @@ impl RoleProcess {
             .find(|wired| wired.router.starts_with("ou_app::features::shared_wiring"))
             .ok_or("the shared parts are not in the report")?;
         let missing: Vec<&str> = SHARED_PARTS
-            .into_iter()
+            .iter()
+            .copied()
             .chain(wired.parts.iter().map(|(name, _)| *name))
             .filter(|part| wired.has(part) != Some(true))
             .collect();
