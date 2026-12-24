@@ -31,6 +31,7 @@ mod incidents_alerts_episodes;
 mod incidents_rules_maintenance_pg;
 mod joined_people_pages_pg;
 mod live_stores_and_providers_pg;
+mod lost_answers_pg;
 mod monitor_holds_pg;
 mod monitor_record_resources_pg;
 mod monitor_status_of_checks_pg;
