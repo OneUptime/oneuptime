@@ -79,6 +79,7 @@ impl JobState {
                         .count(),
                 ),
                 error_message: None,
+                details: None,
             };
         }
         let agent = agent.name();
@@ -106,6 +107,7 @@ impl JobState {
             text: text.clone(),
             row_count: None,
             error_message: Some(text),
+            details: None,
         }
     }
 }

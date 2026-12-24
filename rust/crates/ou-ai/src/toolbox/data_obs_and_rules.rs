@@ -554,6 +554,7 @@ impl PgClickHouseToolExecutor {
                         text: DOCS_UNAVAILABLE_MESSAGE.to_string(),
                         row_count: Some(0),
                         error_message: None,
+                        details: None,
                     });
                 };
                 let Some(query) = arg_str(args, "query") else {
@@ -604,6 +605,7 @@ impl PgClickHouseToolExecutor {
                         text: DOCS_UNAVAILABLE_MESSAGE.to_string(),
                         row_count: Some(0),
                         error_message: None,
+                        details: None,
                     });
                 };
                 let Some(page_slug) = arg_str(args, "page") else {

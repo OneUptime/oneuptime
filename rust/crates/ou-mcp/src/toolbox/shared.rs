@@ -1,0 +1,140 @@
+//! These tools as OneUptime AI reads with them on this server: for Ask AI and the chat as the
+//! person who asks, for an investigation, a repair and a runbook's AI step as OneUptime itself
+//! ([`ou_ai::shared_tool_reads`]). A question is answered alike wherever it is asked, with the
+//! words, the label and the dashboard's page an MCP client gets.
+
+use async_trait::async_trait;
+use ou_ai::setup_actions::permission_refusal;
+use ou_ai::shared_tool_reads::{SharedRead, SharedToolReader, NOT_READ_HERE};
+use ou_ai::{ReadDetails, ToolExecutionOutcome};
+use ou_db_pg::rbac::RbacEngine;
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::InteractionProps;
+use uuid::Uuid;
+
+use super::citation::CitationTarget;
+use super::{definition, redact_again, taken_arguments, NotRun, Tool, ToolOutput, Toolbox, TOOLS};
+use crate::caller::ToolCaller;
+
+/// This crate's tools as the reads OneUptime AI shares with it.
+#[derive(Debug, Clone, Default)]
+pub struct SharedToolReads {
+    products: Option<ServerProducts>,
+}
+
+impl SharedToolReads {
+    /// The reads on a server that switches off some of `products`: a tool of one that is off
+    /// reads nothing. The default keeps every product on.
+    pub fn of(products: ServerProducts) -> Self {
+        Self {
+            products: Some(products),
+        }
+    }
+}
+
+/// Who a tool reads as: `props`, in `project_id` and in no other project, whatever they say. It
+/// is what holds a run without a person to its project: OneUptime itself, like a server admin,
+/// may read every project, and the tools leave the project to their caller.
+fn caller_in(project_id: Uuid, props: &InteractionProps) -> ToolCaller {
+    let project_id = project_id.to_string();
+    ToolCaller {
+        props: InteractionProps {
+            tenant_id: Some(project_id.clone()),
+            is_multi_tenant_request: false,
+            // A tool that only reads can never write, whatever its caller may.
+            is_read_only_credential: true,
+            ..props.clone()
+        },
+        project_id,
+        headers: Vec::new(),
+    }
+}
+
+/// What `tool` found, as the model reads it. An answer about something that is there starts with
+/// what was read, such as the window and how many there are in all: a model is told it nowhere
+/// else, and an MCP client in the citation.
+fn found(tool: &Tool, title: &str, output: ToolOutput) -> ToolExecutionOutcome {
+    let ToolOutput {
+        result,
+        label,
+        target,
+    } = output;
+    let named = match label.is_empty() {
+        true => title,
+        false => label.as_str(),
+    };
+    let (label, _) = redact_again(named, tool.redaction);
+    let (data, redactions) = redact_again(&result.text, tool.redaction);
+    ToolExecutionOutcome {
+        success: true,
+        text: match target {
+            Some(_) => format!("{label}\n{data}"),
+            None => data,
+        },
+        row_count: Some(result.row_count),
+        error_message: None,
+        details: Some(ReadDetails {
+            label,
+            target: target.as_ref().map(CitationTarget::to_json),
+            redaction_count: result.redaction_count + redactions,
+        }),
+    }
+}
+
+/// A tool that was refused: what the model is told, and why.
+fn refused(text: String, why: String) -> ToolExecutionOutcome {
+    ToolExecutionOutcome {
+        success: false,
+        text,
+        row_count: None,
+        error_message: Some(why),
+        details: None,
+    }
+}
+
+#[async_trait]
+impl SharedToolReader for SharedToolReads {
+    async fn read(&self, read: SharedRead<'_>) -> Result<ToolExecutionOutcome, String> {
+        let name = read.tool_name;
+        let (Some(tool), Some(definition)) = (
+            TOOLS.iter().find(|tool| tool.name == name),
+            definition(name),
+        ) else {
+            return Err(NOT_READ_HERE.to_owned());
+        };
+        let toolbox = Toolbox {
+            service: read.service,
+            auth: None,
+            api: None,
+            analytics: None,
+            products: self.products.as_ref(),
+            dashboard_base_url: None,
+            code_commits: None,
+            code_readers: None,
+        };
+        let caller = caller_in(read.project_id, read.props);
+        let taken = taken_arguments(definition, read.arguments);
+        // Refused in the words of Node's `AIToolbox.executeTool`.
+        match toolbox.run_as(tool, &caller, &taken).await {
+            Ok(output) => Ok(found(tool, &definition.title, output)),
+            Err(NotRun::Gate(groups)) => {
+                let held =
+                    RbacEngine::held_permissions_for(&caller.props, Some(&caller.project_id));
+                let (text, _) = permission_refusal(name, &held, &groups);
+                Ok(refused(text, format!("Permission denied for tool: {name}")))
+            }
+            Err(NotRun::ProductOff(message)) => Ok(refused(
+                format!("Not done: {message} Do not retry it, and do not offer to set it up another way. Tell the user plainly that it was not done, and who can switch it on."),
+                message,
+            )),
+            Err(NotRun::Failed(error)) if error.refusal.is_some() => Ok(refused(
+                format!(
+                    "Refused: {name} was not allowed for the current user. {} Do not retry it. Tell the user plainly that it was not done, and why.",
+                    error.message
+                ),
+                error.message,
+            )),
+            Err(NotRun::Failed(error)) => Err(error.message),
+        }
+    }
+}

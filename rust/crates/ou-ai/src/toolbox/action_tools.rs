@@ -428,6 +428,7 @@ impl PgClickHouseToolExecutor {
             ),
             row_count: Some(1),
             error_message: None,
+            details: None,
         })
     }
 
@@ -497,6 +498,7 @@ impl PgClickHouseToolExecutor {
                 text: refused.text_for_llm,
                 row_count: None,
                 error_message: refused.error_message,
+                details: None,
             });
         }
         let outcome = crate::setup_actions::execute(action, &prepared.arguments, &ctx).await;
@@ -506,12 +508,14 @@ impl PgClickHouseToolExecutor {
                 text: result.text_for_llm,
                 row_count: Some(result.row_count),
                 error_message: None,
+                details: None,
             },
             None => ToolExecutionOutcome {
                 success: false,
                 text: outcome.text_for_llm,
                 row_count: None,
                 error_message: outcome.error_message,
+                details: None,
             },
         })
     }

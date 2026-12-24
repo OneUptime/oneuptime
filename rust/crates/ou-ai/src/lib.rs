@@ -136,6 +136,7 @@ pub mod run_transcript;
 pub mod service;
 pub mod service_knowledge;
 pub mod setup_actions;
+pub mod shared_tool_reads;
 pub mod slo_budget;
 pub mod stack_frame_enricher;
 pub mod store;
@@ -175,9 +176,9 @@ pub use agentic::{
     validate_against_json_schema, AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner,
     AgenticStepToolExecutionSummary, AgenticToolSource, AnswerPart, CancellationProbe,
     ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ExtractedJson, JsonExtractionMethod,
-    JsonSchemaValidationError, LlmCompletionBackend, ObservabilityToolExecutor, ResolvedTools,
-    StructuredOutputFailure, StructuredOutputMatch, ToolCallInterruption, ToolExecutionOutcome,
-    UnavailableObservabilityExecutor, AGENTIC_OBSERVABILITY_TOOL_NAMES,
+    JsonSchemaValidationError, LlmCompletionBackend, ObservabilityToolExecutor, ReadDetails,
+    ResolvedTools, StructuredOutputFailure, StructuredOutputMatch, ToolCallInterruption,
+    ToolExecutionOutcome, UnavailableObservabilityExecutor, AGENTIC_OBSERVABILITY_TOOL_NAMES,
     CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME, CONTINUE_ANSWER_INSTRUCTION, DEFAULT_AGENTIC_MAX_STEPS,
     DEFAULT_AGENTIC_MAX_TOOL_CALLS, DEFAULT_SCHEMA_REPAIR_ATTEMPTS, MAX_AGENTIC_MAX_STEPS,
     MAX_ANSWER_CONTINUATIONS, MAX_OUTPUT_SCHEMA_BYTES, MAX_PATTERN_LENGTH, MAX_SCHEMA_DEPTH,

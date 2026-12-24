@@ -212,6 +212,7 @@ impl ExternalMcpToolExecutor for Externals {
             text: text.to_string(),
             row_count: Some(2),
             error_message: error_message.map(ToString::to_string),
+            details: None,
         };
         match tool.definition.name.as_str() {
             "ext_throws" => Err(ToolCallInterruption::Failed(
@@ -575,6 +576,7 @@ impl ObservabilityToolExecutor for Rollout {
             ),
             row_count: Some(1),
             error_message: None,
+            details: None,
         })
     }
 }
@@ -945,6 +947,7 @@ async fn tools_are_dispatched_and_refused_in_node_words() -> TestResult {
             text: format!("{}{}", "é".repeat(MAX_TOOL_RESULT_CHARS - 1), "😀 tail"),
             row_count: None,
             error_message: None,
+            details: None,
         },
     );
     let script = Arc::new(Script::default());
@@ -1239,6 +1242,7 @@ async fn a_secret_at_the_cut_is_hidden_before_the_result_is_cut() -> TestResult 
             ),
             row_count: Some(1),
             error_message: None,
+            details: None,
         },
     );
     let script = Arc::new(Script::default());

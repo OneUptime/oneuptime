@@ -135,6 +135,10 @@ impl World {
         let Some((database, pool)) = fresh_pool().await? else {
             return Ok(None);
         };
+        // The reads OneUptime AI shares with the MCP server, as the server's app installs them.
+        ou_ai::shared_tool_reads::install_shared_tool_reader(Arc::new(
+            ou_mcp::SharedToolReads::default(),
+        ));
         // The job queue, as the server makes it when it starts.
         PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let project_id: Uuid = sqlx::query_scalar(

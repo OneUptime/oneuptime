@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::agentic::{
     ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, LlmCompletionBackend,
-    ObservabilityToolExecutor, ToolCallInterruption, ToolExecutionOutcome,
+    ObservabilityToolExecutor, ReadDetails, ToolCallInterruption, ToolExecutionOutcome,
 };
 use crate::ask_ai::page_context::utf16_prefix;
 use crate::ask_ai::tools::all_tools;
@@ -367,7 +367,6 @@ impl EngineTools {
         tool_arguments: &Value,
         started: Instant,
         executed: Result<ToolExecutionOutcome, String>,
-        citation_label: Option<String>,
     ) -> Result<ToolExecutionOutcome, String> {
         let duration_in_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let outcome = match executed {
@@ -434,7 +433,10 @@ impl EngineTools {
         // Redacted before it is cut, so a cut never leaves half a secret.
         let redacted = redact_tool_answer(tool_name, &outcome.text);
         let row_count = outcome.row_count.unwrap_or(0);
-        let label = citation_label.unwrap_or_else(|| humanize_tool_name(tool_name));
+        let (label, target) = match outcome.details {
+            Some(details) => (details.label, details.target),
+            None => (humanize_tool_name(tool_name), None),
+        };
         let citation_id = {
             let mut citations = self.citations.lock();
             let id = format!("C{}", citations.len() + 1);
@@ -447,7 +449,7 @@ impl EngineTools {
             id
         };
         let (text, is_truncated) = fit_to_frame(&redacted.text, &citation_id, row_count);
-        let citation_target = derive_citation_target(tool_name, arguments);
+        let citation_target = target.or_else(|| derive_citation_target(tool_name, arguments));
         let mut summary = json!({
             "rowCount": row_count,
             "durationInMs": duration_in_ms,
@@ -483,6 +485,7 @@ impl EngineTools {
             text: frame(&citation_id, row_count, &text),
             row_count: Some(row_count),
             error_message: None,
+            details: None,
         })
     }
 }
@@ -510,15 +513,8 @@ impl ObservabilityToolExecutor for EngineTools {
                     .await
             }
         };
-        self.ended(
-            tool_name,
-            arguments,
-            &tool_arguments,
-            started,
-            executed,
-            None,
-        )
-        .await
+        self.ended(tool_name, arguments, &tool_arguments, started, executed)
+            .await
     }
 }
 
@@ -545,23 +541,20 @@ impl ExternalMcpToolExecutor for EngineTools {
         self.started(name, &tool_arguments).await;
         let started = Instant::now();
         let outcome = run_tool.execute(arguments).await;
-        let citation_label = outcome.citation_label.clone();
         let executed = Ok(ToolExecutionOutcome {
             success: outcome.success,
             text: outcome.text,
             row_count: Some(outcome.row_count),
             error_message: outcome.error_message,
+            details: outcome.citation_label.map(|label| ReadDetails {
+                label,
+                target: None,
+                redaction_count: 0,
+            }),
         });
-        self.ended(
-            name,
-            arguments,
-            &tool_arguments,
-            started,
-            executed,
-            citation_label,
-        )
-        .await
-        .map_err(ToolCallInterruption::Failed)
+        self.ended(name, arguments, &tool_arguments, started, executed)
+            .await
+            .map_err(ToolCallInterruption::Failed)
     }
 }
 

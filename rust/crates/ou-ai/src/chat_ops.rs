@@ -683,7 +683,9 @@ impl ObservabilityToolExecutor for ChatOpsTools {
             list.push((
                 citation_id.clone(),
                 ChatAiCitation {
-                    label: citation_label(tool_name),
+                    label: outcome
+                        .details
+                        .map_or_else(|| citation_label(tool_name), |details| details.label),
                     row_count: u64::try_from(row_count).unwrap_or(0),
                 },
             ));
@@ -695,6 +697,7 @@ impl ObservabilityToolExecutor for ChatOpsTools {
             text: framed,
             row_count: Some(row_count),
             error_message: None,
+            details: None,
         })
     }
 }

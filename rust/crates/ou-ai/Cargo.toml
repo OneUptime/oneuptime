@@ -93,6 +93,8 @@ ou-http-kit = { workspace = true, features = ["testing"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# The reads the tests ask as Ask AI and an investigation ask them (tests only).
+ou-mcp.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 # Test connection through a Runner runs the Runner's ingress and executor (tests only).
 ou-runbook.workspace = true

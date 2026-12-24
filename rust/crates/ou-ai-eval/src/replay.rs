@@ -653,6 +653,7 @@ impl ReplayToolExecutor {
                 text: answered.text_for_llm,
                 row_count: Some(0),
                 error_message: answered.error_message,
+                details: None,
             };
         }
         let citation_id = {
@@ -674,6 +675,7 @@ impl ReplayToolExecutor {
             text: frame(&citation_id, answered.row_count, &fitted),
             row_count: Some(answered.row_count),
             error_message: None,
+            details: None,
         }
     }
 

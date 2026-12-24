@@ -683,13 +683,20 @@ impl ObservabilityToolExecutor for TurnTools {
             let citation_id = format!("C{}", tally.citations.len() + 1);
             let (text, is_truncated) = fit_to_frame(&redacted.text, &citation_id, row_count);
             let bytes_sent = text.len();
+            let (label, target, hidden) = match outcome.details {
+                Some(details) => (details.label, details.target, details.redaction_count),
+                None => (citation_label(tool_name), None, 0),
+            };
             let mut citation = json!({
                 "id": citation_id,
                 "toolName": tool_name,
-                "label": citation_label(tool_name),
+                "label": label,
                 "queryArguments": tool_arguments,
                 "rowCount": row_count,
             });
+            if let Some(target) = target {
+                citation["target"] = target;
+            }
             if let Some(seen) = record_seen {
                 citation["recordSeen"] = seen;
             }
@@ -698,7 +705,7 @@ impl ObservabilityToolExecutor for TurnTools {
                 "toolName": tool_name,
                 "rowCount": row_count,
                 "bytesSentToLlm": bytes_sent,
-                "redactionCount": redacted.redaction_count,
+                "redactionCount": redacted.redaction_count + hidden,
             }));
             let framed = frame(&citation_id, row_count, &text);
             (citation_id, framed, bytes_sent, is_truncated)
@@ -723,6 +730,7 @@ impl ObservabilityToolExecutor for TurnTools {
             text: framed,
             row_count: Some(row_count),
             error_message: None,
+            details: None,
         })
     }
 }
@@ -796,6 +804,7 @@ impl TurnTools {
                     text: format!("Not done: {message} Do not retry it, and do not offer to set it up another way. Tell the user plainly that it was not done, and who can switch it on."),
                     row_count: None,
                     error_message: Some(message),
+                    details: None,
                 };
                 return Some((refused, None));
             }
@@ -825,6 +834,7 @@ impl TurnTools {
                     text,
                     row_count: Some(row_count),
                     error_message: None,
+                    details: None,
                 },
                 steps_shown,
             ),
@@ -834,6 +844,7 @@ impl TurnTools {
                     text: format!("Error executing {tool_name}: {error}. Adjust the arguments and try again, or answer with the data you already have."),
                     row_count: None,
                     error_message: Some(error),
+                    details: None,
                 },
                 None,
             ),
@@ -963,6 +974,7 @@ impl TurnTools {
                 text: outcome.text_for_llm,
                 row_count: None,
                 error_message: Some(error_message),
+                details: None,
             };
         };
         let label = result.citation.english();
@@ -1046,6 +1058,7 @@ impl TurnTools {
             text: framed,
             row_count: Some(row_count),
             error_message: None,
+            details: None,
         }
     }
 }

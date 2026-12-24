@@ -115,6 +115,7 @@ impl ObservabilityToolExecutor for MockObsTools {
             text: "INC-1 Checkout down".to_string(),
             row_count: Some(1),
             error_message: None,
+            details: None,
         })
     }
 }

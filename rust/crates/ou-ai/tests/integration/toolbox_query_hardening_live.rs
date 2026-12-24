@@ -3,7 +3,7 @@
 //!    caller search text contains `" FROM "` and `projectId = '<uuid>'`, while still enforcing
 //!    `telemetry_scopes` and `without_company_ai_chats` (and mapping `MetricBaselineHourly` ->
 //!    `MetricItemV3`, `ProfileSampleItemV3` -> `ProfileItemV3`).
-//! 2. `ILIKE` wildcard characters (`%`, `_`, `\`) in `query_incidents`, `query_alerts`, and
+//! 2. `ILIKE` wildcard characters (`%`, `_`, `\`) in `search_incidents`, `search_alerts`, and
 //!    `query_monitors` match literally (`ESCAPE '\'`).
 //! 3. PostgreSQL & ClickHouse failures in `list_command_targets`, `query_telemetry_resources`,
 //!    `get_ai_investigation`, and `recent_changes` propagate as `Err(...)` instead of silently
@@ -409,6 +409,7 @@ async fn pg_tools_escape_ilike_wildcards_literally() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
+    crate::shared_reads::install();
     let project_id = Uuid::new_v4();
     let pid = project_id.to_string();
 
@@ -554,49 +555,30 @@ async fn pg_tools_escape_ilike_wildcards_literally() -> TestResult {
 
     let exec = PgClickHouseToolExecutor::new(pool.clone(), None, caller(project_id));
 
-    let inc_by_text = exec
-        .execute_observability_tool(
-            &pid,
-            "query_incidents",
-            &args_map(json!({ "searchText": "user_auth 100%" })),
-        )
-        .await?;
-    let v: Value = serde_json::from_str(&inc_by_text.text)?;
-    assert_eq!(v["count"], json!(1), "{}", inc_by_text.text);
-    assert_eq!(v["incidents"][0]["id"], json!(inc_lit.to_string()));
+    for (tool, text, wanted, other) in [
+        ("search_incidents", "user_auth 100%", inc_lit, inc_other),
+        ("search_alerts", "pay_v2 50%", alert_lit, alert_other),
+    ] {
+        let found = exec
+            .execute_observability_tool(&pid, tool, &args_map(json!({ "searchText": text })))
+            .await?;
+        assert_eq!(found.row_count, Some(1), "{}", found.text);
+        assert!(found.text.contains(&wanted.to_string()), "{}", found.text);
+        assert!(!found.text.contains(&other.to_string()), "{}", found.text);
+    }
 
-    let inc_by_state = exec
-        .execute_observability_tool(
-            &pid,
-            "query_incidents",
-            &args_map(json!({ "state": "in_progress" })),
-        )
-        .await?;
-    let v: Value = serde_json::from_str(&inc_by_state.text)?;
-    assert_eq!(v["count"], json!(1), "{}", inc_by_state.text);
-    assert_eq!(v["incidents"][0]["id"], json!(inc_lit.to_string()));
-
-    let alert_by_text = exec
-        .execute_observability_tool(
-            &pid,
-            "query_alerts",
-            &args_map(json!({ "searchText": "pay_v2 50%" })),
-        )
-        .await?;
-    let v: Value = serde_json::from_str(&alert_by_text.text)?;
-    assert_eq!(v["count"], json!(1), "{}", alert_by_text.text);
-    assert_eq!(v["alerts"][0]["id"], json!(alert_lit.to_string()));
-
-    let alert_by_state = exec
-        .execute_observability_tool(
-            &pid,
-            "query_alerts",
-            &args_map(json!({ "state": "ack_state" })),
-        )
-        .await?;
-    let v: Value = serde_json::from_str(&alert_by_state.text)?;
-    assert_eq!(v["count"], json!(1), "{}", alert_by_state.text);
-    assert_eq!(v["alerts"][0]["id"], json!(alert_lit.to_string()));
+    // A list is asked for by what a state means, never by a state's name.
+    for tool in ["query_incidents", "query_alerts"] {
+        let error = exec
+            .execute_observability_tool(&pid, tool, &args_map(json!({ "state": "in_progress" })))
+            .await
+            .err();
+        assert_eq!(
+            error.as_deref(),
+            Some("Invalid state: in_progress. Use one of: active, resolved, any."),
+            "{tool}"
+        );
+    }
 
     let mon_by_name = exec
         .execute_observability_tool(
