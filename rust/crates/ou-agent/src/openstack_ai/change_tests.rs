@@ -322,9 +322,13 @@ async fn an_evacuation_goes_on_past_an_instance_that_nova_will_not_take() -> Tes
 
 #[tokio::test]
 async fn an_evacuation_stops_where_the_credential_may_not_make_it() -> TestResult {
+    let source = "ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID";
     for (status, why) in [
-        (401, "did not accept the token of the write credential"),
-        (403, "The write credential may not make this change."),
+        (401, format!("did not accept the token from {source}.")),
+        (
+            403,
+            format!("The credential in {source} may not make this change."),
+        ),
     ] {
         let cloud = Cloud::start(Nova::Refuses(status, "no")).await?;
         let result = cloud.run(&evacuation(), "").await?;
@@ -336,7 +340,7 @@ async fn an_evacuation_stops_where_the_credential_may_not_make_it() -> TestResul
         assert_eq!(cloud.asked("one"), asked, "{status}");
         assert_eq!((result.success, result.exit_code), (false, 1));
         let error = result.error.clone().unwrap_or_default();
-        assert!(error.contains(why), "{error}");
+        assert!(error.contains(&why), "{error}");
         assert_eq!(touched(&result), all_three());
     }
     Ok(())
