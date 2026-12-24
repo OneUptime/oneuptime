@@ -21,6 +21,7 @@ use backups::{
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
 use ou_cache::testing::each_server_cache;
+use ou_cache::CacheBackend;
 use ou_db_pg::password_file::follow_password_file;
 use ou_ee::backup_postgres::{suffixed_database_name, PostgresDatabases};
 use ou_ee::postgres_tools::{restore_dump, verify_dump, PostgresToolEnvironment};
@@ -106,6 +107,11 @@ async fn a_restore_puts_the_backups_data_in_place_and_a_backup_is_taken_first() 
     add_project(&pool, "Made after the backup").await?;
     acme.clickhouse.set_rows(TELEMETRY, "LogItemV3", 999);
     acme.clickhouse.take_statements();
+    let signed_in = format!("user-{admin}");
+    let kept_for = Duration::from_secs(600);
+    acme.cache
+        .set(&signed_in, "{}".to_string(), kept_for)
+        .await?;
 
     let id = acme
         .queue(
@@ -178,12 +184,13 @@ async fn a_restore_puts_the_backups_data_in_place_and_a_backup_is_taken_first() 
     let upgraded = run.says("upgrade-restored-data");
     for said in [
         "PostgreSQL was up to date.",
-        "Valkey was not connected, so the cached permissions were not cleared.",
+        "Cleared 1 cached permission.",
         "Kept this installation's own backup settings: its backups go on to ",
         "ClickHouse's tables and views are up to date.",
     ] {
         assert!(upgraded.contains(said), "{upgraded}");
     }
+    assert_eq!(acme.cache.get(&signed_in).await?, None);
 
     let queue: Option<String> = sqlx::query_scalar("SELECT to_regclass('public.ou_jobs')::text")
         .fetch_one(&pool)
