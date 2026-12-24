@@ -14,9 +14,9 @@ use std::ops::Range;
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use ou_config::js;
 use ou_markdown::{fit_text_to_length, FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::custom_fields::dates::{calendar_day, moment};
 use ou_model_hooks::custom_fields::dropdown_options;
-use ou_model_hooks::edit_entries::{calendar_day, value_text};
-use ou_model_hooks::line_items::read_date;
+use ou_model_hooks::edit_entries::value_text;
 use ou_model_hooks::wave4_defaults_and_checks::{
     validate_custom_field_values, CustomFieldDefinition,
 };
@@ -140,7 +140,7 @@ impl Kind {
                 texts.sort();
                 Some(json!(texts).to_string())
             }
-            Self::Day => Some(calendar_day(value)).filter(|day| is_day(day)),
+            Self::Day => calendar_day(value).filter(|day| is_day(day)),
             // A form shows no seconds.
             Self::Moment => moment_of(value)
                 .filter(|at| PICKER_SECONDS.contains(&at.timestamp()))
@@ -195,7 +195,7 @@ fn is_day(text: &str) -> bool {
 fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
     match value.as_i64() {
         Some(seconds) => DateTime::from_timestamp(seconds, 0),
-        None => read_date(Some(value)),
+        None => moment(value),
     }
 }
 
@@ -760,7 +760,7 @@ mod tests {
                 },
                 // Midnight in Berlin.
                 &Asks::Day(Some("2026-10-15".to_owned())),
-                &Asks::Moment(read_date(Some(&json!("2026-10-15T09:30:20.000Z")))),
+                &Asks::Moment(moment(&json!("2026-10-15T09:30:20.000Z"))),
             ]
         );
     }

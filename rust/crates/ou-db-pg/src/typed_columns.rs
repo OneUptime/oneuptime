@@ -7,9 +7,11 @@
 //! is; the text once the hooks have run ([`store_typed_values`]), for some of them have their own
 //! words for a value they cannot use. A filter is compared with what a write of the same text
 //! stores ([`compared_as_stored`]).
+//!
+//! A record's custom fields hold plain values: a moment sent typed is stored as its text there.
 
 use crate::id_values::is_blank_id;
-use crate::metadata::{find_column, keeps_its_value_when_sent_empty};
+use crate::metadata::{find_column, keeps_its_value_when_sent_empty, CUSTOM_FIELDS_COLUMN};
 use crate::props::DbError;
 use crate::query::unwrap_typed_wire_scalar;
 use crate::typed_values::{domain, email, phone, refused_value, url_from_string, version};
@@ -184,6 +186,9 @@ pub(crate) fn read_typed_values(
         if matches!(column.sql_type, "integer" | "int4" | "smallint" | "bigint") {
             read_whole_numbers(value);
         }
+        if name == CUSTOM_FIELDS_COLUMN {
+            read_typed_moments(value);
+        }
         let Some(kind) = kind_of(table.table_name, column) else {
             continue;
         };
@@ -203,6 +208,22 @@ pub(crate) fn read_typed_values(
         }
     }
     Ok(())
+}
+
+/// Makes each moment among custom fields that is sent typed (`{"_type": "DateTime", "value": ...}`,
+/// as the API answers one) its text.
+fn read_typed_moments(custom_fields: &mut Value) {
+    for value in custom_fields
+        .as_object_mut()
+        .into_iter()
+        .flat_map(Map::values_mut)
+    {
+        if value.get("_type").and_then(Value::as_str) == Some(ObjectType::DateTime.as_str()) {
+            if let Some(text @ Value::String(_)) = value.get("value").cloned() {
+                *value = text;
+            }
+        }
+    }
 }
 
 /// Makes every typed column of a write what it stores (Node's `toDatabase`), or refuses the write.
@@ -291,6 +312,32 @@ mod tests {
         store_typed_values(table, &mut data, false).map_err(|error| error.to_string())?;
         let stored = data.remove(column).unwrap_or_default();
         unwrap_typed_wire_scalar(&stored).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_custom_field_holds_the_text_of_a_moment_sent_typed() -> TestResult {
+        let table = find_table("Incident").ok_or("no Incident")?;
+        let file = json!({ "fileId": "00000000-0000-4000-8000-000000000001" });
+        let mut data = json!({
+            "customFields": {
+                "Called": { "_type": "DateTime", "value": "2026-10-01T14:30:00.000Z" },
+                "Due": "2026-10-01",
+                "Plan": file,
+                "Broken": { "_type": "DateTime" },
+            }
+        });
+        read_typed_values(table, data.as_object_mut().ok_or("no write")?)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            data["customFields"],
+            json!({
+                "Called": "2026-10-01T14:30:00.000Z",
+                "Due": "2026-10-01",
+                "Plan": file,
+                "Broken": { "_type": "DateTime" },
+            })
+        );
+        Ok(())
     }
 
     #[test]
