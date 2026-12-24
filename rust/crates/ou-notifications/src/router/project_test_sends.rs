@@ -37,7 +37,7 @@ use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
 use ou_setup::node_values::phone;
 use ou_wire::ExceptionCode;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 

@@ -8,7 +8,6 @@ use base64::Engine as _;
 use ou_delivery_ledger::reason::ReasonSource;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
-use sha2::Digest as _;
 use std::io::Read as _;
 use std::time::Duration;
 use thiserror::Error;

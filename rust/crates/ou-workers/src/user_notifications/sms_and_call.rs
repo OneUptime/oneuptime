@@ -397,9 +397,10 @@ impl ChannelDispatcher {
     ) -> Result<String, String> {
         delivery.set_provider(other.kind.delivery_provider());
         let is_call = message.is_call;
+        let about = self.told_about(other.kind, about).await;
         let provider = other.for_message(OutgoingMessage {
             public_url: &self.public_base_url,
-            about: self.told_about(other.kind, about).await,
+            about,
             ..message
         });
         self.alternative_dispatcher
