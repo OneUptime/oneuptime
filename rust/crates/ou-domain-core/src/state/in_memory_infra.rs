@@ -140,7 +140,7 @@ impl MonitorStore for InMemoryCoreStore {
         &self,
         _project_id: &str,
         monitor_id: &str,
-        _hosts: &[String],
+        _names: &[CloudEndpointName],
         _props: &InteractionProps,
     ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
         let guard = self.inner.read();

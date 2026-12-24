@@ -4,6 +4,7 @@
 //! with `dualstack.` matching and `MonitorCloudResource` exclusion, `deleteTemplateWhenDone`
 //! blocking references, and `uptime-summary` owned-scope check.
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
@@ -16,8 +17,12 @@ use ou_db_pg::{
     InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_core::custom_domain_certificates::reach::DnsLookup;
+use ou_domain_core::custom_domains::DnsLookupAnswer;
 use ou_domain_core::pg_store::PgCoreStore;
-use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, MonitorStore};
+use ou_domain_core::{
+    build_router, CloudEndpointName, CoreDomainConfig, CoreDomainState, MonitorStore,
+};
 use ou_testkit::or_skip;
 use ou_workers::catalog::find_job_spec;
 use ou_workers::cron::WorkerJobContext;
@@ -449,8 +454,8 @@ async fn live_pg_monitor_parity_series_telemetry_cloud_suggestions_and_template_
 }
 
 /// A monitor is offered the cloud resource that answers on the address it checks, however many
-/// newer ones the project has, on whichever of the resource's addresses that is and however the
-/// monitor writes it; not one that is archived or deleted, nor another project's.
+/// newer ones the project has and on whichever of the resource's addresses that is; not one that is
+/// archived or deleted, nor another project's. Twenty are offered at most, by name.
 #[tokio::test]
 async fn a_cloud_resource_older_than_many_others_is_offered_by_its_address() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -479,12 +484,14 @@ async fn a_cloud_resource_older_than_many_others_is_offered_by_its_address() -> 
         (shop, "deleted", both.clone(), false, true, 1),
         (bank, "theirs", both, false, false, 1),
         (shop, "newer", json!(["2001:db8::6"]), false, false, 1_100),
+        (shop, "crowd", json!(["2001:db8::9"]), false, false, 25),
     ] {
         sqlx::query(
             r#"INSERT INTO "CloudResource" ("projectId", "name", "slug", "resourceIdentifier",
                  "cloudProvider", "cloudResourceType", "cloudEndpoints", "isArchived", "deletedAt",
                  "createdAt", "version")
-               SELECT $1, $2, $2 || i, $2 || i, 'AWS', 'aws_alb', $3, $4,
+               SELECT $1, CASE WHEN $6 = 1 THEN $2 ELSE $2 || ' ' || lpad(i::text, 4, '0') END,
+                 $2 || i, $2 || i, 'AWS', 'aws_alb', $3, $4,
                  CASE WHEN $5 THEN now() END, CASE WHEN $6 = 1 THEN now() - interval '5 years' ELSE now() END, 1
                FROM generate_series(1, $6) i"#,
         )
@@ -499,29 +506,184 @@ async fn a_cloud_resource_older_than_many_others_is_offered_by_its_address() -> 
     }
 
     let store = PgCoreStore::new(pool);
-    for (host, offered) in [
-        (balancer, Some(("balancer", balancer))),
+    let one = |name: &str, endpoint| vec![(name.to_string(), endpoint)];
+    let twenty = (1..=20).map(|i| (format!("crowd {i:04}"), "2001:db8::9"));
+    for (name, offered) in [
+        (balancer, one("balancer", balancer)),
         (
-            "Dualstack.shop-1234.us-east-1.elb.amazonaws.com.",
-            Some(("balancer", balancer)),
+            "dualstack.shop-1234.us-east-1.elb.amazonaws.com",
+            one("balancer", balancer),
         ),
-        ("[2001:db8::5]", Some(("address", "2001:db8::5"))),
-        ("192.0.2.70", None),
+        ("2001:db8::5", one("address", "2001:db8::5")),
+        ("2001:db8::9", twenty.collect()),
+        ("192.0.2.70", Vec::new()),
     ] {
+        let names = [CloudEndpointName {
+            name: name.to_string(),
+            via: "shop.example.com".to_string(),
+        }];
         let offers = store
             .suggest_cloud_resources_for_monitor(
                 &shop.to_string(),
                 &Uuid::new_v4().to_string(),
-                &[host.to_string()],
+                &names,
                 &InteractionProps::root(),
             )
             .await?;
-        let offers: Vec<(&str, &str)> = offers
+        let offers: Vec<(String, &str)> = offers
             .iter()
-            .map(|offer| (offer.name.as_str(), offer.endpoint.as_str()))
+            .map(|offer| (offer.name.clone(), offer.endpoint.as_str()))
             .collect();
-        assert_eq!(offers, Vec::from_iter(offered), "{host}");
+        assert_eq!(offers, offered, "{name}");
     }
+    Ok(())
+}
+
+/// A DNS in which one name points to a load balancer, and one to the address of an instance.
+#[derive(Debug)]
+struct ShopDns;
+
+fn dns_answer(value: Option<&str>) -> DnsLookupAnswer {
+    DnsLookupAnswer {
+        values: value.map(str::to_string).into_iter().collect(),
+        failure: None,
+        error_code: None,
+    }
+}
+
+#[async_trait]
+impl DnsLookup for ShopDns {
+    async fn resolve_cname(&self, name: &str) -> DnsLookupAnswer {
+        let balancer = "dualstack.shop-1234.us-east-1.elb.amazonaws.com.";
+        dns_answer((name == "shop.example.com").then_some(balancer))
+    }
+
+    async fn resolve_addresses(&self, name: &str) -> DnsLookupAnswer {
+        dns_answer((name == "files.example.com").then_some("203.0.113.9"))
+    }
+}
+
+/// A monitor that checks names of the project's own is offered the cloud resources they point to,
+/// each with the name that leads to it.
+#[tokio::test]
+async fn a_monitor_is_offered_the_cloud_resources_that_its_hosts_point_to() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let [project, owner, up, monitor] = [(); 4].map(|()| Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Shop', 'shop', 1)"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version")
+           VALUES ($1, 'owner@example.com', 'Owner', 'owner', 1)"#,
+    )
+    .bind(owner)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color",
+             "isOperationalState", "isOfflineState", "priority", "version")
+           VALUES ($1, $2, 'Operational', 'operational', '#2ecc71', true, false, 1, 1)"#,
+    )
+    .bind(up)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType",
+             "currentMonitorStatusId", "monitorSteps", "version")
+           VALUES ($1, $2, 'Shop', 'shop', 'Website', $3, $4, 1)"#,
+    )
+    .bind(monitor)
+    .bind(project)
+    .bind(up)
+    .bind(json!({ "monitorStepsInstanceArray": [
+        { "monitorDestination": { "_type": "URL", "value": "https://shop.example.com/cart" } },
+        { "monitorDestination": { "_type": "URL", "value": "https://files.example.com" } },
+    ] }))
+    .execute(&pool)
+    .await?;
+    for (name, endpoint) in [
+        ("Load balancer", "shop-1234.us-east-1.elb.amazonaws.com"),
+        ("File server", "203.0.113.9"),
+        ("Another server", "203.0.113.90"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("projectId", "name", "slug", "resourceIdentifier",
+                 "cloudProvider", "cloudResourceType", "cloudEndpoints", "isArchived", "version")
+               VALUES ($1, $2, $2, $2, 'AWS', 'aws_alb', $3, false, 1)"#,
+        )
+        .bind(project)
+        .bind(name)
+        .bind(json!([endpoint]))
+        .execute(&pool)
+        .await?;
+    }
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("parity-pg-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        owner.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        owner.to_string(),
+        project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+        Vec::new(),
+    );
+    let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: owner.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+    // OneUptime Cloud leaves out addresses that are not public, as the one made up here.
+    let self_hosted = CoreDomainConfig {
+        billing_enabled: false,
+        ..CoreDomainConfig::default()
+    };
+    let mut state = CoreDomainState::with_in_memory_providers(
+        self_hosted,
+        resolver,
+        Arc::new(PgCoreStore::new(pool)),
+    );
+    state.dns = Some(Arc::new(ShopDns));
+
+    let uri = format!("/api/monitor/cloud-resource-suggestions/{monitor}");
+    let app = build_router(Arc::new(state));
+    let (status, body) = send_json(&app, Method::GET, &uri, &jwt, project, None).await?;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let offers = body["suggestions"].as_array().ok_or("no suggestions")?;
+    let offers: Vec<Value> = offers
+        .iter()
+        .map(|offer| json!([offer["name"], offer["endpoint"], offer["via"]]))
+        .collect();
+    assert_eq!(
+        offers,
+        [
+            json!(["File server", "203.0.113.9", "files.example.com"]),
+            json!([
+                "Load balancer",
+                "shop-1234.us-east-1.elb.amazonaws.com",
+                "shop.example.com"
+            ]),
+        ]
+    );
     Ok(())
 }
 
