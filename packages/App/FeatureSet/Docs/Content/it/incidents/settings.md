@@ -490,7 +490,7 @@ Un incidente per cui nessuno è stato chiamato non ha alcun valore: **Non ancora
 
 Ogni misurazione viene ricalcolata da zero ogni volta che cambiano i dati sottostanti — una voce della cronologia degli stati creata, modificata o eliminata, `Impact Started At`, `Declared At` o `Postmortem Posted At` corretti sull'incidente, oppure la partenza della sua prima chiamata. Nulla viene aggiustato in modo incrementale, quindi non c'è alcun valore obsoleto da riparare.
 
-Il campo **Inizia il** di una voce della cronologia degli stati è modificabile. Se un incidente è stato riconosciuto alle 09:12 ma la voce dice 09:29, correggete la voce e ogni misurazione derivata da essa si sposta di conseguenza.
+Il campo **Inizia il** di una voce della cronologia degli stati è modificabile. Se un incidente è stato riconosciuto alle 09:12 ma la voce dice 09:29, correggete la voce e ogni misurazione derivata da essa si sposta di conseguenza. La voce precedente finisce allora al nuovo orario, che deve trovarsi tra gli inizi delle voci precedente e successiva.
 
 ### Grafici, API e Terraform
 

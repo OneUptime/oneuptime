@@ -1960,6 +1960,16 @@ pub(crate) fn api_key() -> InteractionProps {
     }
 }
 
+/// A step of a workflow of the project.
+pub(crate) fn workflow() -> InteractionProps {
+    InteractionProps {
+        user_type: UserType::Workflow,
+        user_id: None,
+        workflow_id: Some(Uuid::new_v4().to_string()),
+        ..signed_in(ADA)
+    }
+}
+
 /// What a feed entry says, without where its links lead.
 pub(crate) fn without_links(markdown: &str) -> String {
     let mut said = String::new();

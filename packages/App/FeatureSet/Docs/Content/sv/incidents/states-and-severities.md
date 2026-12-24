@@ -256,7 +256,7 @@ Varje ändring har två åtgärder:
 
 **Tidslinje** och **Tabell** i kortets rubrik växlar mellan tidslinjen och tabellen som sidan var tidigare: en rad per ändring med **Börjar den**, **Slutar den** och **Varaktighet**, filter, sparade vyer och massåtgärder. Ditt val sparas i webbläsaren, för alla statustidslinjer. Larm, episoder och underhållshändelser ritar sina tillståndstidslinjer på samma sätt. En monitors och en nätverksplats **Statustidslinje** öppnas i stället på den senaste månaden, vald som vilket annat tidsintervall som helst, med perioden före och efter ett klick bort.
 
-I instrumentpanelen kan tidslinjerader läggas till och tas bort, men inte redigeras; en incident behåller alltid minst en rad. Via API:t kan en rads `startsAt` rättas, och varje mätning som räknas fram från tidslinjen följer med.
+I instrumentpanelen kan tidslinjerader läggas till och tas bort, men inte redigeras; en incident behåller alltid minst en rad. Via API:t kan en rads `startsAt` rättas, och varje mätning som räknas fram från tidslinjen följer med. Raden före slutar då vid den nya tiden, som måste ligga mellan början på raden före och början på raden efter.
 
 > [!WARNING]
 > Att ta bort fel rad skriver om incidentens historik, så använd det som ett verktyg för rättelser och inte som en vana för städning.

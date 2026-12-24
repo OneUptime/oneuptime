@@ -256,7 +256,7 @@ Cada alteração tem duas ações:
 
 **Linha do tempo** e **Tabela**, no cabeçalho do cartão, alternam entre a linha do tempo e a tabela que a página era antes: uma linha por alteração com **Começa em**, **Termina em** e **Duração**, filtros, visualizações salvas e ações em massa. A sua escolha fica guardada no navegador, para todas as linhas do tempo de status. Alertas, episódios e eventos de manutenção desenham as suas linhas do tempo de estado da mesma forma. A **Linha do tempo de status** de um monitor e de um local de rede abre, em vez disso, no último mês, escolhido como qualquer outro intervalo de tempo, com o período anterior e o seguinte a um clique.
 
-No painel, as linhas da linha do tempo podem ser adicionadas e excluídas, mas não editadas; um incidente sempre mantém pelo menos uma linha. Pela API, o `startsAt` de uma linha pode ser corrigido, e toda medição calculada a partir da linha do tempo o acompanha.
+No painel, as linhas da linha do tempo podem ser adicionadas e excluídas, mas não editadas; um incidente sempre mantém pelo menos uma linha. Pela API, o `startsAt` de uma linha pode ser corrigido, e toda medição calculada a partir da linha do tempo o acompanha. A linha anterior passa a terminar no novo horário, que deve ficar entre os inícios das linhas anterior e seguinte.
 
 > [!WARNING]
 > Excluir a linha errada reescreve o histórico do incidente, então trate isso como uma ferramenta de correção, e não como um hábito de limpeza.

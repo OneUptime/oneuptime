@@ -256,7 +256,7 @@ Ogni cambio ha due azioni:
 
 **Cronologia** e **Tabella**, nell'intestazione della scheda, passano dalla cronologia alla tabella che era prima la pagina e viceversa: una riga per cambio con **Inizia il**, **Termina il** e **Durata**, filtri, viste salvate e azioni di massa. La scelta resta salvata nel vostro browser, per ogni cronologia di stato. Avvisi, episodi ed eventi di manutenzione disegnano le loro cronologie di stato allo stesso modo. La **Cronologia di stato** di un monitor e di un sito di rete si apre invece sull'ultimo mese, scelto come qualsiasi altro intervallo di tempo, con il periodo precedente e quello successivo a un clic.
 
-Nella dashboard, le righe della cronologia possono essere aggiunte ed eliminate, ma non modificate; un incidente mantiene sempre almeno una riga. Tramite l'API, lo `startsAt` di una riga può essere corretto, e ogni misurazione calcolata dalla cronologia lo segue.
+Nella dashboard, le righe della cronologia possono essere aggiunte ed eliminate, ma non modificate; un incidente mantiene sempre almeno una riga. Tramite l'API, lo `startsAt` di una riga può essere corretto, e ogni misurazione calcolata dalla cronologia lo segue. La riga precedente finisce allora al nuovo orario, che deve trovarsi tra gli inizi delle righe precedente e successiva.
 
 > [!WARNING]
 > Eliminare la riga sbagliata riscrive la storia dell'incidente, quindi trattatelo come uno strumento di correzione e non come un'abitudine di pulizia.

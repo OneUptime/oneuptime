@@ -256,7 +256,7 @@ Cada cambio tiene dos acciones:
 
 **Cronología** y **Tabla**, en la cabecera de la tarjeta, cambian entre la cronología y la tabla que era antes la página: una fila por cambio con **Comienza en**, **Termina en** y **Duración**, filtros, vistas guardadas y acciones masivas. Tu elección se guarda en tu navegador, para todas las cronologías de estado. Las alertas, los episodios y los eventos de mantenimiento dibujan sus cronologías de estados de la misma forma. La **Cronología de estados** de un monitor y de un sitio de red se abre en cambio en el último mes, elegido como cualquier otro intervalo de tiempo, con el periodo anterior y el siguiente a un clic.
 
-En el panel, las filas de la cronología se pueden añadir y eliminar, pero no editar; un incidente siempre conserva al menos una fila. Por la API se puede corregir el `startsAt` de una fila, y cada medición calculada a partir de la cronología lo sigue.
+En el panel, las filas de la cronología se pueden añadir y eliminar, pero no editar; un incidente siempre conserva al menos una fila. Por la API se puede corregir el `startsAt` de una fila, y cada medición calculada a partir de la cronología lo sigue. La fila anterior termina entonces a la nueva hora, que debe quedar entre los comienzos de las filas anterior y siguiente.
 
 > [!WARNING]
 > Eliminar la fila equivocada reescribe la historia del incidente, así que trátalo como una herramienta de corrección y no como un hábito de limpieza.

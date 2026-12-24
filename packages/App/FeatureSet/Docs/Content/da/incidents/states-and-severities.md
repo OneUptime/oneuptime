@@ -256,7 +256,7 @@ Hver ændring har to handlinger:
 
 **Tidslinje** og **Tabel** i kortets overskrift skifter mellem tidslinjen og den tabel, siden var før: en række pr. ændring med **Begynder den**, **Slutter den** og **Varighed**, filtre, gemte visninger og massehandlinger. Dit valg gemmes i din browser, for alle statustidslinjer. Advarsler, episoder og vedligeholdelseshændelser tegner deres tilstandstidslinjer på samme måde. En monitors og en netværkslokations **Statustidslinje** åbner i stedet på den seneste måned, valgt som ethvert andet tidsinterval, med perioden før og efter et klik væk.
 
-I dashboardet kan tidslinjerækker tilføjes og slettes, men ikke redigeres; en hændelse beholder altid mindst én række. Via API'et kan en rækkes `startsAt` rettes, og hver måling, der beregnes ud fra tidslinjen, følger med.
+I dashboardet kan tidslinjerækker tilføjes og slettes, men ikke redigeres; en hændelse beholder altid mindst én række. Via API'et kan en rækkes `startsAt` rettes, og hver måling, der beregnes ud fra tidslinjen, følger med. Rækken før slutter så på det nye tidspunkt, som skal ligge mellem begyndelsen af rækken før og rækken efter.
 
 > [!WARNING]
 > At slette den forkerte række omskriver hændelsens historik, så brug det som et værktøj til rettelser og ikke som en vane til oprydning.

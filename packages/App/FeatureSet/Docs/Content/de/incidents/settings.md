@@ -490,7 +490,7 @@ Ein Vorfall, zu dem niemand alarmiert wurde, hat keinen Wert: **Noch nicht gesta
 
 Jede Messung wird von Grund auf neu berechnet, sobald sich die Daten darunter ändern – ein Eintrag der Statuszeitachse angelegt, bearbeitet oder gelöscht, `Impact Started At`, `Declared At` oder `Postmortem Posted At` am Vorfall korrigiert, oder seine erste Alarmierung gesendet. Nichts wird schrittweise geflickt; es gibt also keinen veralteten Wert zu reparieren.
 
-Das Feld **Beginnt am** eines Eintrags der Statuszeitachse ist bearbeitbar. Wurde ein Vorfall um 09:12 bestätigt, der Eintrag sagt aber 09:29, korrigieren Sie den Eintrag, und jede daraus abgeleitete Messung bewegt sich mit.
+Das Feld **Beginnt am** eines Eintrags der Statuszeitachse ist bearbeitbar. Wurde ein Vorfall um 09:12 bestätigt, der Eintrag sagt aber 09:29, korrigieren Sie den Eintrag, und jede daraus abgeleitete Messung bewegt sich mit. Der Eintrag davor endet dann zur neuen Zeit, die zwischen den Anfängen der Einträge davor und danach liegen muss.
 
 ### Diagramme, API und Terraform
 

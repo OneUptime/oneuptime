@@ -26,6 +26,7 @@ mod chat_not_connected_pg;
 mod chat_pages_pg;
 mod checks_follow_alerts_pg;
 mod concurrency_locks_pg;
+mod corrected_starts_pg;
 mod created_handled_pg;
 mod cut_creates_pg;
 mod cut_monitors_pg;

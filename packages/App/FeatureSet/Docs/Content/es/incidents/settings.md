@@ -490,7 +490,7 @@ Un incidente por el que no se avisó a nadie no tiene valor: **Aún no ha empeza
 
 Cada medición se vuelve a calcular desde cero siempre que cambian los datos que tiene debajo: una entrada de la cronología de estados creada, editada o eliminada, `Impact Started At`, `Declared At` o `Postmortem Posted At` corregidos en el incidente, o el envío de su primer aviso. Nada se parchea de forma incremental, así que no hay ningún valor desfasado que reparar.
 
-El campo **Comienza en** de una entrada de la cronología de estados es editable. Si un incidente se reconoció a las 09:12 pero la entrada dice 09:29, corrige la entrada y cada medición derivada de ella se mueve con ella.
+El campo **Comienza en** de una entrada de la cronología de estados es editable. Si un incidente se reconoció a las 09:12 pero la entrada dice 09:29, corrige la entrada y cada medición derivada de ella se mueve con ella. La entrada anterior termina entonces a la nueva hora, que debe quedar entre los comienzos de las entradas anterior y siguiente.
 
 ### Gráficos, API y Terraform
 

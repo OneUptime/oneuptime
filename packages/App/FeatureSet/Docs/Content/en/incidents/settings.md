@@ -490,7 +490,7 @@ An incident nobody was paged about has no value: **Not started yet** while it is
 
 Every measurement is worked out again from scratch whenever the data underneath it changes — a state timeline entry created, edited or deleted, `Impact Started At`, `Declared At` or `Postmortem Posted At` corrected on the incident, or its first page going out. Nothing is patched incrementally, so there is no stale value to repair.
 
-The **Starts At** field on a state timeline entry is editable. If an incident was acknowledged at 09:12 but the entry says 09:29, correct the entry and every measurement derived from it moves with it.
+The **Starts At** field on a state timeline entry is editable. If an incident was acknowledged at 09:12 but the entry says 09:29, correct the entry and every measurement derived from it moves with it. The entry before it then ends at the new time, which has to lie between the starts of the entries before and after it.
 
 ### Charts, API and Terraform
 

@@ -883,6 +883,44 @@ async fn a_summary_counts_the_times_that_the_metrics_count() -> TestResult {
     Ok(())
 }
 
+/// #20582: once the start of a state was corrected, the time the incident was in the state before
+/// went on being the one until the start it had.
+#[tokio::test]
+async fn the_time_in_a_state_follows_the_corrected_start_of_the_next() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let started = chrono::SubsecRound::trunc_subsecs(Utc::now(), 3) - chrono::Duration::hours(1);
+    let at = |minutes| (started + chrono::Duration::minutes(minutes)).to_rfc3339();
+    let incident = json!({
+        "projectId": setup.project,
+        "title": "Checkout down",
+        "currentIncidentStateId": setup.created,
+        "incidentSeverityId": setup.severities[0],
+        "declaredAt": at(0),
+    });
+    let incident = setup.create("Incident", incident).await?;
+    let resolved = json!({
+        "projectId": setup.project,
+        "incidentId": incident,
+        "incidentStateId": setup.resolved,
+        "startsAt": at(29),
+    });
+    let line = setup.create("IncidentStateTimeline", resolved).await?;
+    setup.finished().await?;
+    assert_eq!(setup.mean_minutes(INCIDENT_TIME_IN_STATE).await?, 29);
+
+    let timeline = find_table("IncidentStateTimeline").ok_or("the table is missing")?;
+    let corrected = row(json!({ "startsAt": at(12) }));
+    let root = InteractionProps::root();
+    setup
+        .service
+        .update_one_by_id(timeline, line, corrected, None, &root)
+        .await?;
+    setup.finished().await?;
+    assert_eq!(setup.mean_minutes(INCIDENT_TIME_IN_STATE).await?, 12);
+    assert_eq!(setup.points(incident, INCIDENT_TIME_IN_STATE).await?, 1);
+    Ok(())
+}
+
 /// #17211: nobody could open, acknowledge or resolve an incident while ClickHouse hung.
 #[tokio::test]
 async fn an_incident_is_opened_and_resolved_while_clickhouse_hangs() -> TestResult {

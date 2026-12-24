@@ -20,23 +20,23 @@ use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const PUT_STATES_RIGHT: &str = "Incident:KeepCurrentStateConsistent";
+pub(crate) const PUT_STATES_RIGHT: &str = "Incident:KeepCurrentStateConsistent";
 const START_EVENTS: &str = "ScheduledMaintenance:ChangeStateToOngoing";
 const END_EVENTS: &str = "ScheduledMaintenance:ChangeStateToEnded";
 
 /// The states of a maintenance event, in their order.
-const SCHEDULED: Uuid = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6601);
-const ONGOING: Uuid = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6602);
-const ENDED: Uuid = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6603);
+pub(crate) const SCHEDULED: Uuid = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6601);
+pub(crate) const ONGOING: Uuid = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6602);
+pub(crate) const ENDED: Uuid = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6603);
 
 /// What has a state, and a timeline of its states.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Record {
+pub(crate) enum Record {
     Of(Kind),
     Event,
 }
 
-const RECORDS: [Record; 5] = [
+pub(crate) const RECORDS: [Record; 5] = [
     Record::Of(Kind::Incident),
     Record::Of(Kind::Alert),
     Record::Of(Kind::IncidentEpisode),
@@ -62,7 +62,7 @@ impl Record {
     }
 
     /// Its timeline, with the columns of the record and of the state.
-    const fn timeline(self) -> (&'static str, &'static str, &'static str) {
+    pub(crate) const fn timeline(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Of(kind) => kind.state_timeline(),
             Self::Event => (
@@ -132,12 +132,12 @@ pub(crate) async fn has_failed(pool: &PgPool) -> TestResult<bool> {
 }
 
 /// A line of a timeline: its state, when it starts and when it ends.
-type StateLine = (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+pub(crate) type StateLine = (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 
-struct World(OnCallWorld);
+pub(crate) struct World(pub(crate) OnCallWorld);
 
 impl World {
-    async fn new() -> TestResult<Option<Self>> {
+    pub(crate) async fn new() -> TestResult<Option<Self>> {
         let Some(world) = OnCallWorld::new().await? else {
             return Ok(None);
         };
@@ -154,7 +154,7 @@ impl World {
     }
 
     /// Opens a record, which pages the people of `policies` where it can.
-    async fn open(&self, of: Record, policies: &[Uuid]) -> TestResult<Uuid> {
+    pub(crate) async fn open(&self, of: Record, policies: &[Uuid]) -> TestResult<Uuid> {
         match of {
             Record::Of(kind) => self.0.open(kind, Severity::Critical, policies).await,
             Record::Event => {
@@ -171,7 +171,7 @@ impl World {
     }
 
     /// Ada moves the record to `state`, as its page does.
-    async fn move_to(&self, of: Record, record: Uuid, state: Uuid) -> TestResult {
+    pub(crate) async fn move_to(&self, of: Record, record: Uuid, state: Uuid) -> TestResult {
         let (timeline, record_column, state_column) = of.timeline();
         let line = json!({ "projectId": PROJECT, record_column: record, state_column: state });
         self.0
@@ -181,7 +181,11 @@ impl World {
     }
 
     /// The state of the record, and the lines of its timeline, the first first.
-    async fn stands(&self, of: Record, record: Uuid) -> TestResult<(Uuid, Vec<StateLine>)> {
+    pub(crate) async fn stands(
+        &self,
+        of: Record,
+        record: Uuid,
+    ) -> TestResult<(Uuid, Vec<StateLine>)> {
         let (timeline, record_column, state_column) = of.timeline();
         let (table, current) = (of.table(), of.current());
         let state = sqlx::query_scalar(AssertSqlSafe(format!(
@@ -227,7 +231,8 @@ impl World {
         for sql in [
             format!(
                 r#"UPDATE "{timeline}" SET "createdAt" = "createdAt" - make_interval(mins => $2),
-                       "startsAt" = "startsAt" - make_interval(mins => $2)
+                       "startsAt" = "startsAt" - make_interval(mins => $2),
+                       "endsAt" = "endsAt" - make_interval(mins => $2)
                    WHERE "{record_column}" = $1"#
             ),
             format!(
@@ -263,7 +268,7 @@ impl World {
     }
 
     /// Runs a job as a server does: how many records it changed.
-    async fn run_job(&self, name: &str) -> TestResult<u64> {
+    pub(crate) async fn run_job(&self, name: &str) -> TestResult<u64> {
         let cache = Arc::clone(&self.0.cache) as Arc<dyn CacheBackend>;
         let deps = ExecutorDeps::new(self.0.pool.clone(), Arc::clone(&self.0.service), cache);
         let mut registry = DomainExecutorRegistry::ported_only();

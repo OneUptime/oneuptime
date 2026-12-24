@@ -490,7 +490,7 @@ En incident som ingen larmades om har inget värde: **Inte startad än** medan d
 
 Varje mätning räknas ut från grunden igen varje gång datan under den ändras — en post i tillståndstidslinjen som skapas, redigeras eller tas bort, `Impact Started At`, `Declared At` eller `Postmortem Posted At` som rättas på incidenten, eller dess första utlarmning som går ut. Inget lappas stegvis, så det finns inget inaktuellt värde att laga.
 
-Fältet **Börjar den** på en post i tillståndstidslinjen kan redigeras. Bekräftades en incident klockan 09:12 men posten säger 09:29, rätta posten, så flyttar sig varje mätning som är härledd från den.
+Fältet **Börjar den** på en post i tillståndstidslinjen kan redigeras. Bekräftades en incident klockan 09:12 men posten säger 09:29, rätta posten, så flyttar sig varje mätning som är härledd från den. Posten före slutar då vid den nya tiden, som måste ligga mellan början på posten före och början på posten efter.
 
 ### Diagram, API och Terraform
 
