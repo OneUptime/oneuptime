@@ -202,6 +202,7 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
         instructions: instr.as_ref(),
         checks_change: true,
         can_run_commands: true,
+        production: None,
         allow_questions: true,
     });
     assert!(prompt_with.contains("run_command"));
@@ -215,6 +216,7 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
         }),
         checks_change: false,
         can_run_commands: false,
+        production: None,
         allow_questions: false,
     });
     assert!(prompt_no_cmd.contains("no command-running tool"));
