@@ -41,6 +41,7 @@ mod secret_messages;
 mod senders;
 mod services_away;
 mod spoken_calls;
+mod taken_messages;
 mod workspace_dm_refusals;
 
 #[derive(Debug, Default)]
@@ -360,7 +361,8 @@ async fn live_send_user_notification_writes_channel_logs_enforces_membership_and
             .bind(project_id)
             .fetch_one(&pool)
             .await?;
-    let sms_cnt: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "SmsLog" WHERE "projectId" = $1 AND "status" = 'Sent' AND "smsCostInUSDCents" = 10"#)
+    // Twilio took it, and reports later what became of it.
+    let sms_cnt: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "SmsLog" WHERE "projectId" = $1 AND "status" = 'Sending' AND "smsCostInUSDCents" = 10"#)
         .bind(project_id)
         .fetch_one(&pool)
         .await?;
@@ -1182,7 +1184,8 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         )
         .await;
     assert!(call_p1.sent);
-    assert_eq!(call_p1.log_status, "Success");
+    // Twilio will say how it ended.
+    assert_eq!(call_p1.log_status, "Calling");
 
     let tw_fail_cfg = Uuid::parse_str(
         &seed_row(

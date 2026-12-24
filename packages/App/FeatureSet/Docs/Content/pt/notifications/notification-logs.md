@@ -83,8 +83,8 @@ Um código que não é do Twilio, como o status HTTP com que o seu gateway de SM
 
 | Status | O que significa |
 | --- | --- |
-| **Chamando** | O Twilio fez a chamada. Muda assim que o Twilio informar como a chamada terminou. |
-| **Sucesso** | A chamada foi atendida, e **Ver mensagem de status** informa quanto tempo ela durou. Uma chamada que o próprio gateway de SMS e chamadas do servidor aceitou fica em **Sucesso** assim que o gateway a aceita. |
+| **Chamando** | O provedor fez a chamada. Muda assim que o provedor informar como a chamada terminou. |
+| **Sucesso** | A chamada foi atendida, e **Ver mensagem de status** informa quanto tempo ela durou. Uma chamada que o próprio gateway de SMS e chamadas do servidor aceitou fica em **Sucesso** assim que o gateway a aceita, a menos que o gateway informe como as chamadas terminam. |
 | **Chamada perdida** | A chamada tocou sem resposta: ninguém atendeu. |
 | **Ocupado** | A linha estava ocupada, ou a chamada foi recusada. |
 | **Caixa postal** | A caixa postal atendeu uma chamada de plantão. **Ver mensagem de status** informa se uma mensagem foi deixada. |

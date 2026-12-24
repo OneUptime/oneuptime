@@ -1125,7 +1125,7 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
     let sms_cb_token: String = sms_row
         .get::<Option<String>, _>("statusCallbackToken")
         .ok_or("SmsLog missing statusCallbackToken")?;
-    assert_eq!(sms_row.get::<String, _>("status"), "Sent");
+    assert_eq!(sms_row.get::<String, _>("status"), "Sending");
 
     // Wrong per-log token -> 403
     let bad_cb_path = format!("/api/notification/sms/status-callback/{sms_log_id}/wrong-token");

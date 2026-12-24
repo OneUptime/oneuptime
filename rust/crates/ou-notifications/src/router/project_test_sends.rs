@@ -17,14 +17,15 @@ use super::auth::{
     TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
 use super::stores::{NewCallLog, NewSmsLog, NotificationDataStore, ProjectCallSmsConfigRecord};
+use super::taken_messages::{hears_back, status_before, SentMessage};
 use super::NotificationRouterState;
 use crate::delivery_reports::with_provider_config;
 use crate::email_settings::{js_text, js_truthy};
 use crate::installation_brand::installation_brand;
 use crate::twilio_numbers::{twilio_refusal, TwilioUse};
 use crate::voice_sms::{
-    telephony_failure_reason, OutgoingMessage, Sender, TelephonyError, TelephonyProviderKind,
-    TwimlStep,
+    telephony_failure_reason, OutgoingMessage, ProviderDispatchResult, Sender, TakenMessage,
+    TelephonyError, TelephonyProviderKind, TwimlStep,
 };
 use axum::body::Bytes;
 use axum::extract::State;
@@ -243,9 +244,10 @@ impl TestSend<'_> {
     async fn log(&self, from: Option<&str>, provider: &str) -> Result<Logged, Response> {
         let callback_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let (project_id, to_number) = (Some(self.project_id.clone()), self.to.clone());
-        let (from_number, status) = (from.map(str::to_owned), "Sending".to_owned());
-        let (provider_type, status_callback_token) =
-            (Some(provider.to_owned()), Some(callback_token.clone()));
+        let from_number = from.map(str::to_owned);
+        let status = status_before(self.calls).to_owned();
+        let provider_type = Some(provider.to_owned());
+        let status_callback_token = hears_back(self.state).then(|| callback_token.clone());
         let brand = installation_brand();
         let created = if self.calls {
             let log = NewCallLog {
@@ -287,12 +289,11 @@ impl TestSend<'_> {
             .for_project(Some(&self.project_id))
     }
 
-    /// What became of it, in the log: `taken`, with the provider's id for it, or why it was not.
+    /// What became of it, in the log: how it stands once its provider took it, or why it did not.
     async fn finish(
         &self,
         log: &Logged,
-        sent: &Result<Option<String>, TelephonyError>,
-        taken: &str,
+        sent: &Result<TakenMessage, TelephonyError>,
         mut dispatch: DeliveryDispatch,
     ) {
         if let Err(error) = sent {
@@ -300,24 +301,26 @@ impl TestSend<'_> {
         }
         dispatch.end_as_sent(sent.is_ok());
         let (store, id) = (self.store, log.id.as_str());
-        let (status, why) = match sent {
-            Ok(_) => (taken, None),
-            Err(error) => ("Error", Some(error.to_string())),
-        };
-        let written = if self.calls {
-            if let Ok(Some(sid)) = sent {
-                let _ = store.set_call_log_provider_call_id(id, sid).await;
+        let error = match sent {
+            Ok(taken) => {
+                let message = SentMessage {
+                    is_call: self.calls,
+                    log_id: Some(id),
+                    page: None,
+                    cost_cents: None,
+                };
+                message.was_taken(store, taken).await;
+                return store.tell_of_log(self.calls, id).await;
             }
+            Err(error) => error.to_string(),
+        };
+        let (was, why) = (Some(status_before(self.calls)), Some(error.as_str()));
+        let written = if self.calls {
             store
-                .update_call_log_status(id, status, why.as_deref(), None)
+                .move_call_log_status(id, was, "Error", why, None)
                 .await
         } else {
-            if let Ok(Some(sid)) = sent {
-                let _ = store.set_sms_log_provider_message_id(id, sid).await;
-            }
-            store
-                .update_sms_log_status(id, status, why.as_deref(), None)
-                .await
+            store.move_sms_log_status(id, was, "Error", why, None).await
         };
         if let Err(error) = written {
             tracing::error!(%error, log_id = id, "a test send's log could not be finished");
@@ -352,16 +355,16 @@ impl TestSend<'_> {
         let from = sender.from.clone();
         self.check_channel_is_on().await?;
         let log = self.log(Some(&from), "Twilio").await?;
-        let base = self.state.twilio_public_base_url.trim_end_matches('/');
+        let base = self.state.twilio_public_base_url.trim();
+        let base = base.trim_end_matches('/');
         let kind = if self.calls { "call" } else { "sms" };
         // Its callback says it went out on the project's own account (`withProviderConfig`).
-        let callback = with_provider_config(
-            &format!(
-                "{base}/notification/{kind}/status-callback/{}/{}",
-                log.id, log.callback_token
-            ),
-            true,
-        );
+        let callback = hears_back(self.state).then(|| {
+            let (id, token) = (&log.id, &log.callback_token);
+            let url = format!("{base}/notification/{kind}/status-callback/{id}/{token}");
+            with_provider_config(&url, true)
+        });
+        let callback = callback.as_deref();
         let api = self.state.twilio_api_base_url_override.clone();
         let client = sender.client(api);
         let dispatch = self.dispatch(DeliveryProvider::Twilio);
@@ -371,14 +374,16 @@ impl TestSend<'_> {
             }];
             let voice = sender.account.call_voice.as_deref();
             client
-                .make_call(&self.to, &says, "en", voice, Some(&callback), None)
+                .make_call(&self.to, &says, "en", voice, callback, None)
                 .await
         } else {
-            client.send_sms(&self.to, TEST_SMS, Some(&callback)).await
+            client.send_sms(&self.to, TEST_SMS, callback).await
         };
-        let sent = sent.map(Some);
-        let taken = if self.calls { "Success" } else { "Sent" };
-        self.finish(&log, &sent, taken, dispatch).await;
+        let sent = sent.map(|sid| {
+            let taken = ProviderDispatchResult::by_twilio(sid);
+            TakenMessage::of(self.calls, taken, callback.is_some())
+        });
+        self.finish(&log, &sent, dispatch).await;
         sent.map(|_| Self::sent_from(Some(&from))).map_err(|error| {
             tracing::warn!(%error, "a project's Twilio test was not taken");
             let refusal = twilio_refusal(&error, self.calls);
@@ -412,20 +417,15 @@ impl TestSend<'_> {
             ..OutgoingMessage::default()
         });
         let text = if self.calls { TEST_CALL } else { TEST_SMS };
+        let is_awaited = config.status_callback_url.is_some();
         let dispatch = self.dispatch(provider.delivery_provider());
         let sent = self
             .state
             .alternative_dispatcher
             .dispatch(&config, &self.to, text, self.calls)
             .await
-            .map(|taken| taken.external_id);
-        // A call the provider reports on is under way until it does.
-        let taken = match (self.calls, config.status_callback_url.is_some()) {
-            (false, _) => "Sent",
-            (true, true) => "Calling",
-            (true, false) => "Success",
-        };
-        self.finish(&log, &sent, taken, dispatch).await;
+            .map(|taken| TakenMessage::of(self.calls, taken, is_awaited));
+        self.finish(&log, &sent, dispatch).await;
         sent.map(|_| Self::sent_from(from)).map_err(|error| {
             let label = provider_label(provider);
             tracing::warn!(%error, provider = label, "a project's telephony test was not taken");

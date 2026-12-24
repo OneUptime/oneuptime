@@ -396,5 +396,6 @@ fn taken(
         provider: config.kind,
         external_id: id.or_else(|| config.call_id.clone()),
         status_code: status.as_u16(),
+        call_end: None,
     }
 }
