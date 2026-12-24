@@ -10,17 +10,19 @@
 //! share's denominator. The site's policy reads the votes: the worst status wins, or the share
 //! of devices down picks the offline, degraded or operational status of the project's ladder.
 //!
-//! What changes is written as Node writes it: the site's status and when its rollup is next
+//! What changes is written in one transaction: the site's status and when its rollup is next
 //! due (the moment a device on the freshness fallback goes stale, or the site's safety net),
-//! its status timeline, and its alert - opened through the alert's own pipeline, with the
-//! site's owners, when the site turns unhealthy and alerting is on; resolved when it recovers,
-//! or when nothing at the site reports any more.
+//! its status timeline, and what the change owes its alert (`alerts`) - opened through the
+//! alert's own pipeline, with the site's owners, when the site turns unhealthy and alerting is
+//! on; resolved when it recovers, or when nothing at the site reports any more.
 
+pub(crate) mod alerts;
+
+use alerts::{next_alert, settle_now, Found, NextAlert};
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService};
-use ou_markdown::FeedMarkdown;
+use ou_db_pg::{AuditEvent, AuditUpdate, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgExecutor, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -817,19 +819,9 @@ struct SiteForRollup {
     current_status_id: Option<Uuid>,
     name: Option<String>,
     should_alert: bool,
-    alert_severity_id: Option<Uuid>,
     current_alert_id: Option<Uuid>,
     policy: SiteHealthRollupPolicy,
     offline_threshold_percent: Option<i64>,
-}
-
-impl SiteForRollup {
-    fn label(&self) -> String {
-        self.name
-            .clone()
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| self.id.to_string())
-    }
 }
 
 /// What a rollup did to its site.
@@ -861,300 +853,123 @@ async fn take_due_mark(pool: &PgPool, site_id: Uuid) -> Result<(), DbError> {
     Ok(())
 }
 
-/// The site's columns of the rollup, past its hooks (`updateColumnsByIdWithoutHooks`). A site
-/// that was marked again since [`take_due_mark`] stays due now.
-async fn write_site_columns(
-    pool: &PgPool,
-    site_id: Uuid,
-    status: Option<Option<Uuid>>,
-    now: DateTime<Utc>,
+/// The site's columns of a rollup.
+struct SiteColumns {
+    status: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    rolled_up_at: DateTime<Utc>,
     due_at: DateTime<Utc>,
+}
+
+/// Writes the site's columns, past its hooks (`updateColumnsByIdWithoutHooks`). A site that was
+/// marked again since [`take_due_mark`] stays due now. One whose status or alert is another one
+/// by now is not written: it is rolled up again from what it is.
+async fn write_site_columns(
+    on: impl PgExecutor<'_>,
+    site: &SiteForRollup,
+    columns: &SiteColumns,
 ) -> Result<(), DbError> {
-    sqlx::query(
+    let written = sqlx::query(
         r#"UPDATE "NetworkSite"
-           SET "currentMonitorStatusId" = CASE WHEN $2 THEN $3 ELSE "currentMonitorStatusId" END,
+           SET "currentMonitorStatusId" = $2,
+               "currentActiveAlertId" = $3,
                "lastRollupAt" = $4,
                "nextRollupDueAt" = CASE WHEN "nextRollupDueAt" <= clock_timestamp()
                                         THEN "nextRollupDueAt" ELSE $5 END,
                "updatedAt" = now(),
                "version" = "version" + 1
-           WHERE "_id" = $1"#,
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+             AND "currentMonitorStatusId" IS NOT DISTINCT FROM $6
+             AND "currentActiveAlertId" IS NOT DISTINCT FROM $7"#,
     )
-    .bind(site_id)
-    .bind(status.is_some())
-    .bind(status.flatten())
-    .bind(now)
-    .bind(due_at)
-    .execute(pool)
+    .bind(site.id)
+    .bind(columns.status)
+    .bind(columns.alert_id)
+    .bind(columns.rolled_up_at)
+    .bind(columns.due_at)
+    .bind(site.current_status_id)
+    .bind(site.current_alert_id)
+    .execute(on)
     .await
     .map_err(db)?;
-    Ok(())
-}
-
-async fn write_site_alert(
-    pool: &PgPool,
-    site_id: Uuid,
-    alert: Option<Uuid>,
-) -> Result<(), DbError> {
-    sqlx::query(
-        r#"UPDATE "NetworkSite" SET "currentActiveAlertId" = $2, "updatedAt" = now(),
-             "version" = "version" + 1
-           WHERE "_id" = $1"#,
-    )
-    .bind(site_id)
-    .bind(alert)
-    .execute(pool)
-    .await
-    .map_err(db)?;
-    Ok(())
-}
-
-fn table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbError> {
-    find_table(name).ok_or_else(|| DbError::NotFound(format!("{name} is no table of the schema")))
-}
-
-/// Every open timeline row of the site, ended at `now`, through the service.
-async fn end_open_timeline_rows(
-    writer: &SiteRollupWriter<'_>,
-    site_id: Uuid,
-    now: DateTime<Utc>,
-) -> Result<(), DbError> {
-    let open: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "NetworkSiteStatusTimeline"
-           WHERE "siteId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
-    )
-    .bind(site_id)
-    .fetch_all(writer.pool)
-    .await
-    .map_err(db)?;
-    if open.is_empty() {
-        return Ok(());
-    }
-    let timeline = table("NetworkSiteStatusTimeline")?;
-    let root = InteractionProps::root();
-    for row_id in open {
-        let mut data = Map::new();
-        data.insert("endsAt".to_string(), json!(now.to_rfc3339()));
-        writer
-            .service
-            .update_one_by_id(timeline, row_id, data, None, &root)
-            .await?;
-    }
-    Ok(())
-}
-
-/// The root cause of an alert resolved because nothing at its site reports any more
-/// (`getNothingReportsRootCause`).
-pub fn nothing_reports_root_cause(site_name: &str) -> String {
-    FeedMarkdown::builder()
-        .lit("No device at network site **")
-        .text(site_name)
-        .lit("** reports a status any more: the monitors behind its devices have their monitoring turned off, are archived or were deleted. This alert was set to resolve on its own once the site recovered, and nothing checks the site now, so it was resolved now. If a device at the site reports a problem again, a new alert is opened.")
-        .build()
-        .into_string()
-}
-
-/// Moves `alert_id` to the project's resolved state with `root_cause`, unless it is there
-/// already or was deleted (`resolveSiteAlert`).
-async fn resolve_site_alert(
-    writer: &SiteRollupWriter<'_>,
-    project_id: Uuid,
-    alert_id: Uuid,
-    root_cause: &str,
-) -> Result<(), DbError> {
-    let current: Option<Option<Uuid>> = sqlx::query_scalar(
-        r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(alert_id)
-    .fetch_optional(writer.pool)
-    .await
-    .map_err(db)?;
-    let Some(current) = current else {
-        // Deleted by hand: nothing to resolve.
-        return Ok(());
-    };
-    let resolved: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "AlertState"
-           WHERE "projectId" = $1 AND "isResolvedState" = TRUE AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(writer.pool)
-    .await
-    .map_err(db)?;
-    let resolved = resolved
-        .ok_or_else(|| DbError::BadData("No resolved state found for the project".to_string()))?;
-    if current == Some(resolved) {
-        // Resolved by hand already.
-        return Ok(());
-    }
-    let mut data = Map::new();
-    data.insert("alertId".to_string(), json!(alert_id.to_string()));
-    data.insert("alertStateId".to_string(), json!(resolved.to_string()));
-    data.insert("projectId".to_string(), json!(project_id.to_string()));
-    data.insert("rootCause".to_string(), json!(root_cause));
-    writer
-        .service
-        .create(
-            table("AlertStateTimeline")?,
-            data,
-            &InteractionProps::root(),
-            vec![],
-        )
-        .await?;
-    Ok(())
-}
-
-/// The site's owners, as an alert's create hands them over (`HandedOverOwners`). A read that
-/// fails raises the alert without them.
-async fn site_owners_misc(pool: &PgPool, site: &SiteForRollup) -> Map<String, Value> {
-    let read = async {
-        let users: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "userId" FROM "NetworkSiteOwnerUser"
-               WHERE "networkSiteId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC, "_id" ASC"#,
-        )
-        .bind(site.id)
-        .bind(site.project_id)
-        .fetch_all(pool)
-        .await?;
-        let teams: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "teamId" FROM "NetworkSiteOwnerTeam"
-               WHERE "networkSiteId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC, "_id" ASC"#,
-        )
-        .bind(site.id)
-        .bind(site.project_id)
-        .fetch_all(pool)
-        .await?;
-        Ok::<_, sqlx::Error>((users, teams))
-    };
-    let mut misc = Map::new();
-    match read.await {
-        Ok((users, teams)) if !users.is_empty() || !teams.is_empty() => {
-            let ids = |ids: Vec<Uuid>| {
-                Value::Array(
-                    ids.into_iter()
-                        .map(|id| json!({"_type": "ObjectID", "value": id.to_string()}))
-                        .collect(),
-                )
-            };
-            misc.insert("ownerUsers".to_string(), ids(users));
-            misc.insert("ownerTeams".to_string(), ids(teams));
-            misc.insert("notifyOwners".to_string(), Value::Bool(true));
-        }
-        Ok(_) => {}
-        Err(err) => tracing::error!(
-            "Network site alerting: could not read the owners of site {}; its alert is raised without them: {err}",
+    if written.rows_affected() == 0 {
+        return Err(DbError::Conflict(format!(
+            "Network site {} was changed while it was rolled up.",
             site.id
-        ),
-    }
-    misc
-}
-
-/// Opens or resolves the site's alert for a transition to `new_status`
-/// (`syncSiteAlertForStatusTransition`): transitions only.
-async fn sync_site_alert(
-    writer: &SiteRollupWriter<'_>,
-    site: &SiteForRollup,
-    new_status: &ProjectStatus,
-) -> Result<(), DbError> {
-    if new_status.is_operational {
-        let Some(alert_id) = site.current_alert_id else {
-            return Ok(());
-        };
-        let status_name = if new_status.name.is_empty() {
-            "an operational status"
-        } else {
-            new_status.name.as_str()
-        };
-        let root_cause = FeedMarkdown::builder()
-            .lit("**Recovered:** Network site **")
-            .text(
-                site.name
-                    .as_deref()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("site"),
-            )
-            .lit("** rolled back up to ")
-            .text(status_name)
-            .lit(".")
-            .build()
-            .into_string();
-        resolve_site_alert(writer, site.project_id, alert_id, &root_cause).await?;
-        write_site_alert(writer.pool, site.id, None).await?;
-        return Ok(());
-    }
-    // Degrading between two unhealthy statuses keeps the alert open.
-    if !site.should_alert || site.current_alert_id.is_some() || writer.alerts_disabled {
-        return Ok(());
-    }
-    let severity = match site.alert_severity_id {
-        Some(severity) => Some(severity),
-        None => sqlx::query_scalar(
-            r#"SELECT "_id" FROM "AlertSeverity"
-               WHERE "projectId" = $1 AND "isArchived" = false AND "deletedAt" IS NULL
-               ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC LIMIT 1"#,
-        )
-        .bind(site.project_id)
-        .fetch_optional(writer.pool)
-        .await
-        .map_err(db)?,
-    };
-    let Some(severity) = severity else {
-        tracing::warn!(
-            "Network site alerting: project {} has no alert severity; skipping site alert.",
-            site.project_id
-        );
-        return Ok(());
-    };
-    let status_name = if new_status.name.is_empty() {
-        "Unhealthy"
-    } else {
-        new_status.name.as_str()
-    };
-    let label = site.label();
-    let mut data = Map::new();
-    data.insert("projectId".to_string(), json!(site.project_id.to_string()));
-    data.insert(
-        "title".to_string(),
-        json!(format!("Network site {label} is {status_name}")),
-    );
-    data.insert(
-        "description".to_string(),
-        json!(FeedMarkdown::builder()
-            .lit("The health rollup of network site **")
-            .text(&label)
-            .lit("** changed to **")
-            .text(status_name)
-            .lit("**, rolled up from the devices at this site and every site below it. This alert auto-resolves when the site rolls back up to an operational status.")
-            .build()
-            .into_string()),
-    );
-    data.insert("alertSeverityId".to_string(), json!(severity.to_string()));
-    data.insert(
-        "rootCause".to_string(),
-        json!(FeedMarkdown::builder()
-            .lit("Network site **")
-            .text(&label)
-            .lit("** rolled up to **")
-            .text(status_name)
-            .lit("**.")
-            .build()
-            .into_string()),
-    );
-    let mut create = CreateBy::new(data, InteractionProps::root());
-    create.misc_data_props = site_owners_misc(writer.pool, site).await;
-    let created = writer.service.create_with(table("Alert")?, create).await?;
-    let alert_id = created
-        .record
-        .get("_id")
-        .and_then(Value::as_str)
-        .and_then(|id| Uuid::parse_str(id).ok());
-    if let Some(alert_id) = alert_id {
-        write_site_alert(writer.pool, site.id, Some(alert_id)).await?;
+        )));
     }
     Ok(())
+}
+
+/// Ends every open row of the site's timeline, and begins the one of its new status, if it has
+/// one. Returns the rows it ended, and the one it began.
+async fn write_timeline(
+    on: &mut PgConnection,
+    site: &SiteForRollup,
+    status: Option<Uuid>,
+    now: DateTime<Utc>,
+) -> Result<(Vec<Uuid>, Option<Uuid>), DbError> {
+    let ended: Vec<Uuid> = sqlx::query_scalar(
+        r#"UPDATE "NetworkSiteStatusTimeline"
+           SET "endsAt" = $2, "updatedAt" = now(), "version" = "version" + 1
+           WHERE "siteId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL
+           RETURNING "_id""#,
+    )
+    .bind(site.id)
+    .bind(now)
+    .fetch_all(&mut *on)
+    .await
+    .map_err(db)?;
+    let Some(status) = status else {
+        return Ok((ended, None));
+    };
+    let begun = Uuid::now_v7();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSiteStatusTimeline" ("_id", "projectId", "siteId",
+             "monitorStatusId", "startsAt", "createdByActorType", "createdAt", "updatedAt",
+             "version")
+           VALUES ($1, $2, $3, $4, $5, 'System', now(), now(), 1)"#,
+    )
+    .bind(begun)
+    .bind(site.project_id)
+    .bind(site.id)
+    .bind(status)
+    .bind(now)
+    .execute(on)
+    .await
+    .map_err(db)?;
+    Ok((ended, Some(begun)))
+}
+
+/// Tells the audit log, and the pages open on it, of the timeline's rows a rollup wrote.
+async fn tell_of_timeline(
+    service: &PgService,
+    project_id: Uuid,
+    (ended, begun): (Vec<Uuid>, Option<Uuid>),
+    now: DateTime<Utc>,
+) {
+    let timeline = "NetworkSiteStatusTimeline";
+    if let Some(audit_log) = service.audit_emitter() {
+        let ends_at = |at: Value| Map::from_iter([("endsAt".to_string(), at)]);
+        for row in ended {
+            let update = AuditUpdate {
+                event: AuditEvent::made_by(
+                    &InteractionProps::root(),
+                    timeline,
+                    "update",
+                    &row.to_string(),
+                    Some(project_id.to_string()),
+                ),
+                before: ends_at(Value::Null),
+                after: ends_at(json!(now.to_rfc3339())),
+                include_columns: Vec::new(),
+            };
+            audit_log.record_update(update).await;
+        }
+    }
+    if let Some(row) = begun {
+        service.announce_insert(timeline, &[row]).await;
+    }
 }
 
 /// Rolls up one site from its whole subtree, as of `now` (`recomputeRollupForSite`).
@@ -1167,8 +982,7 @@ pub async fn recompute_rollup_for_site(
     take_due_mark(pool, site_id).await?;
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "currentMonitorStatusId", "name", "shouldAlertWhenUnhealthy",
-                  "alertSeverityId", "currentActiveAlertId", "healthRollupPolicy",
-                  "offlineThresholdPercent"
+                  "currentActiveAlertId", "healthRollupPolicy", "offlineThresholdPercent"
            FROM "NetworkSite" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(site_id)
@@ -1184,7 +998,6 @@ pub async fn recompute_rollup_for_site(
         current_status_id: row.try_get("currentMonitorStatusId").map_err(db)?,
         name: row.try_get("name").map_err(db)?,
         should_alert: row.try_get("shouldAlertWhenUnhealthy").map_err(db)?,
-        alert_severity_id: row.try_get("alertSeverityId").map_err(db)?,
         current_alert_id: row.try_get("currentActiveAlertId").map_err(db)?,
         policy: SiteHealthRollupPolicy::parse(
             row.try_get::<Option<String>, _>("healthRollupPolicy")
@@ -1239,72 +1052,60 @@ pub async fn recompute_rollup_for_site(
     );
 
     // Devices, and not one reports anything: the status they last rolled up to is frozen.
-    if rolled_up.is_none()
-        && site.current_status_id.is_some()
+    let is_silent = rolled_up.is_none()
         && !states.is_empty()
         && !statuses.is_empty()
         && suppressed_count == 0
-        && reporting_device_count(&states, now) == 0
-    {
-        write_site_columns(pool, site.id, Some(None), now, due_at).await?;
-        end_open_timeline_rows(writer, site.id, now).await?;
-        if let Some(alert_id) = site.current_alert_id {
-            let resolved = resolve_site_alert(
-                writer,
-                site.project_id,
-                alert_id,
-                &nothing_reports_root_cause(
-                    site.name
-                        .as_deref()
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or("site"),
-                ),
-            )
-            .await;
-            match resolved {
-                Ok(()) => write_site_alert(pool, site.id, None).await?,
-                Err(err) => tracing::error!(
-                    "Network site rollup: error resolving the alert of site {}, which nothing reports on any more: {err}",
-                    site.id
-                ),
-            }
-        }
-        return Ok(SiteRollupOutcome::Cleared);
+        && reporting_device_count(&states, now) == 0;
+    let status = if is_silent {
+        None
+    } else {
+        rolled_up.or(site.current_status_id)
+    };
+    let moved = status != site.current_status_id;
+    let status_of = |id: Option<Uuid>| id.and_then(|id| by_id.get(&id).copied());
+    let found = match status_of(status) {
+        _ if is_silent => Found::Silent,
+        Some(status) if status.is_operational => Found::Up(status),
+        Some(to) if moved => Found::WentDown {
+            to,
+            from: status_of(site.current_status_id),
+        },
+        _ => Found::AsItWas,
+    };
+    let NextAlert { alert_id, owed } = next_alert(writer, &site, found).await?;
+    let columns = SiteColumns {
+        status,
+        alert_id,
+        rolled_up_at: now,
+        due_at,
+    };
+    if !moved && owed.is_empty() {
+        write_site_columns(pool, &site, &columns).await?;
+        return Ok(SiteRollupOutcome::Unchanged);
     }
 
-    let new_status = match rolled_up {
-        Some(status) if Some(status) != site.current_status_id => status,
-        _ => {
-            write_site_columns(pool, site.id, None, now, due_at).await?;
-            return Ok(SiteRollupOutcome::Unchanged);
-        }
+    // All of it or nothing: a site that shows a new status has its row of the timeline, and its
+    // alert is opened or resolved, whatever happens to this server.
+    let mut transaction = pool.begin().await.map_err(db)?;
+    write_site_columns(&mut *transaction, &site, &columns).await?;
+    let timeline = if moved {
+        write_timeline(&mut transaction, &site, status, now).await?
+    } else {
+        (Vec::new(), None)
     };
-    write_site_columns(pool, site.id, Some(Some(new_status)), now, due_at).await?;
-    end_open_timeline_rows(writer, site.id, now).await?;
-    let mut timeline = Map::new();
-    timeline.insert("projectId".to_string(), json!(site.project_id.to_string()));
-    timeline.insert("siteId".to_string(), json!(site.id.to_string()));
-    timeline.insert("monitorStatusId".to_string(), json!(new_status.to_string()));
-    timeline.insert("startsAt".to_string(), json!(now.to_rfc3339()));
-    writer
-        .service
-        .create(
-            table("NetworkSiteStatusTimeline")?,
-            timeline,
-            &InteractionProps::root(),
-            vec![],
-        )
-        .await?;
-    // Alert bookkeeping never breaks the rollup.
-    if let Some(status) = by_id.get(&new_status) {
-        if let Err(err) = sync_site_alert(writer, &site, status).await {
-            tracing::error!(
-                "Network site rollup: error syncing alert for site {}: {err}",
-                site.id
-            );
-        }
+    for owed in &owed {
+        owed.queue_on(&mut transaction).await?;
     }
-    Ok(SiteRollupOutcome::Changed(new_status))
+    transaction.commit().await.map_err(db)?;
+
+    settle_now(writer, &owed).await;
+    tell_of_timeline(writer.service, site.project_id, timeline, now).await;
+    Ok(match status {
+        _ if !moved => SiteRollupOutcome::Unchanged,
+        Some(status) => SiteRollupOutcome::Changed(status),
+        None => SiteRollupOutcome::Cleared,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1374,6 +1175,25 @@ pub async fn mark_rollup_due_now(pool: &PgPool, site_id: Uuid) {
     {
         tracing::error!(
             "NetworkSiteService: could not mark site {site_id} due for the stale-rollup sweep after its rollup failed: {err}"
+        );
+    }
+}
+
+/// Makes the sites of `project_id` due at once whose rollup was begun and not finished: a rollup
+/// that failed may not have been able to say so ([`mark_rollup_due_now`]). Never fails.
+pub async fn mark_unfinished_rollups_due_now(pool: &PgPool, project_id: Uuid) {
+    if let Err(err) = sqlx::query(
+        r#"UPDATE "NetworkSite" SET "nextRollupDueAt" = now()
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "nextRollupDueAt" > now()
+             AND "nextRollupDueAt" <= now() + make_interval(mins => $2)"#,
+    )
+    .bind(project_id)
+    .bind(UNFINISHED_ROLLUP_DUE_IN_MINUTES)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            "NetworkSiteService: could not mark the sites of project {project_id} due whose rollup was not finished: {err}"
         );
     }
 }
@@ -1794,7 +1614,7 @@ mod coverage_push_tests {
                 .await?
                 .is_empty()
         );
-        resolve_site_alert(&writer, pid, Uuid::new_v4(), "gone").await?;
+        alerts::resolve_site_alert(&writer, pid, Uuid::new_v4(), "gone").await?;
 
         // device_health_share with monitor-backed operational & non-operational states (lines 421-427)
         let mb_states = vec![
