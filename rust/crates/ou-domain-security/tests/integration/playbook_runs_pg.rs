@@ -63,6 +63,8 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod signed_webhooks;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const SECRET: &str = "security-playbook-runs-test-secret";

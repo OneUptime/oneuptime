@@ -12,9 +12,14 @@ import {
   StepNameLookup,
   summarizeSecurityPlaybookStep,
 } from "./SecurityPlaybookStepSummary";
+import SecurityPlaybookWebhookSecret, {
+  SIGNING_SECRET,
+} from "./SecurityPlaybookWebhookSecret";
 import IconProp from "Common/Types/Icon/IconProp";
+import ObjectID from "Common/Types/ObjectID";
 import {
   SecurityPlaybookActionDefinition,
+  SecurityPlaybookActionType,
   getSecurityPlaybookAction,
 } from "Common/Types/SecurityPlaybook/SecurityPlaybookAction";
 import {
@@ -35,6 +40,7 @@ import { SecurityCaseValueLists } from "../SecurityCase/SecurityCaseValues";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 
 export interface ComponentProps {
+  playbookId: ObjectID;
   steps: Array<SecurityPlaybookStep>;
   lookup: StepNameLookup;
   connections: Array<PlaybookConnectionOption>;
@@ -50,7 +56,13 @@ type StepDialog =
   | { kind: "add" }
   | { kind: "edit"; index: number }
   | { kind: "delete"; index: number }
+  // By the step's id: its place can change under the dialog.
+  | { kind: "signing-secret"; stepId: string }
   | null;
+
+function sendsWebhook(step: SecurityPlaybookStep | undefined): boolean {
+  return step?.action === SecurityPlaybookActionType.SendWebhook;
+}
 
 /*
  * The whole list as it would be saved, held to the branching rule first: a
@@ -294,6 +306,22 @@ const SecurityPlaybookStepsEditor: FunctionComponent<ComponentProps> = (
                                 setDialog({ kind: "edit", index });
                               }}
                             />,
+                            ...(sendsWebhook(step)
+                              ? [
+                                  <MoreMenuItem
+                                    key="signing-secret"
+                                    icon={IconProp.Key}
+                                    text={SIGNING_SECRET}
+                                    onClick={() => {
+                                      setError("");
+                                      setDialog({
+                                        kind: "signing-secret",
+                                        stepId: step.id,
+                                      });
+                                    }}
+                                  />,
+                                ]
+                              : []),
                             <MoreMenuItem
                               key="up"
                               icon={IconProp.ChevronUp}
@@ -363,7 +391,27 @@ const SecurityPlaybookStepsEditor: FunctionComponent<ComponentProps> = (
 
             // Thrown to the dialog, which shows the reason and stays open.
             checkConditions(steps);
+            const isNewWebhook: boolean =
+              sendsWebhook(step) &&
+              !props.steps.some((existing: SecurityPlaybookStep): boolean => {
+                return existing.id === step.id && sendsWebhook(existing);
+              });
             await props.onSave(steps);
+            setDialog(
+              isNewWebhook ? { kind: "signing-secret", stepId: step.id } : null,
+            );
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {dialog && dialog.kind === "signing-secret" ? (
+        <SecurityPlaybookWebhookSecret
+          key={dialog.stepId}
+          playbookId={props.playbookId}
+          stepId={dialog.stepId}
+          onClose={() => {
             setDialog(null);
           }}
         />
