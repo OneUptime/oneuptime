@@ -45,7 +45,69 @@ pub(super) async fn authenticate_k8s_ai_agent(
         .map_err(|error| storage_failed(&error, "Failed to read the AI agent."))?
         .filter(|a| PgRunbookStore::verify_agent_key(&key, &a.key))
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, K8S_AI_AGENT_INVALID_KEY_MESSAGE))?;
+    keeps_its_place(state, AiAgentTable::Kubernetes, agent.id).await;
     Ok((agent, key))
+}
+
+/// The agent `agent_id` was heard from: another one that was refused its place stays out. A
+/// request goes on when that could not be kept.
+async fn keeps_its_place(state: &RunbookServerState, table: AiAgentTable, agent_id: Uuid) {
+    let Some(store) = &state.pg_store else {
+        return;
+    };
+    let answered = store.agent_answers_for_its_place(table, agent_id, Utc::now());
+    if let Err(error) = answered.await {
+        tracing::error!(%agent_id, %error, "could not keep that an AI agent was heard from after another was refused its place");
+    }
+}
+
+/// Lets another agent take the place of the agent `id` of `table`, whose key it does not present,
+/// when that one signed off, is offline, or did not answer the last refusal. It is refused with
+/// `message` otherwise, and told when to ask again.
+async fn takes_place_of(
+    state: &RunbookServerState,
+    table: AiAgentTable,
+    (id, status, last_alive): (Uuid, RunnerConnectionStatus, Option<DateTime<Utc>>),
+    message: &str,
+    now: DateTime<Utc>,
+) -> Result<(), Response> {
+    if !is_ai_agent_online(last_alive, status, now) {
+        return Ok(());
+    }
+    let unanswered_since = match &state.pg_store {
+        Some(store) => store
+            .refuse_place_of_agent(table, id, now)
+            .await
+            .map_err(|error| {
+                storage_failed(&error, "Failed to load the AI agent's registration.")
+            })?,
+        // Without PostgreSQL no refusal is kept: the last heartbeat stands in for it.
+        None => last_alive,
+    };
+    let Some(seconds) = unanswered_since.and_then(|since| asks_again_in(since, now)) else {
+        tracing::info!(agent_id = %id, "an AI agent sent nothing after another was refused its place, which takes it now");
+        return Ok(());
+    };
+    tracing::warn!(agent_id = %id, "refused another AI agent the place of one that is online: it did not present that one's key");
+    Err(json_error_with_retry_after(
+        StatusCode::FORBIDDEN,
+        json!({
+            "message": message,
+            "reason": "previous_instance_online",
+            "retryAfterSeconds": seconds,
+        }),
+        seconds,
+    ))
+}
+
+/// In how many seconds an agent that was refused asks again (`getTakeoverRetryAfterSeconds`):
+/// a second after the one it wants to replace, unheard since `unanswered_since`, has had
+/// [`AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS`] to answer. None once it has.
+fn asks_again_in(unanswered_since: DateTime<Utc>, now: DateTime<Utc>) -> Option<u64> {
+    let waited = now.signed_duration_since(unanswered_since);
+    let waited = waited.num_milliseconds().max(0).unsigned_abs();
+    let left = (AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS * 1000).saturating_sub(waited);
+    (left > 0).then(|| left.div_ceil(1000) + 1)
 }
 
 /// A registration refused for a reason the agent must fix (Node's
@@ -326,26 +388,16 @@ pub(super) async fn handle_k8s_ai_register(
 
     // Node's KubernetesAiAgentService.register: the cluster's agent is
     // re-keyed in place, so the key it held stops letting anyone in; while
-    // it is online only a registration presenting that key is admitted,
-    // unless the previous instance has been silent for >= 40 seconds.
+    // it is online and answers, only a registration presenting that key is
+    // admitted.
     if let Some(mut ex) = existing {
-        let continuity = prev_key.is_some_and(|pk| PgRunbookStore::verify_agent_key(pk, &ex.key));
-        let silent_takeover = is_silent_takeover_allowed(ex.last_alive, now);
-        if ex.connection_status == RunnerConnectionStatus::Connected
-            && !continuity
-            && !silent_takeover
-        {
-            return json_error_with_retry_after(
-                StatusCode::FORBIDDEN,
-                json!({
-                    "message": format!(
-                        "Another Kubernetes AI agent for cluster \"{cluster_name}\" is online. If it is the pod this one replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a pod that was deleted with --force, OOM-killed or lost with its node); the agent retries on its own. If it lasts, make sure only one kubernetes-agent release uses clusterName \"{cluster_name}\"."
-                    ),
-                    "reason": "previous_instance_online",
-                    "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
-                }),
-                REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
-            );
+        if !prev_key.is_some_and(|key| PgRunbookStore::verify_agent_key(key, &ex.key)) {
+            let message = format!("Another Kubernetes AI agent for cluster \"{cluster_name}\" is online. If it is the pod this one replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a pod that was deleted with --force, OOM-killed or lost with its node); the agent retries on its own. If it lasts, make sure only one kubernetes-agent release uses clusterName \"{cluster_name}\".");
+            let present = (ex.id, ex.connection_status, ex.last_alive);
+            let table = AiAgentTable::Kubernetes;
+            if let Err(refusal) = takes_place_of(&state, table, present, &message, now).await {
+                return refusal;
+            }
         }
         let agent_key = generate_webhook_secret_key();
         ex.key = sha256_hex(&agent_key);
@@ -671,6 +723,7 @@ pub(super) async fn authenticate_resource_ai_agent(
                 RESOURCE_AI_AGENT_INVALID_KEY_MESSAGE,
             )
         })?;
+    keeps_its_place(state, AiAgentTable::Resource, agent.id).await;
     Ok((agent, key))
 }
 
@@ -864,8 +917,7 @@ pub(super) async fn register_resource_ai_agent_inner(
         .to_string();
 
     // Node's ResourceAiAgentService.register: one agent per resource, re-keyed in place, so the
-    // key it held stops letting anyone in; PostgreSQL-first read + 40s silent reconnect takeover
-    // (#14471).
+    // key it held stops letting anyone in; read from PostgreSQL first (#14471).
     let existing = match &state.pg_store {
         Some(store) => {
             let found = store
@@ -899,13 +951,13 @@ pub(super) async fn register_resource_ai_agent_inner(
     let mut agent = match existing {
         Some(agent) => {
             let previous_key = body.get("previousAgentKey").and_then(Value::as_str);
-            let continuity =
-                previous_key.is_some_and(|key| PgRunbookStore::verify_agent_key(key, &agent.key));
-            if agent.connection_status == RunnerConnectionStatus::Connected
-                && !continuity
-                && !is_silent_takeover_allowed(agent.last_alive, now)
-            {
-                return previous_agent_online(&named, &resource_identifier);
+            if !previous_key.is_some_and(|key| PgRunbookStore::verify_agent_key(key, &agent.key)) {
+                let message = format!("Another resource AI agent for the {named} is online. If it is the one this agent replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a container that was removed with rm -f, killed or crashed); the agent retries on its own. If it lasts, make sure only one resource AI agent is installed for \"{resource_identifier}\".");
+                let present = (agent.id, agent.connection_status, agent.last_alive);
+                let table = AiAgentTable::Resource;
+                if let Err(refusal) = takes_place_of(&state, table, present, &message, now).await {
+                    return refusal;
+                }
             }
             agent
         }
@@ -1004,19 +1056,6 @@ async fn cloud_account_of_agent(
             Err(registration_refused(refused.reason, &refused.message))
         }
     }
-}
-
-/// What an agent is told while another one of its resource `named` is online.
-fn previous_agent_online(named: &str, resource_identifier: &str) -> Response {
-    json_error_with_retry_after(
-        StatusCode::FORBIDDEN,
-        json!({
-            "message": format!("Another resource AI agent for the {named} is online. If it is the one this agent replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a container that was removed with rm -f, killed or crashed); the agent retries on its own. If it lasts, make sure only one resource AI agent is installed for \"{resource_identifier}\"."),
-            "reason": "previous_instance_online",
-            "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
-        }),
-        REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
-    )
 }
 
 pub(super) fn resource_ai_agent_identity(
