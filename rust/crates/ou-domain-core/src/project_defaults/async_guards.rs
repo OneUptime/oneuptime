@@ -2,6 +2,7 @@
 
 use super::*;
 use ou_db_pg::typed_values::{email, phone};
+use ou_telemetry::budget_ceiling::refuse_shares_above_project;
 
 /// Validates and normalizes `Project.callVoice` (including the server's
 /// `letProjectsChooseCallVoice` switch and Cloud restriction).
@@ -662,6 +663,31 @@ pub async fn assert_kept_postmortem_statuses_are_the_projects(
             return Err(DbError::BadData(
                 KEPT_POSTMORTEM_STATUS_NOT_THE_PROJECTS_MESSAGE.to_string(),
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Holds each share of a signal that the update sets to what the server's admin gives the project
+/// (`ProjectService.assertProjectSignalSharesWithinProject`).
+pub async fn assert_signal_shares_are_within_the_project(
+    service: &PgService,
+    project_table: &'static PgTableDescriptor,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let sets_a_share = TELEMETRY_BUDGET_PROJECT_SHARE_COLUMNS
+        .iter()
+        .any(|column| update_by.data.get(*column).is_some_and(Value::is_number));
+    let Some(pool) = service.primary_pool().filter(|_| sets_a_share) else {
+        return Ok(());
+    };
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let projects = service
+        .find_rows_and_hold_update_to_them(project_table, update_by, &select)
+        .await?;
+    for project in &projects {
+        if let Some(id) = project.get("_id").and_then(ou_db_pg::relation_id::read) {
+            refuse_shares_above_project(pool, &id, &update_by.data).await?;
         }
     }
     Ok(())
