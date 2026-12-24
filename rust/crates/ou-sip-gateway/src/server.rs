@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::callbacks::{is_valid_callback_url, post_signed, verify_gateway_signature};
+use crate::callbacks::{is_valid_callback_url, verify_gateway_signature, Report};
 use crate::client::{CallOutcome, DtmfCallback, SipCallInput, SipCallResult, SipClient};
 use crate::js;
 use crate::registrar::{SipRegistrar, SipRegistrationStatus};
@@ -546,15 +546,14 @@ async fn route(
                 let secret = secret.clone();
                 Box::pin(async move {
                     if let Some(url) = action_url {
-                        post_callback(
-                            &url,
-                            &DtmfActionCallback {
+                        // The call is over once a key is pressed, whatever comes of it.
+                        tokio::spawn(async move {
+                            let pressed = DtmfActionCallback {
                                 call_id: &call_id,
                                 digit: &digit,
-                            },
-                            secret.as_deref(),
-                        )
-                        .await;
+                            };
+                            post_callback(&url, &pressed, secret.as_deref()).await;
+                        });
                     }
                 })
             })
@@ -677,10 +676,18 @@ fn sip_endpoint_has_ctl(sip: &SipEndpointConfig) -> bool {
         })
 }
 
-/// A signed, best-effort POST (`postCallback`).
+/// Posts `payload`, signed (`postCallback`). While OneUptime does not take it, it is sent again
+/// behind what goes on here.
 async fn post_callback(url: &str, payload: &impl Serialize, secret: Option<&str>) {
     let Ok(raw_body) = serde_json::to_string(payload) else {
         return;
     };
-    let _ = post_signed(url, raw_body, secret).await;
+    let report = Report {
+        url: url.to_owned(),
+        raw_body,
+        secret: secret.map(str::to_owned),
+    };
+    if !report.is_settled().await {
+        tokio::spawn(async move { report.send_again().await });
+    }
 }
