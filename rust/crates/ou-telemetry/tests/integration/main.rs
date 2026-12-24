@@ -19,6 +19,7 @@ mod discovered_resource_rules;
 mod drop_filter_drops;
 mod exception;
 mod exception_lookup_failure;
+mod exceptions_as_node;
 mod grok;
 mod ingest_attribution;
 mod ingest_refusals_counted;
