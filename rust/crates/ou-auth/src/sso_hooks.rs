@@ -11,6 +11,7 @@
 use crate::saml::is_usable_single_logout_url;
 use crate::session_length::validate_session_length_settings;
 use async_trait::async_trait;
+use ou_db_pg::typed_values::stored_url;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
@@ -1200,8 +1201,10 @@ impl ModelHooks for ProjectSsoProviderHooks {
                 let effective_url = if moves_slo_url {
                     read_text_field(&update_by.data, "singleLogoutURL").unwrap_or_default()
                 } else {
-                    row.get::<Option<String>, _>("singleLogoutURL")
-                        .unwrap_or_default()
+                    stored_url(
+                        row.get::<Option<&str>, _>("singleLogoutURL")
+                            .unwrap_or_default(),
+                    )
                 };
                 if !is_usable_single_logout_url(&effective_url) {
                     return Err(DbError::BadData(NO_SINGLE_LOGOUT_URL_MESSAGE.to_string()));
@@ -1328,8 +1331,10 @@ impl ModelHooks for GlobalSsoProviderHooks {
                 let effective_url = if moves_slo_url {
                     read_text_field(&update_by.data, "singleLogoutURL").unwrap_or_default()
                 } else {
-                    row.get::<Option<String>, _>("singleLogoutURL")
-                        .unwrap_or_default()
+                    stored_url(
+                        row.get::<Option<&str>, _>("singleLogoutURL")
+                            .unwrap_or_default(),
+                    )
                 };
                 if !is_usable_single_logout_url(&effective_url) {
                     return Err(DbError::BadData(NO_SINGLE_LOGOUT_URL_MESSAGE.to_string()));

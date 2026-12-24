@@ -3,7 +3,7 @@
 //! and `Common/Types/Email/EmailRecipients.ts` (who is copied and where a reply goes).
 
 use crate::handlebars::is_js_space;
-use crate::node_url::refused_value;
+use ou_db_pg::typed_values::refused_value;
 
 /// The longest address Node takes (`MAX_EMAIL_ADDRESS_LENGTH`).
 pub const MAX_EMAIL_ADDRESS_LENGTH: usize = ou_config::js::MAX_EMAIL_ADDRESS_LENGTH;
@@ -14,19 +14,8 @@ pub fn is_valid_email_address(value: &str) -> bool {
 }
 
 /// The address `new Email(value)` holds, trimmed and lowercased, or the message
-/// Node refuses `value` with (`Email {value} is not in valid format.`, naming it
-/// trimmed and lowercased).
-pub fn to_email(value: &str) -> Result<String, String> {
-    let address = value.trim_matches(is_js_space).to_lowercase();
-    if is_valid_email_address(&address) {
-        Ok(address)
-    } else {
-        Err(format!(
-            "Email {} is not in valid format.",
-            refused_value(&address)
-        ))
-    }
-}
+/// Node refuses `value` with, naming it trimmed and lowercased.
+pub use ou_db_pg::typed_values::email as to_email;
 
 /// The address `new Email(value)` holds for a value read from JSON, or the message
 /// Node refuses it with: text is read as [`to_email`] reads it; anything else - a
