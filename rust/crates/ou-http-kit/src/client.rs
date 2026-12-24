@@ -347,6 +347,9 @@ pub enum Unanswered {
     /// The server's certificate did not match the requested hostname or IP.
     #[error("{0}")]
     NameMismatch(NameMismatch),
+    /// Nothing was sent, for a setting of the request's: its TLS options, or the outbound proxy.
+    #[error("{0}")]
+    NotSent(String),
     /// A failure Node's words are not known for: reqwest's, with their causes.
     #[error("{0}")]
     Other(String),
@@ -688,10 +691,9 @@ fn classify_connect_failure(error: &reqwest::Error, addr: SocketAddr) -> Option<
     None
 }
 
-/// A request that could not be sent as it is set up: its TLS config, or the outbound proxy.
 fn not_sent(detail: String) -> PinnedRequestError {
     PinnedRequestError::Unanswered {
-        reason: Unanswered::Other(detail.clone()),
+        reason: Unanswered::NotSent(detail.clone()),
         detail,
     }
 }

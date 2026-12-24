@@ -829,7 +829,7 @@ impl OAuth2TokenTransport for PinnedTokenTransport {
         let sent = tokio::time::timeout(request.timeout, sent.send(&self.policy, &retry));
         let sent = sent.await.map_err(|_| not_in_time())?;
         let answered = sent.map_err(|error| match asked_at.elapsed() < request.timeout {
-            true => describe_failure(&error),
+            true => not_sent(&error, &url).unwrap_or_else(|| describe_failure(&error)),
             false => not_in_time(),
         })?;
         Ok(OAuth2TokenHttpResponse {

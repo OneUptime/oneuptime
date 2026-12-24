@@ -318,12 +318,17 @@ impl MattermostSender<'_> {
             payload: &settings.message,
             time: time_left,
             max_response_bytes: MAX_RESPONSE_BYTES,
+            // As Node's step (`MattermostWebhook`): the checked address is the one dialled.
+            is_direct: true,
         };
         let answer = post
             .send()
             .outside()
             .await
-            .map_err(|code| describe_failure(&code, time_left))?;
+            .map_err(|none| match none {
+                NoAnswer::NotSent(words) => words,
+                NoAnswer::Failed(code) => describe_failure(&code, time_left),
+            })?;
         if answer.status.is_success() {
             return Ok(());
         }

@@ -7,7 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
-use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
+use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
 use url::Url;
@@ -244,7 +244,7 @@ async fn call_zabbix_rpc(
         max_response_bytes: 1024 * 1024,
     };
 
-    let resp = send_pinned_request_direct(
+    let resp = send_pinned_request(
         ssrf_policy,
         &retry,
         Method::POST,

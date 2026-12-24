@@ -147,7 +147,7 @@ impl DomainReach for LiveDomainReach {
         // dials apart.
         match tokio::time::timeout(
             DOMAIN_VERIFICATION_TIMEOUT,
-            request.send_direct(&policy, &retry),
+            request.send(&policy, &retry),
         )
         .await
         {
