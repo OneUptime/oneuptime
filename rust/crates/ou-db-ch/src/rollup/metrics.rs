@@ -46,8 +46,9 @@ pub enum MetricRouteTarget {
 /// Optional metadata hints supplied by the caller/registry to `MetricRollupRouter`.
 #[derive(Debug, Clone, Default)]
 pub struct MetricRoutingHints {
-    /// Known OTel point type (`Gauge`, `Sum`, `Histogram`, `ExponentialHistogram`, `Summary`).
-    pub point_type: Option<String>,
+    /// Whether rows of the query may be distributions ([`DISTRIBUTION_POINT_TYPES`]): each row
+    /// is then weighed by its own type, which no rollup can do.
+    pub holds_distributions: bool,
     /// Whether this metric is stored in `MutableMetricItem`.
     pub is_mutable_metric: bool,
     /// Registry-resolved `serviceEntityKey` list for `resource.service.name` filters.
@@ -241,7 +242,6 @@ impl MetricRollupRouter {
         }
 
         let is_percentile = req.aggregation_type.percentile_level().is_some();
-        let is_distribution = is_distribution_point_type(hints.point_type.as_deref());
         let interval = AggregationInterval::for_window(
             req.start_timestamp,
             req.end_timestamp,
@@ -252,7 +252,7 @@ impl MetricRollupRouter {
         // 2. Try 1-minute MVs when non-percentile, non-distribution, no groupByAttributeKeys,
         //    aggregating `value` by `time`, and no grouped topK.
         let mv_basic_eligible = !is_percentile
-            && !is_distribution
+            && !hints.holds_distributions
             && req.group_by_attribute_keys.is_empty()
             && req.aggregate_column_name == "value"
             && req.aggregation_timestamp_column_name == "time"
@@ -304,8 +304,8 @@ impl MetricRollupRouter {
             }
         }
 
-        // 3b. Distribution-aware scalar aggregation when point_type is distribution
-        if is_distribution && req.aggregate_column_name == "value" {
+        // 3b. Each row weighed by its own type where distributions may be among them
+        if hints.holds_distributions && req.aggregate_column_name == "value" {
             let compiled = self.build_distribution_scalar_query(&raw_req, &gen, interval)?;
             return Ok(MetricAggregatePlan {
                 target: MetricRouteTarget::Raw {
