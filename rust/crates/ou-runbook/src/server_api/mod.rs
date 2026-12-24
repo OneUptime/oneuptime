@@ -19,6 +19,7 @@ use crate::engine::{
     AI_COMMANDS_OFF_CLAIM_MESSAGE, AI_COMMANDS_OFF_STOP_MESSAGE,
 };
 use crate::governance::{RunnerJob, RunnerJobResult};
+use crate::in_cluster_runner::UnusedRunnerLooks;
 use crate::linked_records::LinkedRecords;
 use crate::pg_store::{
     parse_cloud_ai_agent_key, CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError,
@@ -542,6 +543,8 @@ pub struct RunbookServerState {
     pub(super) runners: RwLock<HashMap<Uuid, RegisteredRunner>>,
     /// Registered Kubernetes AI agents.
     pub(super) k8s_ai_agents: RwLock<HashMap<Uuid, RegisteredKubernetesAiAgent>>,
+    /// When their clusters were looked at for an in-cluster Runner that nobody needs any more.
+    pub(super) unused_runner_looks: UnusedRunnerLooks,
     /// Registered Resource AI agents.
     pub(super) resource_ai_agents: RwLock<HashMap<Uuid, RegisteredResourceAiAgent>>,
     /// External MCP server configs for `McpProxy` credential injection.
@@ -636,6 +639,7 @@ impl RunbookServerState {
             security,
             runners: RwLock::new(HashMap::new()),
             k8s_ai_agents: RwLock::new(HashMap::new()),
+            unused_runner_looks: UnusedRunnerLooks::default(),
             resource_ai_agents: RwLock::new(HashMap::new()),
             external_mcp_servers: RwLock::new(HashMap::new()),
             telemetry_ingest_keys: RwLock::new(Vec::new()),

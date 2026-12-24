@@ -587,6 +587,190 @@ async fn a_clusters_ai_agent_waits_for_its_in_cluster_runner_and_no_other() -> T
     Ok(())
 }
 
+/// The Kubernetes AI agent of the cluster `prod-eu`, registered `hours` ago: what it signs its
+/// heartbeats with.
+async fn ai_agent(server: &Server, project: &Project, hours: i32) -> Result<Value, Box<dyn Error>> {
+    let body = json!({ "clusterName": "prod-eu" });
+    let (status, _, agent) = server
+        .post("/kubernetes-ai-agent-ingest/register", project, &body)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{agent}");
+    sqlx::query(
+        r#"UPDATE "KubernetesAiAgent" SET "createdAt" = now() - $2 * interval '1 hour'
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(agent["agentId"].as_str())
+    .bind(hours)
+    .execute(&server.pool)
+    .await?;
+    Ok(agent)
+}
+
+/// Whether the Runner `id` is still one of its project's after a heartbeat of `agent`.
+async fn stays_after_a_heartbeat(
+    server: &Server,
+    project: &Project,
+    agent: &Value,
+    id: Uuid,
+) -> Result<bool, Box<dyn Error>> {
+    let (status, _, answer) = server
+        .post("/kubernetes-ai-agent-ingest/heartbeat", project, agent)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let stays = r#"SELECT "deletedAt" IS NULL FROM "Runner" WHERE "_id" = $1"#;
+    Ok(sqlx::query_scalar(stays)
+        .bind(id)
+        .fetch_one(&server.pool)
+        .await?)
+}
+
+/// A rule for automatic fixes that names the Runner `id`.
+async fn rule_for(pool: &PgPool, project: &Project, id: Uuid) -> Result<(), Box<dyn Error>> {
+    sqlx::query(
+        r#"WITH rule AS (
+             INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType")
+             VALUES (1, $1, 'Restart', 'Incident') RETURNING _id
+           )
+           INSERT INTO "AutoRemediationRuleRunner" ("autoRemediationRuleId", "runnerId")
+           SELECT _id, $2 FROM rule"#,
+    )
+    .bind(project.id)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The Runner that an older chart ran in the cluster is removed once the Kubernetes AI agent that
+/// replaced it has been there for a day and nothing was heard from it for a week. The feed says
+/// so. It stays where somebody may still need it.
+#[tokio::test]
+async fn the_runner_of_an_older_chart_is_removed_once_nobody_needs_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool);
+    let days = |days: i64| Some(days * 24 * 60 * 60);
+    let nothing = || json!({});
+    for (case, hours, silent, runs_runbooks, holds, is_in_a_rule, stays) in [
+        (
+            "nobody needs it",
+            25,
+            days(8),
+            false,
+            nothing(),
+            false,
+            false,
+        ),
+        ("a new agent", 23, days(8), false, nothing(), false, true),
+        ("here this week", 25, days(6), false, nothing(), false, true),
+        ("never connected", 25, None, false, nothing(), false, true),
+        ("runs runbooks", 25, days(8), true, nothing(), false, true),
+        (
+            "a repository's",
+            25,
+            days(8),
+            false,
+            json!({ "repositories": 1 }),
+            false,
+            true,
+        ),
+        (
+            "has a secret",
+            25,
+            days(8),
+            false,
+            json!({ "secrets": 1 }),
+            false,
+            true,
+        ),
+        (
+            "another cluster's",
+            25,
+            days(8),
+            false,
+            json!({ "clusters": 1 }),
+            false,
+            true,
+        ),
+        ("in a rule", 25, days(8), false, nothing(), true, true),
+    ] {
+        let project = server.project().await?;
+        let id = Uuid::new_v4();
+        let row = json!({
+            "name": "kubernetes-agent/prod-eu", "key": id, "status": "disconnected",
+            "secondsSilent": silent, "canRunRunbooks": runs_runbooks,
+        });
+        runner(&pool, &project, id, &row).await?;
+        let was_bound = json!({ "boundAt": true });
+        let cluster_id = cluster(&pool, &project, "prod-eu", &was_bound, Some(id)).await?;
+        holdings(&pool, &project, &holds, id).await?;
+        if is_in_a_rule {
+            rule_for(&pool, &project, id).await?;
+        }
+        let agent = ai_agent(&server, &project, hours).await?;
+        let stayed = stays_after_a_heartbeat(&server, &project, &agent, id).await?;
+        assert_eq!(stayed, stays, "{case}");
+
+        let (bound_to, is_bound_once): (Option<Uuid>, bool) = sqlx::query_as(
+            r#"SELECT "aiAccessRunnerId", "aiAccessRunnerBoundAt" IS NOT NULL
+               FROM "KubernetesCluster" WHERE "_id" = $1"#,
+        )
+        .bind(cluster_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            (bound_to, is_bound_once),
+            (stays.then_some(id), true),
+            "{case}"
+        );
+        let said: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown" FROM "KubernetesClusterFeed"
+               WHERE "kubernetesClusterId" = $1 AND "feedInfoInMarkdown" LIKE '🧹%'"#,
+        )
+        .bind(cluster_id)
+        .fetch_all(&pool)
+        .await?;
+        let removed = "🧹 The previous in-cluster Runner **kubernetes-agent/prod-eu** was removed. The Kubernetes AI agent replaced it, and it had been offline for over 7 days.";
+        let expected: &[&str] = if stays { &[] } else { &[removed] };
+        assert_eq!(said, expected, "{case}");
+    }
+    Ok(())
+}
+
+/// A server looks at a cluster once an hour, and the agent is answered when that fails.
+#[tokio::test]
+async fn a_heartbeat_looks_for_an_unused_runner_once_an_hour_and_never_fails_for_it() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool);
+    let project = server.project().await?;
+    let id = Uuid::new_v4();
+    let row = json!({
+        "name": "kubernetes-agent/prod-eu", "key": id, "status": "connected",
+        "secondsSilent": 8 * 24 * 60 * 60, "canRunRunbooks": false,
+    });
+    runner(&pool, &project, id, &row).await?;
+    rule_for(&pool, &project, id).await?;
+    let agent = ai_agent(&server, &project, 25).await?;
+    assert!(stays_after_a_heartbeat(&server, &project, &agent, id).await?);
+
+    // Nobody needs it from now on, which this server sees in an hour.
+    sqlx::query(r#"UPDATE "AutoRemediationRule" SET "deletedAt" = now()"#)
+        .execute(&pool)
+        .await?;
+    assert!(stays_after_a_heartbeat(&server, &project, &agent, id).await?);
+    let rename = |from: &str, to: &str| {
+        let sql = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+        sqlx::query(AssertSqlSafe(sql)).execute(&pool)
+    };
+    rename("AutoRemediationRuleRunner", "Elsewhere").await?;
+    let another = Server::new(&pool);
+    assert!(stays_after_a_heartbeat(&another, &project, &agent, id).await?);
+    rename("Elsewhere", "AutoRemediationRuleRunner").await?;
+    let another = Server::new(&pool);
+    assert!(!stays_after_a_heartbeat(&another, &project, &agent, id).await?);
+    Ok(())
+}
+
 /// What it is registered for: `kubectl` on its own cluster, however its chart wrote the
 /// cluster's name. A command for another is failed at once, saying so.
 #[tokio::test]

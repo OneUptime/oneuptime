@@ -12,7 +12,7 @@ use crate::server_api::{
     RUNNER_ALIVE_WINDOW_SECONDS,
 };
 use axum::http::StatusCode;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_config::{js, setup::is_shipped_secret_value};
 use ou_crypto::timing_safe_equal;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -21,7 +21,9 @@ use ou_model_hooks::resource_ai_access::settings::FixesMode;
 use ou_model_hooks::runner::{
     is_kubernetes_agent_runner_of, is_kubernetes_agent_runner_row, reports_another_cluster,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// The longest name of a cluster, in UTF-16 units (`ColumnLength.ShortText`).
@@ -318,6 +320,45 @@ impl Holdings {
     }
 }
 
+/// How long the Kubernetes AI agent of a cluster has been there before its in-cluster Runner is
+/// removed (`LEGACY_RUNNER_RETIREMENT_AGENT_AGE_HOURS`): a chart that is rolled back at once finds
+/// its Runner again.
+pub(crate) const AGENT_STAYS_AFTER_HOURS: i64 = 24;
+/// How long nothing was heard from that Runner (`LEGACY_RUNNER_RETIREMENT_OFFLINE_DAYS`).
+pub(crate) const RUNNER_UNUSED_AFTER_DAYS: i64 = 7;
+/// How often a cluster is looked at for such a Runner (`LEGACY_RUNNER_RETIREMENT_CHECK_INTERVAL_MS`).
+const LOOKS_FOR_UNUSED_EVERY_HOURS: i64 = 1;
+
+/// When the cluster of each Kubernetes AI agent was last looked at for an in-cluster Runner that
+/// nobody needs any more.
+#[derive(Debug, Default)]
+pub(crate) struct UnusedRunnerLooks(Mutex<HashMap<Uuid, DateTime<Utc>>>);
+
+impl UnusedRunnerLooks {
+    /// Whether the cluster of `agent_id` is to be looked at now, which then counts as done.
+    pub(crate) fn is_due(&self, agent_id: Uuid, now: DateTime<Utc>) -> bool {
+        let recent = now - Duration::hours(LOOKS_FOR_UNUSED_EVERY_HOURS);
+        let mut looks = self.0.lock();
+        if looks.get(&agent_id).is_some_and(|at| *at > recent) {
+            return false;
+        }
+        // An agent that is no longer heard from is forgotten.
+        looks.retain(|_, at| *at > recent);
+        looks.insert(agent_id, now);
+        true
+    }
+}
+
+/// What the feed of a cluster says once its unused Runner is removed.
+pub(crate) fn removed_line(runner: &str) -> String {
+    let days = RUNNER_UNUSED_AFTER_DAYS.to_string();
+    FeedMarkdown::template(
+        &["🧹 The previous in-cluster Runner **", "** was removed. The Kubernetes AI agent replaced it, and it had been offline for over ", " days."],
+        &[MarkdownArg::Text(runner), MarkdownArg::Text(&days)],
+    )
+    .into_string()
+}
+
 /// Whether a project that has `total` in-cluster Runners, `last_hour` of them made in the last
 /// hour, may have another (`assertAgentRunnerMayBeCreated`).
 pub(crate) fn may_be_made(total: i64, last_hour: i64) -> Result<(), Refusal> {
@@ -585,9 +626,29 @@ fn described(fixes: FixesMode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
     use ou_model_hooks::runner::kubernetes_agent_runner_name;
     use std::error::Error;
+
+    #[test]
+    fn a_cluster_is_looked_at_once_an_hour_for_a_runner_nobody_needs() {
+        let looks = UnusedRunnerLooks::default();
+        let (one, other, start) = (Uuid::new_v4(), Uuid::new_v4(), Utc::now());
+        for (agent, minutes, is_due) in [
+            (one, 0, true),
+            (one, 1, false),
+            (other, 30, true),
+            (one, 59, false),
+            (one, 60, true),
+            (other, 61, false),
+            (one, 119, false),
+        ] {
+            let now = start + Duration::minutes(minutes);
+            assert_eq!(looks.is_due(agent, now), is_due, "after {minutes} minutes");
+        }
+        // Nothing is kept of an agent that is no longer heard from.
+        assert!(looks.is_due(one, start + Duration::hours(9)));
+        assert_eq!(looks.0.lock().len(), 1);
+    }
 
     const RECORDED: &str = include_str!("../tests/fixtures/in_cluster_runner_registrations.json");
 
