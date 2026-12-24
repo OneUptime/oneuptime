@@ -23,7 +23,7 @@ pub(in crate::data_security) struct ScanRounds {
     began: Option<DateTime<Utc>>,
     /// How many scans it has had.
     scans: i32,
-    /// How many tables, indices or containers they got around.
+    /// How many tables, indices, containers or path patterns they got around.
     passed: usize,
 }
 
@@ -41,9 +41,10 @@ impl ScanRounds {
             })
     }
 
-    /// Counts in a scan at `now` that got around `part` of the store, or all of it.
+    /// Counts in a scan at `now` that got around `part` of the store, or all of it. One that could
+    /// read nothing says that there is nothing to get around.
     pub(super) fn add(&mut self, part: Option<ScanPart>, now: DateTime<Utc>) {
-        if part.is_some_and(|part| part.passed == 0) {
+        if part.is_some_and(|part| part.all == 0) {
             return;
         }
         // As exact as what the scan found is dated.
@@ -106,6 +107,7 @@ mod tests {
         let half = Some(ScanPart { passed: 5, all: 10 });
         let third = Some(ScanPart { passed: 4, all: 10 });
         let nothing = Some(ScanPart::default());
+        let no_table = Some(ScanPart { passed: 0, all: 10 });
         for (interval, on, part, now, since) in [
             // Stores that each scan reads whole. The first scan, and the second one is late.
             (1, &[0, 1][..], None, 2, -28),
@@ -135,6 +137,8 @@ mod tests {
             (1, &[0, 1, 2, 3], half, 40, 10),
             // One that reads nothing leaves them as they are.
             (30, &[0, 30, 60], nothing, 60, 30),
+            // Those that end before they get by the first table are scans of a round all the same.
+            (30, &[0, 30, 60], no_table, 90, 0),
         ] {
             let rounds = after(on, part);
             assert_eq!(

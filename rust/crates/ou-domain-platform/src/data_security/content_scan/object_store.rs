@@ -34,7 +34,7 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode};
 use reqwest::Method;
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Objects listed per sampled object (`LISTING_FACTOR`).
 pub const LISTING_FACTOR: usize = 10;
@@ -367,9 +367,19 @@ struct PatternGroup {
     container: usize,
     pattern: String,
     objects: Vec<ObjectStoreObject>,
+    /// The number of the first of them that the scan did not choose, of those that are due.
     cursor: usize,
     picked: usize,
+    /// Whether the scan came to one of them.
+    is_read: bool,
     unread_formats: Vec<String>,
+}
+
+impl PatternGroup {
+    /// Whether the scan ended before it came to it, and had something to read of it.
+    fn is_left(&self) -> bool {
+        !self.is_read && (self.picked > 0 || self.cursor < self.objects.len())
+    }
 }
 
 #[derive(Default)]
@@ -413,6 +423,8 @@ struct Container<'r> {
     listed: ListedObjectGroups,
     /// Whether the scan ended before it came to it.
     is_left: bool,
+    /// Where its scans go on in the order of its patterns.
+    places: ScanPlaces,
 }
 
 impl<'r> Container<'r> {
@@ -429,12 +441,20 @@ impl<'r> Container<'r> {
             unchanged_keys: HashSet::new(),
             listed: ListedObjectGroups::default(),
             is_left: true,
+            places: ScanPlaces::read(previous_state),
         }
+    }
+
+    /// Whether the scan read nothing of it, and it may hold something to read.
+    fn is_unread(&self) -> bool {
+        let is_unlisted = !self.listed.is_complete && self.listed.listed_keys.is_empty();
+        self.is_left || is_unlisted
     }
 }
 
 /// Lists the objects of the containers that a scan reads. Their patterns take turns, the first of
-/// each container before the second of any, so that each has its share of what the scan reads.
+/// each container before the second of any, so that each has its share of what the scan reads. The
+/// first of a container is the one where its last scan stopped.
 async fn list_containers(
     containers: &mut [Container<'_>],
     normalized_exclusions: &[String],
@@ -457,6 +477,11 @@ async fn list_containers(
         let exclusions = normalized_exclusions;
         let mut listed =
             list_and_group_objects(reader, place, exclusions, deadline, max_listed, warn).await;
+        let place = container.places.scan.as_deref().unwrap_or_default();
+        let first = listed
+            .ordered
+            .partition_point(|group| group.pattern.as_str() < place);
+        listed.ordered.rotate_left(first);
         ranked.extend(std::mem::take(&mut listed.ordered).into_iter().enumerate());
         container.is_left = !listed.is_complete && Utc::now() >= deadline;
         container.listed = listed;
@@ -473,8 +498,7 @@ async fn list_and_group_objects(
     max_listed: usize,
     warn: &mut (dyn FnMut(String) + Send),
 ) -> ListedObjectGroups {
-    let mut group_order: Vec<String> = Vec::new();
-    let mut groups: HashMap<String, PatternGroup> = HashMap::new();
+    let mut groups: BTreeMap<String, PatternGroup> = BTreeMap::new();
     let mut listed_keys: HashSet<String> = HashSet::new();
     let mut listed: usize = 0;
     let mut archived: usize = 0;
@@ -531,23 +555,17 @@ async fn list_and_group_objects(
                 continue;
             }
             let pattern = format!("{prefix}{}", to_path_pattern(&object.key));
-            if !groups.contains_key(&pattern) {
-                group_order.push(pattern.clone());
-                groups.insert(
-                    pattern.clone(),
-                    PatternGroup {
-                        container,
-                        pattern: pattern.clone(),
-                        objects: Vec::new(),
-                        cursor: 0,
-                        picked: 0,
-                        unread_formats: Vec::new(),
-                    },
-                );
-            }
-            let Some(group) = groups.get_mut(&pattern) else {
-                continue;
-            };
+            let group = groups
+                .entry(pattern)
+                .or_insert_with_key(|pattern| PatternGroup {
+                    container,
+                    pattern: pattern.clone(),
+                    objects: Vec::new(),
+                    cursor: 0,
+                    picked: 0,
+                    is_read: false,
+                    unread_formats: Vec::new(),
+                });
             let ext = object_extension(&object.key);
             if let Some(format) = unread_extension_format(&ext) {
                 if !group.unread_formats.iter().any(|f| f == format) {
@@ -580,23 +598,18 @@ async fn list_and_group_objects(
     }
 
     let mut ordered: Vec<PatternGroup> = Vec::new();
-    for pattern in group_order {
-        if let Some(mut group) = groups.remove(&pattern) {
-            group.objects.sort_by(by_recency);
-            for format in &group.unread_formats {
-                warn(format!(
-                    "{}: not scanned: {format} is not supported yet",
-                    group.pattern
-                ));
-            }
-            if !group.objects.is_empty() {
-                ordered.push(group);
-            }
+    for mut group in groups.into_values() {
+        group.objects.sort_by(by_recency);
+        for format in &group.unread_formats {
+            warn(format!(
+                "{}: not scanned: {format} is not supported yet",
+                group.pattern
+            ));
+        }
+        if !group.objects.is_empty() {
+            ordered.push(group);
         }
     }
-    ordered.sort_by(|a, b| {
-        by_recency(&a.objects[0], &b.objects[0]).then_with(|| a.pattern.cmp(&b.pattern))
-    });
 
     ListedObjectGroups {
         ordered,
@@ -636,29 +649,29 @@ fn pick_round_robin_samples(
     for _ in 0..SAMPLES_PER_PATTERN {
         let mut picked_this_round = false;
         for (group_idx, group) in ordered.iter_mut().enumerate() {
-            if picks.len() >= max_objects {
-                break;
-            }
             let container = &mut containers[group.container];
-            while group.cursor < group.objects.len() {
-                let object = group.objects[group.cursor].clone();
-                group.cursor += 1;
+            while let Some(object) = group.objects.get(group.cursor) {
                 if let Some(last) = container.previous.get(&object.key) {
                     if last.model_pending {
                         if has_model {
                             // It is among the first ones.
+                            group.cursor += 1;
                             continue;
                         }
                     } else if object.etag.as_deref() == Some(last.etag.as_str())
                         && now_ms.saturating_sub(last.read_at_ms) < reread_ms
                     {
-                        container.unchanged_keys.insert(object.key);
+                        container.unchanged_keys.insert(object.key.clone());
+                        group.cursor += 1;
                         continue;
                     }
                 }
-                picks.push((group_idx, object));
-                group.picked += 1;
-                picked_this_round = true;
+                if picks.len() < max_objects {
+                    picks.push((group_idx, object.clone()));
+                    group.cursor += 1;
+                    group.picked += 1;
+                    picked_this_round = true;
+                }
                 break;
             }
         }
@@ -678,7 +691,15 @@ pub async fn sample_object_store(
 ) -> ContentScanResult {
     let mut bucket = [Container::new(String::new(), Some(reader), previous_state)];
     let (mut result, mut etags) = sample_containers(&mut bucket, exclusions, setup).await;
-    result.next_state = etags.pop().map(state_of);
+    let [bucket] = bucket;
+    let mut state = state_of(etags.pop().unwrap_or_default());
+    let places = if bucket.is_unread() {
+        bucket.places.unmoved()
+    } else {
+        bucket.places
+    };
+    places.write_to(&mut state);
+    result.next_state = Some(state);
     result
 }
 
@@ -717,10 +738,8 @@ async fn sample_containers(
     let max_objects = limits.max_objects;
     let has_model = setup.model.is_some();
     let picks = pick_round_robin_samples(&mut ordered, containers, max_objects, has_model);
-    for group in &ordered {
-        if group.picked > 0 || group.cursor < group.objects.len() {
-            containers[group.container].is_left = true;
-        }
+    for group in ordered.iter().filter(|group| group.is_left()) {
+        containers[group.container].is_left = true;
     }
 
     let unsampled = ordered
@@ -766,6 +785,7 @@ async fn sample_containers(
             ));
             break;
         }
+        ordered[group_idx].is_read = true;
         let PatternGroup {
             container, pattern, ..
         } = &ordered[group_idx];
@@ -905,6 +925,7 @@ async fn sample_containers(
     }
 
     note_sensitive_records(&mut result, &ordered, pattern_stats, containers);
+    note_places(&ordered, containers);
     let entries = next_entries(containers);
     for (number, key, entry) in &entries {
         let prefix = &containers[*number].prefix;
@@ -981,6 +1002,29 @@ fn note_sensitive_records(
         result
             .sensitive_records
             .insert(group.pattern.clone(), records);
+    }
+}
+
+/// Notes where the next scan goes on in each container that this one read: at the first pattern
+/// that it left.
+fn note_places(ordered: &[PatternGroup], containers: &mut [Container<'_>]) {
+    for (number, container) in containers.iter_mut().enumerate() {
+        if container.is_unread() {
+            continue;
+        }
+        let own: Vec<&PatternGroup> = ordered
+            .iter()
+            .filter(|group| group.container == number)
+            .collect();
+        let left = own.iter().position(|group| group.is_left());
+        container.places = ScanPlaces {
+            scan: left.map(|passed| own[passed].pattern.clone()),
+            model: None,
+            part: left.map(|passed| ScanPart {
+                passed,
+                all: own.len(),
+            }),
+        };
     }
 }
 
@@ -1097,23 +1141,34 @@ pub async fn sample_storage_account(
         result.warnings.insert(0, warning);
         result.warnings.truncate(MAX_WARNINGS);
     }
-    let states = names
+    let mut states = Map::new();
+    for ((name, etags), part) in names.iter().zip(etags).zip(&parts) {
+        let mut state = Map::new();
+        if !etags.is_empty() {
+            state = state_of(etags);
+        }
+        part.places.write_to(&mut state);
+        if !state.is_empty() {
+            states.insert(name.to_string(), Value::Object(state));
+        }
+    }
+    let mut state = Map::from_iter([(CONTAINER_STATES_KEY.to_string(), Value::Object(states))]);
+    // A container with more patterns than its share of a scan has several turns, and the account
+    // is read whole when the one with the most of them is.
+    let turns = parts
         .iter()
-        .zip(etags)
-        .filter(|(_, etags)| !etags.is_empty())
-        .map(|(name, etags)| (name.to_string(), Value::Object(state_of(etags))));
-    let mut state = Map::from_iter([(
-        CONTAINER_STATES_KEY.to_string(),
-        Value::Object(states.collect()),
-    )]);
-    let first_left = parts.iter().position(|part| part.is_left);
+        .filter_map(|part| part.places.part.filter(|part| part.passed > 0))
+        .map(|part| part.all.div_ceil(part.passed))
+        .fold(1, usize::max);
+    let passed = parts.iter().position(|part| part.is_left);
+    let part = ScanPart {
+        passed: passed.unwrap_or(names.len()),
+        all: names.len().saturating_mul(turns),
+    };
     let places = ScanPlaces {
         scan: left.first().map(ToString::to_string),
         model: None,
-        part: first_left.map(|passed| ScanPart {
-            passed,
-            all: names.len(),
-        }),
+        part: Some(part).filter(|part| part.passed < part.all),
     };
     places.write_to(&mut state);
     result.next_state = Some(state);
@@ -2765,21 +2820,30 @@ mod tests {
         };
         let size = USERS.len() as u64;
         let logs = ["logs/".to_string()];
-        for (exclusions, max_bytes, read, next) in [
+        // The account is read whole when the container that needs the most scans is.
+        for (exclusions, max_bytes, read, next, part) in [
             (
                 &logs[..0],
                 1_000,
-                "logs/d users/d web/d logs/c users/c web/c logs/b",
+                "logs/a users/a web/a logs/b users/b web/b logs/c",
                 None,
+                (3, 2 * 3),
             ),
-            (&logs[..0], 3 * size, "logs/d users/d web/d", None),
-            (&logs[..0], size, "logs/d", Some("users")),
+            (
+                &logs[..0],
+                3 * size,
+                "logs/a users/a web/a",
+                None,
+                (3, 4 * 3),
+            ),
+            (&logs[..0], size, "logs/a", Some("users"), (1, 4 * 3)),
             // The name of a container leaves it out.
             (
                 &logs[..],
                 1_000,
-                "users/d web/d users/c web/c users/b web/b users/a",
+                "users/a web/a users/b web/b users/c web/c users/d",
                 None,
+                (3, 2 * 3),
             ),
         ] {
             let setup = make_setup(7, 4_096, max_bytes, soon, None, false);
@@ -2787,8 +2851,126 @@ mod tests {
             assert_eq!(scan.read_log.join(" ").replace("/1.csv", ""), read);
             assert!(scan.bytes_read <= max_bytes, "{scan:?}");
             assert!(known.unknown(&scan.warnings).is_empty(), "{scan:?}");
-            let place = ScanPlaces::read(scan.next_state.as_ref()).scan;
-            assert_eq!(place.as_deref(), next, "{scan:?}");
+            let places = ScanPlaces::read(scan.next_state.as_ref());
+            assert_eq!(places.scan.as_deref(), next, "{scan:?}");
+            let got_around = places.part.map(|part| (part.passed, part.all));
+            assert_eq!(got_around, Some(part), "{scan:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_patterns_of_a_bucket_take_turns_over_its_scans() -> TestResult {
+        const PEOPLE: &str = "email,plan\nann@acme.org,free\nbob@acme.org,pro\n";
+        let known = ou_testkit::ScanWarnings::read()?;
+        let soon = Utc::now() + Duration::minutes(5);
+        // A folder for each customer, with more files than their turns read.
+        let names = ["ann", "bob", "cyd", "dan", "eve"];
+        let keys: Vec<String> = names
+            .iter()
+            .flat_map(|name| (16..=19).map(move |number| format!("{name}/{number}.csv")))
+            .collect();
+        let files_of = |left_out: &str| -> Vec<(&str, &str, Result<&str, &str>)> {
+            let keys = keys.iter().filter(|key| !key.starts_with(left_out));
+            keys.map(|key| (key.as_str(), "1", Ok(PEOPLE))).collect()
+        };
+        let all = bucket(&files_of("no one"), &[], None);
+        let without_cyd = bucket(&files_of("cyd"), &[], None);
+        let size = PEOPLE.len() as u64;
+        // The number of objects ends the scans, and then their bytes.
+        for (max_objects, max_bytes) in [(2, 100_000), (100, 2 * size)] {
+            let setup = make_setup(max_objects, 4_096, max_bytes, soon, None, false);
+            let mut state = None;
+            for (bucket, read, next, part) in [
+                (&all, "ann/19 bob/19", "cyd/*.csv", (2, 5)),
+                (&all, "cyd/19 dan/19", "eve/*.csv", (2, 5)),
+                (&all, "eve/19 ann/18", "bob/*.csv", (2, 5)),
+                (&all, "bob/18 cyd/18", "dan/*.csv", (2, 5)),
+                (&all, "dan/18 eve/18", "ann/*.csv", (2, 5)),
+                (&all, "ann/17 bob/17", "cyd/*.csv", (2, 5)),
+                // The one whose turn it is is gone.
+                (&without_cyd, "dan/17 eve/17", "ann/*.csv", (2, 4)),
+            ] {
+                let scan = sample_object_store(bucket, &[], state.as_ref(), &setup).await;
+                assert_eq!(scan.read_log.join(" ").replace(".csv", ""), read);
+                assert!(!scan.is_complete);
+                assert!(known.unknown(&scan.warnings).is_empty(), "{scan:?}");
+                let places = ScanPlaces::read(scan.next_state.as_ref());
+                assert_eq!(places.scan.as_deref(), Some(next), "{read}");
+                let got_around = places.part.map(|part| (part.passed, part.all));
+                assert_eq!(got_around, Some(part), "{read}");
+                state = scan.next_state;
+            }
+
+            // A scan that cannot list them, or has no time to read any, is no part of a round.
+            let closed = FakeObjectReader {
+                pages: vec![Err("AccessDenied".to_string())],
+                ..bucket(&[], &[], None)
+            };
+            let slow = FakeObjectReader {
+                list_delay_ms: 60,
+                ..bucket(&files_of("no one"), &[], None)
+            };
+            let at_once = Utc::now() + Duration::milliseconds(30);
+            let late = make_setup(max_objects, 4_096, max_bytes, at_once, None, false);
+            for (bucket, setup) in [(&closed, &setup), (&slow, &late)] {
+                let scan = sample_object_store(bucket, &[], state.as_ref(), setup).await;
+                let places = ScanPlaces::read(scan.next_state.as_ref());
+                assert_eq!(places, ScanPlaces::read(state.as_ref()).unmoved());
+            }
+        }
+
+        // One that comes to every pattern leaves no place, whatever it leaves of each, and those
+        // that hold nothing new are not said to be left.
+        let setup = make_setup(5, 4_096, 100_000, soon, None, false);
+        let first = sample_object_store(&all, &[], None, &setup).await;
+        let (single, one_more) = (
+            ["ann/19.csv", "bob/19.csv"],
+            ["ann/19.csv", "bob/19.csv", "a.csv"],
+        );
+        let file = |key: &'static str| (key, "1", Ok(PEOPLE));
+        let setup = make_setup(1, 4_096, 100_000, soon, None, false);
+        let small = bucket(&single.map(file), &[], None);
+        let second = sample_object_store(&small, &[], first.next_state.as_ref(), &setup).await;
+        let small = bucket(&one_more.map(file), &[], None);
+        let third = sample_object_store(&small, &[], second.next_state.as_ref(), &setup).await;
+        for (scan, read) in [(&first, 5), (&second, 0), (&third, 1)] {
+            assert_eq!((scan.objects_read, scan.is_complete), (read, true));
+            assert_eq!(scan.warnings, Vec::<String>::new());
+            let places = ScanPlaces::read(scan.next_state.as_ref());
+            assert_eq!(places, ScanPlaces::default());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_container_of_an_account_goes_on_where_its_last_scan_stopped() -> TestResult {
+        const PEOPLE: &str = "email,plan\nann@acme.org,free\nbob@acme.org,pro\n";
+        let soon = Utc::now() + Duration::minutes(5);
+        let setup = make_setup(2, 4_096, 100_000, soon, None, false);
+        let names = ["big", "small"].map(ToString::to_string);
+        let of = |container: &str| -> Result<Box<dyn ObjectStoreReader>, String> {
+            let keys = ["a/1.csv", "b/1.csv", "c/1.csv"];
+            let files = keys.map(|key| (key, "1", Ok(PEOPLE)));
+            let holds = if container == "big" { 3 } else { 1 };
+            Ok(Box::new(bucket(&files[..holds], &[], None)))
+        };
+        let mut state = None;
+        for (read, next, part) in [
+            ("big/a small/a", Some("big/b/1.csv"), Some((2, 3 * 2))),
+            ("big/b big/c", None, None),
+            ("", None, None),
+        ] {
+            let scan = sample_storage_account(&names, &[], state.as_ref(), &setup, of).await?;
+            assert_eq!(scan.read_log.join(" ").replace("/1.csv", ""), read);
+            let state_now = scan.next_state.as_ref();
+            let account = ScanPlaces::read(state_now);
+            assert_eq!(account.scan, None, "every container had its turn");
+            let got_around = account.part.map(|part| (part.passed, part.all));
+            assert_eq!(got_around, part, "{read}");
+            let big = state_now.and_then(|state| state["containers"]["big"].as_object());
+            assert_eq!(ScanPlaces::read(big).scan.as_deref(), next, "{read}");
+            state = scan.next_state;
         }
         Ok(())
     }
