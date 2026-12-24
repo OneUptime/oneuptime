@@ -14,6 +14,7 @@ mod cloud_audit_security_events_pg_ch;
 mod custom_domain_readiness;
 mod dashboard_header_and_home_parity;
 mod data_security_fix_verification_live;
+mod data_security_store_changes_pg_ch;
 mod data_security_telemetry_pg_ch;
 mod data_source_access;
 mod detection_rule_draft_retrohunt_pg_ch;

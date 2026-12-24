@@ -1,4 +1,4 @@
-//! The typed catalog of Node's 351 Community Edition worker jobs, and the
+//! The typed catalog of the 353 Community Edition worker jobs, and the
 //! registry of the Rust executors that run them.
 //!
 //! The catalog names every job of `packages/App/FeatureSet/Workers/Jobs/**`
@@ -34,7 +34,7 @@ use std::sync::{Arc, OnceLock};
 mod catalog_data;
 
 /// Exact count of core OneUptime worker jobs.
-pub const CORE_JOB_COUNT: usize = 351;
+pub const CORE_JOB_COUNT: usize = 353;
 
 /// Exact count of scheduled Enterprise-owned job names (`ENTERPRISE_OWNED_JOB_NAMES`).
 pub const ENTERPRISE_SCHEDULED_JOB_COUNT: usize = 19;
@@ -331,7 +331,7 @@ pub const INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS: [&str; 9] = [
     "IncidentEpisodeStateTimeline:SendNotificationToSubscribers",
 ];
 
-/// Returns all **351** core OneUptime worker job descriptors.
+/// Returns all **353** core OneUptime worker job descriptors.
 pub fn core_job_catalog() -> &'static [JobSpec] {
     static CATALOG: OnceLock<Vec<JobSpec>> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -348,7 +348,7 @@ pub fn core_job_catalog() -> &'static [JobSpec] {
     })
 }
 
-/// Returns all core jobs in the Community catalog (`351` jobs). Enterprise jobs
+/// Returns all core jobs in the Community catalog (`353` jobs). Enterprise jobs
 /// are owned by `ee/Rust/ou-ee` and attached via
 /// [`DomainExecutorRegistry::register_extra_jobs`].
 pub fn all_jobs(_ee_enabled: bool) -> Vec<&'static JobSpec> {
@@ -636,6 +636,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DataSecurity:ProposeTelemetryFixes",
     "DataSecurity:ReadConnection",
     "DataSecurity:ReadDueConnections",
+    "DataSecurity:RecordProjectStoreChanges",
+    "DataSecurity:RecordStoreChanges",
     "DataSecurity:ScanDueStores",
     "DataSecurity:ScanProjectTelemetry",
     "DataSecurity:ScanStore",
@@ -968,7 +970,7 @@ impl WorkerJobHandler for CommunityEnterprisePlaceholderHandler {
 /// Summary returned by [`register_catalog`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogRegistrationSummary {
-    /// Total catalog specs registered (`351` core or `351 + 21 = 372` with EE,
+    /// Total catalog specs registered (`353` core or `353 + 21 = 374` with EE,
     /// less the [`Self::unported`] ones).
     pub catalog_jobs_registered: usize,
     /// Number of recurring cron jobs actively scheduled on this process.
@@ -1068,7 +1070,7 @@ pub(crate) fn partly_ported_words(partly: &[&'static NotPortedJob]) -> String {
     )
 }
 
-/// Registers the OneUptime worker job catalog (351 core + 21 EE when `ee_enabled`,
+/// Registers the OneUptime worker job catalog (353 core + 21 EE when `ee_enabled`,
 /// or 19 Community placeholders when `!ee_enabled`) into `dictionary`, but for
 /// the jobs this server does not run ([`DomainExecutorRegistry::runs`]): those
 /// are listed in the summary's `unported`, neither scheduled nor taken.
