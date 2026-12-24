@@ -1,6 +1,8 @@
 //! Account, context, status, doctor, log streaming, and shell completion commands.
 
 use super::*;
+#[cfg(unix)]
+use tokio::signal::unix::{signal, SignalKind};
 
 /// The instance `oneuptime login` offers when it asks for one (`DEFAULT_INSTANCE_URL`).
 pub const DEFAULT_INSTANCE_URL: &str = "https://oneuptime.com";
@@ -767,114 +769,138 @@ pub(super) fn doctor_status_label(status: &str, use_color: bool) -> String {
     format!("[{}]", crate::error::chalk_foreground(open, &label))
 }
 
+/// `oneuptime logs`: the newest lines, or, with `--follow`, each new line as it arrives until
+/// Ctrl-C or SIGTERM. Those end a follow at once, whatever it waits for: a request on its way
+/// is given up.
 pub(super) async fn cmd_logs(
     args: LogsArgs,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    // In Node's order: the credentials, `--since`, `--interval`, then `--severity`.
-    let creds = runtime
-        .config
-        .resolve_credentials(cred_flags, &runtime.env)
-        .map_err(CliError::new)?;
-    let since_dt = parse_since(&args.since, Utc::now())?;
-    let interval_sec = follow_interval_seconds(&args.interval)?;
-    let severity_text = match args.severity.as_deref() {
-        Some(raw) => Some(normalize_log_severity(raw)?),
-        None => None,
-    };
-    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
-
-    // `resolveServiceFilter`: an ID as it is, else the service of that name, in any case.
-    let service = match args.service.as_deref() {
-        None => None,
-        Some(svc) if uuid::Uuid::parse_str(svc.trim()).is_ok() => {
-            Some((svc.trim().to_string(), svc.trim().to_string()))
+    if args.follow {
+        let mut kept = Vec::new();
+        tokio::select! {
+            biased;
+            () = asked_to_stop(runtime.follow_stop.clone()) => {}
+            ended = follow_logs(&args, cred_flags, display, runtime, &mut kept) => ended?,
         }
-        Some(svc_name) => {
-            let trimmed = ou_config::js::trim(svc_name);
-            let resp = client
-                .list(
-                    "/service",
-                    json!({}),
-                    json!({ "_id": true, "name": true }),
-                    0,
-                    200,
-                    json!({}),
-                )
-                .await?;
-            let rows = resp
-                .body
-                .get("data")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let exact = rows
-                .iter()
-                .find(|row| {
-                    read_string_field(row, "name").to_lowercase() == trimmed.to_lowercase()
-                })
-                .ok_or_else(|| {
-                    CliError::new(format!(
-                        "Service \"{svc_name}\" not found. Run `oneuptime service list` to see available services."
-                    ))
-                })?;
-            let name = read_string_field(exact, "name");
-            Some((
-                read_string_field(exact, "_id"),
-                if name.is_empty() {
-                    trimmed.to_string()
-                } else {
-                    name
-                },
-            ))
-        }
-    };
-    let primary_entity_id = service.as_ref().map(|(id, _)| id.clone());
-    let service_names: BTreeMap<String, String> = service.into_iter().collect();
+        return Ok((kept.join("\n"), CliExitCode::Success));
+    }
 
-    let mut query = Map::new();
-    query.insert(
-        "time".to_string(),
-        json!({ "_type": "GreaterThanOrEqual", "value": since_dt.to_rfc3339() }),
-    );
-    if let Some(ref eid) = primary_entity_id {
-        query.insert("primaryEntityId".to_string(), Value::String(eid.clone()));
+    let search = LogSearch::read(&args, cred_flags, runtime).await?;
+    let (rows, _) = search.newest_since(search.since).await?;
+    if display.format == OutputFormat::Json || display.format == OutputFormat::Yaml {
+        return Ok((
+            format_value(&JsValue::Array(rows), display),
+            CliExitCode::Success,
+        ));
     }
-    if let Some(sev) = severity_text {
-        query.insert("severityText".to_string(), Value::String(sev.to_string()));
+
+    if rows.is_empty() {
+        return Ok((
+            crate::color::info("No logs found matching the filter.", display.use_color),
+            CliExitCode::Success,
+        ));
     }
-    if let Some(ref search) = args.search {
+
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|row| format_log_line(&row.to_value(), &search.service_names, display.use_color))
+        .collect();
+    Ok((lines.join("\n"), CliExitCode::Success))
+}
+
+/// What `oneuptime logs` reads, as its flags say.
+struct LogSearch {
+    client: ApiClient,
+    since: DateTime<Utc>,
+    /// `--interval`: the shortest wait between two polls of a follow.
+    interval_seconds: f64,
+    limit: u64,
+    /// The filter, but for the time.
+    query: Map<String, Value>,
+    /// The name of the service that `--service` names, by its ID.
+    service_names: BTreeMap<String, String>,
+}
+
+impl LogSearch {
+    async fn read(
+        args: &LogsArgs,
+        cred_flags: &CredentialFlags,
+        runtime: &CliRuntime,
+    ) -> Result<Self, CliError> {
+        // In Node's order: the credentials, `--since`, `--interval`, then `--severity`.
+        let creds = runtime
+            .config
+            .resolve_credentials(cred_flags, &runtime.env)
+            .map_err(CliError::new)?;
+        let since = parse_since(&args.since, Utc::now())?;
+        let interval_seconds = follow_interval_seconds(&args.interval)?;
+        let severity_text = match args.severity.as_deref() {
+            Some(raw) => Some(normalize_log_severity(raw)?),
+            None => None,
+        };
+        let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
+        let service = match args.service.as_deref() {
+            Some(service) => Some(find_log_service(&client, service).await?),
+            None => None,
+        };
+
+        let mut query = Map::new();
+        if let Some((id, _)) = &service {
+            query.insert("primaryEntityId".to_string(), Value::String(id.clone()));
+        }
+        if let Some(sev) = severity_text {
+            query.insert("severityText".to_string(), Value::String(sev.to_string()));
+        }
+        if let Some(ref search) = args.search {
+            query.insert(
+                "body".to_string(),
+                json!({ "_type": "Search", "value": search }),
+            );
+        }
+        Ok(Self {
+            client,
+            since,
+            interval_seconds,
+            limit: args.limit,
+            query,
+            service_names: service.into_iter().collect(),
+        })
+    }
+
+    /// The newest lines since `since`, the oldest of them first, each row's keys in the order
+    /// the server sent them, and the server's time of the answer.
+    async fn newest_since(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<(Vec<JsValue>, Option<DateTime<Utc>>), CliError> {
+        let mut query = self.query.clone();
         query.insert(
-            "body".to_string(),
-            json!({ "_type": "Search", "value": search }),
+            "time".to_string(),
+            json!({ "_type": "GreaterThanOrEqual", "value": since.to_rfc3339() }),
         );
-    }
-
-    let select = json!({
-        "time": true,
-        "timeUnixNano": true,
-        "severityText": true,
-        "primaryEntityId": true,
-        "body": true,
-        "traceId": true,
-        "spanId": true,
-    });
-
-    if !args.follow {
-        let resp = client
+        let select = json!({
+            "time": true,
+            "timeUnixNano": true,
+            "severityText": true,
+            "primaryEntityId": true,
+            "body": true,
+            "traceId": true,
+            "spanId": true,
+        });
+        let resp = self
+            .client
             .list(
                 "/logs",
                 Value::Object(query),
                 select,
                 0,
-                args.limit,
+                self.limit,
                 json!({ "time": "DESC" }),
             )
             .await?;
-
-        // Oldest first, each row's keys in the order the server sent them.
         let mut rows = resp
             .answer
             .get("data")
@@ -882,68 +908,73 @@ pub(super) async fn cmd_logs(
             .cloned()
             .unwrap_or_default();
         rows.reverse();
-
-        if display.format == OutputFormat::Json || display.format == OutputFormat::Yaml {
-            return Ok((
-                format_value(&JsValue::Array(rows), display),
-                CliExitCode::Success,
-            ));
-        }
-
-        if rows.is_empty() {
-            return Ok((
-                crate::color::info("No logs found matching the filter.", display.use_color),
-                CliExitCode::Success,
-            ));
-        }
-
-        let lines: Vec<String> = rows
-            .iter()
-            .map(|row| format_log_line(&row.to_value(), &service_names, display.use_color))
-            .collect();
-        return Ok((lines.join("\n"), CliExitCode::Success));
+        Ok((rows, parse_server_date(resp.server_date.as_deref())))
     }
+}
 
-    // Streaming `--follow` loop with bounded FIFO deduplication, server-clock cursor
-    // advancement (30s overlap), idle backoff, HTTP 429 Retry-After handling, and
-    // clean Ctrl-C / SIGTERM exit.
-    let mut wait_seconds = interval_sec;
-    let mut cursor = since_dt;
+/// `resolveServiceFilter`: the ID and the name of the service `--service` names: an ID as it
+/// is, else the service of that name, in any case.
+async fn find_log_service(client: &ApiClient, service: &str) -> Result<(String, String), CliError> {
+    if uuid::Uuid::parse_str(service.trim()).is_ok() {
+        return Ok((service.trim().to_string(), service.trim().to_string()));
+    }
+    let trimmed = ou_config::js::trim(service);
+    let resp = client
+        .list(
+            "/service",
+            json!({}),
+            json!({ "_id": true, "name": true }),
+            0,
+            200,
+            json!({}),
+        )
+        .await?;
+    let rows = resp
+        .body
+        .get("data")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let exact = rows
+        .iter()
+        .find(|row| read_string_field(row, "name").to_lowercase() == trimmed.to_lowercase())
+        .ok_or_else(|| {
+            CliError::new(format!(
+                "Service \"{service}\" not found. Run `oneuptime service list` to see available services."
+            ))
+        })?;
+    let name = read_string_field(exact, "name");
+    Ok((
+        read_string_field(exact, "_id"),
+        if name.is_empty() {
+            trimmed.to_string()
+        } else {
+            name
+        },
+    ))
+}
+
+/// Prints each new line as it arrives, until a request fails or whatever reads the lines has
+/// gone: a line once ([`LogFollowDeduper`]), from the server's time of the last answer less an
+/// overlap, waiting longer while nothing new comes and as long as a 429 asks for. `kept` gets
+/// the lines that the runtime does not stream.
+async fn follow_logs(
+    args: &LogsArgs,
+    cred_flags: &CredentialFlags,
+    display: DisplayOptions,
+    runtime: &CliRuntime,
+    kept: &mut Vec<String>,
+) -> Result<(), CliError> {
+    let search = LogSearch::read(args, cred_flags, runtime).await?;
+    let mut wait_seconds = search.interval_seconds;
+    let mut cursor = search.since;
     let mut deduper = LogFollowDeduper::new(FOLLOW_SEEN_LIMIT);
-    let mut collected: Vec<String> = Vec::new();
-    let mut stop_rx = runtime.follow_stop.clone();
     let mut polls_done = 0usize;
 
     loop {
-        if stop_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-            break;
-        }
-        let mut poll_query = query.clone();
-        poll_query.insert(
-            "time".to_string(),
-            json!({ "_type": "GreaterThanOrEqual", "value": cursor.to_rfc3339() }),
-        );
         polls_done += 1;
-        match client
-            .list(
-                "/logs",
-                Value::Object(poll_query),
-                select.clone(),
-                0,
-                args.limit,
-                json!({ "time": "DESC" }),
-            )
-            .await
-        {
-            Ok(resp) => {
-                let mut rows = resp
-                    .answer
-                    .get("data")
-                    .and_then(JsValue::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                rows.reverse();
-
+        match search.newest_since(cursor).await {
+            Ok((rows, answered_at)) => {
                 let mut printed = 0usize;
                 let mut newest_line_time = None;
                 for row in &rows {
@@ -956,22 +987,22 @@ pub(super) async fn cmd_logs(
                             newest_line_time = Some(ts);
                         }
                     }
-                    let formatted = format_follow_log_row(row, &service_names, display);
+                    let formatted = format_follow_log_row(row, &search.service_names, display);
                     runtime.live_stdout.print(&formatted);
                     if !runtime.live_stdout.is_streaming() {
-                        collected.push(formatted);
+                        kept.push(formatted);
                     }
                     printed += 1;
                 }
 
-                let answered_at = parse_server_date(resp.server_date.as_deref());
                 cursor = next_follow_cursor(cursor, newest_line_time, answered_at);
-                wait_seconds = next_follow_interval_seconds(wait_seconds, interval_sec, printed);
+                wait_seconds =
+                    next_follow_interval_seconds(wait_seconds, search.interval_seconds, printed);
             }
             Err(err) if err.resolved_status() == Some(429) => {
                 let retry_wait = parse_retry_after_seconds(err.retry_after.as_deref(), Utc::now())
                     .unwrap_or(FOLLOW_MAX_IDLE_INTERVAL_SECONDS);
-                wait_seconds = interval_sec.max(retry_wait as f64);
+                wait_seconds = search.interval_seconds.max(retry_wait as f64);
             }
             Err(err) => return Err(err),
         }
@@ -981,22 +1012,44 @@ pub(super) async fn cmd_logs(
                 .follow_max_polls
                 .is_some_and(|max_polls| polls_done >= max_polls)
         {
-            break;
+            return Ok(());
         }
 
         // `Math.round(waitSeconds * 1000)` milliseconds, of the runtime's unit of a second.
-        let sleep_dur = runtime
+        let pause = runtime
             .retry_wait_unit
             .mul_f64(((wait_seconds * 1000.0).round() / 1000.0).min(f64::from(u32::MAX)));
-        if wait_for_follow_interval_or_stop(sleep_dur, &mut stop_rx).await {
-            break;
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// Waits for Ctrl-C or SIGTERM, or for `stand_in`, which takes their place in a test. From the
+/// first time this is polled neither ends the program by itself any more.
+async fn asked_to_stop(stand_in: Option<tokio::sync::watch::Receiver<bool>>) {
+    if let Some(mut stop) = stand_in {
+        let _ = stop.wait_for(|stop| *stop).await;
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let [interrupt, terminate] =
+            [SignalKind::interrupt(), SignalKind::terminate()].map(|kind| async move {
+                match signal(kind) {
+                    Ok(mut signal) => {
+                        signal.recv().await;
+                    }
+                    // Not listened for, it ends the program by itself.
+                    Err(_) => std::future::pending().await,
+                }
+            });
+        tokio::select! {
+            () = interrupt => {}
+            () = terminate => {}
         }
     }
-
-    if runtime.live_stdout.is_streaming() {
-        Ok((String::new(), CliExitCode::Success))
-    } else {
-        Ok((collected.join("\n"), CliExitCode::Success))
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 
@@ -1065,47 +1118,6 @@ pub(super) fn format_follow_log_row(
     match display.format {
         OutputFormat::Json => row.to_string(),
         _ => format_log_line(&row.to_value(), service_names, display.use_color),
-    }
-}
-
-/// Sleeps for `duration` or returns `true` immediately when stopped by Ctrl-C /
-/// SIGTERM / test stop channel.
-pub(super) async fn wait_for_follow_interval_or_stop(
-    duration: Duration,
-    stop_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
-) -> bool {
-    if let Some(rx) = stop_rx.as_mut() {
-        if *rx.borrow() {
-            return true;
-        }
-        tokio::select! {
-            _ = tokio::time::sleep(duration) => *rx.borrow(),
-            changed = rx.changed() => changed.is_err() || *rx.borrow(),
-        }
-    } else {
-        #[cfg(unix)]
-        {
-            let mut sigterm =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-            tokio::select! {
-                _ = tokio::time::sleep(duration) => false,
-                _ = tokio::signal::ctrl_c() => true,
-                _ = async {
-                    if let Some(ref mut sig) = sigterm {
-                        let _ = sig.recv().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => true,
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            tokio::select! {
-                _ = tokio::time::sleep(duration) => false,
-                _ = tokio::signal::ctrl_c() => true,
-            }
-        }
     }
 }
 
