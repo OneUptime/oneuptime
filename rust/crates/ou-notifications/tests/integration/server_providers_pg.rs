@@ -1,22 +1,18 @@
-//! The providers the installation itself sends SMS and places calls through, as the admin
-//! dashboard saves them and Node read them (#17193): under each provider's name, for each channel
-//! or for one that both use. The app and the workers read them each in their own way.
+//! What the installation itself sends SMS and places calls through, as the admin dashboard saves it
+//! and its environment sets it, for each of the two on its own (#17193, #17416, #17458). The app
+//! and the workers read it each in their own way.
 
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_notifications::email_store::GLOBAL_CONFIG_ID;
-use ou_notifications::telephony_config::{
-    load_server_telephony_config_via_service, load_server_telephony_config_with_pool,
-    ServerTelephonyConfig,
-};
-use ou_notifications::voice_sms::OutgoingMessage;
-use ou_notifications::TelephonyProviderKind;
+use ou_notifications::saved_telephony::save_server_telephony;
+use ou_notifications::telephony_config::ServerTelephonyConfig;
+use ou_notifications::voice_sms::{OutgoingMessage, Sender};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use uuid::Uuid;
 
 use crate::support::{Answer, FakeServer, TestResult};
 use crate::telephony_support::{dispatcher_asking, PUBLIC_URL};
@@ -27,53 +23,28 @@ const OLD_GATEWAY: &str = "https://gateway.example.com/hook";
 /// What an admin saved for the SMS, or for the calls: the provider, its settings and its secrets.
 type Saved = (Option<&'static str>, Value, Value);
 
-async fn save(
-    pool: &PgPool,
-    sms: &Saved,
-    calls: &Saved,
-    old_gateway: Option<&str>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let settings = |saved: &Saved| (!saved.1.is_null()).then(|| saved.1.clone());
-    let secrets = |saved: &Saved| (!saved.2.is_null()).then(|| saved.2.to_string());
-    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
-        .execute(pool)
-        .await?;
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig" (
-               "_id", "smsProvider", "smsProviderConfig", "smsProviderSecrets",
-               "callProvider", "callProviderConfig", "callProviderSecrets",
-               "callAndSmsProvider", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret",
-               "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW(), 1)"#,
-    )
-    .bind(Uuid::try_parse(GLOBAL_CONFIG_ID)?)
-    .bind(sms.0)
-    .bind(settings(sms))
-    .bind(secrets(sms))
-    .bind(calls.0)
-    .bind(settings(calls))
-    .bind(secrets(calls))
-    .bind(old_gateway.map_or("Twilio", |_| "Gateway"))
-    .bind(old_gateway)
-    .bind(old_gateway.map(|_| "the secret of the gateway"))
-    .execute(pool)
-    .await?;
-    Ok(())
+/// The columns of `sms` and `calls`.
+fn columns(sms: Saved, calls: Saved) -> Value {
+    json!({
+        "smsProvider": sms.0, "smsProviderConfig": sms.1, "smsProviderSecrets": sms.2,
+        "callProvider": calls.0, "callProviderConfig": calls.1, "callProviderSecrets": calls.2,
+    })
 }
 
 /// The settings as the app reads them, and as the workers do.
 async fn read_both_ways(
     pool: &PgPool,
-    environment: &(dyn Fn(&str) -> Option<String> + Sync),
-) -> [ServerTelephonyConfig; 2] {
+    environment: &[(&str, &str)],
+) -> Result<[ServerTelephonyConfig; 2], Box<dyn std::error::Error>> {
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     );
-    [
-        load_server_telephony_config_via_service(&service, environment).await,
-        load_server_telephony_config_with_pool(pool, environment, |secret| secret).await,
-    ]
+    let environment = EnvSource::from_pairs(environment.iter().copied());
+    Ok([
+        ServerTelephonyConfig::read_through(&service, &environment).await?,
+        ServerTelephonyConfig::read(pool, &environment).await?,
+    ])
 }
 
 /// The account an SMS or a call goes out on: what its provider is signed in to with, or why there
@@ -82,12 +53,11 @@ async fn account_of(
     settings: &ServerTelephonyConfig,
     is_call: bool,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let provider = if is_call {
-        &settings.call_alt_provider
-    } else {
-        &settings.sms_alt_provider
+    let provider = match settings.sender(TO, is_call, None) {
+        Ok(Sender::Other(provider)) => provider,
+        Ok(Sender::Twilio(_)) => return Ok("Twilio".to_owned()),
+        Err(why) => return Ok(why),
     };
-    let provider = provider.clone().ok_or("no provider")?;
     let server = FakeServer::start(vec![Answer::json(200, &json!({ "id": "message-1" }))]).await?;
     let message = provider.for_message(OutgoingMessage {
         is_call,
@@ -95,13 +65,10 @@ async fn account_of(
         log: Some(("log-1".to_owned(), "token-1")),
         ..OutgoingMessage::default()
     });
-    let sent = dispatcher_asking(&server.base)?
+    dispatcher_asking(&server.base)?
         .dispatch(&message, TO, "Disk full", is_call)
-        .await;
-    Ok(match sent {
-        Ok(_) => server.request(0)?.header("authorization").to_owned(),
-        Err(refused) => refused.to_string(),
-    })
+        .await?;
+    Ok(server.request(0)?.header("authorization").to_owned())
 }
 
 #[tokio::test]
@@ -170,8 +137,8 @@ async fn each_channel_uses_what_was_saved_for_its_provider() -> TestResult {
             ["Telnyx: API Key is required.".to_owned(), as_plivo.clone()],
         ),
     ] {
-        save(&pool, &sms, &calls, None).await?;
-        for settings in read_both_ways(&pool, &|_| None).await {
+        save_server_telephony(&pool, &columns(sms, calls)).await?;
+        for settings in read_both_ways(&pool, &[]).await? {
             for (is_call, account) in [false, true].into_iter().zip(&expected) {
                 let used = account_of(&settings, is_call).await?;
                 assert_eq!(used, *account, "{name}, a call: {is_call}");
@@ -180,18 +147,20 @@ async fn each_channel_uses_what_was_saved_for_its_provider() -> TestResult {
     }
 
     // What the environment names comes first, for its channel alone.
-    let calls = (Some("Plivo"), plivo, plivo_key);
-    save(&pool, &(Some("Telnyx"), telnyx, telnyx_key), &calls, None).await?;
-    let environment = |name: &str| {
-        let value = match name {
-            "GLOBAL_SMS_PROVIDER" => "Telnyx",
-            "GLOBAL_SMS_PROVIDER_CONFIG_JSON" => r#"{"fromNumber":"+15550003333"}"#,
-            "GLOBAL_SMS_PROVIDER_SECRETS_JSON" => r#"{"apiKey":"key-of-the-environment"}"#,
-            _ => return None,
-        };
-        Some(value.to_owned())
-    };
-    for settings in read_both_ways(&pool, &environment).await {
+    let sms = (Some("Telnyx"), telnyx, telnyx_key);
+    save_server_telephony(&pool, &columns(sms, (Some("Plivo"), plivo, plivo_key))).await?;
+    let environment = [
+        ("GLOBAL_SMS_PROVIDER", "Telnyx"),
+        (
+            "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
+            r#"{"fromNumber":"+15550003333"}"#,
+        ),
+        (
+            "GLOBAL_SMS_PROVIDER_SECRETS_JSON",
+            r#"{"apiKey":"key-of-the-environment"}"#,
+        ),
+    ];
+    for settings in read_both_ways(&pool, &environment).await? {
         let sms = account_of(&settings, false).await?;
         assert_eq!(sms, "Bearer key-of-the-environment");
         assert_eq!(account_of(&settings, true).await?, as_plivo);
@@ -208,15 +177,386 @@ async fn a_gateway_set_up_for_both_before_is_still_used() -> TestResult {
     let nothing = (None, Value::Null, Value::Null);
     let chosen_again = (Some("Gateway"), json!({}), Value::Null);
     for channel in [nothing, chosen_again] {
-        save(&pool, &channel, &channel, Some(OLD_GATEWAY)).await?;
-        for settings in read_both_ways(&pool, &|_| None).await {
-            for provider in [&settings.sms_alt_provider, &settings.call_alt_provider] {
-                let provider = provider.as_ref().ok_or("no provider")?;
-                assert_eq!(provider.kind, TelephonyProviderKind::Gateway);
-                assert_eq!(provider.base_url, OLD_GATEWAY);
-                assert_eq!(provider.api_key, "the secret of the gateway");
+        let mut saved = columns(channel.clone(), channel);
+        saved["callAndSmsProvider"] = json!("Gateway");
+        saved["callAndSmsGatewayUrl"] = json!(OLD_GATEWAY);
+        saved["callAndSmsGatewaySecret"] = json!("the secret of the gateway");
+        save_server_telephony(&pool, &saved).await?;
+        for settings in read_both_ways(&pool, &[]).await? {
+            for is_call in [false, true] {
+                let gateway = settings.gateway_config(is_call).ok_or("no gateway")?;
+                assert_eq!(gateway.0, OLD_GATEWAY);
+                assert_eq!(gateway.1, "the secret of the gateway");
             }
         }
     }
     Ok(())
+}
+
+/// What an SMS to `to`, or a call, goes out through: an account and the number it sends from, or
+/// a provider and where it is asked, or why nothing sends it.
+fn goes_through(settings: &ServerTelephonyConfig, to: &str, is_call: bool) -> String {
+    match settings.sender(to, is_call, None) {
+        Ok(Sender::Twilio(twilio)) => {
+            format!("{} from {}", twilio.account.account_sid, twilio.from)
+        }
+        Ok(Sender::Other(other)) if other.base_url.is_empty() => format!("{:?}", other.kind),
+        Ok(Sender::Other(other)) => other.base_url.clone(),
+        Err(why) => why,
+    }
+}
+
+const NO_ACCOUNT_FOR_SMS: &str = "No Twilio account is set up to send SMS. The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner, a Project Admin or someone with Create Call and SMS can add this project's own in Project Settings > Notifications > Notification Channels.";
+const NO_ACCOUNT_FOR_CALLS: &str = "No Twilio account is set up to make phone calls. The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner, a Project Admin or someone with Create Call and SMS can add this project's own in Project Settings > Notifications > Notification Channels.";
+
+/// The server's own Twilio account, with these `numbers`.
+fn twilio(numbers: Value) -> Value {
+    let mut saved = json!({ "twilioAccountSID": "AC1", "twilioAuthToken": "token-1" });
+    if let (Some(saved), Value::Object(numbers)) = (saved.as_object_mut(), numbers) {
+        saved.extend(numbers);
+    }
+    saved
+}
+
+/// One installation: what is saved and what its environment sets, and what its SMS and its calls
+/// go out through then.
+struct Installation {
+    name: &'static str,
+    saved: Value,
+    environment: &'static [(&'static str, &'static str)],
+    sms: &'static str,
+    calls: &'static str,
+}
+
+async fn check(pool: &PgPool, installations: Vec<Installation>) -> TestResult {
+    for installation in installations {
+        let name = installation.name;
+        save_server_telephony(pool, &installation.saved).await?;
+        for settings in read_both_ways(pool, installation.environment).await? {
+            for (is_call, expected) in [(false, installation.sms), (true, installation.calls)] {
+                let through = goes_through(&settings, TO, is_call);
+                assert_eq!(through, expected, "{name}, a call: {is_call}");
+                // The Admin Dashboard says that it is set up exactly when it can send.
+                let problem = settings.set_up_problem(is_call);
+                let can_send = settings.sender(TO, is_call, None).is_ok();
+                assert_eq!(problem.is_none(), can_send, "{name}: {problem:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_account_sends_what_it_is_used_for_from_the_numbers_it_lists() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let installations = vec![
+        Installation {
+            name: "nothing saved",
+            saved: json!({}),
+            environment: &[],
+            sms: NO_ACCOUNT_FOR_SMS,
+            calls: NO_ACCOUNT_FOR_CALLS,
+        },
+        Installation {
+            name: "for both",
+            saved: twilio(json!({ "twilioPrimaryPhoneNumber": "+15550001111" })),
+            environment: &[],
+            sms: "AC1 from +15550001111",
+            calls: "AC1 from +15550001111",
+        },
+        Installation {
+            name: "for SMS only, which the dashboard asks no primary number for",
+            saved: twilio(json!({
+                "twilioUsedFor": "SMS only",
+                "twilioSmsPhoneNumbers": "+447700900123;\n+15550002222",
+            })),
+            environment: &[],
+            sms: "AC1 from +15550002222",
+            calls: NO_ACCOUNT_FOR_CALLS,
+        },
+        Installation {
+            name: "for SMS only, without a number to send them from",
+            saved: twilio(json!({
+                "twilioUsedFor": "SMS only",
+                "twilioPrimaryPhoneNumber": "+15550001111",
+            })),
+            environment: &[],
+            sms: NO_ACCOUNT_FOR_SMS,
+            calls: NO_ACCOUNT_FOR_CALLS,
+        },
+        Installation {
+            name: "for calls only",
+            saved: twilio(json!({
+                "twilioUsedFor": "Calls only",
+                "twilioPrimaryPhoneNumber": "+15550001111",
+            })),
+            environment: &[],
+            sms: NO_ACCOUNT_FOR_SMS,
+            calls: "AC1 from +15550001111",
+        },
+        Installation {
+            name: "of the environment, for SMS only",
+            saved: twilio(json!({ "twilioPrimaryPhoneNumber": "+15550001111" })),
+            environment: &[
+                ("GLOBAL_TWILIO_ACCOUNT_SID", "AC2"),
+                ("GLOBAL_TWILIO_AUTH_TOKEN", "token-2"),
+                ("GLOBAL_TWILIO_USED_FOR", "sms-only"),
+                ("GLOBAL_TWILIO_SMS_PHONE_NUMBERS", "+15550004444"),
+            ],
+            sms: "AC2 from +15550004444",
+            calls: NO_ACCOUNT_FOR_CALLS,
+        },
+        Installation {
+            name: "of the environment, for calls only",
+            saved: json!({}),
+            environment: &[
+                ("GLOBAL_TWILIO_ACCOUNT_SID", "AC2"),
+                ("GLOBAL_TWILIO_AUTH_TOKEN", "token-2"),
+                ("GLOBAL_TWILIO_USED_FOR", "calls-only"),
+                ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15550003333"),
+            ],
+            sms: NO_ACCOUNT_FOR_SMS,
+            calls: "AC2 from +15550003333",
+        },
+        Installation {
+            name: "of the environment, for both",
+            saved: json!({}),
+            environment: &[
+                ("GLOBAL_TWILIO_ACCOUNT_SID", "AC2"),
+                ("GLOBAL_TWILIO_AUTH_TOKEN", "token-2"),
+                ("GLOBAL_TWILIO_USED_FOR", "calls-and-sms"),
+                ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+447700900123"),
+                ("GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS", "+4915112345678; +15550005555"),
+            ],
+            sms: "AC2 from +15550005555",
+            calls: "AC2 from +15550005555",
+        },
+        Installation {
+            name: "of the environment, and something is wrong with it: not the saved one",
+            saved: twilio(json!({ "twilioPrimaryPhoneNumber": "+15550001111" })),
+            environment: &[
+                ("GLOBAL_TWILIO_ACCOUNT_SID", "AC2"),
+                ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15550003333"),
+            ],
+            sms: "The Twilio account set by environment variables cannot send: GLOBAL_TWILIO_AUTH_TOKEN is not set: Twilio refuses the account without its auth token.",
+            calls: "The Twilio account set by environment variables cannot send: GLOBAL_TWILIO_AUTH_TOKEN is not set: Twilio refuses the account without its auth token.",
+        },
+    ];
+    check(&pool, installations).await?;
+
+    // The number in the recipient's country, else the first; SMS from those listed for them.
+    let saved = twilio(json!({
+        "twilioPrimaryPhoneNumber": "+15550001111",
+        "twilioSecondaryPhoneNumbers": "+447700900123\n+4915112345678",
+        "twilioSmsPhoneNumbers": "+15550002222;+447700900999",
+    }));
+    save_server_telephony(&pool, &saved).await?;
+    for settings in read_both_ways(&pool, &[]).await? {
+        for (to, sms, call) in [
+            ("+447911123456", "+447700900999", "+447700900123"),
+            ("+4917612345678", "+15550002222", "+4915112345678"),
+            ("+33612345678", "+15550002222", "+15550001111"),
+        ] {
+            assert_eq!(
+                goes_through(&settings, to, false),
+                format!("AC1 from {sms}")
+            );
+            assert_eq!(
+                goes_through(&settings, to, true),
+                format!("AC1 from {call}")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_channel_goes_through_what_was_chosen_for_it() -> TestResult {
+    const ACCOUNT: &str = "AC1 from +15550001111";
+    const GATEWAY: &str = "https://new-gateway.example.com/hook";
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let account = || twilio(json!({ "twilioPrimaryPhoneNumber": "+15550001111" }));
+    let with = |more: Value| {
+        let mut saved = account();
+        if let (Some(saved), Value::Object(more)) = (saved.as_object_mut(), more) {
+            saved.extend(more);
+        }
+        saved
+    };
+    let telnyx_for_both = || {
+        with(json!({
+            "smsProvider": "Telnyx", "callProvider": "Telnyx",
+            "smsProviderConfig": {
+                "Telnyx": { "fromNumber": "+15550009999", "texmlApplicationId": "app-1" },
+            },
+            "smsProviderSecrets": { "Telnyx": { "apiKey": "key-1" } },
+        }))
+    };
+    let installations = vec![
+        Installation {
+            name: "Twilio, with a gateway that was used before",
+            saved: with(json!({
+                "callAndSmsProvider": "Twilio",
+                "callAndSmsGatewayUrl": OLD_GATEWAY, "callAndSmsGatewaySecret": "secret-1",
+            })),
+            environment: &[],
+            sms: ACCOUNT,
+            calls: ACCOUNT,
+        },
+        Installation {
+            name: "Twilio for each, chosen after a gateway for both",
+            saved: with(json!({
+                "smsProvider": "Twilio", "callProvider": "Twilio",
+                "callAndSmsProvider": "Gateway",
+                "callAndSmsGatewayUrl": OLD_GATEWAY, "callAndSmsGatewaySecret": "secret-1",
+            })),
+            environment: &[],
+            sms: ACCOUNT,
+            calls: ACCOUNT,
+        },
+        Installation {
+            name: "a gateway for SMS alone",
+            saved: with(json!({
+                "smsProvider": "Gateway", "callProvider": "Twilio",
+                "smsProviderConfig": { "Gateway": { "url": GATEWAY } },
+                "smsProviderSecrets": { "Gateway": { "secret": "secret-2" } },
+            })),
+            environment: &[],
+            sms: GATEWAY,
+            calls: ACCOUNT,
+        },
+        Installation {
+            name: "a gateway without its address",
+            saved: with(json!({ "smsProvider": "Gateway", "callProvider": "Gateway" })),
+            environment: &[],
+            sms: "Nothing is set up for SMS.",
+            calls: "Nothing is set up for phone calls.",
+        },
+        Installation {
+            name: "a provider whose key is missing",
+            saved: with(json!({
+                "smsProvider": "Telnyx",
+                "smsProviderConfig": { "Telnyx": { "fromNumber": "+15550009999" } },
+            })),
+            environment: &[],
+            sms: "Telnyx: API Key is required.",
+            calls: ACCOUNT,
+        },
+        Installation {
+            name: "the environment names a gateway for SMS",
+            saved: account(),
+            environment: &[
+                ("GLOBAL_SMS_PROVIDER", "gateway"),
+                (
+                    "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
+                    r#"{"url":"https://new-gateway.example.com/hook"}"#,
+                ),
+            ],
+            sms: GATEWAY,
+            calls: ACCOUNT,
+        },
+        Installation {
+            name: "the environment names a gateway for calls",
+            saved: account(),
+            environment: &[
+                ("GLOBAL_CALL_PROVIDER", "Gateway"),
+                (
+                    "GLOBAL_CALL_PROVIDER_CONFIG_JSON",
+                    r#"{"url":"https://new-gateway.example.com/hook"}"#,
+                ),
+            ],
+            sms: ACCOUNT,
+            calls: GATEWAY,
+        },
+        Installation {
+            name: "the environment names Twilio",
+            saved: telnyx_for_both(),
+            environment: &[
+                ("GLOBAL_SMS_PROVIDER", "twilio"),
+                ("GLOBAL_CALL_PROVIDER", "Twilio"),
+            ],
+            sms: ACCOUNT,
+            calls: ACCOUNT,
+        },
+        Installation {
+            name: "the environment names Twilio, and a gateway was used for both",
+            saved: with(json!({
+                "callAndSmsProvider": "Gateway",
+                "callAndSmsGatewayUrl": OLD_GATEWAY, "callAndSmsGatewaySecret": "secret-1",
+            })),
+            environment: &[("GLOBAL_SMS_PROVIDER", "twilio")],
+            sms: ACCOUNT,
+            calls: OLD_GATEWAY,
+        },
+        Installation {
+            name: "the environment names nobody OneUptime knows",
+            saved: telnyx_for_both(),
+            environment: &[("GLOBAL_CALL_PROVIDER", "telnix")],
+            sms: "Telnyx",
+            calls: r#"GLOBAL_CALL_PROVIDER is set to an unknown provider "telnix"."#,
+        },
+        Installation {
+            name: "the environment names one that makes no calls",
+            saved: telnyx_for_both(),
+            environment: &[("GLOBAL_CALL_PROVIDER", "aws-sns")],
+            sms: "Telnyx",
+            calls: "GLOBAL_CALL_PROVIDER is set to Amazon SNS, which does not support Call.",
+        },
+        Installation {
+            name: "settings in the environment that are no JSON",
+            saved: telnyx_for_both(),
+            environment: &[
+                ("GLOBAL_SMS_PROVIDER", "Telnyx"),
+                ("GLOBAL_SMS_PROVIDER_CONFIG_JSON", "{fromNumber"),
+                ("GLOBAL_CALL_PROVIDER", "Telnyx"),
+                ("GLOBAL_CALL_PROVIDER_SECRETS_JSON", "key-1"),
+            ],
+            sms: "GLOBAL_SMS_PROVIDER_CONFIG_JSON must be valid JSON.",
+            calls: "GLOBAL_CALL_PROVIDER_SECRETS_JSON is not valid JSON.",
+        },
+        Installation {
+            name: "settings in the environment that are JSON, and no object",
+            saved: json!({}),
+            environment: &[
+                ("GLOBAL_SMS_PROVIDER", "Telnyx"),
+                ("GLOBAL_SMS_PROVIDER_CONFIG_JSON", r#"["+15550009999"]"#),
+                ("GLOBAL_CALL_PROVIDER", "Telnyx"),
+                ("GLOBAL_CALL_PROVIDER_SECRETS_JSON", "7"),
+            ],
+            sms: "GLOBAL_SMS_PROVIDER_CONFIG_JSON must be a JSON object.",
+            calls: "GLOBAL_CALL_PROVIDER_SECRETS_JSON must be a JSON object.",
+        },
+        Installation {
+            name: "a key that is missing in the environment",
+            saved: telnyx_for_both(),
+            environment: &[
+                ("GLOBAL_SMS_PROVIDER", "Telnyx"),
+                (
+                    "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
+                    r#"{"fromNumber":"+15550003333"}"#,
+                ),
+            ],
+            sms: "GLOBAL_SMS_PROVIDER (Telnyx): Telnyx: API Key is required.",
+            calls: "Telnyx",
+        },
+        Installation {
+            name: "set in the environment only",
+            saved: json!({}),
+            environment: &[
+                ("GLOBAL_SMS_PROVIDER", "Telnyx"),
+                (
+                    "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
+                    r#"{"fromNumber":"+15550003333"}"#,
+                ),
+                ("GLOBAL_SMS_PROVIDER_SECRETS_JSON", r#"{"apiKey":"key-2"}"#),
+            ],
+            sms: "Telnyx",
+            calls: NO_ACCOUNT_FOR_CALLS,
+        },
+    ];
+    check(&pool, installations).await
 }

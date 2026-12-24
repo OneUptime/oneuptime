@@ -60,9 +60,6 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 pub use ou_notifications::telephony_config::count_sms_segments as sms_segment_count;
-use ou_notifications::telephony_config::{
-    load_server_telephony_config_with_pool, ServerTelephonyConfig,
-};
 use ou_notifications::voice_sms::{
     telephony_failure_reason, AlternativeTelephonyDispatcher, GatewayActionLinks, TelephonyError,
 };
@@ -525,7 +522,6 @@ pub struct ChannelDispatcher {
     previous_encryption_secret: Option<String>,
     billing_enabled: bool,
     costs: MessagingCostConfig,
-    global_twilio: Option<(String, String, String, String)>,
     alternative_dispatcher: AlternativeTelephonyDispatcher,
     expo_push_client: ExpoPushClient,
     vapid_public_key: Option<String>,
@@ -557,7 +553,6 @@ impl fmt::Debug for ChannelDispatcher {
             .field("has_cache", &self.cache.is_some())
             .field("billing_enabled", &self.billing_enabled)
             .field("costs", &self.costs)
-            .field("has_global_twilio", &self.global_twilio.is_some())
             .field("push_via_relay", &self.expo_push_client.is_relay())
             .field("enterprise_features", &self.enterprise_features)
             .finish_non_exhaustive()
@@ -592,25 +587,6 @@ impl ChannelDispatcher {
         let encryption_secret = env.encryption_secret_or_default();
         let previous_encryption_secret = env.previous_encryption_secret();
         let costs = MessagingCostConfig::from_settings(|key| env.get_non_empty(key));
-        let global_twilio = match (
-            env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID"),
-            env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN"),
-            env.get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER"),
-        ) {
-            (Some(sid), Some(token), Some(primary)) => {
-                let sms_from = env
-                    .get_non_empty("GLOBAL_TWILIO_SMS_PHONE_NUMBERS")
-                    .and_then(|raw| {
-                        raw.split(',')
-                            .map(str::trim)
-                            .find(|s| !s.is_empty())
-                            .map(str::to_owned)
-                    })
-                    .unwrap_or_else(|| primary.clone());
-                Some((sid, token, primary, sms_from))
-            }
-            _ => None,
-        };
         let expo_token = env.get_non_empty("EXPO_ACCESS_TOKEN");
         let relay_url_env = env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL");
         let expo_push_client =
@@ -640,7 +616,6 @@ impl ChannelDispatcher {
             previous_encryption_secret,
             billing_enabled,
             costs,
-            global_twilio,
             alternative_dispatcher: AlternativeTelephonyDispatcher::new()
                 .with_ssrf_policy(webhook_ssrf_policy.clone())
                 .with_smpp_receipts(smpp_receipts),
@@ -1263,95 +1238,57 @@ impl ChannelDispatcher {
         }
     }
 
-    /// Resolves a project's `ProjectCallSMSConfig` row (explicit ID or strict per-channel default
-    /// filtered by `usedFor`, `#14454` Finding 1). Never picks a non-default or incompatible-`usedFor`
-    /// provider — returns `None` so OneUptime falls back to the server-wide provider.
+    /// The project's configuration `named`, or its default for calls, or for SMS, whatever it is
+    /// used for: the default of that channel, else the one of both.
     async fn load_project_call_sms_config(
         &self,
         project_id: Uuid,
-        explicit_id: Option<Uuid>,
+        named: Option<Uuid>,
         is_call: bool,
-    ) -> Result<Option<(ProjectCallSmsConfigRecord, Option<String>)>, sqlx::Error> {
-        let default_col = if is_call {
+    ) -> Result<Option<ProjectCallSmsConfigRecord>, sqlx::Error> {
+        let of_channel = if is_call {
             "isProjectDefaultForCalls"
         } else {
             "isProjectDefaultForSms"
         };
-        let used_for_filter = if is_call {
-            "COALESCE(\"usedFor\", '') IN ('', 'Calls and SMS', 'Calls only', 'Calls', 'Both')"
-        } else {
-            "COALESCE(\"usedFor\", '') IN ('', 'Calls and SMS', 'SMS only', 'SMS', 'Both')"
-        };
-        let row = if let Some(cfg_id) = explicit_id {
-            let sql = format!(
-                r#"SELECT "_id", "projectId", "providerType", "twilioAccountSID", "twilioAuthToken",
-                          "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers", "twilioCallVoice",
-                          "providerConfig", "providerSecrets"
-                   FROM "ProjectCallSMSConfig"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                     AND {used_for_filter}
-                   LIMIT 1"#
-            );
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(cfg_id)
-                .bind(project_id)
-                .fetch_optional(&self.pool)
-                .await?
-        } else {
-            let sql = format!(
-                r#"SELECT "_id", "projectId", "providerType", "twilioAccountSID", "twilioAuthToken",
-                          "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers", "twilioCallVoice",
-                          "providerConfig", "providerSecrets"
-                   FROM "ProjectCallSMSConfig"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                     AND {used_for_filter}
-                     AND (COALESCE("{default_col}", FALSE) = TRUE
-                          OR COALESCE("isProjectDefault", FALSE) = TRUE)
-                   ORDER BY COALESCE("{default_col}", FALSE) DESC,
-                            COALESCE("isProjectDefault", FALSE) DESC,
-                            "createdAt" ASC
-                   LIMIT 1"#
-            );
-            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(project_id)
-                .fetch_optional(&self.pool)
-                .await?
-        };
+        let sql = format!(
+            r#"SELECT "_id", "projectId", "providerType", "usedFor", "twilioAccountSID",
+                      "twilioAuthToken", "twilioPrimaryPhoneNumber", "twilioSecondaryPhoneNumbers",
+                      "twilioSmsPhoneNumbers", "twilioCallVoice", "providerConfig",
+                      "providerSecrets"
+               FROM "ProjectCallSMSConfig"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND CASE WHEN $2::uuid IS NULL
+                          THEN "{of_channel}" IS TRUE OR "isProjectDefault" IS TRUE
+                          ELSE "_id" = $2 END
+               ORDER BY COALESCE("{of_channel}", FALSE) DESC, "createdAt" ASC
+               LIMIT 1"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(project_id)
+            .bind(named)
+            .fetch_optional(&self.pool)
+            .await?;
         let Some(row) = row else {
             return Ok(None);
         };
         let id: Uuid = row.try_get("_id")?;
-        let pid: Uuid = row.try_get("projectId")?;
-        let provider_type: Option<String> = row.try_get("providerType").ok().flatten();
-        let raw_sid: Option<String> = row.try_get("twilioAccountSID").ok().flatten();
-        let raw_tok: Option<String> = row.try_get("twilioAuthToken").ok().flatten();
-        let primary_phone: Option<String> = row.try_get("twilioPrimaryPhoneNumber").ok().flatten();
-        let sms_phones: Option<String> = row.try_get("twilioSmsPhoneNumbers").ok().flatten();
-        let call_voice: Option<String> = row.try_get("twilioCallVoice").ok().flatten();
-        let provider_config: Option<Value> = row.try_get("providerConfig").ok().flatten();
-        let raw_secrets: Option<String> = row.try_get("providerSecrets").ok().flatten();
-
-        let rec = ProjectCallSmsConfigRecord {
+        let project_id: Uuid = row.try_get("projectId")?;
+        let text = |column: &str| row.try_get::<Option<String>, _>(column);
+        Ok(Some(ProjectCallSmsConfigRecord {
             id: id.to_string(),
-            project_id: pid.to_string(),
-            provider_type,
-            twilio_account_sid: self.decrypt_secret(raw_sid),
-            twilio_auth_token: self.decrypt_secret(raw_tok),
-            twilio_primary_phone_number: primary_phone,
-            twilio_call_voice: call_voice,
-            provider_config,
-            provider_secrets: self.decrypt_secret(raw_secrets),
-        };
-        let sms_from = sms_phones
-            .as_deref()
-            .and_then(|raw| {
-                raw.split(',')
-                    .map(str::trim)
-                    .find(|s| !s.is_empty())
-                    .map(str::to_owned)
-            })
-            .or_else(|| rec.twilio_primary_phone_number.clone());
-        Ok(Some((rec, sms_from)))
+            project_id: project_id.to_string(),
+            provider_type: text("providerType")?,
+            used_for: text("usedFor")?,
+            twilio_account_sid: self.decrypt_secret(text("twilioAccountSID")?),
+            twilio_auth_token: self.decrypt_secret(text("twilioAuthToken")?),
+            twilio_primary_phone_number: text("twilioPrimaryPhoneNumber")?,
+            twilio_secondary_phone_numbers: text("twilioSecondaryPhoneNumbers")?,
+            twilio_sms_phone_numbers: text("twilioSmsPhoneNumbers")?,
+            twilio_call_voice: text("twilioCallVoice")?,
+            provider_config: row.try_get("providerConfig")?,
+            provider_secrets: self.decrypt_secret(text("providerSecrets")?),
+        }))
     }
 
     /// Whether the project's texts, or its calls, go out through an account of its own, which
@@ -1361,33 +1298,11 @@ impl ChannelDispatcher {
         project_id: Uuid,
         is_call: bool,
     ) -> Result<bool, sqlx::Error> {
-        let account = self
+        let own = self
             .load_project_call_sms_config(project_id, None, is_call)
             .await?;
-        Ok(account.is_some())
-    }
-
-    async fn load_server_telephony_config(&self) -> ServerTelephonyConfig {
-        let env = Arc::clone(&self.env);
-        let secret = self.encryption_secret.clone();
-        let prev = self.previous_encryption_secret.clone();
-        load_server_telephony_config_with_pool(
-            &self.pool,
-            &move |k| env.get_non_empty(k),
-            move |value| {
-                let raw = value?;
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    return None;
-                }
-                if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
-                    decrypt_with_rotation(trimmed, &secret, prev.as_deref()).ok()
-                } else {
-                    Some(trimmed.to_owned())
-                }
-            },
-        )
-        .await
+        let sender = own.map(|own| own.sender("", is_call));
+        Ok(matches!(sender, Some(Ok(Some(_)))))
     }
 
     async fn load_or_create_vapid_keys(

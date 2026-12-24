@@ -50,6 +50,8 @@ pub mod remediation_approval;
 pub mod rollup_category;
 pub mod router;
 pub mod rules;
+#[cfg(any(test, feature = "testkit"))]
+pub mod saved_telephony;
 pub mod secret_messages;
 pub mod sending_health;
 pub mod server_aws_identity;

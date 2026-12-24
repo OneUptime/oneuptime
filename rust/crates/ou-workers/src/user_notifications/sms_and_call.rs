@@ -9,35 +9,29 @@ use ou_notifications::email_log::{clip_text, redact_subscription_credentials};
 use super::*;
 use ou_notifications::project_messaging::{
     check_project_channel_gate_with_notice, deduct_project_messaging_balance, project_name,
-    CannotSend, ChannelGateOutcome, PaidMessagingChannel,
+    ChannelGateOutcome, PaidMessagingChannel,
 };
-use ou_notifications::router::alt_callbacks::{
-    project_call_sms_config_to_alternative_config, provider_kind_db_name,
-};
-use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
 use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED, MESSAGE_NOT_LOGGED};
 use ou_notifications::sending_health::{
     record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
     ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
 };
 use ou_notifications::telephony_config::ServerTelephonyConfig;
+use ou_notifications::twilio_numbers::PassedOver;
 use ou_notifications::voice_sms::{
-    AlternativeProviderConfig, MessageAbout, OutgoingMessage, TelephonyProviderKind, TwilioClient,
-    TwimlStep,
+    AlternativeProviderConfig, MessageAbout, OutgoingMessage, ProviderOwner, Sender,
+    TelephonyProviderKind, TwimlStep,
 };
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-pub(super) struct SmsDispatchInput<'a> {
-    pub(super) project_cfg: &'a Option<(ProjectCallSmsConfigRecord, Option<String>)>,
-    pub(super) server_cfg: Option<&'a ServerTelephonyConfig>,
-    pub(super) has_custom_provider: bool,
-    pub(super) log_id: Option<Uuid>,
-    pub(super) callback_token: &'a str,
-    pub(super) to_number: &'a str,
-    pub(super) sms_text: &'a str,
-    pub(super) about: &'a NotificationAbout,
+struct SmsDispatchInput<'a> {
+    log_id: Option<Uuid>,
+    callback_token: &'a str,
+    to_number: &'a str,
+    sms_text: &'a str,
+    about: &'a NotificationAbout,
 }
 
 pub(super) struct SmsLogEntry<'a> {
@@ -61,18 +55,11 @@ struct CallScript<'a> {
     voice: Option<&'a str>,
 }
 
-pub(super) struct CallDispatchInput<'a> {
-    pub(super) project_cfg: &'a Option<(ProjectCallSmsConfigRecord, Option<String>)>,
-    pub(super) server_cfg: Option<&'a ServerTelephonyConfig>,
-    pub(super) has_custom_provider: bool,
-    pub(super) call_log_id: Option<Uuid>,
-    pub(super) callback_token: &'a str,
-    pub(super) to_number: &'a str,
-    pub(super) plain_message: &'a str,
-    pub(super) steps: &'a [TwimlStep],
-    pub(super) language: &'a str,
-    pub(super) voice: Option<&'a str>,
-    pub(super) about: &'a NotificationAbout,
+struct CallDispatchInput<'a> {
+    call_log_id: Option<Uuid>,
+    callback_token: &'a str,
+    script: &'a CallScript<'a>,
+    about: &'a NotificationAbout,
 }
 
 pub(super) struct CallLogEntry<'a> {
@@ -88,17 +75,27 @@ pub(super) struct CallLogEntry<'a> {
     pub(super) attempts: i32,
 }
 
-/// The settings an SMS goes out on, or a call when `is_call`, when they are of a provider other
-/// than Twilio: the project's own, else the server's.
-fn other_provider(
-    project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
-    server_cfg: Option<&ServerTelephonyConfig>,
-    is_call: bool,
-) -> Option<AlternativeProviderConfig> {
-    match (project_cfg, server_cfg) {
-        (Some((config, _)), _) => project_call_sms_config_to_alternative_config(config),
-        (None, Some(server)) if is_call => server.call_alt_provider.clone(),
-        (None, server) => server?.sms_alt_provider.clone(),
+/// The project's own account for a message; an error when the server's takes it, with what the
+/// project's own is used for instead, when it has one.
+type OwnSender = Result<Sender, Option<PassedOver>>;
+
+/// Why nothing is sent when the project's settings could not be read.
+fn could_not_verify(is_call: bool, error: &sqlx::Error) -> String {
+    let what = if is_call { "call" } else { "SMS" };
+    clip_text(
+        &format!("Could not verify project {what} settings: {error}"),
+        MAX_STATUS_MSG_LEN,
+    )
+}
+
+/// A message that was handed to no provider.
+fn unsent(log_status: &str, why: String) -> ChannelDeliveryOutcome {
+    ChannelDeliveryOutcome {
+        sent: false,
+        log_status: log_status.to_owned(),
+        status_message: why,
+        provider_id: None,
+        cost_cents: 0,
     }
 }
 
@@ -135,23 +132,19 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
-        // A status page's subscriber is texted through the page's own config or the server's:
-        // the project's default is not looked for.
-        let named_config_only = about.is_to_status_page_subscriber;
-        let project_cfg = match about.project_id {
-            Some(pid) if !named_config_only || about.project_call_sms_config_id.is_some() => self
-                .load_project_call_sms_config(pid, about.project_call_sms_config_id, false)
-                .await
-                .ok()
-                .flatten(),
-            _ => None,
-        };
-        let has_custom_provider = project_cfg.is_some();
-        // A project's own provider account, or the server's (`setProvider`).
-        delivery.set_on_project_settings(has_custom_provider);
-        let cost_cents = self.costs.sms_cost_cents(to_number, sms_text);
-        let should_charge = self.billing_enabled && !has_custom_provider;
         let logged_text = redact_subscription_credentials(sms_text);
+        let own = match self.own_sender(to_number, false, about).await {
+            Ok(own) => own,
+            Err(why) => {
+                return self
+                    .sms_without_sender(to_number, &logged_text, why, about)
+                    .await
+            }
+        };
+        // A project's own provider account, or the server's (`setProvider`).
+        delivery.set_on_project_settings(own.is_ok());
+        let cost_cents = self.costs.sms_cost_cents(to_number, sms_text);
+        let should_charge = self.billing_enabled && own.is_err();
 
         if let Some(blocked) = self
             .check_sms_project_gate(
@@ -167,17 +160,19 @@ impl ChannelDispatcher {
             return blocked;
         }
 
-        let server_cfg = if project_cfg.is_none() {
-            Some(self.load_server_telephony_config().await)
-        } else {
-            None
+        let sender = match self.own_or_servers(own, to_number, false).await {
+            Ok(sender) => sender,
+            Err(why) => {
+                return self
+                    .sms_without_sender(to_number, &logged_text, why, about)
+                    .await
+            }
         };
+        let owner = sender.owner().clone();
 
         // Pre-insert `SmsLog` in `'Sending'` with a random callback token.
         let callback_token = Uuid::new_v4().simple().to_string();
-        let (provider_type_label, from_number) =
-            self.resolve_sms_provider_label(&project_cfg, server_cfg.as_ref(), to_number);
-
+        let from_number = sender.from_number(to_number, false);
         let log_id = self
             .insert_sms_log(
                 &SmsLogEntry {
@@ -188,7 +183,7 @@ impl ChannelDispatcher {
                     status_message: "Sending SMS...",
                     cost_cents: 0,
                     callback_token: Some(&callback_token),
-                    provider_type: Some(&provider_type_label),
+                    provider_type: Some(sender.provider_name()),
                     provider_message_id: None,
                     attempts: 1,
                 },
@@ -199,10 +194,8 @@ impl ChannelDispatcher {
 
         let dispatch_res = self
             .dispatch_sms_provider(
+                sender,
                 &SmsDispatchInput {
-                    project_cfg: &project_cfg,
-                    server_cfg: server_cfg.as_ref(),
-                    has_custom_provider,
                     log_id,
                     callback_token: &callback_token,
                     to_number,
@@ -220,8 +213,164 @@ impl ChannelDispatcher {
             0
         };
 
-        self.finalize_sms_dispatch_outcome(dispatch_res, log_id, charged, &project_cfg, about)
+        self.finalize_sms_dispatch_outcome(dispatch_res, log_id, charged, &owner, about)
             .await
+    }
+
+    /// What a message to `to` goes out through on the project's own account: the configuration a
+    /// status page names, else the project's default. One that lacks something is an error when it
+    /// was named, and passed over for the server's when it is the default.
+    async fn own_sender(
+        &self,
+        to: &str,
+        is_call: bool,
+        about: &NotificationAbout,
+    ) -> Result<OwnSender, String> {
+        // A status page's subscriber is texted through the page's own config or the server's:
+        // the project's default is not looked for.
+        let named = about.project_call_sms_config_id;
+        let is_asked = named.is_some() || !about.is_to_status_page_subscriber;
+        let Some(project_id) = about.project_id.filter(|_| is_asked) else {
+            return Ok(Err(None));
+        };
+        let own = self
+            .load_project_call_sms_config(project_id, named, is_call)
+            .await
+            .map_err(|error| could_not_verify(is_call, &error))?;
+        let Some(own) = own else {
+            return Ok(Err(None));
+        };
+        let passed_over = PassedOver {
+            used_for: own.numbers().used_for,
+            is_status_pages: about.is_to_status_page_subscriber,
+        };
+        match own.sender(to, is_call) {
+            Ok(Some(sender)) => Ok(Ok(sender)),
+            Err(why) if named.is_some() => Err(why),
+            Ok(None) | Err(_) => Ok(Err(Some(passed_over))),
+        }
+    }
+
+    /// The project's own sender, or else what the server's own messages go out through now.
+    async fn own_or_servers(
+        &self,
+        own: OwnSender,
+        to: &str,
+        is_call: bool,
+    ) -> Result<Sender, String> {
+        let passed_over = match own {
+            Ok(sender) => return Ok(sender),
+            Err(passed_over) => passed_over,
+        };
+        ServerTelephonyConfig::read(&self.pool, &self.env)
+            .await
+            .map_err(|error| {
+                format!("Could not read this server's SMS and call settings: {error}")
+            })?
+            .sender(to, is_call, passed_over)
+    }
+
+    /// An SMS nothing sends, and why, which its page says too.
+    async fn sms_without_sender(
+        &self,
+        to_number: &str,
+        logged_text: &str,
+        why: String,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        self.page_failed(&why, about).await;
+        self.unsent_sms(to_number, logged_text, "Error", why, about)
+            .await
+    }
+
+    async fn page_failed(&self, why: &str, about: &NotificationAbout) {
+        if let Some(timeline_id) = about.user_on_call_log_timeline_id {
+            let _ = self.record_send_result(timeline_id, "Error", why).await;
+        }
+    }
+
+    /// Logs an SMS that was handed to no provider.
+    async fn unsent_sms(
+        &self,
+        to_number: &str,
+        logged_text: &str,
+        log_status: &str,
+        why: String,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        let entry = SmsLogEntry {
+            to_number,
+            from_number: None,
+            sms_text: logged_text,
+            status: log_status,
+            status_message: &why,
+            cost_cents: 0,
+            callback_token: None,
+            provider_type: None,
+            provider_message_id: None,
+            attempts: 0,
+        };
+        if let Err(error) = self.insert_sms_log(&entry, about).await {
+            tracing::warn!(%error, "Could not log an SMS that was not sent: {why}");
+        }
+        unsent(log_status, why)
+    }
+
+    /// The same for a call.
+    async fn unplaced_call(
+        &self,
+        to_number: &str,
+        call_data: &Value,
+        log_status: &str,
+        why: String,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        let entry = CallLogEntry {
+            to_number,
+            from_number: None,
+            call_data,
+            status: log_status,
+            status_message: &why,
+            cost_cents: 0,
+            callback_token: None,
+            provider_type: None,
+            provider_call_id: None,
+            attempts: 0,
+        };
+        if let Err(error) = self.insert_call_log(&entry, about).await {
+            tracing::warn!(%error, "Could not log a call that was not placed: {why}");
+        }
+        unsent(log_status, why)
+    }
+
+    /// Why the project's messages of `channel` are not sent now, if they are not, and the status
+    /// their log says; an error when that could not be read.
+    async fn held_for_project(
+        &self,
+        project_id: Uuid,
+        channel: PaidMessagingChannel,
+        cost_cents: i32,
+        should_charge: bool,
+    ) -> Result<Option<(&'static str, String)>, sqlx::Error> {
+        let gate = check_project_channel_gate_with_notice(
+            &self.pool,
+            project_id,
+            channel,
+            cost_cents,
+            should_charge,
+            self.mail_service.as_ref(),
+            &self.public_base_url,
+        );
+        Ok(match gate.await? {
+            ChannelGateOutcome::Allowed => None,
+            ChannelGateOutcome::ProjectBlocked => {
+                Some(("Error", "Project is blocked.".to_string()))
+            }
+            ChannelGateOutcome::ChannelDisabled(why) => Some(("Error", why)),
+            ChannelGateOutcome::LowBalance { .. } => {
+                Some(("Low Balance", channel.low_balance_message().to_string()))
+            }
+        })
     }
 
     async fn check_sms_project_gate(
@@ -233,158 +382,26 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> Option<ChannelDeliveryOutcome> {
-        let pid = about.project_id?;
-        match check_project_channel_gate_with_notice(
-            &self.pool,
-            pid,
-            PaidMessagingChannel::Sms,
-            cost_cents,
-            should_charge,
-            self.mail_service.as_ref(),
-            &self.public_base_url,
-        )
-        .await
-        {
-            Ok(ChannelGateOutcome::Allowed) => None,
-            Ok(ChannelGateOutcome::ProjectBlocked) => {
-                let msg = "Project is blocked.".to_string();
-                let _ = self
-                    .insert_sms_log(
-                        &SmsLogEntry {
-                            to_number,
-                            from_number: None,
-                            sms_text: logged_text,
-                            status: "Error",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            callback_token: None,
-                            provider_type: None,
-                            provider_message_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-            Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
-                let _ = self
-                    .insert_sms_log(
-                        &SmsLogEntry {
-                            to_number,
-                            from_number: None,
-                            sms_text: logged_text,
-                            status: "Error",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            callback_token: None,
-                            provider_type: None,
-                            provider_message_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-            Ok(ChannelGateOutcome::LowBalance { .. }) => {
-                let msg = PaidMessagingChannel::Sms.low_balance_message().to_string();
-                let _ = self
-                    .insert_sms_log(
-                        &SmsLogEntry {
-                            to_number,
-                            from_number: None,
-                            sms_text: logged_text,
-                            status: "Low Balance",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            callback_token: None,
-                            provider_type: None,
-                            provider_message_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Low Balance".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-            Err(err) => {
-                let msg = clip_text(
-                    &format!("Could not verify project SMS settings: {err}"),
-                    MAX_STATUS_MSG_LEN,
-                );
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Error", &msg).await;
-                }
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-        }
-    }
-
-    /// The provider an SMS to `to_number` goes out through and the number it comes from, as its
-    /// log names them.
-    pub(super) fn resolve_sms_provider_label(
-        &self,
-        project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
-        server_cfg: Option<&ServerTelephonyConfig>,
-        to_number: &str,
-    ) -> (String, Option<String>) {
-        if let Some(other) = other_provider(project_cfg, server_cfg, false) {
-            return (
-                provider_kind_db_name(other.kind).to_string(),
-                other.sender_for_log(to_number, false),
-            );
-        }
-        if let Some((cfg, sms_from)) = project_cfg {
-            (
-                cfg.provider_type
-                    .clone()
-                    .unwrap_or_else(|| "Twilio".to_string()),
-                sms_from.clone(),
+        let held = self
+            .held_for_project(
+                about.project_id?,
+                PaidMessagingChannel::Sms,
+                cost_cents,
+                should_charge,
             )
-        } else if let Some(sc) = server_cfg {
-            if let Some((_, _, from)) = sc.twilio_credentials(false) {
-                ("Twilio".to_string(), Some(from))
-            } else if let Some((_, _, _, ref sms_from)) = self.global_twilio {
-                ("Twilio".to_string(), Some(sms_from.clone()))
-            } else {
-                ("Twilio".to_string(), None)
+            .await;
+        let (log_status, why) = match held {
+            Ok(held) => held?,
+            Err(error) => {
+                let why = could_not_verify(false, &error);
+                let unsent = self.sms_without_sender(to_number, logged_text, why, about);
+                return Some(unsent.await);
             }
-        } else if let Some((_, _, _, ref sms_from)) = self.global_twilio {
-            ("Twilio".to_string(), Some(sms_from.clone()))
-        } else {
-            ("Twilio".to_string(), None)
-        }
+        };
+        self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &why)
+            .await;
+        let unsent = self.unsent_sms(to_number, logged_text, log_status, why, about);
+        Some(unsent.await)
     }
 
     /// Sends `text` through a provider other than Twilio, or calls `to` and says it, and answers
@@ -440,96 +457,86 @@ impl ChannelDispatcher {
         }
     }
 
-    pub(super) async fn dispatch_sms_provider(
+    async fn dispatch_sms_provider(
         &self,
+        sender: Sender,
         input: &SmsDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
     ) -> Result<String, String> {
         let SmsDispatchInput {
-            project_cfg,
-            server_cfg,
-            has_custom_provider,
             log_id,
             callback_token,
             to_number,
             sms_text,
             about,
         } = *input;
+        let is_projects = sender.is_projects();
+        let twilio = match sender {
+            Sender::Twilio(twilio) => twilio,
+            Sender::Other(other) => {
+                let message = OutgoingMessage {
+                    is_call: false,
+                    log: log_of(log_id, callback_token),
+                    ..OutgoingMessage::default()
+                };
+                return self
+                    .send_through_other(*other, to_number, sms_text, message, about, delivery)
+                    .await;
+            }
+        };
         // The address the provider reports how it ended on says whose account it went out on
         // (`withProviderConfig`), for OneUptime Health > Delivery.
-        let twilio_cb = self
+        let callback = self
             .twilio_sms_status_callback_url(log_id, callback_token)
-            .map(|url| with_provider_config(&url, has_custom_provider));
+            .map(|url| with_provider_config(&url, is_projects));
+        delivery.set_provider(DeliveryProvider::Twilio);
+        twilio
+            .client(self.twilio_base_url.clone())
+            .send_sms(to_number, sms_text, callback.as_deref())
+            .await
+            .map_err(|error| failed_with(delivery, &error))
+    }
 
-        if let Some(other) = other_provider(project_cfg, server_cfg, false) {
-            let message = OutgoingMessage {
-                is_call: false,
-                log: log_of(log_id, callback_token),
-                ..OutgoingMessage::default()
+    /// Writes how the settings a message went out on did, `refusal` saying why when it was not
+    /// taken: a project's own for its owners, else the server's.
+    async fn note_sending(&self, owner: &ProviderOwner, is_call: bool, refusal: Option<&str>) {
+        let ProviderOwner::Project {
+            project_id,
+            config_id,
+        } = owner
+        else {
+            let channel = if is_call {
+                ServerSendingChannel::Call
+            } else {
+                ServerSendingChannel::Sms
             };
-            return self
-                .send_through_other(other, to_number, sms_text, message, about, delivery)
-                .await;
-        }
-
-        if let Some((cfg, sms_from)) = project_cfg {
-            if let (Some(sid), Some(tok), Some(from)) = (
-                cfg.twilio_account_sid.as_ref(),
-                cfg.twilio_auth_token.as_ref(),
-                sms_from.as_ref(),
-            ) {
-                let client = TwilioClient::new(
-                    sid.clone(),
-                    tok.clone(),
-                    from.clone(),
-                    self.twilio_base_url.clone(),
-                );
-                delivery.set_provider(DeliveryProvider::Twilio);
-                client
-                    .send_sms(to_number, sms_text, twilio_cb.as_deref())
-                    .await
-                    .map_err(|e| failed_with(delivery, &e))
+            let outcome = match refusal {
+                None => ServerSendingOutcome::success(channel),
+                Some(why) => ServerSendingOutcome::failure(channel, why.to_owned(), None),
+            };
+            let _ = record_server_sending_outcome(&self.pool, &outcome).await;
+            return;
+        };
+        let config_id = config_id.as_deref().map(Uuid::try_parse);
+        let (Ok(project_id), Some(Ok(sender_id))) = (Uuid::try_parse(project_id), config_id) else {
+            return;
+        };
+        let outcome = ProjectSendingOutcome {
+            project_id,
+            sender_type: ProjectSenderType::CallSmsConfig,
+            sender_id,
+            part: if is_call {
+                ProjectSendingPart::Call
             } else {
-                Err("Project SMS provider configuration is incomplete.".to_string())
-            }
-        } else if let Some(sc) = server_cfg {
-            if let Some((sid, tok, from)) = sc.twilio_credentials(false) {
-                let client = TwilioClient::new(sid, tok, from, self.twilio_base_url.clone());
-                delivery.set_provider(DeliveryProvider::Twilio);
-                client
-                    .send_sms(to_number, sms_text, twilio_cb.as_deref())
-                    .await
-                    .map_err(|e| failed_with(delivery, &e))
-            } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
-                let client = TwilioClient::new(
-                    sid.clone(),
-                    tok.clone(),
-                    sms_from.clone(),
-                    self.twilio_base_url.clone(),
-                );
-                delivery.set_provider(DeliveryProvider::Twilio);
-                client
-                    .send_sms(to_number, sms_text, twilio_cb.as_deref())
-                    .await
-                    .map_err(|e| failed_with(delivery, &e))
-            } else {
-                Err(CannotSend::NoAccount.message(PaidMessagingChannel::Sms))
-            }
-        } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
-            let client = TwilioClient::new(
-                sid.clone(),
-                tok.clone(),
-                sms_from.clone(),
-                self.twilio_base_url.clone(),
-            );
-            delivery.set_provider(DeliveryProvider::Twilio);
-            client
-                .send_sms(to_number, sms_text, twilio_cb.as_deref())
-                .await
-                .map_err(|e| failed_with(delivery, &e))
-        } else {
-            Err(CannotSend::NoAccount.message(PaidMessagingChannel::Sms))
-        }
+                ProjectSendingPart::Sms
+            },
+            succeeded: refusal.is_none(),
+            failure_reason: refusal.map(str::to_owned),
+            error_code: None,
+            at: Utc::now(),
+        };
+        let mail_service = self.mail_service.as_ref();
+        let _ = record_project_sending_outcome(&self.pool, &outcome, mail_service).await;
     }
 
     async fn finalize_sms_dispatch_outcome(
@@ -537,7 +544,7 @@ impl ChannelDispatcher {
         dispatch_res: Result<String, String>,
         log_id: Option<Uuid>,
         charged: i32,
-        project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
+        owner: &ProviderOwner,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         match dispatch_res {
@@ -552,31 +559,7 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
-                if let Some((cfg, _)) = project_cfg {
-                    if let (Some(pid), Ok(cid)) = (about.project_id, Uuid::try_parse(&cfg.id)) {
-                        let _ = record_project_sending_outcome(
-                            &self.pool,
-                            &ProjectSendingOutcome {
-                                project_id: pid,
-                                sender_type: ProjectSenderType::CallSmsConfig,
-                                sender_id: cid,
-                                part: ProjectSendingPart::Sms,
-                                succeeded: true,
-                                failure_reason: None,
-                                error_code: None,
-                                at: Utc::now(),
-                            },
-                            self.mail_service.as_ref(),
-                        )
-                        .await;
-                    }
-                } else {
-                    let _ = record_server_sending_outcome(
-                        &self.pool,
-                        &ServerSendingOutcome::success(ServerSendingChannel::Sms),
-                    )
-                    .await;
-                }
+                self.note_sending(owner, false, None).await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
@@ -593,35 +576,7 @@ impl ChannelDispatcher {
                 if let Some(lid) = log_id {
                     self.finalize_sms_log(lid, "Error", &msg, None, 0, 1).await;
                 }
-                if let Some((cfg, _)) = project_cfg {
-                    if let (Some(pid), Ok(cid)) = (about.project_id, Uuid::try_parse(&cfg.id)) {
-                        let _ = record_project_sending_outcome(
-                            &self.pool,
-                            &ProjectSendingOutcome {
-                                project_id: pid,
-                                sender_type: ProjectSenderType::CallSmsConfig,
-                                sender_id: cid,
-                                part: ProjectSendingPart::Sms,
-                                succeeded: false,
-                                failure_reason: Some(msg.clone()),
-                                error_code: None,
-                                at: Utc::now(),
-                            },
-                            self.mail_service.as_ref(),
-                        )
-                        .await;
-                    }
-                } else {
-                    let _ = record_server_sending_outcome(
-                        &self.pool,
-                        &ServerSendingOutcome::failure(
-                            ServerSendingChannel::Sms,
-                            msg.clone(),
-                            None,
-                        ),
-                    )
-                    .await;
-                }
+                self.note_sending(owner, false, Some(&msg)).await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
@@ -798,31 +753,24 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
-        let CallScript {
-            to_number,
-            plain_message,
-            steps,
-            language,
-            voice,
-        } = *script;
-        let project_cfg = match about.project_id {
-            Some(pid) => self
-                .load_project_call_sms_config(pid, about.project_call_sms_config_id, true)
-                .await
-                .ok()
-                .flatten(),
-            None => None,
-        };
-        let has_custom_provider = project_cfg.is_some();
-        // A project's own provider account, or the server's (`setProvider`).
-        delivery.set_on_project_settings(has_custom_provider);
-        let cost_cents = self.costs.call_cost_cents(to_number);
-        let should_charge = self.billing_enabled && !has_custom_provider;
+        let to_number = script.to_number;
         let call_data = json!({
-            "message": plain_message,
-            "language": language,
-            "stepCount": steps.len(),
+            "message": script.plain_message,
+            "language": script.language,
+            "stepCount": script.steps.len(),
         });
+        let own = match self.own_sender(to_number, true, about).await {
+            Ok(own) => own,
+            Err(why) => {
+                return self
+                    .call_without_sender(to_number, &call_data, why, about)
+                    .await
+            }
+        };
+        // A project's own provider account, or the server's (`setProvider`).
+        delivery.set_on_project_settings(own.is_ok());
+        let cost_cents = self.costs.call_cost_cents(to_number);
+        let should_charge = self.billing_enabled && own.is_err();
 
         if let Some(blocked) = self
             .check_call_project_gate(
@@ -838,15 +786,17 @@ impl ChannelDispatcher {
             return blocked;
         }
 
-        let server_cfg = if project_cfg.is_none() {
-            Some(self.load_server_telephony_config().await)
-        } else {
-            None
+        let sender = match self.own_or_servers(own, to_number, true).await {
+            Ok(sender) => sender,
+            Err(why) => {
+                return self
+                    .call_without_sender(to_number, &call_data, why, about)
+                    .await
+            }
         };
-
+        let owner = sender.owner().clone();
         let callback_token = Uuid::new_v4().simple().to_string();
-        let (provider_type_label, from_number) =
-            self.resolve_call_provider_label(&project_cfg, server_cfg.as_ref(), to_number);
+        let from_number = sender.from_number(to_number, true);
 
         // Pre-insert CallLog in 'Calling' state so status/AMD/answer callback URLs
         // carry the real CallLog UUID + statusCallbackToken (#14109, #14455).
@@ -860,7 +810,7 @@ impl ChannelDispatcher {
                     status_message: "Placing call...",
                     cost_cents: 0,
                     callback_token: Some(&callback_token),
-                    provider_type: Some(&provider_type_label),
+                    provider_type: Some(sender.provider_name()),
                     provider_call_id: None,
                     attempts: 1,
                 },
@@ -874,17 +824,11 @@ impl ChannelDispatcher {
 
         let dispatch_res = self
             .dispatch_call_provider(
+                sender,
                 &CallDispatchInput {
-                    project_cfg: &project_cfg,
-                    server_cfg: server_cfg.as_ref(),
-                    has_custom_provider,
                     call_log_id,
                     callback_token: &callback_token,
-                    to_number,
-                    plain_message,
-                    steps,
-                    language,
-                    voice,
+                    script,
                     about,
                 },
                 delivery,
@@ -898,7 +842,20 @@ impl ChannelDispatcher {
             0
         };
 
-        self.finalize_call_dispatch_outcome(dispatch_res, call_log_id, charged, &project_cfg, about)
+        self.finalize_call_dispatch_outcome(dispatch_res, call_log_id, charged, &owner, about)
+            .await
+    }
+
+    /// A call nothing places, and why, which its page says too.
+    async fn call_without_sender(
+        &self,
+        to_number: &str,
+        call_data: &Value,
+        why: String,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        self.page_failed(&why, about).await;
+        self.unplaced_call(to_number, call_data, "Error", why, about)
             .await
     }
 
@@ -927,286 +884,82 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> Option<ChannelDeliveryOutcome> {
-        let pid = about.project_id?;
-        match check_project_channel_gate_with_notice(
-            &self.pool,
-            pid,
-            PaidMessagingChannel::Call,
-            cost_cents,
-            should_charge,
-            self.mail_service.as_ref(),
-            &self.public_base_url,
-        )
-        .await
-        {
-            Ok(ChannelGateOutcome::Allowed) => None,
-            Ok(ChannelGateOutcome::ProjectBlocked) => {
-                let msg = "Project is blocked.".to_string();
-                let _ = self
-                    .insert_call_log(
-                        &CallLogEntry {
-                            to_number,
-                            from_number: None,
-                            call_data,
-                            status: "Error",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            callback_token: None,
-                            provider_type: None,
-                            provider_call_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-            Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
-                let _ = self
-                    .insert_call_log(
-                        &CallLogEntry {
-                            to_number,
-                            from_number: None,
-                            call_data,
-                            status: "Error",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            callback_token: None,
-                            provider_type: None,
-                            provider_call_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-            Ok(ChannelGateOutcome::LowBalance { .. }) => {
-                let msg = PaidMessagingChannel::Call.low_balance_message().to_string();
-                let _ = self
-                    .insert_call_log(
-                        &CallLogEntry {
-                            to_number,
-                            from_number: None,
-                            call_data,
-                            status: "Low Balance",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            callback_token: None,
-                            provider_type: None,
-                            provider_call_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Low Balance".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-            Err(err) => {
-                let msg = clip_text(
-                    &format!("Could not verify project call settings: {err}"),
-                    MAX_STATUS_MSG_LEN,
-                );
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Error", &msg).await;
-                }
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-        }
-    }
-
-    /// The same for a call.
-    pub(super) fn resolve_call_provider_label(
-        &self,
-        project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
-        server_cfg: Option<&ServerTelephonyConfig>,
-        to_number: &str,
-    ) -> (String, Option<String>) {
-        if let Some(other) = other_provider(project_cfg, server_cfg, true) {
-            return (
-                provider_kind_db_name(other.kind).to_string(),
-                other.sender_for_log(to_number, true),
-            );
-        }
-        if let Some((cfg, _)) = project_cfg {
-            (
-                cfg.provider_type
-                    .clone()
-                    .unwrap_or_else(|| "Twilio".to_string()),
-                cfg.twilio_primary_phone_number.clone(),
+        let held = self
+            .held_for_project(
+                about.project_id?,
+                PaidMessagingChannel::Call,
+                cost_cents,
+                should_charge,
             )
-        } else if let Some(sc) = server_cfg {
-            if let Some((_, _, from)) = sc.twilio_credentials(true) {
-                ("Twilio".to_string(), Some(from))
-            } else if let Some((_, _, ref primary, _)) = self.global_twilio {
-                ("Twilio".to_string(), Some(primary.clone()))
-            } else {
-                ("Twilio".to_string(), None)
+            .await;
+        let (log_status, why) = match held {
+            Ok(held) => held?,
+            Err(error) => {
+                let why = could_not_verify(true, &error);
+                let unplaced = self.call_without_sender(to_number, call_data, why, about);
+                return Some(unplaced.await);
             }
-        } else if let Some((_, _, ref primary, _)) = self.global_twilio {
-            ("Twilio".to_string(), Some(primary.clone()))
-        } else {
-            ("Twilio".to_string(), None)
-        }
+        };
+        self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &why)
+            .await;
+        let unplaced = self.unplaced_call(to_number, call_data, log_status, why, about);
+        Some(unplaced.await)
     }
 
-    pub(super) async fn dispatch_call_provider(
+    async fn dispatch_call_provider(
         &self,
+        sender: Sender,
         input: &CallDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
     ) -> Result<String, String> {
         let CallDispatchInput {
-            project_cfg,
-            server_cfg,
-            has_custom_provider,
             call_log_id,
             callback_token,
+            script,
+            about,
+        } = *input;
+        let CallScript {
             to_number,
             plain_message,
             steps,
             language,
             voice,
-            about,
-        } = *input;
-        // The address the provider reports how it ended on says whose account it went out on
-        // (`withProviderConfig`), for OneUptime Health > Delivery.
-        let twilio_cb = self
-            .twilio_call_status_callback_url(call_log_id, callback_token)
-            .map(|url| with_provider_config(&url, has_custom_provider));
-        let twilio_amd = self.twilio_call_amd_callback_url(call_log_id, callback_token, about);
-
-        if let Some(other) = other_provider(project_cfg, server_cfg, true) {
-            let message = OutgoingMessage {
-                is_call: true,
-                log: log_of(call_log_id, callback_token),
-                steps,
-                language,
-                ..OutgoingMessage::default()
-            };
-            return self
-                .send_through_other(other, to_number, plain_message, message, about, delivery)
-                .await;
-        }
-
-        if let Some((cfg, _)) = project_cfg {
-            if let (Some(sid), Some(tok), Some(from)) = (
-                cfg.twilio_account_sid.as_ref(),
-                cfg.twilio_auth_token.as_ref(),
-                cfg.twilio_primary_phone_number.as_ref(),
-            ) {
-                let effective_voice = voice.or(cfg.twilio_call_voice.as_deref());
-                let client = TwilioClient::new(
-                    sid.clone(),
-                    tok.clone(),
-                    from.clone(),
-                    self.twilio_base_url.clone(),
-                );
-                delivery.set_provider(DeliveryProvider::Twilio);
-                client
-                    .make_call(
-                        to_number,
-                        steps,
-                        language,
-                        effective_voice,
-                        twilio_cb.as_deref(),
-                        twilio_amd.as_deref(),
-                    )
-                    .await
-                    .map_err(|e| failed_with(delivery, &e))
-            } else {
-                Err("Project call provider configuration is incomplete.".to_string())
-            }
-        } else if let Some(sc) = server_cfg {
-            if let Some((sid, tok, from)) = sc.twilio_credentials(true) {
-                let client = TwilioClient::new(sid, tok, from, self.twilio_base_url.clone());
-                let effective_voice =
-                    voice.or_else(|| sc.twilio.as_ref().and_then(|t| t.call_voice.as_deref()));
-                delivery.set_provider(DeliveryProvider::Twilio);
-                client
-                    .make_call(
-                        to_number,
-                        steps,
-                        language,
-                        effective_voice,
-                        twilio_cb.as_deref(),
-                        twilio_amd.as_deref(),
-                    )
-                    .await
-                    .map_err(|e| failed_with(delivery, &e))
-            } else if let Some((ref sid, ref tok, ref primary, _)) = self.global_twilio {
-                let client = TwilioClient::new(
-                    sid.clone(),
-                    tok.clone(),
-                    primary.clone(),
-                    self.twilio_base_url.clone(),
-                );
-                delivery.set_provider(DeliveryProvider::Twilio);
-                client
-                    .make_call(
-                        to_number,
-                        steps,
-                        language,
-                        voice,
-                        twilio_cb.as_deref(),
-                        twilio_amd.as_deref(),
-                    )
-                    .await
-                    .map_err(|e| failed_with(delivery, &e))
-            } else {
-                Err(CannotSend::NoAccount.message(PaidMessagingChannel::Call))
-            }
-        } else if let Some((ref sid, ref tok, ref primary, _)) = self.global_twilio {
-            let client = TwilioClient::new(
-                sid.clone(),
-                tok.clone(),
-                primary.clone(),
-                self.twilio_base_url.clone(),
-            );
-            delivery.set_provider(DeliveryProvider::Twilio);
-            client
-                .make_call(
-                    to_number,
+        } = *script;
+        let is_projects = sender.is_projects();
+        let twilio = match sender {
+            Sender::Twilio(twilio) => twilio,
+            Sender::Other(other) => {
+                let message = OutgoingMessage {
+                    is_call: true,
+                    log: log_of(call_log_id, callback_token),
                     steps,
                     language,
-                    voice,
-                    twilio_cb.as_deref(),
-                    twilio_amd.as_deref(),
-                )
-                .await
-                .map_err(|e| failed_with(delivery, &e))
-        } else {
-            Err(CannotSend::NoAccount.message(PaidMessagingChannel::Call))
-        }
+                    ..OutgoingMessage::default()
+                };
+                return self
+                    .send_through_other(*other, to_number, plain_message, message, about, delivery)
+                    .await;
+            }
+        };
+        // The address the provider reports how it ended on says whose account it went out on
+        // (`withProviderConfig`), for OneUptime Health > Delivery.
+        let callback = self
+            .twilio_call_status_callback_url(call_log_id, callback_token)
+            .map(|url| with_provider_config(&url, is_projects));
+        let voicemail = self.twilio_call_amd_callback_url(call_log_id, callback_token, about);
+        delivery.set_provider(DeliveryProvider::Twilio);
+        twilio
+            .client(self.twilio_base_url.clone())
+            .make_call(
+                to_number,
+                steps,
+                language,
+                voice.or(twilio.account.call_voice.as_deref()),
+                callback.as_deref(),
+                voicemail.as_deref(),
+            )
+            .await
+            .map_err(|error| failed_with(delivery, &error))
     }
 
     async fn finalize_call_dispatch_outcome(
@@ -1214,7 +967,7 @@ impl ChannelDispatcher {
         dispatch_res: Result<String, String>,
         call_log_id: Option<Uuid>,
         charged: i32,
-        project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
+        owner: &ProviderOwner,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         match dispatch_res {
@@ -1229,31 +982,7 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
-                if let Some((cfg, _)) = project_cfg {
-                    if let (Some(pid), Ok(cid)) = (about.project_id, Uuid::try_parse(&cfg.id)) {
-                        let _ = record_project_sending_outcome(
-                            &self.pool,
-                            &ProjectSendingOutcome {
-                                project_id: pid,
-                                sender_type: ProjectSenderType::CallSmsConfig,
-                                sender_id: cid,
-                                part: ProjectSendingPart::Call,
-                                succeeded: true,
-                                failure_reason: None,
-                                error_code: None,
-                                at: Utc::now(),
-                            },
-                            self.mail_service.as_ref(),
-                        )
-                        .await;
-                    }
-                } else {
-                    let _ = record_server_sending_outcome(
-                        &self.pool,
-                        &ServerSendingOutcome::success(ServerSendingChannel::Call),
-                    )
-                    .await;
-                }
+                self.note_sending(owner, true, None).await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
@@ -1270,35 +999,7 @@ impl ChannelDispatcher {
                 if let Some(lid) = call_log_id {
                     self.finalize_call_log(lid, "Error", &msg, None, 0, 1).await;
                 }
-                if let Some((cfg, _)) = project_cfg {
-                    if let (Some(pid), Ok(cid)) = (about.project_id, Uuid::try_parse(&cfg.id)) {
-                        let _ = record_project_sending_outcome(
-                            &self.pool,
-                            &ProjectSendingOutcome {
-                                project_id: pid,
-                                sender_type: ProjectSenderType::CallSmsConfig,
-                                sender_id: cid,
-                                part: ProjectSendingPart::Call,
-                                succeeded: false,
-                                failure_reason: Some(msg.clone()),
-                                error_code: None,
-                                at: Utc::now(),
-                            },
-                            self.mail_service.as_ref(),
-                        )
-                        .await;
-                    }
-                } else {
-                    let _ = record_server_sending_outcome(
-                        &self.pool,
-                        &ServerSendingOutcome::failure(
-                            ServerSendingChannel::Call,
-                            msg.clone(),
-                            None,
-                        ),
-                    )
-                    .await;
-                }
+                self.note_sending(owner, true, Some(&msg)).await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = self.record_send_result(tid, "Error", &msg).await;
                 }

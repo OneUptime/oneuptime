@@ -1,0 +1,504 @@
+//! What the server's own SMS and calls go out through, each of the two on its own: the provider
+//! its environment names, else the one chosen in the Admin Dashboard (Node's
+//! `ServerCallAndSmsEnvironment`, `CallAndSmsProviderResolver` and `ServerTwilioConfig`). What was
+//! chosen and is not set up right sends nothing, and says what is wrong: a message never goes out
+//! through what nobody chose for it.
+
+use ou_config::EnvSource;
+use ou_crypto::read_stored_value;
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use serde_json::{Map, Value};
+use sqlx::{PgPool, Row};
+use url::Url;
+use uuid::Uuid;
+
+use super::twilio_variables;
+use crate::router::alt_callbacks::{
+    parse_telephony_provider_kind, provider_kind_db_name, provider_label,
+};
+use crate::router::stores::pg_string_field;
+use crate::twilio_numbers::{
+    listed_numbers, no_twilio_account_message, PassedOver, TwilioNumbers, TwilioUse,
+};
+use crate::voice_sms::{
+    get_call_voice, parse_secrets_object, settings_problem, AlternativeProviderConfig,
+    ProviderOwner, ProviderSettings, Sender, TelephonyProviderKind, TwilioAccount,
+};
+
+const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
+
+/// What a gateway is called whose address names no host.
+const A_GATEWAY: &str = "your SMS and call gateway";
+
+/// Server-wide WhatsApp Cloud API configuration resolved from `GlobalConfig`.
+#[derive(Debug, Clone, Default)]
+pub struct ServerWhatsAppConfig {
+    pub access_token: Option<String>,
+    pub phone_number_id: Option<String>,
+    pub app_secret: Option<String>,
+    pub webhook_verify_token: Option<String>,
+}
+
+/// Server-wide Telegram Bot configuration resolved from `GlobalConfig`.
+#[derive(Debug, Clone, Default)]
+pub struct ServerTelegramConfig {
+    pub bot_token: Option<String>,
+    pub bot_username: Option<String>,
+    pub webhook_secret_token: Option<String>,
+    pub poll_for_updates: bool,
+}
+
+/// What the server's own SMS go out through, or its calls.
+#[derive(Debug, Clone, Default)]
+pub enum SentThrough {
+    /// The server's Twilio account ([`ServerTelephonyConfig::twilio`]).
+    #[default]
+    Twilio,
+    /// Another provider, or the server's own SMS and call gateway.
+    Other(Box<AlternativeProviderConfig>),
+    /// Nothing, and why: what was chosen is not set up right.
+    Nothing(String),
+}
+
+impl SentThrough {
+    fn provider(kind: TelephonyProviderKind, saved: ProviderSettings) -> Self {
+        AlternativeProviderConfig::from_saved(kind, ProviderOwner::Server, saved)
+            .map_or(Self::Twilio, |config| Self::Other(Box::new(config)))
+    }
+
+    /// The provider, when it is not Twilio.
+    pub fn other(&self) -> Option<&AlternativeProviderConfig> {
+        match self {
+            Self::Other(config) => Some(config),
+            Self::Twilio | Self::Nothing(_) => None,
+        }
+    }
+
+    fn gateway(&self) -> Option<&AlternativeProviderConfig> {
+        self.other()
+            .filter(|config| config.kind == TelephonyProviderKind::Gateway)
+    }
+}
+
+/// How the server sends messages of its own, and those of the projects without an account of
+/// theirs. Read again for every message, so that a change in the Admin Dashboard counts at once.
+#[derive(Debug, Clone, Default)]
+pub struct ServerTelephonyConfig {
+    pub sms: SentThrough,
+    pub calls: SentThrough,
+    /// The server's Twilio account, whether anything goes out through it now or not.
+    pub twilio: Option<TwilioAccount>,
+    /// What is wrong with the account the environment describes, which then sends nothing.
+    pub twilio_problem: Option<String>,
+    /// The secrets of the gateways that are set up, in use or not: one that was switched off may
+    /// still report on what it sent before.
+    pub gateway_secrets: Vec<String>,
+    pub whatsapp: ServerWhatsAppConfig,
+    pub telegram: ServerTelegramConfig,
+}
+
+impl ServerTelephonyConfig {
+    /// The settings as `pool` and `env` have them.
+    pub async fn read(pool: &PgPool, env: &EnvSource) -> Result<Self, sqlx::Error> {
+        let row = sqlx::query(
+            r#"SELECT "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
+                      "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioUsedFor",
+                      "twilioCallVoice", "callAndSmsProvider", "callAndSmsGatewayUrl",
+                      "callAndSmsGatewaySecret", "smsProvider", "smsProviderConfig",
+                      "smsProviderSecrets", "callProvider", "callProviderConfig",
+                      "callProviderSecrets", "metaWhatsAppAccessToken",
+                      "metaWhatsAppPhoneNumberId", "metaWhatsAppAppSecret",
+                      "metaWhatsAppWebhookVerifyToken", "telegramBotToken", "telegramBotUsername",
+                      "telegramWebhookSecretToken", "telegramPollForUpdates"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(pool)
+        .await?;
+        let secret = env.encryption_secret_or_default();
+        let previous = env.previous_encryption_secret();
+        let saved = row.map(|row| {
+            let text = |column: &str| {
+                let stored: Option<String> = row.try_get(column).ok().flatten();
+                read_stored_value(stored?.trim(), &secret, previous.as_deref())
+            };
+            let json = |column: &str| row.try_get(column).ok().flatten();
+            let is_on = |column: &str| row.try_get(column).ok().flatten();
+            Saved::read(&text, &json, &is_on)
+        });
+        Ok(saved.unwrap_or_default().settled(env))
+    }
+
+    /// The settings as `service`, which opens the encrypted ones, and `env` have them.
+    pub async fn read_through(service: &PgService, env: &EnvSource) -> Result<Self, DbError> {
+        let row = match find_table("GlobalConfig") {
+            Some(table) => {
+                let props = InteractionProps::root();
+                service
+                    .find_one_by_id(table, GLOBAL_CONFIG_ID, None, &props)
+                    .await?
+            }
+            None => None,
+        };
+        let saved = row.map(|row| {
+            Saved::read(
+                &|column| pg_string_field(&row, column),
+                &|column| row.get(column).cloned(),
+                &|column| row.get(column).and_then(Value::as_bool),
+            )
+        });
+        Ok(saved.unwrap_or_default().settled(env))
+    }
+
+    /// What SMS go out through, or calls.
+    pub fn channel(&self, is_call: bool) -> &SentThrough {
+        if is_call {
+            &self.calls
+        } else {
+            &self.sms
+        }
+    }
+
+    /// What an SMS to `to`, or a call, goes out through; an error says why nothing can send it.
+    /// `passed_over` is the project's own configuration, when it has one that is not used for such
+    /// messages.
+    pub fn sender(
+        &self,
+        to: &str,
+        is_call: bool,
+        passed_over: Option<PassedOver>,
+    ) -> Result<Sender, String> {
+        match self.channel(is_call) {
+            SentThrough::Other(config) => Ok(Sender::Other(config.clone())),
+            SentThrough::Nothing(why) => Err(why.clone()),
+            SentThrough::Twilio => {
+                if let Some(problem) = &self.twilio_problem {
+                    return Err(problem.clone());
+                }
+                let account = self.twilio.as_ref();
+                account
+                    .and_then(|account| account.sender(to, is_call))
+                    .map(|sender| Sender::Twilio(Box::new(sender)))
+                    .ok_or_else(|| no_twilio_account_message(is_call, passed_over))
+            }
+        }
+    }
+
+    /// What is missing before the server can send SMS, or make calls, in the Admin Dashboard's
+    /// words (`ServerChannelSetup.getTwilioSetUpProblem`). None when [`Self::sender`] has one.
+    pub fn set_up_problem(&self, is_call: bool) -> Option<String> {
+        match self.channel(is_call) {
+            SentThrough::Other(_) => None,
+            SentThrough::Nothing(why) => Some(why.clone()),
+            SentThrough::Twilio => self.twilio_problem.clone().or_else(|| match &self.twilio {
+                Some(account) => account.numbers.cannot_send_reason(is_call),
+                None => Some(nothing_set_up(is_call)),
+            }),
+        }
+    }
+
+    /// What SMS go out through, or calls, by the name an administrator knows it by
+    /// (`getCallAndSmsSentThrough`): a gateway by its host.
+    pub fn sent_through(&self, is_call: bool) -> String {
+        match self.channel(is_call).other() {
+            Some(gateway) if gateway.kind == TelephonyProviderKind::Gateway => {
+                let url = Url::parse(&gateway.base_url).ok();
+                let host = url.as_ref().and_then(Url::host_str);
+                host.unwrap_or(A_GATEWAY).to_owned()
+            }
+            Some(provider) => provider_label(provider.kind).to_owned(),
+            None => "Twilio".to_owned(),
+        }
+    }
+
+    /// Whether SMS go out through the server's Twilio account, or calls, and it can send them.
+    pub fn twilio_sends(&self, is_call: bool) -> bool {
+        matches!(self.channel(is_call), SentThrough::Twilio)
+            && self.set_up_problem(is_call).is_none()
+    }
+
+    /// The address and the secret of the SMS and call gateway that takes the server's SMS, or its
+    /// calls, when one does.
+    pub fn gateway_config(&self, is_call: bool) -> Option<(String, String)> {
+        let gateway = self.channel(is_call).gateway()?;
+        Some((gateway.base_url.clone(), gateway.api_key.clone()))
+    }
+
+    /// The gateway that takes the server's SMS, else the one that takes its calls: for what is
+    /// asked about the gateway itself.
+    pub fn any_gateway(&self) -> Option<(String, String)> {
+        self.gateway_config(false)
+            .or_else(|| self.gateway_config(true))
+    }
+
+    /// What Twilio signs its webhooks about the server's messages with.
+    pub fn twilio_auth_token(&self) -> Option<&str> {
+        self.twilio
+            .as_ref()
+            .map(|account| account.auth_token.as_str())
+    }
+
+    /// What the webhooks of `kind` about the messages this server sends on its own account (its
+    /// calls, when `is_call`) are checked with. None when that channel is another provider's, or
+    /// has no such secret.
+    pub fn webhook_secret(&self, kind: TelephonyProviderKind, is_call: bool) -> Option<&str> {
+        let provider = self.channel(is_call).other();
+        let provider = provider.filter(|provider| provider.kind == kind)?;
+        provider.webhook_secret.as_deref()
+    }
+}
+
+/// What is missing when nobody set anything up (`SERVER_SET_UP_PROBLEMS`).
+fn nothing_set_up(is_call: bool) -> String {
+    if is_call {
+        "Nothing is set up for phone calls.".to_owned()
+    } else {
+        "Nothing is set up for SMS.".to_owned()
+    }
+}
+
+/// What is saved for the server's SMS, or for its calls.
+#[derive(Default)]
+struct SavedChannel {
+    /// The provider chosen for them.
+    provider: Option<String>,
+    settings: Map<String, Value>,
+    secrets: Map<String, Value>,
+}
+
+/// What `GlobalConfig` has of the server's channels.
+#[derive(Default)]
+struct Saved {
+    twilio: Option<TwilioAccount>,
+    /// The voice chosen for the calls of the server's Twilio account.
+    call_voice: Option<String>,
+    /// The provider of both SMS and calls, from before each had its own.
+    provider_of_both: Option<String>,
+    /// The gateway of both.
+    gateway_url: Option<String>,
+    gateway_secret: Option<String>,
+    sms: SavedChannel,
+    calls: SavedChannel,
+    whatsapp: ServerWhatsAppConfig,
+    telegram: ServerTelegramConfig,
+}
+
+impl Saved {
+    fn read(
+        text: &dyn Fn(&str) -> Option<String>,
+        json: &dyn Fn(&str) -> Option<Value>,
+        is_on: &dyn Fn(&str) -> Option<bool>,
+    ) -> Self {
+        let text = |column: &str| text(column).filter(|text| !text.trim().is_empty());
+        let channel = |provider: &str, settings: &str, secrets: &str| SavedChannel {
+            provider: text(provider),
+            settings: match json(settings) {
+                Some(Value::Object(settings)) => settings,
+                _ => Map::new(),
+            },
+            secrets: parse_secrets_object(text(secrets).as_deref()),
+        };
+        let numbers = TwilioNumbers {
+            used_for: TwilioUse::read(text("twilioUsedFor").as_deref()),
+            primary: text("twilioPrimaryPhoneNumber"),
+            secondary: listed_numbers(text("twilioSecondaryPhoneNumbers").as_deref()),
+            sms: listed_numbers(text("twilioSmsPhoneNumbers").as_deref()),
+        };
+        let twilio = text("twilioAccountSID")
+            .zip(text("twilioAuthToken"))
+            .filter(|_| numbers.are_enough())
+            .map(|(account_sid, auth_token)| TwilioAccount {
+                owner: ProviderOwner::Server,
+                account_sid,
+                auth_token,
+                numbers,
+                call_voice: None,
+            });
+        Self {
+            twilio,
+            call_voice: text("twilioCallVoice"),
+            provider_of_both: text("callAndSmsProvider"),
+            gateway_url: text("callAndSmsGatewayUrl"),
+            gateway_secret: text("callAndSmsGatewaySecret"),
+            sms: channel("smsProvider", "smsProviderConfig", "smsProviderSecrets"),
+            calls: channel("callProvider", "callProviderConfig", "callProviderSecrets"),
+            whatsapp: ServerWhatsAppConfig {
+                access_token: text("metaWhatsAppAccessToken"),
+                phone_number_id: text("metaWhatsAppPhoneNumberId"),
+                app_secret: text("metaWhatsAppAppSecret"),
+                webhook_verify_token: text("metaWhatsAppWebhookVerifyToken"),
+            },
+            telegram: ServerTelegramConfig {
+                bot_token: text("telegramBotToken"),
+                bot_username: text("telegramBotUsername"),
+                webhook_secret_token: text("telegramWebhookSecretToken"),
+                poll_for_updates: is_on("telegramPollForUpdates").unwrap_or(false),
+            },
+        }
+    }
+
+    /// The settings that count: those of `env`, else the saved ones.
+    fn settled(self, env: &EnvSource) -> ServerTelephonyConfig {
+        let sms = named_by_environment(env, false).unwrap_or_else(|| self.chosen(false));
+        let calls = named_by_environment(env, true).unwrap_or_else(|| self.chosen(true));
+        let (twilio, twilio_problem) = match twilio_variables::read(env) {
+            None => (self.twilio, None),
+            Some(Ok(account)) => (Some(account), None),
+            Some(Err(problems)) => {
+                let cannot = "The Twilio account set by environment variables cannot send:";
+                (None, Some(format!("{cannot} {problems}")))
+            }
+        };
+        // The voice is a setting of its own, whoever says which account it is.
+        let voice = env
+            .get_non_empty("GLOBAL_TWILIO_CALL_VOICE")
+            .or(self.call_voice);
+        let voice = get_call_voice(voice.as_deref()).map(|voice| voice.value.to_owned());
+        let gateway = TelephonyProviderKind::Gateway;
+        let gateways = [&self.sms.secrets, &self.calls.secrets]
+            .map(|secrets| ProviderSettings::new(Map::new(), saved_for(gateway, secrets)));
+        let gateway_secrets = [sms.gateway(), calls.gateway()]
+            .into_iter()
+            .flatten()
+            .map(|in_use| in_use.api_key.clone())
+            .chain(gateways.iter().filter_map(|saved| saved.password("secret")))
+            .chain(self.gateway_secret)
+            .filter(|secret| !secret.is_empty())
+            .collect();
+        ServerTelephonyConfig {
+            sms,
+            calls,
+            twilio: twilio.map(|account| TwilioAccount {
+                call_voice: voice,
+                ..account
+            }),
+            twilio_problem,
+            gateway_secrets,
+            whatsapp: self.whatsapp,
+            telegram: self.telegram,
+        }
+    }
+
+    /// What the Admin Dashboard has chosen for SMS, or for calls. What was typed for the same
+    /// provider for the other of the two counts for this one, where nothing was typed for it: who
+    /// uses a provider for both types its settings once (`getGlobalProviderSettings`).
+    fn chosen(&self, is_call: bool) -> SentThrough {
+        let (own, other) = if is_call {
+            (&self.calls, &self.sms)
+        } else {
+            (&self.sms, &self.calls)
+        };
+        let named = |name: &Option<String>| parse_telephony_provider_kind(name.as_deref()?);
+        let kind = named(&own.provider)
+            .filter(|kind| kind.can(is_call))
+            .or_else(|| {
+                let of_both = named(&self.provider_of_both);
+                of_both.filter(|kind| *kind == TelephonyProviderKind::Gateway)
+            })
+            .unwrap_or(TelephonyProviderKind::Twilio);
+        if kind == TelephonyProviderKind::Twilio {
+            return SentThrough::Twilio;
+        }
+        let first_filled = |own, others| {
+            let own = saved_for(kind, own);
+            if own.is_empty() {
+                saved_for(kind, others)
+            } else {
+                own
+            }
+        };
+        let mut settings = first_filled(&own.settings, &other.settings);
+        let mut secrets = first_filled(&own.secrets, &other.secrets);
+        if kind != TelephonyProviderKind::Gateway {
+            let saved = ProviderSettings::new(settings, secrets);
+            return match settings_problem(kind, &saved, false, is_call) {
+                Some(problem) => SentThrough::Nothing(problem),
+                None => SentThrough::provider(kind, saved),
+            };
+        }
+        let has_url = |settings: &Map<String, Value>| {
+            let url = settings.get("url").and_then(Value::as_str);
+            url.is_some_and(|url| !url.trim().is_empty())
+        };
+        if !has_url(&settings) {
+            let Some(url) = &self.gateway_url else {
+                return SentThrough::Nothing(nothing_set_up(is_call));
+            };
+            settings.insert("url".to_owned(), Value::from(url.as_str()));
+            let secret = self.gateway_secret.as_deref().unwrap_or_default();
+            secrets.insert("secret".to_owned(), Value::from(secret));
+        }
+        SentThrough::provider(kind, ProviderSettings::new(settings, secrets))
+    }
+}
+
+/// What is saved for `kind`. The dashboard saves it under the provider's name, so that what was
+/// typed for another one is there when an admin goes back to it (Node `extractProviderBucket`).
+fn saved_for(kind: TelephonyProviderKind, saved: &Map<String, Value>) -> Map<String, Value> {
+    if let Some(Value::Object(own)) = saved.get(provider_kind_db_name(kind)) {
+        return own.clone();
+    }
+    if saved.values().all(Value::is_object) {
+        // Others' alone.
+        return Map::new();
+    }
+    saved.clone()
+}
+
+/// What `GLOBAL_SMS_PROVIDER`, or `GLOBAL_CALL_PROVIDER`, names, whatever is saved; `None` while
+/// it is not set.
+fn named_by_environment(env: &EnvSource, is_call: bool) -> Option<SentThrough> {
+    let variable = if is_call {
+        "GLOBAL_CALL_PROVIDER"
+    } else {
+        "GLOBAL_SMS_PROVIDER"
+    };
+    let written = env.get_non_empty(variable)?;
+    Some(read_named(env, variable, &written, is_call).unwrap_or_else(SentThrough::Nothing))
+}
+
+fn read_named(
+    env: &EnvSource,
+    variable: &str,
+    written: &str,
+    is_call: bool,
+) -> Result<SentThrough, String> {
+    let kind = parse_telephony_provider_kind(written)
+        .ok_or_else(|| format!("{variable} is set to an unknown provider \"{written}\"."))?;
+    let provider = provider_kind_db_name(kind);
+    if !kind.can(is_call) {
+        let channel = if is_call { "Call" } else { "SMS" };
+        return Err(format!(
+            "{variable} is set to {provider}, which does not support {channel}."
+        ));
+    }
+    if kind == TelephonyProviderKind::Twilio {
+        return Ok(SentThrough::Twilio);
+    }
+    let object = |what: &str, is_no_json: &str| {
+        let name = format!("{variable}_{what}_JSON");
+        let Some(written) = env.get_non_empty(&name) else {
+            return Ok(Map::new());
+        };
+        match serde_json::from_str(&written) {
+            Ok(Value::Object(object)) => Ok(object),
+            Ok(_) => Err(format!("{name} must be a JSON object.")),
+            Err(_) => Err(format!("{name} {is_no_json}")),
+        }
+    };
+    let settings = object("CONFIG", "must be valid JSON.");
+    let secrets = object("SECRETS", "is not valid JSON.");
+    let (settings, secrets) = match (settings, secrets) {
+        (Ok(settings), Ok(secrets)) => (settings, secrets),
+        (settings, secrets) => {
+            let problems = [settings.err(), secrets.err()];
+            return Err(problems.into_iter().flatten().collect::<Vec<_>>().join(" "));
+        }
+    };
+    let saved = ProviderSettings::new(settings, secrets);
+    match settings_problem(kind, &saved, false, is_call) {
+        Some(problem) => Err(format!("{variable} ({provider}): {problem}")),
+        None => Ok(SentThrough::provider(kind, saved)),
+    }
+}

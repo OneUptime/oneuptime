@@ -156,7 +156,10 @@ async fn router_unconfigured_503_and_error_paths() -> TestResult {
         ("/email/events/resend", json!({})),
         ("/email/events/ses", json!({})),
         ("/email/events/unknown", json!({})),
-        ("/call-and-sms-gateway/status-callback/tok1", json!({})),
+        (
+            "/call-and-sms-gateway/status-callback/sms/log1/tok1",
+            json!({}),
+        ),
         ("/telegram/webhook", json!({})),
         ("/whatsapp/webhook", json!({})),
         ("/api/slack/events", json!({})),

@@ -1,7 +1,7 @@
 //! Live PostgreSQL + mock TCP/TLS/HTTP integration tests covering:
-//! - `telephony_config` (`ServerTwilioConfig`, `ServerTelephonyConfig`, `load_server_telephony_config_via_service`,
-//!   `load_server_telephony_config_with_pool`, env overrides, `record_or_defer_owner_email` burst bundling & opt-out,
-//!   verification message builders, user-local timestamps, GSM-7 look-alikes)
+//! - `telephony_config` (`ServerTelephonyConfig` as the app and the workers read it, env overrides,
+//!   `record_or_defer_owner_email` burst bundling & opt-out, verification message builders, user-local timestamps,
+//!   GSM-7 look-alikes)
 //! - `smpp_snpp` & `voice_sms::alternative_providers` (SNPP TCP & TLS `rcgen` mock server with all protocol errors
 //!   & level-1 fallback, SMPP PDU/TLV/TON-NPI/validation + live PG `StoreSmppReceipts`/`apply_smpp_delivery_receipt`,
 //!   Polly voice/SSML, Telnyx TeXML, SSRF refusals)
@@ -13,7 +13,7 @@
 //!   across Incident/Alert/IncidentEpisode/AlertEpisode + pass-on + replay; incoming call escalation/repeat/completed/
 //!   caller-hung-up/missed-call; Telegram connect/verify/register-webhook/rollback/webhook-info/test)
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +28,7 @@ use base64::Engine as _;
 use chrono::{TimeZone, Utc};
 use hmac::{Hmac, Mac};
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -60,9 +61,8 @@ use ou_notifications::telephony_config::{
     build_channel_verification_call, build_channel_verification_email,
     build_channel_verification_sms, build_incoming_call_number_verification_sms,
     build_telegram_verification_info, code_not_sent_message, fit_notification_sms_for_sending,
-    format_time_in_user_preference, load_server_telephony_config_via_service,
-    load_server_telephony_config_with_pool, record_or_defer_owner_email, to_gsm7_message,
-    EmailRollupDecision, ServerGatewayConfig, ServerTelephonyConfig, ServerTwilioConfig,
+    format_time_in_user_preference, record_or_defer_owner_email, to_gsm7_message,
+    EmailRollupDecision, SentThrough, ServerTelephonyConfig,
 };
 use ou_notifications::voice_sms::{
     build_polly_ssml, build_telnyx_texml, compute_twilio_signature, resolve_polly_voice_id,
@@ -230,68 +230,26 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let service = pg_service(&pool);
 
-    // 1) ServerTwilioConfig & ServerTelephonyConfig unit logic
-    let tw_sms_only = ServerTwilioConfig {
-        account_sid: "AC123".to_owned(),
-        auth_token: "tok-123".to_owned(),
-        primary_phone_number: "+15550001111".to_owned(),
-        secondary_phone_numbers: vec!["+15550002222".to_owned()],
-        sms_phone_numbers: vec!["+15550003333".to_owned()],
-        used_for: "SMS only".to_owned(),
-        call_voice: Some("Polly.Joanna".to_owned()),
-    };
-    assert!(tw_sms_only.can_send_sms());
-    assert!(!tw_sms_only.can_send_calls());
-    assert_eq!(tw_sms_only.sms_from_number(), "+15550003333");
-    let _sms_client = tw_sms_only.to_client(false, Some("http://127.0.0.1:9".to_owned()));
-    let _call_client = tw_sms_only.to_client(true, None);
-
-    let tw_calls_only = ServerTwilioConfig {
-        used_for: "Calls only".to_owned(),
-        sms_phone_numbers: Vec::new(),
-        ..tw_sms_only.clone()
-    };
-    assert!(!tw_calls_only.can_send_sms());
-    assert!(tw_calls_only.can_send_calls());
-    assert_eq!(tw_calls_only.sms_from_number(), "+15550001111");
-
-    let cfg_obj = ServerTelephonyConfig {
-        twilio: Some(tw_sms_only.clone()),
-        gateway: Some(ServerGatewayConfig {
-            url: "https://gw.example".to_owned(),
-            secret: "gw-sec".to_owned(),
-        }),
-        sms_alt_provider: Some(AlternativeProviderConfig {
-            kind: TelephonyProviderKind::Plivo,
-            api_key: "AUTH_ID".to_owned(),
-            api_secret: Some("AUTH_TOK".to_owned()),
-            webhook_secret: Some("AUTH_TOK".to_owned()),
+    // 1) Each channel's webhooks are checked with what its own provider has for them.
+    let provider = |kind, webhook_secret: Option<&str>| {
+        SentThrough::Other(Box::new(AlternativeProviderConfig {
+            kind,
+            webhook_secret: webhook_secret.map(str::to_owned),
             ..AlternativeProviderConfig::default()
-        }),
-        call_alt_provider: Some(AlternativeProviderConfig {
-            kind: TelephonyProviderKind::Vonage,
-            api_key: "APP_ID".to_owned(),
-            api_secret: Some("PRIVATE_KEY".to_owned()),
-            ..AlternativeProviderConfig::default()
-        }),
+        }))
+    };
+    let settings = ServerTelephonyConfig {
+        sms: provider(TelephonyProviderKind::Plivo, Some("AUTH_TOK")),
+        calls: provider(TelephonyProviderKind::Vonage, None),
         ..ServerTelephonyConfig::default()
     };
-    assert!(cfg_obj.twilio_credentials(false).is_some());
-    assert!(cfg_obj.twilio_credentials(true).is_none());
-    assert_eq!(cfg_obj.twilio_auth_token(), Some("tok-123"));
-    assert_eq!(
-        cfg_obj.gateway_config(),
-        Some(("https://gw.example".to_owned(), "gw-sec".to_owned()))
-    );
-    let _gw_client = cfg_obj.gateway.as_ref().ok_or("missing gw")?.to_client();
-    // Each channel's webhooks are checked with what its own provider has for them.
     for (provider, is_call, secret) in [
         (TelephonyProviderKind::Plivo, false, Some("AUTH_TOK")),
         (TelephonyProviderKind::Plivo, true, None),
         (TelephonyProviderKind::Vonage, true, None),
         (TelephonyProviderKind::Telnyx, false, None),
     ] {
-        assert_eq!(cfg_obj.webhook_secret(provider, is_call), secret);
+        assert_eq!(settings.webhook_secret(provider, is_call), secret);
     }
 
     // 2) Live Postgres GlobalConfig row loaded via BOTH PgService and raw PgPool
@@ -345,34 +303,25 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
     .execute(&pool)
     .await?;
 
-    let via_svc = load_server_telephony_config_via_service(&service, &|_| None).await;
-    assert_eq!(
-        via_svc.twilio.as_ref().map(|t| t.account_sid.as_str()),
-        Some("AC_DB")
-    );
-    assert_eq!(
-        via_svc.sms_alt_provider.as_ref().map(|p| p.kind),
-        Some(TelephonyProviderKind::Telnyx)
-    );
-    assert_eq!(
-        via_svc.call_alt_provider.as_ref().map(|p| p.kind),
-        Some(TelephonyProviderKind::Plivo)
-    );
-    assert_eq!(via_svc.telegram.bot_username.as_deref(), Some("ou_bot"));
-    assert!(via_svc.telegram.poll_for_updates);
+    let nothing_set = EnvSource::new();
+    for settings in [
+        ServerTelephonyConfig::read_through(&service, &nothing_set).await?,
+        ServerTelephonyConfig::read(&pool, &nothing_set).await?,
+    ] {
+        let account = settings.twilio.as_ref().ok_or("no account")?;
+        assert_eq!(account.account_sid, "AC_DB");
+        let through = [false, true].map(|is_call| settings.sent_through(is_call));
+        assert_eq!(through, ["Telnyx", "Plivo"]);
+        assert_eq!(settings.telegram.bot_username.as_deref(), Some("ou_bot"));
+        assert!(settings.telegram.poll_for_updates);
+        assert_eq!(
+            settings.whatsapp.phone_number_id.as_deref(),
+            Some("wa-phone")
+        );
+    }
 
-    let via_pool = load_server_telephony_config_with_pool(&pool, &|_| None, |v| v).await;
-    assert_eq!(
-        via_pool.twilio.as_ref().map(|t| t.account_sid.as_str()),
-        Some("AC_DB")
-    );
-    assert_eq!(
-        via_pool.whatsapp.phone_number_id.as_deref(),
-        Some("wa-phone")
-    );
-
-    // Environment overrides take precedence over GlobalConfig (including Gateway extraction)
-    let env_map: HashMap<&str, &str> = HashMap::from([
+    // What the environment sets counts more than what is saved, for each channel on its own.
+    let environment = EnvSource::from_pairs([
         ("GLOBAL_TWILIO_ACCOUNT_SID", "AC_ENV"),
         ("GLOBAL_TWILIO_AUTH_TOKEN", "tok_env"),
         ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15557770000"),
@@ -387,20 +336,14 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
         ),
         ("GLOBAL_CALL_PROVIDER", "Twilio"),
     ]);
-    let via_env = load_server_telephony_config_with_pool(
-        &pool,
-        &|k| env_map.get(k).map(|v| (*v).to_owned()),
-        |v| v,
-    )
-    .await;
+    let settings = ServerTelephonyConfig::read(&pool, &environment).await?;
+    let account = settings.twilio.as_ref().ok_or("no account")?;
+    assert_eq!(account.account_sid, "AC_ENV");
     assert_eq!(
-        via_env.twilio.as_ref().map(|t| t.account_sid.as_str()),
-        Some("AC_ENV")
+        settings.gateway_config(false),
+        Some(("https://gw.env.test".to_owned(), "gw-env-sec".to_owned()))
     );
-    assert_eq!(
-        via_env.gateway.as_ref().map(|g| g.url.as_str()),
-        Some("https://gw.env.test")
-    );
+    assert_eq!(settings.gateway_config(true), None);
 
     // 3) Owner email burst rollup on live Postgres (4 immediate, 5th deferred, opt-out immediate)
     let project_id = insert_project(&pool, "Rollup Proj").await?;

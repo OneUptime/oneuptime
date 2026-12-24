@@ -88,17 +88,11 @@ impl FakeApi {
 fn account(provider_type: &str, settings: &Value, secrets: &Value) -> NumberAccount {
     NumberAccount {
         record: ProjectCallSmsConfigRecord {
-            id: String::new(),
-            project_id: String::new(),
             provider_type: Some(provider_type.to_owned()),
-            twilio_account_sid: None,
-            twilio_auth_token: None,
-            twilio_primary_phone_number: None,
-            twilio_call_voice: None,
             provider_config: Some(settings.clone()),
             provider_secrets: Some(secrets.to_string()),
+            ..ProjectCallSmsConfigRecord::default()
         },
-        used_for: TwilioUse::CallsAndSms,
     }
 }
 
@@ -301,7 +295,7 @@ fn an_account_that_takes_no_calls_has_no_numbers() {
     // Whatever its provider, and whatever it lacks.
     for provider_type in ["Twilio", "Telnyx", "SipVoiceGateway"] {
         let mut account = account(provider_type, &json!({}), &json!({}));
-        account.used_for = TwilioUse::SmsOnly;
+        account.record.used_for = Some("SMS only".to_owned());
         assert!(matches!(NumberProvider::of(&account, None), Ok(None)));
     }
 }

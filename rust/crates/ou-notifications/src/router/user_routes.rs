@@ -20,16 +20,15 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
-use url::Url;
 use uuid::Uuid;
 
-use super::alt_callbacks::provider_label;
 use super::answers;
 use super::auth::{
     require_authenticated_project_member, require_master_admin, ProjectRouteAccess,
     AMAZON_SES_ROLE_SETUP_PERMISSION_MESSAGE, PROJECT_SMTP_CONFIG_CREATE_PERMISSIONS,
     TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
+use super::message_senders;
 use super::NotificationRouterState;
 use crate::aws_sts::{normalize_trusted_principal_arn, AwsStsClient};
 use crate::email::{send_even_without_images, EmailMessage};
@@ -45,10 +44,8 @@ use crate::push_support::{
 use crate::sending_health::{
     ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
 };
-use crate::voice_sms::{
-    telephony_failure_reason, AlternativeProviderConfig, OutgoingMessage, TelephonyProviderKind,
-    TwilioClient, TwimlStep,
-};
+use crate::telephony_config::ServerTelephonyConfig;
+use crate::voice_sms::{telephony_failure_reason, OutgoingMessage, Sender, TwimlStep};
 
 // ============================================================================
 // Constants matching Node's Common/Types
@@ -523,7 +520,7 @@ pub(crate) async fn handle_server_test_sms(
             return answers::exception_answer(ExceptionCode::BadDataException, msg, &request_id);
         }
     };
-    send_server_test_sms(&state, &phone).await
+    send_server_test(&state, &phone, false, "en", &request_id).await
 }
 
 /// Counts a server test SMS or call, or a test push to one device, for OneUptime Health >
@@ -540,13 +537,14 @@ fn count_server_test(
     dispatch.end_as_sent(went_out);
 }
 
-/// The server's test SMS, or its call when `is_call`, through a provider other than Twilio.
-async fn send_server_test_through(
+/// The server's test SMS, or its call when `is_call`, through what its own messages go out
+/// through (`ServerTestSendService`). Settings that are missing are said before anything is sent.
+async fn send_server_test(
     state: &NotificationRouterState,
-    provider: AlternativeProviderConfig,
     to: &str,
     is_call: bool,
     language: &str,
+    request_id: &str,
 ) -> Response {
     let (channel, measured, sending, text) = if is_call {
         (
@@ -563,20 +561,64 @@ async fn send_server_test_through(
             SERVER_TEST_SMS_TEXT,
         )
     };
-    let spoken = [TwimlStep::Say {
+    let server = match &state.data_store {
+        Some(store) => match store.load_server_telephony_config().await {
+            Ok(server) => server,
+            Err(error) => {
+                tracing::error!(%error, "This server's SMS and call settings could not be read");
+                return answers::db_error_answer(&error, request_id);
+            }
+        },
+        None => ServerTelephonyConfig::default(),
+    };
+    let sent_through = server.sent_through(is_call);
+    let sender = match message_senders::servers_sender(state, &server, to, is_call, None) {
+        Ok(sender) => sender,
+        Err(why) => {
+            let problem = server.set_up_problem(is_call).unwrap_or(why);
+            return server_test_answer(
+                channel,
+                "not-set-up",
+                to,
+                Some(&sent_through),
+                Some(&problem),
+            );
+        }
+    };
+
+    let say = TwimlStep::Say {
         message: text.to_owned(),
-    }];
-    let provider = provider.for_message(OutgoingMessage {
-        is_call,
-        steps: &spoken,
-        language,
-        ..OutgoingMessage::default()
-    });
-    let dispatch = DeliveryDispatch::start(measured).via(provider.kind.delivery_provider());
-    let sent = state
-        .alternative_dispatcher
-        .dispatch(&provider, to, text, is_call)
-        .await;
+    };
+    let (sent, dispatch) = match sender {
+        Sender::Twilio(sender) => {
+            let dispatch = DeliveryDispatch::start(measured).via(DeliveryProvider::Twilio);
+            let twilio = message_senders::twilio_client(state, &sender);
+            let sent = if is_call {
+                let voice = sender.account.call_voice.as_deref();
+                let steps = [say, TwimlStep::Hangup];
+                twilio
+                    .make_call(to, &steps, language, voice, None, None)
+                    .await
+            } else {
+                twilio.send_sms(to, text, None).await
+            };
+            (sent.map(drop), dispatch)
+        }
+        Sender::Other(provider) => {
+            let provider = provider.for_message(OutgoingMessage {
+                is_call,
+                steps: &[say],
+                language,
+                ..OutgoingMessage::default()
+            });
+            let dispatch = DeliveryDispatch::start(measured).via(provider.kind.delivery_provider());
+            let sent = state
+                .alternative_dispatcher
+                .dispatch(&provider, to, text, is_call)
+                .await;
+            (sent.map(drop), dispatch)
+        }
+    };
     let error = sent.err();
     count_server_test(
         dispatch,
@@ -591,88 +633,12 @@ async fn send_server_test_through(
         };
         let _ = store.record_server_sending_health(&outcome).await;
     }
-    server_test_answer(
-        channel,
-        if refusal.is_none() {
-            "accepted"
-        } else {
-            "refused"
-        },
-        to,
-        Some(&sent_through(&provider)),
-        refusal.as_deref(),
-    )
-}
-
-/// What takes a message, as an admin knows it (`getCallAndSmsSentThrough`): the provider, or the
-/// host name of a gateway.
-fn sent_through(provider: &AlternativeProviderConfig) -> String {
-    if provider.kind != TelephonyProviderKind::Gateway {
-        return provider_label(provider.kind).to_owned();
-    }
-    Url::parse(&provider.base_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .unwrap_or_else(|| "your SMS and call gateway".to_owned())
-}
-
-async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Response {
-    // 1. Check GlobalConfig/env unified server telephony config when data_store is attached.
-    let server_cfg = match &state.data_store {
-        Some(store) => store.load_server_telephony_config().await.ok(),
-        None => None,
+    let result = if refusal.is_none() {
+        "accepted"
+    } else {
+        "refused"
     };
-
-    let provider = server_cfg
-        .as_ref()
-        .and_then(|server| server.sms_alt_provider.clone());
-    if let Some(provider) = provider {
-        return send_server_test_through(state, provider, to, false, "en").await;
-    }
-
-    let global_twilio = server_cfg
-        .as_ref()
-        .and_then(|c| c.twilio_credentials(false))
-        .map(|(sid, tok, from)| {
-            TwilioClient::new(sid, tok, from, state.twilio_api_base_url_override.clone())
-        });
-    let twilio_ref = state.twilio_client.as_deref().or(global_twilio.as_ref());
-    let Some(twilio) = twilio_ref else {
-        return server_test_answer(
-            "SMS",
-            "not-set-up",
-            to,
-            None,
-            Some("Twilio is not configured on this OneUptime server."),
-        );
-    };
-    let dispatch = DeliveryDispatch::start(DeliveryChannel::Sms).via(DeliveryProvider::Twilio);
-    match twilio.send_sms(to, SERVER_TEST_SMS_TEXT, None).await {
-        Ok(_) => {
-            count_server_test(dispatch, true, None);
-            if let Some(store) = &state.data_store {
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::success(
-                        ServerSendingChannel::Sms,
-                    ))
-                    .await;
-            }
-            server_test_answer("SMS", "accepted", to, Some("Twilio"), None)
-        }
-        Err(err) => {
-            count_server_test(dispatch, false, telephony_failure_reason(&err));
-            if let Some(store) = &state.data_store {
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::failure(
-                        ServerSendingChannel::Sms,
-                        err.to_string(),
-                        None,
-                    ))
-                    .await;
-            }
-            server_test_answer("SMS", "refused", to, Some("Twilio"), Some(&err.to_string()))
-        }
-    }
+    server_test_answer(channel, result, to, Some(&sent_through), refusal.as_deref())
 }
 
 /// `POST /server-test/call` — master admin test call through server Twilio settings.
@@ -707,84 +673,7 @@ pub(crate) async fn handle_server_test_call(
             .unwrap_or_else(|| "en".to_owned()),
         _ => "en".to_owned(),
     };
-    send_server_test_call(&state, &phone, &language).await
-}
-
-async fn send_server_test_call(
-    state: &NotificationRouterState,
-    to: &str,
-    language: &str,
-) -> Response {
-    let server_cfg = match &state.data_store {
-        Some(store) => store.load_server_telephony_config().await.ok(),
-        None => None,
-    };
-
-    let provider = server_cfg
-        .as_ref()
-        .and_then(|server| server.call_alt_provider.clone());
-    if let Some(provider) = provider {
-        return send_server_test_through(state, provider, to, true, language).await;
-    }
-
-    let global_twilio = server_cfg
-        .as_ref()
-        .and_then(|c| c.twilio_credentials(true))
-        .map(|(sid, tok, from)| {
-            TwilioClient::new(sid, tok, from, state.twilio_api_base_url_override.clone())
-        });
-    let twilio_ref = state.twilio_client.as_deref().or(global_twilio.as_ref());
-    let Some(twilio) = twilio_ref else {
-        return server_test_answer(
-            "Call",
-            "not-set-up",
-            to,
-            None,
-            Some("Twilio is not configured on this OneUptime server."),
-        );
-    };
-    let steps = vec![
-        TwimlStep::Say {
-            message: SERVER_TEST_CALL_TEXT.to_owned(),
-        },
-        TwimlStep::Hangup,
-    ];
-    let dispatch = DeliveryDispatch::start(DeliveryChannel::Call).via(DeliveryProvider::Twilio);
-    match twilio
-        .make_call(to, &steps, language, None, None, None)
-        .await
-    {
-        Ok(_) => {
-            count_server_test(dispatch, true, None);
-            if let Some(store) = &state.data_store {
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::success(
-                        ServerSendingChannel::Call,
-                    ))
-                    .await;
-            }
-            server_test_answer("Call", "accepted", to, Some("Twilio"), None)
-        }
-        Err(err) => {
-            count_server_test(dispatch, false, telephony_failure_reason(&err));
-            if let Some(store) = &state.data_store {
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::failure(
-                        ServerSendingChannel::Call,
-                        err.to_string(),
-                        None,
-                    ))
-                    .await;
-            }
-            server_test_answer(
-                "Call",
-                "refused",
-                to,
-                Some("Twilio"),
-                Some(&err.to_string()),
-            )
-        }
-    }
+    send_server_test(&state, &phone, true, &language, &request_id).await
 }
 
 /// `POST /server-test/push` — master admin test push to their own registered devices.

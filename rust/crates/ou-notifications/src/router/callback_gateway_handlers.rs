@@ -4,6 +4,7 @@ use super::alt_callbacks::{project_call_sms_config_to_alternative_config, provid
 use super::*;
 use crate::delivery_reports::provider_config_of_query;
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
+use crate::telephony_config::ServerTelephonyConfig;
 use crate::voice_sms::{
     build_call_and_sms_gateway_payload, verify_gateway_status_callback,
     verify_twilio_webhook_signature, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
@@ -16,6 +17,7 @@ use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use ou_wire::ExceptionCode;
 use serde::Deserialize;
@@ -673,18 +675,20 @@ async fn send_gateway_request(
     req: GatewaySendRequest,
     request_id: &str,
 ) -> Response {
-    let mut global_client: Option<CallAndSmsGatewayClient> = None;
-    if state.gateway_client.is_none() {
-        if let Some(store) = &state.data_store {
-            if let Ok(server_cfg) = store.load_server_telephony_config().await {
-                if let Some((url, secret)) = server_cfg.gateway_config() {
-                    global_client = Some(CallAndSmsGatewayClient::new(url, secret));
-                }
-            }
-        }
-    }
-    let client_ref = state.gateway_client.as_deref().or(global_client.as_ref());
-    let Some(client) = client_ref else {
+    let server = match (&state.gateway_client, &state.data_store) {
+        (None, Some(store)) => match store.load_server_telephony_config().await {
+            Ok(server) => server,
+            Err(error) => return answers::db_error_answer(&error, request_id),
+        },
+        _ => ServerTelephonyConfig::default(),
+    };
+    let gateway = match req.event {
+        CallAndSmsGatewayEvent::Sms => server.gateway_config(false),
+        CallAndSmsGatewayEvent::Call => server.gateway_config(true),
+        CallAndSmsGatewayEvent::Test => server.any_gateway(),
+    };
+    let gateway = gateway.map(|(url, secret)| CallAndSmsGatewayClient::new(url, secret));
+    let Some(client) = state.gateway_client.as_deref().or(gateway.as_ref()) else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Call and SMS gateway is not configured.",
@@ -734,48 +738,48 @@ fn map_gateway_call_status(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// The secrets a report about an SMS of `project_id`, or about a call when `is_call`, may be
-/// signed with (Node `getCandidateGatewaySecrets`): those of the server's gateways and of the
-/// project's.
-async fn collect_gateway_candidate_secrets(
+/// Whether a gateway signed a report about a message of `project_id`: one of the server's, or one
+/// of the project's (Node `getCandidateGatewaySecrets`). `Err` is the answer when it did not, or
+/// when the gateways could not be read.
+async fn signed_by_gateway(
     state: &NotificationRouterState,
     store: &dyn stores::NotificationDataStore,
     project_id: Option<&str>,
-    is_call: bool,
-) -> Vec<String> {
-    let mut secrets = Vec::new();
-    if let Some(client) = &state.gateway_client {
-        secrets.push(client.secret.clone());
-    }
-    if let Ok(server) = store.load_server_telephony_config().await {
-        secrets.extend(server.gateway_config().map(|(_, secret)| secret));
-        let provider = if is_call {
-            server.call_alt_provider
-        } else {
-            server.sms_alt_provider
-        };
-        secrets.extend(
-            provider
-                .filter(|provider| provider.kind == TelephonyProviderKind::Gateway)
-                .map(|gateway| gateway.api_key),
-        );
-    }
+    is_signed_with: impl Fn(&str) -> bool,
+) -> Result<(), Response> {
+    let could_not_read = |error: DbError| {
+        tracing::error!(%error, "whether a gateway signed its report could not be read");
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to read the gateway's settings",
+        )
+    };
+    let stand_in = state.gateway_client.iter();
+    let mut secrets: Vec<String> = stand_in.map(|gateway| gateway.secret.clone()).collect();
+    let server = store.load_server_telephony_config().await;
+    secrets.extend(server.map_err(could_not_read)?.gateway_secrets);
     if project_id.is_some() {
         let gateway = provider_kind_db_name(TelephonyProviderKind::Gateway);
-        if let Ok(configs) = store
+        let configs = store
             .list_call_sms_configs_by_provider(project_id, gateway)
             .await
-        {
-            secrets.extend(
-                configs
-                    .iter()
-                    .filter_map(project_call_sms_config_to_alternative_config)
-                    .map(|gateway| gateway.api_key),
-            );
-        }
+            .map_err(could_not_read)?;
+        let gateways = configs
+            .iter()
+            .filter_map(project_call_sms_config_to_alternative_config);
+        secrets.extend(gateways.map(|gateway| gateway.api_key));
     }
-    secrets.retain(|secret| !secret.is_empty());
-    secrets
+    let is_signed = secrets
+        .iter()
+        .any(|secret| !secret.is_empty() && is_signed_with(secret));
+    if is_signed {
+        Ok(())
+    } else {
+        Err(json_error(
+            StatusCode::FORBIDDEN,
+            "invalid gateway callback",
+        ))
+    }
 }
 
 /// Writes how the server's own gateway does. A project's says nothing about it.
@@ -840,19 +844,14 @@ pub(super) async fn handle_gateway_status_callback_per_log(
         let Some(expected_token) = log.status_callback_token.as_deref() else {
             return json_error(StatusCode::FORBIDDEN, "invalid callback token");
         };
-        let secrets = collect_gateway_candidate_secrets(
-            &state,
-            store.as_ref(),
-            log.project_id.as_deref(),
-            false,
-        )
-        .await;
-        let authorized = !secrets.is_empty()
-            && secrets
-                .iter()
-                .any(|sec| verify_gateway_status_callback(sec, sig, &body, expected_token, &token));
-        if !authorized {
-            return json_error(StatusCode::FORBIDDEN, "invalid gateway callback");
+        let is_signed_with = |secret: &str| {
+            verify_gateway_status_callback(secret, sig, &body, expected_token, &token)
+        };
+        let project_id = log.project_id.as_deref();
+        if let Err(answer) =
+            signed_by_gateway(&state, store.as_ref(), project_id, is_signed_with).await
+        {
+            return answer;
         }
         if let Some(next_status) = map_gateway_sms_status(raw_status) {
             if !is_stale_sms_status(log.status.as_deref(), next_status) {
@@ -937,15 +936,12 @@ pub(super) async fn handle_gateway_status_callback_per_log(
     let Some(expected_token) = log.status_callback_token.as_deref() else {
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     };
-    let secrets =
-        collect_gateway_candidate_secrets(&state, store.as_ref(), log.project_id.as_deref(), true)
-            .await;
-    let authorized = !secrets.is_empty()
-        && secrets
-            .iter()
-            .any(|sec| verify_gateway_status_callback(sec, sig, &body, expected_token, &token));
-    if !authorized {
-        return json_error(StatusCode::FORBIDDEN, "invalid gateway callback");
+    let is_signed_with =
+        |secret: &str| verify_gateway_status_callback(secret, sig, &body, expected_token, &token);
+    let project_id = log.project_id.as_deref();
+    if let Err(answer) = signed_by_gateway(&state, store.as_ref(), project_id, is_signed_with).await
+    {
+        return answer;
     }
     if let Some(next_status) = map_gateway_call_status(raw_status) {
         if alt_callbacks::is_call_status_before_outcome(log.status.as_deref()) {
@@ -1016,31 +1012,6 @@ pub(super) async fn handle_gateway_status_callback_per_log(
                 note_server_health(store.as_ref(), config, health).await;
             }
         }
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
-}
-
-/// A Call & SMS Gateway status callback, held to the URL token and the gateway's
-/// `X-OneUptime-Signature`; Node's `API/CallAndSmsGateway.ts` refuses a request
-/// failing either with `403`.
-pub(super) async fn handle_gateway_status_callback(
-    State(state): State<Arc<NotificationRouterState>>,
-    Path(token): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some(expected_token) = state.gateway_callback_token.as_deref() else {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "gateway callback token not configured",
-        );
-    };
-    let Some(client) = &state.gateway_client else {
-        return json_error(StatusCode::FORBIDDEN, "call and sms gateway not configured");
-    };
-    let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
-    if !verify_gateway_status_callback(&client.secret, sig, &body, expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid gateway callback");
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }

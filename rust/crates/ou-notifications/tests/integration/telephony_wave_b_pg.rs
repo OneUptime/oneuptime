@@ -531,9 +531,7 @@ impl IncomingCallStore for FaultyIncomingCallStore {
             twilio_account_sid: Some("AC1".to_owned()),
             twilio_auth_token: Some("tok-ic-test".to_owned()),
             twilio_primary_phone_number: Some("+15550001111".to_owned()),
-            twilio_call_voice: None,
-            provider_config: None,
-            provider_secrets: None,
+            ..ProjectCallSmsConfigRecord::default()
         }))
     }
     async fn list_escalation_rules(

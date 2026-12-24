@@ -37,6 +37,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::saved_telephony::save_server_telephony;
 use ou_telemetry::{budget_day_key, compute_budget_day};
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
@@ -1610,7 +1611,7 @@ async fn r3_t2_17_call_and_sms_gateway_test_returns_response_status_code() -> Te
     let app = build_router(Arc::new(CoreDomainState::with_in_memory_providers(
         CoreDomainConfig::default(),
         resolver,
-        Arc::new(PgCoreStore::new(pool)),
+        Arc::new(PgCoreStore::new(pool.clone())),
     )));
 
     // 1. Live local HTTP 200 mock gateway.
@@ -1662,6 +1663,33 @@ async fn r3_t2_17_call_and_sms_gateway_test_returns_response_status_code() -> Te
     assert_eq!(err_body["ok"], false);
     assert_eq!(err_body.get("responseStatusCode"), Some(&Value::Null));
     assert!(err_body.get("statusCode").is_none());
+
+    // 3. Without an address in the request the saved gateway is asked, one of calls alone too.
+    let calls_gateway = Router::new().route("/calls", axum_post(|| async { StatusCode::OK }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, calls_gateway).await;
+    });
+    let saved = json!({
+        "callProvider": "Gateway",
+        "callProviderConfig": { "Gateway": { "url": format!("http://{address}/calls") } },
+        "callProviderSecrets": { "Gateway": { "secret": "gw-secret" } },
+    });
+    save_server_telephony(&pool, &saved).await?;
+    let (st, saved_body) = send_http(
+        &app,
+        Method::POST,
+        "/api/global-config/call-and-sms-gateway/test",
+        Some(&master_jwt),
+        None,
+        None,
+        Some(json!({ "to": "+15550001234" })),
+    )
+    .await?;
+    server.abort();
+    assert_eq!(st, StatusCode::OK, "{saved_body}");
+    assert_eq!(saved_body["responseStatusCode"], 200, "{saved_body}");
     Ok(())
 }
 
