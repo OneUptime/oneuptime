@@ -947,6 +947,11 @@ async fn a_runbook_is_started_only_for_who_may_run_that_runbook() -> TestResult 
         limited_to(search, UserPermission::block("RunbookMember")),
         allow("Viewer"),
     ];
+    let starts_all_but_search = vec![
+        allow("CreateRunbookExecution"),
+        limited_to(search, UserPermission::block("CreateRunbookExecution")),
+        allow("Viewer"),
+    ];
     let moves_runs_along = vec![allow("EditRunbookExecution"), allow("Viewer")];
     let starts_every_run = vec![allow("CreateRunbookExecution")];
     // Who moves runs along starts none. Whom a team keeps from starting some runbooks starts none
@@ -957,6 +962,8 @@ async fn a_runbook_is_started_only_for_who_may_run_that_runbook() -> TestResult 
         (&runs_payments, reindex, Err(RUN_REFUSED)),
         (&runs_all_but_search, refund, Err(not_offered)),
         (&runs_all_but_search, reindex, Err(not_offered)),
+        (&starts_all_but_search, refund, Err(not_offered)),
+        (&starts_all_but_search, reindex, Err(not_offered)),
         (&moves_runs_along, refund, Err(not_offered)),
         (&starts_every_run, reindex, Ok("Execution is scheduled.")),
         (&starts_every_run, b.runbook_id, Err("Runbook not found.")),

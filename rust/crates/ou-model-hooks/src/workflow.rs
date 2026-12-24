@@ -9,12 +9,16 @@
 //! - Generates `webhookSecretKey` (UUID v4) on create (`PgService::protect_write_columns`
 //!   computes the keyed `webhookSecretKeyHash` and `incomingEmailSecretKeyHash` lookup hashes).
 //! - Denormalizes `triggerId` and `triggerArguments` from `graph`.
+//! - Holds a new Run Runbook step to the runbooks its writer's blocks leave them
+//!   ([`crate::runbook_access`]); one the graph held already stays.
 //! - Counts each save of a `graph` in the workflow's own `graphRevision`, and holds a save made to
 //!   a revision (`misc_data_props.graphRevision`) to it: `409 Conflict` where somebody else saved
 //!   the graph since.
 
 use crate::deps::{ModelHookDeps, WorkflowChanges};
 use crate::js;
+use crate::resource_defaults::project_id_of;
+use crate::runbook_access::{check_may_have_started, has_run_blocks};
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -55,6 +59,10 @@ const GRAPH_REVISION_NOT_A_NUMBER_PROBLEM: &str = "miscDataProps.graphRevision i
 const GRAPH_REVISION_WITHOUT_GRAPH_PROBLEM: &str = "miscDataProps.graphRevision says which graph a save of the graph was made to: send it with the graph.";
 const GRAPH_REVISION_ONE_WORKFLOW_PROBLEM: &str =
     "A graph saved against a revision is saved to one workflow at a time.";
+/// The component of the Run Runbook step (`ComponentID.RunbookRun`).
+const RUN_RUNBOOK_COMPONENT: &str = "runbook-run";
+const RUNBOOK_BY_VARIABLE_PROBLEM: &str = "You are blocked from running runbooks of this project, so a Run Runbook step you add has to name its runbook, not a variable. Pick the runbook, or ask somebody who may run it to add the step.";
+
 const GRAPH_CHANGED_WHILE_SAVING_PROBLEM: &str = "The workflow changed while its graph was being saved, so this save was not made. Save it again.";
 
 /// The largest whole number JavaScript counts one by one (`Number.MAX_SAFE_INTEGER`).
@@ -857,6 +865,60 @@ fn extract_trigger_from_graph(graph: &Value) -> Option<(Option<String>, Value)> 
     Some((trigger_id, trigger_args))
 }
 
+/// What the Run Runbook steps of `graph` name to start: a runbook's ID, or the variable a run
+/// reads it from (`ou_workflow`'s `run_runbook_step`).
+fn runbooks_named(graph: &Value) -> BTreeSet<String> {
+    let nodes = graph.get("nodes").and_then(Value::as_array);
+    let steps = nodes.into_iter().flatten().filter_map(|node| {
+        let step = node.get("data")?;
+        let component = step.get("metadataId")?.as_str()?;
+        (component == RUN_RUNBOOK_COMPONENT).then_some(step)
+    });
+    steps
+        .filter_map(|step| {
+            let arguments = step.get("arguments")?;
+            let named = ["runbookId", "runbook-id"]
+                .iter()
+                .find_map(|key| arguments.get(*key))?;
+            let id = ["_id", "id", "value"]
+                .iter()
+                .find_map(|key| named.get(*key))
+                .unwrap_or(named);
+            let id = id.as_str()?.trim();
+            Some(Uuid::parse_str(id).map_or_else(|_| id.to_string(), |id| id.to_string()))
+        })
+        .collect()
+}
+
+/// Refuses `props` a graph whose Run Runbook steps start a runbook that a block takes away from
+/// them, but for what those of the graph `before` it started.
+async fn check_runbooks_named(
+    service: &PgService,
+    props: &InteractionProps,
+    project_id: &str,
+    graph: &Value,
+    before: Option<&Value>,
+) -> Result<(), DbError> {
+    if !has_run_blocks(props, project_id) {
+        return Ok(());
+    }
+    let already = before.map(runbooks_named).unwrap_or_default();
+    let mut added = Vec::new();
+    for named in runbooks_named(graph).difference(&already) {
+        match Uuid::parse_str(named) {
+            Ok(runbook) => added.push(runbook),
+            Err(_) if named.contains("{{") => {
+                return Err(DbError::NotAuthorized(
+                    RUNBOOK_BY_VARIABLE_PROBLEM.to_string(),
+                ));
+            }
+            // Neither an ID nor a variable: a run starts nothing by it.
+            Err(_) => {}
+        }
+    }
+    check_may_have_started(service, project_id, &added, props).await
+}
+
 fn normalize_run_as_value(value: Option<&Value>) -> Result<String, DbError> {
     let Some(val) = value else {
         return Ok("Default".to_string());
@@ -1016,10 +1078,14 @@ fn stamp_run_as_giver(data: &mut PgRow, run_as: &str, props: &InteractionProps) 
 impl ModelHooks for WorkflowHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         strip_server_managed_columns(&mut create_by.data);
+        let project = project_id_of(&create_by.data, &create_by.props);
+        if let (Some(project), Some(graph)) = (project, create_by.data.get("graph")) {
+            check_runbooks_named(ctx.service, &create_by.props, &project, graph, None).await?;
+        }
 
         // webhookSigningSecret validation & normalization
         let mut is_webhook_signing_secret_set = false;
@@ -1274,6 +1340,16 @@ impl ModelHooks for WorkflowHooks {
         }
 
         if let Some(new_graph) = update_by.data.get("graph").cloned() {
+            for save in &graph_saves {
+                check_runbooks_named(
+                    ctx.service,
+                    &update_by.props,
+                    &save.project_id,
+                    &new_graph,
+                    Some(&save.previous_graph),
+                )
+                .await?;
+            }
             let carry = WorkflowUpdateCarry {
                 graph_saves,
                 new_graph,

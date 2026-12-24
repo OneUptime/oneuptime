@@ -187,7 +187,7 @@ Jedes Team hat zwei Listen:
 Beide liegen auf der Seite **Berechtigungen** des Teams. Nur wenige Teams brauchen eine Sperre, deshalb sind die Sperr-Berechtigungen unten auf der Seite unter **Weitere Einstellungen** eingeklappt.
 
 > [!WARNING]
-> **Sperren gewinnt immer.** Ein Sperr-Eintrag ohne Labels entzieht dem Team die Fähigkeit vollständig. Ein Sperr-Eintrag mit Labels entzieht sie nur für Ressourcen mit diesen Labels — nützlich für „dieses Team darf Monitore bearbeiten, außer den mit Production gelabelten".
+> **Sperren gewinnt immer.** Ein Sperr-Eintrag ohne Labels entzieht dem Team die Fähigkeit vollständig. Ein Sperr-Eintrag mit Labels entzieht sie nur für Ressourcen mit diesen Labels — nützlich für „dieses Team darf Monitore bearbeiten, außer den mit Production gelabelten". Ein Lauf eines Runbooks trägt keine Labels; für das Starten und Weiterbewegen von Läufen zählen daher die Labels des Runbooks.
 
 Eine Berechtigung kann nicht gleichzeitig in beiden Listen Einschränkungs-Labels tragen; OneUptime lehnt den zweiten Eintrag mit einer Erklärung ab.
 
