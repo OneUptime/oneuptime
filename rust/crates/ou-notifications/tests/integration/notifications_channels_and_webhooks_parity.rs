@@ -1,7 +1,7 @@
 //! Wave 3 parity regression tests for `ou-notifications`:
 //! - `#14451`: Telegram master-admin setup routes (`/telegram/{connect,verify-bot,register-webhook,webhook-info,test}`),
 //!   `/telegram/webhook` reading secret from `GlobalConfig` per request & `/start <code>` linking,
-//!   and `UserIncomingCallNumberHooks` 6-digit verification code generation.
+//!   and `UserIncomingCallNumberHooks`.
 //! - `#14453`: `InstanceVapidKey` auto-generation, self-hosted push relay default URL,
 //!   truthful `/server-test/push` with `DeviceNotRegistered` cleanup, Expo push receipt
 //!   queue & poller deactivating dead devices by exact `deviceToken`, critical alert sound allowlist.
@@ -822,7 +822,8 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
     seed_user(&pool, user_id, "hooks@example.com").await?;
     let props = InteractionProps::root();
 
-    // 1. UserIncomingCallNumberHooks forces isVerified = false and generates 6-digit code for non-root callers
+    // 1. UserIncomingCallNumberHooks forces isVerified = false for non-root callers, and writes no
+    //    code anybody could type in.
     // A signed-in member of the project, as a request of theirs carries them: what everyone
     // signed in holds (`CurrentUser`), and a role in the project.
     let mut member_props =
@@ -872,8 +873,7 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
         .get("verificationCode")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    assert_eq!(code.len(), 6);
-    assert!(code.chars().all(|c| c.is_ascii_digit()));
+    assert_eq!(code.len(), 64);
 
     // 2. IncomingCallPolicyHooks rejects invalid repeatPolicyIfNoOneAnswersTimes (9)
     let mut bad_policy = PgRow::new();

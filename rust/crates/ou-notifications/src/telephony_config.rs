@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_wire::is_empty_error_phrase;
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1498,10 +1499,13 @@ pub fn build_telegram_verification_info(
 /// Builds the `VerificationCode.hbs` email envelope sent when adding or resending a
 /// `UserEmail` verification code (`UserEmailService.ts`, `#14451` Finding 1).
 pub fn build_channel_verification_email(code: &str) -> EmailEnvelope {
+    let subject = "Verify this email address";
     let mut vars = Map::new();
     vars.insert("code".to_owned(), Value::String(code.trim().to_owned()));
+    // The title in the email.
+    vars.insert("subject".to_owned(), Value::String(subject.to_owned()));
     EmailEnvelope {
-        subject: "Verify your email address".to_owned(),
+        subject: subject.to_owned(),
         is_subject_literal: true,
         template_type: Some("VerificationCode.hbs".to_owned()),
         vars,
@@ -1510,8 +1514,8 @@ pub fn build_channel_verification_email(code: &str) -> EmailEnvelope {
     }
 }
 
-/// Builds the SMS verification text sent when adding or resending `UserSMS` or
-/// `UserIncomingCallNumber` (`UserSmsService.ts`, `#14451` Finding 1).
+/// Builds the SMS verification text sent when adding or resending `UserSMS`
+/// (`UserSmsService.ts`, `#14451` Finding 1).
 pub fn build_channel_verification_sms(code: &str) -> String {
     format!(
         "This message is from OneUptime. Your verification code is {}",
@@ -1519,20 +1523,54 @@ pub fn build_channel_verification_sms(code: &str) -> String {
     )
 }
 
-/// Builds the spoken TwiML steps and plain message for `UserCall` verification
-/// (`UserCallService.ts`, `#14451` Finding 1).
+/// The SMS that verifies a number for incoming calls (`UserIncomingCallNumberService.ts`): it
+/// says what for, as the same person may be verifying the number for their pages too.
+pub fn build_incoming_call_number_verification_sms(code: &str) -> String {
+    format!(
+        "This message is from OneUptime. Your verification code for incoming call routing is {}",
+        code.trim()
+    )
+}
+
+/// Builds the spoken TwiML steps and plain message for `UserCall` verification, which says the
+/// code three times (`VerificationCodeCall.ts`, `#14451` Finding 1).
 pub fn build_channel_verification_call(code: &str) -> (String, Vec<TwimlStep>) {
-    let spoken_code = write_code_for_call(code.trim());
-    let plain = format!(
-        "This is a verification call from OneUptime. Your verification code is {spoken_code}. Your verification code is {spoken_code}. Good bye."
+    let the_code = format!(
+        "Your verification code is {}",
+        write_code_for_call(code.trim())
     );
-    let steps = vec![
-        TwimlStep::Say {
-            message: plain.clone(),
-        },
-        TwimlStep::Hangup,
+    let sentences = [
+        "This is a call from OneUptime.",
+        &the_code,
+        &the_code,
+        &the_code,
+        "Thank you for using OneUptime. Good bye.",
     ];
-    (plain, steps)
+    let steps = sentences
+        .iter()
+        .map(|sentence| TwimlStep::Say {
+            message: (*sentence).to_owned(),
+        })
+        .chain([TwimlStep::Hangup])
+        .collect();
+    (sentences.join(" "), steps)
+}
+
+/// What somebody is told when their code did not go out: where it was to go, and `reason` as its
+/// sender gave it (`ChannelVerification.getSendFailureException`).
+pub fn code_not_sent_message(destination: &str, reason: &str) -> String {
+    let reason = reason.trim();
+    let (reason, stop) = if is_empty_error_phrase(reason) {
+        (
+            "The message service did not say why. Try again in a moment.",
+            "",
+        )
+    } else if reason.ends_with(['.', '!', '?']) {
+        (reason, "")
+    } else {
+        (reason, ".")
+    };
+    format!("The verification code was not sent to {destination}. {reason}{stop}")
 }
 
 #[cfg(test)]

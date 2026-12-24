@@ -1197,7 +1197,9 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         )
         .await;
     assert!(!out_unconf_sms.sent);
-    assert!(out_unconf_sms.status_message.contains("not configured"));
+    assert!(out_unconf_sms
+        .status_message
+        .starts_with("No Twilio account is set up to send SMS."));
     let out_unconf_call = base_dispatcher
         .make_call(
             "+15551230002",
@@ -1212,7 +1214,9 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         )
         .await;
     assert!(!out_unconf_call.sent);
-    assert!(out_unconf_call.status_message.contains("not configured"));
+    assert!(out_unconf_call
+        .status_message
+        .starts_with("No Twilio account is set up to make phone calls."));
 
     // 3. Project CallSMSConfig: Twilio OK, Twilio FAIL, Incomplete, Plivo OK & FAIL, SipVoiceGateway OK
     let ok_pid = ok_proj.to_string();

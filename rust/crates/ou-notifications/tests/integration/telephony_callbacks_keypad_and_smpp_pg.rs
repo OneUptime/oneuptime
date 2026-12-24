@@ -57,16 +57,16 @@ use ou_notifications::smpp_snpp::{
 };
 use ou_notifications::telephony_config::{
     build_channel_verification_call, build_channel_verification_email,
-    build_channel_verification_sms, build_telegram_verification_info,
-    fit_notification_sms_for_sending, format_time_in_user_preference,
-    load_server_telephony_config_via_service, load_server_telephony_config_with_pool,
-    record_or_defer_owner_email, to_gsm7_message, EmailRollupDecision, ServerGatewayConfig,
-    ServerTelephonyConfig, ServerTwilioConfig,
+    build_channel_verification_sms, build_incoming_call_number_verification_sms,
+    build_telegram_verification_info, code_not_sent_message, fit_notification_sms_for_sending,
+    format_time_in_user_preference, load_server_telephony_config_via_service,
+    load_server_telephony_config_with_pool, record_or_defer_owner_email, to_gsm7_message,
+    EmailRollupDecision, ServerGatewayConfig, ServerTelephonyConfig, ServerTwilioConfig,
 };
 use ou_notifications::voice_sms::{
     build_polly_ssml, build_telnyx_texml, compute_twilio_signature, resolve_polly_voice_id,
     sign_sinch_voice_request, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    CallAndSmsGatewayClient, TelephonyProviderKind,
+    CallAndSmsGatewayClient, TelephonyProviderKind, TwimlStep,
 };
 use parking_lot::Mutex;
 use rcgen::{CertificateParams, CertifiedIssuer, DnType, KeyPair as RcgenKeyPair, SanType};
@@ -476,10 +476,58 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
     // 4) Channel verification builders, timezone formatting, GSM-7 look-alikes & truncation without URL
     let ver_email = build_channel_verification_email(" 123456 ");
     assert_eq!(ver_email.vars["code"], "123456");
-    assert!(build_channel_verification_sms("654321").contains("654321"));
+    // The subject is the title in the email too.
+    assert_eq!(ver_email.subject, "Verify this email address");
+    assert_eq!(ver_email.vars["subject"], "Verify this email address");
+    assert_eq!(
+        build_channel_verification_sms(" 654321 "),
+        "This message is from OneUptime. Your verification code is 654321"
+    );
+    assert_eq!(
+        build_incoming_call_number_verification_sms(" 654321 "),
+        "This message is from OneUptime. Your verification code for incoming call routing is 654321"
+    );
+    // A call says the code three times.
     let (plain_call, steps) = build_channel_verification_call("9876");
-    assert!(plain_call.contains("9"));
-    assert_eq!(steps.len(), 2);
+    let said: Vec<&str> = steps
+        .iter()
+        .filter_map(|step| match step {
+            TwimlStep::Say { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    let the_code = "Your verification code is 9  8  7  6";
+    assert_eq!(
+        said,
+        [
+            "This is a call from OneUptime.",
+            the_code,
+            the_code,
+            the_code,
+            "Thank you for using OneUptime. Good bye.",
+        ]
+    );
+    assert_eq!(steps.last(), Some(&TwimlStep::Hangup));
+    assert_eq!(plain_call, said.join(" "));
+
+    // Why a code did not go out, in a whole sentence, also where the sender said nothing.
+    for (reason, told) in [
+        ("Mailbox unknown", "Mailbox unknown."),
+        ("Refused!", "Refused!"),
+        (
+            "Internal Server Error",
+            "The message service did not say why. Try again in a moment.",
+        ),
+        (
+            " ",
+            "The message service did not say why. Try again in a moment.",
+        ),
+    ] {
+        assert_eq!(
+            code_not_sent_message("+14155550100", reason),
+            format!("The verification code was not sent to +14155550100. {told}")
+        );
+    }
     let empty_tg = build_telegram_verification_info("i1", "", None, false, None);
     assert!(empty_tg.deep_link_url.is_empty() && empty_tg.start_command.is_empty());
 

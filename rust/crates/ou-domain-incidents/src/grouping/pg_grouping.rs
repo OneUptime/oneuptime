@@ -9,9 +9,9 @@ use crate::state::StateDefinition;
 /// Supports:
 /// - full structured `criteria` JSONB + legacy filters (severities, monitors, record labels,
 ///   monitor labels, title/description/monitor patterns, `monitorType`);
-/// - Node-compatible grouping keys (omitting absent dimensions, separate record/monitor labels,
-///   connected services, affected resource, series fingerprint fallback to monitor, private-title
-///   HMAC) plus backward-compatible matching of legacy keys;
+/// - Node's grouping keys (`build_node_raw_grouping_key`, private titles hashed), the services a
+///   record is on compared with those of the open episodes ([`resources`]), and the keys earlier
+///   versions of this server gave the same groups;
 /// - the locks of what it puts together, among all servers ([`RuleLocks`]);
 /// - single-episode holding check (`findHoldingEpisodeId`);
 /// - disabled time window (`enableTimeWindow = false`) matching open episodes regardless of age;
@@ -67,6 +67,35 @@ pub async fn group_record_in_postgres_with_options(
         PgGroupingOptions::default(),
     )
     .await
+}
+
+/// The key a new episode of the group is stored with, and the keys an open one may be stored with:
+/// the canonical one first, those of earlier versions last.
+fn grouping_keys_of(
+    raw_key: &str,
+    former_raw_keys: &[String],
+    encryption_secret: &str,
+    project_id: Uuid,
+    title: &str,
+    is_private: bool,
+) -> (String, Vec<String>) {
+    let project_id = project_id.to_string();
+    let keys_of = |raw_key: &str| {
+        EpisodeGroupingKey::keys_for_record(
+            raw_key,
+            encryption_secret,
+            &project_id,
+            title,
+            is_private,
+        )
+    };
+    let (store_key, mut match_keys) = keys_of(raw_key);
+    for key in former_raw_keys.iter().flat_map(|key| keys_of(key).1) {
+        if !match_keys.contains(&key) {
+            match_keys.push(key);
+        }
+    }
+    (store_key, match_keys)
 }
 
 /// Runs Node-parity episode grouping against PostgreSQL with explicit [`PgGroupingOptions`],
@@ -130,37 +159,26 @@ pub async fn group_record_in_postgres_with_grouping_options(
         return Ok((GroupingOutcome::NoRuleMatched, false));
     };
 
-    // 5. Build Node-compatible grouping key + HMAC privacy keys (+ legacy compat key).
-    let raw_node_key = build_node_raw_grouping_key(kind, rule, &subject, &rec_extra);
-    let proj_lower = project_id.to_string().to_ascii_lowercase();
-    let (store_key, mut match_keys) = EpisodeGroupingKey::keys_for_record(
+    // 5. Build Node's grouping key + HMAC privacy keys (+ the keys of earlier versions).
+    let places = RecordPlaces::read(pool, meta, rule, &subject).await;
+    let raw_node_key = build_node_raw_grouping_key(kind, rule, &subject, &rec_extra, &places);
+    let former_raw_keys = build_former_grouping_keys(kind, rule, &subject, &rec_extra);
+    let (store_key, match_keys) = grouping_keys_of(
         &raw_node_key,
+        &former_raw_keys,
         encryption_secret,
-        &proj_lower,
+        project_id,
         &subject.title,
         rec_extra.is_private,
     );
-    let legacy_raw_key = build_legacy_compat_grouping_key(rule, &subject, &rec_extra);
-    let (_, legacy_match_keys) = EpisodeGroupingKey::keys_for_record(
-        &legacy_raw_key,
-        encryption_secret,
-        &proj_lower,
-        &subject.title,
-        rec_extra.is_private,
-    );
-    for lk in legacy_match_keys {
-        if !match_keys.contains(&lk) {
-            match_keys.push(lk);
-        }
-    }
 
-    // Lock on the canonical Node grouping key (`match_keys.first()`), never the legacy fallback.
+    // Lock on the canonical Node grouping key (`match_keys.first()`), never on a former one.
     let lock_key = match_keys.first().unwrap_or(&store_key).clone();
     let states = load_state_definitions(pool, meta.state_table, project_id).await?;
     let now = Utc::now();
 
-    // 6. The group's lock (its canonical key), then the candidate episodes', so grouping waits
-    //    for `domain_jobs` auto-resolution, and it for grouping.
+    // 6. The group's lock (its canonical key), then those of the episodes the record may join or
+    //    reopen, so grouping waits for `domain_jobs` auto-resolution, and it for grouping.
     locks
         .take_more(episode_grouping_lock(
             meta.ep_table,
@@ -170,11 +188,28 @@ pub async fn group_record_in_postgres_with_grouping_options(
         ))
         .await;
 
-    for candidate_ep_id in
-        peek_candidate_episode_ids(pool, meta, project_id, rule.id, &match_keys).await?
-    {
+    let window_cutoff = rule
+        .enable_time_window
+        .then(|| now - Duration::minutes(rule.time_window_minutes.max(1)));
+    let reopen_cutoff = (rule.enable_reopen_window && rule.reopen_window_minutes > 0)
+        .then(|| now - Duration::minutes(rule.reopen_window_minutes));
+    let candidate_ids = find_candidate_episode_ids(
+        pool,
+        meta,
+        PgEpisodeCandidateQuery {
+            project_id,
+            rule_id: rule.id,
+            match_keys: &match_keys,
+            states: &states,
+            window_cutoff,
+            reopen_cutoff,
+            connected_services: &places.connected_services,
+        },
+    )
+    .await?;
+    for candidate_ep_id in &candidate_ids {
         locks
-            .take_more(episode_membership_lock(meta.ep_table, candidate_ep_id))
+            .take_more(episode_membership_lock(meta.ep_table, *candidate_ep_id))
             .await;
     }
 
@@ -189,22 +224,15 @@ pub async fn group_record_in_postgres_with_grouping_options(
         return Ok((holding, false));
     }
 
-    let window_cutoff = rule
-        .enable_time_window
-        .then(|| now - Duration::minutes(rule.time_window_minutes.max(1)));
-
-    // 6a. Find matching open / reopenable episode (resolved judged by state order, never raw flag alone).
-    let (active_ep, reopen_ep) = find_pg_episode_candidates_in_tx(
+    // 6a. The open / reopenable episode as it is now that its lock is held (resolved judged by
+    //     state order, never raw flag alone).
+    let (active_ep, reopen_ep) = read_pg_episode_candidates_in_tx(
         &mut tx,
         meta,
-        PgEpisodeCandidateQuery {
-            project_id,
-            rule,
-            match_keys: &match_keys,
-            states: &states,
-            window_cutoff,
-            now,
-        },
+        &candidate_ids,
+        &states,
+        reopen_cutoff,
+        now,
     )
     .await?;
 
@@ -309,9 +337,11 @@ pub async fn group_record_in_postgres_with_grouping_options(
             record_id,
             rule,
             raw_grouping_key: &raw_node_key,
+            former_raw_keys: &former_raw_keys,
             subject: &subject,
             rec_extra: &rec_extra,
             window_cutoff,
+            connected_services: &places.connected_services,
         },
     )
     .await?;
@@ -432,33 +462,90 @@ enum PgWaitingBufferResult {
     Ready(PgGroupingBatch),
 }
 
-async fn peek_candidate_episode_ids(
-    pool: &PgPool,
-    meta: PgEpisodeMeta,
+struct PgEpisodeCandidateQuery<'a> {
     project_id: Uuid,
     rule_id: Uuid,
-    match_keys: &[String],
+    match_keys: &'a [String],
+    states: &'a [StateDefinition],
+    window_cutoff: Option<DateTime<Utc>>,
+    reopen_cutoff: Option<DateTime<Utc>>,
+    connected_services: &'a HashSet<Uuid>,
+}
+
+/// The episodes of the rule and the record's group it may go in: the open one that took a record
+/// last (`findMatchingActiveEpisode`), and the one resolved last within the reopen window
+/// (`findRecentlyResolvedEpisode`). Every record on a service has the same key, so for one of
+/// these it is the first that holds a record on a connected service.
+async fn find_candidate_episode_ids(
+    pool: &PgPool,
+    meta: PgEpisodeMeta,
+    query: PgEpisodeCandidateQuery<'_>,
 ) -> Result<Vec<Uuid>, DomainError> {
-    let mut ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id"
-           FROM "{ep_table}"
-           WHERE "projectId" = $1
-             AND "{rule_col}" = $2
-             AND "groupingKey" = ANY($3::text[])
-             AND "deletedAt" IS NULL
-           ORDER BY "_id" ASC"#,
-        ep_table = meta.ep_table,
-        rule_col = meta.ep_rule_col,
-    )))
-    .bind(project_id)
-    .bind(rule_id)
-    .bind(match_keys)
-    .fetch_all(pool)
-    .await
-    .map_err(pg_err("grouping"))?;
-    ids.sort();
-    ids.dedup();
-    Ok(ids)
+    let resolved_state_ids: Vec<Uuid> = query
+        .states
+        .iter()
+        .filter(|state| is_resolved_among(query.states, &state.id))
+        .filter_map(|state| Uuid::parse_str(&state.id).ok())
+        .collect();
+    let is_resolved = format!(
+        r#"("resolvedAt" IS NOT NULL OR COALESCE("{}" = ANY($4::uuid[]), FALSE))"#,
+        meta.ep_state_col
+    );
+    let last_activity = format!(r#"COALESCE("{}", "createdAt")"#, meta.ep_last_added_col);
+    let resolved_at = format!(r#"COALESCE("resolvedAt", {last_activity})"#);
+    let mut searches = vec![(
+        format!("NOT {is_resolved}"),
+        last_activity,
+        query.window_cutoff,
+    )];
+    if query.reopen_cutoff.is_some() {
+        searches.push((is_resolved, resolved_at, query.reopen_cutoff));
+    }
+    let limit = if query.connected_services.is_empty() {
+        1
+    } else {
+        MAX_EPISODES_COMPARED
+    };
+
+    let mut candidates = Vec::with_capacity(searches.len());
+    for (condition, moment, cutoff) in searches {
+        let found: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id"
+               FROM "{ep_table}"
+               WHERE "projectId" = $1
+                 AND "{rule_col}" = $2
+                 AND "groupingKey" = ANY($3::text[])
+                 AND "deletedAt" IS NULL
+                 AND {condition}
+                 AND ($5::timestamptz IS NULL OR {moment} >= $5)
+               ORDER BY {moment} DESC, "createdAt" DESC
+               LIMIT $6"#,
+            ep_table = meta.ep_table,
+            rule_col = meta.ep_rule_col,
+        )))
+        .bind(query.project_id)
+        .bind(query.rule_id)
+        .bind(query.match_keys)
+        .bind(&resolved_state_ids)
+        .bind(cutoff)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(pg_err("grouping"))?;
+        candidates.extend(if query.connected_services.is_empty() {
+            found.first().copied()
+        } else {
+            find_connected_episode(
+                pool,
+                meta,
+                query.project_id,
+                &found,
+                query.connected_services,
+            )
+            .await?
+        });
+    }
+    Ok(candidates)
 }
 
 async fn find_holding_episode_if_limited(
@@ -555,56 +642,36 @@ async fn find_holding_episode_if_limited_in_tx(
     ))
 }
 
-struct PgEpisodeCandidateQuery<'a> {
-    project_id: Uuid,
-    rule: &'a PgGroupingRule,
-    match_keys: &'a [String],
-    states: &'a [StateDefinition],
-    window_cutoff: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-}
-
-async fn find_pg_episode_candidates_in_tx(
+/// The first of `candidate_ids` that is open, and the first that is resolved and may be reopened.
+async fn read_pg_episode_candidates_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     meta: PgEpisodeMeta,
-    query: PgEpisodeCandidateQuery<'_>,
+    candidate_ids: &[Uuid],
+    states: &[StateDefinition],
+    reopen_cutoff: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
 ) -> Result<(Option<EpisodeCandidate>, Option<EpisodeCandidate>), DomainError> {
-    let PgEpisodeCandidateQuery {
-        project_id,
-        rule,
-        match_keys,
-        states,
-        window_cutoff,
-        now,
-    } = query;
+    let mut active_ep: Option<EpisodeCandidate> = None;
+    let mut reopen_ep: Option<EpisodeCandidate> = None;
+    if candidate_ids.is_empty() {
+        return Ok((active_ep, reopen_ep));
+    }
     let candidates = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id", "{state_col}" AS "stateId",
                   COALESCE("{last_col}", "createdAt") AS "lastActivity",
-                  "resolvedAt", "titleTemplate", "descriptionTemplate", "{sev_col}" AS "sevId",
-                  COALESCE("isPrivate", FALSE) AS "isPrivate"
+                  "resolvedAt", "titleTemplate", "descriptionTemplate", "{sev_col}" AS "sevId"
            FROM "{ep_table}"
-           WHERE "projectId" = $1
-             AND "{rule_col}" = $2
-             AND "groupingKey" = ANY($3::text[])
-             AND "deletedAt" IS NULL
-           ORDER BY COALESCE("{last_col}", "createdAt") DESC, "createdAt" DESC"#,
+           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
+           ORDER BY array_position($1, "_id")"#,
         state_col = meta.ep_state_col,
         last_col = meta.ep_last_added_col,
         sev_col = meta.sev_col,
         ep_table = meta.ep_table,
-        rule_col = meta.ep_rule_col,
     )))
-    .bind(project_id)
-    .bind(rule.id)
-    .bind(match_keys)
+    .bind(candidate_ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(pg_err("grouping"))?;
-
-    let mut active_ep: Option<EpisodeCandidate> = None;
-    let mut reopen_ep: Option<EpisodeCandidate> = None;
-    let reopen_cutoff = (rule.enable_reopen_window && rule.reopen_window_minutes > 0)
-        .then(|| now - Duration::minutes(rule.reopen_window_minutes));
 
     for row in &candidates {
         let ep_id: Uuid = row.try_get("_id").map_err(pg_err("grouping"))?;
@@ -619,28 +686,33 @@ async fn find_pg_episode_candidates_in_tx(
             || ep_state_id.is_some_and(|sid| is_resolved_among(states, &sid.to_string()));
 
         if !is_resolved {
-            if window_cutoff.is_none_or(|cutoff| last_activity >= cutoff) && active_ep.is_none() {
+            if active_ep.is_none() {
                 active_ep = Some((ep_id, title_tpl, desc_tpl, ep_sev));
             }
-        } else if let Some(rcut) = reopen_cutoff {
-            let effective_resolved_at = resolved_at.unwrap_or(last_activity);
-            if effective_resolved_at >= rcut && reopen_ep.is_none() {
-                reopen_ep = Some((ep_id, title_tpl, desc_tpl, ep_sev));
-            }
+        } else if reopen_ep.is_none()
+            && reopen_cutoff.is_some_and(|cutoff| resolved_at.unwrap_or(last_activity) >= cutoff)
+        {
+            reopen_ep = Some((ep_id, title_tpl, desc_tpl, ep_sev));
         }
     }
 
     Ok((active_ep, reopen_ep))
 }
 
+/// A record waiting for its group's episode: its id, title, description, severity and whether it
+/// is private.
+type WaitingRecord = (Uuid, Option<String>, Option<String>, Option<Uuid>, bool);
+
 struct PgWaitingBufferInput<'a> {
     project_id: Uuid,
     record_id: Uuid,
     rule: &'a PgGroupingRule,
     raw_grouping_key: &'a str,
+    former_raw_keys: &'a [String],
     subject: &'a RuleSubject,
     rec_extra: &'a PgRecordGroupingExtra,
     window_cutoff: Option<DateTime<Utc>>,
+    connected_services: &'a HashSet<Uuid>,
 }
 
 /// Handles a record that matched a rule with no open episode to join when
@@ -691,9 +763,11 @@ async fn collect_pg_waiting_buffer_in_tx(
         record_id,
         rule,
         raw_grouping_key,
+        former_raw_keys,
         subject,
         rec_extra,
         window_cutoff,
+        connected_services,
     } = input;
     let min_count = if rule.enable_minimum_count {
         rule.minimum_count.max(1)
@@ -711,7 +785,8 @@ async fn collect_pg_waiting_buffer_in_tx(
         }));
     }
 
-    let wait_key = EpisodeGroupingKey::wait_key(&rule.id.to_string(), raw_grouping_key);
+    let rule_id = rule.id.to_string();
+    let wait_key = EpisodeGroupingKey::wait_key(&rule_id, raw_grouping_key);
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{rec_table}"
            SET "groupingWaitKey" = $2, "updatedAt" = NOW(), "version" = "version" + 1
@@ -724,47 +799,43 @@ async fn collect_pg_waiting_buffer_in_tx(
     .await
     .map_err(pg_err("grouping"))?;
 
-    let waiting_rows = if let Some(cutoff) = window_cutoff {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "_id", "title", "description", "{sev_col}" AS "sevId",
-                      COALESCE("isPrivate", FALSE) AS "isPrivate"
-               FROM "{rec_table}"
-               WHERE "projectId" = $1
-                 AND "groupingWaitKey" = $2
-                 AND "{ep_col}" IS NULL
-                 AND "deletedAt" IS NULL
-                 AND "createdAt" >= $3
-               ORDER BY "createdAt" ASC, "_id" ASC"#,
-            sev_col = meta.sev_col,
-            rec_table = meta.rec_table,
-            ep_col = meta.ep_col,
-        )))
-        .bind(project_id)
-        .bind(&wait_key)
-        .bind(cutoff)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(pg_err("grouping"))?
-    } else {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "_id", "title", "description", "{sev_col}" AS "sevId",
-                      COALESCE("isPrivate", FALSE) AS "isPrivate"
-               FROM "{rec_table}"
-               WHERE "projectId" = $1
-                 AND "groupingWaitKey" = $2
-                 AND "{ep_col}" IS NULL
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC, "_id" ASC"#,
-            sev_col = meta.sev_col,
-            rec_table = meta.rec_table,
-            ep_col = meta.ep_col,
-        )))
-        .bind(project_id)
-        .bind(&wait_key)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(pg_err("grouping"))?
-    };
+    let mut wait_keys = vec![wait_key];
+    wait_keys.extend(
+        former_raw_keys
+            .iter()
+            .map(|key| EpisodeGroupingKey::wait_key(&rule_id, key)),
+    );
+    let mut waiting_rows: Vec<WaitingRecord> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "title", "description", "{sev_col}", COALESCE("isPrivate", FALSE)
+           FROM "{rec_table}"
+           WHERE "projectId" = $1
+             AND "groupingWaitKey" = ANY($2::text[])
+             AND "{ep_col}" IS NULL
+             AND "deletedAt" IS NULL
+             AND ($3::timestamptz IS NULL OR "createdAt" >= $3)
+           ORDER BY "createdAt" ASC, "_id" ASC"#,
+        sev_col = meta.sev_col,
+        rec_table = meta.rec_table,
+        ep_col = meta.ep_col,
+    )))
+    .bind(project_id)
+    .bind(&wait_keys)
+    .bind(window_cutoff)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(pg_err("grouping"))?;
+    if !connected_services.is_empty() {
+        // Every record on a service waits under the same key: only those on a connected service
+        // wait with this one.
+        let ids: Vec<Uuid> = waiting_rows.iter().map(|row| row.0).collect();
+        let services = read_services_of_records(&mut **tx, meta, project_id, &ids).await?;
+        waiting_rows.retain(|(id, ..)| {
+            *id == record_id
+                || services
+                    .get(id)
+                    .is_some_and(|on| !on.is_disjoint(connected_services))
+        });
+    }
 
     if waiting_rows.len() < min_count {
         return Ok(PgWaitingBufferResult::Waiting(
@@ -781,19 +852,16 @@ async fn collect_pg_waiting_buffer_in_tx(
     let mut any_private = rec_extra.is_private;
     let mut first_title = subject.title.clone();
     let mut first_desc = rec_extra.description.clone();
-    for (idx, wrow) in waiting_rows.iter().enumerate() {
-        let wid: Uuid = wrow.try_get("_id").map_err(pg_err("grouping"))?;
-        let wsev: Option<Uuid> = wrow.try_get("sevId").ok().flatten();
-        let wpriv: bool = wrow.try_get("isPrivate").unwrap_or(false);
-        any_private = any_private || wpriv;
+    for (idx, (id, title, description, severity_id, is_private)) in
+        waiting_rows.into_iter().enumerate()
+    {
+        any_private = any_private || is_private;
         if idx == 0 {
-            first_title = wrow
-                .try_get("title")
-                .unwrap_or_else(|_| subject.title.clone());
-            first_desc = wrow.try_get("description").ok().flatten();
+            first_title = title.unwrap_or_else(|| subject.title.clone());
+            first_desc = description;
         }
-        records.push(wid);
-        severities.push(wsev);
+        records.push(id);
+        severities.push(severity_id);
     }
 
     Ok(PgWaitingBufferResult::Ready(PgGroupingBatch {
@@ -879,12 +947,8 @@ async fn create_pg_episode_in_tx(
         severity_id: rec_extra.severity_id.map(|u| u.to_string()),
         severity_name: rec_extra.severity_name.clone(),
         label_ids: subject.label_ids.iter().map(Uuid::to_string).collect(),
-        service_ids: rec_extra
-            .connected_service_ids
-            .iter()
-            .map(Uuid::to_string)
-            .collect(),
-        affected_resource_id: rec_extra.affected_resource_key.clone(),
+        service_ids: subject.service_ids.iter().map(Uuid::to_string).collect(),
+        affected_resource_id: None,
         series_fingerprint: rec_extra.series_fingerprint.clone(),
         created_at: now,
     };
@@ -1185,6 +1249,4 @@ pub(super) struct PgRecordGroupingExtra {
     pub(super) severity_name: Option<String>,
     pub(super) monitor_name: Option<String>,
     pub(super) series_fingerprint: Option<String>,
-    pub(super) connected_service_ids: Vec<Uuid>,
-    pub(super) affected_resource_key: Option<String>,
 }

@@ -58,6 +58,33 @@ pub enum LinkedAffectedResourceType {
     ServiceLevelObjective,
 }
 
+impl LinkedAffectedResourceType {
+    /// The kind as Node writes it, in a grouping key too.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Monitor => "Monitor",
+            Self::Host => "Host",
+            Self::NetworkDevice => "NetworkDevice",
+            Self::KubernetesCluster => "KubernetesCluster",
+            Self::DockerHost => "DockerHost",
+            Self::PodmanHost => "PodmanHost",
+            Self::ProxmoxCluster => "ProxmoxCluster",
+            Self::OpenStackCloud => "OpenStackCloud",
+            Self::VMwareVCenter => "VMwareVCenter",
+            Self::XcpNgPool => "XcpNgPool",
+            Self::CephCluster => "CephCluster",
+            Self::StorageArray => "StorageArray",
+            Self::DockerSwarmCluster => "DockerSwarmCluster",
+            Self::IoTFleet => "IoTFleet",
+            Self::DatabaseServer => "DatabaseServer",
+            Self::CloudResource => "CloudResource",
+            Self::NetworkSite => "NetworkSite",
+            Self::Service => "Service",
+            Self::ServiceLevelObjective => "ServiceLevelObjective",
+        }
+    }
+}
+
 /// One relation a record names its resources by (`LinkedAffectedResourceRelation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkedAffectedResourceRelation {

@@ -104,7 +104,8 @@ pub enum PaidMessagingChannel {
 }
 
 impl PaidMessagingChannel {
-    fn project_flag_column(self) -> &'static str {
+    /// The project's switch for this channel.
+    pub fn project_flag_column(self) -> &'static str {
         match self {
             Self::Sms => "enableSmsNotifications",
             Self::Call => "enableCallNotifications",
@@ -151,6 +152,59 @@ impl PaidMessagingChannel {
             Self::Call => "Cannot make a call because of low balance.",
             Self::WhatsApp => "Cannot send WhatsApp message because of low balance.",
             Self::Telegram => "Cannot send Telegram message because of low balance.",
+        }
+    }
+}
+
+/// Why nothing can be sent to a project's members on a paid channel, as whoever asked is told -
+/// a person who adds a number, or wants its code again. It names who can change that: they may
+/// not be allowed to themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotSend {
+    /// The project has the channel turned off (`getProjectNotificationChannelOffMessage`).
+    ChannelOff,
+    /// Its balance is too low to pay for a message (`getProjectBalanceTooLowMessage`).
+    BalanceTooLow,
+    /// Neither the project nor the server has an account to send from
+    /// (`getNoTwilioAccountMessage`).
+    NoAccount,
+}
+
+impl CannotSend {
+    /// What is said of a message on `channel`.
+    pub fn message(self, channel: PaidMessagingChannel) -> String {
+        let (name, are, it, send) = match channel {
+            PaidMessagingChannel::Sms => ("SMS", "is", "it", "send SMS"),
+            PaidMessagingChannel::Call => ("Phone calls", "are", "them", "make phone calls"),
+            PaidMessagingChannel::WhatsApp => ("WhatsApp", "is", "it", "send WhatsApp messages"),
+            PaidMessagingChannel::Telegram => ("Telegram", "is", "it", "send Telegram messages"),
+        };
+        let why = match self {
+            Self::ChannelOff => format!("{name} {are} off in this project."),
+            Self::BalanceTooLow => format!("This project's balance is too low to {send}."),
+            Self::NoAccount => format!("No Twilio account is set up to {send}."),
+        };
+        format!("{why} {}", self.who_can_help(it))
+    }
+
+    /// What is said of the code for a number for incoming calls, which goes out by SMS.
+    pub fn message_for_incoming_call_number(self) -> String {
+        let why = match self {
+            Self::ChannelOff => "which is off in this project",
+            Self::BalanceTooLow => "and this project's balance is too low to send SMS",
+            Self::NoAccount => "and no Twilio account is set up to send SMS",
+        };
+        format!(
+            "Numbers for incoming calls are verified by SMS, {why}. {}",
+            self.who_can_help("it")
+        )
+    }
+
+    fn who_can_help(self, it: &str) -> String {
+        match self {
+            Self::ChannelOff => format!("A Project Owner, a Billing Admin or someone with Manage Billing can turn {it} on in Project Settings > Notifications > Notification Channels."),
+            Self::BalanceTooLow => "A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.".to_owned(),
+            Self::NoAccount => "The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner, a Project Admin or someone with Create Call and SMS can add this project's own in Project Settings > Notifications > Notification Channels.".to_owned(),
         }
     }
 }

@@ -1480,6 +1480,12 @@ async fn oncall_hooks_notification_methods_runs_and_pages_pg() -> TestResult {
     );
     let service = build_hooked_service_with(&pool, Arc::new(channels))?;
     let root = InteractionProps::root();
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableSmsNotifications" = TRUE, "enableCallNotifications" = TRUE,
+               "enableWhatsAppNotifications" = TRUE, "enableTelegramNotifications" = TRUE"#,
+    )
+    .execute(&pool)
+    .await?;
 
     // 1. Verifiable channels (Email, SMS, Call, WhatsApp, Telegram) — unverified create stamps code + expiry + dispatches, delete cascades to UserNotificationRule!
     let email_tbl = find_table("UserEmail").ok_or("UserEmail")?;
@@ -1492,18 +1498,22 @@ async fn oncall_hooks_notification_methods_runs_and_pages_pg() -> TestResult {
         .create(email_tbl, email_row, &root, Vec::new())
         .await?
         .record;
-    assert!(created_email
-        .get("verificationCode")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.len() == 64));
+    // Nobody is answered a code, nor the digest of it that the row keeps.
+    assert_eq!(created_email.get("verificationCode"), None);
     assert!(created_email.get("verificationCodeExpiresAt").is_some());
     let created_email_id = created_email
         .get("_id")
         .and_then(Value::as_str)
         .ok_or("email id")?
         .to_string();
+    let digest: String =
+        sqlx::query_scalar(r#"SELECT "verificationCode" FROM "UserEmail" WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(&created_email_id)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(digest.len(), 64);
 
-    // Root pre-verified SMS, Call, WhatsApp, Telegram
+    // Root pre-verified SMS, Call, WhatsApp: no code is sent, so no account is needed.
     for (tbl_name, dest_col, dest_val) in [
         ("UserSMS", "phone", "+15552223333"),
         ("UserCall", "phone", "+15552224444"),
@@ -1514,10 +1524,10 @@ async fn oncall_hooks_notification_methods_runs_and_pages_pg() -> TestResult {
         r.insert("projectId".to_string(), json!(seed.project_id.to_string()));
         r.insert("userId".to_string(), json!(seed.user_id.to_string()));
         r.insert(dest_col.to_string(), json!(dest_val));
-        r.insert("isVerified".to_string(), json!(false));
+        r.insert("isVerified".to_string(), json!(true));
         r.insert("isAddedByAdmin".to_string(), json!(false));
         let created = service.create(tbl, r, &root, Vec::new()).await?.record;
-        assert!(created.get("verificationCode").is_some());
+        assert_eq!(created.get("isVerified"), Some(&json!(true)));
     }
     let tg_tbl = find_table("UserTelegram").ok_or("UserTelegram")?;
     let mut tg_row = PgRow::new();

@@ -15,6 +15,7 @@ mod epic_14394_oncall_regressions;
 mod episode_bulk_add_and_create_with_members_pg;
 mod episode_roles_pg;
 mod first_code_logs_pg;
+mod grouping_by_service_and_resource_pg;
 mod grouping_rule_episodes_pg;
 mod holiday_calendar_refresh_pg;
 mod incidents;

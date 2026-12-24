@@ -65,8 +65,9 @@ ou-base-api = { workspace = true, features = ["testkit"] }
 # The route and engine tests run over the Postgres stores too, each in its own
 # database copied from the Node baseline (`ou_db_pg::testing`).
 ou-db-pg = { workspace = true, features = ["testing"] }
-# A monitor's status is changed through its hooks, which that crate has.
-ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
+# A monitor's status is changed through its hooks, and an administrator adds a member's number
+# through its route, which that crate has.
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core", features = ["testkit"] }
 ou-domain-incidents = { path = ".", features = ["testing"] }
 # An outbound proxy, and tests run again in a child process behind it.
 ou-http-kit = { workspace = true, features = ["testing"] }

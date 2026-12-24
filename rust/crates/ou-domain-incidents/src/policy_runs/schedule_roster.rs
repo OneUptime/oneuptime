@@ -20,7 +20,7 @@ use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::{
     groups_following_schedules, request_sync_for_schedules, SyncCache, WorkspaceUserGroupSync,
 };
-use ou_workers::user_notifications::UserNotificationService;
+use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -526,6 +526,11 @@ impl ScheduleChangeTeller {
     /// The policies' feeds and channels it tells.
     pub fn channels(&self) -> &PolicyChannels {
         &self.channels
+    }
+
+    /// The channels it reaches people on: the server's own.
+    pub(crate) fn dispatcher(&self) -> &ChannelDispatcher {
+        self.notifications.dispatcher()
     }
 
     /// Tells a write of user overrides once it is saved (Node's

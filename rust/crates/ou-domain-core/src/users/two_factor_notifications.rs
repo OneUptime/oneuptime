@@ -1025,6 +1025,7 @@ pub(super) async fn admin_add_notification_method(
             VerificationChannelKind::Sms | VerificationChannelKind::Call
         );
 
+    let mut was_code_sent = false;
     let created_id = if let (Some(records), Some(table), Some(addr_col)) = (
         state.records.as_ref(),
         find_table(meta.table),
@@ -1047,6 +1048,9 @@ pub(super) async fn admin_add_notification_method(
             .create(table, create_data, &InteractionProps::root(), Vec::new())
             .await
             .map_err(DomainError::from)?;
+        // The create sends the first code itself.
+        let sent_at = created.record.get("verificationCodeSentAt");
+        was_code_sent = sent_at.is_some_and(|at| !at.is_null());
         created
             .record
             .get("_id")
@@ -1072,7 +1076,7 @@ pub(super) async fn admin_add_notification_method(
         last_send_error: None,
         referenced_by_rules_count: 0,
     };
-    let saved = if skip_first_code {
+    let saved = if skip_first_code || was_code_sent {
         if state.records.is_none() {
             state
                 .store

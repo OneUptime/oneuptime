@@ -54,10 +54,13 @@ async fn a_viewer_finds_no_first_code_in_the_logs() -> TestResult {
             ("isVerified".to_string(), json!(false)),
             ("isAddedByAdmin".to_string(), json!(false)),
         ]);
+        // No account sends texts or calls here: the code does not go out and the number is not
+        // kept, but the attempt is in the log.
         let table = find_table(table).ok_or(table)?;
-        service
+        let added = service
             .create(table, number, &InteractionProps::root(), Vec::new())
-            .await?;
+            .await;
+        assert!(added.is_err(), "{}", table.table_name);
     }
 
     let mut viewer = InteractionProps::for_user(user.to_string(), Some(project.to_string()));
