@@ -1,6 +1,7 @@
 //! Area storage traits (`ProjectStore`, `UserStore`, `ChannelStore`, `GlobalConfigStore`, `SettingsStore`, `MonitorStore`, `NetworkInventoryStore`, `CoreStore`).
 
 use super::*;
+use ou_notifications::telephony_config::ServerTelephonyConfig;
 
 // ============================================================================
 // CoreStore Trait + InMemoryCoreStore
