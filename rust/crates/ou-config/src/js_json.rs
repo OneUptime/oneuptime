@@ -11,8 +11,11 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::ops::Index;
 
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::js::{json_number, number_to_string};
@@ -20,10 +23,14 @@ use crate::js::{json_number, number_to_string};
 /// The deepest document read: JavaScript reads deeper ones, no real record nests so far.
 const MAX_DEPTH: usize = 512;
 
+/// What [`JsValue`]'s `[]` gives where JavaScript gives `undefined`.
+static NOTHING: JsValue = JsValue::Null;
+
 /// A JavaScript value, as `JSON.parse` makes one.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum JsValue {
     /// `null`.
+    #[default]
     Null,
     /// `true` or `false`.
     Bool(bool),
@@ -54,9 +61,100 @@ impl JsValue {
         }
     }
 
+    /// The items, when the value is an array.
+    pub fn as_array(&self) -> Option<&[JsValue]> {
+        match self {
+            JsValue::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    /// The value of an object's own key.
+    pub fn get(&self, key: &str) -> Option<&JsValue> {
+        self.as_object()?.get(key)
+    }
+
+    /// Whether it is `null`.
+    pub fn is_null(&self) -> bool {
+        matches!(self, JsValue::Null)
+    }
+
     /// Whether `typeof value === "object"` and it is no `null`: an array or an object.
     pub fn is_object_like(&self) -> bool {
         matches!(self, JsValue::Array(_) | JsValue::Object(_))
+    }
+}
+
+/// `value[key]` of an object, `null` for a key it does not have.
+impl Index<&str> for JsValue {
+    type Output = JsValue;
+
+    fn index(&self, key: &str) -> &JsValue {
+        self.get(key).unwrap_or(&NOTHING)
+    }
+}
+
+/// `value[index]` of an array, `null` past its end.
+impl Index<usize> for JsValue {
+    type Output = JsValue;
+
+    fn index(&self, index: usize) -> &JsValue {
+        let item = self.as_array().and_then(|items| items.get(index));
+        item.unwrap_or(&NOTHING)
+    }
+}
+
+/// Whether it is the same JSON: `serde_json` keeps no order of an object's keys.
+impl PartialEq<Value> for JsValue {
+    fn eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (JsValue::Null, Value::Null) => true,
+            (JsValue::Bool(this), Value::Bool(other)) => this == other,
+            (JsValue::Number(this), Value::Number(other)) => other.as_f64() == Some(*this),
+            (JsValue::String(this), Value::String(other)) => this == other,
+            (JsValue::Array(this), Value::Array(other)) => {
+                this.len() == other.len()
+                    && this.iter().zip(other).all(|(this, other)| this == other)
+            }
+            (JsValue::Object(this), Value::Object(other)) => {
+                let is_same = |(key, other): (&String, &Value)| {
+                    this.get(key).is_some_and(|this| this == other)
+                };
+                this.len() == other.len() && other.iter().all(is_same)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl From<&str> for JsValue {
+    fn from(text: &str) -> Self {
+        JsValue::String(text.to_owned())
+    }
+}
+
+impl From<String> for JsValue {
+    fn from(text: String) -> Self {
+        JsValue::String(text)
+    }
+}
+
+impl From<JsObject> for JsValue {
+    fn from(object: JsObject) -> Self {
+        JsValue::Object(object)
+    }
+}
+
+impl From<Value> for JsValue {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::Null => JsValue::Null,
+            Value::Bool(flag) => JsValue::Bool(flag),
+            Value::Number(number) => JsValue::Number(number.as_f64().unwrap_or(f64::NAN)),
+            Value::String(text) => JsValue::String(text),
+            Value::Array(items) => JsValue::Array(items.into_iter().map(JsValue::from).collect()),
+            Value::Object(fields) => JsValue::Object(fields.into()),
+        }
     }
 }
 
@@ -68,13 +166,12 @@ impl From<&Value> for JsValue {
             Value::Number(number) => JsValue::Number(number.as_f64().unwrap_or(f64::NAN)),
             Value::String(text) => JsValue::String(text.clone()),
             Value::Array(items) => JsValue::Array(items.iter().map(JsValue::from).collect()),
-            Value::Object(fields) => {
-                let mut object = JsObject::new();
-                for (key, value) in fields {
-                    object.insert(key.clone(), value.into());
-                }
-                JsValue::Object(object)
-            }
+            Value::Object(fields) => JsValue::Object(
+                fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.into()))
+                    .collect(),
+            ),
         }
     }
 }
@@ -89,6 +186,81 @@ impl From<JsValue> for Value {
             JsValue::Array(items) => items.into_iter().map(Value::from).collect(),
             JsValue::Object(object) => Value::Object(object.into()),
         }
+    }
+}
+
+/// The JSON it stands for, an object's keys in their order.
+impl Serialize for JsValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            JsValue::Null => serializer.serialize_unit(),
+            JsValue::Bool(flag) => serializer.serialize_bool(*flag),
+            JsValue::Number(number) => json_number(*number).serialize(serializer),
+            JsValue::String(text) => serializer.serialize_str(text),
+            JsValue::Array(items) => serializer.collect_seq(items),
+            JsValue::Object(object) => serializer.collect_map(object.iter()),
+        }
+    }
+}
+
+/// Read in the order the keys come in.
+impl<'de> Deserialize<'de> for JsValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(AnyJson)
+    }
+}
+
+struct AnyJson;
+
+impl<'de> Visitor<'de> for AnyJson {
+    type Value = JsValue;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<JsValue, E> {
+        Ok(JsValue::Null)
+    }
+
+    fn visit_bool<E>(self, flag: bool) -> Result<JsValue, E> {
+        Ok(JsValue::Bool(flag))
+    }
+
+    fn visit_i64<E>(self, number: i64) -> Result<JsValue, E> {
+        Ok(JsValue::Number(number as f64))
+    }
+
+    fn visit_u64<E>(self, number: u64) -> Result<JsValue, E> {
+        Ok(JsValue::Number(number as f64))
+    }
+
+    fn visit_f64<E>(self, number: f64) -> Result<JsValue, E> {
+        Ok(JsValue::Number(number))
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<JsValue, E> {
+        Ok(text.into())
+    }
+
+    fn visit_string<E>(self, text: String) -> Result<JsValue, E> {
+        Ok(text.into())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sent: A) -> Result<JsValue, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = sent.next_element()? {
+            items.push(item);
+        }
+        Ok(JsValue::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut sent: A) -> Result<JsValue, A::Error> {
+        let mut object = JsObject::new();
+        while let Some((key, value)) = sent.next_entry()? {
+            object.insert(key, value);
+        }
+        Ok(object.into())
     }
 }
 
@@ -114,6 +286,12 @@ pub fn js_to_string(value: &JsValue) -> String {
 /// An object's own keys and values, in the order JavaScript lists them.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct JsObject {
+    // Boxed, so that a value that is no object takes no room for one.
+    fields: Box<Fields>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Fields {
     // Keys that are array indexes ("0" to "4294967294"), listed first in ascending order.
     indexed: BTreeMap<u32, JsValue>,
     // Every other key, in the order it was first written.
@@ -123,12 +301,45 @@ pub struct JsObject {
 
 impl From<JsObject> for Map<String, Value> {
     fn from(object: JsObject) -> Self {
-        let indexed = object.indexed.into_iter();
-        indexed
-            .map(|(index, value)| (index.to_string(), value))
-            .chain(object.named)
+        object
+            .into_iter()
             .map(|(key, value)| (key, value.into()))
             .collect()
+    }
+}
+
+impl From<Map<String, Value>> for JsObject {
+    fn from(fields: Map<String, Value>) -> Self {
+        fields
+            .into_iter()
+            .map(|(key, value)| (key, value.into()))
+            .collect()
+    }
+}
+
+impl FromIterator<(String, JsValue)> for JsObject {
+    fn from_iter<I: IntoIterator<Item = (String, JsValue)>>(entries: I) -> Self {
+        let mut object = Self::new();
+        for (key, value) in entries {
+            object.insert(key, value);
+        }
+        object
+    }
+}
+
+/// Its entries, in JavaScript's order.
+impl IntoIterator for JsObject {
+    type Item = (String, JsValue);
+    type IntoIter = std::vec::IntoIter<(String, JsValue)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        let Fields { indexed, named, .. } = *self.fields;
+        let mut entries: Vec<(String, JsValue)> = indexed
+            .into_iter()
+            .map(|(index, value)| (index.to_string(), value))
+            .collect();
+        entries.extend(named);
+        entries.into_iter()
     }
 }
 
@@ -159,13 +370,16 @@ impl JsObject {
 
     /// The value of an own key.
     pub fn get(&self, key: &str) -> Option<&JsValue> {
+        let fields = &self.fields;
+
         if let Some(index) = array_index(key) {
-            return self.indexed.get(&index);
+            return fields.indexed.get(&index);
         }
 
-        self.positions
+        fields
+            .positions
             .get(key)
-            .and_then(|position| self.named.get(*position))
+            .and_then(|position| fields.named.get(*position))
             .map(|(_, value)| value)
     }
 
@@ -176,39 +390,42 @@ impl JsObject {
 
     /// `object[key] = value`: a key already there keeps its place.
     pub fn insert(&mut self, key: String, value: JsValue) {
+        let fields = &mut *self.fields;
+
         if let Some(index) = array_index(&key) {
-            self.indexed.insert(index, value);
+            fields.indexed.insert(index, value);
             return;
         }
 
-        if let Some(position) = self.positions.get(&key) {
-            if let Some(entry) = self.named.get_mut(*position) {
+        if let Some(position) = fields.positions.get(&key) {
+            if let Some(entry) = fields.named.get_mut(*position) {
                 entry.1 = value;
             }
 
             return;
         }
 
-        self.positions.insert(key.clone(), self.named.len());
-        self.named.push((key, value));
+        fields.positions.insert(key.clone(), fields.named.len());
+        fields.named.push((key, value));
     }
 
     /// Takes the value of an own key, leaving `null` there.
     pub fn take(&mut self, key: &str) -> Option<JsValue> {
+        let fields = &mut *self.fields;
         let value = match array_index(key) {
-            Some(index) => self.indexed.get_mut(&index),
-            None => self
+            Some(index) => fields.indexed.get_mut(&index),
+            None => fields
                 .positions
                 .get(key)
-                .and_then(|position| self.named.get_mut(*position))
+                .and_then(|position| fields.named.get_mut(*position))
                 .map(|(_, value)| value),
         }?;
-        Some(std::mem::replace(value, JsValue::Null))
+        Some(std::mem::take(value))
     }
 
     /// How many own keys the object has.
     pub fn len(&self) -> usize {
-        self.indexed.len() + self.named.len()
+        self.fields.indexed.len() + self.fields.named.len()
     }
 
     /// Whether it has none.
@@ -218,10 +435,12 @@ impl JsObject {
 
     /// `Object.entries`, in JavaScript's order.
     pub fn iter(&self) -> impl Iterator<Item = (String, &JsValue)> + '_ {
-        self.indexed
+        let named = self.fields.named.iter();
+        self.fields
+            .indexed
             .iter()
             .map(|(index, value)| (index.to_string(), value))
-            .chain(self.named.iter().map(|(key, value)| (key.clone(), value)))
+            .chain(named.map(|(key, value)| (key.clone(), value)))
     }
 
     /// `Object.keys`, in JavaScript's order.
@@ -754,6 +973,32 @@ mod tests {
 
         assert_eq!(value.map(Value::from), Some(handed_on.clone()));
         assert_eq!(Value::from(JsValue::from(&handed_on)), handed_on);
+    }
+
+    /// #16974: a value goes through `serde` with the keys of its objects where they were.
+    #[test]
+    fn a_value_is_written_and_read_in_its_order() -> Result<(), serde_json::Error> {
+        let text = r#"{"7":[1,2.5,-3,null],"id":"evt_1","alert":{"title":"CPU","host":"db1"},"created":1767323045}"#;
+        let value: JsValue = serde_json::from_str(text)?;
+
+        assert_eq!(serde_json::to_string(&value)?, text);
+        assert_eq!(Some(&value), parse(text).as_ref());
+        assert_eq!(value["alert"]["host"], JsValue::from("db1"));
+        assert_eq!(value["7"][1], JsValue::Number(2.5));
+        assert_eq!((&value["none"]["at"], &value["7"][9]), (&NOTHING, &NOTHING));
+
+        let unordered: Value = serde_json::from_str(text)?;
+        assert_eq!(value, unordered);
+        assert_eq!(JsValue::from(unordered.clone()), unordered);
+        for other in [
+            json!({ "id": "evt_1" }),
+            json!([1, 2.5, -3, null]),
+            json!(null),
+        ] {
+            assert_ne!(value, other);
+        }
+        assert_ne!(value["7"], json!([1, 2.5, -3]));
+        Ok(())
     }
 
     #[test]

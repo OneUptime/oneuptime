@@ -64,6 +64,7 @@ use crate::js::value::{
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
+use ou_config::js_json;
 use parking_lot::Mutex;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{Map, Value};
@@ -251,7 +252,10 @@ impl Evaluator {
     }
 
     /// Populates the root lexical environment with allowed host globals and `args`.
-    pub fn create_root_env(&self, args: &Value) -> Result<Arc<Mutex<EnvFrame>>, SandboxError> {
+    pub fn create_root_env(
+        &self,
+        args: &js_json::JsValue,
+    ) -> Result<Arc<Mutex<EnvFrame>>, SandboxError> {
         let env = EnvFrame::root();
         *self.root_env.lock() = Some(Arc::downgrade(&env));
         let js_args = JsValue::from_json(args);
@@ -608,7 +612,7 @@ mod tests {
              return kept.length;",
         )?;
         let evaluator = evaluator();
-        let root = evaluator.create_root_env(&Value::Null)?;
+        let root = evaluator.create_root_env(&js_json::JsValue::Null)?;
         let watched = Arc::downgrade(&root);
         let returned = evaluator.run_program(&program, root).await?;
         assert!(returned.strict_eq(&JsValue::Number(4.0)));

@@ -20,7 +20,7 @@ use crate::error::SandboxError;
 use crate::host::HostRuntime;
 use crate::js::eval::Evaluator;
 use crate::js::parser::parse_program;
-use serde_json::Value;
+use ou_config::js_json;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -49,18 +49,18 @@ pub const DEADLINE_GRACE_MS: u64 = 5_000;
 /// plus `DEADLINE_GRACE_MS`, whatever the script's thread is doing.
 pub async fn execute_js(
     code: &str,
-    args: &Value,
+    args: &js_json::JsValue,
     host: Arc<HostRuntime>,
-) -> Result<Option<Value>, SandboxError> {
+) -> Result<Option<js_json::JsValue>, SandboxError> {
     execute_js_on_stack(code, args, host, INTERPRETER_STACK_BYTES).await
 }
 
 async fn execute_js_on_stack(
     code: &str,
-    args: &Value,
+    args: &js_json::JsValue,
     host: Arc<HostRuntime>,
     stack_bytes: usize,
-) -> Result<Option<Value>, SandboxError> {
+) -> Result<Option<js_json::JsValue>, SandboxError> {
     let (done, outcome) = oneshot::channel();
     let code = code.to_string();
     let args = args.clone();
@@ -93,9 +93,9 @@ async fn execute_js_on_stack(
 
 async fn run_script(
     code: &str,
-    args: &Value,
+    args: &js_json::JsValue,
     host: Arc<HostRuntime>,
-) -> Result<Option<Value>, SandboxError> {
+) -> Result<Option<js_json::JsValue>, SandboxError> {
     let _tracking = heap::track_on_this_thread(Arc::clone(&host.memory));
     let stmts = parse_program(code)?;
     let evaluator = Evaluator::new(Arc::clone(&host));
@@ -136,7 +136,7 @@ fn interpreter_unavailable(err: std::io::Error) -> SandboxError {
 }
 
 /// The script's thread ended without an answer (it can only have panicked).
-fn interpreter_lost(_: oneshot::error::RecvError) -> Result<Option<Value>, SandboxError> {
+fn interpreter_lost(_: oneshot::error::RecvError) -> Result<Option<js_json::JsValue>, SandboxError> {
     Err(SandboxError::RuntimeError(
         "The script stopped without a result".to_string(),
     ))
@@ -161,18 +161,18 @@ mod tests {
     #[tokio::test]
     async fn a_thread_that_cannot_start_fails_the_run() {
         // No system gives a thread a stack of a pebibyte.
-        let refused = execute_js_on_stack("return 1;", &Value::Null, host(1_000), 1 << 50).await;
+        let refused = execute_js_on_stack("return 1;", &js_json::JsValue::Null, host(1_000), 1 << 50).await;
         assert!(matches!(
             refused,
             Err(SandboxError::RuntimeError(ref message)) if message.starts_with("The script could not be started: ")
         ));
-        let started = execute_js_on_stack("return 1;", &Value::Null, host(1_000), 1 << 20).await;
-        assert_eq!(started, Ok(Some(Value::from(1))));
+        let started = execute_js_on_stack("return 1;", &js_json::JsValue::Null, host(1_000), 1 << 20).await;
+        assert_eq!(started, Ok(Some(js_json::JsValue::Number(1.0))));
     }
 
     #[test]
     fn a_thread_that_ends_without_an_answer_fails_the_run() {
-        let (done, outcome) = oneshot::channel::<Result<Option<Value>, SandboxError>>();
+        let (done, outcome) = oneshot::channel::<Result<Option<js_json::JsValue>, SandboxError>>();
         drop(done);
         let lost = outcome.blocking_recv().unwrap_or_else(interpreter_lost);
         assert_eq!(
