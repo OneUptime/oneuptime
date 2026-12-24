@@ -455,14 +455,14 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {
-                let backend = self.cache.as_deref()?.as_valkey()?;
+                let cache = self.cache.as_deref()?;
                 if !ds.postgres.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("postgres")));
                 }
                 if !ds.cache.answers {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
-                let read = read_probe_fleet(&self.pool, backend, Utc::now());
+                let read = read_probe_fleet(&self.pool, cache, Utc::now());
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {

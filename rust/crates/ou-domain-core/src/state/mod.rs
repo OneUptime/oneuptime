@@ -403,9 +403,8 @@ pub struct CoreDomainState {
     /// Shared cache (Valkey or in-process) for auto-recharge cooldowns, certificate
     /// order failures/throttling, two-factor wrong-code resets, and webhook deduplication.
     pub cache: Option<Arc<dyn CacheBackend>>,
-    /// Atomic cache handle paired with [`Self::cache`]. When [`Self::cache`]
-    /// is Valkey ([`CacheBackend::as_valkey`]) the probes' status (`#14074`) is
-    /// read from the hashes the probe ingest and Node write there.
+    /// Atomic cache handle paired with [`Self::cache`], in which the probes' status
+    /// (`#14074`) is, in the hashes the probe ingest and Node write there.
     pub atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
     /// Optional ClickHouse client for log sessions & Meraki appliance traffic (`#14156`, `#14157`).
     pub clickhouse: Option<Arc<ClickHouseClient>>,
