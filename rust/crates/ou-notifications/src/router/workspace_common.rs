@@ -28,13 +28,14 @@ use uuid::Uuid;
 
 use crate::chat_answers::ChatAnswer;
 use crate::chat_members::{
-    assert_may_create, connected_projects, create_as_member, member_for_record, member_in_project,
+    connected_projects, create_as_member, member_for_record, member_in_project,
     member_in_workspace, project_of_record, read_as_member, ChatMember, ChatRecordKind,
     ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
 use crate::chat_pages::ChatPages;
 use crate::chat_reader::{server_address, ChatReader};
-use crate::chat_record_moves::{RecordMove, RecordMoves};
+use crate::chat_record_forms::{notes_of, RecordForms};
+use crate::chat_record_moves::{RecordMove, RecordMoved, RecordMoves};
 use crate::installation_brand::installation_name;
 use crate::playbook_approval::{
     read_press_value, slack_ticked_fields, target_field, ApprovalAnswer, ApprovalPress,
@@ -111,6 +112,23 @@ pub(super) fn chat_pages_of<'a>(
         products: state.server_products.as_ref(),
         workspace,
         on_call: &state.on_call_pages,
+    })
+}
+
+/// The forms about records, for `member`; none without a database.
+pub(super) fn record_forms_of<'a>(
+    state: &'a NotificationRouterState,
+    member: &'a ChatMember,
+) -> Option<RecordForms<'a>> {
+    let (pool, service) = database_of(state)?;
+    Some(RecordForms {
+        pool,
+        service,
+        member,
+        product_name: product_name_of(state),
+        base_url: base_url_of(state),
+        products: state.server_products.as_ref(),
+        approvals: state.public_note_approvals.as_deref(),
     })
 }
 
@@ -608,54 +626,20 @@ pub(super) async fn remediation_approval_submitted(
     (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
 }
 
-fn note_table_and_action(
-    kind: ChatRecordKind,
-    is_public: bool,
-) -> Option<(&'static str, &'static str)> {
-    Some(match (kind, is_public) {
-        (ChatRecordKind::Incident, true) => {
-            ("IncidentPublicNote", "add a public note to this incident")
-        }
-        (ChatRecordKind::Incident, false) => (
-            "IncidentInternalNote",
-            "add a private note to this incident",
-        ),
-        (ChatRecordKind::IncidentEpisode, true) => (
-            "IncidentEpisodePublicNote",
-            "add a public note to this incident episode",
-        ),
-        (ChatRecordKind::IncidentEpisode, false) => (
-            "IncidentEpisodeInternalNote",
-            "add a private note to this incident episode",
-        ),
-        (ChatRecordKind::Alert, _) => ("AlertInternalNote", "add a private note to this alert"),
-        (ChatRecordKind::AlertEpisode, _) => (
-            "AlertEpisodeInternalNote",
-            "add a private note to this alert episode",
-        ),
-        (ChatRecordKind::ScheduledMaintenance, true) => (
-            "ScheduledMaintenancePublicNote",
-            "add a public note to this scheduled maintenance event",
-        ),
-        (ChatRecordKind::ScheduledMaintenance, false) => (
-            "ScheduledMaintenanceInternalNote",
-            "add a private note to this scheduled maintenance event",
-        ),
-        (ChatRecordKind::SecurityCase, _) => return None,
-    })
-}
-
-/// Checks whether `member` can read `record_id` and create a public/private note on it (used
-/// before opening a chat note dialog).
-pub async fn assert_may_add_chat_record_note(
+/// Adds a private note to a record as the member, through the hooks and permissions of its table.
+///
+/// # Errors
+///
+/// Why the member cannot.
+pub async fn add_private_note(
     pool: &PgPool,
     service: &PgService,
     member: &ChatMember,
     kind: ChatRecordKind,
     record_id: Uuid,
-    is_public: bool,
+    note: &str,
 ) -> Result<(), ChatRefusal> {
-    let Some((table, action)) = note_table_and_action(kind, is_public) else {
+    let Some((table, action)) = notes_of(kind, false) else {
         return Err(ChatRefusal::Said(
             "Adding notes to this record from chat is not supported.".to_owned(),
         ));
@@ -663,42 +647,30 @@ pub async fn assert_may_add_chat_record_note(
     read_as_member(service, pool, member, kind, record_id, &[], action).await?;
     let mut data = Map::new();
     data.insert(kind.key().to_owned(), json!(record_id.to_string()));
-    data.insert("note".to_owned(), json!("-"));
-    assert_may_create(service, member, table, data, action).await
+    data.insert("note".to_owned(), json!(note));
+    let added = create_as_member(service, member, table, data, Map::new(), action);
+    added.await.map(drop)
 }
 
-/// Adds a public or internal note to `record_id` as `member` via `PgService` (enforcing
-/// caller RBAC, record privacy, labels, plan gates, and note hooks).
-pub async fn add_chat_record_note(
+/// Whoever pressed a button of a record's card, or sent a form about the record, as a member of
+/// its project; and that project, where somebody who is not connected yet connects their account.
+pub(super) async fn member_of_press(
+    state: &NotificationRouterState,
     pool: &PgPool,
-    service: &PgService,
-    member: &ChatMember,
-    kind: ChatRecordKind,
-    record_id: Uuid,
-    is_public: bool,
-    note_text: &str,
-) -> Result<String, ChatRefusal> {
-    let trimmed = note_text.trim();
-    if trimmed.is_empty() {
-        return Err(ChatRefusal::Said("Note text is required.".to_owned()));
-    }
-    let Some((table, action)) = note_table_and_action(kind, is_public) else {
-        return Err(ChatRefusal::Said(
-            "Adding notes to this record from chat is not supported.".to_owned(),
-        ));
+    (workspace, chat_user_id): (ChatWorkspace<'_>, &str),
+    (kind, id): (ChatRecordKind, Uuid),
+    action: &str,
+) -> (Result<ChatMember, ChatRefusal>, Option<Uuid>) {
+    let auth = state.auth_resolver.as_deref();
+    let member = member_for_record(pool, auth, workspace, chat_user_id, kind, id, action).await;
+    let project_id = match &member {
+        Ok(member) => Some(member.project_id),
+        Err(ChatRefusal::NotConnected) => {
+            project_of_record(pool, kind, id).await.unwrap_or_default()
+        }
+        Err(_) => None,
     };
-    read_as_member(service, pool, member, kind, record_id, &[], action).await?;
-    let mut data = Map::new();
-    data.insert(kind.key().to_owned(), json!(record_id.to_string()));
-    data.insert("note".to_owned(), json!(trimmed));
-    create_as_member(service, member, table, data, Map::new(), action).await?;
-    let visibility =
-        if is_public && !matches!(kind, ChatRecordKind::Alert | ChatRecordKind::AlertEpisode) {
-            "public"
-        } else {
-            "private"
-        };
-    Ok(format!("Added {visibility} note to this {}.", kind.noun()))
+    (member, project_id)
 }
 
 /// A press of `action_id` on the record `value`, by the chat account `chat_user_id`.
@@ -710,14 +682,18 @@ pub(super) struct RecordPress<'a> {
     pub(super) value: &'a str,
 }
 
-/// What a press on a record answers, done as the member the account is in the record's project;
+/// What came of a press on a record, done as the member the account is in the record's project;
 /// `None` for a press that is no record move.
 pub(super) async fn press_record_move(
     state: &NotificationRouterState,
     pool: &PgPool,
     service: &PgService,
     press: RecordPress<'_>,
-) -> Option<Result<ChatAnswer, NotConnected>> {
+) -> Option<Result<RecordMoved, NotConnected>> {
+    let not_done = |why: &str| RecordMoved {
+        is_done: false,
+        answer: ChatAnswer::plain(why),
+    };
     let RecordPress {
         workspace,
         chat_user_id,
@@ -727,7 +703,7 @@ pub(super) async fn press_record_move(
     } = press;
     let mv = RecordMove::of_action(action_id)?;
     let Ok(record_id) = Uuid::try_parse(value.trim()) else {
-        return Some(Ok(ChatAnswer::plain("Invalid record ID.")));
+        return Some(Ok(not_done("Invalid record ID.")));
     };
     let auth = state.auth_resolver.as_deref();
     let moved = async {
@@ -756,13 +732,13 @@ pub(super) async fn press_record_move(
     }
     .await;
     Some(match moved {
-        Ok(moved) => Ok(moved.answer),
+        Ok(moved) => Ok(moved),
         Err(ChatRefusal::NotConnected) => Err(NotConnected {
             project_id: project_of_record(pool, mv.kind(), record_id)
                 .await
                 .unwrap_or_default(),
         }),
-        Err(refusal) => Ok(ChatAnswer::plain(&refusal.text(workspace))),
+        Err(refusal) => Ok(not_done(&refusal.text(workspace))),
     })
 }
 

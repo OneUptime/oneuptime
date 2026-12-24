@@ -17,6 +17,9 @@ const MAX_OPTION_LENGTH: usize = 75;
 /// The most choices one list takes. A longer one is cut into groups.
 const MAX_OPTIONS: usize = 100;
 
+/// The longest text under a field.
+const MAX_HINT_LENGTH: usize = 2_000;
+
 /// What is wrong with a sent form: the field, and what it says under it.
 pub(super) type Problems = Vec<(&'static str, String)>;
 
@@ -47,7 +50,7 @@ pub(super) fn input(
         "element": element,
     });
     if let Some(hint) = hint {
-        field["hint"] = plain(hint);
+        field["hint"] = plain(&fit_text_to_length(hint, MAX_HINT_LENGTH, "…"));
     }
     field
 }
@@ -76,6 +79,29 @@ pub(super) fn text_box_of(
     element
 }
 
+/// A list to pick from, one choice or several. Slack takes one with choices only, and a long one
+/// only in groups.
+pub(super) fn select(takes_several: bool, placeholder: &str, options: &[Value]) -> Value {
+    let kind = if takes_several {
+        "multi_static_select"
+    } else {
+        "static_select"
+    };
+    let mut element = json!({ "type": kind, "placeholder": plain(placeholder) });
+    if options.len() <= MAX_OPTIONS {
+        element["options"] = json!(options);
+    } else {
+        let groups = options.chunks(MAX_OPTIONS).enumerate();
+        let groups = groups.map(|(index, options)| {
+            let before = index * MAX_OPTIONS;
+            let label = format!("{} to {}", before + 1, before + options.len());
+            json!({ "label": plain(&label), "options": options })
+        });
+        element["option_groups"] = groups.collect();
+    }
+    element
+}
+
 /// A field whose choices are all in the form.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Menu<'a> {
@@ -99,23 +125,7 @@ impl Menu<'_> {
             .iter()
             .map(|choice| option(&choice.label, &choice.id.to_string()))
             .collect();
-        let kind = if self.takes_several {
-            "multi_static_select"
-        } else {
-            "static_select"
-        };
-        let mut element = json!({ "type": kind, "placeholder": plain(self.placeholder) });
-        if options.len() <= MAX_OPTIONS {
-            element["options"] = json!(options);
-        } else {
-            let groups = options.chunks(MAX_OPTIONS).enumerate();
-            let groups = groups.map(|(index, options)| {
-                let before = index * MAX_OPTIONS;
-                let label = format!("{} to {}", before + 1, before + options.len());
-                json!({ "label": plain(&label), "options": options })
-            });
-            element["option_groups"] = groups.collect();
-        }
+        let element = select(self.takes_several, self.placeholder, &options);
         Some(input(
             self.name,
             self.label,
@@ -146,7 +156,7 @@ pub(super) fn modal(
 }
 
 /// What a sent form holds, by field: what was typed or picked, a list of what was picked where
-/// several may be, and a moment in seconds.
+/// several may be, a day as it is written, and a moment in seconds.
 pub(super) fn fields_of(payload: &Value) -> Row {
     let blocks = payload
         .pointer("/view/state/values")
@@ -165,10 +175,15 @@ fn value_of(sent: &Value) -> Value {
         let values = picked.iter().filter_map(|option| option.get("value"));
         return values.cloned().collect();
     }
-    ["/selected_option/value", "/selected_date_time", "/value"]
-        .into_iter()
-        .find_map(|at| sent.pointer(at).cloned())
-        .unwrap_or_default()
+    [
+        "/selected_option/value",
+        "/selected_date",
+        "/selected_date_time",
+        "/value",
+    ]
+    .into_iter()
+    .find_map(|at| sent.pointer(at).cloned())
+    .unwrap_or_default()
 }
 
 /// Closes a sent form, and whatever it was opened over.
@@ -177,10 +192,12 @@ pub(super) fn closes() -> Response {
 }
 
 /// Leaves a sent form open, with what is wrong under its fields.
-pub(super) fn stays_open(problems: Problems) -> Response {
+pub(super) fn stays_open<F: Into<String>>(
+    problems: impl IntoIterator<Item = (F, String)>,
+) -> Response {
     let errors: Row = problems
         .into_iter()
-        .map(|(field, problem)| (field.to_owned(), json!(problem)))
+        .map(|(field, problem)| (field.into(), json!(problem)))
         .collect();
     Json(json!({ "response_action": "errors", "errors": errors })).into_response()
 }
@@ -264,6 +281,8 @@ mod tests {
             } },
             "box": { "box": { "type": "checkboxes", "selected_options": [] } },
             "start": { "start": { "type": "datetimepicker", "selected_date_time": 1_766_534_400 } },
+            "day": { "day": { "type": "datepicker", "selected_date": "2025-12-24" } },
+            "count": { "count": { "type": "number_input", "value": "4.5" } },
         } } } });
         assert_eq!(
             Value::Object(fields_of(&payload)),
@@ -275,6 +294,8 @@ mod tests {
                 "labels": ["a", "b"],
                 "box": [],
                 "start": 1_766_534_400,
+                "day": "2025-12-24",
+                "count": "4.5",
             })
         );
         assert!(fields_of(&json!({})).is_empty());

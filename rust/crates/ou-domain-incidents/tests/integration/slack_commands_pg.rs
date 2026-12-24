@@ -42,8 +42,9 @@ impl Form {
         self.0["title"]["text"].as_str().unwrap_or_default()
     }
 
-    /// The form as Slack sends it once `account` filled in `fields`, by name: a text, a moment,
-    /// the title of a choice or of several, or what a search found. The rest is left as it was.
+    /// The form as Slack sends it once `account` filled in `fields`, by name: a text, a day, a
+    /// moment, the title of a choice or of several, or what a search found. The rest is left as it
+    /// was.
     pub(crate) fn filled_in(&self, account: &str, fields: &Value) -> TestResult<Value> {
         let mut values = Map::new();
         for field in self.fields() {
@@ -56,13 +57,21 @@ impl Form {
                     .cloned()
                     .ok_or_else(|| format!("{name} does not offer {title}"))
             };
+            let or_as_opened = |opened_with: &str| match filled_in {
+                Value::Null => element[opened_with].clone(),
+                filled_in => filled_in.clone(),
+            };
             let value = match (element["type"].as_str(), filled_in) {
-                (Some("plain_text_input"), Value::Null) => {
-                    json!({ "value": element["initial_value"] })
+                (Some("plain_text_input" | "number_input"), _) => {
+                    json!({ "value": or_as_opened("initial_value") })
                 }
-                (Some("plain_text_input"), text) => json!({ "value": text }),
-                (Some("datetimepicker"), moment) => json!({ "selected_date_time": moment }),
-                (Some("static_select"), Value::Null) => json!({ "selected_option": null }),
+                (Some("datepicker"), _) => json!({ "selected_date": or_as_opened("initial_date") }),
+                (Some("datetimepicker"), _) => {
+                    json!({ "selected_date_time": or_as_opened("initial_date_time") })
+                }
+                (Some("static_select"), Value::Null) => {
+                    json!({ "selected_option": element["initial_option"] })
+                }
                 (Some("static_select"), title) => json!({ "selected_option": choice(title)? }),
                 (Some("multi_external_select"), Value::Array(found)) => {
                     json!({ "selected_options": found })
@@ -180,12 +189,24 @@ impl Chat {
         let button = buttons
             .find(|button| button["text"]["text"] == title)
             .ok_or_else(|| format!("no {title} on {shown}"))?;
+        self.presses(account, channel, button, true).await
+    }
+
+    /// `account` presses `button` on a message in `channel`, which `is_private` when nobody else
+    /// sees it.
+    pub(crate) async fn presses(
+        &self,
+        account: &str,
+        channel: &str,
+        button: &Value,
+        is_private: bool,
+    ) -> TestResult<Value> {
         let pressed = json!({
             "type": "block_actions",
             "team": { "id": WORKSPACE },
             "user": { "id": account },
             "channel": { "id": channel, "name": "ops" },
-            "container": { "type": "message", "channel_id": channel, "is_ephemeral": true },
+            "container": { "type": "message", "channel_id": channel, "is_ephemeral": is_private },
             "response_url": self.answers,
             "trigger_id": "the-trigger",
             "actions": [button],
