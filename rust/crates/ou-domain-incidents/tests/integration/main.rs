@@ -95,3 +95,4 @@ mod wave9_rules_sla_privacy_overrides_pause_pg;
 mod who_is_paged_pg;
 mod who_is_told_pg;
 mod who_is_told_readers_pg;
+mod who_is_told_shop_pg;
