@@ -57,6 +57,9 @@ use ou_database_agent::connection_string::{
     mysql_error, mysql_options, postgres_error, postgres_options,
 };
 use ou_database_agent::js::{js_trim, utf16_len, utf16_prefix};
+use ou_database_agent::probe_variable::{
+    is_valid_probe_connection_variable, why_a_variable_is_not_read,
+};
 use ou_database_agent::session::connect_mysql;
 use ou_sandbox::js::regexp::JsRegExp;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
@@ -93,8 +96,6 @@ pub use sql_sampler::{
 
 /// Default scan time limit in seconds (`DATA_SECURITY_PROBE_SCAN_TIME_LIMIT_IN_SECONDS`).
 pub const DEFAULT_SCAN_TIME_LIMIT_SECS: u64 = 600;
-/// Maximum environment variable name length (`PROBE_CONNECTION_VARIABLE_PATTERN`).
-pub const MAX_CONNECTION_VARIABLE_LENGTH: usize = 64;
 /// Maximum characters read per column cell (`MAX_VALUE_LENGTH`).
 pub const MAX_VALUE_LENGTH: usize = 2_048;
 /// Maximum cells (rows * columns) sampled per table (`MAX_CELLS_PER_TABLE`).
@@ -142,27 +143,6 @@ const APPLICATION_NAME: &str = "oneuptime-data-security";
 /// Exact Node warning when `findNamesAndAddresses` is enabled on a probe without the ONNX file
 /// (`modelNotInstalledOnProbe` in `ScanWarnings.ts` + `MODEL_FILE_NAME` in `NameAddressModelFiles.ts`).
 pub const MODEL_NOT_INSTALLED_WARNING: &str = "Names and street addresses in free text were not looked for: the model's model_quantized.onnx is not installed on this probe.";
-
-const RESERVED_ENV_PREFIXES: &[&str] = &[
-    "PROBE_",
-    "ONEUPTIME_",
-    "REGISTER_PROBE_",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "SSL_CERT_",
-    "RUST_",
-    "NODE_",
-    "AWS_",
-    "AZURE_",
-    "GCP_",
-    "GOOGLE_",
-    "KUBERNETES_",
-    "LD_",
-];
-
-const RESERVED_ENV_NAMES: &[&str] = &["REGISTER_PROBE_KEY", "ONEUPTIME_SECRET", "PATH"];
 
 const SKIPPED_SQL_TYPES: &[&str] = &[
     // PostgreSQL
@@ -240,30 +220,6 @@ const SKIPPED_SEARCH_TYPES: &[&str] = &[
 
 const EXCLUDED_FROM_SOURCE_TYPES: &[&str] =
     &["binary", "dense_vector", "sparse_vector", "knn_vector"];
-
-/// Validates that a server-provided environment variable name is safe for the probe to read
-/// (`isValidProbeConnectionVariable` in `DataSecurityProbeScan.ts` + probe-runtime prefixes).
-pub fn is_valid_probe_connection_variable(name: &str) -> bool {
-    if name.is_empty() || name.len() > MAX_CONNECTION_VARIABLE_LENGTH {
-        return false;
-    }
-    let bytes = name.as_bytes();
-    if !(bytes[0].is_ascii_uppercase() || bytes[0] == b'_') {
-        return false;
-    }
-    if !bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
-    {
-        return false;
-    }
-    if RESERVED_ENV_NAMES.contains(&name) {
-        return false;
-    }
-    !RESERVED_ENV_PREFIXES
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-}
 
 /// Maps a `DataStoreKind` to its Data Security probe engine (`getProbeEngineOfKind`).
 pub fn probe_engine_of_kind(kind: Option<&str>) -> Option<&'static str> {
@@ -1065,10 +1021,7 @@ async fn scan_parsed_store_with_model(
             data_store_id: work.data_store_id.clone(),
             started_at,
             result: None,
-            error: Some(format!(
-                "The probe does not read the environment variable \"{}\": name a variable of upper-case letters, digits and underscores that is not one of the probe's own settings.",
-                utf16_prefix(var_name, MAX_CONNECTION_VARIABLE_LENGTH),
-            )),
+            error: Some(why_a_variable_is_not_read(var_name)),
         };
     }
 

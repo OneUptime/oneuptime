@@ -140,6 +140,7 @@ async fn reports_missing_and_reserved_variables_without_connecting() -> TestResu
         "PROBE_KEY",
         "REGISTER_PROBE_KEY",
         "ONEUPTIME_SECRET",
+        "AZURE_CUSTOMERS_DB",
         "1DB",
         "DB-URL",
     ] {

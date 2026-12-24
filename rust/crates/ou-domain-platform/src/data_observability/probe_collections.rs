@@ -22,14 +22,13 @@ use crate::data_observability::database_agents::{
 };
 use crate::data_observability::dataverse_tables::read_watched_dataverse_tables;
 use crate::data_observability::skipped_tables::read_skipped_tables;
-use crate::data_observability::store_settings::is_probe_connection_variable;
 use crate::data_observability::table_health::{
     query_history_lookback_in_seconds, MAX_COLUMNS_PER_COLLECTION, MAX_TABLES_PER_COLLECTION,
 };
 use crate::data_observability::table_health_ingest::record_failure;
 use crate::data_security::kinds::provider;
 use chrono::{DateTime, Duration, Utc};
-use ou_database_agent::js::utf16_prefix;
+use ou_database_agent::probe_variable::{is_read_by_earlier_probes, why_a_variable_is_not_read};
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -226,11 +225,8 @@ async fn work_of(
         .await?;
     }
     let variable = &store.connection_variable;
-    if !is_probe_connection_variable(variable) {
-        let why = format!(
-            "The probe cannot read the environment variable \"{}\": name one of upper-case letters, digits and underscores that is not one of the probe's own settings.",
-            utf16_prefix(variable, 64)
-        );
+    if !is_read_by_earlier_probes(variable) {
+        let why = why_a_variable_is_not_read(variable);
         record_failure(ctx.pool, store.ingest.id, &why)
             .await
             .map_err(failed)?;
