@@ -90,7 +90,7 @@
       <h2 id="troubleshooting" class="mt-12 mb-4 scroll-mt-24 border-t border-line pt-8 text-xl font-semibold text-ink">
          <%= t('pages.authentication.troubleshootingTitle') %>
       </h2>
-      <div class="not-prose grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div class="not-prose grid grid-cols-1 gap-4 sm:grid-cols-3">
          <div class="rounded-xl border border-line bg-surface p-4">
             <div class="mb-1.5 flex items-center gap-2">
                <span class="rounded-md bg-danger-soft px-2 py-0.5 font-mono text-xs font-bold text-danger">401</span>
@@ -100,10 +100,17 @@
          </div>
          <div class="rounded-xl border border-line bg-surface p-4">
             <div class="mb-1.5 flex items-center gap-2">
-               <span class="rounded-md bg-warn-soft px-2 py-0.5 font-mono text-xs font-bold text-warn">403</span>
-               <span class="text-sm font-semibold text-ink"><%= t('pages.authentication.err403Title') %></span>
+               <span class="rounded-md bg-danger-soft px-2 py-0.5 font-mono text-xs font-bold text-danger">400</span>
+               <span class="text-sm font-semibold text-ink"><%= t('pages.authentication.err400Title') %></span>
             </div>
-            <p class="text-xs leading-relaxed text-ink-subtle"><%= t('pages.authentication.err403Body') %></p>
+            <p class="text-xs leading-relaxed text-ink-subtle"><%= t('pages.authentication.err400Body') %></p>
+         </div>
+         <div class="rounded-xl border border-line bg-surface p-4">
+            <div class="mb-1.5 flex items-center gap-2">
+               <span class="rounded-md bg-warn-soft px-2 py-0.5 font-mono text-xs font-bold text-warn">422</span>
+               <span class="text-sm font-semibold text-ink"><%= t('pages.authentication.err422Title') %></span>
+            </div>
+            <p class="text-xs leading-relaxed text-ink-subtle"><%= t('pages.authentication.err422Body') %></p>
          </div>
       </div>
    </article>

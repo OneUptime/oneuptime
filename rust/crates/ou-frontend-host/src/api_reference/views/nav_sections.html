@@ -1,0 +1,76 @@
+<div class="ref-nav-root" data-ref-nav-root>
+   <!-- Instant sidebar quick filter -->
+   <div class="ref-nav-filter mb-5">
+      <svg class="h-3.5 w-3.5 shrink-0 text-ink-faint" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+         <path stroke-linecap="round" stroke-linejoin="round" d="M12.01 12a4.25 4.25 0 1 0-6.02-6 4.25 4.25 0 0 0 6.02 6Zm0 0 3.24 3.25"></path>
+      </svg>
+      <input id="{{ idPrefix }}-nav-filter" type="search" data-ref-nav-filter
+         placeholder="{{ t("ui.filterSidebar") }}"
+         aria-label="{{ t("ui.filterSidebar") }}"
+         autocomplete="off" spellcheck="false"
+         class="ref-nav-filter__input">
+      <button type="button" data-ref-nav-filter-clear hidden
+         aria-label="{{ t("ui.filterSidebarClear") }}"
+         class="ref-nav-filter__clear">
+         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"></path>
+         </svg>
+      </button>
+   </div>
+   <p class="ref-nav-filter__empty" data-ref-nav-filter-empty hidden>{{ t("ui.filterSidebarEmpty") }}</p>
+
+   <ul role="list" class="space-y-6">
+      {% for section in navSections %}
+      <li data-ref-nav-section="{{ section.id }}">
+         <div class="flex items-center justify-between gap-2 px-2">
+            <h2 id="{{ idPrefix }}-{{ section.id }}-heading"
+               class="text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-ink-faint">
+               {{ section.title }}
+            </h2>
+            {% if section.id != "guides" and section.total > 0 %}
+            <span class="rounded-full bg-surface-soft px-1.5 py-0.5 text-[0.625rem] font-semibold text-ink-faint ring-1 ring-inset ring-line">{{ section.total }}</span>
+            {% endif %}
+         </div>
+
+         <div class="mt-2.5 space-y-1">
+            {% for group in section.groups %}{% if not group.title %}
+            <div class="relative" data-ref-nav-group data-ref-nav-ungrouped="true">
+               <div class="absolute inset-y-0 start-[0.3125rem] w-px bg-line" aria-hidden="true"></div>
+               <ul role="list" aria-labelledby="{{ idPrefix }}-{{ section.id }}-heading">
+{% for item in group.items %}
+<li data-ref-nav-item data-ref-nav-text="{{ (item.name ~ " " ~ item.slug) | lower }}"><a class="nav-link group flex items-center gap-2 rounded-e-md py-1.5 ps-5 pe-3 text-sm transition-colors" href="/reference/{{ lang }}/{{ item.slug }}" data-nav-slug="{{ item.slug }}" aria-current="{{ "page" if item.slug == currentPage else "false" }}"><span class="truncate"{% if item.isEnglishName %} dir="ltr"{% endif %}>{{ item.name }}</span></a></li>
+{% endfor %}
+               </ul>
+            </div>
+            {% else %}{% set groupId = idPrefix ~ "-" ~ section.id ~ "-g" ~ loop.index0 %}
+            <div class="ref-nav-accordion" data-ref-nav-group data-ref-group-key="{{ section.id ~ ":" ~ group.title }}" data-ref-group-title="{{ group.title | lower }}">
+               <button type="button" id="{{ groupId ~ "-btn" }}"
+                  class="ref-nav-accordion__toggle{{ " is-current" if group.hasCurrent else "" }}"
+                  data-ref-nav-toggle
+                  aria-expanded="{{ "true" if group.isExpanded else "false" }}"
+                  aria-controls="{{ groupId ~ "-panel" }}">
+                  <svg class="ref-nav-accordion__chevron rtl-mirror h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" aria-hidden="true">
+                     <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path>
+                  </svg>
+                  <span class="min-w-0 flex-1 truncate text-start">{{ group.title }}</span>
+                  <span class="ref-nav-accordion__count">{{ group.items | length }}</span>
+               </button>
+               <div id="{{ groupId ~ "-panel" }}" class="ref-nav-accordion__panel{{ " is-open" if group.isExpanded else "" }}">
+                  <div>
+                     <div class="relative mt-1">
+                        <div class="absolute inset-y-0 start-[0.6875rem] w-px bg-line" aria-hidden="true"></div>
+                        <ul role="list" aria-labelledby="{{ groupId ~ "-btn" }}" class="pb-1.5">
+{% for item in group.items %}
+<li data-ref-nav-item data-ref-nav-text="{{ (item.name ~ " " ~ item.slug ~ " " ~ group.title) | lower }}"><a class="nav-link group flex items-center gap-2 rounded-e-md py-1.5 ps-6 pe-3 text-sm transition-colors" href="/reference/{{ lang }}/{{ item.slug }}" data-nav-slug="{{ item.slug }}" aria-current="{{ "page" if item.slug == currentPage else "false" }}"><span class="truncate"{% if item.isEnglishName %} dir="ltr"{% endif %}>{{ item.name }}</span></a></li>
+{% endfor %}
+                        </ul>
+                     </div>
+                  </div>
+               </div>
+            </div>
+            {% endif %}{% endfor %}
+         </div>
+      </li>
+      {% endfor %}
+   </ul>
+</div>

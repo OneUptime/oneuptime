@@ -49,6 +49,7 @@ mod process_settings;
 mod public_pages;
 mod realtime;
 mod record_actors_repaired;
+mod reference_answers;
 mod refused_settings;
 mod remediation_jobs;
 mod resource_ai_agent;

@@ -237,10 +237,10 @@ async fn an_unknown_api_key_is_refused_as_node_refuses_it() -> TestResult {
     )
     .await?;
     assert!(status.is_client_error(), "{status}: {body}");
-    // UserMiddleware's own refusal (Response.sendErrorResponse): "message".
+    // The route's own refusal, in "error", as every other resource's route words it.
     let body: Value = serde_json::from_str(&body)?;
-    assert!(body["message"].is_string(), "{body}");
-    assert!(body.get("error").is_none(), "{body}");
+    assert!(body["error"].is_string(), "{body}");
+    assert!(body.get("message").is_none(), "{body}");
     assert_eq!(mock.request_count(), 0);
     Ok(())
 }
