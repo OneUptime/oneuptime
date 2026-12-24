@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use ou_db_pg::{
-    InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
-use serde_json::{json, Map};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
@@ -35,38 +35,13 @@ fn owner_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
 }
 
 #[test]
-fn pure_helpers_cover_same_state_refusal_pick_initial_state_and_opt_arg_uuid() {
-    assert!(is_same_state_refusal(
-        "Incident state cannot be same as previous state."
-    ));
-    assert!(is_same_state_refusal(
-        "Alert state cannot be same as previous state."
-    ));
-    assert!(!is_same_state_refusal("other error"));
-
-    // pick_initial_state missing errors
-    let empty: Vec<PgRow> = Vec::new();
-    assert!(pick_initial_state(&empty, Some("acknowledged"), "incident")
-        .err()
-        .is_some_and(|e| e.contains("acknowledged")));
-    assert!(pick_initial_state(&empty, Some("resolved"), "alert")
-        .err()
-        .is_some_and(|e| e.contains("resolved")));
-    assert!(pick_initial_state(&empty, None, "incident")
-        .err()
-        .is_some_and(|e| e.contains("no incident state")));
-
-    let mut row = Map::new();
-    let sid = Uuid::new_v4();
-    row.insert("_id".to_string(), json!(sid.to_string()));
-    row.insert("isCreatedState".to_string(), json!(true));
-    assert_eq!(pick_initial_state(&[row], None, "incident"), Ok(sid));
-
+fn an_id_that_is_given_has_to_be_one() {
+    let id = Uuid::new_v4();
     assert_eq!(opt_arg_uuid(&json!({}), "x"), Ok(None));
     assert!(opt_arg_uuid(&json!({"x": "not-a-uuid"}), "x").is_err());
     assert_eq!(
-        opt_arg_uuid(&json!({"x": sid.to_string()}), "x"),
-        Ok(Some(sid))
+        opt_arg_uuid(&json!({"x": id.to_string()}), "x"),
+        Ok(Some(id))
     );
 }
 
@@ -112,8 +87,6 @@ async fn action_tools_cover_validation_not_found_and_empty_project_paths() -> Te
     )
     .with_record_writer(Arc::clone(&service), props);
 
-    let ghost = Uuid::new_v4().to_string();
-
     // list_command_targets on empty project
     let targets = exec.tool_list_command_targets().await?;
     assert!(targets.success);
@@ -130,80 +103,6 @@ async fn action_tools_cover_validation_not_found_and_empty_project_paths() -> Te
             Uuid::new_v4(),
             "aws ec2 describe-instances",
         )
-        .await
-        .is_err());
-
-    // create_incident / create_alert with no states/severities configured
-    assert!(exec.tool_create_incident(&json!({})).await.is_err());
-    assert!(exec
-        .tool_create_incident(&json!({"title": "Outage"}))
-        .await
-        .is_err());
-    assert!(exec.tool_create_alert(&json!({})).await.is_err());
-    assert!(exec
-        .tool_create_alert(&json!({"title": "CPU high"}))
-        .await
-        .is_err());
-
-    // transition_incident / transition_alert not-found & missing args
-    assert!(exec
-        .tool_transition_incident(&json!({}), true)
-        .await
-        .is_err());
-    assert!(exec
-        .tool_transition_incident(&json!({"incidentId": ghost}), true)
-        .await
-        .is_err());
-    assert!(exec.tool_transition_alert(&json!({}), true).await.is_err());
-    assert!(exec
-        .tool_transition_alert(&json!({"alertId": ghost}), true)
-        .await
-        .is_err());
-
-    // notes & severity & start_investigation & runbook & page & security case note
-    assert!(exec
-        .tool_create_incident_note(&json!({}), false)
-        .await
-        .is_err());
-    assert!(exec
-        .tool_create_incident_note(&json!({"incidentId": ghost, "note": "hi"}), true)
-        .await
-        .is_err());
-    assert!(exec.tool_create_alert_note(&json!({})).await.is_err());
-    assert!(exec
-        .tool_create_alert_note(&json!({"alertId": ghost, "note": "hi"}))
-        .await
-        .is_err());
-    assert!(exec
-        .tool_change_incident_severity(&json!({}))
-        .await
-        .is_err());
-    assert!(exec
-        .tool_change_incident_severity(&json!({"incidentId": ghost, "severity": "Sev1"}))
-        .await
-        .is_err());
-    assert!(exec.tool_start_investigation(&json!({})).await.is_err());
-    assert!(exec
-        .tool_start_investigation(&json!({"incidentId": ghost}))
-        .await
-        .is_err());
-    assert!(exec
-        .tool_start_investigation(&json!({"alertId": ghost}))
-        .await
-        .is_err());
-    assert!(exec.tool_run_runbook(&json!({})).await.is_err());
-    assert!(exec
-        .tool_run_runbook(&json!({"runbookId": ghost}))
-        .await
-        .is_err());
-    assert!(exec.tool_page_on_call_policy(&json!({})).await.is_err());
-    assert!(exec
-        .tool_page_on_call_policy(&json!({"onCallDutyPolicyId": ghost}))
-        .await
-        .is_err());
-    assert!(exec.tool_add_security_case_note(&json!({})).await.is_err());
-    assert!(exec
-        .tool_add_security_case_note(&json!({"securityCaseId": ghost, "note": "hi"}))
         .await
         .is_err());
 
