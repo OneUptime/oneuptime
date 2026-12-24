@@ -10,8 +10,10 @@
 
 use crate::criteria::stored_id;
 use crate::record_text::{deep_find, js_trim, Json};
+use crate::snmp_tables::{each_part_of_name, readable_row};
 use ou_config::js::number_to_string;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
+use ou_network_events::device_text::name_in_former_writing;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -49,6 +51,41 @@ pub fn compute_series_fingerprint(labels: &Map<String, Value>) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+/// The label that names a row of a network device's table.
+const ROW_OF_TABLE: &str = "snmpTableRow";
+/// The labels that say what a network device calls one of its ports, or a row of its tables.
+const NAMES_FROM_A_DEVICE: [&str; 3] = ["interfaceName", "interfaceAlias", ROW_OF_TABLE];
+
+/// The fingerprint of a part of a network device: a port, the optic in it, or a row of a table. A
+/// name that is not plain ASCII counts the way probes wrote it before they told text from binary
+/// (#17787): what is open for the part is open under the fingerprint of that.
+pub(crate) fn device_part_fingerprint(labels: &Map<String, Value>) -> String {
+    let mut labels = labels.clone();
+    for label in NAMES_FROM_A_DEVICE {
+        if let Some(Value::String(name)) = labels.get_mut(label) {
+            *name = if label == ROW_OF_TABLE {
+                each_part_of_name(name, name_in_former_writing)
+            } else {
+                name_in_former_writing(name)
+            };
+        }
+    }
+    compute_series_fingerprint(&labels)
+}
+
+/// The fingerprint that the part of a network device has now which an open record is about. The
+/// stored one is of the name in its labels. Probes used to write a name that ends in nulls with
+/// them, and a row that is named by its index was text at all times.
+pub(crate) fn fingerprint_of_open_part(stored: String, labels: &Map<String, Value>) -> String {
+    let names = NAMES_FROM_A_DEVICE.iter();
+    let mut names = names.filter_map(|label| labels.get(*label)?.as_str());
+    if names.all(|name| name.is_ascii() && readable_row(name) == name) {
+        stored
+    } else {
+        device_part_fingerprint(labels)
+    }
 }
 
 /// A value that a request has at a criteria's grouping path.
@@ -465,4 +502,62 @@ fn scalar_text(value: &Json) -> Option<String> {
         Json::Null | Json::Array(_) | Json::Object(_) => return None,
     };
     (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn labels(of_part: &Value) -> Map<String, Value> {
+        of_part.as_object().cloned().unwrap_or_default()
+    }
+
+    /// Issue #17787: what is open for a part whose name a probe wrote in hex stays open for it when
+    /// the name is read as text.
+    #[test]
+    fn a_part_of_a_device_is_one_part_however_its_name_is_written() {
+        for (in_hex, as_text) in [
+            (
+                json!({ "interfaceName": "Gi0/1", "interfaceAlias": "42:c3:bc:72:6f" }),
+                json!({ "interfaceName": "Gi0/1", "interfaceAlias": "Büro" }),
+            ),
+            (
+                json!({ "interfaceAlias": "42:c3:bc:72:6f:20:2f:20:31" }),
+                json!({ "interfaceAlias": "Büro / 1" }),
+            ),
+            // Two columns name it, and each was written by itself.
+            (
+                json!({ "snmpTable": "Lüfter", "snmpTableRow": "42:c3:bc:72:6f / Fan 1" }),
+                json!({ "snmpTable": "Lüfter", "snmpTableRow": "Büro / Fan 1" }),
+            ),
+            (
+                json!({ "interfaceName": "00:1b:54:c2:7a:01" }),
+                json!({ "interfaceName": "00:1b:54:c2:7a:01" }),
+            ),
+        ] {
+            let (in_hex, as_text) = (labels(&in_hex), labels(&as_text));
+            let stored = compute_series_fingerprint(&in_hex);
+            assert_eq!(device_part_fingerprint(&in_hex), stored, "{in_hex:?}");
+            assert_eq!(device_part_fingerprint(&as_text), stored, "{as_text:?}");
+            let open = fingerprint_of_open_part(stored.clone(), &in_hex);
+            assert_eq!(open, stored, "{in_hex:?}");
+        }
+        // Stored under a fingerprint that the part has no more: a name with the null that its
+        // device puts at the end, a row that one column names, and one that its index names.
+        let row = |name: &str| json!({ "snmpTable": "Fans", "snmpTableRow": name });
+        for (stored, as_text) in [
+            (
+                json!({ "interfaceName": "4f:6e:20:62:61:74:74:65:72:79:00" }),
+                json!({ "interfaceName": "On battery" }),
+            ),
+            (row("42:c3:bc:72:6f:20:2f:20:31"), row("Büro / 1")),
+            (row("Büro"), row("Büro")),
+        ] {
+            let stored = labels(&stored);
+            let open = fingerprint_of_open_part(compute_series_fingerprint(&stored), &stored);
+            let now = device_part_fingerprint(&labels(&as_text));
+            assert_eq!(open, now, "{stored:?}");
+        }
+    }
 }

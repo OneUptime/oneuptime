@@ -1,7 +1,9 @@
 use super::optics::judge_optics;
 use super::snmp_value::{asked_in_words, asked_text, SnmpValue};
 use super::*;
+use crate::snmp_tables::readable_row;
 use ou_config::js;
+use ou_network_events::device_text::readable_name;
 use ou_network_events::rmon_alarm::RmonAlarm;
 use ou_network_events::snmp_trap::noted_trap_interface;
 
@@ -385,13 +387,19 @@ pub fn normalize_snmp_oid(oid: &str) -> String {
     oid.trim().trim_start_matches('.').to_string()
 }
 
-/// Whether a port, or the optic in it, is one that a filter names: by its name or its alias,
-/// whatever the capitals and the blanks around them. Without a name, or with "*", every one is.
+/// The name of a port as filters compare it: whatever the capitals and the blanks around it, and
+/// whether a probe wrote it as text or in hex (#17787).
+pub(crate) fn name_as_key(name: &str) -> String {
+    readable_name(name).trim().to_lowercase()
+}
+
+/// Whether a port, or the optic in it, is one that a filter names: by its name or its alias.
+/// Without a name, or with "*", every one is.
 pub(crate) fn interface_matches_scope(iface: &Value, scope: Option<&str>) -> bool {
     let Some(wanted) = scope.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
         return true;
     };
-    let wanted = wanted.to_lowercase();
+    let wanted = name_as_key(wanted);
     names_of_interface(iface).any(|name| name == wanted)
 }
 
@@ -400,8 +408,7 @@ pub(crate) fn names_of_interface(iface: &Value) -> impl Iterator<Item = String> 
     let fields = [("name", "interfaceName"), ("alias", "interfaceAlias")];
     fields.into_iter().filter_map(|(field, field_of_optic)| {
         let name = iface.get(field).or_else(|| iface.get(field_of_optic));
-        let name = name.and_then(Value::as_str)?;
-        Some(name.trim().to_lowercase())
+        name.and_then(Value::as_str).map(name_as_key)
     })
 }
 
@@ -436,12 +443,17 @@ pub(crate) enum NameOfRow {
 }
 
 impl NameOfRow {
+    /// By its name, compared as that of a port is (`name_as_key`).
+    fn label(name: &str) -> Self {
+        Self::Label(readable_row(name).trim().to_lowercase())
+    }
+
     /// The row that a scope names; `None` for one that names every row.
     pub(crate) fn of_scope(scope: &str) -> Option<Self> {
         let scope = Some(scope.trim()).filter(|scope| !scope.is_empty() && *scope != "*")?;
         Some(match row_index_of_scope(scope) {
             Some(index) => Self::Index(index.to_string()),
-            None => Self::Label(scope.to_lowercase()),
+            None => Self::label(scope),
         })
     }
 }
@@ -449,9 +461,12 @@ impl NameOfRow {
 /// The names that a filter finds a row under.
 pub(crate) fn names_of_table_row(row: &Value) -> Vec<NameOfRow> {
     let text = |field: &str| row.get(field).and_then(Value::as_str).unwrap_or("");
-    let label = |field| NameOfRow::Label(text(field).trim().to_lowercase());
     let index = NameOfRow::Index(text("index").to_string());
-    vec![index, label("label"), label("index")]
+    vec![
+        index,
+        NameOfRow::label(text("label")),
+        NameOfRow::label(text("index")),
+    ]
 }
 
 pub(super) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {

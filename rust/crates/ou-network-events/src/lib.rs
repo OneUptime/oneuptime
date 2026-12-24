@@ -12,6 +12,7 @@
 //!
 //! - [`event_type`]: the built-in events, their kinds and categories.
 //! - [`attribute`]: the attributes an event is stored with.
+//! - [`device_text`]: the texts a network device keeps, and how probes write them.
 //! - [`device_vendor`]: who made a network device, as the syslog parsers read it.
 //! - [`log`]: a log completed as a network event (`markNetworkEvent`).
 //! - [`own_mac`]: which of its interfaces' MAC addresses a device is known by.
@@ -21,6 +22,7 @@
 //! - [`vendor_health_template`]: which OIDs and tables tell of the health of a maker's device.
 
 pub mod attribute;
+pub mod device_text;
 pub mod device_vendor;
 pub mod event_type;
 pub mod log;

@@ -21,16 +21,19 @@ use crate::criteria::{check_on, js_number, stored_id};
 use crate::criteria_types::{extra_check_on, percentile_of};
 use crate::evaluation_summary::MonitorEvaluationCriteriaResult;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
-use crate::infra_scoping::{ch_quote, ch_ts};
+use crate::infra_scoping::{ch_in_list, ch_quote, ch_ts};
 use crate::json::truthy;
 use crate::monitor_metrics::{
     names as metric_names, serialize_metric_points_ndjson, MonitorMetricPoint,
 };
-use crate::records::{read_project_states, RecordKind, RecordsError};
+use crate::records::{
+    read_project_states, series_of_open_record, RecordKind, RecordsError, IS_OF_NETWORK_DEVICE,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_network_events::device_text::plain_ascii_or_hex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
@@ -333,7 +336,8 @@ pub trait MonitorSeriesReader: Send + Sync + fmt::Debug {
     }
 
     /// [`Self::read_window_aggregate`] for every value that the checks have for the attribute
-    /// `apart_by`, read together. `None` from a store that reads one at a time.
+    /// `apart_by`, read together, each by its `part_key`. `None` from a store that reads one at a
+    /// time.
     async fn read_window_of_each(
         &self,
         query: &CheckQuery<'_>,
@@ -428,9 +432,9 @@ impl ClickHouseMonitorSeriesReader {
     ) -> OfEachPart<T> {
         let sql = format!(
             "SELECT part, {shown} \
-             FROM (SELECT attributes[{}] AS part, {columns} FROM {MONITOR_METRIC_TABLE} \
+             FROM (SELECT {} AS part, {columns} FROM {MONITOR_METRIC_TABLE} \
                    WHERE {} GROUP BY part)",
-            ch_quote(apart_by),
+            part_key_of_row(apart_by),
             series_where(query, end),
         );
         let rows = self
@@ -632,7 +636,8 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
     }
 
     /// Each interface by its own rows on the step that measured it
-    /// (`SnmpMonitorCriteria.getUtilizationBaselineQuery`).
+    /// (`SnmpMonitorCriteria.getUtilizationBaselineQuery`). One whose name a probe used to write
+    /// in hex (#17787) has its earlier weeks under that, until the rows of its name are enough.
     async fn read_interface_baselines(
         &self,
         query: &InterfaceHistoryQuery<'_>,
@@ -647,7 +652,14 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
             clickhouse: &self.client,
             kept: &self.kept_baselines,
         };
-        let all: Vec<&str> = query.interfaces.iter().copied().collect();
+        let former: BTreeMap<String, &str> = query
+            .interfaces
+            .iter()
+            .map(|name| (part_key(INTERFACE_NAME_ATTRIBUTE, name), *name))
+            .filter(|(former, _)| !query.interfaces.contains(former.as_str()))
+            .collect();
+        let all: BTreeSet<&str> = former.keys().map(String::as_str).collect();
+        let all: Vec<&str> = all.union(query.interfaces).copied().collect();
         let mut named = BTreeMap::new();
         // A device can have more interfaces than one read takes.
         for names in all.chunks(MAX_SERIES) {
@@ -689,6 +701,11 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
                     }
                     Some(Normal::StillLearned) | None => {}
                 }
+            }
+        }
+        for (former, name) in &former {
+            if let Some(normal) = named.remove(former) {
+                named.entry((*name).to_string()).or_insert(normal);
             }
         }
         Ok(named)
@@ -890,9 +907,39 @@ fn series_where(query: &CheckQuery<'_>, end: &str) -> String {
     ];
     clauses.extend(query.step_scope.map(of_steps));
     for (k, v) in query.attributes {
-        clauses.push(format!("attributes[{}] = {}", ch_quote(k), ch_quote(v)));
+        let mut values = vec![v.clone(), part_key(k, v)];
+        values.dedup();
+        clauses.push(format!(
+            "attributes[{}] IN ({})",
+            ch_quote(k),
+            ch_in_list(&values)
+        ));
     }
     clauses.join(" AND ")
+}
+
+/// What the rows of one part have in common that other parts do not: the value `name` of the
+/// attribute `apart_by`. The name of a port counts the way probes wrote it before they told text
+/// from binary (#17787), so that its rows from before and after are together.
+fn part_key(apart_by: &str, name: &str) -> String {
+    if apart_by == INTERFACE_NAME_ATTRIBUTE {
+        plain_ascii_or_hex(name.as_bytes())
+    } else {
+        name.to_string()
+    }
+}
+
+/// The [`part_key`] of a row, in SQL.
+fn part_key_of_row(apart_by: &str) -> String {
+    let name = format!("attributes[{}]", ch_quote(apart_by));
+    if apart_by == INTERFACE_NAME_ATTRIBUTE {
+        format!(
+            "if(length({name}) = lengthUTF8({name}), {name}, \
+                arrayStringConcat(extractAll(lower(hex({name})), '..'), ':'))"
+        )
+    } else {
+        name
+    }
 }
 
 // ============================================================================
@@ -1068,7 +1115,8 @@ impl CriteriaInEffect {
                 }
             };
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"SELECT r."createdCriteriaId", r."seriesFingerprint", r."rolledUpSeriesFingerprints"
+                r#"SELECT r."createdCriteriaId", r."seriesFingerprint", r."seriesLabels",
+                          r."rolledUpSeriesFingerprints", {IS_OF_NETWORK_DEVICE}
                    FROM "{table}" r
                    WHERE r."projectId" = $2 AND {of_monitor} AND r."{state}" = ANY($3)
                      AND r."deletedAt" IS NULL AND r."createdCriteriaId" IS NOT NULL"#,
@@ -1082,7 +1130,7 @@ impl CriteriaInEffect {
             .await?;
             for row in rows {
                 let criteria_id: String = row.try_get("createdCriteriaId")?;
-                let own: Option<String> = row.try_get("seriesFingerprint")?;
+                let own = series_of_open_record(&row)?;
                 // A record that stands for the series an evaluation held back is open for each.
                 let rolled_up: Option<Value> = row.try_get("rolledUpSeriesFingerprints")?;
                 let rolled_up = rolled_up.as_ref().and_then(Value::as_array);

@@ -26,6 +26,8 @@ mod switch_tests;
 mod table_rows;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_tests;
 mod topology;
 mod transceivers;
 mod value_text;
@@ -275,7 +277,7 @@ impl SnmpValue {
                 Value::Number((*n).into())
             }
             Self::Counter64(n) => Value::Number((*n).into()),
-            Self::OctetString(bytes) => Value::String(format_octet_string(bytes)),
+            Self::OctetString(bytes) => Value::String(value_text::text_or_hex(bytes)),
             Self::ObjectIdentifier(oid) => Value::String(oid.clone()),
             Self::IpAddress(ip) => Value::String(ip.to_string()),
             Self::Opaque(bytes) | Self::Unknown(_, bytes) => Value::String(hex::encode(bytes)),
@@ -292,7 +294,7 @@ impl SnmpValue {
             Self::Integer(n) => n.to_string(),
             Self::Counter32(n) | Self::Gauge32(n) | Self::TimeTicks(n) => n.to_string(),
             Self::Counter64(n) => n.to_string(),
-            Self::OctetString(bytes) => format_octet_string(bytes),
+            Self::OctetString(bytes) => value_text::text_or_hex(bytes),
             Self::ObjectIdentifier(oid) => oid.clone(),
             Self::IpAddress(ip) => ip.to_string(),
             Self::Opaque(bytes) | Self::Unknown(_, bytes) => hex::encode(bytes),
@@ -311,28 +313,6 @@ impl SnmpValue {
             Self::Counter64(n) => Some(*n),
             _ => None,
         }
-    }
-}
-
-/// Whether an octet string holds text.
-fn is_printable(bytes: &[u8]) -> bool {
-    bytes
-        .iter()
-        .all(|&b| (0x20..=0x7e).contains(&b) || b == b'\n' || b == b'\r' || b == b'\t')
-}
-
-fn format_octet_string(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return String::new();
-    }
-    if is_printable(bytes) {
-        String::from_utf8_lossy(bytes).into_owned()
-    } else {
-        bytes
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(":")
     }
 }
 
