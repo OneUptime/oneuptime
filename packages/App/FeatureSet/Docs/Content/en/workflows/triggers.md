@@ -55,6 +55,8 @@ Times are in UTC, so convert from your own time zone when you pick the hour. The
 
 Nothing is scheduled while the workflow is off. A **Variable** schedule reads a workflow or global variable, such as `{{local.variables.schedule}}`. A new value saved in the variable changes the schedule at once, without the workflow being saved. If it doesn't come out as a valid cron expression, the workflow keeps the schedule it had, and a **Not Scheduled** row in its run list says why. A deleted variable leaves the schedule as it is.
 
+A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+
 To test the workflow without waiting for the schedule, click **Run Workflow** on the **Builder**: it starts a run straight away.
 
 ## Webhook

@@ -4,10 +4,13 @@
 use crate::api::StepSampleRun;
 use crate::engine::run_log::{test_run_line, RunLog};
 use crate::engine::{kept_trigger_values, WORKFLOW_TURNED_OFF_MESSAGE};
+use crate::kept_schedules::{KeptSchedule, ScheduledWorkflow};
 use crate::principal::RunAsGrant;
 use crate::redaction::DEFAULT_MAX_WORKFLOW_LOG_CHARS;
 use crate::run_as::RunAsAction;
 use crate::run_records::RunRecordRead;
+#[cfg(any(test, feature = "testkit"))]
+use crate::scheduler::schedule_named;
 use crate::step_trace::{serialize_step_trace, WorkflowStepTrace};
 #[cfg(any(test, feature = "testkit"))]
 use crate::template::OAuth2TokenRefresher;
@@ -26,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
+#[cfg(any(test, feature = "testkit"))]
+use std::ops::Bound;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -255,17 +260,49 @@ pub trait WorkflowStore: Send + Sync + Debug {
         Ok(false)
     }
 
-    /// Lists all enabled, non-archived workflows configured with `triggerId = 'schedule'`.
-    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+    /// At most `limit` of the workflows that a schedule starts, in the order of their ids, after
+    /// the id `after`; from the first one where that is empty.
+    async fn scheduled_workflows(
+        &self,
+        _after: &str,
+        _limit: usize,
+    ) -> Result<Vec<ScheduledWorkflow>, WorkflowError> {
         Ok(Vec::new())
     }
 
-    /// Whether the work named `name`, done once for an installation, is recorded as done
-    /// ([`Self::record_done_once`]).
-    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError>;
+    /// The workflow `workflow_id`, if a schedule starts it.
+    async fn scheduled_workflow(
+        &self,
+        _workflow_id: &str,
+    ) -> Result<Option<ScheduledWorkflow>, WorkflowError> {
+        Ok(None)
+    }
 
-    /// Records the work named `name`, done once for an installation, as done.
-    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError>;
+    /// Keeps `to` as the schedule that the workflow `workflow_id` runs by, unless it is no longer
+    /// `from`: somebody else has changed it since it was read.
+    async fn keep_schedule(
+        &self,
+        _workflow_id: &str,
+        _from: &KeptSchedule,
+        _to: &KeptSchedule,
+    ) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    /// Forgets the schedules of the workflows that none starts any more.
+    async fn forget_ended_schedules(&self) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    /// Whether the workflow `workflow_id` has run since `since` without somebody starting it by
+    /// hand.
+    async fn has_run_since(
+        &self,
+        _workflow_id: &str,
+        _since: DateTime<Utc>,
+    ) -> Result<bool, WorkflowError> {
+        Ok(false)
+    }
 
     /// Checks whether `project_id`'s subscription plan refuses a new workflow run right now
     /// (`QueueWorkflow.checkPlan`), returning `Some(reason)` when refused.
@@ -437,13 +474,26 @@ pub enum EnqueuedWorkflowRun {
 /// Unified `QueueWorkflow.addWorkflowToQueue` entrypoint for manual, webhook, Huntress,
 /// incoming-email, model-trigger, child-workflow, and scheduled runs: lets the run in
 /// ([`admit_workflow_run`]) and enqueues a `Workflow:Run` job carrying its `workflowLogId`.
+///
+/// A run whose row `request` names is let in once, however often it is asked for: whoever asked for
+/// it before may have been stopped before its job was queued. A job of a run that has started
+/// already does nothing.
 pub async fn enqueue_workflow_run(
     store: &dyn WorkflowStore,
     queue: &dyn WorkflowQueue,
     mut request: ExecuteWorkflowRequest,
     idempotency_key: Option<String>,
 ) -> Result<EnqueuedWorkflowRun, WorkflowError> {
-    let admitted = admit_workflow_run(store, &mut request).await?;
+    let let_in_before = match &request.workflow_log_id {
+        Some(id) => store.get_log(id).await?,
+        None => None,
+    };
+    let admitted = match let_in_before {
+        Some(log) => EnqueuedWorkflowRun::Scheduled {
+            workflow_log_id: log.id,
+        },
+        None => admit_workflow_run(store, &mut request).await?,
+    };
     if let EnqueuedWorkflowRun::Scheduled { workflow_log_id } = &admitted {
         queue
             .enqueue(QueuedWorkflowJob {
@@ -578,11 +628,11 @@ pub struct InMemoryWorkflowStore {
     workflows: Mutex<BTreeMap<String, WorkflowDefinition>>,
     variables: Mutex<Vec<WorkflowVariable>>,
     logs: Mutex<BTreeMap<String, WorkflowLogRecord>>,
-    schedules: Mutex<BTreeMap<String, Option<String>>>,
+    schedules: Mutex<BTreeMap<String, KeptSchedule>>,
+    saved_at: Mutex<BTreeMap<String, DateTime<Utc>>>,
     webhook_states: Mutex<BTreeMap<String, WorkflowWebhookState>>,
     blocked_projects: Mutex<BTreeSet<String>>,
     project_plans: Mutex<BTreeMap<String, ProjectPlan>>,
-    done_once: Mutex<BTreeSet<String>>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -619,15 +669,42 @@ impl InMemoryWorkflowStore {
         }
     }
 
-    /// Records the reconciled schedule cron string for a workflow.
-    pub fn set_reconciled_schedule(&self, workflow_id: &str, cron: Option<String>) {
-        self.schedules.lock().insert(workflow_id.to_string(), cron);
+    /// Says that the workflow `workflow_id` was last saved `at` that time. One of which nobody says
+    /// was saved long ago.
+    pub fn set_saved_at(&self, workflow_id: &str, at: DateTime<Utc>) {
+        self.saved_at.lock().insert(workflow_id.to_string(), at);
     }
 
-    /// Reads the reconciled schedule cron string for a workflow.
-    pub fn reconciled_schedule(&self, workflow_id: &str) -> Option<Option<String>> {
-        self.schedules.lock().get(workflow_id).cloned()
+    /// The schedule kept of the workflow `workflow_id`.
+    pub fn kept_schedule(&self, workflow_id: &str) -> KeptSchedule {
+        let schedules = self.schedules.lock();
+        schedules.get(workflow_id).cloned().unwrap_or_default()
     }
+
+    /// `workflow` as its schedule is looked at, if a schedule starts it.
+    fn scheduled(&self, workflow: &WorkflowDefinition) -> Option<ScheduledWorkflow> {
+        has_live_schedule(workflow).then(|| ScheduledWorkflow {
+            id: workflow.id.clone(),
+            project_id: workflow.project_id.clone(),
+            schedule: schedule_named(Some(&workflow.trigger_arguments), &workflow.graph),
+            withholds_global_variables: workflow.run_as.should_withhold_global_variables(),
+            saved_at: self
+                .saved_at
+                .lock()
+                .get(&workflow.id)
+                .copied()
+                .unwrap_or_default(),
+            kept: self.kept_schedule(&workflow.id),
+        })
+    }
+}
+
+/// Whether a schedule starts `workflow` (`isScheduleLive`).
+#[cfg(any(test, feature = "testkit"))]
+fn has_live_schedule(workflow: &WorkflowDefinition) -> bool {
+    workflow.is_enabled
+        && !workflow.is_archived
+        && workflow.trigger_id.as_deref() == Some("schedule")
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -879,25 +956,56 @@ impl WorkflowStore for InMemoryWorkflowStore {
             .copied())
     }
 
-    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError> {
-        Ok(self.done_once.lock().contains(name))
+    async fn scheduled_workflows(
+        &self,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<ScheduledWorkflow>, WorkflowError> {
+        let workflows = self.workflows.lock();
+        let later = workflows.range::<str, _>((Bound::Excluded(after), Bound::Unbounded));
+        let scheduled = later.filter_map(|(_, workflow)| self.scheduled(workflow));
+        Ok(scheduled.take(limit).collect())
     }
 
-    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError> {
-        self.done_once.lock().insert(name.to_string());
+    async fn scheduled_workflow(
+        &self,
+        workflow_id: &str,
+    ) -> Result<Option<ScheduledWorkflow>, WorkflowError> {
+        let workflow = self.workflows.lock().get(workflow_id).cloned();
+        Ok(workflow.and_then(|workflow| self.scheduled(&workflow)))
+    }
+
+    async fn keep_schedule(
+        &self,
+        workflow_id: &str,
+        from: &KeptSchedule,
+        to: &KeptSchedule,
+    ) -> Result<(), WorkflowError> {
+        if self.kept_schedule(workflow_id) == *from {
+            let mut schedules = self.schedules.lock();
+            schedules.insert(workflow_id.to_string(), to.clone());
+        }
         Ok(())
     }
 
-    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
-        Ok(self
-            .workflows
-            .lock()
-            .values()
-            .filter(|wf| {
-                wf.is_enabled && !wf.is_archived && wf.trigger_id.as_deref() == Some("schedule")
-            })
-            .cloned()
-            .collect())
+    async fn forget_ended_schedules(&self) -> Result<(), WorkflowError> {
+        let workflows = self.workflows.lock();
+        let mut schedules = self.schedules.lock();
+        schedules.retain(|id, _| workflows.get(id).is_some_and(has_live_schedule));
+        Ok(())
+    }
+
+    async fn has_run_since(
+        &self,
+        workflow_id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<bool, WorkflowError> {
+        Ok(self.logs.lock().values().any(|log| {
+            log.workflow_id == workflow_id
+                && log.created_at >= since
+                && log.started_by_user_id.is_none()
+                && log.workflow_status != WorkflowStatus::NotScheduled
+        }))
     }
 }
 

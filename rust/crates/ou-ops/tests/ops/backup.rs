@@ -12,7 +12,7 @@ use crate::world::{context, failed, ok, Process, World};
 
 const NAME: &str = "db-2026-12-12T1200Z-v18.7.0.backup";
 /// What a dump leaves out while OneUptime runs.
-const WITHOUT_QUEUE: &str = "--exclude-table-data=public.ou_jobs --exclude-table-data=public.ou_job_dead_letters --exclude-table-data=public.ou_job_list_items --exclude-table-data=public.ou_cron_leases --exclude-table-data=public.ou_incoming_request_lists --exclude-table-data=public.ou_incoming_requests --exclude-table-data=public.ou_kept_values --exclude-table-data=public.ou_kept_members --exclude-table-data=public.ou_copied_values ";
+const WITHOUT_QUEUE: &str = "--exclude-table-data=public.ou_jobs --exclude-table-data=public.ou_job_dead_letters --exclude-table-data=public.ou_job_list_items --exclude-table-data=public.ou_cron_leases --exclude-table-data=public.ou_incoming_request_lists --exclude-table-data=public.ou_incoming_requests --exclude-table-data=public.ou_kept_values --exclude-table-data=public.ou_kept_members --exclude-table-data=public.ou_copied_values --exclude-table-data=public.ou_workflow_schedules ";
 
 pub fn install(config: &str) -> Result<TempDir, std::io::Error> {
     let folder = tempfile::tempdir()?;
