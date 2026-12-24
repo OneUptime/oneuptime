@@ -1536,7 +1536,11 @@ Gem din [OSProfiler](#spor-forespørgsler-gennem-kontrolplanet)-nøgle på siden
 
 #### Slå det fra
 
-Slå tjekket fra, og ingen flere kørsler starter. Indtil intet opkaldt efter det er tilbage, bliver sonden ved med at køre janitoren alene, og derfor beholdes legitimationen så længe. Derefter glemmer OneUptime legitimationen og nøglen, og du kan slette projektet. At slette clouden i OneUptime glemmer dem med det samme og rydder intet op, så slå først tjekket fra, og vent, til siden holder op med at sige, at den rydder op. Hvis legitimationen er væk først, så find det, der er tilbage, ved navn:
+Slå tjekket fra, og ingen flere kørsler starter. Indtil intet opkaldt efter det er tilbage, bliver sonden ved med at køre janitoren alene, og derfor beholdes legitimationen så længe. Derefter glemmer OneUptime legitimationen og nøglen, og du kan slette projektet.
+
+API-tjekkene forbliver slået til med den legitimation, som en sonde indsamler clouden med. En cloud, som agenten indsamler, har ingen på en sonde, og tjek, der går til deres egen adresse eller gennem deres egen sonde, kan ikke bruge den, så de beholder livscyklustjekkets legitimation, og det siger siden. Når den holder op med at sige, at den rydder op, så vælg **Rediger** på **API-kontroller**, og angiv en anden legitimation til dem. Slet først projektet derefter, ellers åbner **Token Issue Failing** for hver region.
+
+At slette clouden i OneUptime glemmer legitimationen og nøglen med det samme og rydder intet op, så slå først tjekket fra, og vent, til siden holder op med at sige, at den rydder op. Hvis legitimationen er væk først, så find det, der er tilbage, ved navn:
 
 ```bash
 openstack server list --name '^oneuptime-check-'

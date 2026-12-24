@@ -1536,7 +1536,11 @@ Lagre [OSProfiler](#spor-forespørsler-gjennom-kontrollplanet)-nøkkelen din på
 
 #### Slå den av
 
-Slå kontrollen av, så starter ingen flere kjøringer. Til ingenting navngitt for den er igjen, kjører sonden janitoren alene, og derfor beholdes legitimasjonen så lenge. Deretter glemmer OneUptime legitimasjonen og nøkkelen, og du kan slette prosjektet. Å slette skyen i OneUptime glemmer dem med en gang og rydder ingenting opp, så slå kontrollen av først og vent til siden slutter å si at den rydder opp. Hvis legitimasjonen er borte først, finn det som er igjen etter navn:
+Slå kontrollen av, så starter ingen flere kjøringer. Til ingenting navngitt for den er igjen, kjører sonden janitoren alene, og derfor beholdes legitimasjonen så lenge. Deretter glemmer OneUptime legitimasjonen og nøkkelen, og du kan slette prosjektet.
+
+API-sjekkene forblir på, med legitimasjonen en sonde samler inn skyen med. En sky agenten samler inn har ingen på en sonde, og sjekker som går til en egen adresse eller gjennom en egen sonde kan ikke bruke den, så disse beholder livssykluskontrollens legitimasjon, og siden sier det. Når den slutter å si at den rydder opp, velger du **Rediger** på **API-kontroller** og skriver inn en annen legitimasjon for dem. Slett prosjektet etter det, ellers åpnes **Token Issue Failing** for hver region.
+
+Å slette skyen i OneUptime glemmer legitimasjonen og nøkkelen med en gang og rydder ingenting opp, så slå kontrollen av først og vent til siden slutter å si at den rydder opp. Hvis legitimasjonen er borte først, finn det som er igjen etter navn:
 
 ```bash
 openstack server list --name '^oneuptime-check-'

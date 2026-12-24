@@ -1536,7 +1536,11 @@ Enregistrez votre clé [OSProfiler](#tracer-les-requêtes-à-travers-le-plan-de-
 
 #### L'arrêter
 
-Désactivez le contrôle et plus aucune exécution ne démarre. Jusqu'à ce que plus rien nommé pour lui ne reste, la sonde continue d'exécuter le janitor seul, ce qui explique que l'identifiant soit conservé aussi longtemps. Ensuite OneUptime oublie l'identifiant et la clé, et vous pouvez supprimer le projet. Supprimer le cloud dans OneUptime les oublie aussitôt et ne nettoie rien ; désactivez donc d'abord le contrôle et attendez que la page cesse de dire qu'elle nettoie. Si l'identifiant a disparu avant, trouvez ce qui reste par son nom :
+Désactivez le contrôle et plus aucune exécution ne démarre. Jusqu'à ce que plus rien nommé pour lui ne reste, la sonde continue d'exécuter le janitor seul, ce qui explique que l'identifiant soit conservé aussi longtemps. Ensuite OneUptime oublie l'identifiant et la clé, et vous pouvez supprimer le projet.
+
+Les contrôles d'API restent activés, avec l'identifiant avec lequel une sonde collecte le cloud. Un cloud que l'agent collecte n'en a aucun sur une sonde, et des contrôles qui vont à leur propre adresse ou passent par leur propre sonde ne peuvent pas l'utiliser ; ceux-là gardent donc l'identifiant du contrôle du cycle de vie, et la page le dit. Quand elle cesse de dire qu'elle nettoie, choisissez **Modifier** dans **Contrôles d'API** et saisissez un autre identifiant pour eux. Supprimez le projet après cela, sinon **Token Issue Failing** s'ouvre pour chaque région.
+
+Supprimer le cloud dans OneUptime fait oublier aussitôt l'identifiant et la clé et ne nettoie rien ; désactivez donc d'abord le contrôle et attendez que la page cesse de dire qu'elle nettoie. Si l'identifiant a disparu avant, trouvez ce qui reste par son nom :
 
 ```bash
 openstack server list --name '^oneuptime-check-'

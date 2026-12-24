@@ -22,8 +22,14 @@ struct Check<'a> {
 impl<'a> Check<'a> {
     /// One that is on, but for what `with` says.
     async fn new(site: &'a Site, with: Value) -> Result<Self, Box<dyn Error>> {
+        Self::of(site, json!({}), with).await
+    }
+
+    /// The same, of a cloud with these columns.
+    async fn of(site: &'a Site, cloud: Value, with: Value) -> Result<Self, Box<dyn Error>> {
         let name = json!({ "name": format!("Berlin {}", Uuid::new_v4().simple()) });
-        let cloud = site.record(OpenStackCollection, name).await?;
+        let cloud = merged(vec![name, cloud]);
+        let cloud = site.record(OpenStackCollection, cloud).await?;
         let check = json!({
             "openStackCloudId": cloud, "settingsVersion": SETTINGS,
             "isApiCheckEnabled": true, "isLifecycleCheckEnabled": true,
@@ -767,62 +773,108 @@ async fn the_project_that_the_first_run_was_in_is_kept() -> TestResult {
     Ok(())
 }
 
-/// A check that is switched off keeps its credential for one thing: to delete what it had made.
+/// A lifecycle check that is switched off keeps its key and its credential to delete what it had
+/// made. After that the credential is kept for one thing: API checks that have no other (#18754).
 #[tokio::test]
 async fn a_check_that_is_off_forgets_its_credential_once_nothing_of_it_is_left() -> TestResult {
     let Some(site) = Site::new().await? else {
         return Ok(());
     };
+    let another = site.probe_of(Some(site.project)).await?;
     let kept = json!({
         "credentialSecret": "encrypted", "osProfilerKey": "encrypted", "isCredentialSet": true,
         "isOsProfilerKeySet": true, "credentialBinding": { "probeId": site.probe },
         "pinnedLifecycleProjectId": "p-1", "isSweepPending": true,
     });
+    let without_key = json!({
+        "osProfilerKey": null, "isOsProfilerKeySet": false, "isSweepPending": false,
+    });
+    let without_key = merged(vec![kept.clone(), without_key]);
     let forgotten = json!({
         "credentialSecret": null, "osProfilerKey": null, "isCredentialSet": false,
         "isOsProfilerKeySet": false, "credentialBinding": null,
         "pinnedLifecycleProjectId": null, "isSweepPending": false,
+        // A report of API checks that still logged in with it is left out.
+        "settingsVersion": SETTINGS + 1,
     });
-    let swept = |status: &str, left: &[u32]| {
+    let swept = |left: &[u32]| {
         let runs = left.iter().map(|left| {
             let janitor = json!({ "removed": [], "remainingCount": left, "errors": [] });
             let id = Uuid::new_v4().to_string();
-            run(
-                &id,
-                &format!("region-{left}"),
-                status,
-                0,
-                json!({ "janitor": janitor }),
-            )
+            let region = format!("region-{left}");
+            run(&id, &region, "Swept", 0, json!({ "janitor": janitor }))
         });
         lifecycle(runs.collect())
     };
     let without_a_word = lifecycle(vec![run("1", "north", "Swept", 0, json!({}))]);
-    let once_off = merged(vec![kept.clone(), json!({ "isSweepPending": false })]);
-    for (case, is_api_on, found, left) in [
+    let collected = json!({
+        "authUrl": "https://keystone.example.com:5000", "isCredentialSet": true,
+    });
+    let no_credential = json!({ "authUrl": "https://keystone.example.com:5000" });
+    let api = |is_on: bool, with: Value| {
+        let of = json!({ "isApiCheckEnabled": is_on, "isLifecycleCheckEnabled": false });
+        merged(vec![kept.clone(), of, with])
+    };
+    let own_address = json!({ "authUrl": "https://outside.example.com" });
+    let own_probe = json!({ "probeId": another });
+    for (case, cloud, check, found, left) in [
         (
             "two servers are left",
-            false,
-            swept("Swept", &[0, 2]),
+            &collected,
+            api(true, json!({})),
+            swept(&[0, 2]),
             &kept,
         ),
-        ("it does not say what is left", false, without_a_word, &kept),
         (
-            "the API checks use it still",
-            true,
-            swept("Swept", &[0, 0]),
-            &once_off,
+            "it does not say what is left",
+            &collected,
+            api(true, json!({})),
+            without_a_word,
+            &kept,
         ),
         (
             "nothing is left",
-            false,
-            swept("Swept", &[0, 0]),
+            &collected,
+            api(false, json!({})),
+            swept(&[0, 0]),
             &forgotten,
         ),
+        (
+            "the API checks go on with the cloud's",
+            &collected,
+            api(true, json!({})),
+            swept(&[0, 0]),
+            &forgotten,
+        ),
+        (
+            "the cloud has none",
+            &no_credential,
+            api(true, json!({})),
+            swept(&[0, 0]),
+            &without_key,
+        ),
+        (
+            "the API checks go to another address",
+            &collected,
+            api(true, own_address),
+            swept(&[0, 0]),
+            &without_key,
+        ),
+        (
+            "the API checks go through another probe",
+            &collected,
+            api(true, own_probe),
+            swept(&[0, 0]),
+            &without_key,
+        ),
     ] {
-        let off = json!({ "isApiCheckEnabled": is_api_on, "isLifecycleCheckEnabled": false });
-        let check = Check::new(&site, merged(vec![kept.clone(), off])).await?;
-        check.report(found).await?;
+        let probe = if check["probeId"].is_null() {
+            site.probe
+        } else {
+            another
+        };
+        let check = Check::of(&site, cloud.clone(), check).await?;
+        check.report_of(probe, found).await?;
         let row = check.row().await?;
         for (column, value) in left.as_object().into_iter().flatten() {
             assert_eq!(&row[column], value, "{case}: {column}");
@@ -831,6 +883,19 @@ async fn a_check_that_is_off_forgets_its_credential_once_nothing_of_it_is_left()
         // It is no run of the cloud, and nothing is said of one.
         assert_eq!(row["lifecycleRecords"], Value::Null, "{case}");
         assert_eq!(site.metrics(), [], "{case}");
+    }
+
+    // An earlier version kept both while the API checks were on. A credential that was entered
+    // for the API checks since then is theirs.
+    for (project, left) in [(json!("p-1"), &forgotten), (Value::Null, &kept)] {
+        let with = json!({ "pinnedLifecycleProjectId": project, "isSweepPending": false });
+        let check = Check::of(&site, collected.clone(), api(true, with)).await?;
+        check.report(token_only(&["north"])).await?;
+        let row = check.row().await?;
+        for column in ["credentialSecret", "isCredentialSet", "osProfilerKey"] {
+            assert_eq!(row[column], left[column], "{project}: {column}");
+        }
+        assert!(row["lastApiCheckAt"].is_string(), "{project}");
     }
     Ok(())
 }

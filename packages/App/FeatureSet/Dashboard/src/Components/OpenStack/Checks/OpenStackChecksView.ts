@@ -86,6 +86,27 @@ export function isOpenStackApiCheckOneClick(
 }
 
 /*
+ * Whether the API checks can log in with the credential this cloud is collected with: they go to its
+ * own address, through the probe that collects it. Where they cannot, they keep the one saved for
+ * the lifecycle check when that is turned off, so its project cannot be deleted yet.
+ */
+export function canOpenStackApiChecksUseCloudCredential(data: {
+  cloud: Pick<
+    OpenStackCloud,
+    "collectionMethod" | "authUrl" | "isCredentialSet" | "collectionProbeId"
+  >;
+  check: Pick<OpenStackCloudCheck, "authUrl" | "probeId"> | null;
+}): boolean {
+  const probeId: string | undefined = data.check?.probeId?.toString();
+
+  return (
+    isOpenStackApiCheckOneClick(data.cloud) &&
+    !data.check?.authUrl &&
+    (!probeId || probeId === data.cloud.collectionProbeId?.toString())
+  );
+}
+
+/*
  * Whether a form has to ask for Keystone's address and a probe up front, rather than offering them
  * under More fields for someone who wants a connection of the check's own.
  */
