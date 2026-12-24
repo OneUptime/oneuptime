@@ -15,7 +15,7 @@ use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
 use crate::monitors::website_api::{
     read_bounded_bytes, resolve_and_validate_ssrf, validate_target_host, PinnedRequest,
-    TargetHostCheck, RESPONSE_TOO_LARGE,
+    TargetHostCheck, OPAQUE_TARGET_FAILURE, RESPONSE_TOO_LARGE,
 };
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
@@ -789,26 +789,21 @@ const DNSSEC_NAMESERVER_INCONSISTENT: &str = "DNSSEC nameserver consistency vali
 
 /// Checks `domain`'s DNSSEC as the TS probe's `DnssecMonitorUtil.query` does: a sweep whose
 /// chain does not validate is run again a second later, `retries` times, and the last one is
-/// reported with every attempt.
+/// reported with every attempt. With `ns_resolver`, which looks their names up, the domain's
+/// own nameservers must agree too.
 pub(crate) async fn query_dnssec(
     domain: &str,
     resolvers: &[SocketAddr],
     timeout: Duration,
     retries: u32,
-    check_nameserver_consistency: bool,
+    ns_resolver: Option<&dyn HostResolver>,
 ) -> DnssecMonitorResponse {
     let mut attempts = Vec::new();
     loop {
         let attempt_number = attempts.len() as u32 + 1;
         let attempted_at = Utc::now();
-        let mut response = check_dnssec_with_ns_resolver(
-            domain,
-            resolvers,
-            timeout,
-            check_nameserver_consistency,
-            &SystemResolver,
-        )
-        .await;
+        let mut response =
+            check_dnssec_with_ns_resolver(domain, resolvers, timeout, ns_resolver).await;
         let failed = !response.failure_cause.is_empty();
         attempts.push(ProbeAttempt {
             attempt_number,
@@ -886,16 +881,16 @@ pub async fn check_dnssec(
     resolvers: &[SocketAddr],
     timeout: Duration,
 ) -> DnssecMonitorResponse {
-    check_dnssec_with_ns_resolver(domain, resolvers, timeout, true, &SystemResolver).await
+    check_dnssec_with_ns_resolver(domain, resolvers, timeout, Some(&SystemResolver)).await
 }
 
-/// [`check_dnssec`] resolving authoritative nameserver hostnames through `ns_resolver`.
+/// [`check_dnssec`] resolving authoritative nameserver hostnames through `ns_resolver`, or not
+/// asking the nameservers without one.
 pub(crate) async fn check_dnssec_with_ns_resolver(
     domain: &str,
     resolvers: &[SocketAddr],
     timeout: Duration,
-    check_nameserver_consistency_enabled: bool,
-    ns_resolver: &dyn HostResolver,
+    ns_resolver: Option<&dyn HostResolver>,
 ) -> DnssecMonitorResponse {
     let start = Instant::now();
     let primary = match resolvers.first().copied() {
@@ -1045,13 +1040,16 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
     }
 
     // Leg 5: Authoritative nameserver consistency check (only when enabled).
-    let nameserver_checks = if check_nameserver_consistency_enabled {
-        check_nameserver_consistency(domain, primary, &mut budget, ns_resolver).await
-    } else {
-        Vec::new()
+    let (nameserver_checks, failed_lookups) = match ns_resolver {
+        Some(resolver) => {
+            check_nameserver_consistency(domain, primary, &mut budget, resolver).await
+        }
+        None => (Vec::new(), Duration::ZERO),
     };
 
-    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    // Without the wait for names that gave no address: on a probe that projects share, it would
+    // tell a name that does not exist from one that is not answered.
+    let elapsed_ms = start.elapsed().saturating_sub(failed_lookups).as_secs_f64() * 1000.0;
     let all_resolvers_failed =
         !resolver_checks.is_empty() && resolver_checks.iter().all(|c| c.error.is_some());
     let mut resp = evaluate_dnssec_with_options(
@@ -1065,7 +1063,7 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
             response_time_in_ms: elapsed_ms,
             now: Utc::now(),
         },
-        check_nameserver_consistency_enabled,
+        ns_resolver.is_some(),
     );
     if budget.ran_out_of_time
         && resp.dnskeys.is_empty()
@@ -1084,14 +1082,17 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
     resp
 }
 
+/// Asks each of `domain`'s nameservers for its SOA record, and measures how long the names of
+/// nameservers that gave no address took to look up.
 async fn check_nameserver_consistency(
     domain: &str,
     primary: SocketAddr,
     budget: &mut DnssecTimeBudget,
     ns_resolver: &dyn HostResolver,
-) -> Vec<DnssecNameserverCheck> {
+) -> (Vec<DnssecNameserverCheck>, Duration) {
+    let mut failed_lookups = Duration::ZERO;
     let Some(enum_timeout) = budget.next_leg_timeout() else {
-        return Vec::new();
+        return (Vec::new(), failed_lookups);
     };
     let ns_list: Vec<String> = match query_dns_wire(
         primary,
@@ -1119,7 +1120,7 @@ async fn check_nameserver_consistency(
             }
             names
         }
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), failed_lookups),
     };
 
     let mut checks = Vec::with_capacity(ns_list.len());
@@ -1127,24 +1128,23 @@ async fn check_nameserver_consistency(
         let Some(leg_timeout) = budget.next_leg_timeout() else {
             break;
         };
-        let ns_addr = if let Ok(sa) = ns.parse::<SocketAddr>() {
-            Ok(sa)
-        } else if let Ok(ip) = ns.parse::<IpAddr>() {
-            Ok(SocketAddr::new(ip, DNS_PORT))
-        } else {
-            match tokio::time::timeout(leg_timeout, ns_resolver.lookup(&ns, DNS_PORT)).await {
-                Ok(Ok(addrs)) => addrs
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| format!("DNS returned no addresses for nameserver {ns}")),
-                Ok(Err(e)) => Err(e.to_string()),
-                Err(_) => Err(format!("resolving nameserver {ns} timed out")),
+        let asked_at = Instant::now();
+        // Whatever the name is, an address in its place too: who owns the domain chose it.
+        let ns_addr = match ns_resolver.lookup_within(leg_timeout, &ns, DNS_PORT).await {
+            Ok(addrs) => addrs
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("DNS returned no addresses for nameserver {ns}")),
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                Err(format!("resolving nameserver {ns} timed out"))
             }
+            Err(error) => Err(error.to_string()),
         };
 
         let ns_addr = match ns_addr {
             Ok(addr) => addr,
             Err(error) => {
+                failed_lookups += asked_at.elapsed();
                 checks.push(DnssecNameserverCheck {
                     name_server: ns,
                     soa_serial: None,
@@ -1199,7 +1199,7 @@ async fn check_nameserver_consistency(
             }
         }
     }
-    checks
+    (checks, failed_lookups)
 }
 
 // ---------------------------------------------------------------------------

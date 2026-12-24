@@ -163,18 +163,23 @@ pub(crate) fn format_literal_ip_refusal(
     allow_private: bool,
     private_network_hint: Option<&str>,
 ) -> Option<String> {
+    let reason = address_refusal_reason(ip, allow_private, private_network_hint)?;
+    Some(format!("{target_label} host {ip} is not allowed: {reason}"))
+}
+
+/// Why the probe does not connect to `ip`, as the end of a sentence: what kind of address it
+/// is, and which setting allows it when one does.
+fn address_refusal_reason(
+    ip: IpAddr,
+    allow_private: bool,
+    private_network_hint: Option<&str>,
+) -> Option<String> {
     let (reason, is_private) = match ip {
         IpAddr::V4(v4) => ipv4_refusal_verdict(v4, allow_private)?,
         IpAddr::V6(v6) => ipv6_refusal_verdict(v6, allow_private)?,
     };
-    let hint = if is_private {
-        private_network_hint.filter(|h| !h.is_empty()).unwrap_or("")
-    } else {
-        ""
-    };
-    Some(format!(
-        "{target_label} host {ip} is not allowed: {reason}.{hint}"
-    ))
+    let hint = private_network_hint.filter(|_| is_private).unwrap_or("");
+    Some(format!("{reason}.{hint}"))
 }
 
 pub(super) fn is_ipv6_destination(bare_host: &str, resolved_ips: &[IpAddr]) -> bool {
@@ -215,6 +220,9 @@ pub(super) fn is_private_only_ssrf_block(
 /// What a refusal of a monitor's own URL calls it (`MONITOR_TARGET_LABEL`).
 pub(crate) const MONITOR_TARGET_LABEL: &str = "Monitor target";
 
+/// What a check with `opaque_errors` says of a host name it cannot reach, whatever the reason.
+pub(crate) const OPAQUE_TARGET_FAILURE: &str = "Target could not be reached.";
+
 /// Outcome of checking a non-HTTP target host against [`SsrfPolicy`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TargetHostCheck {
@@ -224,6 +232,55 @@ pub(crate) enum TargetHostCheck {
     Unresolved { timed_out: bool },
     /// Hostname or at least one resolved IP violates [`SsrfPolicy`].
     Refused(String),
+    /// With `opaque_errors`: the name did not resolve, or not in time, or to an address the
+    /// policy refuses. Which of them is not said: a tenant of a shared probe that could tell
+    /// them apart could list the names of the network the probe is in, one guess at a time.
+    Unreachable,
+}
+
+/// `raw_host` without spaces around it and without the brackets of an IPv6 address in a URL.
+fn bare_target_host(raw_host: &str) -> &str {
+    raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+}
+
+/// The addresses `resolver` gives for the name `host` within `timeout`, or, when it gives none,
+/// whether that was because the time ran out.
+async fn look_up_addresses(
+    host: &str,
+    port: u16,
+    resolver: &dyn HostResolver,
+    timeout: Duration,
+) -> Result<Vec<IpAddr>, bool> {
+    match tokio::time::timeout(timeout, resolver.lookup(host, port)).await {
+        Ok(Ok(addrs)) if !addrs.is_empty() => Ok(addrs.iter().map(SocketAddr::ip).collect()),
+        Ok(_) => Err(false),
+        Err(_) => Err(true),
+    }
+}
+
+/// What a check may connect to for `raw_host` when no address is refused: the address it is, or
+/// those `resolver` gives for the name within `timeout`. It is looked up here, once, so that every
+/// attempt of the check goes to the same machine.
+pub(crate) async fn look_up_target_host(
+    raw_host: &str,
+    port: u16,
+    resolver: &dyn HostResolver,
+    timeout: Duration,
+) -> TargetHostCheck {
+    let bare_host = bare_target_host(raw_host);
+    if bare_host.is_empty() {
+        return TargetHostCheck::Unresolved { timed_out: false };
+    }
+    if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        return TargetHostCheck::Allowed(vec![ip]);
+    }
+    match look_up_addresses(bare_host, port, resolver, timeout).await {
+        Ok(ips) => TargetHostCheck::Allowed(ips),
+        Err(timed_out) => TargetHostCheck::Unresolved { timed_out },
+    }
 }
 
 /// Validates a non-HTTP target host (IP literal or hostname, brackets optional) against `policy`,
@@ -237,10 +294,7 @@ pub(crate) async fn validate_target_host(
     resolver: &dyn HostResolver,
     timeout: Duration,
 ) -> TargetHostCheck {
-    let bare_host = raw_host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let bare_host = bare_target_host(raw_host);
     if bare_host.is_empty() {
         return TargetHostCheck::Unresolved { timed_out: false };
     }
@@ -292,43 +346,117 @@ pub(crate) async fn validate_target_host(
         return TargetHostCheck::Refused(msg);
     }
 
-    let addrs = match tokio::time::timeout(timeout, resolver.lookup(bare_host, port)).await {
-        Ok(Ok(addrs)) => addrs,
-        Ok(Err(_)) => return TargetHostCheck::Unresolved { timed_out: false },
-        Err(_) => return TargetHostCheck::Unresolved { timed_out: true },
+    let ips = match look_up_addresses(bare_host, port, resolver, timeout).await {
+        Ok(ips) => ips,
+        Err(_) if policy.opaque_errors => return TargetHostCheck::Unreachable,
+        Err(timed_out) => return TargetHostCheck::Unresolved { timed_out },
     };
-    let ips: Vec<IpAddr> = addrs.into_iter().map(|sa| sa.ip()).collect();
-    if ips.is_empty() {
-        return TargetHostCheck::Unresolved { timed_out: false };
+    match resolved_address_refusal(policy, target_label, bare_host, &ips, private_network_hint) {
+        None => TargetHostCheck::Allowed(ips),
+        Some(_) if policy.opaque_errors => TargetHostCheck::Unreachable,
+        Some(reason) => TargetHostCheck::Refused(reason),
     }
+}
 
-    let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(bare_host));
-    for &ip in &ips {
-        if host_allowlisted || policy.allowlist.iter().any(|e| e.matches_ip(ip)) {
-            continue;
+/// Whether `policy` lets a check connect to `ip`.
+pub(crate) fn is_address_allowed(policy: &SsrfPolicy, ip: IpAddr) -> bool {
+    policy.allowlist.iter().any(|entry| entry.matches_ip(ip))
+        || match classify_ip(ip) {
+            AddressTier::Public => true,
+            AddressTier::Private => policy.allow_private_networks,
+            AddressTier::Forbidden => false,
         }
-        let blocked_detail = match classify_ip(ip) {
-            AddressTier::Public => None,
-            AddressTier::Private if policy.allow_private_networks => None,
-            AddressTier::Private => Some(format!("private IP '{ip}' is blocked")),
-            AddressTier::Forbidden => Some(format!("forbidden IP '{ip}' is blocked")),
-        };
-        if let Some(detail) = blocked_detail {
-            let mut msg = if policy.opaque_errors {
-                "Target could not be reached.".to_string()
-            } else {
-                detail
-            };
-            if is_private_only_ssrf_block(policy, bare_host, &ips) {
-                if let Some(hint) = private_network_hint.filter(|h| !h.is_empty()) {
-                    msg.push_str(hint);
-                }
+}
+
+/// Why `policy` keeps a check from `host`, a name that resolved to `ips`, in the words of the TS
+/// guard (`EgressGuard.assertHostnameAllowed`): every address must be allowed, since the check
+/// may connect to any of them. `None` when all of them are.
+fn resolved_address_refusal(
+    policy: &SsrfPolicy,
+    target_label: &str,
+    host: &str,
+    ips: &[IpAddr],
+    private_network_hint: Option<&str>,
+) -> Option<String> {
+    if policy
+        .allowlist
+        .iter()
+        .any(|entry| entry.matches_host(host))
+    {
+        return None;
+    }
+    let refused = ips
+        .iter()
+        .copied()
+        .find(|&ip| !is_address_allowed(policy, ip))?;
+    let reason =
+        address_refusal_reason(refused, policy.allow_private_networks, private_network_hint)
+            .unwrap_or_else(|| "forbidden address.".to_string());
+    Some(format!(
+        "{target_label} host {host} resolves to {refused}, which is not allowed: {reason}"
+    ))
+}
+
+/// Looks up the names a check connects to by itself (on each attempt, or a domain's own
+/// nameservers), and gives only addresses `policy` allows: what the check connects to is what
+/// was checked.
+#[derive(Debug, Clone)]
+pub(crate) struct GuardedHostResolver {
+    pub(crate) resolver: Arc<dyn HostResolver>,
+    pub(crate) policy: SsrfPolicy,
+    pub(crate) private_network_hint: String,
+}
+
+impl GuardedHostResolver {
+    /// `looked_up`, or with `opaque_errors` one failure for every reason there is no address:
+    /// see [`TargetHostCheck::Unreachable`].
+    fn disclosed(
+        &self,
+        looked_up: std::io::Result<Vec<SocketAddr>>,
+    ) -> std::io::Result<Vec<SocketAddr>> {
+        match looked_up {
+            Ok(addrs) if addrs.is_empty() && self.policy.opaque_errors => Err(opaque_error()),
+            Err(_) if self.policy.opaque_errors => Err(opaque_error()),
+            looked_up => looked_up,
+        }
+    }
+}
+
+fn opaque_error() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::HostUnreachable, OPAQUE_TARGET_FAILURE)
+}
+
+#[async_trait]
+impl HostResolver for GuardedHostResolver {
+    async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        let looked_up = self.resolver.lookup(host, port).await.and_then(|addrs| {
+            let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
+            match resolved_address_refusal(
+                &self.policy,
+                MONITOR_TARGET_LABEL,
+                host,
+                &ips,
+                Some(&self.private_network_hint),
+            ) {
+                None => Ok(addrs),
+                Some(reason) => Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    reason,
+                )),
             }
-            return TargetHostCheck::Refused(msg);
-        }
+        });
+        self.disclosed(looked_up)
     }
 
-    TargetHostCheck::Allowed(ips)
+    async fn lookup_within(
+        &self,
+        timeout: Duration,
+        host: &str,
+        port: u16,
+    ) -> std::io::Result<Vec<SocketAddr>> {
+        let looked_up = tokio::time::timeout(timeout, self.lookup(host, port)).await;
+        self.disclosed(looked_up.unwrap_or_else(|elapsed| Err(elapsed.into())))
+    }
 }
 
 fn map_ssrf_validation_error(

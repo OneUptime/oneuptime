@@ -1232,6 +1232,14 @@ impl ProbeConfig {
         self.register_probe_key.is_some()
     }
 
+    /// Whether projects that do not trust each other may share this probe: one that registered
+    /// itself with `REGISTER_PROBE_KEY`, which every project can select, or any probe of a hosted
+    /// instance (`BILLING_ENABLED`), as a probe made global in the Admin Dashboard does not know
+    /// that it is.
+    pub fn is_shared_probe(&self) -> bool {
+        self.register_probe_key.is_some() || self.billing_enabled
+    }
+
     /// Returns `true` when this probe is an auto-registered global probe on a
     /// billing-enabled multi-tenant cloud instance.
     pub fn is_multi_tenant_global_probe(&self) -> bool {

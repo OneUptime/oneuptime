@@ -195,15 +195,16 @@ pub async fn poll_network_device(
         80
     };
 
+    let retries = snmp_cfg.as_ref().map_or(0, |cfg| cfg.retries);
     let host_check = executor
-        .validate_monitor_target_host(&host, ping_port, ping_timeout)
+        .resolve_monitor_target_host(&host, ping_port, ping_timeout, retries)
         .await;
 
     let ping_fut = async {
         match &host_check {
             Ok(approved_ips) => {
                 executor
-                    .check_device_reachability_pinned(&host, approved_ips.as_deref(), ping_timeout)
+                    .check_device_reachability_pinned(&host, approved_ips, ping_timeout)
                     .await
             }
             Err(refusal) => (
@@ -234,7 +235,7 @@ pub async fn poll_network_device(
             host_check.clone()
         } else {
             executor
-                .validate_monitor_target_host(&cfg.hostname, cfg.port, cfg.timeout)
+                .resolve_monitor_target_host(&cfg.hostname, cfg.port, cfg.timeout, cfg.retries)
                 .await
         };
         let approved_ips = match snmp_check {
@@ -248,10 +249,7 @@ pub async fn poll_network_device(
                 });
             }
         };
-        if let Some(ip) = approved_ips
-            .as_deref()
-            .and_then(|ips| executor.filter_approved_ips(ips).into_iter().next())
-        {
+        if let Some(ip) = executor.filter_approved_ips(&approved_ips).first() {
             cfg.hostname = ip.to_string();
         }
         Some(poll_snmp_monitor(&cfg).await)
@@ -343,7 +341,7 @@ pub async fn run_network_device_diagnostic(
                 80
             };
             let approved_ips = match executor
-                .validate_monitor_target_host(hostname, ping_port, timeout)
+                .resolve_monitor_target_host(hostname, ping_port, timeout, 0)
                 .await
             {
                 Ok(ips) => ips,
@@ -356,7 +354,7 @@ pub async fn run_network_device_diagnostic(
                 }
             };
             let (reach, ping_resp) = executor
-                .check_device_reachability_pinned(hostname, approved_ips.as_deref(), timeout)
+                .check_device_reachability_pinned(hostname, &approved_ips, timeout)
                 .await;
             let packets_sent = ping_resp
                 .as_ref()
@@ -392,7 +390,7 @@ pub async fn run_network_device_diagnostic(
                     .unwrap_or(30_000),
             );
             let approved_ips = match executor
-                .validate_monitor_target_host(hostname, 80, timeout)
+                .validate_monitor_target_host(hostname, 80, timeout, 0)
                 .await
             {
                 Ok(ips) => ips,
@@ -435,7 +433,12 @@ pub async fn run_network_device_diagnostic(
                 }
             };
             let approved_ips = match executor
-                .validate_monitor_target_host(&snmp_cfg.hostname, snmp_cfg.port, snmp_cfg.timeout)
+                .resolve_monitor_target_host(
+                    &snmp_cfg.hostname,
+                    snmp_cfg.port,
+                    snmp_cfg.timeout,
+                    snmp_cfg.retries,
+                )
                 .await
             {
                 Ok(ips) => ips,
@@ -447,10 +450,7 @@ pub async fn run_network_device_diagnostic(
                     }));
                 }
             };
-            if let Some(ip) = approved_ips
-                .as_deref()
-                .and_then(|ips| executor.filter_approved_ips(ips).into_iter().next())
-            {
+            if let Some(ip) = executor.filter_approved_ips(&approved_ips).first() {
                 snmp_cfg.hostname = ip.to_string();
             }
             let walk_res = walk_oid_tree(&snmp_cfg, &walk_req).await;
