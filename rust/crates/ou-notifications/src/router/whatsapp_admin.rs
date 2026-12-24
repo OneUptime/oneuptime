@@ -10,10 +10,11 @@ use super::auth::require_master_admin;
 use super::stores::{GlobalWhatsAppConfig, NotificationDataStore};
 use super::{provider_failure, NotificationRouterState};
 use crate::email_settings::{js_text, js_truthy};
-use crate::messaging_push::{MessagingError, WhatsAppClient};
-use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
+use crate::messaging_push::WhatsAppClient;
+use crate::sending_health::ServerSendingChannel;
 use crate::whatsapp_setup::{is_meta_numeric_id, WhatsAppSendRefusal, INVALID_BUSINESS_ACCOUNT_ID};
 use crate::whatsapp_templates::build_whatsapp_test_notification;
+use crate::whose_failure::went_out;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -322,17 +323,9 @@ async fn test(
             &message.variables,
         )
         .await
-        .map_err(|error| match error {
-            MessagingError::Provider { message, .. } => {
-                WhatsAppSendRefusal::read(&message, &saved.access_token)
-            }
-            error => WhatsAppSendRefusal {
-                words: error.to_string(),
-                code: None,
-            },
-        });
+        .map_err(|error| WhatsAppSendRefusal::of(&error, &saved.access_token));
     let outcome = match &sent {
-        Ok(_) => ServerSendingOutcome::success(ServerSendingChannel::WhatsApp),
+        Ok(_) => went_out(ServerSendingChannel::WhatsApp, &to),
         Err(refusal) => refusal.outcome(&to),
     };
     if let Err(error) = request

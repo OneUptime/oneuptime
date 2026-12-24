@@ -827,6 +827,12 @@ pub(super) async fn smtp_greeting(
     Ok(())
 }
 
+/// What the errors begin with of a mail server that took the sender (`MAIL FROM`): it refused
+/// every recipient, to be given the message, or the message.
+pub(crate) const NO_RECIPIENT_TAKEN: &str = "Can't send mail - all recipients were rejected";
+pub(crate) const DATA_REFUSED: &str = "Data command failed";
+pub(crate) const MESSAGE_REFUSED: &str = "Message failed";
+
 /// The error of a reply that was not the one expected, worded as nodemailer
 /// words it (`_formatError`): `what`, then the server's reply.
 pub(super) fn smtp_error(what: &str, code: u16, reply: String) -> EmailError {
@@ -1108,15 +1114,11 @@ pub(super) async fn smtp_send(
     }
     if refused.len() == composed.envelope_to.len() {
         let (code, reply) = deferred.unwrap_or(last);
-        return Err(smtp_error(
-            "Can't send mail - all recipients were rejected",
-            code,
-            reply,
-        ));
+        return Err(smtp_error(NO_RECIPIENT_TAKEN, code, reply));
     }
     let (code, reply) = smtp_exchange(conn, "DATA").await?;
     if !matches!(code / 100, 2 | 3) {
-        return Err(smtp_error("Data command failed", code, reply));
+        return Err(smtp_error(DATA_REFUSED, code, reply));
     }
     smtp_write(conn, &smtp_data(composed.message.as_bytes())).await?;
     let (code, reply) = smtp_read_reply(conn).await.map_err(|error| match error {
@@ -1124,7 +1126,7 @@ pub(super) async fn smtp_send(
         other => other,
     })?;
     if code / 100 != 2 {
-        return Err(smtp_error("Message failed", code, reply));
+        return Err(smtp_error(MESSAGE_REFUSED, code, reply));
     }
     let _ = smtp_exchange(conn, "QUIT").await;
     Ok((reply, refused))

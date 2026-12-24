@@ -8,7 +8,7 @@
 
 use crate::email_providers::encode_uri_component;
 use crate::email_settings::{js_text, js_truthy};
-use crate::messaging_push::{WhatsAppClient, WHATSAPP_GRAPH_API_VERSION};
+use crate::messaging_push::{MessagingError, WhatsAppClient, WHATSAPP_GRAPH_API_VERSION};
 use crate::sending_health::{
     ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
 };
@@ -431,13 +431,25 @@ impl WhatsAppSendRefusal {
         }
     }
 
+    /// Why a message sent with `access_token` failed with `error`: Meta refused it, or was not
+    /// reached.
+    pub fn of(error: &MessagingError, access_token: &str) -> Self {
+        match error {
+            MessagingError::Provider { message, .. } => Self::read(message, access_token),
+            _ => Self {
+                words: error.to_string(),
+                code: None,
+            },
+        }
+    }
+
     /// Whose it is, by Meta's code: one number's, which does not use WhatsApp or has not written
     /// for a day; Meta asking the account to slow down; or the server's - every code not listed
     /// too, so a real outage is never hidden.
     pub fn scope(&self) -> ServerSendingFailureScope {
         match self.code {
             Some(131_026 | 131_047) => ServerSendingFailureScope::Recipient,
-            Some(130_429 | 131_056) => ServerSendingFailureScope::Throttled,
+            Some(4 | 80_007 | 130_429 | 131_056) => ServerSendingFailureScope::Throttled,
             _ => ServerSendingFailureScope::Server,
         }
     }
@@ -592,7 +604,11 @@ mod tests {
             recipients.failure_reason.as_deref(),
             Some("Meta error 131026: Meta could not deliver the message to this number, for example because it does not use WhatsApp.")
         );
-        assert_eq!(outcome(131_056).scope, ServerSendingFailureScope::Throttled);
+        for code in [4, 80_007, 130_429, 131_056] {
+            let busy = outcome(code);
+            assert_eq!(busy.scope, ServerSendingFailureScope::Throttled, "{code}");
+            assert_eq!(busy.recipient, None);
+        }
         for code in [190, 131_031, 1] {
             let servers = outcome(code);
             assert_eq!(servers.scope, ServerSendingFailureScope::Server, "{code}");

@@ -17,7 +17,7 @@ use ou_notifications::project_messaging::{
 use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED};
 use ou_notifications::sending_health::{
     record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
-    ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
+    ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel,
 };
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use ou_notifications::twilio_numbers::PassedOver;
@@ -214,7 +214,7 @@ impl ChannelDispatcher {
             0
         };
 
-        self.finalize_sms_dispatch_outcome(dispatch_res, log_id, charged, &owner, about)
+        self.finalize_sms_dispatch_outcome(dispatch_res, log_id, charged, &owner, to_number, about)
             .await
     }
 
@@ -387,7 +387,7 @@ impl ChannelDispatcher {
         message: OutgoingMessage<'_>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<String, NotSent> {
+    ) -> Result<String, NotTaken> {
         delivery.set_provider(other.kind.delivery_provider());
         let is_call = message.is_call;
         let told = self.told_about(other.kind, about).await;
@@ -439,7 +439,7 @@ impl ChannelDispatcher {
         sender: Sender,
         input: &SmsDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<String, NotSent> {
+    ) -> Result<String, NotTaken> {
         let SmsDispatchInput {
             log_id,
             callback_token,
@@ -474,9 +474,15 @@ impl ChannelDispatcher {
             .map_err(|error| failed_with(delivery, &error))
     }
 
-    /// Writes how the settings a message went out on did, `refusal` saying why when it was not
-    /// taken: a project's own for its owners, else the server's.
-    async fn note_sending(&self, owner: &ProviderOwner, is_call: bool, refusal: Option<&str>) {
+    /// Writes how the settings a message `to` a number went out on did, `failed` saying why when
+    /// it was not taken: a project's own for its owners, else the server's.
+    async fn note_sending(
+        &self,
+        owner: &ProviderOwner,
+        is_call: bool,
+        to: &str,
+        failed: Option<FailedSend>,
+    ) {
         let ProviderOwner::Project {
             project_id,
             config_id,
@@ -487,9 +493,9 @@ impl ChannelDispatcher {
             } else {
                 ServerSendingChannel::Sms
             };
-            let outcome = match refusal {
-                None => ServerSendingOutcome::success(channel),
-                Some(why) => ServerSendingOutcome::failure(channel, why.to_owned(), None),
+            let outcome = match failed {
+                None => went_out(channel, to),
+                Some(failed) => failed.outcome(channel, to),
             };
             let _ = record_server_sending_outcome(&self.pool, &outcome).await;
             return;
@@ -507,9 +513,9 @@ impl ChannelDispatcher {
             } else {
                 ProjectSendingPart::Sms
             },
-            succeeded: refusal.is_none(),
-            failure_reason: refusal.map(str::to_owned),
-            error_code: None,
+            succeeded: failed.is_none(),
+            error_code: failed.as_ref().and_then(|failed| failed.code.clone()),
+            failure_reason: failed.map(|failed| failed.why),
             at: Utc::now(),
         };
         let mail_service = self.mail_service.as_ref();
@@ -518,10 +524,11 @@ impl ChannelDispatcher {
 
     async fn finalize_sms_dispatch_outcome(
         &self,
-        dispatch_res: Result<String, NotSent>,
+        dispatch_res: Result<String, NotTaken>,
         log_id: Option<Uuid>,
         charged: i32,
         owner: &ProviderOwner,
+        to_number: &str,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         match dispatch_res {
@@ -536,19 +543,21 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
-                self.note_sending(owner, false, None).await;
+                self.note_sending(owner, false, to_number, None).await;
                 self.page_stands(about, "Sent", &msg).await;
                 ChannelDeliveryOutcome {
                     cost_cents: charged,
                     ..ChannelDeliveryOutcome::taken("Sent", msg, Some(msg_id))
                 }
             }
-            Err(NotSent { why, another_try }) => {
+            Err(NotTaken { not_sent, failed }) => {
+                let NotSent { why, another_try } = not_sent;
                 let why = clip_text(&why, MAX_STATUS_MSG_LEN);
                 if let Some(lid) = log_id {
                     self.finalize_sms_log(lid, "Error", &why, None, 0, 1).await;
                 }
-                self.note_sending(owner, false, Some(&why)).await;
+                self.note_sending(owner, false, to_number, Some(failed))
+                    .await;
                 ChannelDeliveryOutcome::unsent("Error", NotSent { why, another_try })
             }
         }
@@ -812,7 +821,8 @@ impl ChannelDispatcher {
             0
         };
 
-        self.finalize_call_dispatch_outcome(dispatch_res, call_log_id, charged, &owner, about)
+        let id = call_log_id;
+        self.finalize_call_dispatch_outcome(dispatch_res, id, charged, &owner, to_number, about)
             .await
     }
 
@@ -837,7 +847,7 @@ impl ChannelDispatcher {
         sender: Sender,
         input: &CallDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<String, NotSent> {
+    ) -> Result<String, NotTaken> {
         let CallDispatchInput {
             call_log_id,
             callback_token,
@@ -900,10 +910,11 @@ impl ChannelDispatcher {
 
     async fn finalize_call_dispatch_outcome(
         &self,
-        dispatch_res: Result<String, NotSent>,
+        dispatch_res: Result<String, NotTaken>,
         call_log_id: Option<Uuid>,
         charged: i32,
         owner: &ProviderOwner,
+        to_number: &str,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         match dispatch_res {
@@ -918,19 +929,21 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
-                self.note_sending(owner, true, None).await;
+                self.note_sending(owner, true, to_number, None).await;
                 self.page_stands(about, "Sent", &msg).await;
                 ChannelDeliveryOutcome {
                     cost_cents: charged,
                     ..ChannelDeliveryOutcome::taken("Success", msg, Some(call_id))
                 }
             }
-            Err(NotSent { why, another_try }) => {
+            Err(NotTaken { not_sent, failed }) => {
+                let NotSent { why, another_try } = not_sent;
                 let why = clip_text(&why, MAX_STATUS_MSG_LEN);
                 if let Some(lid) = call_log_id {
                     self.finalize_call_log(lid, "Error", &why, None, 0, 1).await;
                 }
-                self.note_sending(owner, true, Some(&why)).await;
+                self.note_sending(owner, true, to_number, Some(failed))
+                    .await;
                 ChannelDeliveryOutcome::unsent("Error", NotSent { why, another_try })
             }
         }
