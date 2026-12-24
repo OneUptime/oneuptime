@@ -379,21 +379,18 @@ fn writing(incident: Uuid, note: &str) -> Value {
 const CREATED: &str = "Subscriber Incident Created";
 const NOTE_CREATED: &str = "Subscriber Incident Note Created";
 
-/// A template of a page's own that has every value an email about an incident can have, and
-/// what looks like more of Handlebars than a page's own template knows.
-const OWN_BODY: &str = r#"<h1>{{incidentTitle}} / {{emailTitle}} / {{ preheader }}</h1>
-<p style="color: {{incidentSeverityTextColor}}; background: {{incidentSeverityColor}}">{{incidentSeverity}}</p>
-<p style="color: {{incidentStateTextColor}}; background: {{incidentStateColor}}">{{incidentState}} [#{{incidentNumber}}]</p>
-<div>{{incidentDescription}}</div><div>{{note}}{{postedNote}} at {{postedAt}}</div>
-<div>{{postmortemNote}}{{incidentPostmortem}}</div>
-<p>{{resourcesAffected}} | {{affectedStatusPages}} | {{incidentLabels}} | {{isPublicStatusPage}}</p>
+/// A template of a page's own that has every value the emails about an incident offer one, names
+/// they do not offer, and what looks like more of Handlebars than a page's own template knows.
+const OWN_BODY: &str = r#"<h1>{{incidentTitle}} / {{ emailTitle }}</h1>
+<p>{{incidentSeverity}} | {{ incidentState }} | #{{incidentNumber}}</p>
+<div>{{incidentDescription}}</div><div>{{note}} at {{postedAt}}</div>
+<p>{{resourcesAffected}} | {{affectedStatusPages}} | {{incidentLabels}}</p>
 <ul><li>{{incident.customFields.nextUpdate}}</li><li>{{customFields.impact}}</li>
 <li>{{incident.customFields.cause}}</li><li>{{incident.customFields.dataAtRisk}}</li>
 <li>{{incident.customFields.ticket}}</li><li>{{incident.customFields.region}}</li></ul>
 {{#if incidentLabels}}Labels{{else}}None{{/if}} {{incidentOwner}} {{{incidentTitle}}} {{customFields}}
 <a href="{{detailsUrl}}">Details</a><a href="{{statusPageUrl}}">{{statusPageName}}</a>
-<img src="{{logoUrl}}"/><a href="{{unsubscribeUrl}}">Unsubscribe</a>
-<footer>{{subscriberEmailNotificationFooterText}}</footer>"#;
+<a href="{{unsubscribeUrl}}">Unsubscribe</a>"#;
 
 /// A shop whose status pages differ in all that an email depends on.
 struct Shop {
@@ -476,6 +473,12 @@ impl Shop {
             "subscriberEmailNotificationFooterText": "Shop & Co. <Berlin>",
         });
         let standard = server.page("Shop", &[checkout], standard).await?;
+        let core = json!({ "statusPageId": standard, "order": 1 });
+        let core = server.named("StatusPageGroup", "Core", core).await?;
+        sqlx::query(r#"UPDATE "StatusPageResource" SET "statusPageGroupId" = $1"#)
+            .bind(core)
+            .execute(&server.pool)
+            .await?;
         server
             .lists(standard, "Search & find", "monitorGroupId", group)
             .await?;
@@ -644,10 +647,7 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
         .told_by_the_job(SubscriberNotificationJobKind::IncidentCreated)
         .await?;
     // An incident that is not declared yet has no number, and no page of its own to lead to.
-    let not_declared = |html: &str| {
-        html.replace(&format!("/incidents/{declared}"), "")
-            .replace("[#INC-42]", "[#]")
-    };
+    let not_declared = |html: &str| html.replace(&format!("/incidents/{declared}"), "");
     shop.assert_told_as_previewed(&form, &preview, &sent, not_declared)
         .await?;
 
@@ -658,7 +658,7 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
         "Checkout is &lt;b&gt;slow&lt;/b&gt; &amp; failing",
         "<strong>on it</strong>",
         "Major &amp; rising",
-        "Search &amp; find",
+        "Core: Resource 1<br/>Search &amp; find",
         "Dec 24, 2026, 10:30 AM CET<br/>Dec 24, 2026, 4:30 AM EST",
         "Orders &lt;EU&gt;<br/>and returns",
         "Frankfurt &lt;2&gt;",
@@ -683,15 +683,15 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
     );
     let html = text(own, "html")?;
     for said in [
-        "color: #000000; background: #fde047",
-        "color: #ffffff; background: #7c3aed",
-        "Identified [#]",
-        "<p>Resource 1 | Basic, Enterprise, Shop &amp; Co. status, Wholesale | Checkout, Payments &lt;EU&gt; | false</p>",
+        // What the event does not offer is sent as it is written.
+        " / {{ emailTitle }}</h1>",
+        "<p>Major &amp; rising | {{ incidentState }} | #{{incidentNumber}}</p>",
+        "<div>{{note}} at {{postedAt}}</div>",
+        "<p>Resource 1 | Basic, Enterprise, Shop &amp; Co. status, Wholesale | Checkout, Payments &lt;EU&gt;</p>",
         "<li>Non</li>\n<li>4711</li><li>Frankfurt &lt;2&gt;</li>",
         "{{#if incidentLabels}}Labels{{else}}None{{/if}} {{incidentOwner}} {Checkout is &lt;b&gt;slow&lt;/b&gt; &amp; failing} {{customFields}}",
         r#"<a href="https://status.shop.example">Details</a>"#,
         r#"<a href="https://status.shop.example/unsubscribe/preview">Unsubscribe</a>"#,
-        "<footer>You are receiving this email because you subscribed to status updates.</footer>",
     ] {
         assert!(html.contains(said), "{said:?} is not in {html}");
     }
@@ -749,16 +749,15 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
 
     let own = text(page_of(&preview, shop.own)?, "html")?;
     for said in [
-        "color: #000000; background: #fffbeb",
-        "Fixing [#INC-42]",
+        "| Fixing | #{{incidentNumber}}</p>",
+        "<div>{{incidentDescription}}</div>",
         "<strong>Fixed</strong>",
         "23 déc. 2026",
-        // The postmortem is told when it is published, and by no other message.
-        "<div>{{postmortemNote}}{{incidentPostmortem}}</div>",
         &format!("https://status.shop.example/incidents/{declared}"),
     ] {
         assert!(own.contains(said), "{said:?} is not in {own}");
     }
+    // The postmortem is told when it is published, and by no other message.
     assert!(!own.contains("typo"), "{own}");
     let halfway = page_of(&preview, shop.halfway)?;
     let (_, choice) = choice(
@@ -789,10 +788,7 @@ async fn a_test_goes_to_whoever_asks_for_it_and_to_nobody_else() -> TestResult {
     let owner = Uuid::try_parse(&server.auth.owner_user_id)?;
     let address = format!("{owner}@example.com");
 
-    for (page, through, subject) in [
-        (page, Some("mail.shop.example"), "Shop"),
-        (basic, None, "Basic"),
-    ] {
+    for (page, through) in [(page, Some("mail.shop.example")), (basic, None)] {
         let answer = server.send_test(&form, page).await?;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
         assert_eq!(answer.json()?, json!({ "sentTo": address }));
@@ -803,10 +799,7 @@ async fn a_test_goes_to_whoever_asks_for_it_and_to_nobody_else() -> TestResult {
         assert_eq!(only.email.to, address);
         assert!(only.email.cc.is_empty());
         assert_eq!(only.through.as_deref(), through);
-        assert_eq!(
-            only.email.subject,
-            format!("[Test] {subject} - [Incident] Checkout is down")
-        );
+        assert_eq!(only.email.subject, "[Test] [Incident] Checkout is down");
     }
     // It is in the project's email log, with the page it is of and the person it went to.
     let logged: Vec<LoggedEmail> = sqlx::query_as(
@@ -906,7 +899,8 @@ async fn a_test_says_that_a_pages_own_mail_server_cannot_be_used() -> TestResult
         server
             .own_template(page, CREATED, "Ours", "<p>{{incidentTitle}}</p>")
             .await?;
-        // The job sends OneUptime's own email then, through the installation's mail server.
+        // The page's own template waits for its own mail server. Until then the installation's
+        // sends OneUptime's own email, unless the page names one that cannot be used.
         let shown = server.preview(&form).await?;
         let shown = page_of(&shown, page)?;
         assert_eq!(
@@ -1591,7 +1585,8 @@ async fn a_read_that_fails_is_told_and_not_previewed_as_less() -> TestResult {
     for (table, forms) in [
         ("IncidentMonitor", &[&note][..]),
         ("IncidentLabel", &[&note]),
-        ("IncidentState", &[&form, &note]),
+        // The email about a new incident does not name its state.
+        ("IncidentState", &[&note]),
         ("IncidentCustomField", &[&form, &note]),
         ("MonitorGroupResource", &[&form, &note]),
         ("StatusPageResource", &[&form, &note]),

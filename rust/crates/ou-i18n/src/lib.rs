@@ -310,6 +310,19 @@ fn is_cldr_one(lang: &str, count: i64) -> bool {
     }
 }
 
+/// A value placed after OneUptime's own words for a reader of `language`
+/// (`isolateValueForReader`): in a language read from the right, its first line isolated
+/// (FSI ... PDI) unless it is a link, so "API (EU)" keeps its closing bracket at its end; as it
+/// is in every other language.
+pub fn isolate_value_for_reader(language: &str, value: &str) -> String {
+    let end = value.find(['\r', '\n']).unwrap_or(value.len());
+    let (first_line, rest) = value.split_at(end);
+    if !is_rtl_language(language) || first_line.trim().is_empty() || is_url_or_mailto(first_line) {
+        return value.to_string();
+    }
+    format!("\u{2068}{first_line}\u{2069}{rest}")
+}
+
 fn is_url_or_mailto(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
     lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:")

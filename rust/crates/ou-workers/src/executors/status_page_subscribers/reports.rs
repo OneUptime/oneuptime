@@ -1,5 +1,13 @@
 //! Scheduled maintenance subscriber reminders and periodic/test status page uptime reports.
 
+use super::delivery::{deliver_event_to_subscribers, query_subscribers_batch, ChatClients};
+use super::event_payload::load_event_payload;
+use super::feed_text::write_reminder_entry;
+use super::pages::{
+    database, load_page_templates, load_status_pages, page_mail_server, prepare_send,
+    PageMailServer, PageTemplate,
+};
+use super::skip_reasons::reason_not_to_remind;
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
@@ -12,6 +20,7 @@ use chrono::{
 };
 use futures::stream::{self, StreamExt};
 use ou_config::js::number_to_string;
+use ou_db_pg::DbError;
 use ou_i18n::dates::{write_digits, write_month, DateShape};
 use ou_i18n::figures::{write_duration, write_percent};
 use ou_i18n::ServerTranslator;
@@ -24,9 +33,9 @@ use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEma
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use uuid::Uuid;
 
 /// How often a report goes out when its page does not say: what saving the page fills in.
@@ -104,90 +113,89 @@ pub async fn send_scheduled_maintenance_subscriber_reminders(
     .map_err(failed)?;
 
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let mut processed = 0u64;
-
-    for row in rows {
+    let mut processed = 0;
+    let mut problem = None;
+    for row in &rows {
         if deadline.has_passed() {
             break;
         }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let starts_at: Option<DateTime<Utc>> = row.try_get("startsAt").ok().flatten();
-        let reminders_json: Option<Value> = row
-            .try_get("sendSubscriberNotificationsOnBeforeTheEvent")
-            .ok()
-            .flatten();
-
-        let next_reminder =
-            starts_at.and_then(|st| compute_next_reminder_time(st, reminders_json.as_ref(), now));
-
-        let updated = sqlx::query(
-            r#"UPDATE "ScheduledMaintenance"
-               SET "nextSubscriberNotificationBeforeTheEventAt" = $2,
-                   "updatedAt" = $1
-               WHERE "_id" = $3
-                 AND "nextSubscriberNotificationBeforeTheEventAt" <= $1
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(now)
-        .bind(next_reminder)
-        .bind(id)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if updated.rows_affected() == 0 {
-            continue;
-        }
-        processed = processed.saturating_add(1);
-
-        if let Ok(Some(payload)) = load_event_payload(
-            &deps.pool,
-            SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
-            id,
-            project_id,
-            now,
-        )
-        .await
-        {
-            let delivery = deliver_event_to_subscribers(
-                deps,
-                &dispatcher,
-                SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
-                &payload,
-                deadline,
-                true,
-            )
-            .await;
-            let (st, msg) = match delivery {
-                Ok(rep) if rep.total_failed > 0 => (
-                    "Failed",
-                    format!(
-                        "Reminder sent {} notification(s), {} failed.",
-                        rep.total_sent, rep.total_failed
-                    ),
-                ),
-                Ok(rep) if rep.total_sent > 0 => (
-                    "Success",
-                    format!("Reminder sent to {} subscriber(s).", rep.total_sent),
-                ),
-                Ok(_) => (
-                    "Skipped",
-                    "No subscribers notified for reminder.".to_string(),
-                ),
-                Err(e) => ("Failed", format!("Reminder failed: {e}")),
-            };
-            write_subscriber_notification_feed(
-                deps,
-                SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
-                &payload,
-                st,
-                &msg,
-            )
-            .await;
+        match remind_of_event(deps, &dispatcher, deadline, now, row).await {
+            Ok(is_reminded) => processed += u64::from(is_reminded),
+            // It is due still, and the others are not held back.
+            Err(error) => problem = problem.or(Some(error)),
         }
     }
-    Ok(processed)
+    problem.map_or(Ok(processed), Err)
+}
+
+/// Sends the reminder that is due of one maintenance event, and sets when the next one is.
+/// Whether this run was the one to send it.
+async fn remind_of_event(
+    deps: &ExecutorDeps,
+    dispatcher: &ChannelDispatcher,
+    deadline: &JobDeadline,
+    now: DateTime<Utc>,
+    row: &PgRow,
+) -> Result<bool, HandlerError> {
+    let kind = SubscriberNotificationJobKind::ScheduledMaintenanceCreated;
+    let id: Uuid = row.try_get("_id").map_err(failed)?;
+    let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+    let starts_at: Option<DateTime<Utc>> = row.try_get("startsAt").map_err(failed)?;
+    let reminders: Option<Value> = row
+        .try_get("sendSubscriberNotificationsOnBeforeTheEvent")
+        .map_err(failed)?;
+
+    // Read before the reminder counts as sent: what cannot be read now is read by the next run.
+    let payload = load_event_payload(&deps.pool, kind, id, project_id, now)
+        .await
+        .map_err(failed)?;
+    let to_send = match payload {
+        Some(payload) => {
+            let prepared = prepare_send(deps, kind, &payload).await.map_err(failed)?;
+            Ok((payload, prepared))
+        }
+        None => Err(reason_not_to_remind(&deps.pool, id, now)
+            .await
+            .map_err(failed)?),
+    };
+
+    let next_reminder =
+        starts_at.and_then(|at| compute_next_reminder_time(at, reminders.as_ref(), now));
+    let claimed = sqlx::query(
+        r#"UPDATE "ScheduledMaintenance"
+           SET "nextSubscriberNotificationBeforeTheEventAt" = $2,
+               "updatedAt" = $1
+           WHERE "_id" = $3
+             AND "nextSubscriberNotificationBeforeTheEventAt" <= $1
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(now)
+    .bind(next_reminder)
+    .bind(id)
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?;
+    if claimed.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    match to_send {
+        Ok((payload, prepared)) => {
+            let record = deliver_event_to_subscribers(
+                deps,
+                dispatcher,
+                kind,
+                &payload,
+                &prepared,
+                ChatClients::default(),
+                deadline,
+            )
+            .await;
+            write_reminder_entry(deps, project_id, id, Ok(&record)).await;
+        }
+        Err(reason) => write_reminder_entry(deps, project_id, id, Err(reason)).await,
+    }
+    Ok(true)
 }
 
 /// Adds `days` whole calendar days in `tz` while keeping local wall-clock time
@@ -620,8 +628,7 @@ pub async fn send_status_page_reports(
     let rows = sqlx::query(
         r#"SELECT sp."_id", sp."projectId", sp."sendNextReportBy", sp."reportStartDateTime",
                   sp."reportRecurringInterval", sp."reportDataInDays",
-                  sp."reportPeriodType", sp."reportTimezone",
-                  COALESCE(sp."sendSubscriberNotifications", TRUE) AS "sendSubNotif"
+                  sp."reportPeriodType", sp."reportTimezone"
            FROM "StatusPage" sp
            JOIN "Project" p ON p."_id" = sp."projectId" AND p."deletedAt" IS NULL
            WHERE sp."deletedAt" IS NULL
@@ -640,208 +647,227 @@ pub async fn send_status_page_reports(
     .map_err(failed)?;
 
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
+    let mut processed = 0;
+    let mut problem = None;
+    for row in &rows {
+        if deadline.has_passed() {
+            break;
+        }
+        match send_page_report(deps, &dispatcher, deadline, now, row).await {
+            Ok(is_sent) => processed += u64::from(is_sent),
+            // The report is due still, and those of the other pages are not held back.
+            Err(error) => problem = problem.or(Some(error)),
+        }
+    }
+    problem.map_or(Ok(processed), Err)
+}
+
+/// A page's report, ready to be sent.
+struct PreparedReport {
+    page: LoadedStatusPage,
+    period: StatusPageReportPeriod,
+    data: ComputedStatusPageReport,
+    template: Option<PageTemplate>,
+    mail_server: PageMailServer,
+}
+
+/// Reads all that a page's report needs. `None` when the page sends its subscribers nothing.
+async fn prepare_report(
+    deps: &ExecutorDeps,
+    now: DateTime<Utc>,
+    row: &PgRow,
+) -> Result<Option<PreparedReport>, DbError> {
+    let read = |error: sqlx::Error| database(error);
+    let page_id: Uuid = row.try_get("_id").map_err(read)?;
+    let project_id: Uuid = row.try_get("projectId").map_err(read)?;
+    let pool = &deps.pool;
     let base_url = deps.public_base_url();
+    let ids = [page_id];
+    let pages = load_status_pages(pool, &base_url, project_id, &ids, "isReportEnabled").await?;
+    let page = pages
+        .into_iter()
+        .find(|page| page.shows_event && page.send_subscriber_notifications);
+    let Some(page) = page else {
+        return Ok(None);
+    };
+    let interval: Option<Value> = row.try_get("reportRecurringInterval").map_err(read)?;
+    let data_in_days: Option<i32> = row.try_get("reportDataInDays").map_err(read)?;
+    let period_type: Option<String> = row.try_get("reportPeriodType").map_err(read)?;
+    let timezone: Option<String> = row.try_get("reportTimezone").map_err(read)?;
+    let period = resolve_status_page_report_period(
+        period_type.as_deref(),
+        interval.as_ref(),
+        data_in_days,
+        timezone.as_deref(),
+        now,
+    );
+    let data = build_status_page_report_data(pool, &page, &period)
+        .await
+        .map_err(read)?;
+    let mail = deps.mail_service.as_deref();
+    let (mail_server, template) = report_mail_server_and_template(pool, mail, &page).await?;
+    Ok(Some(PreparedReport {
+        page,
+        period,
+        data,
+        template,
+        mail_server,
+    }))
+}
+
+/// What the reports of `page` go through, and the page's own template for them, which goes only
+/// through its own mail server.
+async fn report_mail_server_and_template(
+    pool: &PgPool,
+    mail: Option<&MailService>,
+    page: &LoadedStatusPage,
+) -> Result<(PageMailServer, Option<PageTemplate>), DbError> {
+    let mail_server = page_mail_server(mail, page.smtp_config_id).await?;
+    let mut templates =
+        load_page_templates(pool, page.project_id, &[page.id], "Subscriber Report").await?;
+    let templates = templates.remove(&page.id).unwrap_or_default();
+    let template = templates.through_own_providers(page, &mail_server).email;
+    Ok((mail_server, template))
+}
+
+/// Emails the report that is due of one page, and sets when the next one is. Whether this run
+/// was the one to send it.
+async fn send_page_report(
+    deps: &ExecutorDeps,
+    dispatcher: &ChannelDispatcher,
+    deadline: &JobDeadline,
+    now: DateTime<Utc>,
+    row: &PgRow,
+) -> Result<bool, HandlerError> {
+    let page_id: Uuid = row.try_get("_id").map_err(failed)?;
+    let due: DateTime<Utc> = row.try_get("sendNextReportBy").map_err(failed)?;
+    let first_report: Option<DateTime<Utc>> = row.try_get("reportStartDateTime").map_err(failed)?;
+    let interval: Option<Value> = row.try_get("reportRecurringInterval").map_err(failed)?;
+    let timezone: Option<String> = row.try_get("reportTimezone").map_err(failed)?;
+
+    // Read before the report counts as sent: what cannot be read now is read by the next run.
+    let report = prepare_report(deps, now, row).await.map_err(failed)?;
+    let next_due = next_report_date(
+        first_report,
+        interval.as_ref(),
+        timezone.as_deref(),
+        due,
+        now,
+    );
+    let claimed = sqlx::query(
+        r#"UPDATE "StatusPage"
+           SET "sendNextReportBy" = $2,
+               "updatedAt" = $1
+           WHERE "_id" = $3
+             AND "sendNextReportBy" <= $1
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(now)
+    .bind(next_due)
+    .bind(page_id)
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?;
+    if claimed.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let Some(report) = report else {
+        return Ok(true);
+    };
+    let server = match &report.mail_server {
+        PageMailServer::Installation => None,
+        PageMailServer::Own(server) => Some(server.as_ref()),
+        PageMailServer::Unusable(problem) => {
+            tracing::error!(
+                status_page_id = %page_id,
+                problem,
+                "A status page's report was not sent: its own mail server cannot be used"
+            );
+            return Ok(true);
+        }
+    };
+
     let concurrency = deps
         .env
         .get_non_empty("SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY")
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&n| n > 0)
         .unwrap_or(DEFAULT_SEND_CONCURRENCY);
-    let mut processed = 0u64;
-
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let page_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let current_due: DateTime<Utc> = row.try_get("sendNextReportBy").unwrap_or(now);
-        let first_report: Option<DateTime<Utc>> =
-            row.try_get("reportStartDateTime").map_err(failed)?;
-        let interval: Option<Value> = row.try_get("reportRecurringInterval").ok().flatten();
-        let data_in_days: Option<i32> = row.try_get("reportDataInDays").ok().flatten();
-        let period_type: Option<String> = row.try_get("reportPeriodType").ok().flatten();
-        let tz_name: Option<String> = row.try_get("reportTimezone").ok().flatten();
-        let send_sub_notif: bool = row.try_get("sendSubNotif").unwrap_or(true);
-        let next_due = next_report_date(
-            first_report,
-            interval.as_ref(),
-            tz_name.as_deref(),
-            current_due,
-            now,
-        );
-
-        let updated = sqlx::query(
-            r#"UPDATE "StatusPage"
-               SET "sendNextReportBy" = $2,
-                   "updatedAt" = $1
-               WHERE "_id" = $3
-                 AND "sendNextReportBy" <= $1
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(now)
-        .bind(next_due)
-        .bind(page_id)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if updated.rows_affected() == 0 {
-            continue;
-        }
-        processed = processed.saturating_add(1);
-
-        if !send_sub_notif {
-            continue;
-        }
-
-        let pages = load_eligible_status_pages(
-            &deps.pool,
-            &base_url,
-            project_id,
-            &[page_id],
-            "isReportEnabled",
-        )
-        .await
-        .map_err(failed)?;
-        let Some(page) = pages.first() else {
-            continue;
-        };
-
-        let period = Arc::new(resolve_status_page_report_period(
-            period_type.as_deref(),
-            interval.as_ref(),
-            data_in_days,
-            tz_name.as_deref(),
-            now,
-        ));
-        let report_data = Arc::new(
-            build_status_page_report_data(&deps.pool, page, &period)
-                .await
-                .map_err(failed)?,
-        );
-
-        let custom_smtp_server = match (page.smtp_config_id, dispatcher.mail_service()) {
-            (Some(smtp_id), Some(mail)) => mail
-                .project_smtp_config_server(&smtp_id.to_string())
-                .await
-                .ok()
-                .flatten(),
-            _ => None,
-        };
-        let custom_tpl = if custom_smtp_server.is_some() {
-            load_custom_template(
-                &deps.pool,
-                project_id,
-                page_id,
-                "Subscriber Report",
-                "Email",
-            )
+    // What each email says, by its reader's language.
+    let mut words: HashMap<String, (Map<String, Value>, String)> = HashMap::new();
+    let mut after = None;
+    while !deadline.has_passed() {
+        let batch = query_subscribers_batch(deps, &report.page, after)
             .await
-        } else {
-            None
+            .map_err(failed)?;
+        for subscriber in batch.subscribers.iter().filter(|one| one.email.is_some()) {
+            let language = report.language_of(subscriber);
+            if !words.contains_key(language) {
+                words.insert(language.to_owned(), report.words(language));
+            }
+        }
+        let emails: Vec<(String, EmailEnvelope)> = batch
+            .subscribers
+            .into_iter()
+            .filter_map(|subscriber| {
+                let language = report.language_of(&subscriber);
+                let (mut values, subject) = words.get(language)?.clone();
+                let unsubscribe_url = format!(
+                    "{}/unsubscribe/{}-{}",
+                    report.page.url, subscriber.id, subscriber.unsubscribe_token
+                );
+                values.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
+                let language = language.to_owned();
+                let template = report.template.as_ref();
+                let envelope = report_email_envelope(template, values, subject, language);
+                Some((subscriber.email?, envelope))
+            })
+            .collect();
+        let about = NotificationAbout {
+            project_id: Some(report.page.project_id),
+            status_page_id: Some(page_id),
+            ..NotificationAbout::default()
         };
-
-        // What each email says, by its reader's language. The values of a page's own template,
-        // one text for all, are in the page's language (`getReportInLanguage`).
-        let is_own_template = custom_tpl.is_some();
-        let mut report_vars_by_lang: HashMap<String, (Map<String, Value>, String)> = HashMap::new();
-        let mut after_id: Option<Uuid> = None;
-
-        loop {
-            if deadline.has_passed() {
-                break;
-            }
-            let batch = query_subscribers_batch(deps, page, after_id)
-                .await
-                .map_err(failed)?;
-            let rows_fetched = batch.rows_fetched;
-            after_id = batch.last_id;
-            if rows_fetched == 0 {
-                break;
-            }
-
-            // Pre-build one report vars map per reader language appearing in this batch.
-            for sub in &batch.subscribers {
-                if sub.email.is_none() {
-                    continue;
-                }
-                let lang = sub
-                    .language
-                    .clone()
-                    .unwrap_or_else(|| page.default_language.clone());
-                report_vars_by_lang.entry(lang.clone()).or_insert_with(|| {
-                    report_email_words(page, &period, &report_data, &lang, is_own_template)
-                });
-            }
-
-            let lang_cache = Arc::new(report_vars_by_lang.clone());
-            let email_subs: Vec<LoadedSubscriber> = batch
-                .subscribers
-                .into_iter()
-                .filter(|s| s.email.is_some())
-                .collect();
-
-            stream::iter(email_subs)
-                .map(|sub| {
-                    let lang_cache = Arc::clone(&lang_cache);
-                    let period = Arc::clone(&period);
-                    let report_data = Arc::clone(&report_data);
-                    let custom_tpl = custom_tpl.clone();
-                    let custom_smtp_server = custom_smtp_server.clone();
-                    let dispatcher = dispatcher.clone();
-                    async move {
-                        if deadline.has_passed() {
-                            return;
-                        }
-                        let Some(ref to_email) = sub.email else {
-                            return;
-                        };
-                        let unsubscribe_url = format!(
-                            "{}/unsubscribe/{}-{}",
-                            page.url.trim_end_matches('/'),
-                            sub.id.to_string().to_ascii_lowercase(),
-                            sub.unsubscribe_token
-                        );
-                        let lang = sub
-                            .language
-                            .clone()
-                            .unwrap_or_else(|| page.default_language.clone());
-                        let (mut vars, default_subject) =
-                            lang_cache.get(&lang).cloned().unwrap_or_else(|| {
-                                report_email_words(
-                                    page,
-                                    &period,
-                                    &report_data,
-                                    &lang,
-                                    is_own_template,
-                                )
-                            });
-                        vars.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
-
-                        let envelope =
-                            report_email_envelope(custom_tpl.as_ref(), vars, default_subject, lang);
-                        let about = NotificationAbout {
-                            project_id: Some(project_id),
-                            status_page_id: Some(page_id),
-                            ..NotificationAbout::default()
-                        };
-                        let _ = dispatcher
-                            .send_email(to_email, envelope, &about, custom_smtp_server)
+        stream::iter(emails)
+            .map(|(address, envelope)| {
+                let (about, server) = (&about, server.cloned());
+                async move {
+                    if !deadline.has_passed() {
+                        dispatcher
+                            .send_email(&address, envelope, about, server)
                             .await;
                     }
-                })
-                .buffer_unordered(concurrency)
-                .collect::<Vec<()>>()
-                .await;
-
-            if rows_fetched < (SUBSCRIBER_BATCH_SIZE as usize) || after_id.is_none() {
-                break;
-            }
+                }
+            })
+            .buffer_unordered(concurrency)
+            .collect::<Vec<()>>()
+            .await;
+        let is_last = i64::try_from(batch.rows_fetched).unwrap_or(i64::MAX) < SUBSCRIBER_BATCH_SIZE;
+        after = batch.last_id;
+        if is_last || after.is_none() {
+            break;
         }
     }
+    Ok(true)
+}
 
-    Ok(processed)
+impl PreparedReport {
+    fn language_of<'a>(&'a self, subscriber: &'a LoadedSubscriber) -> &'a str {
+        let language = subscriber.language.as_deref();
+        language.unwrap_or(&self.page.default_language)
+    }
+
+    /// The report's values and OneUptime's own subject for a reader of `language`.
+    fn words(&self, language: &str) -> (Map<String, Value>, String) {
+        let is_own_template = self.template.is_some();
+        report_email_words(
+            &self.page,
+            &self.period,
+            &self.data,
+            language,
+            is_own_template,
+        )
+    }
 }
 
 /// A report's values and OneUptime's own subject, for a reader of `language`. The values of a
@@ -871,18 +897,18 @@ pub(super) fn report_email_words(
 /// when it has one - with its own subject, a Handlebars template like its body, else OneUptime's
 /// - or the built-in report, its words in `language`.
 pub(super) fn report_email_envelope(
-    custom_tpl: Option<&CustomTemplateRow>,
+    template: Option<&PageTemplate>,
     vars: Map<String, Value>,
     default_subject: String,
     language: String,
 ) -> EmailEnvelope {
-    match custom_tpl {
-        Some(tpl) => EmailEnvelope {
-            subject: tpl.email_subject.clone().unwrap_or(default_subject),
-            is_subject_literal: tpl.email_subject.is_none(),
+    match template {
+        Some(template) => EmailEnvelope {
+            subject: template.subject.clone().unwrap_or(default_subject),
+            is_subject_literal: template.subject.is_none(),
             template_type: None,
             vars,
-            body: Some(tpl.template_body.clone()),
+            body: Some(template.body.clone()),
             language: None,
         },
         None => EmailEnvelope {
@@ -909,8 +935,8 @@ pub const STATUS_PAGE_GONE_MESSAGE: &str =
     "This status page no longer exists. It may have been deleted.";
 
 /// Why a status page's test report goes to no one: the page sends nothing at all, so Node's
-/// `getStatusPagesToSendNotification` leaves it out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `getStatusPagesToSendNotification` leaves it out, or it cannot send.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TestReportRefusal {
     /// The page's project is blocked.
     ProjectBlocked,
@@ -918,15 +944,18 @@ pub enum TestReportRefusal {
     Archived,
     /// The page is deleted, or was never there.
     Gone,
+    /// The page's own mail server cannot be used, and why: the settings to repair.
+    MailServer(String),
 }
 
 impl TestReportRefusal {
     /// What the sender is told (`StatusPageService.sendEmailReport`).
-    pub const fn message(self) -> &'static str {
+    pub fn message(&self) -> &str {
         match self {
             Self::ProjectBlocked => STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
             Self::Archived => STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE,
             Self::Gone => STATUS_PAGE_GONE_MESSAGE,
+            Self::MailServer(problem) => problem,
         }
     }
 }
@@ -956,12 +985,14 @@ pub async fn build_test_status_page_report(
     page_id: Uuid,
     to_email: &str,
     now: DateTime<Utc>,
-) -> Result<Result<TestStatusPageReport, TestReportRefusal>, sqlx::Error> {
-    let pages = load_status_pages(pool, base_url, project_id, &[page_id], "").await?;
+) -> Result<Result<TestStatusPageReport, TestReportRefusal>, DbError> {
+    let ids = [page_id];
+    let pages = load_status_pages(pool, base_url, project_id, &ids, "isReportEnabled").await?;
     let Some(page) = pages.first() else {
-        return Ok(Err(test_report_refusal(pool, page_id).await?));
+        let refusal = test_report_refusal(pool, page_id).await;
+        return refusal.map(Err).map_err(database);
     };
-    let Some(settings) = sqlx::query(
+    let settings = sqlx::query(
         r#"SELECT "reportRecurringInterval", "reportDataInDays", "reportPeriodType",
                   "reportTimezone"
            FROM "StatusPage"
@@ -969,8 +1000,9 @@ pub async fn build_test_status_page_report(
     )
     .bind(page_id)
     .fetch_optional(pool)
-    .await?
-    else {
+    .await
+    .map_err(database)?;
+    let Some(settings) = settings else {
         return Ok(Err(TestReportRefusal::Gone));
     };
     let interval: Option<Value> = settings.try_get("reportRecurringInterval").ok().flatten();
@@ -984,27 +1016,24 @@ pub async fn build_test_status_page_report(
         tz_name.as_deref(),
         now,
     );
-    let report_data = build_status_page_report_data(pool, page, &period).await?;
+    let report_data = build_status_page_report_data(pool, page, &period)
+        .await
+        .map_err(database)?;
 
-    let custom_smtp_server = match page.smtp_config_id {
-        Some(smtp_id) => mail
-            .project_smtp_config_server(&smtp_id.to_string())
-            .await
-            .ok()
-            .flatten(),
-        None => None,
-    };
-    let custom_tpl = if custom_smtp_server.is_some() {
-        load_custom_template(pool, project_id, page_id, "Subscriber Report", "Email").await
-    } else {
-        None
+    let (mail_server, template) = report_mail_server_and_template(pool, Some(mail), page).await?;
+    let email_server = match mail_server {
+        PageMailServer::Installation => None,
+        PageMailServer::Own(server) => Some(*server),
+        PageMailServer::Unusable(problem) => {
+            return Ok(Err(TestReportRefusal::MailServer(problem)));
+        }
     };
 
     let language = page.default_language.clone();
     let (mut vars, subject) =
-        report_email_words(page, &period, &report_data, &language, custom_tpl.is_some());
+        report_email_words(page, &period, &report_data, &language, template.is_some());
     vars.insert("unsubscribeUrl".to_string(), json!(""));
-    let envelope = report_email_envelope(custom_tpl.as_ref(), vars, subject, language);
+    let envelope = report_email_envelope(template.as_ref(), vars, subject, language);
     Ok(Ok(TestStatusPageReport {
         email: OutgoingEmail {
             to_email: to_email.to_string(),
@@ -1012,7 +1041,7 @@ pub async fn build_test_status_page_report(
             ..OutgoingEmail::default()
         },
         options: EmailSendOptions {
-            email_server: custom_smtp_server,
+            email_server,
             project_id: Some(project_id.to_string()),
             about: EmailAbout {
                 status_page_id: Some(page_id.to_string()),

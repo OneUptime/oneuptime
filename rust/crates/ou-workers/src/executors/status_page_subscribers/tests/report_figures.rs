@@ -24,7 +24,7 @@ async fn figures(
         now,
     )
     .await?
-    .map_err(TestReportRefusal::message)?;
+    .map_err(|refusal| refusal.message().to_owned())?;
     let report = &report.email.envelope.vars["report"];
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
     let rows = report["rows"].as_array().ok_or("a report has rows")?;

@@ -42,6 +42,7 @@ pub mod rotation;
 pub mod run_history;
 pub mod scheduled_job_records;
 pub mod self_heartbeat;
+pub mod subscriber_webhook;
 #[cfg(test)]
 pub(crate) mod test_helpers;
 pub mod update_check;

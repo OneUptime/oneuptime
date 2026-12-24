@@ -498,6 +498,11 @@ mod tests {
             "#fff/**/;x:y",
             "#ef4444 !important",
             "{{color}}",
+            "aéaaa",
+            "#é12a1",
+            "#ффф",
+            "#éééééé",
+            "цвет",
         ] {
             assert_eq!(sanitize(refused), None, "{refused}");
         }

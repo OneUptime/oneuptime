@@ -16,9 +16,9 @@ use super::custom_fields::CustomFields;
 use super::database;
 use super::request::IncidentDraft;
 
-/// A severity or a state, and the colour the project gave it.
+/// A severity, and the colour the project gave it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Named {
+pub(super) struct Severity {
     pub(super) name: String,
     pub(super) color: String,
 }
@@ -39,10 +39,9 @@ pub(super) struct Incident {
     pub(super) title: String,
     /// In Markdown.
     pub(super) description: String,
-    /// Its number with the project's prefix; empty before it is declared.
-    pub(super) number: String,
-    pub(super) state: Named,
-    pub(super) severity: Named,
+    /// The name of its state, which only a note's email names.
+    pub(super) state: String,
+    pub(super) severity: Severity,
     /// The names of its labels, in their order.
     pub(super) labels: Vec<String>,
     pub(super) custom_fields: CustomFields,
@@ -62,14 +61,13 @@ impl Incident {
     ) -> Result<Self, DbError> {
         let severity = match draft.severity_id {
             Some(id) => severity(pool, project_id, id).await?,
-            None => Named::default(),
+            None => Severity::default(),
         };
         let labels = labels(pool, project_id, &draft.label_ids).await?;
         let stored = values_when_declared(service, project_id, props, draft).await?;
         Ok(Self {
             title: draft.title.clone(),
             description: remove_openstack_reach_from_description(Some(&draft.description)),
-            state: state_when_declared(pool, project_id).await?,
             severity,
             labels,
             custom_fields: CustomFields::read(pool, project_id, &stored).await?,
@@ -81,11 +79,8 @@ impl Incident {
     pub(super) async fn stored(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<Self, DbError> {
         let row = sqlx::query(
             r#"SELECT COALESCE(i."title", '') AS "title", i."description",
-                      COALESCE(NULLIF(TRIM(i."incidentNumberWithPrefix"), ''),
-                               i."incidentNumber"::text, '') AS "number",
                       i."customFields",
                       COALESCE(state."name", '') AS "state",
-                      COALESCE(state."color", '') AS "stateColor",
                       COALESCE(severity."name", '') AS "severity",
                       COALESCE(severity."color", '') AS "severityColor"
                FROM "Incident" i
@@ -121,12 +116,8 @@ impl Incident {
             id: Some(id),
             title: text("title")?,
             description: remove_openstack_reach_from_description(description.as_deref()),
-            number: text("number")?,
-            state: Named {
-                name: text("state")?,
-                color: text("stateColor")?,
-            },
-            severity: Named {
+            state: text("state")?,
+            severity: Severity {
                 name: text("severity")?,
                 color: text("severityColor")?,
             },
@@ -138,7 +129,7 @@ impl Incident {
     }
 }
 
-async fn severity(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<Named, DbError> {
+async fn severity(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<Severity, DbError> {
     let severity: Option<(String, String)> = sqlx::query_as(
         r#"SELECT COALESCE("name", ''), COALESCE("color", '') FROM "IncidentSeverity"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -151,23 +142,7 @@ async fn severity(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<Named, Db
     let (name, color) = severity.ok_or_else(|| {
         DbError::BadData("This incident severity was not found in this project.".to_owned())
     })?;
-    Ok(Named { name, color })
-}
-
-/// The state an incident of the project is in once it is declared.
-async fn state_when_declared(pool: &PgPool, project_id: Uuid) -> Result<Named, DbError> {
-    let state: Option<(String, String)> = sqlx::query_as(
-        r#"SELECT COALESCE("name", ''), COALESCE("color", '') FROM "IncidentState"
-           WHERE "projectId" = $1 AND "isCreatedState" AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, "_id" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(database)?;
-    let (name, color) = state.unwrap_or_default();
-    Ok(Named { name, color })
+    Ok(Severity { name, color })
 }
 
 async fn labels(pool: &PgPool, project_id: Uuid, ids: &[Uuid]) -> Result<Vec<String>, DbError> {

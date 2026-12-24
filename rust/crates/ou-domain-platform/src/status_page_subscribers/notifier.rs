@@ -6,13 +6,9 @@ use crate::state::{
     SubscriberNotifier, TeamUnsubscribeNotice,
 };
 use async_trait::async_trait;
-use axum::http::{header, HeaderMap, HeaderValue};
-use bytes::Bytes;
-use http::Method;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_i18n::dates::write_digits;
 use ou_i18n::ServerTranslator;
@@ -31,20 +27,19 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
-use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
+use ou_notifications::slack::{markdown_to_webhook_text, SlackClient};
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::telephony_config::write_sms_message;
 use ou_workers::executors::status_page_subscribers::{
     compile_email_body_template, compile_plain_template,
 };
+use ou_workers::subscriber_webhook::post_to_subscriber_webhook;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Map};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
-use std::net::IpAddr;
 use std::sync::Arc;
-use url::Url;
 use uuid::Uuid;
 
 // ============================================================================
@@ -67,6 +62,8 @@ pub struct LiveSubscriberNotifier {
     slack: SlackClient,
     /// What a Microsoft Teams channel's messages are posted with (`MicrosoftTeamsUtil`).
     teams: MicrosoftTeamsClient,
+    /// Which addresses the webhooks that the team added may have.
+    team_webhooks: SsrfPolicy,
 }
 
 /// The Slack client a subscriber's channel is posted to with: its incoming webhooks only.
@@ -183,6 +180,7 @@ impl LiveSubscriberNotifier {
             sms_dispatcher: None,
             slack: subscriber_slack_client(),
             teams: subscriber_teams_client(),
+            team_webhooks: webhook_ssrf_policy_from_process_env(),
         }
     }
 
@@ -229,6 +227,7 @@ impl LiveSubscriberNotifier {
                 sms_dispatcher: None,
                 slack: subscriber_slack_client(),
                 teams: subscriber_teams_client(),
+                team_webhooks: webhook_ssrf_policy_from_process_env(),
             };
         };
         let mut pg_config = PgServiceConfig::default();
@@ -300,6 +299,7 @@ impl LiveSubscriberNotifier {
             sms_dispatcher: Some(sms_dispatcher),
             slack: subscriber_slack_client(),
             teams: subscriber_teams_client(),
+            team_webhooks: webhook_ssrf_policy_from_process_env(),
         }
     }
 
@@ -349,7 +349,7 @@ impl LiveSubscriberNotifier {
                     return;
                 };
                 self.slack
-                    .send_incoming_webhook(url, &markdown_to_slack_mrkdwn(&markdown), None)
+                    .send_incoming_webhook(url, &markdown_to_webhook_text(&markdown), None)
                     .await
                     .map_err(|err| err.to_string())
             }
@@ -366,12 +366,13 @@ impl LiveSubscriberNotifier {
                 let Some(payload) = subscriber_webhook_payload(message) else {
                     return;
                 };
+                let visitors = SsrfPolicy::default();
                 let policy = if message.is_added_by_team {
-                    webhook_ssrf_policy_from_process_env()
+                    &self.team_webhooks
                 } else {
-                    SsrfPolicy::default()
+                    &visitors
                 };
-                post_subscriber_webhook(&policy, url, &payload).await
+                post_to_subscriber_webhook(policy, url, &payload).await
             }
         };
         if let Err(err) = outcome {
@@ -383,62 +384,6 @@ impl LiveSubscriberNotifier {
             );
         }
     }
-}
-
-/// Posts `payload` to a subscriber's webhook at `raw_url`, checked against `policy` before it
-/// is sent and sent to the addresses that check approved, following no redirect
-/// (`SafeWebhookRequest`).
-pub(super) async fn post_subscriber_webhook(
-    policy: &SsrfPolicy,
-    raw_url: &str,
-    payload: &Value,
-) -> Result<(), String> {
-    let parsed = Url::parse(raw_url).map_err(|err| err.to_string())?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("Webhook URL must use http or https.".to_string());
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "Webhook URL has no host.".to_string())?;
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    policy
-        .validate_hostname(bare)
-        .map_err(|err| err.to_string())?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let resolved: Vec<IpAddr> = if let Ok(ip) = bare.parse::<IpAddr>() {
-        vec![ip]
-    } else {
-        tokio::net::lookup_host((bare, port))
-            .await
-            .map_err(|err| err.to_string())?
-            .map(|addr| addr.ip())
-            .collect()
-    };
-    policy
-        .validate_url_and_ips(raw_url, &resolved)
-        .map_err(|err| err.to_string())?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    let retry = RetryConfig {
-        max_attempts: 1,
-        request_timeout: std::time::Duration::from_secs(10),
-        ..RetryConfig::default()
-    };
-    send_pinned_request(
-        policy,
-        &retry,
-        Method::POST,
-        raw_url,
-        resolved,
-        headers,
-        Some(Bytes::from(payload.to_string())),
-    )
-    .await
-    .map(|_| ())
-    .map_err(|err| err.to_string())
 }
 
 /// The default subject of a subscriber's own email of `kind` (`SubscriberEmailText`).
@@ -533,13 +478,15 @@ impl LiveSubscriberNotifier {
             Some(smtp_id) if !smtp_id.trim().is_empty() => {
                 match mail.project_smtp_config_server(smtp_id).await {
                     Ok(server) => server,
+                    // Not through OneUptime's own server: the reader does not know that sender.
                     Err(err) => {
-                        tracing::warn!(
+                        tracing::error!(
                             error = %err,
                             smtp_config_id = %smtp_id,
-                            "Status page custom SMTP configuration could not be loaded; falling back to server email"
+                            subscriber_id = %message.subscriber_id,
+                            "A status page subscriber's email was not sent: the page's own mail server cannot be used"
                         );
-                        None
+                        return;
                     }
                 }
             }
@@ -649,7 +596,82 @@ impl LiveSubscriberNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status_page_subscribers::tests::phone_message;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use futures::future::join_all;
     use ou_crypto::encrypt;
+    use ou_http_kit::ssrf::AllowlistEntry;
+    use parking_lot::Mutex;
+    use serde_json::Value;
+    use std::time::{Duration, Instant};
+
+    /// #17076: an endpoint that restarts while somebody signs up with it, or asks for the link
+    /// to its subscription, gets the message when it is back.
+    #[tokio::test]
+    async fn a_channel_that_is_away_for_five_seconds_is_told_of_its_subscription(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let begun = Instant::now();
+        let taken: Arc<Mutex<Vec<String>>> = Arc::default();
+        let endpoint = {
+            let taken = Arc::clone(&taken);
+            move |Json(body): Json<Value>| async move {
+                if begun.elapsed() < Duration::from_secs(5) {
+                    return StatusCode::SERVICE_UNAVAILABLE;
+                }
+                taken.lock().push(body.to_string());
+                StatusCode::OK
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/hook", listener.local_addr()?);
+        let app = Router::new().route("/hook", post(endpoint));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let notifier = LiveSubscriberNotifier {
+            mail_service: None,
+            sms_dispatcher: None,
+            slack: SlackClient::new("https://slack.com/api", false),
+            teams: subscriber_teams_client(),
+            team_webhooks: SsrfPolicy {
+                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_owned())],
+                ..SsrfPolicy::default()
+            },
+        };
+        let messages = [
+            ("webhook", SubscriberNotificationKind::Subscribed),
+            (
+                "webhook",
+                SubscriberNotificationKind::ManageSubscriptionLink,
+            ),
+            ("slack", SubscriberNotificationKind::Subscribed),
+            ("slack", SubscriberNotificationKind::ManageSubscriptionLink),
+        ];
+        join_all(messages.map(|(channel, kind)| {
+            notifier.deliver(SubscriberNotificationMessage {
+                channel: channel.to_owned(),
+                destination: url.clone(),
+                is_added_by_team: true,
+                ..phone_message(kind, "Acme", None)
+            })
+        }))
+        .await;
+        server.abort();
+
+        let taken = taken.lock().clone();
+        assert_eq!(taken.len(), messages.len(), "{taken:?}");
+        for said in [
+            "\"eventType\":\"SubscriberSubscribed\"",
+            "\"eventType\":\"SubscriberManageSubscription\"",
+            "New Subscription to Acme",
+            "You have selected to manage your subscription",
+        ] {
+            let is_said = taken.iter().any(|body| body.contains(said));
+            assert!(is_said, "{said}: {taken:?}");
+        }
+        Ok(())
+    }
 
     /// Regression test for Part of `#16627` (`R3-T9-01`): `LiveSubscriberNotifier::from_env`
     /// must construct `PgService` with the real `ENCRYPTION_SECRET` + `ENCRYPTION_SECRET_PREVIOUS`

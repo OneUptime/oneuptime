@@ -14,10 +14,13 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use ou_i18n::ServerTranslator;
-use ou_markdown::email::render_email_markdown;
-use ou_markdown::escape::safe_html_escape;
+use ou_markdown::escape::{
+    escape_markdown_value, safe_html_escape, FeedMarkdown, MarkdownArg, MarkdownText,
+};
+use ou_notifications::subscriber_messages::{MessageValue, TemplateValues};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use crate::node_dates::dates_in_timezones_in_language;
@@ -43,13 +46,6 @@ pub(crate) struct IncidentCustomField {
 /// An incident's custom fields, in the order its project lists them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct IncidentCustomFields(pub(crate) Vec<IncidentCustomField>);
-
-/// The fields for a page's own templates, by what each is placed by: as plain text, and as HTML.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct CustomFieldTemplateValues {
-    pub(crate) plain_by_key: Map<String, Value>,
-    pub(crate) html_by_key: Map<String, Value>,
-}
 
 impl IncidentCustomFields {
     /// The incident's fields: each of its project's, and what it holds (`stored`, its
@@ -117,50 +113,101 @@ impl IncidentCustomFields {
     pub(crate) fn email_rows(&self, timezones: &[String]) -> Vec<Value> {
         self.included(timezones)
             .into_iter()
-            .map(|(field, written)| match written.html {
-                Some(html) => json!({ "title": field.name, "renderedHtml": html }),
-                None => json!({ "title": field.name, "plainText": written.plain }),
+            .map(|(field, WrittenValue { value, is_rich })| {
+                if is_rich {
+                    json!({ "title": field.name, "renderedHtml": value.html })
+                } else {
+                    json!({ "title": field.name, "plainText": value.text })
+                }
             })
             .collect()
     }
 
     /// The lines of OneUptime's own Slack and Teams messages, in Markdown
-    /// (`customFieldsMarkdownLines`): a text of several lines starts on a line of its own.
-    pub(crate) fn markdown_lines(&self, timezones: &[String]) -> Vec<String> {
+    /// (`customFieldsMarkdownLines`): a text of several lines starts on a line of its own. What
+    /// is no Markdown reads as it was typed.
+    pub(crate) fn markdown_lines(&self, timezones: &[String]) -> Vec<MarkdownText> {
         self.included(timezones)
             .into_iter()
-            .map(|(field, written)| {
-                let is_block = matches!(field.field_type.as_deref(), Some("Markdown" | "LongText"));
-                let gap = if is_block { "\n" } else { " " };
-                format!("**{}:**{gap}{}", field.name, written.plain)
+            .map(|(field, WrittenValue { value, .. })| {
+                match field.field_type.as_deref().unwrap_or_default() {
+                    "Markdown" => named(
+                        &field.name,
+                        ":**\n",
+                        &FeedMarkdown::as_markdown(&value.markdown),
+                    ),
+                    "LongText" => {
+                        let text = value.text.replace("\r\n", "\n");
+                        let lines: Vec<MarkdownArg<'_>> =
+                            text.split(['\r', '\n']).map(MarkdownArg::from).collect();
+                        named(&field.name, ":**\n", &FeedMarkdown::join(&lines, "\n"))
+                    }
+                    _ => {
+                        let line = ["**", ":** ", ""];
+                        FeedMarkdown::template(&line, &[(&field.name).into(), (&value.text).into()])
+                    }
+                }
             })
             .collect()
     }
 
-    /// Every field for a page's own templates, its words and dates in `translator`'s language;
-    /// empty for one that holds no value. A field the project has takes the place of what is
-    /// stored under its name alone.
-    pub(crate) fn template_values(
+    /// The values that went out, for the record's feed (`getSentCustomFieldsMarkdown`): of the
+    /// fields OneUptime's own messages carry when one was sent, and of those the templates that
+    /// were sent place, `placed`. Empty when no message said any.
+    pub(crate) fn sent_markdown(
         &self,
+        is_own_message_sent: bool,
+        placed: &BTreeSet<String>,
+    ) -> MarkdownText {
+        let utc = ["UTC".to_owned()];
+        let english = ServerTranslator::for_reader(Some("en"));
+        let mut lines = Vec::new();
+        let mut blocks = Vec::new();
+        for field in &self.0 {
+            let key = field.variable_key.as_ref();
+            let is_sent = (is_own_message_sent && field.is_included)
+                || key.is_some_and(|key| placed.contains(key));
+            let Some(written) = field.written(&utc, &english).filter(|_| is_sent) else {
+                continue;
+            };
+            if field.field_type.as_deref() == Some("Markdown") {
+                let text = FeedMarkdown::as_markdown(&written.value.markdown);
+                blocks.push(named(&field.name, ":**\n\n", &text));
+            } else {
+                let line = ["**", ":** ", ""];
+                let values = [field.name.as_str().into(), (&written.value.text).into()];
+                lines.push(FeedMarkdown::template(&line, &values));
+            }
+        }
+        if lines.is_empty() && blocks.is_empty() {
+            return FeedMarkdown::as_markdown("");
+        }
+        let mut parts = vec![FeedMarkdown::as_markdown("**Custom fields sent:**")];
+        if !lines.is_empty() {
+            let lines: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::from).collect();
+            parts.push(FeedMarkdown::bullet_list(&lines, None));
+        }
+        parts.extend(blocks);
+        let parts: Vec<MarkdownArg<'_>> = parts.iter().map(MarkdownArg::from).collect();
+        FeedMarkdown::join(&parts, "\n\n")
+    }
+
+    /// Sets every field in the values of a page's own templates, its words and dates in
+    /// `translator`'s language; empty for one that holds no value. A field the project has takes
+    /// the place of what is stored under its name alone.
+    pub(crate) fn set_in(
+        &self,
+        values: &mut TemplateValues,
         timezones: &[String],
         translator: &ServerTranslator,
-    ) -> CustomFieldTemplateValues {
-        let mut values = CustomFieldTemplateValues::default();
+    ) {
         for field in &self.0 {
             let key = field.variable_key.as_ref().unwrap_or(&field.name);
-            if key.is_empty() {
-                continue;
+            if !key.is_empty() {
+                let written = field.written(timezones, translator).unwrap_or_default();
+                values.set_custom_field(key, written.value);
             }
-            let written = field.written(timezones, translator).unwrap_or_default();
-            let html = written
-                .html
-                .unwrap_or_else(|| safe_html_escape(&written.plain));
-            values
-                .plain_by_key
-                .insert(key.clone(), json!(written.plain));
-            values.html_by_key.insert(key.clone(), json!(html));
         }
-        values
     }
 
     /// The included fields for a subscriber's webhook, by Template Variable
@@ -183,12 +230,33 @@ impl IncidentCustomFields {
     }
 }
 
-/// A field's value in words: as plain text, and as HTML where that is more than the text
-/// escaped (`FormattedCustomFieldValue`).
+/// "**name:** value": the field's name, which is plain text, before its value in Markdown.
+fn named(name: &str, gap: &str, value: &MarkdownText) -> MarkdownText {
+    FeedMarkdown::template(&["**", gap, ""], &[name.into(), value.into()])
+}
+
+/// A field's value in words (`FormattedCustomFieldValue`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct WrittenValue {
-    plain: String,
-    html: Option<String>,
+    value: MessageValue,
+    /// Its HTML is more than its text escaped.
+    is_rich: bool,
+}
+
+impl WrittenValue {
+    fn plain(text: &str) -> Self {
+        Self {
+            value: MessageValue::of_words(text),
+            is_rich: false,
+        }
+    }
+
+    fn rich(value: MessageValue) -> Self {
+        Self {
+            value,
+            is_rich: true,
+        }
+    }
 }
 
 impl IncidentCustomField {
@@ -198,36 +266,28 @@ impl IncidentCustomField {
         let value = self.value.as_ref().filter(|value| !is_empty(value))?;
         let plain = text(value);
         Some(match self.field_type.as_deref().unwrap_or_default() {
-            "Markdown" => WrittenValue {
-                html: Some(render_email_markdown(&plain)),
-                plain,
-            },
+            "Markdown" => WrittenValue::rich(MessageValue::of_markdown(&plain)),
             "LongText" => {
                 let escaped = safe_html_escape(&plain).replace("\r\n", "\n");
-                WrittenValue {
-                    html: Some(escaped.replace(['\r', '\n'], "<br/>")),
-                    plain,
-                }
+                WrittenValue::rich(MessageValue {
+                    html: escaped.replace(['\r', '\n'], "<br/>"),
+                    markdown: escape_markdown_value(&plain, true),
+                    text: plain,
+                })
             }
-            "Boolean" => WrittenValue {
-                plain: yes_or_no(value).map_or(plain, |answer| translator.translate_text(answer)),
-                html: None,
+            "Boolean" => match yes_or_no(value) {
+                Some(answer) => WrittenValue::plain(&translator.translate_text(answer)),
+                None => WrittenValue::plain(&plain),
             },
-            "Date" => WrittenValue {
-                plain: calendar_date(value),
-                html: None,
-            },
+            "Date" => WrittenValue::plain(&calendar_date(value)),
             "DateTime" => match instant(value) {
                 Some(at) => {
                     let dates = dates_on_page(at, timezones, translator.language());
-                    WrittenValue {
-                        plain: dates.join(", "),
-                        html: Some(dates_in_html(&dates)),
-                    }
+                    WrittenValue::rich(in_lines(&dates))
                 }
-                None => WrittenValue { plain, html: None },
+                None => WrittenValue::plain(&plain),
             },
-            _ => WrittenValue { plain, html: None },
+            _ => WrittenValue::plain(&plain),
         })
     }
 }
@@ -244,13 +304,14 @@ pub(crate) fn dates_on_page(
     dates_in_timezones_in_language(at, &zones, true, language)
 }
 
-/// A date's lines in an email's HTML, one under the other.
-pub(crate) fn dates_in_html(dates: &[String]) -> String {
-    dates
-        .iter()
-        .map(|date| safe_html_escape(date))
-        .collect::<Vec<_>>()
-        .join("<br/>")
+/// A date in several time zones: one under the other in an email's HTML, else one after the
+/// other.
+pub(crate) fn in_lines(dates: &[String]) -> MessageValue {
+    let lines: Vec<String> = dates.iter().map(|date| safe_html_escape(date)).collect();
+    MessageValue {
+        html: lines.join("<br/>"),
+        ..MessageValue::of_words(&dates.join(", "))
+    }
 }
 
 /// Whether a field holds nothing: `false` and `0` are answers (`isCustomFieldValueEmpty`).
@@ -449,7 +510,18 @@ mod tests {
             ),
             field("Cause", Some("cause"), "Text", None),
             // The project has no Template Variable for this one.
-            field("Region", None, "Text", Some(json!("eu-west-1"))),
+            field(
+                "Region",
+                None,
+                "Text",
+                Some(json!("[eu](https://a.example)")),
+            ),
+            field(
+                "Root <cause>",
+                Some("rootCause"),
+                "Markdown",
+                Some(json!("**Disk** full")),
+            ),
         ];
         fields.push(IncidentCustomField {
             is_included: false,
@@ -466,36 +538,57 @@ mod tests {
                 json!({ "title": "Found on", "plainText": "2026-12-19" }),
                 json!({ "title": "Data at risk", "plainText": "No" }),
                 json!({ "title": "Impact", "renderedHtml": "Checkout &lt;EU&gt;<br/>and search" }),
-                json!({ "title": "Region", "plainText": "eu-west-1" }),
+                json!({ "title": "Region", "plainText": "[eu](https://a.example)" }),
+                json!({ "title": "Root <cause>", "renderedHtml": "<p><strong>Disk</strong> full</p>\n" }),
             ]
         );
+        let lines = fields.markdown_lines(&zones);
+        let lines: Vec<&str> = lines.iter().map(MarkdownText::as_str).collect();
         assert_eq!(
-            fields.markdown_lines(&zones),
+            lines,
             [
                 "**Next update:** Dec 20, 2026, 11:00 AM JST, Dec 20, 2026, 2:00 AM UTC",
                 "**Found on:** 2026-12-19",
                 "**Data at risk:** No",
-                "**Impact:**\nCheckout <EU>\r\nand search",
-                "**Region:** eu-west-1",
+                "**Impact:**\nCheckout \\<EU>\nand search",
+                r"**Region:** \[eu\](https://a.example)",
+                "**Root \\<cause>:**\n**Disk** full",
             ]
         );
 
         // A page's own template, in German: every field, and nothing for one with no value.
         let german = ServerTranslator::for_reader(Some("de"));
-        let values = fields.template_values(&zones, &german);
-        let plain = |key: &str| values.plain_by_key.get(key).and_then(Value::as_str);
-        assert_eq!(
-            plain("nextUpdate"),
-            Some("20. Dez. 2026, 11:00 AM JST, 20. Dez. 2026, 2:00 AM UTC")
-        );
-        assert_eq!(
-            values.html_by_key["nextUpdate"],
-            "20. Dez. 2026, 11:00 AM JST<br/>20. Dez. 2026, 2:00 AM UTC"
-        );
-        assert_eq!(plain("dataAtRisk"), Some("Nein"));
-        assert_eq!(plain("cause"), Some(""));
-        assert_eq!(plain("ticket"), Some("4711"));
-        assert_eq!(plain("Region"), Some("eu-west-1"));
+        let mut values = TemplateValues::default();
+        fields.set_in(&mut values, &zones, &german);
+        let next = "20. Dez. 2026, 11:00 AM JST, 20. Dez. 2026, 2:00 AM UTC";
+        for (key, plain, html, markdown) in [
+            (
+                "nextUpdate",
+                next,
+                "20. Dez. 2026, 11:00 AM JST<br/>20. Dez. 2026, 2:00 AM UTC",
+                next,
+            ),
+            ("dataAtRisk", "Nein", "Nein", "Nein"),
+            ("cause", "", "", ""),
+            ("ticket", "4711", "4711", "4711"),
+            (
+                "Region",
+                "[eu](https://a.example)",
+                "[eu](https://a.example)",
+                r"\[eu\](https://a.example)",
+            ),
+            (
+                "rootCause",
+                "Disk full",
+                "<p><strong>Disk</strong> full</p>\n",
+                "**Disk** full",
+            ),
+        ] {
+            let template = format!("{{{{incident.customFields.{key}}}}}");
+            assert_eq!(values.in_text(&template, ""), plain, "{key}");
+            assert_eq!(values.in_email(&template, ""), html, "{key}");
+            assert_eq!(values.in_chat(&template, ""), markdown, "{key}");
+        }
 
         // A webhook: the included ones by Template Variable, with their values as stored.
         let webhook = Value::Object(fields.webhook_fields());
@@ -511,7 +604,23 @@ mod tests {
             webhook["cause"],
             json!({ "name": "Cause", "type": "Text", "value": null })
         );
-        assert_eq!(webhook.as_object().map(Map::len), Some(5));
+        assert_eq!(webhook.as_object().map(Map::len), Some(6));
+
+        // What went out, for the feed: the included ones, those a template placed, or neither.
+        let sent = |is_own: bool, placed: &[&str]| {
+            let placed = placed.iter().map(|key| (*key).to_owned()).collect();
+            fields.sent_markdown(is_own, &placed).into_string()
+        };
+        assert_eq!(sent(false, &["cause"]), "");
+        assert_eq!(
+            sent(false, &["ticket", "nextUpdate"]),
+            "**Custom fields sent:**\n\n- **Next update:** Dec 20, 2026, 2:00 AM UTC\n- **Ticket:** 4711"
+        );
+        let own = sent(true, &[]);
+        assert!(!own.contains("4711"), "{own}");
+        assert!(own.contains("- **Data at risk:** No\n"), "{own}");
+        let rich = "\n\n**Root \\<cause>:**\n\n**Disk** full";
+        assert!(own.ends_with(rich), "{own}");
     }
 
     #[tokio::test]
