@@ -25,6 +25,7 @@ mod server;
 mod twilio_variables;
 
 pub use server::{SentThrough, ServerTelegramConfig, ServerTelephonyConfig, ServerWhatsAppConfig};
+pub use twilio_variables::server_twilio_environment_answer;
 
 // ============================================================================
 // 1. High-Risk Country Dialing Codes (#14454 Finding 5)
