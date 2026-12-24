@@ -106,6 +106,25 @@ async fn write_status(
     Ok(())
 }
 
+/// Writes when these incidents were no longer open: their first state and its end, which the
+/// server's own hooks write.
+async fn write_end_of(project: &Project, incidents: &[Uuid], at: DateTime<Utc>) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "IncidentStateTimeline"
+               ("version", "projectId", "incidentId", "incidentStateId", "startsAt", "endsAt")
+           SELECT 1, incident."projectId", incident."_id", state."_id", incident."createdAt", $2
+           FROM "Incident" incident
+           JOIN "IncidentState" state ON state."projectId" = incident."projectId"
+                                     AND state."isCreatedState" = true
+           WHERE incident."_id" = ANY($1)"#,
+    )
+    .bind(incidents)
+    .bind(at)
+    .execute(&project.pool)
+    .await?;
+    Ok(())
+}
+
 async fn depends_on(project: &Project, monitor: Uuid, parent: Uuid) -> TestResult {
     sqlx::query(
         r#"INSERT INTO "MonitorDependency" ("monitorId", "dependsOnMonitorId") VALUES ($1, $2)"#,
@@ -197,6 +216,43 @@ async fn a_worker_waits_for_the_rabbitmq_of_its_own_region() -> TestResult {
     let (machines, left_out) = judge_workers(&project, workers, late).await?;
     assert_eq!(machines, ["compute-1"]);
     assert_eq!(left_out.len(), 0, "{left_out:?}");
+    Ok(())
+}
+
+/// The workers of a region whose RabbitMQ is back have their few minutes also while the one of
+/// another region is still down: each paged for what was over (#18690).
+#[tokio::test]
+async fn a_worker_has_its_minutes_while_the_rabbitmq_of_another_region_is_down() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let rabbitmq = monitor_of(&project, "openstack-rabbitmq-down").await?;
+    let workers = monitor_of(&project, "openstack-compute-service-down").await?;
+    depends_on(&project, workers, rabbitmq).await?;
+
+    let down = project.now;
+    send(&project, down, [(false, false), (false, false)]).await?;
+    let judged = project.judge(rabbitmq, down).await?;
+    assert_eq!(judged.incidents_opened.len(), 2);
+    let status = judged.status_changed_to.as_deref();
+    write_status(&project, rabbitmq, status, down).await?;
+    let (machines, left_out) = judge_workers(&project, workers, down).await?;
+    assert_eq!((machines.len(), left_out.len()), (0, 2), "{left_out:?}");
+
+    let back = down + ChronoDuration::minutes(9);
+    send(&project, back, [(true, false), (false, false)]).await?;
+    let judged = project.judge(rabbitmq, back).await?;
+    assert_eq!(judged.incidents_resolved.len(), 1);
+    write_end_of(&project, &judged.incidents_resolved, back).await?;
+    let (machines, left_out) = judge_workers(&project, workers, back).await?;
+    assert_eq!((machines.len(), left_out.len()), (0, 2), "{machines:?}");
+
+    // Still down after that: something else is wrong with it.
+    let late = down + ChronoDuration::minutes(25);
+    send(&project, late, [(true, false), (false, false)]).await?;
+    let (machines, left_out) = judge_workers(&project, workers, late).await?;
+    assert_eq!(machines, ["compute-1"]);
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
     Ok(())
 }
 
