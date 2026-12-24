@@ -32,6 +32,7 @@ mod hooks_and_backends;
 mod http;
 mod identity;
 mod incoming_emails;
+mod iot_devices;
 mod keys;
 mod kubernetes_ai_agent;
 mod licensing;

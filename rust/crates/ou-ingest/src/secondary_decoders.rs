@@ -831,6 +831,8 @@ fn read_mqtt_custom_attributes(obj: &Map<String, Value>) -> Vec<KeyValue> {
 /// - Supports all 3 topic forms (`.../telemetry`, `.../metrics/<name>`, `.../status`)
 ///   plus legacy `oneuptime/<fleet>/<device>/<metricName>`, custom `attributes`,
 ///   `timestamp`, numeric/boolean/string-numeric values.
+/// - Readings also say that their device is up (`iot_device_up`), at their time and with their
+///   attributes, unless they say themselves whether it is.
 pub fn mqtt_payload_to_otlp_metrics(
     topic: &str,
     payload: &[u8],
@@ -924,6 +926,14 @@ pub fn mqtt_payload_to_otlp_metrics(
 
     if points.is_empty() {
         return OtlpMetricsRequest::default();
+    }
+    // A device that sends a reading is up. One that said it was online when it connected, and
+    // sends readings since, would otherwise be missed as silent. What it says itself goes first.
+    let says_itself = points
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(MQTT_DEVICE_UP_METRIC));
+    if !says_itself && !device_id.is_empty() {
+        points.push((MQTT_DEVICE_UP_METRIC.to_string(), 1.0));
     }
 
     let mut point_attrs = base_attrs;
