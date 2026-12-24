@@ -745,6 +745,10 @@ pub struct OpenPullRequestRequest {
     /// What that verification says, in a sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_verification_summary: Option<String>,
+    /// Whether a test reproduced the problem before the fix, and how that is known
+    /// (`FixReproductionEvidence`), for the server to keep with the pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reproduction_evidence: Option<Value>,
     /// The files the change touches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_files: Vec<String>,
@@ -784,6 +788,10 @@ pub struct RecordPullRequestRequest {
     /// What that verification says, in a sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_verification_summary: Option<String>,
+    /// Whether a test reproduced the problem before the fix, and how that is known
+    /// (`FixReproductionEvidence`), for the server to keep with the pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reproduction_evidence: Option<Value>,
 }
 
 // ============================================================================
@@ -952,7 +960,17 @@ pub struct TaskHandlerSpec {
     pub guidance: &'static str,
 }
 
+/// Why a regression test's change is not built and tested.
+const REGRESSION_TEST_NOT_VERIFIED: &str = "Not verified — this pull request adds a regression test that is EXPECTED to fail until the underlying bug is fixed. A red test run here is the intended result, not a broken fix.";
+
 impl TaskHandlerSpec {
+    /// Why the change is neither built, tested nor repaired, when that is so: a regression
+    /// test is meant to fail until the bug is fixed.
+    pub fn verification_skipped(&self) -> Option<&'static str> {
+        (self.task_type == CodeFixTaskType::WriteRegressionTest)
+            .then_some(REGRESSION_TEST_NOT_VERIFIED)
+    }
+
     /// Builds the system/task prompt for `InHouseCodeAgent`.
     pub fn build_prompt(&self, ctx: &CodeFixTaskContext) -> String {
         let mut prompt = format!(
@@ -960,9 +978,10 @@ impl TaskHandlerSpec {
             self.label, ctx.task_id, self.guidance
         );
         if self.supports_reproduction {
-            prompt.push_str(
-                "Protocol: Follow Red-to-Green reproduction verification — write or run a failing test first (Red), implement the fix, then re-run to confirm Green without weakening assertions.\n",
-            );
+            prompt.push_str(&format!(
+                "\n{}\n",
+                reproduction_instructions(self.task_type, ctx.subject_is_private)
+            ));
         }
         if let Some(question) = self.production_question {
             prompt.push_str(&format!("\n{}\n\n", question.instructions()));

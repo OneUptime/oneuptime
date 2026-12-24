@@ -1,5 +1,6 @@
 //! Server-mediated `InHouseCodeAgent` and `WorkspaceToolRuntime`.
 
+mod after_change;
 mod workspace_tools;
 
 pub(in crate::code_agent) use workspace_tools::io_error;
@@ -7,6 +8,7 @@ pub(crate) use workspace_tools::walk_files_in_workspace;
 pub use workspace_tools::{describe_command_timeout, WorkspaceToolRuntime};
 
 use super::*;
+use crate::code_agent::repository_profile::repository_profile;
 use crate::code_agent_context::{
     compact, describe as describe_compaction, measure_context_chars, shrink_context_size,
     ContextSize, ContextState,
@@ -28,7 +30,7 @@ use crate::runner_git::WorkingCopy;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::future::Future;
@@ -299,10 +301,10 @@ pub struct CodeAgentRunOutcome {
     pub loop_stop_reason: Option<String>,
     /// Question posed if `ask_question` terminated the run.
     pub asked_question: Option<String>,
-    /// Final Red-to-Green reproduction status.
-    pub reproduction_status: FixReproductionStatus,
-    /// Any test-weakening findings detected.
-    pub test_weakening_findings: Vec<TestWeakeningFinding>,
+    /// Whether a test reproduced the problem before the fix; none where nothing was to be
+    /// reproduced.
+    #[serde(skip)]
+    pub reproduction: Option<Reproduction>,
     /// Optional build verification report.
     pub build_verification: Option<BuildVerificationReport>,
     /// Optional PR URL opened via server-mediated `open-pull-request`.
@@ -777,6 +779,14 @@ impl InHouseCodeAgent {
         copy: &WorkingCopy,
         original_prompt: &str,
     ) -> VerificationOutcome {
+        if let Some(reason) = self
+            .registry
+            .get(ctx.task_type)
+            .and_then(TaskHandlerSpec::verification_skipped)
+        {
+            self.log_info(reason);
+            return VerificationOutcome::skipped(reason);
+        }
         let commands = verification_commands(ctx);
         if !self.can_run_commands() {
             self.log_info(NO_COMMANDS_RUNNER_VERIFICATION_LOG);
@@ -1118,6 +1128,27 @@ impl InHouseCodeAgent {
         }
     }
 
+    /// Logs that a test failed on the base code, or passes with the fix, when it did not
+    /// `before`.
+    fn log_reproduction_phase(
+        &self,
+        before: ReproductionPhaseState,
+        repro: &ReproductionStateMachine,
+    ) {
+        let now = repro.phase();
+        let test = repro.test_file().unwrap_or("reproduction test");
+        match now {
+            _ if now == before => {}
+            ReproductionPhaseState::RedConfirmed if before == ReproductionPhaseState::Initial => {
+                self.log_info(&format!("Reproduction phase confirmed Red with {test}."));
+            }
+            ReproductionPhaseState::GreenConfirmed => {
+                self.log_info(&format!("Reproduction phase confirmed Green with {test}."));
+            }
+            _ => {}
+        }
+    }
+
     /// Runs one tool call: here, in the workspace, or - a production telemetry tool the run was
     /// offered - on the server. No other name is a tool.
     async fn run_tool_call(
@@ -1137,6 +1168,7 @@ impl InHouseCodeAgent {
             return error("run_command is not available on this Runner. Make the change with the file tools (read_file, edit_file, write_file, search_files and the others); the repository's own CI and the reviewer build and test it after the pull request opens.".to_string());
         }
         if WORKSPACE_TOOL_NAMES.contains(&call.name.as_str()) {
+            let before = repro.phase();
             let work = tools_rt.execute_tool(
                 &call.name,
                 &call.arguments,
@@ -1149,6 +1181,7 @@ impl InHouseCodeAgent {
             } else {
                 work.await
             };
+            self.log_reproduction_phase(before, repro);
             return ToolRun {
                 output,
                 is_error,
@@ -1255,17 +1288,15 @@ impl InHouseCodeAgent {
         let mut tools_rt =
             WorkspaceToolRuntime::new(copy.clone(), self.sandbox.clone(), self.redactor.clone())?;
         let instructions = read_repository_instructions(&tools_rt.guard);
+        let profile = repository_profile(copy, &tools_rt.guard).await;
         let mut detector = AgentLoopDetector::new();
         let mut fit = ConversationFit::default();
 
         let can_run_cmds = self.can_run_commands();
-        let repro_enabled = handler.supports_reproduction && can_run_cmds;
-        let skip_reason = if handler.supports_reproduction && !can_run_cmds {
-            Some("Command execution unavailable on un-sandboxed Global Runner.".to_string())
-        } else {
-            None
-        };
-        let mut repro = ReproductionStateMachine::new(repro_enabled, skip_reason);
+        // A repair's session is not followed: the test is run again after it.
+        let mut repro = ReproductionStateMachine::new(
+            handler.supports_reproduction && can_run_cmds && !session.is_repair,
+        );
 
         self.start_clock();
         let production = self
@@ -1283,7 +1314,8 @@ impl InHouseCodeAgent {
         let system_prompt = build_system_prompt(&SystemPromptOptions {
             task_prompt: &task_prompt,
             instructions: instructions.as_ref(),
-            checks_change: !handler.posts_github_review,
+            profile: profile.as_deref(),
+            checks_change: !handler.posts_github_review && handler.verification_skipped().is_none(),
             can_run_commands: can_run_cmds,
             production: production.as_ref(),
             allow_questions: handler.allows_ask_question,
@@ -1431,7 +1463,18 @@ impl InHouseCodeAgent {
             }
         }
 
-        let (repro_status, weakening_findings, _) = repro.finalize();
+        let reproduction = repro.finish(&tools_rt.guard, &final_summary);
+        if let Some(Reproduction { evidence, .. }) = &reproduction {
+            let reason = evidence
+                .reason
+                .as_deref()
+                .map(|reason| format!(" ({reason})"))
+                .unwrap_or_default();
+            self.log_info(&format!(
+                "Reproduction verification: {}{reason}",
+                evidence.status.as_str()
+            ));
+        }
 
         // The change is built and tested before it is pushed, by the caller
         // (`verify_with_repairs`), whose result decides what the pull request says.
@@ -1473,8 +1516,7 @@ impl InHouseCodeAgent {
             stopped_by_loop_detector: stopped_by_loop,
             loop_stop_reason: detector.stop_reason().map(ToOwned::to_owned),
             asked_question,
-            reproduction_status: repro_status,
-            test_weakening_findings: weakening_findings,
+            reproduction,
             build_verification,
             pull_request_url,
             changed_files,

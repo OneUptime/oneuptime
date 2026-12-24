@@ -211,6 +211,11 @@ const LISTED: &[(&str, usize, &str)] = &[
         "what the code agent searches a repository for, in the words its tool documents",
     ),
     (
+        "rust/crates/ou-runbook/src/code_agent/reproduction/weakening.rs",
+        1,
+        "the file's own patterns",
+    ),
+    (
         "rust/crates/ou-runbook/src/governance.rs",
         3,
         "the file's own patterns",

@@ -23,7 +23,7 @@ async fn runtime(dir: &Path) -> Result<WorkspaceToolRuntime, CodeAgentError> {
 }
 
 async fn run_command(runtime: &mut WorkspaceToolRuntime, command: &str) -> (String, bool) {
-    let mut repro = ReproductionStateMachine::new(false, None);
+    let mut repro = ReproductionStateMachine::new(false);
     runtime
         .execute_tool(
             "run_command",

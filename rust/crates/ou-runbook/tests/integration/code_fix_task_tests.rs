@@ -32,7 +32,7 @@ pub(super) const TASK_ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 pub(super) const REPO_A: &str = "6f1e9a3c-0b7e-4c51-9a55-3f0d2a8b4c11";
 const REPO_B: &str = "9b2d4e6f-1a3c-4e5f-8a7b-2c4d6e8f0a12";
 
-fn git(cwd: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
     let out = Command::new("git").current_dir(cwd).args(args).output()?;
     if !out.status.success() {
         return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
