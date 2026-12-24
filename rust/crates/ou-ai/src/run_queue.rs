@@ -237,7 +237,7 @@ const QUEUED_RUN_TYPES: [&str; 4] = [
     "SecurityCaseResponse",
 ];
 
-/// Sends a queued run to the workers (`sendToWorkers`): one whose job is still waiting is not
+/// Sends a new run to the workers (`sendToWorkers`): one whose job is still waiting is not
 /// sent twice, and a run is claimed by one worker however often it is sent.
 /// Enqueues an `AIInvestigation` job for an already-created `AIRun` row.
 pub async fn send_to_workers(
@@ -246,10 +246,26 @@ pub async fn send_to_workers(
     project_id: Uuid,
     run_type: &str,
 ) -> Result<(), String> {
+    send_after_claims(pool, run_id, project_id, run_type, 0).await
+}
+
+/// The same for a queued run that was claimed `claims` times before. The job of the last claim may
+/// still be at work, on a server that shuts down, so each claim has a job of its own.
+async fn send_after_claims(
+    pool: &PgPool,
+    run_id: Uuid,
+    project_id: Uuid,
+    run_type: &str,
+    claims: i32,
+) -> Result<(), String> {
+    let mut key = format!("ai-investigation:{run_id}");
+    if claims > 0 {
+        key = format!("{key}:{claims}");
+    }
     enqueue_ou_job(
         pool,
         "AIInvestigation",
-        &format!("ai-investigation:{run_id}"),
+        &key,
         json!({
             "jobName": "RunAIInvestigation",
             "runId": run_id.to_string(),
@@ -259,6 +275,30 @@ pub async fn send_to_workers(
         }),
     )
     .await
+}
+
+/// Lets another server begin the run `run_id` anew at once, which this one handed back at its
+/// attempt `attempt` as it shuts down (`handBack`). Called once nothing of that attempt is at work
+/// any more: the activity then says why it ended, and its open steps with it, after all it wrote.
+pub async fn begin_elsewhere(
+    pool: &PgPool,
+    run_id: Uuid,
+    project_id: Uuid,
+    run_type: &str,
+    attempt: i32,
+) {
+    record_attempt_end(
+        pool,
+        project_id,
+        run_id,
+        "AttemptEnded",
+        json!({ "outcome": "HandedBack", "failureKind": "ServerStopped" }),
+    )
+    .await;
+    // Unsent, it is sent within a minute, as every run that waits is.
+    if let Err(error) = send_after_claims(pool, run_id, project_id, run_type, attempt).await {
+        tracing::error!(%run_id, "AI: could not send a run that was handed back to the workers: {error}");
+    }
 }
 
 /// Lets the rules that fix an incident or an alert go on once the investigation `run_id` of it
@@ -347,7 +387,8 @@ pub async fn process_queued_runs(pool: &PgPool) -> Result<u64, String> {
     let mut projects_reached: Vec<Uuid> = Vec::new();
     for _ in 0..POLLER_BATCHES_PER_TICK {
         let due = sqlx::query(
-            r#"SELECT "_id", "projectId", "runType" FROM "AIRun"
+            r#"SELECT "_id", "projectId", "runType", COALESCE("attemptCount", 0) AS "claims"
+                 FROM "AIRun"
                 WHERE "status" = 'Queued' AND "runType" = ANY($1) AND "deletedAt" IS NULL
                   AND ("retryAt" IS NULL OR "retryAt" <= $2) AND "projectId" <> ALL($3)
                 ORDER BY "createdAt" ASC, "_id" ASC LIMIT $4"#,
@@ -364,7 +405,8 @@ pub async fn process_queued_runs(pool: &PgPool) -> Result<u64, String> {
             let run_id: Uuid = row.try_get("_id").map_err(failed)?;
             let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
             let run_type: String = row.try_get("runType").map_err(failed)?;
-            match send_to_workers(pool, run_id, project_id, &run_type).await {
+            let claims: i32 = row.try_get("claims").map_err(failed)?;
+            match send_after_claims(pool, run_id, project_id, &run_type, claims).await {
                 Ok(()) => sent += 1,
                 Err(error) => {
                     tracing::error!(%run_id, "AI: could not send a queued run to the workers: {error}");
