@@ -98,7 +98,8 @@ async fn episode_mention(
 
 impl RecordFeeds {
     /// Writes in an episode's feed that records were added to it at once, posts it in its
-    /// channels, and writes in each record's own feed which episode it is in.
+    /// channels, whose topic follows a title that counts them, and writes in each record's own
+    /// feed which episode it is in.
     pub async fn tell_members_added(
         &self,
         service: &PgService,
@@ -135,7 +136,11 @@ impl RecordFeeds {
             }
             Ok(())
         };
-        log_failure(episode, told.await);
+        let told = told.await;
+        self.workspace_messaging
+            .refresh_channel_topic(episode)
+            .await;
+        log_failure(episode, told);
     }
 
     /// Whether an episode's feed says that these records were added to it at once
@@ -158,7 +163,7 @@ impl RecordFeeds {
     }
 
     /// Writes in an episode's feed that a record was taken out of it, posts it in its channels,
-    /// and writes it in the record's own feed.
+    /// whose topic follows a title that counts them, and writes it in the record's own feed.
     pub async fn tell_member_removed(
         &self,
         service: &PgService,
@@ -185,6 +190,9 @@ impl RecordFeeds {
             Ok::<_, DbError>(())
         };
         log_failure(episode, told.await);
+        self.workspace_messaging
+            .refresh_channel_topic(episode)
+            .await;
     }
 }
 

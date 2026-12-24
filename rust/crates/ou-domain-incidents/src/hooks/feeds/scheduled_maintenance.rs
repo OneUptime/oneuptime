@@ -371,6 +371,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             self.feeds
                 .tell_edited(ctx.service, &record, &written, &row, props)
                 .await;
+            topic_follows_edit(&self.feeds, &record, &written).await;
             if let (Ok(project), Ok(event)) = (Uuid::parse_str(&project_id), Uuid::parse_str(&id)) {
                 let event = (project, event);
                 if let Err(err) = self.reminders_follow(ctx, &written, &row, event).await {
