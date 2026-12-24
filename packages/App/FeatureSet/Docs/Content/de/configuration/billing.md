@@ -181,7 +181,7 @@ Um nicht mehr für Plätze zu bezahlen, wechseln Sie mit dem Projekt zum kostenl
 - **Die Nutzung wird weiter abgerechnet.** Pay-as-you-go läuft im kostenlosen Tarif weiter: die Telemetrie, die Ihre Dienste senden, und jeder Monitor, der kein manueller Monitor ist. Senden Sie keine Telemetrie mehr und löschen Sie die Monitore, die Sie nicht mehr brauchen, um auch diese Kosten zu beenden.
 - **Fragen zu Ihrer Rechnung?** Klicken Sie auf derselben Karte auf **Support kontaktieren**, um an support@oneuptime.com zu schreiben.
 
-Das Löschen des Projekts beendet jede Abrechnung und entfernt alles darin endgültig: siehe [Das Projekt löschen](/docs/configuration/project-settings#das-projekt-löschen). Ein über einen Wiederverkäufer gekauftes Projekt kündigen Sie beim Wiederverkäufer, ein über einen Cloud-Marketplace gekauftes auf dem Marketplace.
+Das Löschen des Projekts beendet jede Abrechnung und entfernt alles darin endgültig, die Telemetrie innerhalb eines Tages: siehe [Das Projekt löschen](/docs/configuration/project-settings#das-projekt-löschen). Ein über einen Wiederverkäufer gekauftes Projekt kündigen Sie beim Wiederverkäufer, ein über einen Cloud-Marketplace gekauftes auf dem Marketplace.
 
 ## Fehlerbehebung
 

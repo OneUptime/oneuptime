@@ -25,11 +25,14 @@ ou-markdown.workspace = true
 ou-message-queues.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-runtime.workspace = true
+ou-schema-ir.workspace = true
 ou-telemetry.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
@@ -45,4 +48,3 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tempfile.workspace = true
-tokio.workspace = true

@@ -824,7 +824,9 @@ pub async fn delete_session_replay_blobs(
     Ok(deleted)
 }
 
-async fn delete_blobs_strictly_under_prefix(
+/// Deletes every file of the blob store under `prefix/`, and answers how many there were. A
+/// name that only begins like `prefix` is another's, and one that is gone already is no error.
+pub async fn delete_blobs_strictly_under_prefix(
     blob_store: &BlobStore,
     prefix: &str,
 ) -> Result<u64, String> {
@@ -843,10 +845,7 @@ async fn delete_blobs_strictly_under_prefix(
             Ok(()) => deleted = deleted.saturating_add(1),
             Err(BlobError::NotFound(_)) => {}
             Err(err) => {
-                return Err(format!(
-                    "blob delete failed for session replay key '{}': {err}",
-                    meta.key
-                ));
+                return Err(format!("blob delete failed for key '{}': {err}", meta.key));
             }
         }
     }

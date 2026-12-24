@@ -591,7 +591,7 @@ impl WorkerRuntime {
         &self.boot
     }
 
-    /// Registers the job catalog (353 core + 21 EE when `ee_enabled`, or 19 Community
+    /// Registers the job catalog (354 core + 21 EE when `ee_enabled`, or 19 Community
     /// placeholders) but for the jobs this server does not run, claims active schedules, deduplicates & queues `runOnStartup` jobs,
     /// and cleans up startup failed jobs (sparing `AuditLogWrite`).
     pub async fn init_catalog(

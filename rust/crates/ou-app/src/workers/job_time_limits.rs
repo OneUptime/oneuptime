@@ -18,6 +18,7 @@ use ou_domain_platform::data_observability::collection::CLAIM_RUN_BUDGET;
 use ou_domain_platform::data_security::content_scan::setup::TURN_TIME_LIMIT_IN_MINUTES;
 use ou_domain_platform::security_user_erasure::findings::ERASURE_FINDINGS_SCAN_TIME_LIMIT_MS;
 use ou_domain_platform::security_user_erasure::ERASURE_CHECK_ROOM_MS;
+use ou_telemetry_jobs::deleted_projects;
 use ou_telemetry_jobs::merge_back_splits::MERGE_BACK_SPLITS_TIME_BUDGET;
 use ou_telemetry_jobs::rum::replay_budget_metrics;
 use ou_telemetry_jobs::telemetry_usage::meter::METER_TELEMETRY_USAGE_DEADLINE_IN_MINUTES;
@@ -72,6 +73,10 @@ fn planned_times() -> Vec<(&'static str, Duration)> {
         (
             liveness_sweeps::DISCOVER_CONTAINER_DATABASES_JOB,
             container_databases::RUN_BUDGET,
+        ),
+        (
+            deleted_projects::DELETE_TELEMETRY_OF_DELETED_PROJECTS,
+            deleted_projects::RUN_BUDGET,
         ),
         (
             "LlmObservability:PullConnection",
