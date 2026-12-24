@@ -1,5 +1,6 @@
 use super::*;
 use crate::policy_runs::policy_notices;
+use ou_model_hooks::schedules_due::{leave_due, BY_ID, OFF_ON_CALENDARS};
 
 // ============================================================================
 // ScheduleHooks (`OnCallDutyPolicySchedule`): firstLayerUsers (#14414 F1) &
@@ -420,6 +421,7 @@ impl ModelHooks for ScheduleHooks {
                         error = %err,
                         "Failed marking schedule rosterRefreshDueAt after timezone update"
                     );
+                    leave_due(pool, None, BY_ID, &[sched_uuid], Utc::now()).await;
                 }
             }
         }
@@ -606,6 +608,7 @@ impl HolidayCalendarHooks {
                     schedules = carried.schedule_ids.len(),
                     "Could not have the schedules off on a deleted holiday calendar worked out again"
                 );
+                leave_due(pool, None, BY_ID, &carried.schedule_ids, Utc::now()).await;
             }
         }
     }
@@ -789,6 +792,7 @@ impl ModelHooks for HolidayCalendarHooks {
                         error = %err,
                         "Failed marking schedule rosterRefreshDueAt on holiday calendar change"
                     );
+                    leave_due(pool, None, OFF_ON_CALENDARS, &[cal_id], Utc::now()).await;
                 }
             }
         }
@@ -816,19 +820,12 @@ impl ModelHooks for HolidayCalendarHooks {
                 .as_ref()
                 .or_else(|| ctx.service.primary_pool())
             {
-                match crate::pg::get_schedule_ids_off_on_holiday_calendars(pool, &calendar_ids)
-                    .await
-                {
-                    Ok(ids) => schedule_ids = ids,
-                    // The calendars are deleted all the same: their schedules are worked out
-                    // again at their next hand-over.
-                    Err(err) => {
-                        tracing::error!(
-                            error = %err,
-                            "Could not read the schedules off on the holiday calendars being deleted"
-                        );
-                    }
-                }
+                // Nothing names them once the calendars are gone, so nothing is deleted without
+                // them.
+                schedule_ids =
+                    crate::pg::get_schedule_ids_off_on_holiday_calendars(pool, &calendar_ids)
+                        .await
+                        .map_err(|error| DbError::Database(error.to_string()))?;
             }
         }
         Ok(OnDelete::with_carry_forward(
@@ -900,6 +897,7 @@ impl HolidayHooks {
                 error = %err,
                 "Failed marking schedules rosterRefreshDueAt on holiday change"
             );
+            leave_due(pool, None, OFF_ON_CALENDARS, calendar_ids, Utc::now()).await;
         }
     }
 }
