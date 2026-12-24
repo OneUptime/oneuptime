@@ -11,9 +11,11 @@
 //! once its fix is verified. Where a person approves the fix, a person resolves the record.
 
 use ou_markdown::escape_markdown_inline;
+use serde_json::{json, Map, Value};
 use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
+use super::decision::{entry, what_blocks_fixes, Reason};
 use super::{subject_column, Subject};
 use crate::auto_remediation::breakers::{
     find_round_holding_cluster, find_round_holding_resource, get_cluster_breaker_state,
@@ -27,7 +29,7 @@ use crate::auto_remediation::round_name::{
     cluster_round_name_snapshot, resource_round_name_snapshot,
 };
 use crate::auto_remediation::target_access::{
-    ClusterAiAccessStatus, ResourceAiAccessStatus, TargetRemediationMode,
+    AiAccessGap, ClusterAiAccessStatus, ResourceAiAccessStatus, TargetRemediationMode,
 };
 use crate::policy_gateway::types::{
     PolicyActionCategory, PolicyEvaluationDecision, PolicyEvaluationRequest, PolicyExecutionPlane,
@@ -70,14 +72,20 @@ impl<'a> From<&'a ResourceAiAccessStatus> for Target<'a> {
     }
 }
 
-/// What makes a round ask first that its target's mode would let run on its own.
+/// What became of a round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AskedBy {
-    /// Whoever starts it: an AI rule, or the round before it.
-    Caller,
-    HourlyLimit,
-    AnotherRound,
-    PolicyGateway,
+pub(super) enum Round {
+    /// It runs the way its target's mode says.
+    Started,
+    /// It asks first, where its target's mode would let it run on its own.
+    StartedAsking,
+    NotStarted,
+}
+
+impl Round {
+    pub(super) fn is_started(self) -> bool {
+        self != Self::NotStarted
+    }
 }
 
 impl Target<'_> {
@@ -91,24 +99,50 @@ impl Target<'_> {
         format!("{} \"{}\"", self.noun(), escape_markdown_inline(self.name))
     }
 
-    /// What the decision calls a round on it that started.
-    fn started(self, asked_by: Option<AskedBy>) -> &'static str {
-        match (self.kind, asked_by) {
-            (None, None) => "ClusterRoundStarted",
-            (None, Some(AskedBy::HourlyLimit)) => "ClusterRoundStartedByBreaker",
-            (None, Some(AskedBy::AnotherRound)) => "ClusterRoundStartedByHold",
-            (None, Some(_)) => "ClusterRoundStartedAsks",
-            (Some(_), None) => "ResourceRoundStarted",
-            (Some(_), Some(AskedBy::HourlyLimit)) => "ResourceRoundStartedByBreaker",
-            (Some(_), Some(AskedBy::AnotherRound)) => "ResourceRoundStartedByHold",
-            (Some(_), Some(_)) => "ResourceRoundStartedAsks",
+    /// `reason`, of this cluster or resource.
+    pub(super) fn entry(self, reason: Reason) -> Map<String, Value> {
+        let (id, mut entry) = (self.id.to_string(), entry(reason));
+        let named = match self.kind {
+            None => vec![
+                ("kubernetesClusterId", id.as_str()),
+                ("kubernetesClusterName", self.name),
+            ],
+            Some(kind) => vec![
+                ("resourceType", kind.as_str()),
+                ("resourceId", id.as_str()),
+                ("resourceName", self.name),
+            ],
+        };
+        for (field, value) in named {
+            entry.insert(field.to_string(), json!(value));
         }
+        entry.insert("remediationMode".to_string(), json!(self.mode.as_str()));
+        entry
     }
 
-    /// What it calls one that did not.
-    fn not_started(self) -> &'static str {
-        self.kind
-            .map_or("ClusterRoundNotStarted", |_| "ResourceRoundNotStarted")
+    /// What the decision says of it when `gaps` keep OneUptime AI from fixing it: its fixes are
+    /// off, or they are on and something else is missing.
+    pub(super) fn without_a_fix(self, gaps: &[AiAccessGap]) -> Map<String, Value> {
+        let (off, not_ready) = match self.kind {
+            None => (Reason::ClusterFixesOff, Reason::ClusterNotReady),
+            Some(_) => (Reason::ResourceFixesOff, Reason::ResourceNotReady),
+        };
+        if self.mode == TargetRemediationMode::Disabled {
+            return self.entry(off);
+        }
+        let mut decided = self.entry(not_ready);
+        decided.insert("gaps".to_string(), what_blocks_fixes(gaps));
+        decided
+    }
+
+    /// What it calls the round on it that started, or did not.
+    pub(super) fn reason_of(self, round: Round) -> Reason {
+        match (self.kind, round.is_started()) {
+            (None, true) => Reason::ClusterRoundStarted,
+            (None, false) => Reason::ClusterRoundNotStarted,
+            (Some(_), true) => Reason::ResourceRoundStarted,
+            (Some(_), false) => Reason::ResourceRoundNotStarted,
+        }
     }
 
     /// What the feed says as the `round`th round on it starts: what runs without asking and what
@@ -200,19 +234,19 @@ struct Words {
 
 impl Subject<'_> {
     /// Makes and queues the `round`th round on `target`. `asks_first` says why it asks even where
-    /// it would run on its own. Whether it started, and what the decision calls that.
+    /// it would run on its own.
     pub(super) async fn start_round(
         &mut self,
         target: Target<'_>,
         round: u32,
         asks_first: Option<&str>,
         llm_provider_id: Option<Uuid>,
-    ) -> Result<(bool, &'static str), String> {
+    ) -> Result<Round, String> {
         // Only a round that would run on its own needs a reason to ask.
         let would_run_on_its_own = target.mode.lets_round_run_unattended(round);
         let mut asks = match asks_first {
             _ if !would_run_on_its_own => None,
-            Some(why) => Some((AskedBy::Caller, why.to_string())),
+            Some(why) => Some(why.to_string()),
             None => self.what_holds_back(target).await,
         };
         let policy = self
@@ -225,10 +259,10 @@ impl Subject<'_> {
                 escape_markdown_inline(&policy.summary)
             ))
             .await;
-            return Ok((false, target.not_started()));
+            return Ok(Round::NotStarted);
         }
         if policy.requires_approval && would_run_on_its_own && asks.is_none() {
-            asks = Some((AskedBy::PolicyGateway, policy.summary));
+            asks = Some(policy.summary);
         }
         let runs_on_its_own = would_run_on_its_own && asks.is_none();
 
@@ -273,13 +307,12 @@ impl Subject<'_> {
                 &format!("{what} AI remediation could not be started — the daily autonomous AI budget is exhausted or no run could be queued. Re-enable by raising the budget or waiting for the daily reset."),
             )
             .await?;
-            return Ok((false, target.not_started()));
+            return Ok(Round::NotStarted);
         }
 
-        let (asked_by, because) = asks.unzip();
-        self.tell(&target.announcement(round, because.as_deref()))
+        self.tell(&target.announcement(round, asks.as_deref()))
             .await;
-        Ok((true, target.started(asked_by)))
+        Ok(asks.map_or(Round::Started, |_| Round::StartedAsking))
     }
 
     /// The LLM provider the last round on `target` was made with, for the round that follows it;
@@ -317,7 +350,7 @@ impl Subject<'_> {
 
     /// Why a round that would run on its own on `target` asks first now: too many ran in the last
     /// hour, or another one is at work there. One that cannot be read holds it back too.
-    async fn what_holds_back(&self, target: Target<'_>) -> Option<(AskedBy, String)> {
+    async fn what_holds_back(&self, target: Target<'_>) -> Option<String> {
         let noun = target.noun();
         let project_id = self.project_id;
         let ran = match target.kind {
@@ -330,13 +363,12 @@ impl Subject<'_> {
             Ok(breaker) if breaker.has_headroom => {}
             Ok(breaker) => {
                 let ran = breaker.auto_executed_in_window;
-                return Some((AskedBy::HourlyLimit, format!("this {noun} already had {ran} unattended AI fix(es) in the last hour (the limit is {MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR})")));
+                return Some(format!("this {noun} already had {ran} unattended AI fix(es) in the last hour (the limit is {MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR})"));
             }
             Err(error) => {
                 tracing::error!(%project_id, target_id = %target.id, "AI: could not count the fixes that ran on a {noun} on their own; this round asks first: {error}");
-                return Some((
-                    AskedBy::HourlyLimit,
-                    format!("the hourly circuit breaker for this {noun} could not be checked"),
+                return Some(format!(
+                    "the hourly circuit breaker for this {noun} could not be checked"
                 ));
             }
         }
@@ -355,16 +387,15 @@ impl Subject<'_> {
         };
         match holds {
             Ok(None) => None,
-            Ok(Some(hold)) => Some((
-                AskedBy::AnotherRound,
-                format!(
-                    "another OneUptime AI round on this {noun} is {}",
-                    hold.reason
-                ),
+            Ok(Some(hold)) => Some(format!(
+                "another OneUptime AI round on this {noun} is {}",
+                hold.reason
             )),
             Err(error) => {
                 tracing::error!(%project_id, target_id = %target.id, "AI: could not check a {noun} for another round; this round asks first: {error}");
-                Some((AskedBy::AnotherRound, format!("OneUptime AI could not confirm that no other AI round is changing this {noun}")))
+                Some(format!(
+                    "OneUptime AI could not confirm that no other AI round is changing this {noun}"
+                ))
             }
         }
     }

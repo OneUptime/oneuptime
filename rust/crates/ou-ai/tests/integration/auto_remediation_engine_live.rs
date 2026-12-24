@@ -11,14 +11,20 @@ use ou_ai::auto_remediation::resource_type::AiResourceType;
 use ou_ai::auto_remediation::suggestion::Subject;
 use ou_ai::auto_remediation::target_access::{
     get_clusters_for_subject, get_project_gates, get_resource_statuses_for_subject,
-    get_resources_for_subject, get_status_for_cluster, get_status_for_resource, ProjectAiGates,
-    TargetRemediationMode,
+    get_resources_for_subject, get_status_for_cluster, get_status_for_resource, AiAccessGap,
+    ProjectAiGates, TargetRemediationMode,
 };
 use ou_db_pg::testing::RecordedChannels;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// What keeps OneUptime AI from fixing, by its codes.
+fn missing_for_fixes(gaps: &[AiAccessGap]) -> Vec<&'static str> {
+    let blocking = gaps.iter().filter(|gap| gap.blocks_remediation());
+    blocking.map(|gap| gap.code).collect()
+}
 
 async fn seed_incident_and_alert(
     pool: &PgPool,
@@ -171,9 +177,9 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     let st_miss = get_status_for_cluster(&pool, project_id, c_missing, Some(&off_gates))
         .await?
         .ok_or("missing cluster status")?;
-    let miss_codes = st_miss.remediation_gap_codes();
+    let miss_codes = missing_for_fixes(&st_miss.gaps);
     for code in [
-        "runner_missing",
+        "ai_agent_not_connected",
         "remediation_disabled",
         "project_ai_disabled",
         "llm_provider_missing",
@@ -206,13 +212,16 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     let st_off = get_status_for_cluster(&pool, project_id, c_offline, None)
         .await?
         .ok_or("offline status")?;
-    assert!(st_off.remediation_gap_codes().contains(&"runner_offline"));
+    assert_eq!(missing_for_fixes(&st_off.gaps), ["ai_agent_offline"]);
     assert!(!st_off.is_remediation_ready);
 
     let st_ro = get_status_for_cluster(&pool, project_id, c_readonly, None)
         .await?
         .ok_or("ro status")?;
-    assert!(st_ro.remediation_gap_codes().contains(&"runner_read_only"));
+    assert_eq!(
+        missing_for_fixes(&st_ro.gaps),
+        ["remediation_write_access_missing"]
+    );
     assert!(st_ro.is_investigation_ready && !st_ro.is_remediation_ready);
 
     let st_leg = get_status_for_cluster(&pool, project_id, c_legacy, None)
@@ -226,6 +235,12 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
         TargetRemediationMode::BypassApproval
     );
     assert!(st_leg.remediation_gaps_summary().contains("not ready"));
+    // Its kubectl reaches the cluster it runs in: it is no way to another one bound to it.
+    let st_arch = get_status_for_cluster(&pool, project_id, c_archived, None)
+        .await?
+        .ok_or("status of the other cluster")?;
+    assert!(st_arch.runner.is_none());
+    assert_eq!(missing_for_fixes(&st_arch.gaps), ["ai_agent_not_connected"]);
 
     // 3. get_clusters_for_subject: direct links (excluding archived) + monitorSteps fallback on Alert
     sqlx::query(
@@ -365,7 +380,7 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
         "llm_provider_missing",
     ] {
         assert!(
-            r_miss.remediation_gap_codes().contains(&code),
+            missing_for_fixes(&r_miss.gaps).contains(&code),
             "expected {code}"
         );
     }
@@ -377,18 +392,19 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     let r_off = get_status_for_resource(&pool, project_id, AiResourceType::Host, h_off, None)
         .await?
         .ok_or("h_off status")?;
-    assert!(r_off.remediation_gap_codes().contains(&"ai_agent_offline"));
+    assert!(missing_for_fixes(&r_off.gaps).contains(&"ai_agent_offline"));
 
     let r_unreach =
         get_status_for_resource(&pool, project_id, AiResourceType::Host, h_unreach, None)
             .await?
             .ok_or("h_unreach status")?;
-    assert!(r_unreach
-        .remediation_gap_codes()
-        .contains(&"ai_agent_unreachable_resource"));
-    assert!(r_unreach
-        .remediation_gap_codes()
-        .contains(&"remediation_write_access_missing"));
+    assert_eq!(
+        missing_for_fixes(&r_unreach.gaps),
+        [
+            "ai_agent_unreachable_resource",
+            "remediation_write_access_missing"
+        ]
+    );
 
     let r_ready = get_status_for_resource(&pool, project_id, AiResourceType::Host, h_ready, None)
         .await?
