@@ -39,20 +39,20 @@ pub(crate) struct Placement {
     #[serde(skip)]
     part_id: Uuid,
     pub(crate) open_stack_cloud_id: Uuid,
-    cloud_name: Option<String>,
+    pub(crate) cloud_name: Option<String>,
     /// `instance` or `hypervisor`.
     kind: String,
     /// The instance's UUID, or the hypervisor's own ID.
-    external_id: String,
-    name: Option<String>,
+    pub(crate) external_id: String,
+    pub(crate) name: Option<String>,
     region_name: Option<String>,
-    availability_zone: Option<String>,
+    pub(crate) availability_zone: Option<String>,
     /// The hypervisor it runs on, or this one. None for an instance that was never placed.
-    hypervisor_name: Option<String>,
+    pub(crate) hypervisor_name: Option<String>,
     hypervisor_external_id: Option<String>,
     /// Whose it is, for an instance.
-    open_stack_project_id: Option<String>,
-    open_stack_project_name: Option<String>,
+    pub(crate) open_stack_project_id: Option<String>,
+    pub(crate) open_stack_project_name: Option<String>,
     status: Option<String>,
 }
 from_row!(Placement {
@@ -71,16 +71,23 @@ from_row!(Placement {
     status: "status",
 });
 
+impl Placement {
+    /// Whether the machine is a hypervisor itself, not an instance on one.
+    pub(crate) fn is_hypervisor(&self) -> bool {
+        self.kind == "hypervisor"
+    }
+}
+
 /// One of the places a service runs at (`OpenStackServicePlacement`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ServicePlacement {
     /// The host or the Kubernetes node, as its telemetry names it.
-    host_name: String,
+    pub(crate) host_name: String,
     /// The host's own page, when it is a host that OneUptime knows.
-    host_id: Option<Uuid>,
+    pub(crate) host_id: Option<Uuid>,
     /// The cluster of a Kubernetes node.
-    kubernetes_cluster_id: Option<Uuid>,
+    pub(crate) kubernetes_cluster_id: Option<Uuid>,
     pub(crate) placement: Placement,
 }
 
@@ -221,6 +228,24 @@ pub(crate) async fn placement_of_kubernetes_node(
     Ok(read_placements(pool, project_id, &[part_id])
         .await?
         .remove(&part_id))
+}
+
+/// The name that the telemetry of a service calls it by: the one it was first reported with,
+/// whatever it is called since. None when the project has no such service.
+pub(crate) async fn telemetry_name_of_service(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let name: Option<Option<String>> = sqlx::query_scalar(
+        r#"SELECT COALESCE(NULLIF("telemetryServiceName", ''), "name") FROM "Service"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(name.flatten())
 }
 
 /// `OpenStackAcrossProducts.getPlacementsOfService`: every host that the service's telemetry names
@@ -681,4 +706,35 @@ pub(crate) async fn magnum_cluster_of_kubernetes_cluster(
     };
     let link = link_of_magnum_cluster(pool, project_id, cloud_id, cluster).await?;
     Ok(link.filter(|link| link.kubernetes_cluster_id == kubernetes_cluster_id.to_string()))
+}
+
+/// Places for the tests of what is said about one.
+#[cfg(test)]
+impl Placement {
+    pub(crate) fn of_an_instance(open_stack_cloud_id: Uuid, external_id: &str) -> Self {
+        let known = |text: &str| Some(text.to_string());
+        Self {
+            part_id: Uuid::nil(),
+            open_stack_cloud_id,
+            cloud_name: known("prod-eu"),
+            kind: "instance".to_string(),
+            external_id: external_id.to_string(),
+            name: known("web-1"),
+            region_name: known("RegionOne"),
+            availability_zone: known("az-1"),
+            hypervisor_name: known("compute-01"),
+            hypervisor_external_id: None,
+            open_stack_project_id: known("p-1"),
+            open_stack_project_name: known("ou-payments"),
+            status: known("ACTIVE"),
+        }
+    }
+
+    pub(crate) fn into_hypervisor(self) -> Self {
+        Self {
+            kind: "hypervisor".to_string(),
+            open_stack_project_id: None,
+            ..self
+        }
+    }
 }

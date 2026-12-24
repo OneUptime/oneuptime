@@ -60,6 +60,7 @@ pub mod not_served;
 pub mod openstack_across_products;
 mod openstack_ceph;
 mod openstack_inventory;
+pub mod openstack_investigation;
 mod openstack_links;
 pub mod openstack_notice_writer;
 pub mod openstack_notices;
