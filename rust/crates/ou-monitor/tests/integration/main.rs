@@ -57,6 +57,7 @@ mod record_text;
 mod records;
 mod renamed_resources;
 mod resource_parts;
+mod scraped_histograms;
 mod security_events;
 mod series_records;
 mod server_reports;

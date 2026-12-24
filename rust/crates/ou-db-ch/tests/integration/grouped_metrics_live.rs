@@ -247,6 +247,137 @@ async fn a_metric_is_read_by_the_value_of_an_attribute() -> TestResult {
     Ok(())
 }
 
+/// A percentile of a histogram that Prometheus sent bucket by bucket is that of the same histogram
+/// sent whole, and there is none of requests that nobody sent. What else has the name of such
+/// buckets is read as under any other name.
+#[tokio::test]
+async fn a_percentile_of_buckets_is_that_of_their_histogram() -> TestResult {
+    let (_db, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let mut points = Vec::new();
+    // What each scrape counted by the time it took: up to 0.1, 0.5, 1 and 2 seconds, and longer.
+    for (region, seconds, requests) in [
+        ("eu", 10, [70, 20, 6, 3, 1]),
+        ("us", 10, [10, 10, 60, 17, 3]),
+        ("us", 370, [0, 100, 0, 0, 0]),
+        ("ap", 10, [0, 0, 0, 0, 0]),
+    ] {
+        let mut so_far = 0;
+        for (le, count) in ["0.1", "0.5", "1", "2", "+Inf"].into_iter().zip(requests) {
+            so_far += count;
+            let sent = [
+                ("request_seconds_bucket", le, so_far),
+                // A bucket whose bound is no number is one that nobody can place.
+                ("request_seconds_bucket", "most", 1_000_000),
+            ];
+            for (metric, le, count) in sent {
+                points.push(point(
+                    metric,
+                    seconds,
+                    json!({ "region": region, "le": le }),
+                    json!({ "value": count, "metricPointType": "Sum" }),
+                )?);
+            }
+        }
+        for metric in ["request.duration", "requests_by_time_bucket"] {
+            points.push(point(
+                metric,
+                seconds,
+                json!({ "region": region }),
+                json!({
+                    "metricPointType": "Histogram", "count": so_far, "sum": so_far, "value": so_far,
+                    "explicitBounds": [0.1, 0.5, 1.0, 2.0], "bucketCounts": requests,
+                }),
+            )?);
+        }
+    }
+    // One reads the level of water, and says so in its name.
+    for (second, level) in [(10, 1.0), (20, 2.0), (30, 3.0)] {
+        for metric in ["water_level_bucket", "water.level"] {
+            points.push(point(
+                metric,
+                second,
+                json!({ "region": "eu" }),
+                json!({ "value": level }),
+            )?);
+        }
+    }
+    client
+        .insert_json_each_row_bytes("MetricItemV3", points.concat().as_bytes())
+        .await?;
+
+    let read = async |metric: &str,
+                      percentile: AggregationType,
+                      interval: AggregationInterval,
+                      grouped: bool| {
+        let mut request = by_region(metric, percentile)?;
+        request.aggregation_interval = Some(interval);
+        if !grouped {
+            request.group_by_attribute_keys.clear();
+        }
+        let mut figures: Vec<(String, String, f64)> = rows(&client, &request, "Sum")
+            .await?
+            .into_iter()
+            .map(|row| {
+                let row = Value::Object(row);
+                let region = row["attributes"]["region"].as_str().unwrap_or_default();
+                let minute = row["time"].as_str().and_then(|time| time.get(14..16));
+                let minute = minute.unwrap_or_default().to_owned();
+                (
+                    region.to_owned(),
+                    minute,
+                    figure(&row["value"]).unwrap_or(f64::NAN),
+                )
+            })
+            .collect();
+        figures.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        Ok::<_, Box<dyn std::error::Error>>(figures)
+    };
+    let of = |figures: &[(&str, &str, f64)]| -> Vec<(String, String, f64)> {
+        let owned = |(region, minute, value): &(&str, &str, f64)| {
+            (region.to_string(), minute.to_string(), *value)
+        };
+        figures.iter().map(owned).collect()
+    };
+    let bucketed = AggregationInterval::FiveMinutes;
+    for metric in [
+        "request_seconds_bucket",
+        "request.duration",
+        "requests_by_time_bucket",
+    ] {
+        for (percentile, all, [eu, us]) in [
+            (AggregationType::P50, 0.3, [0.05, 0.75]),
+            (AggregationType::P95, 1.5, [0.75, 1.5]),
+            (AggregationType::P99, 3.0, [1.5, 3.0]),
+        ] {
+            assert_eq!(
+                read(metric, percentile, bucketed, false).await?,
+                of(&[("", "00", all), ("", "05", 0.3)]),
+                "{percentile:?} of {metric}"
+            );
+            assert_eq!(
+                read(metric, percentile, bucketed, true).await?,
+                of(&[("eu", "00", eu), ("us", "00", us), ("us", "05", 0.3)]),
+                "{percentile:?} of {metric} by region"
+            );
+        }
+        // Over the whole window, where both scrapes of a region are one.
+        let whole = AggregationInterval::Total;
+        assert_eq!(
+            read(metric, AggregationType::P95, whole, true).await?,
+            of(&[("eu", "00", 0.75), ("us", "00", 1.5)]),
+            "{metric}"
+        );
+    }
+    for metric in ["water_level_bucket", "water.level"] {
+        assert_eq!(
+            read(metric, AggregationType::P50, bucketed, false).await?,
+            of(&[("", "00", 2.0)]),
+            "{metric}"
+        );
+    }
+    Ok(())
+}
+
 /// Verifies that column `group_by` identifiers bind and execute cleanly against real ClickHouse
 /// across every aggregate/rollup path (MV Avg, raw + topK bucketed/Total, OTel & classic weighted
 /// quantile P95, distribution Histogram, and LogProjectionRouter), while malicious `group_by`
