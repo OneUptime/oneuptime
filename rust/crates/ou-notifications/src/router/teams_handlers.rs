@@ -8,6 +8,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{SecondsFormat, Utc};
+use ou_config::EnvSource;
 use ou_db_pg::PgService;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -34,6 +35,7 @@ use crate::router::{answers, header_str, json_error, NotificationRouterState};
 use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes::{self};
+use crate::workspace_bot_posts::app_api_url;
 
 use super::workspace_common::*;
 
@@ -1046,17 +1048,7 @@ async fn handle_teams_conversation_update(
 }
 
 fn app_api_base_url() -> String {
-    let proto = std::env::var("HTTP_PROTOCOL")
-        .ok()
-        .map(|s| s.trim().trim_end_matches("://").to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https".to_owned());
-    let host = std::env::var("HOST")
-        .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "localhost".to_owned());
-    format!("{proto}://{host}/api")
+    app_api_url(&EnvSource::from_process_env().unwrap_or_default())
 }
 
 fn read_single_tenant_id(raw: &str) -> Option<String> {

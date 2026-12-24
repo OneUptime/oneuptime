@@ -928,11 +928,7 @@ fn usage_page_link(deps: &ExecutorDeps, project_id: &str) -> Option<String> {
     if host.is_empty() {
         return None;
     }
-    let protocol = if deps.env.get_non_empty("HTTP_PROTOCOL").as_deref() == Some("https") {
-        "https"
-    } else {
-        "http"
-    };
+    let protocol = deps.env.http_protocol();
     Some(format!(
         "{protocol}://{host}/dashboard/{project_id}/{USAGE_PAGE_PATH}"
     ))

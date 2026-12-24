@@ -500,10 +500,7 @@ impl ExecutorDeps {
             server_support_email: None,
             year: None,
         };
-        let protocol = self
-            .env
-            .get_non_empty("HTTP_PROTOCOL")
-            .unwrap_or_else(|| "http".to_string());
+        let protocol = self.env.http_protocol();
         let host = self
             .env
             .get_non_empty("HOST")
@@ -521,10 +518,7 @@ impl ExecutorDeps {
     /// Base URL of this OneUptime installation (`{HTTP_PROTOCOL}://{HOST}`),
     /// trimming any trailing slash.
     pub fn public_base_url(&self) -> String {
-        let protocol = self
-            .env
-            .get_non_empty("HTTP_PROTOCOL")
-            .unwrap_or_else(|| "http".to_string());
+        let protocol = self.env.http_protocol();
         let host = self
             .env
             .get_non_empty("HOST")

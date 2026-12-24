@@ -753,6 +753,25 @@ mod tests {
         }
     }
 
+    /// The links of an account's emails, and of an invitation, start with the address people
+    /// reach the server at: `https` where `HTTP_PROTOCOL` says exactly that, else `http` (#17390).
+    #[test]
+    fn a_link_of_an_email_opens_where_people_reach_the_server() {
+        for (protocol, home) in [
+            (None, "http://oneuptime.example.com"),
+            (Some(""), "http://oneuptime.example.com"),
+            (Some("http"), "http://oneuptime.example.com"),
+            (Some("https"), "https://oneuptime.example.com"),
+            (Some("HTTPS"), "http://oneuptime.example.com"),
+        ] {
+            let mut env = EnvSource::from_pairs([("HOST", "oneuptime.example.com")]);
+            if let Some(protocol) = protocol {
+                env.set("HTTP_PROTOCOL", protocol);
+            }
+            assert_eq!(hook_home_url(&env), home, "{protocol:?}");
+        }
+    }
+
     const ACCOUNT: &str = "5a000000-0000-4000-8000-00000000000a";
 
     /// A write of `props` that names `named` as who changed the address of [`ACCOUNT`].

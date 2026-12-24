@@ -238,11 +238,7 @@ impl NoticeSettings {
             tracing::warn!("{}: {}", warning.key, warning.message);
         }
         let host = env.get("HOST").unwrap_or_default().trim().to_lowercase();
-        let protocol = if env.get("HTTP_PROTOCOL") == Some("https") {
-            "https"
-        } else {
-            "http"
-        };
+        let protocol = env.http_protocol();
         Self {
             may_tell,
             primary_host: strip_port(&host).trim().to_string(),

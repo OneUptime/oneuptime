@@ -811,9 +811,7 @@ pub async fn notify_owners_of_security_advisories(
     let (upgrade_guide_url, home_url) = if host.is_empty() {
         (String::new(), String::new())
     } else {
-        let protocol =
-            deps.env
-                .parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut Vec::new());
+        let protocol = deps.env.http_protocol();
         (
             format!("{protocol}://{host}/docs/installation/upgrading"),
             format!("{protocol}://{host}/"),
