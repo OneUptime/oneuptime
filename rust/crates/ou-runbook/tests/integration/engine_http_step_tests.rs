@@ -152,11 +152,40 @@ async fn an_address_is_checked_as_written_brackets_and_all() -> TestResult {
     // An IPv6 address is an address, not a name to look up: the guard
     // refuses the loopback address itself.
     let worker = DefaultWorkerStepExecutor::default();
-    let reason = refusal(&worker, json!({ "url": "http://[::1]:9/x" })).await;
-    assert!(reason.contains("::1"), "{reason}");
-    assert!(!reason.contains("resolve"), "{reason}");
-    let reason = refusal(&worker, json!({ "url": "http://169.254.169.254/latest" })).await;
-    assert!(reason.contains("169.254.169.254"), "{reason}");
+    assert_eq!(
+        refusal(&worker, json!({ "url": "http://[::1]:9/x" })).await,
+        "Runbook HTTP step host ::1 is not allowed: loopback address."
+    );
+    assert_eq!(
+        refusal(&worker, json!({ "url": "http://169.254.169.254/latest" })).await,
+        "Runbook HTTP step host 169.254.169.254 is not allowed: link-local address (cloud metadata range)."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_whose_address_is_refused_says_as_much_as_the_install_allows() -> TestResult {
+    let worker = |allow_private_networks: bool, address: [u8; 4]| DefaultWorkerStepExecutor {
+        ssrf_policy: SsrfPolicy {
+            allow_private_networks,
+            ..SsrfPolicy::default()
+        },
+        fixed_ips: Some(vec![
+            IpAddr::from([93, 184, 216, 34]),
+            IpAddr::from(address),
+        ]),
+        ..DefaultWorkerStepExecutor::default()
+    };
+    let step = json!({ "url": "https://db.example.com/?password=secret" });
+    // Where private networks are blocked, the answer tells no more than for a name nobody has.
+    assert_eq!(
+        refusal(&worker(false, [10, 0, 0, 5]), step.clone()).await,
+        "Runbook HTTP step host db.example.com could not be reached."
+    );
+    assert_eq!(
+        refusal(&worker(true, [127, 0, 0, 1]), step).await,
+        "Runbook HTTP step host db.example.com resolves to 127.0.0.1, which is not allowed: loopback address."
+    );
     Ok(())
 }
 
@@ -845,9 +874,9 @@ async fn http_step_self_hosted_private_network_policy_allows_rfc1918_and_blocks_
     // Cloud/SaaS default (allow_private_networks: false) refuses RFC1918 private IPs.
     let saas_worker = DefaultWorkerStepExecutor::default();
     let saas_reason = refusal(&saas_worker, json!({ "url": "http://10.0.0.5/health" })).await;
-    assert!(
-        saas_reason.contains("10.0.0.5") || saas_reason.to_ascii_lowercase().contains("private"),
-        "{saas_reason}"
+    assert_eq!(
+        saas_reason,
+        "Runbook HTTP step host 10.0.0.5 is not allowed: private network address."
     );
 
     // Self-hosted (allow_private_networks: true) permits RFC1918 private IPs while STILL
