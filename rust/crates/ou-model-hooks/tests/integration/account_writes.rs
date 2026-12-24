@@ -18,14 +18,17 @@ use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError,
-    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
-use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps, UserSeatLimitChecker};
+use ou_model_hooks::{
+    register_model_hooks, HookCache, ModelHookDeps, ServerEmailStatus, UserSeatLimitChecker,
+};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
@@ -56,13 +59,27 @@ impl Heard {
     }
 }
 
+/// Whether the server can send email, as a test says.
+#[derive(Debug)]
+struct CanSendEmail(AtomicBool);
+
+#[async_trait]
+impl ServerEmailStatus for CanSendEmail {
+    async fn can_send_email(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// The API over one database, as several signed-in people use it.
 struct World {
     _db: TestPgDatabase,
     pool: PgPool,
     app: Router,
+    /// What OneUptime itself writes with: the same hooks as the routes'.
+    service: PgService,
     cache: Arc<LocalCacheBackend>,
     heard: Arc<Heard>,
+    can_send_email: Arc<CanSendEmail>,
 }
 
 /// Someone signed in: their account and the session they ask with.
@@ -104,13 +121,15 @@ async fn world() -> TestResult<Option<World>> {
     let heard = Arc::new(Heard::default());
     let relay = AccessChangeRelay::new();
     relay.relay_to(heard.clone());
+    let can_send_email = Arc::new(CanSendEmail(AtomicBool::new(true)));
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(
         &mut hooks,
         &ModelHookDeps::new()
             .with_postgres(pool.clone())
             .with_cache(hook_cache)
-            .with_access_changes(relay),
+            .with_access_changes(relay)
+            .with_server_email(can_send_email.clone()),
     )?;
     let resolver = PgAuthResolver::with_signing_key(
         pool.clone(),
@@ -124,14 +143,16 @@ async fn world() -> TestResult<Option<World>> {
         },
         SECRET.to_string(),
     );
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service_config = PgServiceConfig {
+        encryption_secret: SECRET.to_string(),
+        hooks,
+        ..PgServiceConfig::default()
+    };
     let app = BaseApiRouter::build(BaseApiConfig {
-        executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        executor: executor.clone(),
         auth_resolver: Arc::new(resolver),
-        service_config: PgServiceConfig {
-            encryption_secret: SECRET.to_string(),
-            hooks,
-            ..PgServiceConfig::default()
-        },
+        service_config: service_config.clone(),
         hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
@@ -146,8 +167,10 @@ async fn world() -> TestResult<Option<World>> {
         _db: db,
         pool,
         app,
+        service: PgService::new(executor, service_config),
         cache,
         heard,
+        can_send_email,
     }))
 }
 
@@ -424,6 +447,121 @@ async fn what_moves_or_locks_an_account_ends_a_change_of_address_that_waits(
     let (_, waiting, expires) = world.addresses(&person.id).await?;
     assert_eq!(waiting, Some(wanted));
     assert!(expires.is_some_and(|expires| expires > Utc::now()));
+    Ok(())
+}
+
+/// Whether an answer refuses one more change of an email address this hour.
+fn asked_too_often(answer: &Answer) -> bool {
+    answer.status == StatusCode::TOO_MANY_REQUESTS
+        && answer.message()
+            == "You have asked to change your email address too many times in the last hour. Please try again later."
+}
+
+/// Each new address is emailed, so an account asks for five an hour, and an address is asked for
+/// five times an hour.
+async fn a_new_address_is_asked_for_five_times_an_hour(world: &World) -> TestResult {
+    let person = world.person(false).await?;
+    world.confirms(&person).await?;
+    for nth in 1..=5 {
+        let new_address = json!({ "email": format!("{nth}-{}@example.com", person.id) });
+        let asked = world.change(&person, &person.id, new_address).await?;
+        assert_eq!(asked.status, StatusCode::OK, "{nth} {asked:?}");
+    }
+    let wanted = format!("wanted-{}@example.com", person.id);
+    let sixth = json!({ "name": "Someone Else", "email": wanted });
+    let refused = world.change(&person, &person.id, sixth).await?;
+    assert!(asked_too_often(&refused), "{refused:?}");
+    // Nothing of it is saved, and there is no link to email.
+    let (name, waiting, links): (String, Option<String>, i64) = sqlx::query_as(
+        r#"SELECT "name", "newUnverifiedTemporaryEmail",
+             (SELECT count(*) FROM "EmailVerificationToken" WHERE "userId" = "User"."_id")
+           FROM "User" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&person.id)
+    .fetch_one(&world.pool)
+    .await?;
+    let fifth = format!("5-{}@example.com", person.id);
+    assert_eq!((name.as_str(), waiting, links), ("Someone", Some(fifth), 5));
+
+    // It used up nothing of the address's hour: five others ask for the address, in whichever
+    // letters they write it, and the sixth is refused.
+    for nth in 1..=6 {
+        let other = world.person(false).await?;
+        world.confirms(&other).await?;
+        let written = if nth % 2 == 0 {
+            wanted.to_uppercase()
+        } else {
+            wanted.clone()
+        };
+        let asked = world
+            .change(&other, &other.id, json!({ "email": written }))
+            .await?;
+        assert_eq!(asked_too_often(&asked), nth == 6, "{nth} {asked:?}");
+        assert_eq!(asked.status == StatusCode::OK, nth < 6, "{nth} {asked:?}");
+    }
+    Ok(())
+}
+
+/// What a master admin writes, of their own account or of somebody else's, and what OneUptime
+/// writes itself, as for an identity provider's SCIM, is not asked for but written: it is not
+/// counted.
+async fn an_address_an_admin_or_an_identity_provider_writes_is_not_counted(
+    world: &World,
+) -> TestResult {
+    let (admin, person) = (world.person(true).await?, world.person(false).await?);
+    world.confirms(&admin).await?;
+    let users = find_table("User").ok_or("User table")?;
+    for nth in 1..=6 {
+        for whose in [&admin.id, &person.id] {
+            let new_address = json!({ "email": format!("{nth}-{whose}@example.com") });
+            let written = world.change(&admin, whose, new_address).await?;
+            assert_eq!(written.status, StatusCode::OK, "{nth} {written:?}");
+        }
+        let provisioned = format!("scim-{nth}-{}@example.com", person.id);
+        let update = UpdateBy::by_id(
+            Uuid::parse_str(&person.id)?,
+            Map::from_iter([("email".to_string(), json!(provisioned))]),
+            InteractionProps::root(),
+        );
+        assert_eq!(world.service.update_by(users, update).await?, 1);
+        assert_eq!(world.addresses(&person.id).await?.0, provisioned);
+    }
+    world.confirms(&person).await?;
+    let new_address = json!({ "email": format!("own-{}@example.com", person.id) });
+    let asked = world.change(&person, &person.id, new_address).await?;
+    assert_eq!(asked.status, StatusCode::OK, "{asked:?}");
+    Ok(())
+}
+
+/// A server that cannot send email could never confirm a person's new address, so it says so,
+/// before it asks them to confirm anything. The rest of their profile is saved, and a master admin
+/// changes addresses as before.
+async fn a_server_without_email_refuses_a_persons_new_address(world: &World) -> TestResult {
+    let (person, admin) = (world.person(false).await?, world.person(true).await?);
+    let address = format!("{}@example.com", person.id);
+    let new_address = json!({ "email": format!("new-{address}") });
+    world.can_send_email.0.store(false, Ordering::SeqCst);
+    let refused = world
+        .change(&person, &person.id, new_address.clone())
+        .await?;
+    assert_eq!(
+        (refused.status, refused.message()),
+        (
+            StatusCode::BAD_REQUEST,
+            "This server cannot send email yet, so it cannot confirm a new email address. Ask your server's admin to change your email address."
+        ),
+        "{refused:?}"
+    );
+    let nothing_waits = (address.clone(), None, None);
+    assert_eq!(world.addresses(&person.id).await?, nothing_waits);
+
+    let profile = json!({ "name": "Someone Else", "email": address });
+    let saved = world.change(&person, &person.id, profile).await?;
+    assert_eq!(saved.status, StatusCode::OK, "{saved:?}");
+    world.confirms(&admin).await?;
+    let written = world.change(&admin, &person.id, new_address).await?;
+    assert_eq!(written.status, StatusCode::OK, "{written:?}");
+    world.can_send_email.0.store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -751,6 +889,9 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     a_password_waits_for_a_confirmation_and_ends_what_was_given_under_the_old_one(&world).await?;
     a_new_address_waits_for_a_confirmation_but_a_saved_profile_does_not(&world).await?;
     what_moves_or_locks_an_account_ends_a_change_of_address_that_waits(&world).await?;
+    a_new_address_is_asked_for_five_times_an_hour(&world).await?;
+    an_address_an_admin_or_an_identity_provider_writes_is_not_counted(&world).await?;
+    a_server_without_email_refuses_a_persons_new_address(&world).await?;
     two_factor_authentication_is_its_owners_to_switch(&world).await?;
     a_master_admins_changes_to_accounts_wait_for_theirs(&world).await?;
     a_switch_sent_as_a_word_guards_accounts_as_true_does(&world).await?;

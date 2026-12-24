@@ -17,9 +17,11 @@ use ou_db_pg::{
 use ou_security::disposable_email::{self, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE};
 use ou_security::email_domain_blocklist::{self, BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 // ============================================================================
@@ -755,9 +757,66 @@ impl BlockedEmailDomains {
     }
 }
 
-#[derive(Debug, Default)]
+/// Changes of address one account may ask for, and one address may be asked for, in an hour
+/// (Node's `EMAIL_CHANGES_PER_HOUR`).
+const EMAIL_CHANGES_PER_HOUR: u64 = 5;
+
+/// Node's `EMAIL_CHANGE_TOO_MANY_MESSAGE`.
+const EMAIL_CHANGE_TOO_MANY_MESSAGE: &str =
+    "You have asked to change your email address too many times in the last hour. Please try again later.";
+
+/// Node's `EMAIL_CHANGE_UNAVAILABLE_MESSAGE`.
+const EMAIL_CHANGE_UNAVAILABLE_MESSAGE: &str =
+    "Unable to change your email address right now. Please try again shortly.";
+
+/// A person's own new address waits until its link is opened, and is asked for a few times an hour
+/// (Node's `UserService.holdOwnEmailChangeForConfirmation`).
 pub(super) struct UserEmailChangeHooks {
+    /// Where the changes asked for are counted, for every server alike.
+    pub(super) cache: Option<Arc<dyn HookCache>>,
     pub(super) blocked_email_domains: BlockedEmailDomains,
+}
+
+impl std::fmt::Debug for UserEmailChangeHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserEmailChangeHooks")
+            .field("cache", &self.cache.is_some())
+            .field("blocked_email_domains", &self.blocked_email_domains)
+            .finish()
+    }
+}
+
+impl UserEmailChangeHooks {
+    /// Counts one more change to `new_email`, and refuses it once the account or the address was
+    /// asked for too often this hour (`EmailChangeConfirmation.assertMayAsk`), before anything of
+    /// the address is read: a refusal is the same whoever has it. The account is counted first,
+    /// and the address only while the account may still ask, so a refused account keeps nobody
+    /// from moving to it. Without the cache nothing bounds the asking, so it is refused.
+    async fn count_change(&self, user_id: &str, new_email: &str) -> Result<(), DbError> {
+        let unavailable =
+            || DbError::ServiceUnavailable(EMAIL_CHANGE_UNAVAILABLE_MESSAGE.to_string());
+        let cache = self.cache.as_deref().ok_or_else(unavailable)?;
+        // Its hash, so the cache keeps no address.
+        let address = hex::encode(Sha256::digest(new_email.as_bytes()));
+        for key in [
+            format!("email-change-account-{}", user_id.to_ascii_lowercase()),
+            format!("email-change-address-{address}"),
+        ] {
+            let counted = cache
+                .increment_if_below(&key, EMAIL_CHANGES_PER_HOUR, Duration::from_secs(60 * 60))
+                .await
+                .map_err(|err| {
+                    tracing::warn!(error = %err, "a change of address could not be counted, so it is refused");
+                    unavailable()
+                })?;
+            if counted.is_none() {
+                return Err(DbError::TooManyRequests(
+                    EMAIL_CHANGE_TOO_MANY_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -851,6 +910,7 @@ impl ModelHooks for UserEmailChangeHooks {
             return Err(DbError::BadData(OWN_EMAIL_ONLY_MESSAGE.to_string()));
         }
         let user_id = changing[0].0.clone();
+        self.count_change(&user_id, &requested).await?;
         let link_expires = (Utc::now() + ChronoDuration::hours(24)).to_rfc3339();
         update_by.data.remove("email");
         update_by
@@ -927,5 +987,26 @@ impl ModelHooks for UserEmailChangeHooks {
                 .await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing but the cache bounds how often an address is emailed.
+    #[tokio::test]
+    async fn a_change_of_address_that_cannot_be_counted_is_refused() {
+        let hooks = UserEmailChangeHooks {
+            cache: None,
+            blocked_email_domains: BlockedEmailDomains::default(),
+        };
+        assert_eq!(
+            hooks.count_change("somebody", "new@example.com").await,
+            Err(DbError::ServiceUnavailable(
+                "Unable to change your email address right now. Please try again shortly."
+                    .to_string()
+            ))
+        );
     }
 }

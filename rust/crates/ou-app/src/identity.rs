@@ -28,7 +28,7 @@ use ou_auth::router::{
     UserCreatedObserver,
 };
 use ou_auth::server_sending::SeatLimitChecker;
-use ou_auth::store::UserRecord;
+use ou_auth::store::{IdentityStore, UserRecord};
 use ou_auth::two_factor_wrong_codes::{TwoFactorWrongCodes, WrongCodeCache};
 use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, AuthError, HttpProtocol};
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
@@ -37,7 +37,7 @@ use ou_db_pg::enterprise_features::{help_and_support_is_active, EnterpriseFeatur
 use ou_db_pg::private_user_invitations::PrivateUserInvitations;
 use ou_db_pg::DbError;
 use ou_domain_core::saas_analytics::{AttributionRow, SaasAnalytics};
-use ou_model_hooks::UserSeatLimitChecker;
+use ou_model_hooks::{ServerEmailStatus, UserSeatLimitChecker};
 use ou_notifications::operator_slack::{
     post_operator_slack, user_created_text, OperatorSlackWebhooks, UserCreatedNotice,
 };
@@ -424,6 +424,30 @@ impl SeatLimitChecker for LicensingRelaySeatLimitChecker {
             .assert_seat_available_for_new_user()
             .await
             .map_err(map_seat_limit_error)
+    }
+}
+
+/// Whether the server can send email, as the sign-in pages read it from the server's settings and
+/// its environment: what a person's own change of address is asked to wait for
+/// ([`ou_model_hooks::ModelHookDeps::server_email`]).
+#[derive(Debug)]
+pub(crate) struct SignInEmailStatus(PgIdentityStore);
+
+impl SignInEmailStatus {
+    /// The status of the server set up by `env`, on `postgres`.
+    pub(crate) fn new(env: &EnvSource, postgres: PgPool) -> Self {
+        // Nothing the question is answered from says where the server is.
+        let mut auth = AuthConfig::new("localhost", HttpProtocol::Http, encryption_secret(env));
+        auth.previous_encryption_secret = env.previous_encryption_secret();
+        auth.environment = env.clone();
+        Self(PgIdentityStore::new(postgres, &auth))
+    }
+}
+
+#[async_trait]
+impl ServerEmailStatus for SignInEmailStatus {
+    async fn can_send_email(&self) -> bool {
+        self.0.can_send_email_publicly().await.unwrap_or(false)
     }
 }
 
