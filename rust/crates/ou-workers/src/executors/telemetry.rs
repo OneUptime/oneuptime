@@ -5,6 +5,7 @@
 
 mod pinned_sessions;
 mod product_analytics_and_rum;
+mod recording_rule_window;
 mod recording_rules;
 #[cfg(test)]
 mod tests;
@@ -33,7 +34,6 @@ use uuid::Uuid;
 pub(super) const BATCH_LIMIT: i64 = 500;
 pub(super) const DEFAULT_METRIC_RETENTION_DAYS: i64 = 15;
 pub(super) const FORMER_FINGERPRINT_MIN_AGE_HOURS: i64 = 24;
-pub(super) const RECORDING_RULE_MAX_CATCHUP_MINUTES: i64 = 60;
 /// Default number of recording rules evaluated in parallel (`RECORDING_RULE_CONCURRENCY`, `#14693`).
 pub const DEFAULT_RECORDING_RULE_CONCURRENCY: usize = 8;
 pub(super) const RECORDING_RULE_INSERT_BATCH: usize = 5000;
@@ -69,6 +69,14 @@ impl TelemetryExecutor {
     pub fn new(deps: ExecutorDeps) -> Self {
         Self { deps }
     }
+
+    async fn compute_rules(
+        &self,
+        source: RecordingRuleSource,
+        ctx: &WorkerJobContext,
+    ) -> Result<u64, HandlerError> {
+        compute_recording_rules(&self.deps, source, &ctx.deadline, Utc::now()).await
+    }
 }
 
 #[async_trait]
@@ -96,16 +104,14 @@ impl DomainJobExecutor for TelemetryExecutor {
                 send_assigned_exception_notifications(&self.deps, &ctx.deadline).await?
             }
             "Logs:ComputeRecordingRules" => {
-                compute_recording_rules(&self.deps, RecordingRuleSource::Logs, &ctx.deadline)
-                    .await?
+                self.compute_rules(RecordingRuleSource::Logs, ctx).await?
             }
             "Metrics:ComputeRecordingRules" => {
-                compute_recording_rules(&self.deps, RecordingRuleSource::Metrics, &ctx.deadline)
+                self.compute_rules(RecordingRuleSource::Metrics, ctx)
                     .await?
             }
             "Traces:ComputeRecordingRules" => {
-                compute_recording_rules(&self.deps, RecordingRuleSource::Traces, &ctx.deadline)
-                    .await?
+                self.compute_rules(RecordingRuleSource::Traces, ctx).await?
             }
             "Rum:EnforceProductAnalyticsRetention" => {
                 enforce_product_analytics_retention(&self.deps, &ctx.deadline, &ctx.report).await?
