@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::wire::{read_json_http, too_large_http};
+use axum::serve::Listener;
 use ou_config::js;
 use ou_security::request_body::BodyRefusal;
 use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
@@ -763,7 +764,7 @@ impl SyslogListener {
         Ok(count)
     }
 
-    /// Runs a UDP receive loop on `socket` until `shutdown` signals.
+    /// Runs a UDP receive loop on `socket` until `shutdown` signals. A failed receive is skipped.
     pub async fn serve_udp(
         &self,
         socket: UdpSocket,
@@ -773,9 +774,10 @@ impl SyslogListener {
         loop {
             tokio::select! {
                 _ = &mut shutdown => return Ok(()),
-                recv = socket.recv_from(&mut buf) => {
-                    let (n, _) = recv?;
-                    let _ = self.handle_udp_datagram(&buf[..n]).await;
+                received = socket.recv_from(&mut buf) => {
+                    if let Ok((n, _)) = received {
+                        let _ = self.handle_udp_datagram(&buf[..n]).await;
+                    }
                 }
             }
         }
@@ -863,18 +865,18 @@ impl SyslogListener {
     }
 
     /// Serves TCP syslog connections on `listener` until `shutdown` signals,
-    /// bounding concurrent connections to `tcp_max_connections`.
+    /// bounding concurrent connections to `tcp_max_connections`. One that cannot be accepted is
+    /// said in the log, and the next is tried a moment later.
     pub async fn serve_tcp(
         self: Arc<Self>,
-        listener: TcpListener,
+        mut listener: TcpListener,
         mut shutdown: tokio::sync::oneshot::Receiver<()>,
     ) -> std::io::Result<()> {
         let permits = Arc::new(Semaphore::new(self.tcp_max_connections.max(1)));
         loop {
             tokio::select! {
                 _ = &mut shutdown => return Ok(()),
-                accepted = listener.accept() => {
-                    let (stream, _) = accepted?;
+                (stream, _) = Listener::accept(&mut listener) => {
                     let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                         drop(stream);
                         continue;
