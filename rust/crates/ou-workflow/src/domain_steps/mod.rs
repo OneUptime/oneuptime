@@ -638,7 +638,8 @@ pub async fn run_runbook_step(
                 "runbookExecutionId": exec_id,
                 "status": status,
                 "error": msg,
-            }),
+            })
+            .into(),
             execute_port: "error".to_string(),
             execute_port_reason: Some(msg),
             suspend_for_ms: None,

@@ -12,10 +12,11 @@
 //! - NEVER rescans substituted output (second-order template injection prevention)
 //! - Just-In-Time OAuth 2.0 variable refresh before step execution
 
-use crate::js;
+use crate::js::{self, JsonValue, View};
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Utc};
+use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
 use ou_db_pg::{unwrap_typed_wire_scalar, DbError, InteractionProps};
 use serde::{Deserialize, Serialize};
@@ -54,7 +55,7 @@ pub struct StorageMap {
     /// Local workflow variables (`local.variables.<name>`).
     pub local_variables: BTreeMap<String, Value>,
     /// Component return values (`local.components.<id>.returnValues.<field>`).
-    pub components: BTreeMap<String, Value>,
+    pub components: BTreeMap<String, JsValue>,
     /// Project-wide global variables (`global.variables.<name>`).
     pub global_variables: BTreeMap<String, Value>,
     /// When each OAuth 2.0 variable's access token was fetched, by variable
@@ -82,31 +83,32 @@ impl fmt::Debug for StorageMap {
 
 impl StorageMap {
     /// Converts this storage map into its canonical JSON object shape for path lookups.
-    pub fn to_json_object(&self) -> Map<String, Value> {
-        let mut local_vars = Map::new();
-        for (k, v) in &self.local_variables {
-            local_vars.insert(k.clone(), v.clone());
+    pub fn to_json_object(&self) -> JsObject {
+        fn object(name: &str, holds: JsObject) -> JsObject {
+            JsObject::from_iter([(name.to_string(), holds.into())])
         }
-        let mut comp_map = Map::new();
-        for (id, rv) in &self.components {
-            let mut entry = Map::new();
-            entry.insert("returnValues".to_string(), rv.clone());
-            comp_map.insert(id.clone(), Value::Object(entry));
+        fn variables(of: &BTreeMap<String, Value>) -> JsObject {
+            let named = of
+                .iter()
+                .map(|(name, value)| (name.clone(), value.into()))
+                .collect();
+            object("variables", named)
         }
-        let mut local = Map::new();
-        local.insert("variables".to_string(), Value::Object(local_vars));
-        local.insert("components".to_string(), Value::Object(comp_map));
-
-        let mut global_vars = Map::new();
-        for (k, v) in &self.global_variables {
-            global_vars.insert(k.clone(), v.clone());
-        }
-        let mut global = Map::new();
-        global.insert("variables".to_string(), Value::Object(global_vars));
-
-        let mut root = Map::new();
-        root.insert("local".to_string(), Value::Object(local));
-        root.insert("global".to_string(), Value::Object(global));
+        let components = self
+            .components
+            .iter()
+            .map(|(id, return_values)| {
+                let entry = [("returnValues".to_string(), return_values.clone())];
+                (id.clone(), JsObject::from_iter(entry).into())
+            })
+            .collect::<JsObject>();
+        let mut local = variables(&self.local_variables);
+        local.insert("components".to_string(), components.into());
+        let mut root = object("local", local);
+        root.insert(
+            "global".to_string(),
+            variables(&self.global_variables).into(),
+        );
         root
     }
 }
@@ -190,12 +192,12 @@ impl TemplateEngine {
     /// empty is a value with nothing in it, written as nothing in text, and
     /// is recorded.
     fn replace_value_in_place(
-        storage: &Map<String, Value>,
+        storage: &JsObject,
         value: &Value,
         is_json: bool,
         empty_values: Option<&mut EmptyValueOptions>,
         room: &TextRoom,
-    ) -> Result<Value, TextTooLong> {
+    ) -> Result<JsValue, TextTooLong> {
         match value {
             Value::String(template) => {
                 Self::replace_in_text(storage, template, is_json, empty_values, room)
@@ -203,13 +205,13 @@ impl TemplateEngine {
             Value::Array(_) | Value::Object(_) => {
                 let template = js::json_stringify(value);
                 if !has_placeholder_braces(&template) {
-                    return Ok(value.clone());
+                    return Ok(value.into());
                 }
                 let rendered = render_template(storage, &template, true, empty_values, room)?;
                 room.take_value_of(&rendered)?;
-                Ok(serde_json::from_str(&rendered).unwrap_or(Value::String(rendered)))
+                Ok(js_json::parse(&rendered).unwrap_or(JsValue::String(rendered)))
             }
-            other => Ok(other.clone()),
+            other => Ok(other.into()),
         }
     }
 
@@ -218,7 +220,7 @@ impl TemplateEngine {
     /// `null`. A template that comes to more than a step takes stays as it is
     /// written.
     pub fn render_string(
-        storage: &Map<String, Value>,
+        storage: &JsObject,
         template: &str,
         is_json: bool,
         empty_values: Option<&mut EmptyValueOptions>,
@@ -242,36 +244,36 @@ impl TemplateEngine {
     /// # Errors
     /// Why the step cannot have the argument.
     pub fn render_value(
-        storage: &Map<String, Value>,
+        storage: &JsObject,
         value: &Value,
         is_json_arg: bool,
         empty_values: Option<&mut EmptyValueOptions>,
         room: &TextRoom,
-    ) -> Result<Value, UnusableArgument> {
+    ) -> Result<JsValue, UnusableArgument> {
         let is_read = is_json_arg && js::is_truthy(value);
         let filled = Self::replace_value_in_place(storage, value, is_json_arg, empty_values, room)?;
-        let Value::String(text) = filled else {
+        let JsValue::String(text) = filled else {
             return Ok(filled);
         };
         if is_read || holds_json(&text) {
             room.take_value_of(&text)?;
         }
         if !is_read {
-            return Ok(Value::String(text));
+            return Ok(JsValue::String(text));
         }
-        crate::json_tolerant::parse_tolerant_json(&text)
+        crate::json_tolerant::parse_tolerant(&text)
             .map_err(|reason| UnusableArgument::Unreadable(UnreadableJsonArgument { reason, text }))
     }
 
     fn replace_in_text(
-        storage: &Map<String, Value>,
+        storage: &JsObject,
         template: &str,
         is_json: bool,
         mut empty_values: Option<&mut EmptyValueOptions>,
         room: &TextRoom,
-    ) -> Result<Value, TextTooLong> {
+    ) -> Result<JsValue, TextTooLong> {
         if !has_placeholder_braces(template) {
-            return Ok(Value::String(template.to_string()));
+            return Ok(JsValue::String(template.to_string()));
         }
         // Asked of the template as written, before any loop is expanded.
         let whole = find_first_placeholder(template)
@@ -285,7 +287,7 @@ impl TemplateEngine {
             });
         let Some(found) = whole else {
             return render_template(storage, template, is_json, empty_values, room)
-                .map(Value::String);
+                .map(JsValue::String);
         };
         let value = match is_json {
             true => Cow::Borrowed(found.value()),
@@ -293,7 +295,9 @@ impl TemplateEngine {
         };
         make_room_for(&value, room)?;
         Ok(match value.as_ref() {
-            Value::Array(_) | Value::Object(_) => Value::String(json_stringify_pretty(&value)),
+            JsValue::Array(_) | JsValue::Object(_) => {
+                JsValue::String(js_json::stringify_indented(&value))
+            }
             _ => value.into_owned(),
         })
     }
@@ -304,13 +308,13 @@ impl TemplateEngine {
     /// as JavaScript reads it. A list's items and `length` and a text's
     /// characters and `length` are read too, and an item that is empty,
     /// zero or false is not found, as in Node.
-    pub fn deep_find(obj: &Map<String, Value>, path: &str) -> Option<Value> {
+    pub fn deep_find(obj: &JsObject, path: &str) -> Option<JsValue> {
         deep_find_in(Record::Map(obj), path).map(Found::into_owned)
     }
 
     /// Returns `true` when `path` ran into a `null` value or an out-of-bounds array index
     /// along its traversal (`VMUtil.runsIntoNothing`).
-    pub fn runs_into_nothing(obj: &Map<String, Value>, path: &str) -> bool {
+    pub fn runs_into_nothing(obj: &JsObject, path: &str) -> bool {
         runs_into_nothing_in(Record::Map(obj), path)
     }
 }
@@ -331,11 +335,11 @@ fn holds_json(text: &str) -> bool {
 }
 
 /// Takes the room `value` needs once it is written as text or as JSON.
-fn make_room_for(value: &Value, room: &TextRoom) -> Result<(), TextTooLong> {
+fn make_room_for(value: &JsValue, room: &TextRoom) -> Result<(), TextTooLong> {
     match value {
-        Value::String(text) => room.take(text.len()),
-        Value::Array(_) | Value::Object(_) => room.take_json(value),
-        Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
+        JsValue::String(text) => room.take(text.len()),
+        JsValue::Array(_) | JsValue::Object(_) => room.take_json(value),
+        JsValue::Null | JsValue::Bool(_) | JsValue::Number(_) => Ok(()),
     }
 }
 
@@ -344,7 +348,7 @@ fn make_room_for(value: &Value, room: &TextRoom) -> Result<(), TextTooLong> {
 /// placeholders filled from `storage`, values written for where they stand
 /// in it when it is a JSON document.
 fn render_template(
-    storage: &Map<String, Value>,
+    storage: &JsObject,
     template: &str,
     is_json_document: bool,
     empty_values: Option<&mut EmptyValueOptions>,
@@ -381,7 +385,7 @@ struct EachLoopScope<'a> {
     each_path_scope: Vec<Layer<'a>>,
     /// The plain value `{{this}}` stands for, from the outermost loop over
     /// plain values.
-    this_element: Option<&'a Value>,
+    this_element: Option<&'a JsValue>,
 }
 
 /// One rendering: how values are written, the empty-value options, and the
@@ -444,7 +448,7 @@ impl Render<'_> {
             position = block_end;
 
             let array_path = js::js_trim(open.inner);
-            let Some(Found::Data(Value::Array(items))) =
+            let Some(Found::Data(JsValue::Array(items))) =
                 deep_find_in(Record::Spread(&scope.each_path_scope), array_path)
             else {
                 // Not a list: the block renders as nothing.
@@ -458,8 +462,8 @@ impl Render<'_> {
                 // This loop's index, nested blocks included; only digits go in.
                 let body = body.replace("{{@index}}", &index.to_string());
                 let layer = match element {
-                    Value::Object(map) => Some(Layer::Object(map)),
-                    Value::Array(items) => Some(Layer::List(items)),
+                    JsValue::Object(object) => Some(Layer::Object(object)),
+                    JsValue::Array(items) => Some(Layer::List(items)),
                     _ => None,
                 };
                 let rendered = match layer {
@@ -584,7 +588,7 @@ fn find_value<'a>(
         return None;
     }
     options.recorded_empty_paths.push(path.to_string());
-    Some(Found::Made(Value::Null))
+    Some(Found::Made(JsValue::Null))
 }
 
 /// The `{{/each}}` closing the block whose body starts at `body_start`, as
@@ -735,12 +739,13 @@ pub fn serialize_value_for_json_string(value: &str) -> String {
 
 /// What an ID, a date or another value of a record holds that is handed on with its type
 /// (`{"_type": "DateTime", "value": ...}`); any other value is itself.
-fn without_type(value: &Value) -> Cow<'_, Value> {
-    let is_typed = |fields: &Map<String, Value>| {
+fn without_type(value: &JsValue) -> Cow<'_, JsValue> {
+    let is_typed = |fields: &JsObject| {
         fields.len() == 2 && fields.contains_key("_type") && fields.contains_key("value")
     };
-    match value.as_object().filter(|fields| is_typed(fields)) {
-        Some(_) => unwrap_typed_wire_scalar(value).map_or(Cow::Borrowed(value), Cow::Owned),
+    let typed = value.as_object().filter(|fields| is_typed(fields));
+    match typed.and_then(|_| unwrap_typed_wire_scalar(&value.clone().into()).ok()) {
+        Some(held) => Cow::Owned(held.into()),
         None => Cow::Borrowed(value),
     }
 }
@@ -751,31 +756,27 @@ fn without_type(value: &Value) -> Cow<'_, Value> {
 /// object or a list as indented JSON, and null as nothing with
 /// `empty_as_blank`.
 fn write_value_as_text(
-    value: &Value,
+    value: &JsValue,
     empty_as_blank: bool,
     room: &TextRoom,
 ) -> Result<String, TextTooLong> {
     let value = &*without_type(value);
     make_room_for(value, room)?;
     Ok(match value {
-        Value::Null if empty_as_blank => String::new(),
-        Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
+        JsValue::Null if empty_as_blank => String::new(),
+        JsValue::Array(_) | JsValue::Object(_) => js_json::stringify_indented(value),
         other => js::value_to_string(other),
     })
 }
 
 /// `writeValueAsJSON`: a value where JSON expects a value. Text that is
-/// JSON in itself goes in as that JSON (`"5"` as 5); other text as a string.
-///
-/// `JSON.parse` also reads text `serde_json` does not: a number past the
-/// range of a double (Infinity), a lone surrogate escape, nesting deeper
-/// than 128. Such text goes in as a string here.
-fn write_value_as_bare_json(value: &Value, room: &TextRoom) -> Result<String, TextTooLong> {
+/// JSON in itself goes in as that JSON (`"5"` as 5); other text as a string,
+/// JSON nested deeper than [`js_json::parse`] reads too.
+fn write_value_as_bare_json(value: &JsValue, room: &TextRoom) -> Result<String, TextTooLong> {
     make_room_for(value, room)?;
     Ok(match value {
-        Value::String(text) if is_json(text)? => text.clone(),
-        Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
-        other => js::json_stringify(other),
+        JsValue::String(text) if is_json(text)? => text.clone(),
+        other => js_json::stringify_indented(other),
     })
 }
 
@@ -784,38 +785,7 @@ fn is_json(text: &str) -> Result<bool, TextTooLong> {
     if holds_json(text) {
         TextRoom::of_megabytes(MAX_SETTINGS_MB).take_value_of(text)?;
     }
-    Ok(serde_json::from_str::<Value>(text).is_ok())
-}
-
-/// `JSON.stringify(value, null, 2)`, numbers as JavaScript writes them.
-fn json_stringify_pretty(value: &Value) -> String {
-    let mut out = String::new();
-    write_pretty_json(value, 0, &mut out);
-    out
-}
-
-fn write_pretty_json(value: &Value, depth: usize, out: &mut String) {
-    let (open, close, entries): (char, char, Vec<(Option<&String>, &Value)>) = match value {
-        Value::Array(items) => ('[', ']', items.iter().map(|item| (None, item)).collect()),
-        Value::Object(map) => ('{', '}', map.iter().map(|(k, v)| (Some(k), v)).collect()),
-        other => return out.push_str(&js::json_stringify(other)),
-    };
-    out.push(open);
-    if !entries.is_empty() {
-        let indent = "  ".repeat(depth + 1);
-        for (index, (key, item)) in entries.into_iter().enumerate() {
-            out.push_str(if index == 0 { "\n" } else { ",\n" });
-            out.push_str(&indent);
-            if let Some(key) = key {
-                out.push_str(&js::json_stringify(&Value::String(key.clone())));
-                out.push_str(": ");
-            }
-            write_pretty_json(item, depth + 1, out);
-        }
-        out.push('\n');
-        out.push_str(&"  ".repeat(depth));
-    }
-    out.push(close);
+    Ok(js_json::parse(text).is_some())
 }
 
 // ============================================================================
@@ -878,10 +848,10 @@ fn value_references(text: &str) -> Vec<&str> {
 /// A setting's value as text to look for `{{...}}` in (`getTextForReferenceCheck`): text
 /// itself, a list or an object as its JSON, where a `{{...}}` stands as it was written; none
 /// for anything else.
-fn text_for_reference_check(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Array(_) | Value::Object(_) => Some(js::json_stringify(value)),
+fn text_for_reference_check(value: &impl JsonValue) -> Option<String> {
+    match value.view() {
+        View::String(text) => Some(text.to_string()),
+        View::Array(_) | View::Object => Some(js::json_stringify(value)),
         _ => None,
     }
 }
@@ -892,7 +862,7 @@ fn text_for_reference_check(value: &Value) -> Option<String> {
 /// `logUnresolvedReferences`). Compared against what went in rather than a
 /// scan of what came out, so a value that resolved to text with braces of its
 /// own is not reported.
-pub fn unresolved_references(before: &Value, after: &Value) -> Vec<String> {
+pub fn unresolved_references(before: &Value, after: &JsValue) -> Vec<String> {
     let (Some(before), Some(after)) = (
         text_for_reference_check(before),
         text_for_reference_check(after),
@@ -1006,11 +976,11 @@ fn skip_rest_of_each_line(text: &str, from: usize) -> usize {
 #[derive(Debug, Clone, Copy)]
 enum Record<'s, 'a> {
     /// The storage map.
-    Map(&'a Map<String, Value>),
+    Map(&'a JsObject),
     /// A value of the data.
-    Data(&'a Value),
+    Data(&'a JsValue),
     /// A value JavaScript makes up on reading: a length, or one character.
-    Made(&'s Value),
+    Made(&'s JsValue),
     /// The scope a loop's `{{#each path}}` is read in.
     Spread(&'s [Layer<'a>]),
 }
@@ -1028,16 +998,16 @@ impl<'s, 'a> Record<'s, 'a> {
 #[derive(Debug, Clone, Copy)]
 enum Layer<'a> {
     /// The storage map, or an element that is an object: its own keys.
-    Object(&'a Map<String, Value>),
+    Object(&'a JsObject),
     /// An element that is a list: its items, by index. Spread, a list
     /// gives no `length`.
-    List(&'a [Value]),
+    List(&'a [JsValue]),
 }
 
 impl<'a> Layer<'a> {
-    fn own(self, key: &str) -> Option<&'a Value> {
+    fn own(self, key: &str) -> Option<&'a JsValue> {
         match self {
-            Layer::Object(map) => map.get(key),
+            Layer::Object(object) => object.get(key),
             Layer::List(items) => items.get(canonical_index(key)?),
         }
     }
@@ -1048,19 +1018,19 @@ impl<'a> Layer<'a> {
 /// number or text and never null, a list or an object.
 #[derive(Debug, Clone)]
 enum Found<'a> {
-    Data(&'a Value),
-    Made(Value),
+    Data(&'a JsValue),
+    Made(JsValue),
 }
 
 impl Found<'_> {
-    fn value(&self) -> &Value {
+    fn value(&self) -> &JsValue {
         match self {
             Found::Data(value) => value,
             Found::Made(value) => value,
         }
     }
 
-    fn into_owned(self) -> Value {
+    fn into_owned(self) -> JsValue {
         match self {
             Found::Data(value) => value.clone(),
             Found::Made(value) => value,
@@ -1092,7 +1062,7 @@ fn deep_find_step<'a>(
         return None;
     }
     if let (Some(open), Some(close)) = (key.find('['), key.find(']')) {
-        let Some(Found::Data(Value::Array(items))) = read_own(record, &key[..open]) else {
+        let Some(Found::Data(JsValue::Array(items))) = read_own(record, &key[..open]) else {
             return None;
         };
         let index_text = key.get(open + 1..close).unwrap_or_default();
@@ -1103,7 +1073,7 @@ fn deep_find_step<'a>(
         }?;
         // `list[index]` must be truthy: an item that is 0, "", false or
         // null is not found.
-        let item = items.get(position).filter(|item| js::is_truthy(item))?;
+        let item = items.get(position).filter(js::is_truthy)?;
         return Some((Found::Data(item), index + 1));
     }
     match read_own(record, key) {
@@ -1120,13 +1090,13 @@ fn find_dotted_key<'a>(
     segments: &[&str],
     start: usize,
 ) -> Option<(Found<'a>, usize)> {
-    let mut best: Option<(&str, usize)> = None;
+    let mut best: Option<(String, usize)> = None;
     for key in object_keys(record) {
         let parts: Vec<&str> = key.split('.').collect();
         let end = start + parts.len();
         if parts.len() > 1
             && end <= segments.len()
-            && best.is_none_or(|(_, best_end)| end < best_end)
+            && best.as_ref().is_none_or(|(_, best_end)| end < *best_end)
             && parts
                 .iter()
                 .zip(&segments[start..])
@@ -1136,26 +1106,23 @@ fn find_dotted_key<'a>(
         }
     }
     let (key, end) = best?;
-    Some((read_own(record, key)?, end))
+    Some((read_own(record, &key)?, end))
 }
 
 /// `Object.keys` of an object; none for anything else. A list spread into
 /// the scope of an `{{#each}}` path adds only indexes, never a key with a dot.
-fn object_keys<'a>(record: Record<'_, 'a>) -> Vec<&'a str> {
-    let maps: Vec<&'a Map<String, Value>> = match record {
-        Record::Map(map) | Record::Data(Value::Object(map)) => vec![map],
+fn object_keys(record: Record<'_, '_>) -> Vec<String> {
+    match record {
+        Record::Map(object) | Record::Data(JsValue::Object(object)) => object.keys(),
         Record::Spread(layers) => layers
             .iter()
-            .filter_map(|layer| match layer {
-                Layer::Object(map) => Some(*map),
-                Layer::List(_) => None,
+            .flat_map(|layer| match layer {
+                Layer::Object(object) => object.keys(),
+                Layer::List(_) => Vec::new(),
             })
             .collect(),
         Record::Data(_) | Record::Made(_) => Vec::new(),
-    };
-    maps.into_iter()
-        .flat_map(|map| map.keys().map(String::as_str))
-        .collect()
+    }
 }
 
 /// `readOwnValue(record, key)`.
@@ -1179,22 +1146,21 @@ fn read_own<'a>(record: Record<'_, 'a>, key: &str) -> Option<Found<'a>> {
 /// Nothing is read from null, a number, true or false, or empty text. Half
 /// of an emoji, which JavaScript reads as a lone surrogate, reads as
 /// U+FFFD: Rust text cannot hold half a character.
-fn read_own_value<'a>(value: &'a Value, key: &str) -> Option<Found<'a>> {
+fn read_own_value<'a>(value: &'a JsValue, key: &str) -> Option<Found<'a>> {
+    let length = |of: usize| Some(Found::Made(JsValue::Number(of as f64)));
     match value {
-        Value::Object(map) => map.get(key).map(Found::Data),
-        Value::Array(items) if key == "length" => Some(Found::Made(Value::from(items.len()))),
-        Value::Array(items) => items.get(canonical_index(key)?).map(Found::Data),
-        Value::String(text) if text.is_empty() => None,
-        Value::String(text) if key == "length" => {
-            Some(Found::Made(Value::from(js::utf16_len(text))))
-        }
-        Value::String(text) => {
+        JsValue::Object(object) => object.get(key).map(Found::Data),
+        JsValue::Array(items) if key == "length" => length(items.len()),
+        JsValue::Array(items) => items.get(canonical_index(key)?).map(Found::Data),
+        JsValue::String(text) if text.is_empty() => None,
+        JsValue::String(text) if key == "length" => length(js::utf16_len(text)),
+        JsValue::String(text) => {
             let unit = text.encode_utf16().nth(canonical_index(key)?)?;
             let character = char::decode_utf16([unit])
                 .next()
                 .and_then(Result::ok)
                 .unwrap_or(char::REPLACEMENT_CHARACTER);
-            Some(Found::Made(Value::String(character.to_string())))
+            Some(Found::Made(JsValue::String(character.to_string())))
         }
         _ => None,
     }
@@ -1212,8 +1178,10 @@ fn runs_into_nothing_in(root: Record<'_, '_>, path: &str) -> bool {
     };
     for key in segments {
         let record = match &current {
-            Some(Found::Data(Value::Null)) => return true,
-            Some(Found::Data(value @ (Value::Object(_) | Value::Array(_)))) => Record::Data(value),
+            Some(Found::Data(JsValue::Null)) => return true,
+            Some(Found::Data(value @ (JsValue::Object(_) | JsValue::Array(_)))) => {
+                Record::Data(value)
+            }
             // Nothing, text, a number, true or false: not a value with keys.
             _ => return false,
         };
@@ -1222,7 +1190,7 @@ fn runs_into_nothing_in(root: Record<'_, '_>, path: &str) -> bool {
             Err(answer) => return answer,
         };
     }
-    matches!(current, Some(Found::Data(Value::Null)))
+    matches!(current, Some(Found::Data(JsValue::Null)))
 }
 
 /// One segment of `runsIntoNothing` read in `record`, an object or a list:
@@ -1235,8 +1203,8 @@ fn toward_nothing<'a>(record: Record<'_, 'a>, key: &str) -> Result<Option<Found<
         return Ok(read_own(record, key));
     };
     let items = match read_own(record, &key[..open]) {
-        Some(Found::Data(Value::Null)) => return Err(true),
-        Some(Found::Data(Value::Array(items))) => items,
+        Some(Found::Data(JsValue::Null)) => return Err(true),
+        Some(Found::Data(JsValue::Array(items))) => items,
         _ => return Err(false),
     };
     let index_text = key.get(open + 1..close).unwrap_or_default();
@@ -1680,9 +1648,13 @@ mod tests {
         TextRoom::of_megabytes(1)
     }
 
+    fn object(json: &Value) -> JsObject {
+        json.as_object().cloned().unwrap_or_default().into()
+    }
+
     /// Data the path tests read.
-    fn data() -> Map<String, Value> {
-        let data = json!({
+    fn data() -> JsObject {
+        object(&json!({
             "a": {
                 "b": 5, "c": null, "z": 0, "f": false, "empty": "", "s": "hé😀x",
                 "d": [0, 1, "", false, null, { "e": "x" }, [7, 8], "t"],
@@ -1696,8 +1668,25 @@ mod tests {
             "items": [{ "Release 1.2": "w" }],
             "": [10, 20],
             "prims": ["p", 2, null, true, ""],
-        });
-        data.as_object().cloned().unwrap_or_default()
+        }))
+    }
+
+    #[test]
+    fn an_object_is_written_in_the_order_its_keys_came_in() {
+        let sent = r#"{"type":"fired","id":"evt_1","alert":{"title":"CPU","host":"db1"}}"#;
+        let body = js_json::parse(sent).unwrap_or_default();
+        let indented = js_json::stringify_indented(&body);
+        let data = JsObject::from([("body", body)]);
+        assert_eq!(
+            TemplateEngine::render_string(&data, "Got {{body}}", false, None),
+            format!("Got {indented}")
+        );
+        let setting = json!(r#"{"got": {{body}}, "a": "{{body.id}}"}"#);
+        let read = TemplateEngine::render_value(&data, &setting, true, None, &room());
+        assert_eq!(
+            js_json::stringify(&read.unwrap_or_default()),
+            format!(r#"{{"got":{sent},"a":"evt_1"}}"#)
+        );
     }
 
     #[test]
@@ -1705,7 +1694,7 @@ mod tests {
         let storage = json!({
             "local": { "components": { "get": { "returnValues": { "body": "ok {{x}}" } } } }
         });
-        let storage = storage.as_object().cloned().unwrap_or_default();
+        let storage = object(&storage);
         let configured = json!(
             "{{local.components.get.returnValues.body}} {{local.componets.get.returnValues.body}} {{local.componets.get.returnValues.body}} {{#each list}}{{this}}{{@index}}{{/each}}"
         );
@@ -1716,23 +1705,25 @@ mod tests {
             unresolved_references(&configured, &filled),
             vec!["{{local.componets.get.returnValues.body}}".to_string()]
         );
+        let unresolved =
+            |configured: &Value, filled: &Value| unresolved_references(configured, &filled.into());
         // A list or an object is read as its JSON.
         let headers = json!({ "Authorization": "Bearer {{local.variables.tokn}}" });
         assert_eq!(
-            unresolved_references(&headers, &headers),
+            unresolved(&headers, &headers),
             vec!["{{local.variables.tokn}}".to_string()]
         );
         // Spaces inside the braces are kept as written.
         assert_eq!(
-            unresolved_references(&json!("{{ local.x }}"), &json!("{{ local.x }}")),
+            unresolved(&json!("{{ local.x }}"), &json!("{{ local.x }}")),
             vec!["{{ local.x }}".to_string()]
         );
         // Resolved, a number or nothing: none.
-        assert!(unresolved_references(&configured, &json!("ok")).is_empty());
-        assert!(unresolved_references(&json!(5), &json!(5)).is_empty());
-        assert!(unresolved_references(&json!("{{a}}"), &json!(null)).is_empty());
+        assert!(unresolved(&configured, &json!("ok")).is_empty());
+        assert!(unresolved(&json!(5), &json!(5)).is_empty());
+        assert!(unresolved(&json!("{{a}}"), &json!(null)).is_empty());
         // A "{{" with no "}}" on its line is no reference.
-        assert!(unresolved_references(&json!("{{a\n}}"), &json!("{{a\n}}")).is_empty());
+        assert!(unresolved(&json!("{{a\n}}"), &json!("{{a\n}}")).is_empty());
     }
 
     #[test]
@@ -1799,13 +1790,16 @@ mod tests {
         ];
         let found: Vec<(&str, Option<Value>)> = cases
             .iter()
-            .map(|(path, _)| (*path, TemplateEngine::deep_find(&data, path)))
+            .map(|(path, _)| {
+                let found = TemplateEngine::deep_find(&data, path);
+                (*path, found.map(Value::from))
+            })
             .collect();
         assert_eq!(found, cases);
 
         // JavaScript reads half of the emoji; Rust text cannot hold it.
         let half = TemplateEngine::deep_find(&data, "a.s.2");
-        assert_eq!(half, Some(json!("\u{FFFD}")));
+        assert_eq!(half, Some("\u{FFFD}".into()));
     }
 
     #[test]
@@ -1869,7 +1863,7 @@ mod tests {
                 "o": { "a": 5.0, "b": [1.5, 2.0, { "c": 3.0 }], "d": {}, "e": [] },
             }
         });
-        let data = data.as_object().cloned().unwrap_or_default();
+        let data = object(&data);
         let pretty = "{\n  \"a\": 5,\n  \"b\": [\n    1.5,\n    2,\n    {\n      \"c\": 3\n    }\n  ],\n  \"d\": {},\n  \"e\": []\n}";
         let rendered = [
             TemplateEngine::render_string(
@@ -1898,7 +1892,7 @@ mod tests {
 
     #[test]
     fn a_value_with_its_type_is_written_as_what_it_holds() {
-        let data = json!({
+        let record = json!({
             "at": { "_type": "DateTime", "value": "2026-12-23T13:52:44.018Z" },
             "port": { "_type": "Port", "value": 587 },
             "list": [{ "at": { "_type": "DateTime", "value": "2026-12-23T13:52:44.018Z" } }],
@@ -1906,7 +1900,7 @@ mod tests {
             "document": { "_type": "_doc", "value": "7" },
             "steps": { "_type": "MonitorSteps", "value": { "defaultMonitorStatusId": "s" } },
         });
-        let data = data.as_object().cloned().unwrap_or_default();
+        let data = object(&record);
         for (template, is_json, rendered) in [
             // A setting that is text: with .value and without.
             ("{{at.value}}", false, json!("2026-12-23T13:52:44.018Z")),
@@ -1924,8 +1918,8 @@ mod tests {
                 true,
                 json!({ "at": "2026-12-23T13:52:44.018Z", "v": "2026-12-23T13:52:44.018Z" }),
             ),
-            (r#"{"at": {{at}}}"#, true, json!({ "at": data["at"] })),
-            ("{{at}}", true, data["at"].clone()),
+            (r#"{"at": {{at}}}"#, true, json!({ "at": record["at"] })),
+            ("{{at}}", true, record["at"].clone()),
             (
                 "{{document}}",
                 false,
@@ -1937,8 +1931,9 @@ mod tests {
                 json!("{\n  \"_type\": \"MonitorSteps\",\n  \"value\": {\n    \"defaultMonitorStatusId\": \"s\"\n  }\n}"),
             ),
         ] {
+            let read = TemplateEngine::render_value(&data, &json!(template), is_json, None, &room());
             assert_eq!(
-                TemplateEngine::render_value(&data, &json!(template), is_json, None, &room()).ok(),
+                read.map(Value::from).ok(),
                 Some(rendered),
                 "{template} (JSON: {is_json})"
             );
@@ -1970,7 +1965,7 @@ mod tests {
             render(&json!("{{a.c}}"), Some(&mut empty)),
             render(&json!(" {{list[0].tags}} "), None),
         ]
-        .map(|value| value.unwrap_or_default());
+        .map(|value| Value::from(value.unwrap_or_default()));
         assert_eq!(
             resolved,
             [
@@ -2001,7 +1996,7 @@ mod tests {
             "list": [{ "tags": ["a"] }, { "tags": ["b"] }, { "tags": ["c"] }],
             "prims": [1, 2, 3, 4],
         });
-        let data = data.as_object().cloned().unwrap_or_default();
+        let data = object(&data);
         let render = |template: &str| TemplateEngine::render_string(&data, template, false, None);
         // A list element is an object to JavaScript: its indexes and length
         // are names in its body, and `{{this}}` stands for no plain value.
@@ -2109,10 +2104,7 @@ mod tests {
 
         // Text with characters JSON escapes reads back as itself either way.
         let text = "C:\\temp \t \n \r \u{8} \u{c} \"q\" é";
-        let data = json!({ "esc": text })
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+        let data = object(&json!({ "esc": text }));
         let document =
             TemplateEngine::render_string(&data, r#"{"s": "{{esc}}", "t": {{esc}}}"#, true, None);
         let read: Result<Value, _> = serde_json::from_str(&document);
@@ -2156,7 +2148,7 @@ mod tests {
                     &room(),
                 );
                 let recorded = options.recorded_empty_paths.join(" ");
-                (*template, value.unwrap_or_default(), recorded)
+                (*template, value.unwrap_or_default().into(), recorded)
             })
             .collect();
         let expected: Vec<(&str, Value, String)> = cases
@@ -2178,9 +2170,9 @@ mod tests {
             json!(true),
             Value::Null,
         ];
-        let resolved = values
-            .clone()
-            .map(|value| TemplateEngine::render_value(&data, &value, false, None, &room()));
+        let resolved = values.clone().map(|value| {
+            TemplateEngine::render_value(&data, &value, false, None, &room()).map(Value::from)
+        });
         assert_eq!(resolved, values.map(Ok));
         // A JSON argument that came out as text is read as JSON; a value it
         // named is as it is. Text that is not JSON is refused, with the
@@ -2195,7 +2187,8 @@ mod tests {
         ]
         .map(|value| {
             let rendered = TemplateEngine::render_value(&data, &value, true, None, &room());
-            rendered.map_err(|unusable| match unusable {
+            let read = rendered.map(Value::from);
+            read.map_err(|unusable| match unusable {
                 UnusableArgument::Unreadable(UnreadableJsonArgument { reason, text }) => {
                     let read_as_json: Result<Value, _> = serde_json::from_str(&text);
                     let said = read_as_json.err().map(|err| err.to_string());
@@ -2220,13 +2213,12 @@ mod tests {
     #[test]
     fn what_a_setting_comes_to_has_a_limit() {
         let list = |items: usize| Value::Array(vec![json!({ "id": 1 }); items]);
-        let data = json!({
+        let data = object(&json!({
             "text": "x".repeat(100_000),
             "records": list(500),
             "record_text": list(2_000).to_string(),
             "numbers": vec![1; 200],
-        });
-        let data = data.as_object().cloned().unwrap_or_default();
+        }));
         let rendered = |value: Value, is_json: bool| {
             TemplateEngine::render_value(&data, &value, is_json, None, &room())
         };
@@ -2280,12 +2272,12 @@ mod tests {
     fn the_storage_map_reads_as_nodes_does() {
         let storage = StorageMap {
             local_variables: BTreeMap::from([("v".to_string(), json!("lv"))]),
-            components: BTreeMap::from([("c1".to_string(), json!({ "x": 1 }))]),
+            components: BTreeMap::from([("c1".to_string(), json!({ "x": 1 }).into())]),
             global_variables: BTreeMap::from([("g".to_string(), json!("gv"))]),
             ..StorageMap::default()
         };
         assert_eq!(
-            Value::Object(storage.to_json_object()),
+            Value::Object(storage.to_json_object().into()),
             json!({
                 "local": {
                     "variables": { "v": "lv" },

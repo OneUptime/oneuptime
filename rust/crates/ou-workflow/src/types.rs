@@ -2,6 +2,8 @@
 //! durable resume state, and error types.
 
 use chrono::{DateTime, Utc};
+use ou_config::js_json::{self, JsObject, JsValue};
+use ou_wire::storable_json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -631,7 +633,7 @@ pub struct ResumeState {
     /// Node IDs already executed prior to suspension.
     pub executed_components: Vec<String>,
     /// Return values captured from steps executed prior to suspension.
-    pub component_return_values: BTreeMap<String, Value>,
+    pub component_return_values: BTreeMap<String, JsValue>,
     /// Unhandled error-port failures recorded prior to suspension.
     pub unhandled_step_failures: Vec<UnhandledStepFailure>,
 }
@@ -676,8 +678,8 @@ impl TryFrom<Value> for ResumeState {
         let component_return_values = values
             .into_iter()
             .map(|(step, mut values)| match values.get_mut("returnValues") {
-                Some(inner) if !has_bare_values => (step, inner.take()),
-                _ => (step, values),
+                Some(inner) if !has_bare_values => (step, inner.take().into()),
+                _ => (step, values.into()),
             })
             .collect();
         let unhandled_step_failures = part("unhandledStepFailures")
@@ -733,8 +735,9 @@ pub struct WorkflowLogRecord {
     pub logs: String,
     /// Structured per-step trace entries (redacted).
     pub step_trace: Vec<WorkflowStepTraceEntry>,
-    /// Initial trigger values (for `/workflow/manual/run-again/:workflowLogId`).
-    pub trigger_values: Value,
+    /// Initial trigger values (for `/workflow/manual/run-again/:workflowLogId`), in the order
+    /// they came in.
+    pub trigger_values: JsValue,
     /// Optional durable resume payload (guaranteed secret-free & `<= 1 MiB`).
     pub resume_data: Option<Value>,
     /// Scheduled wakeup timestamp when `workflow_status == Waiting`.
@@ -775,9 +778,9 @@ pub struct ExecuteWorkflowRequest {
     pub workflow_id: String,
     /// Pre-created `WorkflowLog` UUID (if `None`, engine creates one).
     pub workflow_log_id: Option<String>,
-    /// Trigger input values.
+    /// Trigger input values, in the order they came in.
     #[serde(default)]
-    pub data: Value,
+    pub data: JsValue,
     /// Member-initiated test run (bypasses disabled-workflow gate).
     #[serde(default)]
     pub is_test_run: bool,
@@ -791,7 +794,7 @@ pub struct ExecuteWorkflowRequest {
     pub run_only_component_id: Option<String>,
     /// Optional pinned step return values for single-step testing.
     #[serde(default)]
-    pub pinned_step_outputs: BTreeMap<String, Value>,
+    pub pinned_step_outputs: BTreeMap<String, JsValue>,
     /// Optional resumed execution state (never holds variables/secrets).
     pub resume_state: Option<ResumeState>,
     /// Optional user ID who triggered the run.
@@ -805,6 +808,101 @@ pub struct ExecuteWorkflowRequest {
     /// running the workflow, or one step of it, from its Builder or over MCP.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fail_on_unresolved_references: bool,
+}
+
+/// Where a queued run has its values as one text, when the queue would not keep them as they are.
+const EXACT_VALUES: &str = "exactValues";
+
+impl ExecuteWorkflowRequest {
+    /// This request as the queue holds it. Its column (`jsonb`) sorts an object's keys and takes
+    /// no null character: values it would change are there a second time, as a text.
+    pub(crate) fn to_job(&self) -> Value {
+        // Text, flags and JSON values only, so the request always serializes.
+        let mut job = serde_json::to_value(self).unwrap_or_default();
+        let pinned: JsObject = self.pinned_step_outputs.clone().into_iter().collect();
+        let mut values = JsObject::new();
+        values.insert("data".to_string(), self.data.clone());
+        values.insert("pinnedStepOutputs".to_string(), pinned.into());
+        let values = JsValue::from(values);
+        let text = js_json::stringify(&values);
+        let kept = JsValue::from(&*storable_json(&values.into()));
+        if js_json::stringify(&kept) != text {
+            job[EXACT_VALUES] = text.into();
+        }
+        job
+    }
+
+    /// Reads a request the queue holds.
+    pub(crate) fn from_job(job: &Value) -> Result<Self, serde_json::Error> {
+        let mut request = Self::deserialize(job)?;
+        request.take_exact_values(job);
+        Ok(request)
+    }
+
+    /// Takes the values from their text, when `job` has one.
+    pub(crate) fn take_exact_values(&mut self, job: &Value) {
+        let text = job.get(EXACT_VALUES).and_then(Value::as_str);
+        let Some(JsValue::Object(mut values)) = text.and_then(js_json::parse) else {
+            return;
+        };
+        if let Some(data) = values.take("data") {
+            self.data = data;
+        }
+        if let Some(JsValue::Object(pinned)) = values.take("pinnedStepOutputs") {
+            self.pinned_step_outputs = pinned.into_iter().collect();
+        }
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    #[test]
+    fn a_queued_run_starts_with_its_values_as_they_came() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let sent =
+            |data: &str, pinned: &str| -> Result<ExecuteWorkflowRequest, serde_json::Error> {
+                serde_json::from_str(&format!(
+                    r#"{{"workflowId":"w","data":{data},"pinnedStepOutputs":{{"step":{pinned}}}}}"#
+                ))
+            };
+        let told = |request: &ExecuteWorkflowRequest| {
+            let pinned = request
+                .pinned_step_outputs
+                .get("step")
+                .map(js_json::stringify);
+            (js_json::stringify(&request.data), pinned)
+        };
+        // What the queue would change is there as a text too.
+        let cases = [
+            (r#"{"a":1,"b":{"c":[true,null]}}"#, r#"{"x":1.5}"#, false),
+            (r#"{"type":"fired","id":"evt_1"}"#, "{}", true),
+            (r#"{"a":[{"title":"CPU","host":"db1"}]}"#, "{}", true),
+            ("{}", r#"{"b":1,"a":2}"#, true),
+            (r#"{"a":"x\u0000y"}"#, "{}", true),
+        ];
+        for (data, pinned, has_text) in cases {
+            let request = sent(data, pinned)?;
+            let job = request.to_job();
+            assert_eq!(job.get(EXACT_VALUES).is_some(), has_text, "{data} {pinned}");
+            assert_eq!(
+                told(&ExecuteWorkflowRequest::from_job(&job)?),
+                told(&request)
+            );
+            assert_eq!(told(&request), (data.to_string(), Some(pinned.to_string())));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_of_the_release_before_is_read() -> Result<(), serde_json::Error> {
+        let job = json!({ "workflowId": "w", "data": { "b": 1, "a": "x" } });
+        let request = ExecuteWorkflowRequest::from_job(&job)?;
+        assert_eq!(request.data, json!({ "a": "x", "b": 1 }));
+        assert!(request.pinned_step_outputs.is_empty());
+        Ok(())
+    }
 }
 
 #[cfg(test)]

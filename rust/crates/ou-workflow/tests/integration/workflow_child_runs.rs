@@ -147,7 +147,7 @@ fn request(id: &str, chain: Vec<String>, caller: Option<WorkflowRunAs>) -> Execu
     ExecuteWorkflowRequest {
         workflow_id: id.to_string(),
         workflow_log_id: None,
-        data: json!({}),
+        data: json!({}).into(),
         is_test_run: false,
         is_dry_run: false,
         call_chain: chain,

@@ -68,8 +68,7 @@ impl PgWorkflowQueue {
     /// matching `PgRunQueue::workflow_run_job` so `WorkerRuntime` dispatches it to
     /// `WorkflowJobExecutor`.
     pub fn build_enqueue_job(job: &QueuedWorkflowJob) -> ou_jobs::EnqueueJob {
-        // Text, flags and JSON values only, so the request always serializes.
-        let mut data = serde_json::to_value(&job.request).unwrap_or_default();
+        let mut data = job.request.to_job();
         data["isResume"] = Value::Bool(job.is_resume);
         let delay_i64 = i64::try_from(job.delay_ms).unwrap_or(i64::MAX);
         let due_at = Utc::now() + chrono::Duration::milliseconds(delay_i64);

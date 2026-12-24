@@ -116,7 +116,7 @@ async fn run(script: &str) -> Result<Value, String> {
     if let Some(error) = result.script_error {
         return Err(format!("{script} failed: {error}"));
     }
-    Ok(comparable(result.return_value))
+    Ok(comparable(result.return_value.into()))
 }
 
 /// `answer` without what is left out of the comparison: the `date` and
@@ -775,7 +775,7 @@ async fn a_certificate_a_root_the_runner_trusts_signed_is_taken() -> TestResult 
         .await;
     let hint = "; if the root CA is installed locally, try running Node.js with --use-system-ca";
     assert_eq!(
-        comparable(refused.return_value),
+        comparable(refused.return_value.into()),
         comparable(plain(&format!(
             "unable to verify the first certificate{hint}"
         )))
