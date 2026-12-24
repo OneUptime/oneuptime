@@ -2,13 +2,15 @@
 //! recorded to say (`tests/fixtures/whois_answers.txt`). No test asks a registry.
 
 use super::super::domain_lookup::DomainLookupFailure;
+use super::kept_servers::{keep, kept, KEPT_FOR};
 use super::{query_whois_with_referrals_with_policy, WhoisPortPolicy};
 use crate::test_support::loopback_ssrf_policy;
 use crate::wire::{DomainLookupMethod, DomainMonitorResponse};
+use ou_http_kit::SsrfPolicy;
 use parking_lot::Mutex;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -17,6 +19,13 @@ type TestResult = Result<(), BoxError>;
 type Looked = Result<DomainMonitorResponse, DomainLookupFailure>;
 
 const ANSWERS: &str = include_str!("../../../../tests/fixtures/whois_answers.txt");
+
+/// What a server says that turns the question away.
+const REFUSAL: &str = "% Too many queries, try again later.\n";
+/// A short answer of a registry, and what is read of it.
+const RECORD: &str = "Domain Name: EXAMPLE\nRegistry Expiry Date: 2028-01-01T00:00:00Z\n";
+const FACTS: &str = "expires: 2028-01-01T00:00:00Z";
+const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The sections of [`ANSWERS`] in their order: title and text.
 fn sections() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -34,20 +43,30 @@ fn recorded(title: &str) -> Result<&'static str, String> {
         .ok_or_else(|| format!("nothing recorded as {title:?}"))
 }
 
-/// A WHOIS server that gives `answer` to every question, and the questions it was asked.
-async fn serve(answer: &str) -> std::io::Result<(SocketAddr, Arc<Mutex<Vec<String>>>)> {
+/// The questions that a server was asked.
+type Asked = Arc<Mutex<Vec<String>>>;
+
+/// A WHOIS server that gives `answers` in their order, and the last one to all questions after.
+async fn serve_in_turn(answers: &[&str]) -> std::io::Result<(SocketAddr, Asked)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let asked = Arc::new(Mutex::new(Vec::new()));
+    let asked = Asked::default();
     let questions = Arc::clone(&asked);
     // Lines end as they do on the wire.
-    let answer = answer.replace('\n', "\r\n");
+    let mut answers: Vec<String> = answers.iter().map(|a| a.replace('\n', "\r\n")).collect();
+    answers.reverse();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let mut question = [0u8; 512];
             let read = stream.read(&mut question).await.unwrap_or(0);
             let question = String::from_utf8_lossy(&question[..read]).into_owned();
             questions.lock().push(question);
+            let answer = if answers.len() > 1 {
+                answers.pop()
+            } else {
+                answers.first().cloned()
+            };
+            let answer = answer.unwrap_or_default();
             let _ = stream.write_all(answer.as_bytes()).await;
             let _ = stream.shutdown().await;
         }
@@ -55,26 +74,40 @@ async fn serve(answer: &str) -> std::io::Result<(SocketAddr, Arc<Mutex<Vec<Strin
     Ok((address, asked))
 }
 
-/// Looks `domain` up at an IANA that says `iana`.
-async fn look_up(domain: &str, iana: &str, timeout: Duration) -> Result<Looked, BoxError> {
-    let (iana, _) = serve(iana).await?;
-    Ok(query_whois_with_referrals_with_policy(
+/// A WHOIS server that gives `answer` to every question.
+async fn serve(answer: &str) -> std::io::Result<(SocketAddr, Asked)> {
+    serve_in_turn(&[answer]).await
+}
+
+/// Looks `domain` up, starting at `iana`.
+async fn look_up_from(iana: &str, domain: &str, timeout: Duration) -> Looked {
+    query_whois_with_referrals_with_policy(
         domain,
-        &iana.to_string(),
+        iana,
         timeout,
         &loopback_ssrf_policy(),
         None,
         WhoisPortPolicy::AllowEphemeralAll,
     )
-    .await)
+    .await
+}
+
+/// Looks `domain` up at an IANA that says `iana`.
+async fn look_up(domain: &str, iana: &str) -> Result<Looked, BoxError> {
+    let (iana, _) = serve(iana).await?;
+    Ok(look_up_from(&iana.to_string(), domain, TIMEOUT).await)
+}
+
+/// The recorded answer of IANA about .io, with `registry` for the server of the registry.
+fn iana_naming(registry: SocketAddr) -> Result<String, String> {
+    Ok(recorded("iana io")?.replace("whois.nic.io", &registry.to_string()))
 }
 
 /// Looks `domain` up at a registry that says `answer`, and whose server the recorded answer of
 /// IANA about .io names. Returns what the registry was asked, too.
 async fn look_up_at(domain: &str, answer: &str) -> Result<(Looked, Vec<String>), BoxError> {
     let (registry, asked) = serve(answer).await?;
-    let iana = recorded("iana io")?.replace("whois.nic.io", &registry.to_string());
-    let looked = look_up(domain, &iana, Duration::from_secs(2)).await?;
+    let looked = look_up(domain, &iana_naming(registry)?).await?;
     let asked = asked.lock().clone();
     Ok((looked, asked))
 }
@@ -114,7 +147,7 @@ async fn every_recorded_answer_is_read_right() -> TestResult {
         let (_, domain) = title.split_once(' ').ok_or("a title without a domain")?;
         // IANA is the registry of .int, and answers for it itself.
         let looked = if domain.ends_with(".int") {
-            look_up(domain, &answer, Duration::from_secs(2)).await?
+            look_up(domain, &answer).await?
         } else {
             look_up_at(domain, &answer).await?.0
         };
@@ -154,8 +187,7 @@ async fn what_iana_says_of_an_ending_is_no_fact_about_a_domain() -> TestResult {
     );
     assert!(failure.is_retryable);
 
-    let timeout = Duration::from_secs(2);
-    let gr = look_up("google.gr", recorded("iana gr")?, timeout).await?;
+    let gr = look_up("google.gr", recorded("iana gr")?).await?;
     let failure = gr.err().ok_or("IANA's record of .gr is no registration")?;
     assert_eq!(
         failure.message,
@@ -164,15 +196,14 @@ async fn what_iana_says_of_an_ending_is_no_fact_about_a_domain() -> TestResult {
     assert!(!failure.is_retryable);
 
     let unknown = "% IANA WHOIS server\n% This query returned 0 objects.\n";
-    let unknown = look_up("example.invalid", unknown, timeout).await?;
+    let unknown = look_up("example.invalid", unknown).await?;
     let failure = unknown.err().ok_or("there is no such ending")?;
     assert!(failure
         .message
         .starts_with("No WHOIS server is published for .invalid in"));
 
     // IANA itself may turn the question away.
-    let refusal = "% Too many queries, try again later.\n";
-    let refused = look_up("example.io", refusal, timeout).await?;
+    let refused = look_up("example.io", REFUSAL).await?;
     let failure = refused.err().ok_or("a refusal is no registration")?;
     assert!(failure
         .message
@@ -275,5 +306,113 @@ async fn a_registrar_whose_server_is_gone_takes_nothing_away() -> TestResult {
             "{registrar}"
         );
     }
+    Ok(())
+}
+
+/// IANA is asked where the registry of an ending is, once a day. No check depends on it after
+/// that: when IANA turns the probe away, the server it named last is asked.
+#[tokio::test]
+async fn iana_is_asked_once_a_day_and_may_be_away_after_that() -> TestResult {
+    let (registry, asked_registry) = serve(RECORD).await?;
+    let (iana, asked_iana) = serve_in_turn(&[&iana_naming(registry)?, REFUSAL]).await?;
+    let iana = iana.to_string();
+    for domain in ["example.io", "example.com.io", "example.io"] {
+        let looked = look_up_from(&iana, domain, TIMEOUT).await;
+        assert_eq!(told(&looked), FACTS, "{domain}");
+    }
+    assert_eq!(*asked_iana.lock(), ["example.io\r\n"]);
+    assert_eq!(asked_registry.lock().len(), 3);
+    let known = kept(&iana, "io").ok_or("the server of .io is not kept")?;
+    let left = known.ask_again_at.saturating_duration_since(Instant::now());
+    assert!(left <= KEPT_FOR && left > KEPT_FOR - Duration::from_secs(60));
+
+    // The day is over, and IANA refuses. It is not asked again at every check from then on.
+    keep(&iana, "io", &registry.to_string(), Duration::ZERO);
+    for _ in 0..2 {
+        let looked = look_up_from(&iana, "example.io", TIMEOUT).await;
+        assert_eq!(told(&looked), FACTS);
+        assert_eq!(asked_iana.lock().len(), 2);
+    }
+
+    // Of an ending that IANA was never asked about, nothing is known.
+    let other = look_up_from(&iana, "example.sh", TIMEOUT).await;
+    let failure = other.err().ok_or("nobody named a server for .sh")?;
+    assert!(failure.message.contains("without any registration data"));
+    Ok(())
+}
+
+/// The registry is asked in time when IANA takes the question and never answers it.
+#[tokio::test]
+async fn a_silent_iana_leaves_time_for_the_registry() -> TestResult {
+    let silent = TcpListener::bind("127.0.0.1:0").await?;
+    let iana = silent.local_addr()?.to_string();
+    let (registry, _) = serve(RECORD).await?;
+    keep(&iana, "io", &registry.to_string(), Duration::ZERO);
+    let looked = look_up_from(&iana, "example.io", Duration::from_secs(1)).await;
+    assert_eq!(told(&looked), FACTS);
+    Ok(())
+}
+
+/// A registry whose server is gone, or says nothing of the domain, may have moved. IANA is asked
+/// again at the next attempt.
+#[tokio::test]
+async fn a_registry_that_moved_is_found_again() -> TestResult {
+    let gone = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let (closed_down, _) = serve("% This service has moved.\n").await?;
+    let (registry, _) = serve(RECORD).await?;
+    for old in [gone, closed_down] {
+        let (iana, asked_iana) =
+            serve_in_turn(&[&iana_naming(old)?, &iana_naming(registry)?]).await?;
+        let iana = iana.to_string();
+        let first = look_up_from(&iana, "example.io", TIMEOUT).await;
+        assert!(first.is_err_and(|failure| failure.is_retryable), "{old}");
+        for _ in 0..2 {
+            let looked = look_up_from(&iana, "example.io", TIMEOUT).await;
+            assert_eq!(told(&looked), FACTS, "{old}");
+        }
+        assert_eq!(asked_iana.lock().len(), 2);
+    }
+    Ok(())
+}
+
+/// A domain that nobody holds is an answer, and no reason to ask IANA again.
+#[tokio::test]
+async fn a_free_domain_raises_no_doubt_about_the_registry() -> TestResult {
+    let (registry, _) = serve(recorded("free qx7rk2-nobody-owns-this.io")?).await?;
+    let (iana, asked_iana) = serve(&iana_naming(registry)?).await?;
+    let iana = iana.to_string();
+    for _ in 0..2 {
+        let looked = look_up_from(&iana, "qx7rk2-nobody-owns-this.io", TIMEOUT).await;
+        assert!(told(&looked).contains("is not registered ("));
+    }
+    assert_eq!(asked_iana.lock().len(), 1);
+    Ok(())
+}
+
+/// A kept server is held to the rules of every other: port 43, and no address inside.
+#[tokio::test]
+async fn a_kept_server_is_held_to_the_rules_of_every_other() -> TestResult {
+    let (registry, asked) = serve(RECORD).await?;
+    let iana = "127.0.0.1:43";
+    let strict = SsrfPolicy::default();
+    let loopback = loopback_ssrf_policy();
+    for (server, policy, reason) in [
+        (registry.to_string(), &loopback, "only port 43 is permitted"),
+        ("10.0.0.5".to_string(), &strict, "WHOIS request refused:"),
+    ] {
+        keep(iana, "io", &server, KEPT_FOR);
+        let refused = query_whois_with_referrals_with_policy(
+            "example.io",
+            iana,
+            TIMEOUT,
+            policy,
+            None,
+            WhoisPortPolicy::AllowEphemeralInitial,
+        )
+        .await;
+        let failure = refused.err().ok_or("the server must not be asked")?;
+        assert!(failure.message.contains(reason), "{}", failure.message);
+    }
+    assert!(asked.lock().is_empty());
     Ok(())
 }
