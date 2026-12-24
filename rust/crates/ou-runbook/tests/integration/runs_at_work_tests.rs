@@ -236,8 +236,13 @@ impl Server {
             .await?)
     }
 
-    /// What its Runner routes answer the project's Runner.
-    async fn answer_runner(&self, runner: Uuid, path: &str, mut body: Value) -> TestResult<Value> {
+    /// What its Runner routes answer `runner`.
+    pub(crate) async fn answer_runner(
+        &self,
+        runner: Uuid,
+        path: &str,
+        mut body: Value,
+    ) -> TestResult<Value> {
         body["agentId"] = json!(runner);
         body["agentKey"] = json!(RUNNER_KEY);
         let request = Request::post(format!("/runner-ingest/{path}"))

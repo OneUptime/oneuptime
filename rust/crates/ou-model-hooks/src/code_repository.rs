@@ -41,7 +41,8 @@ pub const GITHUB_INSTALLATION_NOT_BOUND_MESSAGE: &str = "This GitHub App install
 /// Whether AI works in a code repository of the project `project_id` on its Runner `runner_id`
 /// (`CodeRepositoryRunnerChoice.doesRunnerWorkInARepository`): a repository picks it, or it is
 /// the project's default Runner and a repository that picks no Runner, a global one neither,
-/// follows it.
+/// follows it. One that may no longer run runbooks is no default. Not asked for the Kubernetes
+/// agent's Runner, which does no code work whatever picks it.
 pub async fn does_runner_work_in_a_repository(
     pool: &PgPool,
     project_id: Uuid,
@@ -63,6 +64,8 @@ pub async fn does_runner_work_in_a_repository(
                              FROM "Runner" runner
                              WHERE runner."_id" = $2
                                AND runner."isProjectDefault" = TRUE
+                               AND runner."isGlobalRunner" IS NOT TRUE
+                               AND runner."canRunRunbooks" IS NOT FALSE
                                AND runner."deletedAt" IS NULL
                          )
                      )
