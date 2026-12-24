@@ -11,6 +11,9 @@ use super::body::{
 use super::*;
 use flate2::read::GzEncoder;
 use flate2::Compression;
+use ou_model_hooks::rum_application::replay_settings::{
+    read_allowed_origins, read_capture_trigger, read_consent_mode, read_masking_mode, StoredTexts,
+};
 use std::io::Read;
 
 /// A page of chunks shorter than this gains nothing by being compressed
@@ -875,9 +878,9 @@ struct IngestAppConfig {
     app_identifier: String,
     allowed_origins: Vec<String>,
     sample_percentage: f64,
-    capture_trigger: String,
-    consent_mode: String,
-    masking_mode: String,
+    capture_trigger: &'static str,
+    consent_mode: &'static str,
+    masking_mode: &'static str,
     retention_in_days: Option<i32>,
     monthly_budget_in_gb: Option<i32>,
     last_chunk_received_at: Option<DateTime<Utc>>,
@@ -893,9 +896,9 @@ impl Default for IngestAppConfig {
             app_identifier: String::new(),
             allowed_origins: Vec::new(),
             sample_percentage: 100.0,
-            capture_trigger: "Always".to_string(),
-            consent_mode: "NotRequired".to_string(),
-            masking_mode: "MaskSensitiveInputsOnly".to_string(),
+            capture_trigger: "Always",
+            consent_mode: "NotRequired",
+            masking_mode: "MaskSensitiveInputsOnly",
             retention_in_days: Some(7),
             monthly_budget_in_gb: None,
             last_chunk_received_at: None,
@@ -928,6 +931,7 @@ async fn load_ingest_app_config(
                "sessionReplayCaptureTrigger",
                "sessionReplayConsentMode",
                "sessionReplayMaskingMode",
+               "sessionReplayMaskSelectors",
                "sessionReplayRetentionInDays",
                "sessionReplayMonthlyBudgetInGB",
                "sessionReplayLastChunkReceivedAt",
@@ -959,35 +963,30 @@ async fn load_ingest_app_config(
         .ok()
         .flatten()
         .unwrap_or(false);
-    if let Ok(Some(origins_val)) = row.try_get::<Option<Value>, _>("sessionReplayAllowedOrigins") {
-        if let Some(arr) = origins_val.as_array() {
-            cfg.allowed_origins = arr
-                .iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect();
-        }
-    }
+    // As the recorders are told them.
+    let unreadable = |e: sqlx::Error| {
+        AnalyticsApiError::Internal(format!("RumApplication could not be read: {e}"))
+    };
+    let origins: Option<Value> = row
+        .try_get("sessionReplayAllowedOrigins")
+        .map_err(unreadable)?;
+    cfg.allowed_origins = read_allowed_origins(origins.as_ref());
+    let selectors: Option<Value> = row
+        .try_get("sessionReplayMaskSelectors")
+        .map_err(unreadable)?;
+    let mode = |column: &str| row.try_get::<Option<String>, _>(column).map_err(unreadable);
+    cfg.masking_mode = read_masking_mode(
+        mode("sessionReplayMaskingMode")?.as_deref(),
+        &StoredTexts::read(selectors.as_ref()),
+    );
+    cfg.consent_mode = read_consent_mode(mode("sessionReplayConsentMode")?.as_deref());
+    cfg.capture_trigger = read_capture_trigger(mode("sessionReplayCaptureTrigger")?.as_deref());
     cfg.sample_percentage = row
         .try_get::<Option<i32>, _>("sessionReplaySamplePercentage")
         .ok()
         .flatten()
         .map(f64::from)
         .unwrap_or(0.0);
-    cfg.capture_trigger = row
-        .try_get::<Option<String>, _>("sessionReplayCaptureTrigger")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    cfg.consent_mode = row
-        .try_get::<Option<String>, _>("sessionReplayConsentMode")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    cfg.masking_mode = row
-        .try_get::<Option<String>, _>("sessionReplayMaskingMode")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
     cfg.retention_in_days = row
         .try_get::<Option<i32>, _>("sessionReplayRetentionInDays")
         .ok()

@@ -2,19 +2,23 @@
 //! a recording may hold, which event properties stay readable, what counts as frustration, and
 //! what product analytics keeps are checked on every write and stored as the recorders read
 //! them. A setting that could not do what it says is refused in words that name it: a page path
-//! no page can match would be a page somebody meant to keep out of every recording, recorded.
+//! no page can match, or a selector no browser reads, would be something somebody meant to keep
+//! out of every recording, recorded.
 //!
 //! An application made from now on starts with product analytics events on, unless its create
 //! says otherwise.
 
+mod css_selector;
 mod page_paths;
 pub mod replay_gate;
+pub mod replay_settings;
 mod signals;
 
 use crate::js;
 use async_trait::async_trait;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgRow, UpdateBy};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 /// Whether an application's visits send product analytics events.
 const PRODUCT_ANALYTICS: &str = "isProductAnalyticsEnabled";
@@ -41,7 +45,7 @@ type Checked<T> = Result<T, String>;
 type Check = fn(&Value) -> Checked<Value>;
 
 /// The settings that are checked, in the order Node names what is wrong with them.
-const CHECKS: [(&str, Check); 6] = [
+const CHECKS: [(&str, Check); 14] = [
     (FRUSTRATION_SIGNALS, signals::checked),
     ("productAnalyticsUserPropertyKeys", checked_trait_keys),
     ("productAnalyticsRetentionInMonths", checked_months),
@@ -55,6 +59,36 @@ const CHECKS: [(&str, Check); 6] = [
         "sessionReplayReadableEventProperties",
         checked_readable_keys,
     ),
+    ("sessionReplayMaskSelectors", |value| {
+        const EXAMPLE: &str = "[\".customer-name\", \"#invoice-total\"]";
+        replay_settings::checked_selectors(value, "Additional mask selectors", EXAMPLE)
+    }),
+    ("sessionReplayBlockSelectors", |value| {
+        const EXAMPLE: &str = "[\"iframe.payment\", \".id-document\"]";
+        replay_settings::checked_selectors(value, "Block selectors", EXAMPLE)
+    }),
+    ("sessionReplayMaskingMode", |value| {
+        replay_settings::checked_choice(value, "Masking mode", &replay_settings::MASKING_MODES)
+    }),
+    ("sessionReplayConsentMode", |value| {
+        replay_settings::checked_choice(value, "Consent", &replay_settings::CONSENT_MODES)
+    }),
+    ("sessionReplayCaptureTrigger", |value| {
+        const TITLE: &str = "When to upload a recording";
+        replay_settings::checked_choice(value, TITLE, &replay_settings::CAPTURE_TRIGGERS)
+    }),
+    ("sessionReplayAllowedOrigins", |value| {
+        const KIND: &str = "origins, such as [\"https://app.example.com\"]";
+        replay_settings::checked_texts(value, "Allowed origins", KIND)
+    }),
+    ("sessionReplayIgnoreErrorPatterns", |value| {
+        const KIND: &str = "patterns, such as [\"ResizeObserver loop\"]";
+        replay_settings::checked_texts(value, "Ignored error patterns", KIND)
+    }),
+    ("sessionReplayTracePropagationOrigins", |value| {
+        const KIND: &str = "origins, such as [\"https://api.example.com\"]";
+        replay_settings::checked_texts(value, "Trace propagation origins", KIND)
+    }),
 ];
 
 /// Checks the settings `data` names and puts each as it is stored. A write is not judged on a
@@ -87,10 +121,9 @@ fn checked_months(value: &Value) -> Checked<Value> {
 
 /// `canonicalizeProductAnalyticsUserPropertyKeys`: the traits as the recorders read them.
 fn checked_trait_keys(value: &Value) -> Checked<Value> {
-    if !value.is_null() && !value.is_array() {
-        return Err("Product analytics user properties must be a list of trait keys.".to_string());
-    }
-    Ok(json!(normalize_user_property_keys(Some(value))))
+    let keys = entries_of(value)
+        .ok_or("Product analytics user properties must be a list of trait keys.")?;
+    Ok(json!(normalize_user_property_keys(Some(&json!(keys)))))
 }
 
 /// `checkSessionReplayReadablePropertyKeys`: refused where the recorders would cut a key short,
@@ -109,35 +142,41 @@ fn checked_readable_keys(value: &Value) -> Checked<Value> {
             js::slice(key, 60)
         ));
     }
-    if each_once(keys).len() > MAX_PROPERTY_KEYS {
+    let keys = each_once(keys);
+    if keys.len() > MAX_PROPERTY_KEYS {
         return Err(format!(
             "{TITLE} can name at most {MAX_PROPERTY_KEYS} property keys."
         ));
     }
-    Ok(json!(normalize_user_property_keys(Some(value))))
+    Ok(json!(normalize_user_property_keys(Some(&json!(keys)))))
 }
 
-/// The texts of a list, trimmed; none for `null`, and `None` for what is no list of texts.
-fn texts_of(value: &Value) -> Option<Vec<&str>> {
+/// The entries of a list, or `None` for what is none. `null` has none, and so has a blank
+/// text: the settings page sends that for an emptied box. A text may hold the list itself.
+fn entries_of(value: &Value) -> Option<Vec<Value>> {
     match value {
         Value::Null => Some(Vec::new()),
-        Value::Array(entries) => entries
-            .iter()
-            .map(|entry| entry.as_str().map(js::trim))
-            .collect(),
+        Value::Array(entries) => Some(entries.clone()),
+        Value::String(text) if js::trim(text).is_empty() => Some(Vec::new()),
+        Value::String(text) => serde_json::from_str(text).ok(),
         _ => None,
     }
 }
 
+/// The texts of a list, trimmed, or `None` for what is no list of texts.
+fn texts_of(value: &Value) -> Option<Vec<String>> {
+    let entries = entries_of(value)?;
+    let texts = entries
+        .iter()
+        .map(|entry| Some(js::trim(entry.as_str()?).to_string()));
+    texts.collect()
+}
+
 /// `texts` without its empty ones and its repeats.
-fn each_once(texts: Vec<&str>) -> Vec<&str> {
-    let mut kept: Vec<&str> = Vec::new();
-    for text in texts {
-        if !text.is_empty() && !kept.contains(&text) {
-            kept.push(text);
-        }
-    }
-    kept
+fn each_once(mut texts: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    texts.retain(|text| !text.is_empty() && seen.insert(text.clone()));
+    texts
 }
 
 /// A list of property keys as the recorders read it, whatever it holds: at most 20 keys of at
