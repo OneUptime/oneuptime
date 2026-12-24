@@ -85,7 +85,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, ValkeyCacheBac
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::milestones::ActivationMilestone;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::{RealtimeEvent, RealtimeEventEmitter};
+use ou_db_pg::{PgService, RealtimeEvent, RealtimeEventEmitter};
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput,
     MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
@@ -868,6 +868,11 @@ impl PgMonitorEvaluator {
         self.valkey_client = Some(client);
         self.metric_list = self.metric_list.with_valkey(valkey);
         self
+    }
+
+    /// What writes records with their hooks, as a person's writes are.
+    pub(crate) fn service(&self) -> &PgService {
+        self.records.service()
     }
 
     /// The projects' lists of the metrics that checks and polls store.

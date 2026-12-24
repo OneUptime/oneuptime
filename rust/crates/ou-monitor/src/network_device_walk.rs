@@ -6,7 +6,8 @@
 //! 3. Optical transceiver DOM snapshot merge & 30-day RX history (`snmp_transceivers`)
 //! 4. CAS out-of-order `NetworkDevice` inventory, `systemInfo`, `entityInfo`, LLDP/CDP,
 //!    and accurate `interfacesUp`/`interfacesDown` sync (skipping `monitoringMethod == 'Monitor'`),
-//!    and the addresses it learned of the device (`network_device_addresses`)
+//!    and what it learned of the device: what it sets up of it (`network_device_setup`), and its
+//!    addresses (`network_device_addresses`)
 //! 5. `NetworkInterface` upsert + unmonitored interface pruning before metrics & evaluation
 //! 6. The discovered devices its tables show (`ou_domain_core::network_endpoints`) and the
 //!    MACs its ARP table teaches (`ou_domain_core::network_mac_learning`)
@@ -18,6 +19,7 @@ use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
 use crate::network_device_addresses::{name_looked_up, PolledAddresses};
 use crate::network_device_ping::{failure_cause_of_poll, ping_for_monitors};
+use crate::network_device_setup::DeviceSetup;
 use crate::probe_step_gate::{is_capability_declared, probe_capability};
 use crate::snmp_rates::{
     attach_interface_rates, attach_oid_rates, build_rate_baseline_walk_log, FIBRE_CHANNEL_COUNTERS,
@@ -28,6 +30,7 @@ use crate::snmp_trap_routing::find_monitors_for_network_device;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_db_pg::PgService;
 use ou_domain_core::infra_jobs::inventory_items::copy_refreshed_device;
 use ou_domain_core::network_endpoints::{read_walk, write_walk, Walk};
 use ou_domain_core::network_mac_learning::{learn_from_bindings, Reader};
@@ -337,6 +340,7 @@ pub async fn process_network_device_poll(
         sync_network_device_inventory(
             pool,
             &NetworkDeviceInventorySyncInput {
+                service: evaluator.service(),
                 project_id,
                 device_id,
                 device_name: &device_name,
@@ -458,6 +462,7 @@ pub async fn process_network_device_poll(
 }
 
 struct NetworkDeviceInventorySyncInput<'a> {
+    service: &'a PgService,
     project_id: Uuid,
     device_id: Uuid,
     device_name: &'a str,
@@ -484,6 +489,7 @@ async fn sync_network_device_inventory(
     result: &mut NetworkDevicePollResult,
 ) -> Result<(), EvaluationError> {
     let NetworkDeviceInventorySyncInput {
+        service,
         project_id,
         device_id,
         device_name,
@@ -589,8 +595,10 @@ async fn sync_network_device_inventory(
     let last_snmp_seen_at: Option<DateTime<Utc>> =
         (is_snmp_reachable == Some(true)).then_some(received_at);
 
-    // Its site, and whether this is another verdict than the one before, or its first.
-    let written: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+    // Its site, whether this is another verdict than the one before, or its first, its name, and
+    // whether it takes its maker's OIDs and tables.
+    type Written = (Option<Uuid>, bool, Option<String>, bool, bool);
+    let written: Option<Written> = sqlx::query_as(
         r#"WITH "before" AS (
              SELECT "_id", "isReachable" FROM "NetworkDevice" WHERE "_id" = $1
            ), "written" AS (
@@ -605,30 +613,33 @@ async fn sync_network_device_inventory(
                "interfacesUp" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($10, "interfacesUp") END,
                "interfacesDown" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($11, "interfacesDown") END,
                "sysDescr" = COALESCE($12, "sysDescr"),
-               "sysName" = COALESCE($13, "sysName"),
-               "sysObjectId" = COALESCE($14, "sysObjectId"),
-               "sysLocation" = COALESCE($15, "sysLocation"),
-               "sysContact" = COALESCE($16, "sysContact"),
-               "snmpEngineId" = COALESCE($17, "snmpEngineId"),
-               "lastRebootedAt" = COALESCE($18, "lastRebootedAt"),
-               "vendor" = COALESCE($19, "vendor"),
-               "deviceModel" = COALESCE($20, "deviceModel"),
-               "serialNumber" = COALESCE($21, "serialNumber"),
-               "firmwareVersion" = COALESCE($22, "firmwareVersion"),
-               "softwareVersion" = COALESCE($23, "softwareVersion"),
-               "lldpNeighbors" = CASE WHEN $24::jsonb IS NOT NULL THEN $24 ELSE "lldpNeighbors" END,
-               "cdpNeighbors" = CASE WHEN $25::jsonb IS NOT NULL THEN $25 ELSE "cdpNeighbors" END,
-               "lastWalkLog" = COALESCE($26, "lastWalkLog"),
-               "snmpTableSnapshot" = COALESCE($27, "snmpTableSnapshot"),
-               "transceiverSnapshot" = COALESCE($28, "transceiverSnapshot"),
+               "sysObjectId" = COALESCE($13, "sysObjectId"),
+               "sysLocation" = COALESCE($14, "sysLocation"),
+               "sysContact" = COALESCE($15, "sysContact"),
+               "snmpEngineId" = COALESCE($16, "snmpEngineId"),
+               "lastRebootedAt" = COALESCE($17, "lastRebootedAt"),
+               "vendor" = COALESCE($18, "vendor"),
+               "deviceModel" = COALESCE($19, "deviceModel"),
+               "serialNumber" = COALESCE($20, "serialNumber"),
+               "firmwareVersion" = COALESCE($21, "firmwareVersion"),
+               "softwareVersion" = COALESCE($22, "softwareVersion"),
+               "lldpNeighbors" = CASE WHEN $23::jsonb IS NOT NULL THEN $23 ELSE "lldpNeighbors" END,
+               "cdpNeighbors" = CASE WHEN $24::jsonb IS NOT NULL THEN $24 ELSE "cdpNeighbors" END,
+               "lastWalkLog" = COALESCE($25, "lastWalkLog"),
+               "snmpTableSnapshot" = COALESCE($26, "snmpTableSnapshot"),
+               "transceiverSnapshot" = COALESCE($27, "transceiverSnapshot"),
                "updatedAt" = CURRENT_TIMESTAMP
            WHERE "_id" = $1
              AND "probeId" = $2
              AND "deletedAt" IS NULL
              AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" <= $3)
              AND lower(btrim(COALESCE("monitoringMethod", ''))) <> 'monitor'
-           RETURNING "_id", "siteId", "isReachable")
-           SELECT w."siteId", w."isReachable" IS DISTINCT FROM b."isReachable"
+           RETURNING "_id", "siteId", "isReachable", "sysName",
+             "autoApplyVendorHealthTemplate" AND "oidTemplateId" IS NULL AS "takes",
+             COALESCE("snmpOids", '[]') IN ('[]', 'null') AS "hasNoOids",
+             COALESCE("snmpTables", '[]') IN ('[]', 'null') AS "hasNoTables")
+           SELECT w."siteId", w."isReachable" IS DISTINCT FROM b."isReachable", w."sysName",
+             w."takes" AND w."hasNoOids", w."takes" AND w."hasNoTables"
            FROM "written" w JOIN "before" b ON b."_id" = w."_id""#,
     )
     .bind(device_id)
@@ -642,9 +653,8 @@ async fn sync_network_device_inventory(
     .bind(interfaces_total)
     .bind(interfaces_up)
     .bind(interfaces_down)
-    .bind(sys_descr)
-    .bind(sys_name)
-    .bind(sys_object_id)
+    .bind(&sys_descr)
+    .bind(&sys_object_id)
     .bind(sys_location)
     .bind(sys_contact)
     .bind(snmp_engine_id)
@@ -662,11 +672,21 @@ async fn sync_network_device_inventory(
     .fetch_optional(pool)
     .await?;
 
-    if let Some((at_site, is_another_verdict)) = written {
+    if let Some((at_site, is_another_verdict, held_name, takes_oids, takes_tables)) = written {
         result.inventory_updated = true;
         if let (Some(at_site), true) = (at_site, is_another_verdict) {
             request_network_site_rollup(pool, project_id, at_site).await;
         }
+        let setup = DeviceSetup {
+            device_id,
+            held_name: held_name.as_deref(),
+            takes_oids,
+            takes_tables,
+            sys_name: sys_name.as_deref(),
+            sys_object_id: sys_object_id.as_deref(),
+            sys_descr: sys_descr.as_deref(),
+        };
+        setup.write(service).await;
         if last_snmp_seen_at.is_some() {
             if let Err(err) = refresh_manufacturer(pool, &[device_id]).await {
                 tracing::error!(
