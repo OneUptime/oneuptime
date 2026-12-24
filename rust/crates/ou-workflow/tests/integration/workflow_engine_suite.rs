@@ -184,7 +184,7 @@ fn why_it_stopped(log: &WorkflowLogRecord) -> Option<&str> {
 
 /// An integration backend that takes its time.
 #[derive(Debug)]
-struct SlowBackend(Duration);
+pub(crate) struct SlowBackend(pub(crate) Duration);
 
 #[async_trait]
 impl IntegrationBackend for SlowBackend {
