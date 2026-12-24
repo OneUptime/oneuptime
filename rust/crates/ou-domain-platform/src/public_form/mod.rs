@@ -17,7 +17,7 @@ mod validation;
 pub use builder::*;
 pub(crate) use files::{
     delete_stored_form_files, store_form_files, store_submission_files, FormFileToStore,
-    StoredFormFile,
+    StoredFormFile, FORM_SUBMIT_FAILED_MESSAGE,
 };
 pub(crate) use note::{
     build_form_follow_up_note, check_stored_title_fits, neutralize_form_answers,
@@ -43,8 +43,9 @@ pub const FORM_CAPTCHA_TOKEN_MESSAGE: &str = "The verification token must be tex
 /// Exact 400 error when `captchaToken` exceeds its max length.
 pub const FORM_CAPTCHA_TOKEN_TOO_LONG_MESSAGE: &str = "The verification token is too long.";
 
-/// Maximum length of a captcha token (`FORM_CAPTCHA_TOKEN_MAX_LENGTH`).
-pub const FORM_CAPTCHA_TOKEN_MAX_LENGTH: usize = 8192;
+/// Maximum length of a captcha token (`FORM_CAPTCHA_TOKEN_MAX_LENGTH`): far past any that hCaptcha
+/// hands out, which are a few thousand characters long.
+pub const FORM_CAPTCHA_TOKEN_MAX_LENGTH: usize = 16_384;
 
 /// Exact 400 error when an Incident form cannot resolve any severity.
 pub const FORM_NO_SEVERITY_MESSAGE: &str =
