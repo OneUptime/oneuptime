@@ -253,6 +253,27 @@ describe("the card", () => {
     expect(result.getAttribute("data-took")).toBe("false");
   });
 
+  test("a test that arrived says what the alert had to be opened without", async () => {
+    testResult = {
+      took: true,
+      said: "The alert was opened without its on-call policy, which is archived or no longer in the project.",
+    };
+    await renderCard();
+
+    fireEvent.click(within(rowNamed("Ops webhook")).getByText(C.sendTest));
+    await settle();
+
+    const result: HTMLElement = screen.getByTestId(
+      SERVER_ALERT_DESTINATION_TEST_RESULT_TEST_ID,
+    );
+
+    expect(result).toHaveTextContent(
+      "Test sent to Ops webhook. The alert was opened without its on-call policy, which is archived or no longer in the project.",
+    );
+    expect(result.getAttribute("data-took")).toBe("true");
+    expect(result).toHaveClass("text-amber-700");
+  });
+
   test("Remove asks first, then removes it", async () => {
     await renderCard();
 

@@ -15,6 +15,7 @@
 
 mod delivery;
 mod events;
+mod project_alerts;
 #[cfg(test)]
 mod tests;
 

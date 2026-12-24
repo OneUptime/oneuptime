@@ -5,8 +5,6 @@ use crate::executors::finding_alerts::{
     FindingAlertChange, FindingAlertItem, FindingAlertMessage, ServerAlertSubject,
 };
 use crate::executors::support::ExecutorDeps;
-use crate::test_helpers::seed_row;
-use async_trait::async_trait;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
@@ -15,9 +13,7 @@ use chrono::{DateTime, Utc};
 use ou_admin::health_history::iso;
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{
-    CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgServiceConfig,
-};
+use ou_db_pg::PgServiceConfig;
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use serde_json::{json, Value};
@@ -25,7 +21,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -259,7 +254,6 @@ fn a_refused_answer_says_what_its_body_says() {
 #[derive(Clone, Default)]
 struct MockDestState {
     flaky_hits: Arc<AtomicUsize>,
-    remote_mode: Arc<tokio::sync::Mutex<String>>,
 }
 
 async fn start_mock_dest_server() -> Result<(String, MockDestState), Box<dyn std::error::Error>> {
@@ -343,81 +337,6 @@ async fn start_mock_dest_server() -> Result<(String, MockDestState), Box<dyn std
             "/og/{alias}/close",
             post(|Path(_alias): Path<String>| async {
                 (StatusCode::ACCEPTED, Json(json!({"result": "closed"})))
-            }),
-        )
-        .route(
-            "/remote/api/alert-severity/get-list",
-            post(|State(s): State<MockDestState>| async move {
-                let mode = s.remote_mode.lock().await.clone();
-                match mode.as_str() {
-                    "sev_err" => (StatusCode::BAD_REQUEST, Json(json!({"message": "bad key"}))),
-                    "sev_empty" => (StatusCode::OK, Json(json!({"data": []}))),
-                    _ => (
-                        StatusCode::OK,
-                        Json(json!({"data": [{"_id": {"value": "sev-1"}}]})),
-                    ),
-                }
-            }),
-        )
-        .route(
-            "/remote/api/label/get-list",
-            post(|State(s): State<MockDestState>| async move {
-                let mode = s.remote_mode.lock().await.clone();
-                if mode == "label_existing" {
-                    (
-                        StatusCode::OK,
-                        Json(json!({"data": [{"_id": "lbl-existing"}]})),
-                    )
-                } else {
-                    (StatusCode::OK, Json(json!({"data": []})))
-                }
-            }),
-        )
-        .route(
-            "/remote/api/label",
-            post(|State(s): State<MockDestState>| async move {
-                let mode = s.remote_mode.lock().await.clone();
-                if mode == "label_create_fail" {
-                    (StatusCode::BAD_REQUEST, Json(json!({"message": "no perm"})))
-                } else {
-                    (StatusCode::OK, Json(json!({"_id": "lbl-new"})))
-                }
-            }),
-        )
-        .route(
-            "/remote/api/alert",
-            post(|State(s): State<MockDestState>| async move {
-                let mode = s.remote_mode.lock().await.clone();
-                match mode.as_str() {
-                    "alert_err" => (StatusCode::BAD_REQUEST, Json(json!({"message": "denied"}))),
-                    "alert_no_id" => (StatusCode::OK, Json(json!({"ok": true}))),
-                    _ => (StatusCode::OK, Json(json!({"_id": "rem-alert-1"}))),
-                }
-            }),
-        )
-        .route(
-            "/remote/api/alert-state/get-list",
-            post(|State(s): State<MockDestState>| async move {
-                let mode = s.remote_mode.lock().await.clone();
-                match mode.as_str() {
-                    "state_err" => (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({"message": "state err"})),
-                    ),
-                    "state_empty" => (StatusCode::OK, Json(json!({"data": []}))),
-                    _ => (StatusCode::OK, Json(json!({"data": [{"_id": "st-res-1"}]}))),
-                }
-            }),
-        )
-        .route(
-            "/remote/api/alert-state-timeline",
-            post(|State(s): State<MockDestState>| async move {
-                let mode = s.remote_mode.lock().await.clone();
-                if mode == "tl_err" {
-                    (StatusCode::BAD_REQUEST, Json(json!({"message": "tl fail"})))
-                } else {
-                    (StatusCode::OK, Json(json!({"_id": "tl-1"})))
-                }
             }),
         )
         .with_state(state.clone());
@@ -547,48 +466,18 @@ fn make_dest(id: &str, kind: DestinationKind, name: &str) -> ServerAlertDestinat
     }
 }
 
-struct AlertFillStateHook {
-    created_state_id: Uuid,
-}
-
-#[async_trait]
-impl ModelHooks for AlertFillStateHook {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        create_by
-            .data
-            .entry("currentAlertStateId".to_string())
-            .or_insert_with(|| json!(self.created_state_id.to_string()));
-        Ok(OnCreate::new(create_by))
-    }
-}
-
 #[tokio::test]
-async fn live_sender_local_remote_pd_opsgenie_chat_and_tell_destinations() -> TestResult {
+async fn chats_pagerduty_and_opsgenie_are_told_and_what_is_open_is_resolved_again() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let created_st = Uuid::new_v4();
-    let mut hooks = PgHookRegistry::new();
-    hooks.register(
-        "Alert",
-        Arc::new(AlertFillStateHook {
-            created_state_id: created_st,
-        }),
-    )?;
     let pg_service = Arc::new(ou_db_pg::PgService::new(
         Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            hooks,
-            ..PgServiceConfig::default()
-        },
+        PgServiceConfig::default(),
     ));
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
     let deps = ExecutorDeps::new(pool.clone(), pg_service, cache);
-    let (base, state) = start_mock_dest_server().await?;
+    let (base, _) = start_mock_dest_server().await?;
     let now = at("2026-12-16T10:00:00Z")?;
 
     let loopback_policy = SsrfPolicy {
@@ -661,167 +550,9 @@ async fn live_sender_local_remote_pd_opsgenie_chat_and_tell_destinations() -> Te
     assert!(r_pd_res_fail.took && r_pd_res_fail.said.is_some());
     assert!(sender.send_test(&og_us, "srv", &links(), now).await.took);
 
-    // 4. ProjectOnThisServer: invalid UUID, missing severity, open+label+policy, dedupe, resolve matrix.
-    let proj_id = Uuid::new_v4();
-    let pid_str = proj_id.to_string();
-    seed_row(
-        &pool,
-        &pid_str,
-        "Project",
-        json!({ "_id": proj_id, "name": "Ops", "slug": "ops" }),
-    )
-    .await?;
-    let bad_local = ServerAlertDestination {
-        project_id: "not-a-uuid".into(),
-        ..make_dest("loc-bad", DestinationKind::ProjectOnThisServer, "Bad")
-    };
-    assert!(
-        !sender
-            .send_test(&bad_local, "srv", &links(), now)
-            .await
-            .took
-    );
-
-    let policy_id = Uuid::new_v4();
-    seed_row(
-        &pool,
-        &pid_str,
-        "OnCallDutyPolicy",
-        json!({ "_id": policy_id, "name": "Primary", "slug": "primary" }),
-    )
-    .await?;
-    let local_dest = ServerAlertDestination {
-        project_id: pid_str.clone(),
-        on_call_policy_id: policy_id.to_string(),
-        ..make_dest("loc", DestinationKind::ProjectOnThisServer, "Here")
-    };
-    // No AlertSeverity yet -> refused.
-    assert!(
-        !sender
-            .send_test(&local_dest, "srv", &links(), now)
-            .await
-            .took
-    );
-
-    let sev_id = Uuid::new_v4();
-    seed_row(
-        &pool,
-        &pid_str,
-        "AlertSeverity",
-        json!({ "_id": sev_id, "name": "Sev1", "slug": "sev1", "color": "#ff0000", "order": 1 }),
-    )
-    .await?;
-    seed_row(&pool, &pid_str, "AlertState", json!({ "_id": created_st, "name": "Created", "color": "#ff0000", "order": 1, "isCreatedState": true })).await?;
-    // Open succeeds, resolve fails because no resolved AlertState yet!
-    let mut local_open = DestinationOpens::new();
-    let opened = sender
-        .send_event(&local_dest, &ev, &mut local_open, now)
-        .await;
-    assert!(
-        opened.took,
-        "open_alert_on_this_server failed: {:?}",
-        opened.said
-    );
-    let opened_alert_id = local_open
-        .get(&ev.finding_key)
-        .and_then(|o| o.alert_id.clone())
-        .unwrap_or_default();
-    assert!(!opened_alert_id.is_empty());
-    // Re-opening same key dedupes without creating another alert.
-    assert!(
-        sender
-            .send_event(&local_dest, &ev, &mut local_open, now)
-            .await
-            .took
-    );
-    // Label was created; second label_on_this_server finds existing row.
-    assert!(sender.label_on_this_server(proj_id).await.is_some());
-
-    // Resolving invalid / missing alert IDs & missing resolved state.
-    assert!(!sender.resolve_alert(&local_dest, "not-uuid").await.took);
-    assert!(
-        sender
-            .resolve_alert(&local_dest, &Uuid::new_v4().to_string())
-            .await
-            .took
-    );
-    let cleared_ev = DestinationEvent {
-        event: DestinationEventType::Cleared,
-        ..ev.clone()
-    };
-    let res_no_state = sender
-        .send_event(&local_dest, &cleared_ev, &mut local_open, now)
-        .await;
-    assert!(!res_no_state.took);
-    assert!(local_open[&ev.finding_key].is_resolve_pending);
-
-    // Add resolved AlertState and resolve pending + idempotent re-resolve.
-    let res_st = Uuid::new_v4();
-    seed_row(&pool, &pid_str, "AlertState", json!({ "_id": res_st, "name": "Resolved", "color": "#00ff00", "order": 2, "isResolvedState": true })).await?;
-    let after_pending = sender
-        .resolve_pending(&local_dest, &local_open, "srv", "https://h", now)
-        .await;
-    assert!(after_pending.is_empty());
-    assert!(
-        sender
-            .resolve_alert(&local_dest, &opened_alert_id)
-            .await
-            .took
-    );
-    // Clearing when nothing open returns took cleanly.
-    assert!(
-        sender
-            .send_event(&local_dest, &cleared_ev, &mut DestinationOpens::new(), now)
-            .await
-            .took
-    );
-
-    // 5. RemoteOneUptime full open + label + resolve error & happy matrix.
-    let remote_dest = ServerAlertDestination {
-        url: format!("{base}/remote"),
-        key: "api-key".into(),
-        on_call_policy_id: "pol-1".into(),
-        ..make_dest("rem", DestinationKind::RemoteOneUptime, "Other OU")
-    };
-    for fail_mode in ["sev_err", "sev_empty", "alert_err", "alert_no_id"] {
-        *state.remote_mode.lock().await = fail_mode.into();
-        assert!(sender
-            .open_remote_alert(&remote_dest, &ev)
-            .await
-            .alert_id
-            .is_none());
-    }
-    for ok_mode in ["label_existing", "label_create_fail", "ok"] {
-        *state.remote_mode.lock().await = ok_mode.into();
-        assert_eq!(
-            sender
-                .open_remote_alert(&remote_dest, &ev)
-                .await
-                .alert_id
-                .as_deref(),
-            Some("rem-alert-1")
-        );
-    }
-    for res_fail in ["state_err", "state_empty", "tl_err"] {
-        *state.remote_mode.lock().await = res_fail.into();
-        assert!(
-            !sender
-                .resolve_remote_alert(&remote_dest, "rem-alert-1")
-                .await
-                .took
-        );
-    }
-    *state.remote_mode.lock().await = "ok".into();
-    assert!(
-        sender
-            .resolve_remote_alert(&remote_dest, "rem-alert-1")
-            .await
-            .took
-    );
-
-    // 6. TellDestinations: tell_findings, tell_subject, resolve_pending, state accessors.
+    // 4. TellDestinations: tell_findings, tell_subject, resolve_pending, state accessors.
     let mut tell = TellDestinations::new(
-        vec![pd_us.clone(), local_dest.clone(), slack_dest.clone()],
+        vec![pd_us.clone(), slack_dest.clone()],
         None,
         &sender,
         "srv.example.com",
@@ -853,7 +584,6 @@ async fn live_sender_local_remote_pd_opsgenie_chat_and_tell_destinations() -> Te
     assert!(tell.has_state_changed());
     assert!(!tell.state().is_empty());
     assert!(tell.to_json().is_object());
-    // Subject Email is skipped by ProjectOnThisServer (cannot carry Email), sent to PD + Slack.
     let smsg = SubjectEventMessage {
         subject: ServerAlertSubject::Email,
         is_working: false,
@@ -879,15 +609,7 @@ async fn live_sender_local_remote_pd_opsgenie_chat_and_tell_destinations() -> Te
     assert!(dbg_dest.contains("pd-us") && !dbg_dest.contains("pd-key-1"));
     assert!(from_input(&serde_json::Map::new(), "empty".into()).is_none());
 
-    // delivery helpers: read_id, read_list, encode_uri_component, db_said, DestinationPoster SSRF variants
-    assert_eq!(
-        read_id(Some(&json!({ "value": "obj-id" }))).as_deref(),
-        Some("obj-id")
-    );
-    assert_eq!(read_id(Some(&json!(123))), None);
-    assert_eq!(read_list(Some(&json!({ "data": [{ "a": 1 }] }))).len(), 1);
     assert_eq!(encode_uri_component("a/b c"), "a%2Fb%20c");
-    assert_eq!(db_said("db boom"), "db boom");
 
     let strict_poster = DestinationPoster::new(SsrfPolicy::default());
     assert!(strict_poster

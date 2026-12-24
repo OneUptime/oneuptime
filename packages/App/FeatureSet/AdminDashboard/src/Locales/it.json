@@ -6281,7 +6281,7 @@
   "OneUptime URL": "URL di OneUptime",
   "The address of the other OneUptime, such as https://oneuptime.com.": "L'indirizzo dell'altro OneUptime, ad esempio https://oneuptime.com.",
   "Project API Key": "Chiave API del progetto",
-  "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys.": "Una chiave API del progetto in cui aprire gli avvisi, da Impostazioni del progetto > Avanzato > Chiavi API.",
+  "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys, with the permissions Project Member and Create Label.": "Una chiave API del progetto in cui aprire gli avvisi, da Impostazioni del progetto > Avanzato > Chiavi API. Le servono le autorizzazioni Membro del progetto e Create Label.",
   "The project to open alerts in. Its alert on-call rules can page by the oneuptime-server label.": "Il progetto in cui aprire gli avvisi. Le sue regole di reperibilità per gli avvisi possono chiamare in base all'etichetta oneuptime-server.",
   "On-Call Policy ID": "ID della policy di reperibilità",
   "An on-call policy each alert pages, beside the project's alert on-call rules. Leave it empty to page by the rules alone.": "Una policy di reperibilità che ogni avviso chiama, oltre alle regole di reperibilità per gli avvisi del progetto. Lasciala vuota per chiamare solo in base alle regole.",

@@ -628,15 +628,20 @@ impl ModelHooks for LabelHooks {
             if let Some(namesake) =
                 unique_name::find_namesake(&ctx, &project_id, name, None, true).await?
             {
-                // Node named the label in service that has it (`NameTakenBy.find`, `isArchived:
-                // false`): the archived ones were answered by the guard above.
-                let taken_by = if namesake.get("isArchived") == Some(&Value::Bool(true)) {
-                    ou_db_pg::TakenBy::default()
+                // An archived one was answered by the guard above, but for what OneUptime itself
+                // creates: that hears here where to unarchive it.
+                let name = unique_name::normalize_name(name);
+                let message = if namesake.get("isArchived") == Some(&Value::Bool(true)) {
+                    archivable_value_guard::archived_namesake_refusal(
+                        &archivable_values::LABEL,
+                        &name,
+                    )
                 } else {
-                    unique_name::holder_of(&ctx, &namesake, &create_by.props).await
+                    label_name_taken_refusal(&name)
                 };
+                let taken_by = unique_name::holder_of(&ctx, &namesake, &create_by.props).await;
                 return Err(DbError::NameTaken {
-                    message: label_name_taken_refusal(&unique_name::normalize_name(name)),
+                    message,
                     key_columns: vec!["projectId".to_string(), "name".to_string()],
                     constraint: None,
                     taken_by: Some(Box::new(taken_by)),

@@ -6281,7 +6281,7 @@
   "OneUptime URL": "URL de OneUptime",
   "The address of the other OneUptime, such as https://oneuptime.com.": "La dirección del otro OneUptime, como https://oneuptime.com.",
   "Project API Key": "Clave de API del proyecto",
-  "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys.": "Una clave de API del proyecto en el que abrir alertas, desde Ajustes del proyecto > Avanzado > Claves de API de ese proyecto.",
+  "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys, with the permissions Project Member and Create Label.": "Una clave de API del proyecto en el que abrir alertas, desde Ajustes del proyecto > Avanzado > Claves de API de ese proyecto. Necesita los permisos Miembro del proyecto y Create Label.",
   "The project to open alerts in. Its alert on-call rules can page by the oneuptime-server label.": "El proyecto en el que abrir alertas. Sus reglas de guardia de alertas pueden avisar según la etiqueta oneuptime-server.",
   "On-Call Policy ID": "ID de la política de guardia",
   "An on-call policy each alert pages, beside the project's alert on-call rules. Leave it empty to page by the rules alone.": "Una política de guardia que activa cada alerta, además de las reglas de guardia de alertas del proyecto. Déjalo vacío para avisar solo según las reglas.",
