@@ -80,6 +80,18 @@ pub fn named(stored: Value, names: &[(&str, &'static str)]) -> Shown {
     }
 }
 
+/// Several names in one cell, one after another; none for no names.
+pub fn joined(names: Value) -> Shown {
+    let Value::Array(names) = names else {
+        return names.into();
+    };
+    let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+    Some(names.join(", "))
+        .filter(|names| !names.is_empty())
+        .map_or(Value::Null, Value::String)
+        .into()
+}
+
 /// The fields of `row` the Dashboard draws of a record in a list.
 pub fn item(row: &Row, drawn: &[&str]) -> Value {
     let fields: Map<String, Value> = row

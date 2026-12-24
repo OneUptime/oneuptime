@@ -15,6 +15,7 @@
 //! - RFC 5545 `.ics` Calendar Feeds, ShortLinks, ToolImport (11 sources, human-only),
 //!   and `StatusAPI` / `VersionAPI` (`ical_shortlink_import_ops`).
 
+pub mod ai_answers;
 pub mod calendar_feed_cache;
 pub mod calendar_feed_urls;
 pub mod caller;

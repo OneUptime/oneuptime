@@ -61,12 +61,14 @@ use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::meaning;
 use ou_ai::read_widgets::{shown, ReadLabel, ReadWidget};
 use ou_ai::setup_actions::holds_any_of;
+use ou_ai::shared_tool_reads::PlatformAnswers;
 use ou_ai::{RedactionOptions, ToolResultSerializer};
 use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::AuthResolver;
 use ou_db_pg::rbac::RbacEngine;
 use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProducts};
 use ou_db_pg::{InteractionProps, PgService};
+use ou_schema_ir::find_ch_table;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -199,8 +201,10 @@ impl Gate {
     /// nothing the tool reads are refused in words of their own; where they are not, they leave a
     /// group that nobody holds one of.
     fn groups(self, args: &Args<'_>) -> Result<Vec<Vec<&'static str>>, ToolError> {
-        let readers = |table: &str| {
-            ou_db_pg::find_table(table).map_or(&[][..], |table| table.read_permissions())
+        let readers = |table: &str| match ou_db_pg::find_table(table) {
+            Some(table) => table.read_permissions(),
+            // One of the telemetry's store.
+            None => find_ch_table(table).map_or(&[][..], |table| table.read_permissions()),
         };
         let each = |gates: &[Self]| {
             let mut groups = Vec::new();
@@ -618,6 +622,8 @@ pub(crate) struct Toolbox<'a> {
     pub(crate) dashboard_base_url: Option<&'a str>,
     /// Where the installation serves its status pages; an MCP client has no tool that says it.
     pub(crate) status_pages: Option<&'a StatusPageAddresses>,
+    /// What the platform answers OneUptime AI with; an MCP client has no tool that asks it.
+    pub(crate) platform: Option<&'a dyn PlatformAnswers>,
     /// What repositories' histories are opened with, which `get_change_details` reads a
     /// change's commits through; none on a server that reads no repository.
     pub(crate) code_commits: Option<&'a CodeHostCommits>,
@@ -692,6 +698,7 @@ impl Toolbox<'_> {
             analytics: self.analytics,
             pool: self.pool,
             status_pages: self.status_pages,
+            platform: self.platform,
             asker: self.asker,
             code_commits: self.code_commits,
             code_readers: self.code_readers,

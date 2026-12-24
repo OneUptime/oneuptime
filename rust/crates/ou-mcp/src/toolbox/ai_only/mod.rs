@@ -1,11 +1,14 @@
 //! The tools OneUptime AI alone has: Ask AI and the chat read with them as the person who asks,
 //! an investigation as OneUptime itself ([`super::shared`]). No MCP client is offered them, as in
-//! Node: `tools.json` does not hold them.
+//! Node: `tools.json` does not hold them. (The two about a data table it has as tools of its own,
+//! [`crate::data_table_tools`], whose answers are fields and not a text.)
 
 mod clouds;
+mod data_tables;
 mod maintenance;
 mod probes;
 mod security_cases;
+mod security_values;
 mod status_pages;
 mod teams;
 
@@ -13,7 +16,7 @@ use ou_db_pg::server_products::ProductKey;
 use serde_json::{Map, Value};
 
 use super::serialize::{HIDE_ALL, KEEP_OBSERVABLES};
-use super::{Gate, Tool};
+use super::{Gate, Tool, SECURITY_READERS};
 pub use status_pages::StatusPageAddresses;
 
 /// A tool OneUptime AI alone has.
@@ -141,6 +144,46 @@ static TOOLS: &[AiOnlyTool] = &[
             run: |read, args| Box::pin(security_cases::query_security_playbooks(read, args)),
         },
         arguments: &["limit", "skip"],
+    },
+    AiOnlyTool {
+        tool: Tool {
+            name: "get_data_table_freshness",
+            gate: Gate::ReadsTable("DataAsset"),
+            products: &[ProductKey::DataObservability],
+            redaction: HIDE_ALL,
+            run: |read, args| Box::pin(data_tables::get_data_table_freshness(read, args)),
+        },
+        arguments: &["table"],
+    },
+    AiOnlyTool {
+        tool: Tool {
+            name: "get_data_table_lineage",
+            gate: Gate::ReadsTable("DataAsset"),
+            products: &[ProductKey::DataObservability],
+            redaction: HIDE_ALL,
+            run: |read, args| Box::pin(data_tables::get_data_table_lineage(read, args)),
+        },
+        arguments: &["table", "depth"],
+    },
+    AiOnlyTool {
+        tool: Tool {
+            name: "lookup_threat_intel",
+            gate: Gate::ReadsTable("ThreatIntelIndicatorItemV1"),
+            products: &[ProductKey::SecurityEvents],
+            redaction: KEEP_OBSERVABLES,
+            run: |read, args| Box::pin(security_values::lookup_threat_intel(read, args)),
+        },
+        arguments: &["values", "value"],
+    },
+    AiOnlyTool {
+        tool: Tool {
+            name: "security_entity_activity",
+            gate: Gate::AnyOf(SECURITY_READERS),
+            products: &[ProductKey::SecurityEvents],
+            redaction: KEEP_OBSERVABLES,
+            run: |read, args| Box::pin(security_values::security_entity_activity(read, args)),
+        },
+        arguments: &["values", "hours"],
     },
 ];
 

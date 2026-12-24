@@ -31,6 +31,7 @@ use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::on_call_duty::DomainOnCallDuty;
 use ou_domain_incidents::policy_runs::run_starter::RunTeller;
+use ou_domain_platform::ai_answers::DashboardAnswers;
 use ou_domain_platform::data_security::actions::ask_ai::AskAiButtons;
 use ou_domain_platform::data_security::ask_ai_reads::DataSecurityReads;
 use ou_domain_platform::state::PlatformDomainState;
@@ -367,7 +368,8 @@ impl SharedWiring {
             SharedToolReads::of(products.clone())
                 .with_telemetry(telemetry)
                 .with_status_pages(status_pages)
-                .with_reads_of(Arc::new(DataSecurityReads::of(products))),
+                .with_reads_of(Arc::new(DataSecurityReads::of(products)))
+                .with_platform(Arc::new(DashboardAnswers)),
         ));
         crate::mcp_docs::install_for_ask_ai(&parts.files.app());
         ou_ai::code_changes::install_code_changes(&self.code_tasks);

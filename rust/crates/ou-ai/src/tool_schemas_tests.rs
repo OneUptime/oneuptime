@@ -17,15 +17,11 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// The reads whose definition still says less than Node's, because the tool does not answer all
 /// that Node's did. A read that answers as Node's takes Node's definition and leaves this list.
-const NOT_AS_NODE_YET: [&str; 9] = [
+const NOT_AS_NODE_YET: [&str; 5] = [
     "query_data_stores",
     "query_data_security_issues",
     "query_data_store_access",
-    "get_data_table_freshness",
-    "get_data_table_lineage",
     "query_security_cases",
-    "lookup_threat_intel",
-    "security_entity_activity",
     "query_security_playbooks",
 ];
 

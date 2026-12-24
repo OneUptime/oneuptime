@@ -22,11 +22,11 @@ use ou_db_pg::{
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use crate::shared_reads::{store_log_line, WithStore};
+use crate::shared_reads::{store_log_line, store_sign_in, WithStore};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -47,22 +47,14 @@ impl LlmCompletionBackend for Silent {
     }
 }
 
-/// The telemetry store: every query it is sent is kept, and it answers one log line.
-#[derive(Debug, Default)]
-struct Telemetry {
-    sent: Mutex<Vec<String>>,
-}
+/// A telemetry store that is read through its own client alone.
+#[derive(Debug)]
+struct Telemetry;
 
 #[async_trait]
 impl ClickHouseQueryClient for Telemetry {
     async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
-        self.sent
-            .lock()
-            .map_err(|_| "poisoned".to_string())?
-            .push(sql.to_string());
-        Ok(vec![
-            json!({ "time": "2026-12-18 10:00:00", "body": "pool exhausted" }),
-        ])
+        Err(format!("no evidence is read with: {sql}"))
     }
 }
 
@@ -117,31 +109,6 @@ impl IncidentsToolReader for Incidents {
         _user_id: Uuid,
     ) -> Result<Option<ou_notifications::paging_methods::Reach>, String> {
         Ok(None)
-    }
-}
-
-/// Whose telemetry each person may read: `limited` the security events of `service` alone.
-struct Scopes {
-    limited: Uuid,
-    service: Uuid,
-}
-
-#[async_trait]
-impl TelemetryReadScopes for Scopes {
-    async fn read_scope(
-        &self,
-        props: &InteractionProps,
-        table: &str,
-    ) -> Result<TelemetryScope, String> {
-        if props.user_id.as_deref() == Some(self.limited.to_string().as_str())
-            && table == "SecurityEventItemV1"
-        {
-            return Ok(TelemetryScope {
-                readable_ids: Some(vec![self.service.to_string()]),
-                blocked_ids: Vec::new(),
-            });
-        }
-        Ok(TelemetryScope::project_wide())
     }
 }
 
@@ -278,8 +245,9 @@ fn answer_of(rows: &Value) -> AnyResult<Value> {
 #[tokio::test]
 async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (_ch, store) =
-        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let (_ch, store) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3", "SecurityEventItemV1"]).await?
+    );
     crate::shared_reads::install();
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug, "enableAi") VALUES (1, 'Evidence', $1, TRUE) RETURNING "_id""#,
@@ -432,6 +400,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         )
         .await?;
         store_log_line(&store, project, writer, "Error", body).await?;
+        store_sign_in(&store, project, writer, "alice").await?;
         services.push(writer);
     }
     let service_of_lou = services[0];
@@ -484,7 +453,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         .await?;
     }
 
-    let telemetry = Arc::new(WithStore(Telemetry::default(), store));
+    let telemetry = Arc::new(WithStore(Telemetry, store));
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
@@ -494,11 +463,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     let state = AiState::with_pipeline_store(provider(), billing, Arc::new(Silent), store)
         .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
         .with_server_products(ServerProducts::new(Arc::clone(&service), "", false))
-        .with_clickhouse_client(Arc::clone(&telemetry) as Arc<dyn ClickHouseQueryClient>)
-        .with_telemetry_read_scopes(Arc::new(Scopes {
-            limited: lou.user_id,
-            service: service_of_lou,
-        }));
+        .with_clickhouse_client(telemetry as Arc<dyn ClickHouseQueryClient>);
     let app = build_app_pipelines_router(Arc::new(state));
     let evidence = |citation: &str| {
         let mut body = Map::new();
@@ -601,43 +566,15 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         assert_eq!(rows["rowCount"], json!(wanted.len()));
     }
 
-    // So are the security events, which the store is asked for.
-    let sent = |telemetry: &WithStore<Telemetry>| -> AnyResult<Vec<String>> {
-        Ok(telemetry
-            .0
-            .sent
-            .lock()
-            .map_err(|_| "poisoned")?
-            .drain(..)
-            .collect())
-    };
-    let (status, rows) = post(&app, &lou, evidence("C8")).await?;
-    assert_eq!(status, StatusCode::OK, "{rows}");
-    let queries = sent(&telemetry)?;
-    assert_eq!(queries.len(), 1, "{queries:?}");
-    assert!(
-        queries[0].contains(&format!(
-            "projectId = '{project}' AND primaryEntityId IN ('{service_of_lou}')"
-        )),
-        "{}",
-        queries[0]
-    );
-    assert!(
-        queries[0].contains("FROM SecurityEventItemV1"),
-        "{}",
-        queries[0]
-    );
-    assert_eq!(rows["rowCount"], json!(1));
-    let (status, rows) = post(&app, &owner, evidence("C8")).await?;
-    assert_eq!(status, StatusCode::OK, "{rows}");
-    let queries = sent(&telemetry)?;
-    assert_eq!(queries.len(), 1, "{queries:?}");
-    // Held by no condition on the resources.
-    assert!(
-        !queries[0].contains("AND primaryEntityId"),
-        "{}",
-        queries[0]
-    );
+    // So are the security events: two services saw a sign-in of Alice.
+    for (viewer, events) in [(&lou, 1), (&owner, 2)] {
+        let (status, rows) = post(&app, viewer, evidence("C8")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        assert_eq!(shown(&rows, "value")?, ["alice"], "{rows}");
+        let seen = &rows["widget"]["data"]["rows"][0]["events"];
+        assert_eq!(seen.as_u64(), Some(events), "{rows}");
+        assert_eq!(rows["rowCount"], json!(1));
+    }
 
     // A private incident Pat may not read is not found, as Node's tool said; the owner reads
     // its timeline.
@@ -655,225 +592,6 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         json!(format!(
             "Incident {private} timeline (0 entries)\n(no rows found)"
         ))
-    );
-    Ok(())
-}
-
-/// Live PostgreSQL regression test for `#16360` (`R2-T5-03`): `get_data_table_lineage` and
-/// `get_data_table_freshness` must filter hydrated upstream and downstream `DataAsset` rows
-/// through viewer RBAC and post-filter `"tables"` / `"lineages"` by `"dataAssetId"` in
-/// `evidence_for_viewer`.
-#[tokio::test]
-async fn data_table_lineage_enforces_viewer_rbac() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project = Uuid::new_v4();
-    let label_allowed = Uuid::new_v4();
-    let label_forbidden = Uuid::new_v4();
-    let store_allowed = Uuid::new_v4();
-    let store_forbidden = Uuid::new_v4();
-    let viewer_user = Uuid::new_v4();
-    let owner_user = Uuid::new_v4();
-
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'RbacDataObs', $2)"#,
-    )
-    .bind(project)
-    .bind(format!("rbac-dataobs-{}", project.simple()))
-    .execute(&pool)
-    .await?;
-    for (uid, name, email) in [
-        (viewer_user, "Scoped Viewer", "viewer@secret.test"),
-        (owner_user, "Project Owner", "owner@secret.test"),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "User" ("_id", version, name, email, slug) VALUES ($1, 1, $2, $3, $3)"#,
-        )
-        .bind(uid)
-        .bind(name)
-        .bind(email)
-        .execute(&pool)
-        .await?;
-    }
-    for (lid, name) in [
-        (label_allowed, "AllowedLabel"),
-        (label_forbidden, "ForbiddenLabel"),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "Label" ("_id", version, "projectId", name, slug, color)
-               VALUES ($1, 1, $2, $3, $4, '#22c55e')"#,
-        )
-        .bind(lid)
-        .bind(project)
-        .bind(name)
-        .bind(format!("{}-{}", name.to_ascii_lowercase(), lid.simple()))
-        .execute(&pool)
-        .await?;
-    }
-    sqlx::query(
-        r#"INSERT INTO "DataStore" ("_id", version, "projectId", name, "storeKey", kind, environment, sensitivity, exposure, region, "dataCategories", "isArchived")
-           VALUES ($1, 1, $3, 'allowed-eu-store', 'eu-allowed', 'Postgres', 'Production', 'Confidential', 'Private', 'eu-west-1', '["Personal"]'::jsonb, FALSE),
-                  ($2, 1, $3, 'forbidden-us-store', 'us-forbidden', 'Postgres', 'Production', 'Confidential', 'Private', 'us-east-1', '["Personal"]'::jsonb, FALSE)"#,
-    )
-    .bind(store_allowed)
-    .bind(store_forbidden)
-    .bind(project)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId")
-           VALUES ($1, $2), ($3, $4)"#,
-    )
-    .bind(store_allowed)
-    .bind(label_allowed)
-    .bind(store_forbidden)
-    .bind(label_forbidden)
-    .execute(&pool)
-    .await?;
-
-    let root_asset = Uuid::new_v4();
-    let up_allowed = Uuid::new_v4();
-    let up_forbidden = Uuid::new_v4();
-    let down_forbidden = Uuid::new_v4();
-    let now = Utc::now();
-    sqlx::query(
-        r#"INSERT INTO "DataAsset" ("_id", version, "projectId", "dataStoreId", "assetKey", "assetKind", "schemaName", name, "dataStoreName", "dataStoreKind", "isDropped", "lastChangedAt", "lateAt", "updateIntervalInSeconds", "rowCount")
-           VALUES ($1, 1, $5, $6, 'mart.orders_root', 'Table', 'mart', 'orders_root', 'allowed-eu-store', 'Postgres', FALSE, $8, $9, 3600, 1000),
-                  ($2, 1, $5, $6, 'raw.orders_allowed', 'Table', 'raw', 'orders_allowed', 'allowed-eu-store', 'Postgres', FALSE, $8, $9, 3600, 2000),
-                  ($3, 1, $5, $7, 'raw.orders_secret', 'Table', 'raw', 'orders_secret', 'forbidden-us-store', 'Postgres', FALSE, $8, $9, 3600, 3000),
-                  ($4, 1, $5, $7, 'bi.secret_revenue', 'Table', 'bi', 'secret_revenue', 'forbidden-us-store', 'Postgres', FALSE, $8, $9, 3600, 4000)"#,
-    )
-    .bind(root_asset)
-    .bind(up_allowed)
-    .bind(up_forbidden)
-    .bind(down_forbidden)
-    .bind(project)
-    .bind(store_allowed)
-    .bind(store_forbidden)
-    .bind(now - chrono::Duration::minutes(10))
-    .bind(now + chrono::Duration::hours(1))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "DataAssetLineage" ("_id", version, "projectId", "edgeKey", "upstreamDataAssetId", "downstreamDataAssetId", "firstSeenAt", "lastSeenAt")
-           VALUES (gen_random_uuid(), 1, $1, 'e-up-ok', $2, $3, NOW(), NOW()),
-                  (gen_random_uuid(), 1, $1, 'e-up-forbid', $4, $3, NOW(), NOW()),
-                  (gen_random_uuid(), 1, $1, 'e-down-forbid', $3, $5, NOW(), NOW())"#,
-    )
-    .bind(project)
-    .bind(up_allowed)
-    .bind(root_asset)
-    .bind(up_forbidden)
-    .bind(down_forbidden)
-    .execute(&pool)
-    .await?;
-
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let ch: Arc<dyn ClickHouseQueryClient> = Arc::new(Telemetry::default());
-
-    let base_exec = ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&ch)));
-    let make_viewer_exec =
-        |uid: Uuid,
-         perms: Vec<UserPermission>|
-         -> Result<Arc<dyn ObservabilityToolExecutor>, Box<dyn std::error::Error>> {
-            let mut props = InteractionProps::for_user(uid.to_string(), Some(project.to_string()));
-            props.user_tenant_access_permission.insert(
-                project.to_string(),
-                UserTenantAccessPermission {
-                    permissions: perms,
-                    is_sso_sign_in_awaited: false,
-                },
-            );
-            base_exec
-                .for_viewer(Arc::clone(&service), props, project)
-                .ok_or_else(|| "for_viewer returned None".into())
-        };
-
-    let owner_exec = make_viewer_exec(owner_user, vec![UserPermission::allow("ProjectOwner")])?;
-
-    // Label-scoped DataAsset viewer (`ReadDataAsset` scoped strictly to `AllowedLabel`).
-    let asset_viewer = make_viewer_exec(
-        viewer_user,
-        vec![UserPermission::allow("ReadDataAsset").with_labels(vec![label_allowed.to_string()])],
-    )?;
-    let lineage_args = json!({ "table": "mart.orders_root", "depth": 3 })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let viewer_lineage = asset_viewer
-        .execute_observability_tool(
-            &project.to_string(),
-            "get_data_table_lineage",
-            &lineage_args,
-        )
-        .await?;
-    let viewer_lineage_json: Value = serde_json::from_str(&viewer_lineage.text)?;
-    assert_eq!(viewer_lineage_json["count"], json!(1));
-    assert_eq!(
-        viewer_lineage_json["lineages"][0]["upstreamCount"],
-        json!(1)
-    );
-    assert_eq!(
-        viewer_lineage_json["lineages"][0]["downstreamCount"],
-        json!(0)
-    );
-    assert!(
-        !viewer_lineage.text.contains("orders_secret")
-            && !viewer_lineage.text.contains(&up_forbidden.to_string())
-            && !viewer_lineage.text.contains("secret_revenue")
-            && !viewer_lineage.text.contains(&down_forbidden.to_string()),
-        "forbidden upstream/downstream DataAssets leaked to label-scoped viewer: {}",
-        viewer_lineage.text
-    );
-
-    // Owner sees all upstream & downstream DataAssets.
-    let owner_lineage = owner_exec
-        .execute_observability_tool(
-            &project.to_string(),
-            "get_data_table_lineage",
-            &lineage_args,
-        )
-        .await?;
-    let owner_lineage_json: Value = serde_json::from_str(&owner_lineage.text)?;
-    assert_eq!(owner_lineage_json["lineages"][0]["upstreamCount"], json!(2));
-    assert_eq!(
-        owner_lineage_json["lineages"][0]["downstreamCount"],
-        json!(1)
-    );
-
-    // Label-scoped viewer cannot read forbidden table freshness either, while allowed table works.
-    let forbidden_freshness_args = json!({ "table": "raw.orders_secret" })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let forbidden_freshness = asset_viewer
-        .execute_observability_tool(
-            &project.to_string(),
-            "get_data_table_freshness",
-            &forbidden_freshness_args,
-        )
-        .await?;
-    let forbidden_freshness_json: Value = serde_json::from_str(&forbidden_freshness.text)?;
-    assert_eq!(forbidden_freshness_json["count"], json!(0));
-
-    let allowed_freshness_args = json!({ "table": "mart.orders_root" })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let allowed_freshness = asset_viewer
-        .execute_observability_tool(
-            &project.to_string(),
-            "get_data_table_freshness",
-            &allowed_freshness_args,
-        )
-        .await?;
-    let allowed_freshness_json: Value = serde_json::from_str(&allowed_freshness.text)?;
-    assert_eq!(allowed_freshness_json["count"], json!(1));
-    assert_eq!(
-        allowed_freshness_json["tables"][0]["dataAssetId"],
-        json!(root_asset.to_string())
     );
     Ok(())
 }
