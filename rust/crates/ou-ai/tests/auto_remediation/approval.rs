@@ -650,7 +650,7 @@ async fn a_fix_is_approved_in_the_inbox_only_by_who_may_run_its_runbook() -> Tes
 /// `member` as the approval inbox and the chats know them: with `permissions` in the project.
 fn props_of(world: &World, member: &Member, permissions: Vec<UserPermission>) -> InteractionProps {
     let project = world.project_id.to_string();
-    let mut props = InteractionProps::for_user(&member.id.to_string(), Some(project.clone()));
+    let mut props = InteractionProps::for_user(member.id.to_string(), Some(project.clone()));
     props.user_tenant_access_permission.insert(
         project,
         UserTenantAccessPermission {
