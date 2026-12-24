@@ -2,8 +2,7 @@
 
 use super::*;
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
-use crate::security_blocklist_reconciler::types::entry_comment;
-use crate::security_data::{blocklist_feed_entries, BLOCKLIST_FEED_MAX_ENTRIES};
+use crate::security_data::blocklist_feed_entries;
 use crate::state::{
     PlaybookRunStatus, PlaybookStepResult, PlaybookStepTarget, SecurityBlocklistFeedRecord,
     SecurityCaseRecord, SecurityPlaybookRunRecord, StoreResult,
@@ -1125,32 +1124,6 @@ impl PgPlatformStore {
             .map(ToString::to_string)
             .collect();
 
-        let blocks: Vec<(String, Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
-            r#"SELECT b."value", c."caseNumberWithPrefix", b."expiresAt"
-               FROM "SecurityBlock" AS b
-               LEFT JOIN "SecurityCase" AS c ON c."_id" = b."securityCaseId" AND c."deletedAt" IS NULL
-               WHERE b."projectId" = $1
-                 AND b."deletedAt" IS NULL
-                 AND b."state" = 'Active'
-                 AND b."indicatorType" IN ('IpAddress', 'IpRange', 'Cidr')
-                 AND (b."expiresAt" IS NULL OR b."expiresAt" > now())
-                 AND (
-                     b."action" = 'Block'
-                     OR (b."action" = 'Challenge' AND b."challengeFallsBackToBlock" = true)
-                 )
-               ORDER BY b."createdAt" ASC, b."_id" ASC
-               LIMIT $2"#,
-        )
-        .bind(project_uuid)
-        .bind(BLOCKLIST_FEED_MAX_ENTRIES)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-        let entries =
-            blocklist_feed_entries(blocks.into_iter().map(|(value, case_number, expires_at)| {
-                (value, entry_comment(case_number.as_deref(), expires_at))
-            }));
-
         let fetch_count_i64: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "SecurityBlocklistFeedFetch"
                WHERE "securityBlocklistFeedId" = $1 AND "deletedAt" IS NULL"#,
@@ -1168,7 +1141,7 @@ impl PgPlatformStore {
             previous_secret_hash,
             previous_secret_expires_at,
             source_ip_allowlist,
-            entries,
+            entries: Vec::new(),
             protected_addresses: HashSet::new(),
             protection_check_unavailable: false,
             fetch_count: u64::try_from(fetch_count_i64).unwrap_or(0),
@@ -1176,7 +1149,7 @@ impl PgPlatformStore {
         }))
     }
 
-    /// Holds every entry of `feed` to everything its project protects as it is served
+    /// Reads what `feed` serves, and holds it to everything its project protects as it is served
     /// (`SecurityBlocklistFeedProtection.check`): an address can become a protected one after it
     /// was blocked. When what would protect an entry cannot be read, nothing new is served; a
     /// feed with nothing to serve has nothing to hold back.
@@ -1184,13 +1157,17 @@ impl PgPlatformStore {
         &self,
         mut feed: SecurityBlocklistFeedRecord,
     ) -> StoreResult<SecurityBlocklistFeedRecord> {
-        if !feed.entries.iter().any(|entry| entry.active) {
-            return Ok(feed);
-        }
-        let Some(project_uuid) = id_of(&feed.project_id) else {
+        let (Some(feed_uuid), Some(project_uuid)) = (id_of(&feed.id), id_of(&feed.project_id))
+        else {
             feed.protection_check_unavailable = true;
             return Ok(feed);
         };
+        feed.entries = blocklist_feed_entries(self.pool(), feed_uuid)
+            .await
+            .map_err(failed)?;
+        if feed.entries.is_empty() {
+            return Ok(feed);
+        }
         let protection = self
             .protected_addresses()
             .feed_protection(project_uuid)

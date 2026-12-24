@@ -2082,8 +2082,16 @@ async fn pg_blocklist_feeds_blocks_protected_entities_and_fetches() -> TestResul
         loaded.source_ip_allowlist,
         vec!["198.51.100.1", "203.0.113.0/24"]
     );
+    // What a feed serves, and what the project protects, is read once a fetch is let in, not with
+    // the feed.
+    assert!(loaded.entries.is_empty() && loaded.protected_addresses.is_empty());
+    let held = store
+        .hold_blocklist_feed_to_protections(loaded.clone())
+        .await?;
+    assert!(held.protected_addresses.contains("203.0.113.1"));
+    assert!(!held.protection_check_unavailable);
     // In the order of the addresses, each with until when it is blocked and not its reason.
-    let served: Vec<(&str, bool, Option<&str>)> = loaded
+    let served: Vec<(&str, bool, Option<&str>)> = held
         .entries
         .iter()
         .map(|entry| {
@@ -2107,13 +2115,6 @@ async fn pg_blocklist_feeds_blocks_protected_entities_and_fetches() -> TestResul
             ("2001:db8::/32", true, until_lifted),
         ]
     );
-    // What the project protects is read once a fetch is let in, not with the feed.
-    assert!(loaded.protected_addresses.is_empty());
-    let held = store
-        .hold_blocklist_feed_to_protections(loaded.clone())
-        .await?;
-    assert!(held.protected_addresses.contains("203.0.113.1"));
-    assert!(!held.protection_check_unavailable);
     assert_eq!(loaded.fetch_count, 2);
     assert_eq!(loaded.last_fetched_at, Some(fetch_t2));
 

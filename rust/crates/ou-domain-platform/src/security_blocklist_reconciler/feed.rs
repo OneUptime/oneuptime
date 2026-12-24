@@ -4,25 +4,30 @@ use super::types::{
     provider_name, BlockEntry, DestinationAdapter, DestinationCapacity, DestinationError, HeldItem,
     SupportVerdict, WriteResult,
 };
+use crate::security_data::{blocked_without_a_place, feed_full_reason};
 use crate::security_data_hooks::network_address_block::AddressFamily;
 use crate::security_data_hooks::security_block_rules::{read_value, Action, IndicatorType};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Prefix for feed destination keys (`SECURITY_BLOCKLIST_FEED_DESTINATION_KEY_PREFIX`).
 pub const FEED_DESTINATION_KEY_PREFIX: &str = "Feed:";
 
 /// Destination adapter for one `"SecurityBlocklistFeed"` row.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct FeedDestination {
     pool: PgPool,
     feed_id: Uuid,
     key: String,
     name: String,
     family: String,
+    /// What is blocked and has no place in the feed, as `capacity` read it last.
+    without_a_place: Mutex<HashSet<String>>,
 }
 
 impl FeedDestination {
@@ -39,6 +44,7 @@ impl FeedDestination {
             key: format!("{FEED_DESTINATION_KEY_PREFIX}{feed_id}"),
             name: display_name,
             family: family.unwrap_or("Both").to_string(),
+            without_a_place: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -116,16 +122,25 @@ impl DestinationAdapter for FeedDestination {
                 reason_sentence: None,
             };
         }
+        if self.without_a_place.lock().contains(value) {
+            let full = feed_full_reason(&self.name);
+            return SupportVerdict::Unsupported {
+                reason: full.fill_english(),
+                reason_sentence: Some(full),
+            };
+        }
 
         SupportVerdict::Supported
     }
 
+    /// A feed says itself which blocks its places go to, as each fetch makes its list anew: what
+    /// has none is read here, and `supports` says it.
     async fn capacity(&self) -> Result<DestinationCapacity, DestinationError> {
-        Ok(DestinationCapacity {
-            limit: None,
-            full_reason: None,
-            full_sentence: None,
-        })
+        let without_a_place = blocked_without_a_place(&self.pool, self.feed_id)
+            .await
+            .map_err(|error| DestinationError::plain(error.to_string()))?;
+        *self.without_a_place.lock() = without_a_place;
+        Ok(DestinationCapacity::default())
     }
 
     async fn apply(&self, entries: &[BlockEntry]) -> Result<Vec<WriteResult>, DestinationError> {
