@@ -842,7 +842,7 @@ impl PgMonitorEvaluator {
         let retention_days = MonitorMetricRetention::shared()
             .retention_days(&self.pool, now)
             .await;
-        let points = extract_monitor_metric_points(
+        let mut points = extract_monitor_metric_points(
             &monitor.identity.monitor_type,
             monitor.project_id,
             monitor_id,
@@ -854,6 +854,10 @@ impl PgMonitorEvaluator {
             now,
             retention_days,
         );
+        // On each of them, so that a chart by a label finds every metric of the monitor.
+        for point in &mut points {
+            point.attributes.extend(monitor.resource_attributes.clone());
+        }
         if points.is_empty() {
             return points;
         }

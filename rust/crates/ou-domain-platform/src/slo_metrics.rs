@@ -17,10 +17,10 @@
 //! point written under it.
 
 use crate::data_observability::metric_rows::{build_metric_row, MetricDefinition, MetricValue};
-use crate::metric_label_attributes::label_attributes;
 use chrono::{DateTime, Utc};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
+use ou_telemetry::resource_attributes::resource_attributes;
 use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -167,7 +167,7 @@ pub fn slo_metric_attributes(subject: &SloMetricSubject<'_>) -> BTreeMap<String,
     if let Some(name) = subject.slo_name.filter(|n| !n.trim().is_empty()) {
         attributes.insert(SLO_METRIC_SLO_NAME_ATTRIBUTE.to_string(), name.to_string());
     }
-    attributes.extend(label_attributes(subject.label_names));
+    attributes.extend(resource_attributes(subject.label_names, None));
     attributes
 }
 
