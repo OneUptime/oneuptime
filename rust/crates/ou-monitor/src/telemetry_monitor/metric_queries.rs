@@ -18,8 +18,8 @@ use crate::infra_scoping::{
     extract_group_by_keys, extract_lookback_seconds_with_default, load_metric_catalog,
     longest_bucket_ms, metric_config_for_step, names_services, non_empty_str, of_services,
     resolve_infra_scope, string_list, FinishedPods, ResolvedInfraScope,
-    DEFAULT_LLM_LOOKBACK_SECONDS, DEFAULT_PROFILES_LOOKBACK_SECONDS, MAX_LLM_LOOKBACK_SECONDS,
-    MAX_METRIC_QUERY_ROWS,
+    DEFAULT_LLM_LOOKBACK_SECONDS, DEFAULT_PROFILES_LOOKBACK_SECONDS, IS_PRESENT,
+    MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS,
 };
 use crate::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
@@ -1078,10 +1078,21 @@ impl MetricQuerySpec<'_> {
         attributes.is_some_and(|attributes| !attributes.is_empty())
     }
 
-    /// The conditions the query itself is saved with. What the monitor watches is said by the
-    /// monitor: a filter on an attribute in `watched` is left out, as it may still name the
+    /// The filters on attributes the query itself is saved with. What the monitor watches is said
+    /// by the monitor: one on an attribute in `watched` is left out, as it may still name the
     /// resource the monitor watched before.
-    fn own_clauses(&self, watched: &BTreeMap<String, String>) -> Result<Vec<String>, NotJudged> {
+    fn own_attributes(&self, watched: &Map<String, Value>) -> Map<String, Value> {
+        let own = self.filter_data.and_then(attributes_of);
+        let mut own = own.cloned().unwrap_or_default();
+        own.retain(|attribute, _| {
+            let watched = watched.get(attribute);
+            watched.is_none_or(|filter| filter.get("_type") == Some(&json!(IS_PRESENT)))
+        });
+        own
+    }
+
+    /// The conditions the query itself is saved with, beside those of what the monitor watches.
+    fn own_clauses(&self, watched: &Map<String, Value>) -> Result<Vec<String>, NotJudged> {
         let Some(filters) = self.filter_data else {
             return Ok(Vec::new());
         };
@@ -1091,9 +1102,7 @@ impl MetricQuerySpec<'_> {
                 .or_else(|| filters.get("primaryEntityId"))
                 .or_else(|| filters.get("telemetryServiceIds")),
         );
-        let mut attributes = attributes_of(filters).cloned().unwrap_or_default();
-        attributes.retain(|attribute, _| !watched.contains_key(attribute));
-        let mut clauses = attribute_clauses(Some(&attributes))?;
+        let mut clauses = attribute_clauses(Some(&self.own_attributes(watched)))?;
         if !services.is_empty() {
             clauses.push(of_services(&services));
         }

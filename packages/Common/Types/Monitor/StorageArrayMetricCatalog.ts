@@ -168,28 +168,35 @@ export function getStorageArrayMetricCategoryLabel(
  * query's metric name when there is one: a few series name their object
  * with a different label than the rest of their scope (a replica link
  * series carries its pod as `local_pod`), and a filter on the scope's
- * usual label would match none of them. An array whose platform is not
- * known reads as the default platform.
+ * usual label would match none of them. The name also says whose metric it
+ * is: a monitor of every array has no platform. Without either, the
+ * default platform's labels are read.
  */
 export function getStorageArrayObjectLabel(
   scope: StorageArrayResourceScope,
   system: string | null | undefined,
   metricName?: string | undefined,
 ): string | null {
-  const platform: StorageArrayPlatform =
+  const named: StorageArrayPlatform =
     StorageArrayPlatformRegistry.getPlatformOrDefault(system);
+
+  /*
+   * The platform's own catalog is asked first: two platforms may name a
+   * metric alike.
+   */
+  const ofNamedPlatform: StorageArrayMetricDefinition | undefined =
+    named.metrics.find((m: StorageArrayMetricDefinition): boolean => {
+      return m.metricName === metricName;
+    });
+  const metric: StorageArrayMetricDefinition | undefined =
+    ofNamedPlatform ||
+    (metricName ? getStorageArrayMetricByMetricName(metricName) : undefined);
 
   /*
    * Only for the metric's own scope: a filter for another kind of object on
    * this query (a volume filter on a replica-link series) keeps its usual
-   * label rather than being rewritten onto this metric's. The platform's
-   * own catalog is asked first: two platforms may name a metric alike.
+   * label rather than being rewritten onto this metric's.
    */
-  const metric: StorageArrayMetricDefinition | undefined = metricName
-    ? platform.metrics.find((m: StorageArrayMetricDefinition): boolean => {
-        return m.metricName === metricName;
-      }) || getStorageArrayMetricByMetricName(metricName)
-    : undefined;
   if (metric?.objectLabel && metric.defaultResourceScope === scope) {
     return metric.objectLabel;
   }
@@ -197,6 +204,10 @@ export function getStorageArrayObjectLabel(
   if (scope === StorageArrayResourceScope.Array) {
     return null;
   }
+
+  const platform: StorageArrayPlatform = ofNamedPlatform
+    ? named
+    : StorageArrayPlatformRegistry.getPlatformByMetricName(metricName) || named;
 
   return platform.objectLabels[scope] || null;
 }
