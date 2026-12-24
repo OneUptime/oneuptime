@@ -286,3 +286,45 @@ async fn the_history_says_which_versions_ask_ai_made_for_somebody() -> TestResul
     );
     Ok(())
 }
+
+/// Two saves that land together claim the same number for their versions. Neither is left out of
+/// the history: the one that comes second takes the next number.
+#[tokio::test]
+async fn a_version_whose_number_another_save_took_gets_the_next() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let ada = world.as_owner();
+    let created = json!({"name": "Page", "graph": graph("webhook")});
+    let id = world.create(WORKFLOW, created, &ada).await?;
+    let mut other_save = world.pool.begin().await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkflowVersion" ("_id", "version", "projectId", "workflowId",
+               "versionNumber", "versionType", "graph", "graphFingerprint", "changes",
+               "changeCount", "createdAt", "updatedAt")
+           SELECT gen_random_uuid(), 1, "projectId", "workflowId", 2, 'Changed', "graph",
+                  'of the other save', '[]', 0, NOW(), NOW()
+           FROM "WorkflowVersion" WHERE "workflowId" = $1"#,
+    )
+    .bind(id)
+    .execute(&mut *other_save)
+    .await?;
+    let ids = [id];
+    let save = world.update(WORKFLOW, &ids, json!({"graph": graph("schedule")}), &ada);
+    let land = async {
+        until_a_write_waits(&world.pool).await?;
+        other_save.commit().await?;
+        TestResult::Ok(())
+    };
+    let (saved, landed) = tokio::join!(save, land);
+    landed?;
+    assert_eq!(saved?, 1);
+    let owner = world.owner;
+    assert_eq!(
+        versions(&world, id).await?,
+        [
+            json!([1, "Created", owner, null]),
+            json!([2, "Changed", null, null]),
+            json!([3, "Changed", owner, null]),
+        ]
+    );
+    Ok(())
+}

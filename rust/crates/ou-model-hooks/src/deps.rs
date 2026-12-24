@@ -14,6 +14,7 @@ use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{AccessChangeRelay, DbError, PermissionRefreshRelay};
+use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -49,6 +50,12 @@ pub trait ServerEmailStatus: Send + Sync + fmt::Debug {
     /// Whether an email to any address goes out. A status that cannot be read is a no.
     async fn can_send_email(&self) -> bool;
 }
+
+/// What one saved graph of a workflow changed from the one before it, as its version history says
+/// it: a line for each change, and how many changes there were before the lines were cut. Asked
+/// with `true`, it says which cards were moved too (`WorkflowVersionService.describeChanges`).
+pub type WorkflowChanges =
+    fn(before: &Value, after: &Value, with_moves: bool) -> (Vec<String>, usize);
 
 /// Canonical on-call schedule roster refresher invoked by schedule layer & layer-user hooks
 /// (`A5-T2-06`) and `leave_project` (`A5-T2-07`), delegating to `ScheduleChangeTeller::tell`
@@ -194,6 +201,9 @@ pub struct ModelHookDeps {
     pub ai_first_responder_handoff: AiFirstResponderHandoffRelay,
     /// Late-bound relay announcing on-call run feed transitions (`StartedFromWaiting`).
     pub on_call_run_feed: OnCallRunFeedRelay,
+    /// What says what a version of a workflow changed, which reads the Workflow Builder's
+    /// components. A version is kept without a line on it where there is none.
+    pub workflow_changes: Option<WorkflowChanges>,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -349,6 +359,12 @@ impl ModelHookDeps {
     /// The same, announcing released on-call execution logs on record feeds through `relay`.
     pub fn with_on_call_run_feed(mut self, relay: OnCallRunFeedRelay) -> Self {
         self.on_call_run_feed = relay;
+        self
+    }
+
+    /// The same, with `changes` saying what each version of a workflow changed.
+    pub fn with_workflow_changes(mut self, changes: WorkflowChanges) -> Self {
+        self.workflow_changes = Some(changes);
         self
     }
 }
