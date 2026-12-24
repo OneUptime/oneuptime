@@ -11,6 +11,7 @@ use crate::network_controller::saved_settings::{
 };
 use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
 use ou_db_pg::{find_table, PgService};
+use ou_model_hooks::audit_log_export::{read_start, ExportSettings};
 use ou_notifications::video_calls;
 
 // ============================================================================
@@ -1397,11 +1398,11 @@ fn parse_audit_log_export_schema_version(
                 }
             }
             Err(DbError::BadData(
-                "Schema version must be 1, 2 or 3.".to_string(),
+                "Record Version must be 1, 2 or 3.".to_string(),
             ))
         }
         _ => Err(DbError::BadData(
-            "Schema version must be 1, 2 or 3.".to_string(),
+            "Record Version must be 1, 2 or 3.".to_string(),
         )),
     }
 }
@@ -1506,44 +1507,24 @@ impl ModelHooks for AuditLogExportHooks {
                 "Only a master admin can export the audit log of the whole instance.".to_string(),
             ));
         }
-        let dest_type = row_str(&create_by.data, "destinationType").to_string();
-        if dest_type.is_empty() {
-            return Err(DbError::BadData("destinationType is required.".to_string()));
-        }
+        let settings = ExportSettings::of_new(&create_by.data)?;
         let schema_version =
             parse_audit_log_export_schema_version(create_by.data.get("schemaVersion"), true)?;
         create_by
             .data
             .insert("schemaVersion".to_string(), Value::from(schema_version));
-
-        if let Some(raw_starts) = create_by.data.get("startsAt").and_then(Value::as_str) {
-            let parsed = DateTime::parse_from_rfc3339(raw_starts)
-                .map_err(|_| DbError::BadData("startsAt must be a valid timestamp.".to_string()))?
-                .with_timezone(&Utc);
-            if parsed > Utc::now() + ChronoDuration::minutes(5) {
-                return Err(DbError::BadData(
-                    "startsAt cannot be more than 5 minutes in the future.".to_string(),
-                ));
-            }
-        }
+        let starts_at = read_start(create_by.data.get("startsAt"))?.unwrap_or_else(Utc::now);
+        create_by
+            .data
+            .insert("startsAt".to_string(), json!(starts_at));
         let is_instance_export = !has_project;
         let allow_private = audit_log_export_allow_private(
             is_instance_export,
             ctx.service.rbac().is_billing_enabled,
         );
-        let cfg = parse_json_object(create_by.data.get("config"), "config")?;
-        validate_audit_log_export_egress(&dest_type, &cfg, allow_private)?;
-        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
-        create_by
-            .data
-            .insert("config".to_string(), Value::Object(cfg));
-        if sec.is_empty() {
-            create_by.data.insert("secrets".to_string(), Value::Null);
-        } else {
-            create_by
-                .data
-                .insert("secrets".to_string(), row_to_json_string(&sec));
-        }
+        let dest_type = row_str(&create_by.data, "destinationType");
+        validate_audit_log_export_egress(dest_type, &settings.config, allow_private)?;
+        settings.write_to(&mut create_by.data);
         Ok(OnCreate::new(create_by))
     }
 
@@ -1562,20 +1543,15 @@ impl ModelHooks for AuditLogExportHooks {
                 .data
                 .insert("schemaVersion".to_string(), Value::from(schema_version));
         }
-        if let Some(v) = update_by.data.get("startsAt") {
-            if v.is_null() {
-                return Err(DbError::BadData("startsAt cannot be cleared.".to_string()));
-            }
-            if let Some(raw) = v.as_str() {
-                let parsed = DateTime::parse_from_rfc3339(raw).map_err(|_| {
-                    DbError::BadData("startsAt must be a valid timestamp.".to_string())
-                })?;
-                if parsed.with_timezone(&Utc) > Utc::now() + ChronoDuration::minutes(5) {
-                    return Err(DbError::BadData(
-                        "startsAt cannot be more than 5 minutes in the future.".to_string(),
-                    ));
-                }
-            }
+        if update_by.data.contains_key("startsAt") {
+            let starts_at = read_start(update_by.data.get("startsAt"))?.ok_or_else(|| {
+                DbError::BadData(
+                    "Export From needs a date. To export from now on, set it to now.".to_string(),
+                )
+            })?;
+            update_by
+                .data
+                .insert("startsAt".to_string(), json!(starts_at));
         }
         if !touches_cfg && !touches_sec && !touches_dest {
             return Ok(OnUpdate::new(update_by));
@@ -1591,36 +1567,20 @@ impl ModelHooks for AuditLogExportHooks {
             let inc_dest = row_str(&update_by.data, "destinationType");
             if !inc_dest.eq_ignore_ascii_case(&stored_dest) {
                 return Err(DbError::BadData(
-                    "The destinationType of an audit log export cannot be changed. Create a new export instead."
+                    "The destination of an export cannot be changed. Create a new export instead."
                         .to_string(),
                 ));
             }
         }
-        if touches_cfg {
+        if touches_cfg || touches_sec {
             let is_instance_export = extract_uuid_value(current.get("projectId")).is_none();
             let allow_private = audit_log_export_allow_private(
                 is_instance_export,
                 ctx.service.rbac().is_billing_enabled,
             );
-            let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
-            let inc_cfg = parse_json_object(update_by.data.get("config"), "config")?;
-            let merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
-            validate_audit_log_export_egress(&stored_dest, &merged_cfg, allow_private)?;
-            update_by
-                .data
-                .insert("config".to_string(), Value::Object(merged_cfg));
-        }
-        if touches_sec {
-            let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
-            let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
-            let merged_sec = merge_secrets_json(&stored_sec, &inc_sec, None, &stored_dest)?;
-            if merged_sec.is_empty() {
-                update_by.data.insert("secrets".to_string(), Value::Null);
-            } else {
-                update_by
-                    .data
-                    .insert("secrets".to_string(), row_to_json_string(&merged_sec));
-            }
+            let settings = ExportSettings::of_changed(&current, &update_by.data)?;
+            validate_audit_log_export_egress(&stored_dest, &settings.config, allow_private)?;
+            settings.write_to(&mut update_by.data);
         }
         Ok(OnUpdate::new(update_by))
     }

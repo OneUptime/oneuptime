@@ -676,7 +676,7 @@ fn assert_meets_floor(cron: &str, input: &str) -> Result<(), DbError> {
 }
 
 /// Validates and canonicalizes `Monitor.monitoringInterval` (`MonitoringIntervalValidator.validateAndNormalize`).
-pub(super) fn validate_and_normalize_monitoring_interval(
+pub(crate) fn validate_and_normalize_monitoring_interval(
     value: Option<&Value>,
 ) -> Result<Value, DbError> {
     let Some(val) = value else {

@@ -791,32 +791,27 @@ fn strip_server_managed_columns(data: &mut PgRow) {
     }
 }
 
-/// Validates a non-empty `webhookSigningSecret`: must start with `whsec_` and decode as standard
-/// Base64 to 16..=512 bytes.
-fn validate_webhook_signing_secret(raw: &str) -> Result<String, DbError> {
-    let trimmed = js::trim(raw);
-    let Some(encoded) = trimmed.strip_prefix(WEBHOOK_SIGNING_SECRET_PREFIX) else {
-        return Err(DbError::BadData(
-            "Webhook signing secret must start with 'whsec_' followed by base64-encoded bytes."
-                .to_string(),
-        ));
-    };
-    if encoded.is_empty() {
-        return Err(DbError::BadData(
-            "Webhook signing secret must contain valid base64 bytes after 'whsec_'.".to_string(),
-        ));
+const SIGNING_SECRET_PROBLEM: &str = "The signing secret is not one Huntress issues. In Huntress, open the endpoint's menu (⋯), choose View Signing Secret and copy all of it. It starts with whsec_.";
+const EMPTY_SIGNING_SECRET_PROBLEM: &str =
+    "Paste the endpoint's signing secret from Huntress to save it.";
+const RUN_AS_PROBLEM: &str = "Run As is one of: Default, ProjectOwner, CustomRole.";
+
+/// A signing secret as a Standard Webhooks sender issues one (`readWebhookSigningSecret`):
+/// `whsec_` and base64 of 16 to 512 bytes; none when nothing is written.
+fn read_signing_secret(value: &Value) -> Result<Option<String>, DbError> {
+    if value.is_null() {
+        return Ok(None);
     }
-    let decoded = BASE64_STANDARD.decode(encoded).map_err(|_| {
-        DbError::BadData(
-            "Webhook signing secret must contain valid base64 after 'whsec_'.".to_string(),
-        )
-    })?;
-    if decoded.len() < MIN_SIGNING_SECRET_BYTES || decoded.len() > MAX_SIGNING_SECRET_BYTES {
-        return Err(DbError::BadData(format!(
-            "Webhook signing secret must decode to between {MIN_SIGNING_SECRET_BYTES} and {MAX_SIGNING_SECRET_BYTES} bytes."
-        )));
+    let problem = || DbError::BadData(SIGNING_SECRET_PROBLEM.to_string());
+    let secret = js::trim(value.as_str().ok_or_else(problem)?);
+    if secret.is_empty() {
+        return Ok(None);
     }
-    Ok(trimmed.to_string())
+    let key = secret
+        .strip_prefix(WEBHOOK_SIGNING_SECRET_PREFIX)
+        .and_then(|encoded| BASE64_STANDARD.decode(encoded).ok())
+        .filter(|key| (MIN_SIGNING_SECRET_BYTES..=MAX_SIGNING_SECRET_BYTES).contains(&key.len()));
+    key.map(|_| Some(secret.to_string())).ok_or_else(problem)
 }
 
 /// Extracts `(triggerId, triggerArguments)` from a workflow `graph` JSON object, matching
@@ -867,18 +862,14 @@ fn normalize_run_as_value(value: Option<&Value>) -> Result<String, DbError> {
         return Ok("Default".to_string());
     }
     let Some(s) = val.as_str() else {
-        return Err(DbError::BadData(
-            "runAs must be one of Default, ProjectOwner, or CustomRole.".to_string(),
-        ));
+        return Err(DbError::BadData(RUN_AS_PROBLEM.to_string()));
     };
-    let trimmed = js::trim(s);
-    if trimmed.is_empty() {
+    if s.is_empty() {
         return Ok("Default".to_string());
     }
+    let trimmed = js::trim(s);
     if !VALID_RUN_AS.contains(&trimmed) {
-        return Err(DbError::BadData(format!(
-            "Invalid runAs value '{trimmed}'. Valid values are Default, ProjectOwner, CustomRole."
-        )));
+        return Err(DbError::BadData(RUN_AS_PROBLEM.to_string()));
     }
     Ok(trimmed.to_string())
 }
@@ -1030,23 +1021,12 @@ impl ModelHooks for WorkflowHooks {
         // webhookSigningSecret validation & normalization
         let mut is_webhook_signing_secret_set = false;
         if let Some(raw_val) = create_by.data.get("webhookSigningSecret").cloned() {
-            if raw_val.is_null() {
-                create_by.data.remove("webhookSigningSecret");
-            } else {
-                let Some(s) = raw_val.as_str() else {
-                    return Err(DbError::BadData(
-                        "webhookSigningSecret must be a string.".to_string(),
-                    ));
-                };
-                if js::trim(s).is_empty() {
-                    create_by.data.remove("webhookSigningSecret");
-                } else {
-                    let validated = validate_webhook_signing_secret(s)?;
-                    create_by
-                        .data
-                        .insert("webhookSigningSecret".to_string(), Value::String(validated));
-                    is_webhook_signing_secret_set = true;
-                }
+            create_by.data.remove("webhookSigningSecret");
+            if let Some(secret) = read_signing_secret(&raw_val)? {
+                create_by
+                    .data
+                    .insert("webhookSigningSecret".to_string(), Value::String(secret));
+                is_webhook_signing_secret_set = true;
             }
         }
 
@@ -1190,21 +1170,20 @@ impl ModelHooks for WorkflowHooks {
 
         // webhookSigningSecret handling
         if let Some(raw_val) = update_by.data.get("webhookSigningSecret").cloned() {
-            if !raw_val.is_null() {
-                let Some(s) = raw_val.as_str() else {
-                    return Err(DbError::BadData(
-                        "webhookSigningSecret must be a string.".to_string(),
-                    ));
-                };
-                if js::trim(s).is_empty() {
-                    // Empty update preserves existing signing secret.
-                    update_by.data.remove("webhookSigningSecret");
-                } else {
-                    let validated = validate_webhook_signing_secret(s)?;
+            match read_signing_secret(&raw_val)? {
+                Some(secret) => {
                     update_by
                         .data
-                        .insert("webhookSigningSecret".to_string(), Value::String(validated));
+                        .insert("webhookSigningSecret".to_string(), Value::String(secret));
                 }
+                // An empty one leaves the stored secret as it is, and `null` takes it away.
+                None if !raw_val.is_null() => {
+                    update_by.data.remove("webhookSigningSecret");
+                    if update_by.data.is_empty() {
+                        return Err(DbError::BadData(EMPTY_SIGNING_SECRET_PROBLEM.to_string()));
+                    }
+                }
+                None => {}
             }
         }
 
@@ -1560,10 +1539,19 @@ mod tests {
     #[test]
     fn webhook_signing_secret_validation_matches_standard_webhooks() {
         let valid_secret = format!("whsec_{}", BASE64_STANDARD.encode([7u8; 32]));
-        assert!(validate_webhook_signing_secret(&valid_secret).is_ok());
-        assert!(validate_webhook_signing_secret("not_whsec").is_err());
-        assert!(validate_webhook_signing_secret("whsec_").is_err());
-        assert!(validate_webhook_signing_secret("whsec_c2hvcnQ=").is_err());
+        let read = |secret: Value| read_signing_secret(&secret).map_err(|error| error.to_string());
+        let pasted = json!(format!(" {valid_secret}\n"));
+        assert_eq!(read(pasted), Ok(Some(valid_secret)));
+        assert_eq!(read(Value::Null), Ok(None));
+        assert_eq!(read(json!("  ")), Ok(None));
+        for wrong in [
+            json!("not_whsec"),
+            json!("whsec_"),
+            json!("whsec_c2hvcnQ="),
+            json!(5),
+        ] {
+            assert_eq!(read(wrong), Err(SIGNING_SECRET_PROBLEM.to_string()));
+        }
     }
 
     #[test]

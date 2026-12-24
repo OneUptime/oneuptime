@@ -190,8 +190,9 @@ pub async fn check_template_read_by_caller(
 }
 
 /// NetworkDeviceAutoImportRuleService's `validateMonitorTemplateSelection`, as far as it holds
-/// the template to the project and the caller.
-pub(super) async fn check_import_rule_monitor_template(
+/// the template to the project and the caller. The template a rule has already is asked for by
+/// what would make monitors from it, such as switching the rule on.
+pub async fn check_import_rule_monitor_template(
     service: &PgService,
     template: &str,
     project: Option<&str>,
