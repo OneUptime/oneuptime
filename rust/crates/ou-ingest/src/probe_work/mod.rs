@@ -8,14 +8,12 @@
 //!   them, `discovery_scan_reports.rs`);
 //! - Packet capture capability & claim/stop (`POST /probe/packet-capture/{capability,list}`);
 //! - SNMPv3 trap receiver user sync & report storage (`POST /probe/snmp-trap/receiver`);
-//! - Agentless collection & connection test claims:
-//!   - Host (`POST /probe/host/work`)
-//!   - VMware vCenter (`POST /probe/vmware/work`)
-//!   - XCP-ng (`POST /probe/xcp-ng/work`)
-//!   - Storage Array (`POST /probe/storage-array/work`)
-//!   - OpenStack Cloud (`POST /probe/openstack/work`)
+//! - What a probe does each time it is due (`planned.rs`), and when the next is:
+//!   - Agentless collection, and connection tests (`collections.rs`): hosts
+//!     (`POST /probe/host/work`), vCenters (`/probe/vmware/work`), XCP-ng (`/probe/xcp-ng/work`),
+//!     storage arrays (`/probe/storage-array/work`), OpenStack clouds (`/probe/openstack/work`)
 //!   - OpenStack Checks (`POST /probe/openstack/checks/work`, `openstack_checks.rs`)
-//!   - Data Security (`POST /probe/data-security/work`)
+//! - Data Security (`POST /probe/data-security/work`).
 
 use chrono::{DateTime, Utc};
 use ou_domain_core::infra_jobs::discovery_scans::DISCOVERY_SCAN_STARTED_MESSAGE;
@@ -70,22 +68,6 @@ const PACKET_CAPTURE_MAX_PACKETS: i64 = 1_000_000;
 const PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB: i64 = 25;
 /// Message returned when a global probe reports packet capture capability.
 pub const GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE: &str = "Packet capture runs only on a project's own probes. This is a global probe, so its captures stay off.";
-/// Default concurrency cap for agentless probe collection work claims.
-const AGENTLESS_COLLECTION_CLAIM_CAP: i64 = 4;
-/// Storage array collection claim cap (`STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY`).
-const STORAGE_ARRAY_COLLECTION_CLAIM_CAP: i64 = 2;
-/// Concurrency cap for agentless host collection work claims (`HOST_PROBE_COLLECTION_CONCURRENCY`).
-const HOST_COLLECTION_CLAIM_CAP: i64 = 16;
-/// Batch size for pending host connection tests (`HOST_PROBE_TEST_BATCH_SIZE`).
-const HOST_TEST_BATCH_SIZE: i64 = 5;
-/// Batch size for pending OpenStack connection tests (`OPENSTACK_PROBE_TEST_BATCH_SIZE`).
-const OPENSTACK_TEST_BATCH_SIZE: i64 = 5;
-/// Concurrency cap for OpenStack API checks (`OPENSTACK_PROBE_API_CHECK_CONCURRENCY`).
-const OPENSTACK_API_CHECK_CLAIM_CAP: i64 = 16;
-/// Concurrency cap for OpenStack lifecycle checks (`OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY`).
-const OPENSTACK_LIFECYCLE_CHECK_CLAIM_CAP: i64 = 4;
-/// Default batch size for pending agentless connection tests.
-const AGENTLESS_TEST_BATCH_SIZE: i64 = 4;
 /// Default batch size for data security store claims.
 const DATA_STORE_CLAIM_LIMIT: i64 = 4;
 
@@ -512,9 +494,13 @@ mod device_diagnostics;
 mod discovery_scan_reports;
 mod network_devices;
 mod openstack_checks;
+mod planned;
 mod snmp_trap_report;
 mod snmp_trap_users;
 
+pub(crate) use collections::{
+    CollectionKind, HOSTS, OPENSTACK_CLOUDS, STORAGE_ARRAYS, VCENTERS, XCP_NG,
+};
 use data_and_snmp::*;
 pub use device_diagnostics::{DiagnosticCapabilities, MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM};
 pub use network_devices::DevicePollCapabilities;

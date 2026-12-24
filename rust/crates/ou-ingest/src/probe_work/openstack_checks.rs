@@ -7,9 +7,9 @@
 //! cloud's address, its probe or its certificates have changed since. One that may not run is not
 //! handed out, and the cloud's Checks page says why.
 
+use super::planned::{as_json, Planned};
 use super::*;
 use ou_domain_core::infra_hooks::openstack_checks::{CheckKind, CheckRun};
-use sqlx::types::Json;
 
 type Record = Map<String, Value>;
 
@@ -25,46 +25,66 @@ fn interval_column(kind: CheckKind) -> &'static str {
     }
 }
 
-/// A check whose turn it is.
-struct DueCheck {
-    id: Uuid,
-    check: Record,
-    cloud: Record,
+/// The most checks of a kind that a probe runs at once.
+fn at_once(kind: CheckKind) -> usize {
+    match kind {
+        CheckKind::Api => 16,
+        CheckKind::Lifecycle => 4,
+    }
+}
+
+/// A check is run by the probe that is chosen for it, or by the one that collects its cloud.
+fn planned(kind: CheckKind) -> Planned {
+    let (next, is_on) = match kind {
+        CheckKind::Api => ("nextApiCheckAt", r#"r."isApiCheckEnabled""#),
+        CheckKind::Lifecycle => (
+            "nextLifecycleCheckAt",
+            r#"(r."isLifecycleCheckEnabled" OR r."isSweepPending")"#,
+        ),
+    };
+    Planned {
+        table: "OpenStackCloudCheck",
+        is_its: format!(
+            r#"{is_on}
+                   AND EXISTS (SELECT 1 FROM "OpenStackCloud" cloud
+                               WHERE cloud."_id" = r."openStackCloudId"
+                                 AND cloud."deletedAt" IS NULL
+                                 AND COALESCE(r."probeId", cloud."collectionProbeId") = $1)"#
+        ),
+        is_new: "TRUE",
+        next,
+        interval: interval_column(kind),
+        also_written: "",
+        beside: format!(
+            r#"(SELECT {} FROM "OpenStackCloud" cloud
+                WHERE cloud."_id" = r."openStackCloudId")"#,
+            as_json("cloud")
+        ),
+    }
 }
 
 impl PgProbeWorkStore {
-    /// Claims the API checks and the lifecycle checks that are due for this probe.
-    pub async fn claim_openstack_checks_work(
-        &self,
-        probe_id: &str,
-        running_api_ids: &[Uuid],
-        running_lifecycle_ids: &[Uuid],
-        now: DateTime<Utc>,
-    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
-        let Some(probe) = parse_uuid(probe_id) else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let api = self
-            .claim_openstack_checks(CheckKind::Api, probe, running_api_ids, now)
-            .await?;
-        let lifecycle = self
-            .claim_openstack_checks(CheckKind::Lifecycle, probe, running_lifecycle_ids, now)
-            .await?;
-        Ok((api, lifecycle))
-    }
-
-    async fn claim_openstack_checks(
+    /// The checks of a kind that are due for a probe which is `running` some already.
+    pub(crate) async fn claim_openstack_checks(
         &self,
         kind: CheckKind,
         probe: Uuid,
         running: &[Uuid],
         now: DateTime<Utc>,
     ) -> Result<Vec<Value>, sqlx::Error> {
+        let due = self
+            .claim_due(&planned(kind), probe, running, at_once(kind), now)
+            .await?;
         let mut handed_out = Vec::new();
         let mut jobs = Vec::new();
-        for due in self.due_openstack_checks(kind, probe, running, now).await? {
-            let id = due.id;
-            match self.openstack_check_job(kind, due) {
+        for due in due {
+            let (Value::Object(check), Value::Object(cloud)) = due else {
+                continue;
+            };
+            let Some(id) = text(&check, "_id").and_then(parse_uuid) else {
+                continue;
+            };
+            match self.openstack_check_job(kind, id, &check, &cloud) {
                 Ok(job) => {
                     handed_out.push(id);
                     jobs.push(job);
@@ -98,105 +118,34 @@ impl PgProbeWorkStore {
         Ok(jobs)
     }
 
-    /// The checks of one kind that are due for this probe, the longest overdue first. The same
-    /// statement moves each on by its interval, so that nobody else is handed it.
-    async fn due_openstack_checks(
+    /// When the next check of a kind is due for a probe which is `running` some already.
+    pub(crate) async fn next_openstack_check_at(
         &self,
         kind: CheckKind,
         probe: Uuid,
         running: &[Uuid],
         now: DateTime<Utc>,
-    ) -> Result<Vec<DueCheck>, sqlx::Error> {
-        let (at_once, next, is_on) = match kind {
-            CheckKind::Api => (
-                OPENSTACK_API_CHECK_CLAIM_CAP,
-                "nextApiCheckAt",
-                r#"c."isApiCheckEnabled""#,
-            ),
-            CheckKind::Lifecycle => (
-                OPENSTACK_LIFECYCLE_CHECK_CLAIM_CAP,
-                "nextLifecycleCheckAt",
-                r#"(c."isLifecycleCheckEnabled" OR c."isSweepPending")"#,
-            ),
-        };
-        let free = at_once - i64::try_from(running.len()).unwrap_or(at_once);
-        if free <= 0 {
-            return Ok(Vec::new());
-        }
-        let interval = interval_column(kind);
-        let sql = format!(
-            r#"WITH "due" AS (
-                 SELECT c."_id", c."{next}" AS "dueAt"
-                 FROM "OpenStackCloudCheck" c
-                 INNER JOIN "OpenStackCloud" cloud ON cloud."_id" = c."openStackCloudId"
-                 INNER JOIN "Project" p ON p."_id" = c."projectId"
-                 INNER JOIN "Probe" pr ON pr."_id" = $1
-                 WHERE (c."probeId" = $1 OR (c."probeId" IS NULL AND cloud."collectionProbeId" = $1))
-                   AND {is_on}
-                   AND c."deletedAt" IS NULL
-                   AND cloud."deletedAt" IS NULL
-                   AND (c."{next}" IS NULL OR c."{next}" <= $2)
-                   AND NOT (c."_id" = ANY($4::uuid[]))
-                   AND pr."deletedAt" IS NULL
-                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
-                            ELSE pr."projectId" = c."projectId" END
-                   AND p."deletedAt" IS NULL
-                   AND p."isBlocked" = false
-                   AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
-                   AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
-                 ORDER BY c."{next}" ASC NULLS FIRST
-                 LIMIT $3
-                 FOR NO KEY UPDATE OF c SKIP LOCKED
-               ),
-               "claimed" AS (
-                 UPDATE "OpenStackCloudCheck" AS c
-                 SET "{next}" = $2 + make_interval(mins => GREATEST(1, c."{interval}")),
-                     "updatedAt" = CURRENT_TIMESTAMP
-                 FROM "due"
-                 WHERE c."_id" = "due"."_id"
-                 RETURNING c.*, "due"."dueAt"
-               )
-               SELECT c."_id",
-                      to_jsonb(c) - '{{apiCheckResult,lifecycleRecords}}'::text[] AS "check",
-                      to_jsonb(cloud) AS "cloud"
-               FROM "claimed" c
-               INNER JOIN "OpenStackCloud" cloud ON cloud."_id" = c."openStackCloudId"
-               ORDER BY c."dueAt" ASC NULLS FIRST"#
-        );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(probe)
-            .bind(now)
-            .bind(free)
-            .bind(running)
-            .bind(active_statuses())
-            .bind(self.is_billing_enabled)
-            .fetch_all(&self.pool)
-            .await?;
-        rows.iter()
-            .map(|row| {
-                let Json(check) = row.try_get("check")?;
-                let Json(cloud) = row.try_get("cloud")?;
-                Ok(DueCheck {
-                    id: row.try_get("_id")?,
-                    check,
-                    cloud,
-                })
-            })
-            .collect()
+    ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+        self.next_due_at(&planned(kind), probe, running, now).await
     }
 
     /// What a probe is given to run a check, or in a sentence for its page why it does not run.
-    fn openstack_check_job(&self, kind: CheckKind, due: DueCheck) -> Result<Value, &'static str> {
-        let DueCheck { id, check, cloud } = due;
-        let run = CheckRun::of(kind, &check, &cloud)?;
+    fn openstack_check_job(
+        &self,
+        kind: CheckKind,
+        id: Uuid,
+        check: &Record,
+        cloud: &Record,
+    ) -> Result<Value, &'static str> {
+        let run = CheckRun::of(kind, check, cloud)?;
         let (holder, project, project_domain) = if run.is_own_credential {
             (
-                &check,
+                check,
                 "credentialProjectName",
                 "credentialProjectDomainName",
             )
         } else {
-            (&cloud, "projectName", "projectDomainName")
+            (cloud, "projectName", "projectDomainName")
         };
         let secret = self.reveal_opt(text(holder, "credentialSecret").map(str::to_string));
         let credential = build_openstack_credential(
@@ -212,7 +161,7 @@ impl PgProbeWorkStore {
         let mut job = json!({
             "openStackCloudCheckId": id,
             "openStackCloudId": check.get("openStackCloudId"),
-            "cloudName": text(&cloud, "name").unwrap_or_default(),
+            "cloudName": text(cloud, "name").unwrap_or_default(),
             "authUrl": run.auth_url,
             "endpointInterface": run.endpoint_interface,
             // None is every region that the catalog names when the check runs: a probe that was
@@ -230,11 +179,11 @@ impl PgProbeWorkStore {
         let options = options.filter(|options| options.is_object()).cloned();
         job["options"] = options.unwrap_or_else(|| json!({}));
         job["checkKey"] = openstack_check_key(id).into();
-        job["expectedProjectName"] = json!(text(&check, "lifecycleProjectName"));
-        if let Some(pinned) = text(&check, "pinnedLifecycleProjectId").filter(|id| !id.is_empty()) {
+        job["expectedProjectName"] = json!(text(check, "lifecycleProjectName"));
+        if let Some(pinned) = text(check, "pinnedLifecycleProjectId").filter(|id| !id.is_empty()) {
             job["pinnedProjectId"] = pinned.into();
         }
-        if let Some(key) = self.reveal_opt(text(&check, "osProfilerKey").map(str::to_string)) {
+        if let Some(key) = self.reveal_opt(text(check, "osProfilerKey").map(str::to_string)) {
             job["osProfilerKey"] = key.into();
         }
         if check.get("isLifecycleCheckEnabled") != Some(&Value::Bool(true)) {

@@ -3,20 +3,20 @@
 //! inventory with the keys the Dashboard reads, only for a record of the
 //! caller's project that they may read, and the record's own row says the same;
 //! a Proxmox node that stopped reporting is removed and no other; a host's
-//! collection is tried again by writing
-//! what Node wrote, for whoever may change the host; a host and the cloud VM
-//! it is are linked as Node linked them.
+//! collection is tried again at once, for whoever may change the host; a host
+//! and the cloud VM it is are linked as Node linked them.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::probe_pending_work;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_telemetry::inventory::counts::{
     refresh_counts, InventoryCounts, CEPH_CLUSTER_COUNTS, DOCKER_SWARM_CLUSTER_COUNTS,
@@ -37,6 +37,7 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 /// may read only hosts or only cloud resources, and another project.
 struct Harness {
     pool: PgPool,
+    cache: Arc<LocalCacheBackend>,
     app: Router,
     project: Uuid,
     other_project: Uuid,
@@ -118,15 +119,17 @@ impl Harness {
         let viewer = tokens.pop().ok_or("no viewer")?;
         let owner = tokens.pop().ok_or("no owner")?;
         let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
+        let cache = Arc::new(LocalCacheBackend::new(1024));
         let state = CoreDomainState::with_refusing_providers(
             CoreDomainConfig::default(),
             Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
             store,
-            Arc::new(LocalCacheBackend::new(1024)),
+            Arc::clone(&cache),
             &EnvSource::new(),
         );
         Ok(Self {
             pool,
+            cache,
             app: build_router(Arc::new(state)),
             project,
             other_project,
@@ -1523,12 +1526,26 @@ async fn a_hosts_collection_is_tried_again_by_whoever_may_change_it() -> TestRes
         .execute(&h.pool)
         .await?;
     }
+    let profile = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "HostCredentialProfile"
+             ("_id", version, "projectId", name, protocol, "authMethod")
+           VALUES ($1, 1, $2, 'Databases', 'SSH', 'Password')"#,
+    )
+    .bind(profile)
+    .bind(h.project)
+    .execute(&h.pool)
+    .await?;
     let collected = |probe: Uuid| {
         vec![
             ("hostIdentifier", format!("'db-{probe}'")),
             ("collectorFailedConfigHash", "'abc123'".to_string()),
             ("collectionMethod", "'Probe'".to_string()),
             ("collectionProbeId", format!("'{probe}'")),
+            ("collectionProtocol", "'SSH'".to_string()),
+            ("collectionAddress", "'db.example.com'".to_string()),
+            ("collectionPort", "22".to_string()),
+            ("hostCredentialProfileId", format!("'{profile}'")),
             ("collectionStatus", "'Error'".to_string()),
             ("collectionErrorCode", "'AuthFailed'".to_string()),
             ("collectionErrorMessage", "'Permission denied'".to_string()),
@@ -1637,29 +1654,37 @@ async fn a_hosts_collection_is_tried_again_by_whoever_may_change_it() -> TestRes
         })
     );
 
-    // A host whose probe is another project's: what the caller may write is
-    // written (its error cleared, due now), never a retry through that probe.
-    let (status, reply) = h
-        .post(
-            &format!("/api/host/{host_with_their_probe}/retry-probe-collection"),
-            &h.owner,
-            json!({}),
-        )
-        .await?;
-    assert_eq!((status, reply), (StatusCode::OK, json!({})));
-    assert_eq!(
-        state(host_with_their_probe).await?,
-        json!({
-            "hash": "abc123",
-            "status": "Error",
-            "code": null,
-            "message": null,
-            "due": true,
-            "unclaimed": false,
-            "unclaimedBy": false,
-            "settingsVersion": 3,
-        })
-    );
+    // Its probe is told within seconds, not at its next look for work.
+    let hint = probe_pending_work::key_for(&probe.to_string());
+    let hint = h.cache.get(&hint).await?.ok_or("the probe was not told")?;
+    let hint: Value = serde_json::from_str(&hint)?;
+    assert_eq!(hint["flags"]["hostCollection"], true, "{hint}");
+
+    // One that its probe may not collect, or that no probe does, is left as it is, and the
+    // answer says why.
+    let own_collector = [
+        ("hostIdentifier", "'web'"),
+        ("collectionSettingsVersion", "3"),
+    ];
+    let host_with_collector = h.record("Host", h.project, &own_collector).await?;
+    for (refused, why) in [
+        (
+            host_with_their_probe,
+            "This probe belongs to another project. Pick one of this project's probes.",
+        ),
+        (
+            host_with_collector,
+            "No probe collects this host: its own collector sends its data. Choose a probe for it first.",
+        ),
+    ] {
+        let before = state(refused).await?;
+        let route = format!("/api/host/{refused}/retry-probe-collection");
+        let (status, reply) = h.post(&route, &h.owner, json!({})).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        assert_eq!(reply["message"], why);
+        assert_eq!(state(refused).await?, before);
+    }
+    assert_eq!(state(host_with_their_probe).await?, untouched);
     Ok(())
 }
 

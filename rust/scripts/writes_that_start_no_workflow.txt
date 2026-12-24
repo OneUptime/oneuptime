@@ -508,8 +508,14 @@ rust/crates/ou-domain-platform/src/slo_evaluator/records_and_feed.rs
 rust/crates/ou-domain-platform/src/slo_notifications.rs
   stamp_status_notification: UPDATE ServiceLevelObjective - Node: the job Slo:EvaluateSlos, without hooks
 
+rust/crates/ou-ingest/src/probe_work/collections.rs
+  claim_connection_tests: UPDATE {table} - the connection tests have no workflows
+
 rust/crates/ou-ingest/src/probe_work/data_and_snmp.rs
   claim_data_security_work: UPDATE DataStore - held while it is scanned; the end of the scan tells when it is due next
+
+rust/crates/ou-ingest/src/probe_work/planned.rs
+  claim_due: UPDATE {table} - hosts, the connections and the checks of a cloud have no workflows
 
 rust/crates/ou-model-hooks/src/custom_fields/option_renames.rs
   follow: UPDATE {} - the definitions of custom fields have no workflows

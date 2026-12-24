@@ -25,9 +25,11 @@ use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
+    find_table, CarryForward, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate,
+    PgRow, PgService, UpdateBy,
 };
 use ou_model_hooks::js;
+use ou_model_hooks::service_references::check_probe_may_collect;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -529,6 +531,8 @@ pub(super) async fn read_profile_for(
 const COLLECTOR: &str = "Collector";
 /// `HostCollectionMethod.Probe`: a probe logs in to the host and reads it.
 const PROBE: &str = "Probe";
+const COLLECTS_ITSELF: &str =
+    "No probe collects this host: its own collector sends its data. Choose a probe for it first.";
 
 /// `HOST_PROBE_SETTING_COLUMNS`.
 const SETTING_COLUMNS: &[&str] = &[
@@ -793,6 +797,24 @@ impl HostHooks {
     /// The hooks, waking probes through `cache` (the server's Valkey) when there is one.
     pub fn new(cache: Option<Arc<dyn CacheBackend>>) -> Self {
         Self { cache }
+    }
+
+    /// Has the host's probe collect it again now, as after a save of the settings it has: what
+    /// such a save refuses is refused here too.
+    pub(crate) async fn try_again(&self, service: &PgService, host: Uuid) -> Result<(), DbError> {
+        let table = find_table("Host")
+            .ok_or_else(|| DbError::Database("Host table metadata missing.".to_string()))?;
+        let ctx = HookContext { service, table };
+        let query = json!({ "_id": host.to_string() });
+        let saved = read_one(ctx, "Host", query, SAVED_COLUMNS).await?;
+        let project = saved.as_ref().and_then(|saved| id_in(saved, "projectId"));
+        for change in check_update(ctx, &mut PgRow::new(), saved.as_slice()).await? {
+            if let (Change::Collect { probe, .. }, Some(project)) = (&change, &project) {
+                check_probe_may_collect(service, "Host", probe, project).await?;
+                return self.after_write(ctx, change).await;
+            }
+        }
+        Err(refuse(COLLECTS_ITSELF))
     }
 
     /// `buildPostUpdateServerFields`, written, and the probe told.
@@ -1144,7 +1166,7 @@ mod tests {
 mod coverage_push_tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
-    use ou_db_pg::{find_table, PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
     use std::sync::Arc;
     use uuid::Uuid;
 

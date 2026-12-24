@@ -1,5 +1,6 @@
 use super::*;
 use ou_domain_core::probe_valkey::count_claimed_device_polls;
+use std::future::Future;
 
 // ============================================================================
 // 4. Route Handlers
@@ -161,6 +162,30 @@ pub(super) async fn record_pending_work_hint(
             )
             .await;
     }
+}
+
+/// Tells a probe what it found when it asked for work of a kind: some, so that it asks again at
+/// once, or else none until the next is due. Where that cannot be read, it is left with what it
+/// was told before, so that nothing waits unseen.
+pub(super) async fn tell_what_was_found<E: std::fmt::Display>(
+    state: &ProbeIngestState,
+    probe_id: &str,
+    feature: &str,
+    has_work: bool,
+    asked_at: DateTime<Utc>,
+    next_due_at: impl Future<Output = Result<Option<DateTime<Utc>>, E>>,
+) {
+    let mut next = None;
+    if !has_work {
+        next = match next_due_at.await {
+            Ok(next) => next,
+            Err(error) => {
+                tracing::warn!(probe_id, feature, %error, "When a probe's next work is due could not be read.");
+                return;
+            }
+        };
+    }
+    record_pending_work_hint(state, probe_id, feature, has_work, asked_at, next).await;
 }
 
 pub(super) fn work_store_failure(err: &sqlx::Error) -> Response {
@@ -738,31 +763,16 @@ pub(super) async fn network_device_list(
         );
     }
 
-    if claimed.claimed == 0 {
-        let next_due = work
-            .next_network_device_due_at(&probe.id, poll_started_at)
-            .await
-            .ok()
-            .flatten();
-        record_pending_work_hint(
-            &state,
-            &probe.id,
-            pending_work_feature::NETWORK_DEVICES,
-            false,
-            poll_started_at,
-            next_due,
-        )
-        .await;
-    } else {
-        record_pending_work_hint(
-            &state,
-            &probe.id,
-            pending_work_feature::NETWORK_DEVICES,
-            true,
-            poll_started_at,
-            None,
-        )
-        .await;
+    tell_what_was_found(
+        &state,
+        &probe.id,
+        pending_work_feature::NETWORK_DEVICES,
+        claimed.claimed > 0,
+        poll_started_at,
+        work.next_network_device_due_at(&probe.id, poll_started_at),
+    )
+    .await;
+    if claimed.claimed > 0 {
         count_claimed_devices(&state, &probe.id, claimed.claimed, poll_started_at);
     }
 

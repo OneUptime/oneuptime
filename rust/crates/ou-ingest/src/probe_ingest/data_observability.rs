@@ -68,17 +68,14 @@ pub(super) async fn data_observability_work(
     } else {
         Vec::new()
     };
-    // A due time that cannot be read is not told, and the probe keeps its own pace.
-    let next_due_at = if can_collect && work.is_empty() {
-        let next = stores.next_due_at(probe_id, poll_started_at).await;
-        next.unwrap_or_else(|error| {
-            tracing::debug!("Data Observability: when probe {probe_id} is to collect next could not be read: {error}");
-            None
-        })
-    } else {
-        None
+    let next_due_at = async {
+        if can_collect {
+            stores.next_due_at(probe_id, poll_started_at).await
+        } else {
+            Ok(None)
+        }
     };
-    record_pending_work_hint(
+    tell_what_was_found(
         &state,
         &probe.id,
         pending_work_feature::DATA_OBSERVABILITY,

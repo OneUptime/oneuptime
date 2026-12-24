@@ -1,309 +1,464 @@
+//! What a probe collects without an agent, and the connections that somebody has it test
+//! (`POST /probe/{host,vmware,xcp-ng,storage-array,openstack}/work`).
+//!
+//! A collection is claimed when it is due (`planned.rs`). One with no due time is claimed only
+//! while it was never tried (it has no status): the rest are halted - the login was refused, and
+//! trying it again could lock the account - or not a probe's any more, until an edit makes them
+//! due. An archived record is only hidden from the lists, and is collected as before. When a
+//! record was last collected is written as its probe reports, not here.
+//!
+//! A connection test is handed out once, and the secrets it carried for its probe are wiped from
+//! its row by the same statement, so none waits in the table for a report.
+
+use super::planned::{
+    as_json, row_and_beside, Planned, MAY_USE_THE_PROBE, USUAL_INTERVAL_IN_MINUTES,
+};
 use super::*;
+use ou_monitor::probe_extras::pending_work_feature as feature;
+
+/// The records that say themselves whether a probe or an agent collects them.
+const COLLECTED_BY_PROBE: &str = r#"r."collectionMethod" = 'Probe'"#;
+
+/// The credential profile of the host, or of the test of one, `r`, as JSON.
+const ITS_PROFILE: &str = r#"(SELECT to_jsonb(cp) FROM "HostCredentialProfile" cp
+                                WHERE cp."_id" = r."hostCredentialProfileId"
+                                  AND cp."projectId" = r."projectId"
+                                  AND cp."deletedAt" IS NULL)"#;
+
+/// One kind of what probes collect without an agent.
+pub(crate) struct CollectionKind {
+    /// What its probe is told of when there is work of this kind.
+    pub(crate) feature: &'static str,
+    /// Where a probe says which records it is collecting.
+    pub(crate) running_ids: &'static str,
+    table: &'static str,
+    /// Which of the records `r` a probe collects.
+    is_by_probe: &'static str,
+    /// What else is written of a record as it is handed out, with a comma after it.
+    also_written: &'static str,
+    /// The most that a probe collects at once.
+    at_once: usize,
+    /// The table of its connection tests, its column with when one was handed out, and the most
+    /// that a probe is handed at once.
+    tests: &'static str,
+    handed_out_at: &'static str,
+    tests_at_once: i64,
+    /// The columns with secrets, of a test as of what a record is logged in to with.
+    secrets: &'static [&'static str],
+    /// Whether a credential profile holds what to log in with, and not the record itself.
+    has_profiles: bool,
+    /// Whether its probe reads the events of its pools too (`XcpNgProbeEvents.attachEventsJobs`).
+    has_events: bool,
+    /// What a job calls the record's id, its name, and the id of a test.
+    id: &'static str,
+    name: &'static str,
+    test_ids: &'static [&'static str],
+    /// Where a record or a test, the first, is reached, and what to log in with, from the second.
+    connection: fn(&Value, &Value) -> Value,
+    /// What else is told of a record: the job's name for it, and the column.
+    also_told: &'static [(&'static str, &'static str)],
+}
+
+pub(crate) static HOSTS: CollectionKind = CollectionKind {
+    feature: feature::HOST_COLLECTION,
+    running_ids: "runningHostIds",
+    table: "Host",
+    is_by_probe: r#"r."collectionMethod" = 'Probe'
+                   AND (r."collectionStatus" IS NULL
+                        OR r."collectionStatus" <> ALL(ARRAY['AuthFailed', 'UntrustedIdentity', 'Paused']))"#,
+    also_written: r#""collectionClaimedAt" = $4, "collectionClaimedByProbeId" = $1,"#,
+    at_once: 16,
+    tests: "HostConnectionTest",
+    handed_out_at: "startedAt",
+    tests_at_once: 5,
+    secrets: &[
+        "password",
+        "sshPrivateKey",
+        "sshPassphrase",
+        "snmpCommunity",
+        "snmpV3AuthKey",
+        "snmpV3PrivKey",
+    ],
+    has_profiles: true,
+    has_events: false,
+    id: "hostId",
+    name: "hostName",
+    test_ids: &["hostConnectionTestId"],
+    connection: host_connection,
+    also_told: &[
+        ("hostIdentifier", "hostIdentifier"),
+        ("options", "collectionOptions"),
+    ],
+};
+
+pub(crate) static VCENTERS: CollectionKind = CollectionKind {
+    feature: feature::VMWARE,
+    running_ids: "runningVMwareVCenterIds",
+    table: "VMwareVCenter",
+    is_by_probe: COLLECTED_BY_PROBE,
+    also_written: "",
+    at_once: 4,
+    tests: "VMwareVCenterConnectionTest",
+    handed_out_at: "claimedAt",
+    tests_at_once: 4,
+    secrets: &["vcenterPassword"],
+    has_profiles: false,
+    has_events: false,
+    id: "vmwareVCenterId",
+    name: "vcenterName",
+    test_ids: &["vmwareVCenterConnectionTestId", "vmwareConnectionTestId"],
+    connection: vcenter_connection,
+    also_told: &[],
+};
+
+pub(crate) static XCP_NG: CollectionKind = CollectionKind {
+    feature: feature::XCP_NG,
+    running_ids: "runningXcpNgConnectionIds",
+    table: "XcpNgConnection",
+    is_by_probe: "TRUE",
+    also_written: "",
+    at_once: 4,
+    tests: "XcpNgConnectionTest",
+    handed_out_at: "claimedAt",
+    tests_at_once: 4,
+    secrets: &["password", "apiToken", "openMetricsSecret"],
+    has_profiles: false,
+    has_events: true,
+    id: "xcpNgConnectionId",
+    name: "connectionName",
+    test_ids: &["xcpNgConnectionTestId"],
+    connection: xcp_ng_connection,
+    also_told: &[
+        ("xapiPoolId", "xapiPoolId"),
+        ("xapiMasterAddress", "xapiMasterAddress"),
+        ("xapiPoolHosts", "xapiPoolHosts"),
+        ("messageWatermark", "messageWatermark"),
+    ],
+};
+
+pub(crate) static STORAGE_ARRAYS: CollectionKind = CollectionKind {
+    feature: feature::STORAGE_ARRAY,
+    running_ids: "runningStorageArrayConnectionIds",
+    table: "StorageArrayConnection",
+    is_by_probe: "TRUE",
+    also_written: "",
+    at_once: 2,
+    tests: "StorageArrayConnectionTest",
+    handed_out_at: "claimedAt",
+    tests_at_once: 4,
+    secrets: &["password"],
+    has_profiles: false,
+    has_events: false,
+    id: "storageArrayConnectionId",
+    name: "connectionName",
+    test_ids: &["storageArrayConnectionTestId"],
+    connection: storage_array_connection,
+    also_told: &[],
+};
+
+pub(crate) static OPENSTACK_CLOUDS: CollectionKind = CollectionKind {
+    feature: feature::OPENSTACK_WORK,
+    running_ids: "runningOpenStackCloudIds",
+    table: "OpenStackCloud",
+    is_by_probe: COLLECTED_BY_PROBE,
+    also_written: "",
+    at_once: 4,
+    tests: "OpenStackCloudConnectionTest",
+    handed_out_at: "claimedAt",
+    tests_at_once: 5,
+    secrets: &["credentialSecret"],
+    has_profiles: false,
+    has_events: false,
+    id: "openStackCloudId",
+    name: "cloudName",
+    test_ids: &[
+        "openStackCloudConnectionTestId",
+        "openStackConnectionTestId",
+    ],
+    connection: openstack_connection,
+    also_told: &[("collectionOptions", "collectionOptions")],
+};
+
+/// The login that a probe is given stands both beside the address and in `credentials`.
+fn host_connection(row: &Value, login: &Value) -> Value {
+    // A host says how it is collected; a test, how it is reached.
+    let told = |of_a_test: &str, of_a_host: &str| row.get(of_a_test).or_else(|| row.get(of_a_host));
+    let mut job = json!({
+        "protocol": told("protocol", "collectionProtocol"),
+        "authMethod": login["authMethod"],
+        "username": login["username"],
+        "password": login["password"],
+        "sshPrivateKey": login["sshPrivateKey"],
+        "sshPassphrase": login["sshPassphrase"],
+        "winRmDomain": login["winRmDomain"],
+        "snmpCommunity": login["snmpCommunity"],
+        "snmpV3SecurityLevel": login["snmpV3SecurityLevel"],
+        "snmpV3AuthProtocol": login["snmpV3AuthProtocol"],
+        "snmpV3AuthKey": login["snmpV3AuthKey"],
+        "snmpV3PrivProtocol": login["snmpV3PrivProtocol"],
+        "snmpV3PrivKey": login["snmpV3PrivKey"],
+    });
+    job["credentials"] = job.clone();
+    job["address"] = json!(told("address", "collectionAddress"));
+    job["port"] = json!(told("port", "collectionPort"));
+    job["useTls"] = json!(told("useTls", "collectionUseTls") == Some(&Value::Bool(true)));
+    job["trustedIdentityFingerprint"] = row["trustedIdentityFingerprint"].clone();
+    job
+}
+
+fn vcenter_connection(_: &Value, login: &Value) -> Value {
+    json!({
+        "vcenterUrl": login["vcenterUrl"],
+        "username": login["vcenterUsername"],
+        "vcenterUsername": login["vcenterUsername"],
+        "password": login["vcenterPassword"],
+        "vcenterPassword": login["vcenterPassword"],
+        "trustedCertificateFingerprint": login["trustedCertificateFingerprint"],
+    })
+}
+
+fn xcp_ng_connection(_: &Value, login: &Value) -> Value {
+    json!({
+        "address": login["address"],
+        "endpointUrl": login["address"],
+        "connectionType": login["connectionType"],
+        "username": login["username"],
+        "password": login["password"],
+        "apiToken": login["apiToken"],
+        "openMetricsSecret": login["openMetricsSecret"],
+        "trustedCertificateFingerprint": login["trustedCertificateFingerprint"],
+    })
+}
+
+fn storage_array_connection(_: &Value, login: &Value) -> Value {
+    json!({
+        "address": login["address"],
+        "managementUrl": login["address"],
+        "storageSystem": login["storageSystem"],
+        "username": login["username"],
+        "password": login["password"],
+        "trustedCertificateFingerprint": login["trustedCertificateFingerprint"],
+    })
+}
+
+fn openstack_connection(_: &Value, login: &Value) -> Value {
+    let text = |column: &str| login[column].as_str();
+    let list = |column: &str| match &login[column] {
+        Value::Array(entries) => Value::Array(entries.clone()),
+        _ => json!([]),
+    };
+    let endpoint_interface = text("endpointInterface").filter(|name| !name.trim().is_empty());
+    let mut job = json!({
+        "authUrl": login["authUrl"],
+        "credentialKind": login["credentialKind"],
+        "applicationCredentialId": login["applicationCredentialId"],
+        "keystoneUsername": login["keystoneUsername"],
+        "credentialSecret": login["credentialSecret"],
+        "userDomainName": login["userDomainName"],
+        "projectName": login["projectName"],
+        "projectDomainName": login["projectDomainName"],
+        "endpointInterface": endpoint_interface.unwrap_or("public"),
+        "collectionRegions": login["collectionRegions"],
+        "regions": list("collectionRegions"),
+        "trustedCertificateFingerprints": list("trustedCertificateFingerprints"),
+    });
+    if let Some(credential) = build_openstack_credential(
+        text("credentialKind"),
+        text("applicationCredentialId"),
+        text("keystoneUsername"),
+        text("credentialSecret"),
+        text("userDomainName"),
+        text("projectName"),
+        text("projectDomainName"),
+    ) {
+        job["credential"] = credential;
+    }
+    if let Some(options) = merge_openstack_job_options(
+        login.get("collectionOptions"),
+        login.get("instanceMetricsOptions"),
+    ) {
+        job["options"] = options;
+    }
+    job
+}
+
+impl CollectionKind {
+    fn planned(&self) -> Planned {
+        Planned {
+            table: self.table,
+            is_its: format!(r#"r."collectionProbeId" = $1 AND {}"#, self.is_by_probe),
+            is_new: r#"r."collectionStatus" IS NULL"#,
+            next: "nextCollectionAt",
+            interval: "collectionIntervalInMinutes",
+            also_written: self.also_written,
+            beside: if self.has_profiles {
+                ITS_PROFILE.to_string()
+            } else {
+                as_json("r")
+            },
+        }
+    }
+
+    /// What a probe is told to collect.
+    fn collection(&self, record: &Value, login: &Value) -> Value {
+        let mut job = (self.connection)(record, login);
+        for (field, column) in [
+            ("id", "_id"),
+            (self.id, "_id"),
+            ("projectId", "projectId"),
+            ("name", "name"),
+            (self.name, "name"),
+            ("settingsVersion", "collectionSettingsVersion"),
+        ]
+        .iter()
+        .chain(self.also_told)
+        {
+            job[*field] = record[*column].clone();
+        }
+        let interval = record["collectionIntervalInMinutes"].as_i64();
+        let interval = interval.unwrap_or(USUAL_INTERVAL_IN_MINUTES).max(1);
+        job["collectionIntervalInMinutes"] = interval.into();
+        job
+    }
+
+    /// What a probe is told to test: a record's connection, or one that is not saved yet.
+    fn test(&self, test: &Value, login: &Value) -> Value {
+        let mut job = (self.connection)(test, login);
+        for field in ["id"].iter().chain(self.test_ids) {
+            job[*field] = test["_id"].clone();
+        }
+        for field in ["projectId", self.id] {
+            job[field] = test[field].clone();
+        }
+        job
+    }
+
+    /// The row that holds what a test `r` logs in with: a host's that types no secret of its own
+    /// is run with its credential profile's.
+    fn login_of_a_test(&self) -> String {
+        let itself = as_json("r");
+        if !self.has_profiles {
+            return itself;
+        }
+        format!(
+            r#"CASE WHEN r."hostCredentialProfileId" IS NOT NULL
+                         AND CONCAT(r."password", r."sshPrivateKey", r."snmpCommunity",
+                                    r."snmpV3AuthKey", r."snmpV3PrivKey") = ''
+                    THEN {ITS_PROFILE} ELSE {itself} END"#
+        )
+    }
+}
 
 impl PgProbeWorkStore {
-    // ------------------------------------------------------------------------
-    // 6. Agentless Collection & Connection Test Work Claims
-    //
-    // A collection is claimed when it is due. One with no due time is claimed only while it was
-    // never tried (it has no status): the rest are halted - the login was refused, and trying it
-    // again could lock the account - or not a probe's any more, until an edit makes them due.
-    // An archived record is only hidden from the lists, and is collected as before.
-    // When a record was last collected is written as its probe reports, not here.
-    //
-    // A saved login goes only to a probe that the project may choose now: one of its own, or, on a
-    // server that does not bill its projects, one of the instance's (`check_collecting_probe`).
-    //
-    // A connection test is handed out once, and the secrets it carried for its probe are wiped
-    // from its row by the same statement, so none waits in the table for a report.
-    // ------------------------------------------------------------------------
-
-    /// Claims due `"Host"` collections + pending `"HostConnectionTest"` rows (`POST /probe/host/work`).
-    pub async fn claim_host_work(
+    /// The collections of a kind that are due for a probe which is `running` some already.
+    pub(crate) async fn claim_collections(
         &self,
-        probe_id: &str,
-        running_ids: &[Uuid],
+        kind: &CollectionKind,
+        probe: Uuid,
+        running: &[Uuid],
         now: DateTime<Utc>,
-    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
-        let Some(probe_uuid) = parse_uuid(probe_id) else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let col_limit =
-            (HOST_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
-        let mut collections = Vec::new();
-        if col_limit > 0 {
-            let rows = sqlx::query(
-                r#"WITH "due" AS (
-                     SELECT h."_id",
-                            GREATEST(1, COALESCE(h."collectionIntervalInMinutes", 5)) AS "intervalMins"
-                     FROM "Host" h
-                     INNER JOIN "Project" p ON h."projectId" = p."_id"
-                     INNER JOIN "Probe" pr ON h."collectionProbeId" = pr."_id"
-                     WHERE h."collectionProbeId" = $1
-                       AND h."collectionMethod" = 'Probe'
-                       AND (h."collectionStatus" IS NULL OR h."collectionStatus" <> ALL(ARRAY['AuthFailed', 'UntrustedIdentity', 'Paused']))
-                       AND h."deletedAt" IS NULL
-                       AND (h."nextCollectionAt" <= $2 OR (h."nextCollectionAt" IS NULL AND h."collectionStatus" IS NULL))
-                       AND NOT (h."_id" = ANY($4::uuid[]))
-                       AND pr."deletedAt" IS NULL
-                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
-                                ELSE pr."projectId" = h."projectId" END
-                       AND p."deletedAt" IS NULL
-                       AND p."isBlocked" = false
-                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
-                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
-                     ORDER BY h."nextCollectionAt" ASC NULLS FIRST
-                     LIMIT $3
-                     FOR NO KEY UPDATE OF h SKIP LOCKED
-                   ),
-                   "claimed" AS (
-                     UPDATE "Host" AS h
-                     SET "collectionClaimedAt" = $2,
-                         "collectionClaimedByProbeId" = $1,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
-                         "updatedAt" = CURRENT_TIMESTAMP
-                     FROM "due"
-                     WHERE h."_id" = "due"."_id"
-                     RETURNING h."_id", h."projectId", h."name", h."hostIdentifier", h."collectionAddress",
-                               h."collectionPort", h."collectionProtocol", h."collectionUseTls",
-                               h."collectionOptions", h."collectionSettingsVersion",
-                               h."hostCredentialProfileId", h."trustedIdentityFingerprint",
-                               "due"."intervalMins" AS "collectionIntervalInMinutes"
-                   )
-                   SELECT c.*,
-                          cp."authMethod" AS "cpAuthMethod",
-                          cp."username" AS "cpUsername",
-                          cp."password" AS "cpPassword",
-                          cp."sshPrivateKey" AS "cpSshPrivateKey",
-                          cp."sshPassphrase" AS "cpSshPassphrase",
-                          cp."winRmDomain" AS "cpWinRmDomain",
-                          cp."snmpCommunity" AS "cpSnmpCommunity",
-                          cp."snmpV3SecurityLevel" AS "cpSnmpV3SecurityLevel",
-                          cp."snmpV3AuthProtocol" AS "cpSnmpV3AuthProtocol",
-                          cp."snmpV3AuthKey" AS "cpSnmpV3AuthKey",
-                          cp."snmpV3PrivProtocol" AS "cpSnmpV3PrivProtocol",
-                          cp."snmpV3PrivKey" AS "cpSnmpV3PrivKey"
-                   FROM "claimed" c
-                   LEFT JOIN "HostCredentialProfile" cp
-                     ON cp."_id" = c."hostCredentialProfileId"
-                    AND cp."projectId" = c."projectId"
-                    AND cp."deletedAt" IS NULL"#,
-            )
-            .bind(probe_uuid)
-            .bind(now)
-            .bind(col_limit)
-            .bind(running_ids)
-            .bind(active_statuses())
-            .bind(self.is_billing_enabled)
-            .fetch_all(&self.pool)
+    ) -> Result<Vec<Value>, sqlx::Error> {
+        let due = self
+            .claim_due(&kind.planned(), probe, running, kind.at_once, now)
             .await?;
-
-            for row in rows {
-                let id: Uuid = row.try_get("_id")?;
-                let project_id: Uuid = row.try_get("projectId")?;
-                let name: Option<String> = row.try_get("name")?;
-                let host_identifier: Option<String> = row.try_get("hostIdentifier")?;
-                let protocol: Option<String> = row.try_get("collectionProtocol")?;
-                let interval_mins: i32 = row.try_get("collectionIntervalInMinutes")?;
-                let auth_method: Option<String> = row.try_get("cpAuthMethod")?;
-                let username: Option<String> = row.try_get("cpUsername")?;
-                let password = self.reveal_opt(row.try_get("cpPassword")?);
-                let ssh_private_key = self.reveal_opt(row.try_get("cpSshPrivateKey")?);
-                let ssh_passphrase = self.reveal_opt(row.try_get("cpSshPassphrase")?);
-                let win_rm_domain: Option<String> = row.try_get("cpWinRmDomain")?;
-                let snmp_community = self.reveal_opt(row.try_get("cpSnmpCommunity")?);
-                let snmp_v3_security_level: Option<String> =
-                    row.try_get("cpSnmpV3SecurityLevel")?;
-                let snmp_v3_auth_protocol: Option<String> = row.try_get("cpSnmpV3AuthProtocol")?;
-                let snmp_v3_auth_key = self.reveal_opt(row.try_get("cpSnmpV3AuthKey")?);
-                let snmp_v3_priv_protocol: Option<String> = row.try_get("cpSnmpV3PrivProtocol")?;
-                let snmp_v3_priv_key = self.reveal_opt(row.try_get("cpSnmpV3PrivKey")?);
-
-                let credentials = json!({
-                    "protocol": protocol,
-                    "authMethod": auth_method,
-                    "username": username,
-                    "password": password,
-                    "sshPrivateKey": ssh_private_key,
-                    "sshPassphrase": ssh_passphrase,
-                    "winRmDomain": win_rm_domain,
-                    "snmpCommunity": snmp_community,
-                    "snmpV3SecurityLevel": snmp_v3_security_level,
-                    "snmpV3AuthProtocol": snmp_v3_auth_protocol,
-                    "snmpV3AuthKey": snmp_v3_auth_key,
-                    "snmpV3PrivProtocol": snmp_v3_priv_protocol,
-                    "snmpV3PrivKey": snmp_v3_priv_key,
-                });
-
-                collections.push(json!({
-                    "id": id.to_string(),
-                    "hostId": id.to_string(),
-                    "projectId": project_id.to_string(),
-                    "name": name,
-                    "hostName": name.unwrap_or_default(),
-                    "hostIdentifier": host_identifier,
-                    "address": row.try_get::<Option<String>, _>("collectionAddress")?,
-                    "port": row.try_get::<Option<i32>, _>("collectionPort")?,
-                    "protocol": protocol,
-                    "useTls": row.try_get::<Option<bool>, _>("collectionUseTls")?.unwrap_or(false),
-                    "collectionIntervalInMinutes": interval_mins,
-                    "options": row.try_get::<Option<Value>, _>("collectionOptions")?,
-                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
-                    "trustedIdentityFingerprint": row.try_get::<Option<String>, _>("trustedIdentityFingerprint")?,
-                    "credentials": credentials,
-                    "authMethod": auth_method,
-                    "username": username,
-                    "password": password,
-                    "sshPrivateKey": ssh_private_key,
-                    "sshPassphrase": ssh_passphrase,
-                    "winRmDomain": win_rm_domain,
-                    "snmpCommunity": snmp_community,
-                    "snmpV3SecurityLevel": snmp_v3_security_level,
-                    "snmpV3AuthProtocol": snmp_v3_auth_protocol,
-                    "snmpV3AuthKey": snmp_v3_auth_key,
-                    "snmpV3PrivProtocol": snmp_v3_priv_protocol,
-                    "snmpV3PrivKey": snmp_v3_priv_key,
-                }));
+        let mut collections = Vec::with_capacity(due.len());
+        let mut project_of = HashMap::new();
+        for (record, mut login) in due {
+            self.reveal_in(&mut login, kind.secrets);
+            let collection = kind.collection(&record, &login);
+            let id = |field: &str| collection[field].as_str().unwrap_or_default();
+            if let Some(project) = parse_uuid(id("projectId")) {
+                project_of.insert(id("id").to_string(), project);
             }
+            collections.push(collection);
         }
+        if kind.has_events && !collections.is_empty() {
+            xcp_ng_events::attach_events_jobs_pg(&self.pool, &mut collections, &project_of, now)
+                .await;
+        }
+        Ok(collections)
+    }
 
-        let test_rows = sqlx::query(
+    /// When the next collection of a kind is due for a probe which is `running` some already.
+    pub(crate) async fn next_collection_at(
+        &self,
+        kind: &CollectionKind,
+        probe: Uuid,
+        running: &[Uuid],
+        now: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+        self.next_due_at(&kind.planned(), probe, running, now).await
+    }
+
+    /// The connections of a kind that somebody waits for a probe to test, the first asked for
+    /// first. The probe has each from here on, and with it the secrets that were typed for it.
+    pub(crate) async fn claim_connection_tests(
+        &self,
+        kind: &CollectionKind,
+        probe: Uuid,
+    ) -> Result<Vec<Value>, sqlx::Error> {
+        let CollectionKind {
+            tests: table,
+            handed_out_at,
+            ..
+        } = kind;
+        let (row, login) = (as_json("r"), kind.login_of_a_test());
+        let wiped: String = kind
+            .secrets
+            .iter()
+            .map(|column| format!(r#""{column}" = NULL, "#))
+            .collect();
+        let sql = format!(
             r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt", t."password", t."sshPrivateKey",
-                        t."sshPassphrase", t."snmpCommunity", t."snmpV3AuthKey", t."snmpV3PrivKey",
-                        t."hostCredentialProfileId" IS NOT NULL
-                          AND CONCAT(t."password", t."sshPrivateKey", t."snmpCommunity",
-                                     t."snmpV3AuthKey", t."snmpV3PrivKey") = '' AS "usesProfile"
-                 FROM "HostConnectionTest" t
-                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
-                 WHERE t."probeId" = $1
-                   AND t."status" = 'Pending'
-                   AND t."deletedAt" IS NULL
-                   AND pr."deletedAt" IS NULL
-                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
-                            ELSE pr."projectId" = t."projectId" END
-                 ORDER BY t."createdAt" ASC
-                 LIMIT $2
-                 FOR NO KEY UPDATE OF t SKIP LOCKED
+                 SELECT r.*
+                 FROM "{table}" r
+                 INNER JOIN "Probe" pr ON pr."_id" = $1
+                 WHERE r."probeId" = $1
+                   AND r."status" = 'Pending'
+                   AND r."deletedAt" IS NULL
+                   AND {MAY_USE_THE_PROBE}
+                 ORDER BY r."createdAt" ASC
+                 LIMIT $3
+                 FOR NO KEY UPDATE OF r SKIP LOCKED
                ),
                "claimed" AS (
-                 UPDATE "HostConnectionTest" AS t
-                 SET "status" = 'Running',
-                     "startedAt" = now(),
-                     "password" = NULL,
-                     "sshPrivateKey" = NULL,
-                     "sshPassphrase" = NULL,
-                     "snmpCommunity" = NULL,
-                     "snmpV3AuthKey" = NULL,
-                     "snmpV3PrivKey" = NULL,
-                     "updatedAt" = now()
+                 UPDATE "{table}" AS r
+                 SET {wiped}"status" = 'Running', "{handed_out_at}" = now(), "updatedAt" = now()
                  FROM "pending"
-                 WHERE t."_id" = "pending"."_id"
-                 RETURNING t."_id", t."projectId", t."hostId", t."address", t."port",
-                           t."protocol", t."useTls", t."authMethod", t."username",
-                           t."winRmDomain", t."snmpV3SecurityLevel", t."snmpV3AuthProtocol",
-                           t."snmpV3PrivProtocol", t."trustedIdentityFingerprint",
-                           t."hostCredentialProfileId"
+                 WHERE r."_id" = "pending"."_id"
+                 RETURNING r."_id"
                )
-               SELECT c."_id", c."projectId", c."hostId", c."address", c."port", c."protocol",
-                      c."useTls", c."trustedIdentityFingerprint",
-                      p."usesProfile" AND cp."_id" IS NULL AS "isProfileGone",
-                      CASE WHEN p."usesProfile" THEN cp."authMethod" ELSE c."authMethod" END AS "authMethod",
-                      CASE WHEN p."usesProfile" THEN cp."username" ELSE c."username" END AS "username",
-                      CASE WHEN p."usesProfile" THEN cp."winRmDomain" ELSE c."winRmDomain" END AS "winRmDomain",
-                      CASE WHEN p."usesProfile" THEN cp."snmpV3SecurityLevel" ELSE c."snmpV3SecurityLevel" END AS "snmpV3SecurityLevel",
-                      CASE WHEN p."usesProfile" THEN cp."snmpV3AuthProtocol" ELSE c."snmpV3AuthProtocol" END AS "snmpV3AuthProtocol",
-                      CASE WHEN p."usesProfile" THEN cp."snmpV3PrivProtocol" ELSE c."snmpV3PrivProtocol" END AS "snmpV3PrivProtocol",
-                      CASE WHEN p."usesProfile" THEN cp."password" ELSE p."password" END AS "password",
-                      CASE WHEN p."usesProfile" THEN cp."sshPrivateKey" ELSE p."sshPrivateKey" END AS "sshPrivateKey",
-                      CASE WHEN p."usesProfile" THEN cp."sshPassphrase" ELSE p."sshPassphrase" END AS "sshPassphrase",
-                      CASE WHEN p."usesProfile" THEN cp."snmpCommunity" ELSE p."snmpCommunity" END AS "snmpCommunity",
-                      CASE WHEN p."usesProfile" THEN cp."snmpV3AuthKey" ELSE p."snmpV3AuthKey" END AS "snmpV3AuthKey",
-                      CASE WHEN p."usesProfile" THEN cp."snmpV3PrivKey" ELSE p."snmpV3PrivKey" END AS "snmpV3PrivKey"
-               FROM "claimed" c
-               INNER JOIN "pending" p ON p."_id" = c."_id"
-               LEFT JOIN "HostCredentialProfile" cp
-                 ON cp."_id" = c."hostCredentialProfileId"
-                AND cp."projectId" = c."projectId"
-                AND cp."deletedAt" IS NULL
-               ORDER BY p."createdAt" ASC"#,
-        )
-        .bind(probe_uuid)
-        .bind(HOST_TEST_BATCH_SIZE)
-        .bind(self.is_billing_enabled)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut tests = Vec::with_capacity(test_rows.len());
-        for row in test_rows {
-            let id: Uuid = row.try_get("_id")?;
-            let project_id: Uuid = row.try_get("projectId")?;
-            let host_id: Option<Uuid> = row.try_get("hostId")?;
-            if row.try_get::<Option<bool>, _>("isProfileGone")? == Some(true) {
+               SELECT {row} AS "row", {login} AS "beside"
+               FROM "pending" r
+               INNER JOIN "claimed" ON "claimed"."_id" = r."_id"
+               ORDER BY r."createdAt" ASC"#
+        );
+        let claimed = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(probe)
+            .bind(self.is_billing_enabled)
+            .bind(kind.tests_at_once)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut tests = Vec::with_capacity(claimed.len());
+        for row in &claimed {
+            let (test, mut login) = row_and_beside(row)?;
+            if login.is_null() {
+                let id = test["_id"].as_str().and_then(parse_uuid);
                 self.fail_host_test_without_credentials(id).await?;
                 continue;
             }
-            let protocol: Option<String> = row.try_get("protocol")?;
-            let auth_method: Option<String> = row.try_get("authMethod")?;
-            let username: Option<String> = row.try_get("username")?;
-            let password = self.reveal_opt(row.try_get("password")?);
-            let ssh_private_key = self.reveal_opt(row.try_get("sshPrivateKey")?);
-            let ssh_passphrase = self.reveal_opt(row.try_get("sshPassphrase")?);
-            let win_rm_domain: Option<String> = row.try_get("winRmDomain")?;
-            let snmp_community = self.reveal_opt(row.try_get("snmpCommunity")?);
-            let snmp_v3_security_level: Option<String> = row.try_get("snmpV3SecurityLevel")?;
-            let snmp_v3_auth_protocol: Option<String> = row.try_get("snmpV3AuthProtocol")?;
-            let snmp_v3_auth_key = self.reveal_opt(row.try_get("snmpV3AuthKey")?);
-            let snmp_v3_priv_protocol: Option<String> = row.try_get("snmpV3PrivProtocol")?;
-            let snmp_v3_priv_key = self.reveal_opt(row.try_get("snmpV3PrivKey")?);
-
-            let credentials = json!({
-                "protocol": protocol,
-                "authMethod": auth_method,
-                "username": username,
-                "password": password,
-                "sshPrivateKey": ssh_private_key,
-                "sshPassphrase": ssh_passphrase,
-                "winRmDomain": win_rm_domain,
-                "snmpCommunity": snmp_community,
-                "snmpV3SecurityLevel": snmp_v3_security_level,
-                "snmpV3AuthProtocol": snmp_v3_auth_protocol,
-                "snmpV3AuthKey": snmp_v3_auth_key,
-                "snmpV3PrivProtocol": snmp_v3_priv_protocol,
-                "snmpV3PrivKey": snmp_v3_priv_key,
-            });
-
-            tests.push(json!({
-                "id": id.to_string(),
-                "hostConnectionTestId": id.to_string(),
-                "projectId": project_id.to_string(),
-                "hostId": host_id.map(|u| u.to_string()),
-                "address": row.try_get::<Option<String>, _>("address")?,
-                "port": row.try_get::<Option<i32>, _>("port")?,
-                "protocol": protocol,
-                "useTls": row.try_get::<Option<bool>, _>("useTls")?.unwrap_or(false),
-                "credentials": credentials,
-                "authMethod": auth_method,
-                "username": username,
-                "password": password,
-                "sshPrivateKey": ssh_private_key,
-                "sshPassphrase": ssh_passphrase,
-                "winRmDomain": win_rm_domain,
-                "snmpCommunity": snmp_community,
-                "snmpV3SecurityLevel": snmp_v3_security_level,
-                "snmpV3AuthProtocol": snmp_v3_auth_protocol,
-                "snmpV3AuthKey": snmp_v3_auth_key,
-                "snmpV3PrivProtocol": snmp_v3_priv_protocol,
-                "snmpV3PrivKey": snmp_v3_priv_key,
-                "trustedIdentityFingerprint": row.try_get::<Option<String>, _>("trustedIdentityFingerprint")?,
-            }));
+            self.reveal_in(&mut login, kind.secrets);
+            tests.push(kind.test(&test, &login));
         }
-
-        Ok((collections, tests))
+        Ok(tests)
     }
 
     /// Fails a host connection test whose credential profile was deleted since it was asked for:
     /// its probe would have nothing to log in with.
-    async fn fail_host_test_without_credentials(&self, test: Uuid) -> Result<(), sqlx::Error> {
+    async fn fail_host_test_without_credentials(
+        &self,
+        test: Option<Uuid>,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"UPDATE "HostConnectionTest"
                SET "status" = 'Failed',
@@ -319,735 +474,13 @@ impl PgProbeWorkStore {
         Ok(())
     }
 
-    /// Claims due `"VMwareVCenter"` collections + pending `"VMwareVCenterConnectionTest"` rows.
-    pub async fn claim_vmware_work(
-        &self,
-        probe_id: &str,
-        running_ids: &[Uuid],
-        now: DateTime<Utc>,
-    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
-        let Some(probe_uuid) = parse_uuid(probe_id) else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let col_limit =
-            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
-        let mut collections = Vec::new();
-        if col_limit > 0 {
-            let rows = sqlx::query(
-                r#"WITH "due" AS (
-                     SELECT v."_id",
-                            GREATEST(1, COALESCE(v."collectionIntervalInMinutes", 5)) AS "intervalMins"
-                     FROM "VMwareVCenter" v
-                     INNER JOIN "Project" p ON v."projectId" = p."_id"
-                     INNER JOIN "Probe" pr ON v."collectionProbeId" = pr."_id"
-                     WHERE v."collectionProbeId" = $1
-                       AND v."collectionMethod" = 'Probe'
-                       AND v."deletedAt" IS NULL
-                       AND (v."nextCollectionAt" <= $2 OR (v."nextCollectionAt" IS NULL AND v."collectionStatus" IS NULL))
-                       AND NOT (v."_id" = ANY($4::uuid[]))
-                       AND pr."deletedAt" IS NULL
-                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
-                                ELSE pr."projectId" = v."projectId" END
-                       AND p."deletedAt" IS NULL
-                       AND p."isBlocked" = false
-                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
-                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
-                     ORDER BY v."nextCollectionAt" ASC NULLS FIRST
-                     LIMIT $3
-                     FOR NO KEY UPDATE OF v SKIP LOCKED
-                   ),
-                   "claimed" AS (
-                     UPDATE "VMwareVCenter" AS v
-                     SET "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
-                         "updatedAt" = CURRENT_TIMESTAMP
-                     FROM "due"
-                     WHERE v."_id" = "due"."_id"
-                     RETURNING v."_id", v."projectId", v."name", v."vcenterUrl",
-                               v."vcenterUsername", v."vcenterPassword",
-                               v."trustedCertificateFingerprint", v."collectionSettingsVersion",
-                               "due"."intervalMins" AS "collectionIntervalInMinutes"
-                   )
-                   SELECT * FROM "claimed""#,
-            )
-            .bind(probe_uuid)
-            .bind(now)
-            .bind(col_limit)
-            .bind(running_ids)
-            .bind(active_statuses())
-            .bind(self.is_billing_enabled)
-            .fetch_all(&self.pool)
-            .await?;
-
-            for row in rows {
-                let id: Uuid = row.try_get("_id")?;
-                let project_id: Uuid = row.try_get("projectId")?;
-                let name: Option<String> = row.try_get("name")?;
-                let username: Option<String> = row.try_get("vcenterUsername")?;
-                let password: Option<String> = self.reveal_opt(row.try_get("vcenterPassword")?);
-                let interval_mins: i32 = row.try_get("collectionIntervalInMinutes")?;
-                collections.push(json!({
-                    "id": id.to_string(),
-                    "vmwareVCenterId": id.to_string(),
-                    "projectId": project_id.to_string(),
-                    "name": name,
-                    "vcenterName": name,
-                    "vcenterUrl": row.try_get::<Option<String>, _>("vcenterUrl")?,
-                    "username": username,
-                    "vcenterUsername": username,
-                    "password": password,
-                    "vcenterPassword": password,
-                    "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
-                    "collectionIntervalInMinutes": interval_mins,
-                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
-                }));
+    /// Puts the secrets of `login` as they were typed in place of what is stored of them.
+    fn reveal_in(&self, login: &mut Value, secrets: &[&str]) {
+        for column in secrets {
+            if let Some(secret) = login.get_mut(*column) {
+                let typed = self.reveal_opt(secret.as_str().map(str::to_string));
+                *secret = json!(typed);
             }
         }
-
-        let test_rows = sqlx::query(
-            r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt", t."vcenterPassword"
-                 FROM "VMwareVCenterConnectionTest" t
-                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
-                 WHERE t."probeId" = $1
-                   AND t."status" = 'Pending'
-                   AND t."deletedAt" IS NULL
-                   AND pr."deletedAt" IS NULL
-                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
-                            ELSE pr."projectId" = t."projectId" END
-                 ORDER BY t."createdAt" ASC
-                 LIMIT $2
-                 FOR NO KEY UPDATE OF t SKIP LOCKED
-               ),
-               "claimed" AS (
-                 UPDATE "VMwareVCenterConnectionTest" AS t
-                 SET "status" = 'Running',
-                     "claimedAt" = now(),
-                     "vcenterPassword" = NULL,
-                     "updatedAt" = now()
-                 FROM "pending"
-                 WHERE t."_id" = "pending"."_id"
-                 RETURNING t."_id", t."projectId", t."vmwareVCenterId", t."vcenterUrl",
-                           t."vcenterUsername",
-                           t."trustedCertificateFingerprint"
-               )
-               SELECT "claimed".*, "pending"."vcenterPassword"
-               FROM "claimed"
-               INNER JOIN "pending" ON "pending"."_id" = "claimed"."_id"
-               ORDER BY "pending"."createdAt" ASC"#,
-        )
-        .bind(probe_uuid)
-        .bind(AGENTLESS_TEST_BATCH_SIZE)
-        .bind(self.is_billing_enabled)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut tests = Vec::with_capacity(test_rows.len());
-        for row in test_rows {
-            let id: Uuid = row.try_get("_id")?;
-            let project_id: Uuid = row.try_get("projectId")?;
-            let vc_id: Option<Uuid> = row.try_get("vmwareVCenterId")?;
-            let username: Option<String> = row.try_get("vcenterUsername")?;
-            let password: Option<String> = self.reveal_opt(row.try_get("vcenterPassword")?);
-            tests.push(json!({
-                "id": id.to_string(),
-                "vmwareVCenterConnectionTestId": id.to_string(),
-                "vmwareConnectionTestId": id.to_string(),
-                "projectId": project_id.to_string(),
-                "vmwareVCenterId": vc_id.map(|u| u.to_string()),
-                "vcenterUrl": row.try_get::<Option<String>, _>("vcenterUrl")?,
-                "username": username,
-                "vcenterUsername": username,
-                "password": password,
-                "vcenterPassword": password,
-                "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
-            }));
-        }
-
-        Ok((collections, tests))
-    }
-
-    /// Claims due `"XcpNgConnection"` collections + pending `"XcpNgConnectionTest"` rows,
-    /// attaching per-pool events cursor state (`events`) for Xen Orchestra connections with an
-    /// API token and for XAPI connections (`XcpNgProbeEvents.attachEventsJobs`).
-    pub async fn claim_xcp_ng_work(
-        &self,
-        probe_id: &str,
-        running_ids: &[Uuid],
-        now: DateTime<Utc>,
-    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
-        self.claim_xcp_ng_work_inner(probe_id, running_ids, now, true)
-            .await
-    }
-
-    /// Claims only pending `"XcpNgConnectionTest"` rows (used when telemetry ingestion is
-    /// disabled so collections are skipped while connection tests still run).
-    pub async fn claim_xcp_ng_tests_only(
-        &self,
-        probe_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Vec<Value>, sqlx::Error> {
-        let (_, tests) = self
-            .claim_xcp_ng_work_inner(probe_id, &[], now, false)
-            .await?;
-        Ok(tests)
-    }
-
-    async fn claim_xcp_ng_work_inner(
-        &self,
-        probe_id: &str,
-        running_ids: &[Uuid],
-        now: DateTime<Utc>,
-        include_collections: bool,
-    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
-        let Some(probe_uuid) = parse_uuid(probe_id) else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let col_limit = if include_collections {
-            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0)
-        } else {
-            0
-        };
-        let mut collections = Vec::new();
-        let mut project_id_by_connection_id: HashMap<String, Uuid> = HashMap::new();
-        if col_limit > 0 {
-            let rows = sqlx::query(
-                r#"WITH "due" AS (
-                     SELECT c."_id",
-                            GREATEST(1, COALESCE(c."collectionIntervalInMinutes", 5)) AS "intervalMins"
-                     FROM "XcpNgConnection" c
-                     INNER JOIN "Project" p ON c."projectId" = p."_id"
-                     INNER JOIN "Probe" pr ON c."collectionProbeId" = pr."_id"
-                     WHERE c."collectionProbeId" = $1
-                       AND c."deletedAt" IS NULL
-                       AND (c."nextCollectionAt" <= $2 OR (c."nextCollectionAt" IS NULL AND c."collectionStatus" IS NULL))
-                       AND NOT (c."_id" = ANY($4::uuid[]))
-                       AND pr."deletedAt" IS NULL
-                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
-                                ELSE pr."projectId" = c."projectId" END
-                       AND p."deletedAt" IS NULL
-                       AND p."isBlocked" = false
-                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
-                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
-                     ORDER BY c."nextCollectionAt" ASC NULLS FIRST
-                     LIMIT $3
-                     FOR NO KEY UPDATE OF c SKIP LOCKED
-                   ),
-                   "claimed" AS (
-                     UPDATE "XcpNgConnection" AS c
-                     SET "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
-                         "updatedAt" = CURRENT_TIMESTAMP
-                     FROM "due"
-                     WHERE c."_id" = "due"."_id"
-                     RETURNING c."_id", c."projectId", c."name", c."address", c."connectionType",
-                               c."username", c."password", c."apiToken", c."openMetricsSecret",
-                               c."trustedCertificateFingerprint", c."collectionSettingsVersion",
-                               c."xapiPoolId", c."xapiMasterAddress", c."xapiPoolHosts",
-                               c."messageWatermark", "due"."intervalMins" AS "collectionIntervalInMinutes"
-                   )
-                   SELECT * FROM "claimed""#,
-            )
-            .bind(probe_uuid)
-            .bind(now)
-            .bind(col_limit)
-            .bind(running_ids)
-            .bind(active_statuses())
-            .bind(self.is_billing_enabled)
-            .fetch_all(&self.pool)
-            .await?;
-
-            for row in rows {
-                let id: Uuid = row.try_get("_id")?;
-                let project_id: Uuid = row.try_get("projectId")?;
-                let name: Option<String> = row.try_get("name")?;
-                let address: Option<String> = row.try_get("address")?;
-                let interval_mins: i32 = row.try_get("collectionIntervalInMinutes")?;
-                project_id_by_connection_id.insert(id.to_string(), project_id);
-                collections.push(json!({
-                    "id": id.to_string(),
-                    "xcpNgConnectionId": id.to_string(),
-                    "projectId": project_id.to_string(),
-                    "name": name,
-                    "connectionName": name.unwrap_or_default(),
-                    "address": address,
-                    "endpointUrl": address,
-                    "connectionType": row.try_get::<Option<String>, _>("connectionType")?,
-                    "collectionIntervalInMinutes": interval_mins,
-                    "username": row.try_get::<Option<String>, _>("username")?,
-                    "password": self.reveal_opt(row.try_get("password")?),
-                    "apiToken": self.reveal_opt(row.try_get("apiToken")?),
-                    "openMetricsSecret": self.reveal_opt(row.try_get("openMetricsSecret")?),
-                    "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
-                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
-                    "xapiPoolId": row.try_get::<Option<String>, _>("xapiPoolId")?,
-                    "xapiMasterAddress": row.try_get::<Option<String>, _>("xapiMasterAddress")?,
-                    "xapiPoolHosts": row.try_get::<Option<Value>, _>("xapiPoolHosts")?,
-                    "messageWatermark": row.try_get::<Option<Value>, _>("messageWatermark")?,
-                }));
-            }
-
-            if !collections.is_empty() {
-                xcp_ng_events::attach_events_jobs_pg(
-                    &self.pool,
-                    &mut collections,
-                    &project_id_by_connection_id,
-                    now,
-                )
-                .await;
-            }
-        }
-
-        let test_rows = sqlx::query(
-            r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt", t."password", t."apiToken", t."openMetricsSecret"
-                 FROM "XcpNgConnectionTest" t
-                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
-                 WHERE t."probeId" = $1
-                   AND t."status" = 'Pending'
-                   AND t."deletedAt" IS NULL
-                   AND pr."deletedAt" IS NULL
-                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
-                            ELSE pr."projectId" = t."projectId" END
-                 ORDER BY t."createdAt" ASC
-                 LIMIT $2
-                 FOR NO KEY UPDATE OF t SKIP LOCKED
-               ),
-               "claimed" AS (
-                 UPDATE "XcpNgConnectionTest" AS t
-                 SET "status" = 'Running',
-                     "claimedAt" = now(),
-                     "password" = NULL,
-                     "apiToken" = NULL,
-                     "openMetricsSecret" = NULL,
-                     "updatedAt" = now()
-                 FROM "pending"
-                 WHERE t."_id" = "pending"."_id"
-                 RETURNING t."_id", t."projectId", t."xcpNgConnectionId", t."address",
-                           t."connectionType", t."username", t."trustedCertificateFingerprint"
-               )
-               SELECT "claimed".*, "pending"."password", "pending"."apiToken", "pending"."openMetricsSecret"
-               FROM "claimed"
-               INNER JOIN "pending" ON "pending"."_id" = "claimed"."_id"
-               ORDER BY "pending"."createdAt" ASC"#,
-        )
-        .bind(probe_uuid)
-        .bind(AGENTLESS_TEST_BATCH_SIZE)
-        .bind(self.is_billing_enabled)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut tests = Vec::with_capacity(test_rows.len());
-        for row in test_rows {
-            let id: Uuid = row.try_get("_id")?;
-            let project_id: Uuid = row.try_get("projectId")?;
-            let conn_id: Option<Uuid> = row.try_get("xcpNgConnectionId")?;
-            let address: Option<String> = row.try_get("address")?;
-            tests.push(json!({
-                "id": id.to_string(),
-                "xcpNgConnectionTestId": id.to_string(),
-                "projectId": project_id.to_string(),
-                "xcpNgConnectionId": conn_id.map(|u| u.to_string()),
-                "address": address,
-                "endpointUrl": address,
-                "connectionType": row.try_get::<Option<String>, _>("connectionType")?,
-                "username": row.try_get::<Option<String>, _>("username")?,
-                "password": self.reveal_opt(row.try_get("password")?),
-                "apiToken": self.reveal_opt(row.try_get("apiToken")?),
-                "openMetricsSecret": self.reveal_opt(row.try_get("openMetricsSecret")?),
-                "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
-            }));
-        }
-
-        Ok((collections, tests))
-    }
-
-    /// Claims due `"StorageArrayConnection"` collections + pending `"StorageArrayConnectionTest"` rows.
-    pub async fn claim_storage_array_work(
-        &self,
-        probe_id: &str,
-        running_ids: &[Uuid],
-        now: DateTime<Utc>,
-    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
-        let Some(probe_uuid) = parse_uuid(probe_id) else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let col_limit = (STORAGE_ARRAY_COLLECTION_CLAIM_CAP
-            - i64::try_from(running_ids.len()).unwrap_or(0))
-        .max(0);
-        let mut collections = Vec::new();
-        if col_limit > 0 {
-            let rows = sqlx::query(
-                r#"WITH "due" AS (
-                     SELECT s."_id",
-                            GREATEST(1, COALESCE(s."collectionIntervalInMinutes", 5)) AS "intervalMins"
-                     FROM "StorageArrayConnection" s
-                     INNER JOIN "Project" p ON s."projectId" = p."_id"
-                     INNER JOIN "Probe" pr ON s."collectionProbeId" = pr."_id"
-                     WHERE s."collectionProbeId" = $1
-                       AND s."deletedAt" IS NULL
-                       AND (s."nextCollectionAt" <= $2 OR (s."nextCollectionAt" IS NULL AND s."collectionStatus" IS NULL))
-                       AND NOT (s."_id" = ANY($4::uuid[]))
-                       AND pr."deletedAt" IS NULL
-                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
-                                ELSE pr."projectId" = s."projectId" END
-                       AND p."deletedAt" IS NULL
-                       AND p."isBlocked" = false
-                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
-                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
-                     ORDER BY s."nextCollectionAt" ASC NULLS FIRST
-                     LIMIT $3
-                     FOR NO KEY UPDATE OF s SKIP LOCKED
-                   ),
-                   "claimed" AS (
-                     UPDATE "StorageArrayConnection" AS s
-                     SET "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
-                         "updatedAt" = CURRENT_TIMESTAMP
-                     FROM "due"
-                     WHERE s."_id" = "due"."_id"
-                     RETURNING s."_id", s."projectId", s."name", s."address", s."storageSystem",
-                               s."username", s."password", s."trustedCertificateFingerprint",
-                               s."collectionIntervalInMinutes", s."collectionSettingsVersion"
-                   )
-                   SELECT * FROM "claimed""#,
-            )
-            .bind(probe_uuid)
-            .bind(now)
-            .bind(col_limit)
-            .bind(running_ids)
-            .bind(active_statuses())
-            .bind(self.is_billing_enabled)
-            .fetch_all(&self.pool)
-            .await?;
-
-            for row in rows {
-                let id: Uuid = row.try_get("_id")?;
-                let project_id: Uuid = row.try_get("projectId")?;
-                let address: Option<String> = row.try_get("address")?;
-                let name: Option<String> = row.try_get("name")?;
-                let interval_mins: i32 = row
-                    .try_get::<Option<i32>, _>("collectionIntervalInMinutes")?
-                    .filter(|&v| v > 0)
-                    .unwrap_or(5);
-                collections.push(json!({
-                    "id": id.to_string(),
-                    "storageArrayConnectionId": id.to_string(),
-                    "projectId": project_id.to_string(),
-                    "name": name,
-                    "connectionName": name.as_deref().unwrap_or(""),
-                    "address": address,
-                    "managementUrl": address,
-                    "storageSystem": row.try_get::<Option<String>, _>("storageSystem")?,
-                    "username": row.try_get::<Option<String>, _>("username")?,
-                    "password": self.reveal_opt(row.try_get("password")?),
-                    "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
-                    "collectionIntervalInMinutes": interval_mins,
-                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?.unwrap_or(0),
-                }));
-            }
-        }
-
-        let test_rows = sqlx::query(
-            r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt", t."password"
-                 FROM "StorageArrayConnectionTest" t
-                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
-                 WHERE t."probeId" = $1
-                   AND t."status" = 'Pending'
-                   AND t."deletedAt" IS NULL
-                   AND pr."deletedAt" IS NULL
-                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
-                            ELSE pr."projectId" = t."projectId" END
-                 ORDER BY t."createdAt" ASC
-                 LIMIT $2
-                 FOR NO KEY UPDATE OF t SKIP LOCKED
-               ),
-               "claimed" AS (
-                 UPDATE "StorageArrayConnectionTest" AS t
-                 SET "status" = 'Running',
-                     "claimedAt" = now(),
-                     "password" = NULL,
-                     "updatedAt" = now()
-                 FROM "pending"
-                 WHERE t."_id" = "pending"."_id"
-                 RETURNING t."_id", t."projectId", t."storageArrayConnectionId", t."address",
-                           t."storageSystem", t."username",
-                           t."trustedCertificateFingerprint"
-               )
-               SELECT "claimed".*, "pending"."password"
-               FROM "claimed"
-               INNER JOIN "pending" ON "pending"."_id" = "claimed"."_id"
-               ORDER BY "pending"."createdAt" ASC"#,
-        )
-        .bind(probe_uuid)
-        .bind(AGENTLESS_TEST_BATCH_SIZE)
-        .bind(self.is_billing_enabled)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut tests = Vec::with_capacity(test_rows.len());
-        for row in test_rows {
-            let id: Uuid = row.try_get("_id")?;
-            let project_id: Uuid = row.try_get("projectId")?;
-            let conn_id: Option<Uuid> = row.try_get("storageArrayConnectionId")?;
-            let address: Option<String> = row.try_get("address")?;
-            tests.push(json!({
-                "id": id.to_string(),
-                "storageArrayConnectionTestId": id.to_string(),
-                "projectId": project_id.to_string(),
-                "storageArrayConnectionId": conn_id.map(|u| u.to_string()),
-                "address": address,
-                "managementUrl": address,
-                "storageSystem": row.try_get::<Option<String>, _>("storageSystem")?,
-                "username": row.try_get::<Option<String>, _>("username")?,
-                "password": self.reveal_opt(row.try_get("password")?),
-                "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
-            }));
-        }
-
-        Ok((collections, tests))
-    }
-
-    /// Claims due `"OpenStackCloud"` collections + pending `"OpenStackCloudConnectionTest"` rows.
-    pub async fn claim_openstack_work(
-        &self,
-        probe_id: &str,
-        running_ids: &[Uuid],
-        now: DateTime<Utc>,
-    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
-        let Some(probe_uuid) = parse_uuid(probe_id) else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let col_limit =
-            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
-        let mut collections = Vec::new();
-        if col_limit > 0 {
-            let rows = sqlx::query(
-                r#"WITH "due" AS (
-                     SELECT o."_id",
-                            GREATEST(1, COALESCE(o."collectionIntervalInMinutes", 5)) AS "intervalMins"
-                     FROM "OpenStackCloud" o
-                     INNER JOIN "Project" p ON o."projectId" = p."_id"
-                     INNER JOIN "Probe" pr ON o."collectionProbeId" = pr."_id"
-                     WHERE o."collectionProbeId" = $1
-                       AND o."collectionMethod" = 'Probe'
-                       AND o."deletedAt" IS NULL
-                       AND (o."nextCollectionAt" <= $2 OR (o."nextCollectionAt" IS NULL AND o."collectionStatus" IS NULL))
-                       AND NOT (o."_id" = ANY($4::uuid[]))
-                       AND pr."deletedAt" IS NULL
-                       AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
-                                ELSE pr."projectId" = o."projectId" END
-                       AND p."deletedAt" IS NULL
-                       AND p."isBlocked" = false
-                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
-                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
-                     ORDER BY o."nextCollectionAt" ASC NULLS FIRST
-                     LIMIT $3
-                     FOR NO KEY UPDATE OF o SKIP LOCKED
-                   ),
-                   "claimed" AS (
-                     UPDATE "OpenStackCloud" AS o
-                     SET "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
-                         "updatedAt" = CURRENT_TIMESTAMP
-                     FROM "due"
-                     WHERE o."_id" = "due"."_id"
-                     RETURNING o."_id", o."projectId", o."name", o."authUrl",
-                               o."credentialKind", o."applicationCredentialId",
-                               o."keystoneUsername", o."credentialSecret",
-                               o."userDomainName", o."projectName", o."projectDomainName",
-                               o."endpointInterface", o."collectionRegions",
-                               o."collectionOptions", o."instanceMetricsOptions",
-                               o."trustedCertificateFingerprints",
-                               o."collectionIntervalInMinutes", o."collectionSettingsVersion"
-                   )
-                   SELECT * FROM "claimed""#,
-            )
-            .bind(probe_uuid)
-            .bind(now)
-            .bind(col_limit)
-            .bind(running_ids)
-            .bind(active_statuses())
-            .bind(self.is_billing_enabled)
-            .fetch_all(&self.pool)
-            .await?;
-
-            for row in rows {
-                let id: Uuid = row.try_get("_id")?;
-                let project_id: Uuid = row.try_get("projectId")?;
-                let name: Option<String> = row.try_get("name")?;
-                let credential_kind: Option<String> = row.try_get("credentialKind")?;
-                let app_cred_id: Option<String> = row.try_get("applicationCredentialId")?;
-                let keystone_username: Option<String> = row.try_get("keystoneUsername")?;
-                let credential_secret = self.reveal_opt(row.try_get("credentialSecret")?);
-                let user_domain_name: Option<String> = row.try_get("userDomainName")?;
-                let project_name: Option<String> = row.try_get("projectName")?;
-                let project_domain_name: Option<String> = row.try_get("projectDomainName")?;
-                let credential = build_openstack_credential(
-                    credential_kind.as_deref(),
-                    app_cred_id.as_deref(),
-                    keystone_username.as_deref(),
-                    credential_secret.as_deref(),
-                    user_domain_name.as_deref(),
-                    project_name.as_deref(),
-                    project_domain_name.as_deref(),
-                );
-                let endpoint_interface = row
-                    .try_get::<Option<String>, _>("endpointInterface")?
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "public".to_string());
-                let collection_regions: Option<Value> = row.try_get("collectionRegions")?;
-                let regions = collection_regions
-                    .clone()
-                    .filter(Value::is_array)
-                    .unwrap_or_else(|| json!([]));
-                let collection_options: Option<Value> = row.try_get("collectionOptions")?;
-                let instance_metrics_options: Option<Value> =
-                    row.try_get("instanceMetricsOptions")?;
-                let options = merge_openstack_job_options(
-                    collection_options.as_ref(),
-                    instance_metrics_options.as_ref(),
-                );
-                let fingerprints = row
-                    .try_get::<Option<Value>, _>("trustedCertificateFingerprints")?
-                    .filter(Value::is_array)
-                    .unwrap_or_else(|| json!([]));
-                let interval_mins = row
-                    .try_get::<Option<i32>, _>("collectionIntervalInMinutes")?
-                    .filter(|v| *v >= 1)
-                    .unwrap_or(5);
-                let settings_version = row
-                    .try_get::<Option<i32>, _>("collectionSettingsVersion")?
-                    .unwrap_or(0);
-                let mut item = json!({
-                    "id": id.to_string(),
-                    "openStackCloudId": id.to_string(),
-                    "projectId": project_id.to_string(),
-                    "name": name,
-                    "cloudName": name.as_deref().unwrap_or(""),
-                    "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
-                    "credentialKind": credential_kind,
-                    "applicationCredentialId": app_cred_id,
-                    "keystoneUsername": keystone_username,
-                    "credentialSecret": credential_secret,
-                    "userDomainName": user_domain_name,
-                    "projectName": project_name,
-                    "projectDomainName": project_domain_name,
-                    "endpointInterface": endpoint_interface,
-                    "collectionRegions": collection_regions,
-                    "regions": regions,
-                    "collectionOptions": collection_options,
-                    "trustedCertificateFingerprints": fingerprints,
-                    "collectionIntervalInMinutes": interval_mins,
-                    "settingsVersion": settings_version,
-                });
-                if let Some(cred) = credential {
-                    item["credential"] = cred;
-                }
-                if let Some(opts) = options {
-                    item["options"] = opts;
-                }
-                collections.push(item);
-            }
-        }
-
-        let test_rows = sqlx::query(
-            r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt", t."credentialSecret"
-                 FROM "OpenStackCloudConnectionTest" t
-                 INNER JOIN "Probe" pr ON t."probeId" = pr."_id"
-                 WHERE t."probeId" = $1
-                   AND t."status" = 'Pending'
-                   AND t."deletedAt" IS NULL
-                   AND pr."deletedAt" IS NULL
-                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $3
-                            ELSE pr."projectId" = t."projectId" END
-                 ORDER BY t."createdAt" ASC
-                 LIMIT $2
-                 FOR NO KEY UPDATE OF t SKIP LOCKED
-               ),
-               "claimed" AS (
-                 UPDATE "OpenStackCloudConnectionTest" AS t
-                 SET "status" = 'Running',
-                     "claimedAt" = now(),
-                     "credentialSecret" = NULL,
-                     "updatedAt" = now()
-                 FROM "pending"
-                 WHERE t."_id" = "pending"."_id"
-                 RETURNING t."_id", t."projectId", t."openStackCloudId", t."authUrl",
-                           t."credentialKind", t."applicationCredentialId",
-                           t."keystoneUsername",
-                           t."userDomainName", t."projectName", t."projectDomainName",
-                           t."endpointInterface", t."collectionRegions",
-                           t."trustedCertificateFingerprints"
-               )
-               SELECT "claimed".*, "pending"."credentialSecret"
-               FROM "claimed"
-               INNER JOIN "pending" ON "pending"."_id" = "claimed"."_id"
-               ORDER BY "pending"."createdAt" ASC"#,
-        )
-        .bind(probe_uuid)
-        .bind(OPENSTACK_TEST_BATCH_SIZE)
-        .bind(self.is_billing_enabled)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut tests = Vec::with_capacity(test_rows.len());
-        for row in test_rows {
-            let id: Uuid = row.try_get("_id")?;
-            let project_id: Uuid = row.try_get("projectId")?;
-            let cloud_id: Option<Uuid> = row.try_get("openStackCloudId")?;
-            let credential_kind: Option<String> = row.try_get("credentialKind")?;
-            let app_cred_id: Option<String> = row.try_get("applicationCredentialId")?;
-            let keystone_username: Option<String> = row.try_get("keystoneUsername")?;
-            let credential_secret = self.reveal_opt(row.try_get("credentialSecret")?);
-            let user_domain_name: Option<String> = row.try_get("userDomainName")?;
-            let project_name: Option<String> = row.try_get("projectName")?;
-            let project_domain_name: Option<String> = row.try_get("projectDomainName")?;
-            let credential = build_openstack_credential(
-                credential_kind.as_deref(),
-                app_cred_id.as_deref(),
-                keystone_username.as_deref(),
-                credential_secret.as_deref(),
-                user_domain_name.as_deref(),
-                project_name.as_deref(),
-                project_domain_name.as_deref(),
-            );
-            let endpoint_interface = row
-                .try_get::<Option<String>, _>("endpointInterface")?
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "public".to_string());
-            let collection_regions: Option<Value> = row.try_get("collectionRegions")?;
-            let regions = collection_regions
-                .clone()
-                .filter(Value::is_array)
-                .unwrap_or_else(|| json!([]));
-            let fingerprints = row
-                .try_get::<Option<Value>, _>("trustedCertificateFingerprints")?
-                .filter(Value::is_array)
-                .unwrap_or_else(|| json!([]));
-            let mut item = json!({
-                "id": id.to_string(),
-                "openStackCloudConnectionTestId": id.to_string(),
-                "openStackConnectionTestId": id.to_string(),
-                "projectId": project_id.to_string(),
-                "openStackCloudId": cloud_id.map(|u| u.to_string()),
-                "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
-                "credentialKind": credential_kind,
-                "applicationCredentialId": app_cred_id,
-                "keystoneUsername": keystone_username,
-                "credentialSecret": credential_secret,
-                "userDomainName": user_domain_name,
-                "projectName": project_name,
-                "projectDomainName": project_domain_name,
-                "endpointInterface": endpoint_interface,
-                "collectionRegions": collection_regions,
-                "regions": regions,
-                "trustedCertificateFingerprints": fingerprints,
-            });
-            if let Some(cred) = credential {
-                item["credential"] = cred;
-            }
-            tests.push(item);
-        }
-
-        Ok((collections, tests))
     }
 }
