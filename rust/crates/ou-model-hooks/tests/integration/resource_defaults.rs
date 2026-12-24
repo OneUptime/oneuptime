@@ -138,6 +138,8 @@ async fn resource_defaults_and_numeric_precision_round_trip() -> TestResult {
                                         "_type": "MonitorCriteriaInstance",
                                         "value": {
                                             "name": "Offline",
+                                            "filterCondition": "All",
+                                            "filters": [],
                                             "incidents": [{ "title": "Down" }]
                                         }
                                     }

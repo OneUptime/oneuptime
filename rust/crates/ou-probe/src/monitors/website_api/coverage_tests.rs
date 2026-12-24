@@ -60,63 +60,6 @@ fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// 1. JSON5 parser (all syntax features, escapes, numbers, errors)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn json5_parser_covers_all_syntax_escapes_numbers_and_errors() -> TestResult {
-    let doc = "\u{FEFF}// line comment\n/* block comment */\n{\n  unquoted_key: 'single\\x41\\u0042\\uD83D\\uDE00\\b\\f\\n\\r\\t\\v\\0\\\\\\\"\\'\\/\\z\\\ncont\\\r\n2',\n  $dollar: [ +42, -42, 0xFF, -0x10, .5, 5., 1e+3, 1E-2, true, false, null, ],\n  \"nested\": {},\n  'arr': [],\n}";
-    let parsed = parse_json5_to_value(doc).map_err(|e| format!("parse failed: {e}"))?;
-    assert_eq!(parsed["$dollar"][0], Value::Number(Number::from(42)));
-    assert_eq!(parsed["$dollar"][2], Value::Number(Number::from(255)));
-    assert_eq!(parsed["$dollar"][3], Value::Number(Number::from(-16)));
-    assert_eq!(parsed["$dollar"][8], Value::Bool(true));
-    assert_eq!(parsed["$dollar"][9], Value::Bool(false));
-    assert_eq!(parsed["$dollar"][10], Value::Null);
-    assert!(parsed["unquoted_key"]
-        .as_str()
-        .is_some_and(|s| s.contains("AB") && s.contains("cont2")));
-
-    // Large unsigned and huge negative hex
-    assert!(parse_json5_to_value("18446744073709551615").is_ok());
-    assert!(parse_json5_to_value("-0xFFFFFFFFFFFFFFFF").is_ok());
-
-    // Error paths
-    for bad in [
-        "/* unterminated",
-        "{a: 1} trailing",
-        "{1bad: 1}",
-        "{a 1}",
-        "{a: 1 b: 2}",
-        "[1 2]",
-        "'unterminated",
-        "'raw\nnewline'",
-        "'\\'",
-        "'\\x1'",
-        "'\\xZZ'",
-        "'\\uD83D\\u0041'",
-        "0x",
-        "0xFFFFFFFFFFFFFFFFF",
-        ".",
-        "1e",
-        "@",
-    ] {
-        assert!(
-            parse_json5_to_value(bad).is_err(),
-            "expected error for {bad}"
-        );
-    }
-    // Exceed MAX_JSON5_DEPTH
-    let deep = format!(
-        "{}{}",
-        "[".repeat(MAX_JSON5_DEPTH + 2),
-        "]".repeat(MAX_JSON5_DEPTH + 2)
-    );
-    assert!(parse_json5_to_value(&deep).is_err());
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
 // 2. Encrypted PEM keys (traditional AES-128/192/256 + PKCS#8 PBES2/PBKDF2)
 // ---------------------------------------------------------------------------
 

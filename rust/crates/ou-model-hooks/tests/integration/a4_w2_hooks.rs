@@ -1001,7 +1001,13 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
                     "_type": "MonitorSteps",
                     "value": {
                         "monitorStepsInstanceArray": [
-                            { "_type": "MonitorStep", "value": { "id": "keep-step" } }
+                            { "_type": "MonitorStep", "value": {
+                                "id": "keep-step",
+                                "monitorCriteria": {
+                                    "_type": "MonitorCriteria",
+                                    "value": { "monitorCriteriaInstanceArray": [] }
+                                }
+                            } }
                         ]
                     }
                 }

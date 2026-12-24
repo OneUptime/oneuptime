@@ -528,6 +528,8 @@ async fn a4_t2_09_monitor_lifecycle_and_team_member_hooks_honor_updated_ids() ->
                                         "_type": "MonitorCriteriaInstance",
                                         "value": {
                                             "id": "crit-1",
+                                            "filterCondition": "All",
+                                            "filters": [],
                                             "incidents": [{
                                                 "id": tpl_id,
                                                 "autoResolveIncident": true

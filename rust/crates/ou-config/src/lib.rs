@@ -7,6 +7,7 @@ pub mod datastores;
 pub mod escape;
 pub mod js;
 pub mod js_json;
+pub mod json5;
 pub mod limits;
 mod password_file;
 pub mod settings_list;
