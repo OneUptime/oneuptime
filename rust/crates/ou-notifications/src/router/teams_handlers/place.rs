@@ -9,6 +9,7 @@ use ou_markdown::MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES;
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::card_project::draw_for;
 use super::messages::TeamsMessage;
 use super::{extract_team_from_activity, teams_reply_token};
 use crate::chat_answers::{connect_prompt, ChatAnswer};
@@ -29,6 +30,8 @@ pub(super) struct TeamsPlace<'a> {
     pub(super) teams: &'a MicrosoftTeamsClient,
     pub(super) service_url: String,
     pub(super) token: String,
+    /// The project that what is shown is of, once it is known: the buttons carry it.
+    pub(super) project_id: Option<Uuid>,
 }
 
 impl<'a> TeamsPlace<'a> {
@@ -58,7 +61,17 @@ impl<'a> TeamsPlace<'a> {
             teams,
             service_url,
             token,
+            project_id: None,
         })
+    }
+
+    /// The card with its project on its buttons.
+    fn drawn(&self, card: &Value) -> Value {
+        let mut card = card.clone();
+        if let Some(project_id) = self.project_id {
+            draw_for(&mut card, project_id);
+        }
+        card
     }
 
     /// Posts a card. `summary` is what the list of chats says of it.
@@ -68,7 +81,7 @@ impl<'a> TeamsPlace<'a> {
                 &self.service_url,
                 self.message.conversation_id(),
                 &self.token,
-                card,
+                &self.drawn(card),
                 summary,
             )
             .await
@@ -199,12 +212,13 @@ impl<'a> TeamsPlace<'a> {
         let Some(card_id) = self.message.text_at("/replyToId") else {
             return false;
         };
+        let card = self.drawn(card);
         let replaced = self.teams.update_card(
             &self.service_url,
             self.message.conversation_id(),
             card_id,
             &self.token,
-            card,
+            &card,
             Some(summary),
         );
         replaced

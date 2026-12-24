@@ -17,6 +17,7 @@ pub mod chat_members;
 mod chat_on_call_now;
 mod chat_open_records;
 mod chat_pages;
+pub mod chat_project;
 mod chat_reader;
 pub mod chat_record_moves;
 mod chat_shared_names;

@@ -3,6 +3,7 @@
 
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_markdown::fit_text_to_length;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -19,7 +20,7 @@ use crate::router::workspace_common::{
     slack_client_for_state,
 };
 use crate::router::NotificationRouterState;
-use crate::slack::{escape_slack_text, BuiltSlackBlocks, SlackClient};
+use crate::slack::{escape_slack_text, BuiltSlackBlocks, SlackClient, SlackError};
 use crate::workspace_app_outcomes::SlackRequestWorkspace;
 use crate::workspace_bot_posts::{slack_blocks_of, PostBlock};
 
@@ -42,13 +43,15 @@ fn beside_the_message(blocks: &[Value], text: &str) -> Value {
 }
 
 /// Who pressed, wrote or sent something in Slack, and where.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SlackSender {
     pub(super) workspace: SlackRequestWorkspace,
     pub(super) slack_user_id: String,
     pub(super) channel_id: Option<String>,
     pub(super) channel_name: Option<String>,
     pub(super) thread_ts: Option<String>,
+    /// The direct messages with OneUptime they wrote in, which are no project's channel.
+    pub(super) direct_message_id: Option<String>,
     /// Whether they pressed on a message that only they see.
     pub(super) is_private: bool,
     /// The request's own address for answers. It reaches the channel whether or not OneUptime is
@@ -56,6 +59,8 @@ pub(super) struct SlackSender {
     pub(super) response_url: Option<String>,
     /// Opens a form, for three seconds.
     pub(super) trigger_id: Option<String>,
+    /// The window they pressed in: a form takes its place, and so does an answer.
+    pub(super) window_id: Option<String>,
     /// Whether there is no message to answer beside: on the Home tab, and in Slack's menu of
     /// shortcuts.
     pub(super) has_no_message: bool,
@@ -70,7 +75,9 @@ impl SlackSender {
             let text = payload.pointer(at)?.as_str()?;
             (!text.is_empty()).then(|| text.to_owned())
         };
-        let is_home = text("/view/type").as_deref() == Some("home");
+        let view_type = text("/view/type");
+        let is_home = view_type.as_deref() == Some("home");
+        let is_window = view_type.as_deref() == Some("modal");
         let metadata = text("/view/private_metadata").unwrap_or_default();
         let (_, origin) = FormOrigin::read(&metadata);
         Self {
@@ -81,9 +88,11 @@ impl SlackSender {
             thread_ts: text("/container/thread_ts")
                 .or_else(|| text("/message/thread_ts"))
                 .or(origin.thread_ts),
+            direct_message_id: None,
             is_private: payload.pointer("/container/is_ephemeral") == Some(&Value::Bool(true)),
             response_url: text("/response_url"),
             trigger_id: text("/trigger_id"),
+            window_id: text("/view/id").filter(|_| is_window),
             has_no_message: is_home || text("/type").as_deref() == Some("shortcut"),
             project_id: origin.project_id,
         }
@@ -186,26 +195,65 @@ impl SlackPlace {
                 Err(error) => tracing::debug!(%error, "Slack took no answer in the channel."),
             }
         }
-        if let Some(trigger_id) = sender.trigger_id.as_ref().filter(|_| sender.has_no_message) {
-            match self
-                .slack
-                .views_open(token, trigger_id, &self.window(blocks))
-                .await
-            {
-                Ok(_) => return true,
-                Err(error) => tracing::debug!(%error, "Slack opened no window for an answer."),
+        if sender.window_id.is_some() || sender.has_no_message {
+            match self.show_window(&self.window(blocks)).await {
+                Some(Ok(())) => return true,
+                Some(Err(error)) => {
+                    tracing::debug!(%error, "Slack showed no window for an answer.");
+                }
+                None => {}
             }
         }
         let built = BuiltSlackBlocks {
             blocks: blocks.to_vec(),
             blocks_without_images: blocks.to_vec(),
         };
+        let (to, thread_ts) = match &sender.direct_message_id {
+            Some(direct_message_id) => (direct_message_id, sender.thread_ts.as_deref()),
+            None => (&sender.slack_user_id, None),
+        };
         let sent = self
             .slack
-            .chat_post_message(token, &sender.slack_user_id, text, &built, None)
+            .chat_post_message(token, to, text, &built, thread_ts)
             .await;
         sent.inspect_err(|error| tracing::warn!(%error, "Could not answer somebody in Slack."))
             .is_ok()
+    }
+
+    /// Shows a window, in the place of the one they pressed in. None where Slack lets OneUptime
+    /// open none.
+    async fn show_window(&self, view: &Value) -> Option<Result<(), SlackError>> {
+        let (slack, token) = (&self.slack, self.bot_token.as_str());
+        let shown = match (&self.sender.window_id, &self.sender.trigger_id) {
+            (Some(window_id), _) => slack.views_update(token, window_id, view).await,
+            (None, Some(trigger_id)) => slack.views_open(token, trigger_id, view).await,
+            (None, None) => return None,
+        };
+        Some(shown.map(drop))
+    }
+
+    /// Puts an answer in the place of the message they pressed on, or of the window. They see it
+    /// or not: what they asked for goes on.
+    pub(super) async fn put_in_its_place(&self, answer: &ChatAnswer) {
+        let blocks = answer.slack_blocks().blocks;
+        let put = match (&self.sender.window_id, &self.sender.response_url) {
+            (None, Some(url)) => {
+                let payload = json!({
+                    "replace_original": true,
+                    "text": escape_slack_text(&answer.text),
+                    "blocks": blocks,
+                });
+                self.slack.post_response_url(url, &payload).await
+            }
+            (None, None) => return,
+            (Some(_), _) => match self.show_window(&self.window(&blocks)).await {
+                Some(shown) => shown,
+                None => return,
+            },
+        };
+        if let Err(error) = put {
+            tracing::debug!(%error, "Slack put no answer in the place of a message.");
+        }
     }
 
     fn window(&self, blocks: &[Value]) -> Value {
@@ -247,12 +295,8 @@ impl SlackPlace {
                 self.product_name
             ))
         };
-        let trigger_id = self.sender.trigger_id.as_deref().ok_or_else(too_late)?;
-        let opened = self
-            .slack
-            .views_open(&self.bot_token, trigger_id, view)
-            .await;
-        opened.map(drop).map_err(|error| {
+        let opened = self.show_window(view).await.ok_or_else(too_late)?;
+        opened.map_err(|error| {
             tracing::warn!(%error, "Slack did not open the form to {action}.");
             too_late()
         })
@@ -332,7 +376,7 @@ impl SlackPlace {
                 channel_id: sender.channel_id.clone(),
                 thread_ts: sender.thread_ts.clone(),
                 response_url: sender.response_url.clone(),
-                direct_message_channel_id: None,
+                direct_message_channel_id: sender.direct_message_id.clone(),
             }),
             teams: None,
         };
@@ -367,9 +411,11 @@ mod tests {
             channel_id: Some("C0OPS".to_owned()),
             channel_name: Some("ops".to_owned()),
             thread_ts: Some("1.2".to_owned()),
+            direct_message_id: None,
             is_private: true,
             response_url: Some("https://hooks.slack.com/actions/1".to_owned()),
             trigger_id: Some("the-trigger".to_owned()),
+            window_id: None,
             has_no_message: false,
             project_id: None,
         };
@@ -402,5 +448,14 @@ mod tests {
         let shortcut = SlackSender::of_press(&workspace, &shortcut);
         assert!(shortcut.has_no_message);
         assert_eq!(shortcut.project_id, None);
+        assert_eq!((home.window_id, shortcut.window_id), (None, None));
+
+        let in_a_window = json!({
+            "type": "block_actions",
+            "user": { "id": "U0ADA" },
+            "view": { "id": "V0ASKED", "type": "modal" },
+        });
+        let in_a_window = SlackSender::of_press(&workspace, &in_a_window);
+        assert_eq!(in_a_window.window_id.as_deref(), Some("V0ASKED"));
     }
 }
