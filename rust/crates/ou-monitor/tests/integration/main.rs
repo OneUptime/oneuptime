@@ -19,6 +19,7 @@ mod coverage_precision_push;
 mod coverage_snmp_and_probes;
 mod criteria;
 mod criteria_filter_values;
+mod data_under_maintenance;
 mod edge;
 mod evaluator;
 mod exceptions;
