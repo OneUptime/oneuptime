@@ -1487,7 +1487,7 @@ where
 fn spellings_in_a_url(value: &str) -> impl Iterator<Item = String> + '_ {
     ["http://h/", "http://h/?"]
         .into_iter()
-        .filter_map(|before| {
+        .filter_map(move |before| {
             let url = Url::parse(&format!("{before}{value}")).ok()?;
             url.as_str().strip_prefix(before).map(str::to_string)
         })
