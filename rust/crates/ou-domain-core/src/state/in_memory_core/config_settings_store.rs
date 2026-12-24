@@ -7,9 +7,15 @@ impl GlobalConfigStore for InMemoryCoreStore {
         Ok(self.inner.read().global_config.clone())
     }
 
-    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
-        self.inner.write().global_config = cfg;
-        Ok(())
+    async fn change_global_config(
+        &self,
+        change: &mut SettingsChange<'_>,
+    ) -> Result<GlobalConfigState, DomainError> {
+        let mut inner = self.inner.write();
+        let mut settings = inner.global_config.clone();
+        change(&mut settings)?;
+        inner.global_config = settings.clone();
+        Ok(settings)
     }
 
     async fn list_server_email_logs(
