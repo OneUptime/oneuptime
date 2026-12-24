@@ -20,6 +20,7 @@ use super::{in_the_background, AskError, PublicNoteAsks};
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_notifications::installation_brand;
 use ou_notifications::public_note_approval::{
     public_note_text_digest, PublicNoteApprovalValue, PublicNoteKind,
 };
@@ -249,7 +250,10 @@ impl<'a> News<'a> {
         // Somebody who came to decide it reads it as it is now first.
         let after_change = |waiting_for| {
             if is_press {
-                FeedMarkdown::as_markdown("Read it as it is now in OneUptime before you decide.")
+                FeedMarkdown::template(
+                    &["Read it as it is now in ", " before you decide."],
+                    &[MarkdownArg::Text(installation_brand().name())],
+                )
             } else {
                 waiting_for
             }
