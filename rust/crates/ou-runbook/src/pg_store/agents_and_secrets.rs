@@ -556,7 +556,7 @@ impl PgRunbookStore {
     }
 
     // ========================================================================
-    // ExternalMcpServer, TelemetryIngestionKey, RunbookSecret
+    // ExternalMcpServer, TelemetryIngestionKey, RunbookVariable
     // ========================================================================
 
     /// Whether `Project.enableAi` is on for `project_id` (Node's `AiCommandKillSwitch.isAiOff`,
@@ -870,45 +870,6 @@ impl PgRunbookStore {
             account_id: row.try_get("accountId")?,
             key_hash: Some(hash),
         }))
-    }
-
-    /// Loads ephemeral `"RunbookSecret"` values for `project_id` and `names` at claim time.
-    /// When `is_global_runner` is `true`, only secrets with `"isAvailableToGlobalRunners" = true`
-    /// are returned.
-    pub async fn load_project_secrets(
-        &self,
-        project_id: Uuid,
-        names: &[String],
-        is_global_runner: bool,
-    ) -> Result<HashMap<String, String>, PgRunbookStoreError> {
-        if names.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let rows = sqlx::query(
-            r#"
-            SELECT "name", "secretValue"
-            FROM "RunbookSecret"
-            WHERE "projectId" = $1
-              AND "name" = ANY($2)
-              AND "deletedAt" IS NULL
-              AND ($3 = false OR "isAvailableToGlobalRunners" = true)
-            "#,
-        )
-        .bind(project_id)
-        .bind(names)
-        .bind(is_global_runner)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut out = HashMap::with_capacity(rows.len());
-        for row in rows {
-            let name: String = row.try_get("name")?;
-            let val: Option<String> = row.try_get("secretValue")?;
-            if let Some(secret) = self.decrypt_secret_column(val) {
-                out.insert(name, secret);
-            }
-        }
-        Ok(out)
     }
 
     /// Reads the `runbookId` of `execution_id` when it belongs to `project_id`.
@@ -1317,22 +1278,7 @@ impl PgRunbookStore {
             return Ok(secrets);
         }
 
-        let mut references = crate::variables::get_runbook_job_variable_references(job);
-        for raw_name in &job.secret_variable_names {
-            let trimmed = raw_name.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            for scope in [RunbookVariableScope::Global, RunbookVariableScope::Local] {
-                let candidate = RunbookVariableReference {
-                    scope,
-                    name: trimmed.to_owned(),
-                };
-                if !references.contains(&candidate) {
-                    references.push(candidate);
-                }
-            }
-        }
+        let references = crate::variables::get_runbook_job_variable_references(job);
         if references.is_empty() {
             return Ok(Vec::new());
         }

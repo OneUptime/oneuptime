@@ -21,7 +21,6 @@ async fn held_bash_job(
     engine: &RunbookExecutionEngine,
     project_id: Uuid,
     runner: Uuid,
-    secret_names: &[&str],
 ) -> Result<Uuid, Box<dyn std::error::Error>> {
     let now = Utc::now();
     let runbook = Runbook {
@@ -35,11 +34,9 @@ async fn held_bash_job(
             id: "rotate".to_string(),
             name: "Rotate".to_string(),
             step_type: RunbookStepType::Bash.into(),
-            script: "rotate {{variables.DB_PASSWORD}} {{variables.PIN}} {{variables.KEY}}"
-                .to_string(),
+            script: "rotate the key".to_string(),
             payload: json!({}),
             runner_id: Some(runner),
-            secret_variable_names: secret_names.iter().map(|name| name.to_string()).collect(),
             claim_timeout_ms: None,
             timeout_in_ms: 0,
             continue_on_error: false,
@@ -69,10 +66,9 @@ async fn held_bash_job(
         )
         .await?;
     engine.run_execution(execution.id, now).await?;
-    let (job, _) = engine
+    let job = engine
         .claim_next_runner_job(
             runner,
-            false,
             false,
             &[RunnerJobOrigin::Runbook],
             &[RunbookStepType::Bash],
@@ -88,10 +84,10 @@ async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResul
     let project_id = Uuid::new_v4();
     let runner = Uuid::new_v4();
     let now = Utc::now();
-    engine.set_project_secret(project_id, "DB_PASSWORD", " hunter2 ");
-    engine.set_project_secret(project_id, "PIN", "123");
-    engine.set_project_secret(project_id, "KEY", KEY);
-    let job_id = held_bash_job(&engine, project_id, runner, &["DB_PASSWORD", "PIN", "KEY"]).await?;
+    let job_id = held_bash_job(&engine, project_id, runner).await?;
+    // As the claim route notes the secrets that it hands over with a job.
+    let handed = [" hunter2 ", "123", KEY].map(str::to_string);
+    engine.set_job_resolved_secrets(job_id, handed.into());
     let printed = "password=hunter2 pin=123 \
          line=MIIEvQIBADANBgkqhkiG9w0BAQEFAASC \
          token=eyJhbGciOiJSUzI1NiIsImtpZCI6Ik \
@@ -217,7 +213,7 @@ async fn the_server_stores_a_nul_a_runner_reports_as_u_fffd() -> TestResult {
     let (engine, _queue) = RunbookExecutionEngine::in_memory();
     let project_id = Uuid::new_v4();
     let runner = Uuid::new_v4();
-    let job_id = held_bash_job(&engine, project_id, runner, &[]).await?;
+    let job_id = held_bash_job(&engine, project_id, runner).await?;
     assert!(
         engine
             .submit_job_result(

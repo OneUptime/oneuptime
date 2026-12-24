@@ -312,8 +312,6 @@ pub struct RunnerJob {
     pub script: String,
     /// Structured step payload (argv, SSH command, MCP request, etc.).
     pub payload: Value,
-    /// Runbook variable references needed only at claim time for `Runbook` origin.
-    pub secret_variable_names: Vec<String>,
     /// Runbook inputs handed as data (`ONEUPTIME_INPUT_*` / `args.inputs`).
     pub inputs: Value,
     /// Trigger label handed as `ONEUPTIME_TRIGGER` / `args.trigger`.
@@ -350,7 +348,6 @@ impl fmt::Debug for RunnerJob {
             .field("step_id", &self.step_id)
             .field("step_type", &self.step_type)
             .field("status", &self.status)
-            .field("secret_variable_names", &self.secret_variable_names)
             .field("trigger", &self.trigger)
             .field("timeout_in_ms", &self.timeout_in_ms)
             .field("created_at", &self.created_at)
