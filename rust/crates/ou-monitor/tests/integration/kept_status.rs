@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::{InMemoryCoreStore, MonitorStore};
-use ou_monitor::evaluator::{Evaluation, PgMonitorEvaluator};
+use ou_monitor::evaluator::{Evaluation, PgMonitorEvaluator, LEFT_FOR_NEXT_CHECK};
 use ou_monitor::grouping::compute_series_fingerprint;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -122,7 +122,7 @@ struct Watched {
 impl Watched {
     async fn by(pool: &PgPool, watches: Watches, criteria: &[Value]) -> TestResult<Self> {
         let seeded = seed_project_fixture(pool).await?;
-        let cache = Arc::new(LocalCacheBackend::new(100));
+        let cache = Arc::new(LocalCacheBackend::new(100).with_a_copy_of(LEFT_FOR_NEXT_CHECK));
         let log = RecordingLogWriter::default();
         let (evaluator, store) = build_evaluator_and_store(pool, cache.clone())?;
         let evaluator = evaluator
@@ -542,6 +542,22 @@ async fn a_monitor_waits_for_no_other_series_than_those_its_status_is_from() -> 
                 "{watches:?} {found:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// A server that is killed leaves the next one what it has copied (#18722).
+#[tokio::test]
+async fn the_next_server_knows_the_series_that_a_status_is_from() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    for watches in [Watches::Disks, Watches::Hosts] {
+        let mut monitor = Watched::by(&pool, watches, &pair(watches)).await?;
+        monitor.finds(&[("/data", 96), ("/", 85)]).await?;
+        let next = LocalCacheBackend::new(100);
+        next.take_back(monitor.cache.changed());
+        monitor.evaluator = monitor.evaluator.with_cache(Arc::new(next));
+        monitor.finds(&[("/data", 89), ("/", 20)]).await?;
+        assert!(monitor.is_offline().await?, "{watches:?}");
     }
     Ok(())
 }
