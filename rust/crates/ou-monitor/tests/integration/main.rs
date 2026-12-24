@@ -40,6 +40,7 @@ mod probe_syslog_line_read_again;
 mod receiving_heartbeat;
 mod record_text;
 mod records;
+mod renamed_resources;
 mod security_events;
 mod series_records;
 mod silent_devices;

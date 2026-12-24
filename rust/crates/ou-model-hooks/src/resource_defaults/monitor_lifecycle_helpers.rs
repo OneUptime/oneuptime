@@ -48,7 +48,8 @@ const RESERVED_CUSTOM_LOCAL_PARTS: &[&str] = &[
     "webmaster",
 ];
 
-const MONITOR_TEMPLATE_RELATION_KEYS: &[&str] = &["monitorTemplateId", "monitorTemplate"];
+pub(super) const MONITOR_TEMPLATE_RELATION_KEYS: &[&str] =
+    &["monitorTemplateId", "monitorTemplate"];
 const NETWORK_DEVICE_KEYS: &[&str] = &["networkDeviceId", "networkDevice"];
 
 const PAUSE_FLAG_COLUMNS: &[&str] = &[
@@ -1079,7 +1080,7 @@ fn network_device_tie_source_of_write(data: &PgRow, is_root: bool) -> &'static s
     "Person"
 }
 
-fn is_written(data: &PgRow, keys: &[&str]) -> bool {
+pub(super) fn is_written(data: &PgRow, keys: &[&str]) -> bool {
     keys.iter().any(|key| data.contains_key(*key))
 }
 

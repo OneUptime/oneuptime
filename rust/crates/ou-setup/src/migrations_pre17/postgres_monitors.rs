@@ -19,6 +19,7 @@ use crate::migrations_17x::postgres_simple::{
 };
 use chrono::{DateTime, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_monitor_text::infrastructure::{InfrastructureType, INFRASTRUCTURE_TYPES, RESOURCE_ID};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -533,156 +534,40 @@ pub(super) async fn fill_synthetic_monitor_browsers_and_screen_sizes(
 // 11. BindInfrastructureMonitorSteps (#157)
 // ============================================================================
 
-struct InfraBindingSpec {
-    monitor_type: &'static str,
-    step_key: &'static str,
-    identifier_field: &'static str,
-    table: &'static str,
-    match_column: &'static str,
-}
-
-const INFRA_BINDING_SPECS: &[InfraBindingSpec] = &[
-    InfraBindingSpec {
-        monitor_type: "Host",
-        step_key: "hostMonitor",
-        identifier_field: "hostIdentifier",
-        table: "Host",
-        match_column: "hostIdentifier",
-    },
-    InfraBindingSpec {
-        monitor_type: "Docker",
-        step_key: "dockerMonitor",
-        identifier_field: "hostIdentifier",
-        table: "DockerHost",
-        match_column: "hostIdentifier",
-    },
-    InfraBindingSpec {
-        monitor_type: "Podman",
-        step_key: "podmanMonitor",
-        identifier_field: "hostIdentifier",
-        table: "PodmanHost",
-        match_column: "hostIdentifier",
-    },
-    InfraBindingSpec {
-        monitor_type: "Kubernetes",
-        step_key: "kubernetesMonitor",
-        identifier_field: "clusterIdentifier",
-        table: "KubernetesCluster",
-        match_column: "clusterIdentifier",
-    },
-    InfraBindingSpec {
-        monitor_type: "Docker Swarm",
-        step_key: "dockerSwarmMonitor",
-        identifier_field: "clusterIdentifier",
-        table: "DockerSwarmCluster",
-        match_column: "name",
-    },
-    InfraBindingSpec {
-        monitor_type: "Proxmox",
-        step_key: "proxmoxMonitor",
-        identifier_field: "clusterIdentifier",
-        table: "ProxmoxCluster",
-        match_column: "name",
-    },
-    InfraBindingSpec {
-        monitor_type: "OpenStack",
-        step_key: "openstackMonitor",
-        identifier_field: "cloudIdentifier",
-        table: "OpenStackCloud",
-        match_column: "name",
-    },
-    InfraBindingSpec {
-        monitor_type: "VMware",
-        step_key: "vmwareMonitor",
-        identifier_field: "vcenterIdentifier",
-        table: "VMwareVCenter",
-        match_column: "name",
-    },
-    InfraBindingSpec {
-        monitor_type: "XCP-ng",
-        step_key: "xcpNgMonitor",
-        identifier_field: "poolIdentifier",
-        table: "XcpNgPool",
-        match_column: "poolIdentifier",
-    },
-    InfraBindingSpec {
-        monitor_type: "Ceph",
-        step_key: "cephMonitor",
-        identifier_field: "clusterIdentifier",
-        table: "CephCluster",
-        match_column: "name",
-    },
-    InfraBindingSpec {
-        monitor_type: "Storage Array",
-        step_key: "storageArrayMonitor",
-        identifier_field: "arrayIdentifier",
-        table: "StorageArray",
-        match_column: "name",
-    },
-    InfraBindingSpec {
-        monitor_type: "IoT Device",
-        step_key: "iotMonitor",
-        identifier_field: "fleetIdentifier",
-        table: "IoTFleet",
-        match_column: "name",
-    },
-];
-
-async fn resolve_infra_resource_id(
+/// The resource of a project a step is tied to: the one its name names, whatever the case, else
+/// the one it is tied to already, which somebody renamed since. The name comes first, because a
+/// server without this step stored a moved monitor's new name beside the id of the old resource.
+async fn infrastructure_a_step_watches(
     pool: &PgPool,
-    spec: &InfraBindingSpec,
+    kind: &InfrastructureType,
     project_id: Uuid,
-    existing_resource_id: Option<&str>,
-    identifier: &str,
+    name: &str,
+    held: Option<Uuid>,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    if let Some(raw_id) = existing_resource_id {
-        if let Ok(resource_uuid) = Uuid::parse_str(raw_id) {
-            let by_id_sql = format!(
-                r#"SELECT "_id", "{}" FROM "{}"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-                spec.match_column, spec.table
-            );
-            if let Some(row) = sqlx::query(sqlx::AssertSqlSafe(by_id_sql.as_str()))
-                .bind(resource_uuid)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await?
-            {
-                let value: Option<String> = row.try_get(spec.match_column)?;
-                if value.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-                    return Ok(Some(row.try_get("_id")?));
-                }
-            }
-        }
-    }
-
-    let by_val_sql = format!(
-        r#"SELECT "_id", "{}" FROM "{}"
-           WHERE "projectId" = $1
-             AND LOWER("{}") = $2
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-        spec.match_column, spec.table, spec.match_column
+    let InfrastructureType {
+        table, name_column, ..
+    } = kind;
+    let sql = format!(
+        r#"SELECT "_id" FROM "{table}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND trim("{name_column}") <> ''
+             AND (lower("{name_column}") = lower($2) OR "_id" = $3)
+           ORDER BY lower("{name_column}") = lower($2) DESC, "_id" = $3 DESC, "createdAt" DESC
+           LIMIT 1"#
     );
-    if let Some(row) = sqlx::query(sqlx::AssertSqlSafe(by_val_sql.as_str()))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
-        .bind(identifier.to_lowercase())
+        .bind(name)
+        .bind(held)
         .fetch_optional(pool)
-        .await?
-    {
-        let value: Option<String> = row.try_get(spec.match_column)?;
-        if value.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-            return Ok(Some(row.try_get("_id")?));
-        }
-    }
-
-    Ok(None)
+        .await
 }
 
 /// `BindInfrastructureMonitorSteps`.
 pub(super) async fn bind_infrastructure_monitor_steps(pool: &PgPool) -> Result<(), String> {
-    let monitor_types: Vec<&str> = INFRA_BINDING_SPECS.iter().map(|s| s.monitor_type).collect();
+    let monitor_types: Vec<&str> = INFRASTRUCTURE_TYPES
+        .iter()
+        .map(|kind| kind.monitor_type)
+        .collect();
     let mut after_id: Option<Uuid> = None;
     let mut bound: u64 = 0;
 
@@ -717,10 +602,7 @@ pub(super) async fn bind_infrastructure_monitor_steps(pool: &PgPool) -> Result<(
             else {
                 continue;
             };
-            let Some(spec) = INFRA_BINDING_SPECS
-                .iter()
-                .find(|s| s.monitor_type == monitor_type)
-            else {
+            let Some(kind) = InfrastructureType::of(&monitor_type) else {
                 continue;
             };
 
@@ -740,47 +622,31 @@ pub(super) async fn bind_infrastructure_monitor_steps(pool: &PgPool) -> Result<(
                         .as_object_mut()
                         .and_then(|o| o.get_mut("value"))
                         .and_then(Value::as_object_mut)
-                        .and_then(|s| s.get_mut(spec.step_key))
+                        .and_then(|s| s.get_mut(kind.settings))
                         .and_then(Value::as_object_mut)
                     else {
                         continue;
                     };
-                    let Some(identifier) = config
-                        .get(spec.identifier_field)
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                    else {
-                        continue;
+                    let name = config.get(kind.name_field).and_then(Value::as_str);
+                    let name = name.map(str::trim).unwrap_or_default();
+                    let held = config.get(RESOURCE_ID).and_then(Value::as_str);
+                    let held_id = held.and_then(|id| Uuid::parse_str(id.trim()).ok());
+                    let watched = if name.is_empty() {
+                        // Every resource of the kind.
+                        Ok(None)
+                    } else {
+                        infrastructure_a_step_watches(pool, kind, project_id, name, held_id).await
                     };
-                    let existing_resource_id = config
-                        .get("resourceId")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-
-                    match resolve_infra_resource_id(
-                        pool,
-                        spec,
-                        project_id,
-                        existing_resource_id.as_deref(),
-                        &identifier,
-                    )
-                    .await
-                    {
-                        Ok(Some(matched_id)) => {
-                            let id_str = matched_id.to_string();
-                            if config.get("resourceId").and_then(Value::as_str)
-                                != Some(id_str.as_str())
-                            {
-                                config.insert("resourceId".to_string(), Value::String(id_str));
+                    match watched {
+                        Ok(Some(watched)) => {
+                            let watched = watched.to_string();
+                            if held != Some(watched.as_str()) {
+                                config.insert(RESOURCE_ID.to_string(), Value::String(watched));
                                 changed = true;
                             }
                         }
                         Ok(None) => {
-                            if config.remove("resourceId").is_some() {
+                            if config.remove(RESOURCE_ID).is_some() {
                                 changed = true;
                             }
                         }
@@ -788,7 +654,7 @@ pub(super) async fn bind_infrastructure_monitor_steps(pool: &PgPool) -> Result<(
                             lookup_failed = true;
                             tracing::error!(
                                 "BindInfrastructureMonitorSteps: lookup failed on {} for monitor {monitor_id}: {err}",
-                                spec.table
+                                kind.table
                             );
                             break;
                         }

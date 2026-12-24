@@ -36,6 +36,7 @@ ou-http-kit.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
+ou-monitor-text.workspace = true
 ou-runtime.workspace = true
 # Dates, numbers and string lengths as JavaScript reads and writes them.
 ou-sandbox.workspace = true

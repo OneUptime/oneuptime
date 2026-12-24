@@ -16,6 +16,8 @@ ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-markdown.workspace = true
+# What each infrastructure monitor's step watches, which the upgrade ties it to.
+ou-monitor-text.workspace = true
 ou-schema-ir.workspace = true
 ou-tz.workspace = true
 regex-automata.workspace = true

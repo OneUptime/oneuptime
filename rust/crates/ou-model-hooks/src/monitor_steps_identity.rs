@@ -23,7 +23,7 @@ fn normalize_name(name: Option<&str>) -> String {
     name.map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
-fn non_empty_str(val: Option<&Value>) -> Option<String> {
+pub(crate) fn non_empty_str(val: Option<&Value>) -> Option<String> {
     val.and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -142,6 +142,41 @@ fn unwrap_value_obj_mut(val: &mut Value) -> Option<&mut Map<String, Value>> {
     }
 }
 
+const STEPS: &str = "monitorStepsInstanceArray";
+const CRITERIA: &str = "monitorCriteriaInstanceArray";
+
+/// The steps in a monitor's steps, each with its settings.
+pub(crate) fn steps_in(steps: &Value) -> impl Iterator<Item = &Map<String, Value>> {
+    let steps = unwrap_value_obj(steps).and_then(|steps| steps.get(STEPS)?.as_array());
+    steps.into_iter().flatten().filter_map(unwrap_value_obj)
+}
+
+pub(crate) fn steps_in_mut(steps: &mut Value) -> impl Iterator<Item = &mut Map<String, Value>> {
+    let steps = unwrap_value_obj_mut(steps).and_then(|steps| steps.get_mut(STEPS)?.as_array_mut());
+    steps.into_iter().flatten().filter_map(unwrap_value_obj_mut)
+}
+
+fn criteria_of(step: &Map<String, Value>) -> Option<&Vec<Value>> {
+    let criteria = unwrap_value_obj(step.get("monitorCriteria")?)?;
+    criteria.get(CRITERIA)?.as_array()
+}
+
+fn criteria_of_mut(step: &mut Map<String, Value>) -> Option<&mut Vec<Value>> {
+    let criteria = unwrap_value_obj_mut(step.get_mut("monitorCriteria")?)?;
+    criteria.get_mut(CRITERIA)?.as_array_mut()
+}
+
+/// The criteria of every step in a monitor's steps.
+pub(crate) fn criteria_in(steps: &Value) -> impl Iterator<Item = &Map<String, Value>> {
+    let criteria = steps_in(steps).filter_map(criteria_of).flatten();
+    criteria.filter_map(unwrap_value_obj)
+}
+
+pub(crate) fn criteria_in_mut(steps: &mut Value) -> impl Iterator<Item = &mut Map<String, Value>> {
+    let criteria = steps_in_mut(steps).filter_map(criteria_of_mut).flatten();
+    criteria.filter_map(unwrap_value_obj_mut)
+}
+
 fn read_object_id(val: Option<&Value>) -> Option<String> {
     let v = val?;
     match v {
@@ -157,6 +192,12 @@ fn read_object_id(val: Option<&Value>) -> Option<String> {
             .map(str::to_string),
         _ => None,
     }
+}
+
+/// Whether steps name the monitor status of a check that meets no criteria.
+pub(crate) fn names_default_status(steps: &Value) -> bool {
+    unwrap_value_obj(steps)
+        .is_some_and(|steps| read_object_id(steps.get("defaultMonitorStatusId")).is_some())
 }
 
 fn assign_template_ids(incoming_templates: &mut [Value], stored_templates: &[Value]) {
