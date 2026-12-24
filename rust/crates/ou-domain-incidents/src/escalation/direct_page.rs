@@ -299,6 +299,8 @@ impl EscalationEngine {
             is_observer_page: request.is_observer_page,
             triggered_by_workflow_id: workflow_id,
             triggered_by_workflow_name: workflow_name,
+            triggered_by_user_id: None,
+            page_again_number: 0,
         };
         self.oncall_store.upsert_execution_log(run.clone()).await?;
 

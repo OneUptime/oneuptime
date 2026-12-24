@@ -37,6 +37,7 @@ use crate::policy_runs::in_flight::{
     level_in_flight, move_on_in_flight, read_started_feeds_pending, LevelInFlight, MoveOnInFlight,
     PageStart, ScheduledSend, StartedFeedPending,
 };
+use crate::policy_runs::page_endings::{ends_only_by_answer, RunOrigin};
 use crate::policy_runs::rounds::{work_on, Round};
 use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::state::{DomainClock, DomainError, NotificationDispatcher, OnCallStore, RunningClock};
@@ -592,9 +593,12 @@ async fn check_pending_run_record_state(
     let Some((kind, record_id)) = run.record else {
         return false;
     };
-    let ended_only_by_answer = run.page_again_number > 0
-        || run.is_observer_page
-        || (run.triggered_by_user_id.is_some() && run.triggered_by_workflow_id.is_none());
+    let ended_only_by_answer = ends_only_by_answer(RunOrigin {
+        page_again_number: run.page_again_number,
+        is_observer_page: run.is_observer_page,
+        is_started_by_person: run.triggered_by_user_id.is_some(),
+        is_started_by_workflow: run.triggered_by_workflow_id.is_some(),
+    });
     match read_record_lifecycle_state(deps.pool, run.project_id, kind, record_id).await {
         Ok(RecordLifecycleState::Deleted) => {
             let msg = if run.status == "Waiting" {
