@@ -18,8 +18,7 @@ use ou_db_ch::{
 };
 use ou_db_pg::{DatabaseRequestType, RbacEngine};
 use ou_schema_ir::find_pg_table;
-use ou_security::sigma::watchlists::split_values;
-use ou_security::watchlist::WATCHLIST_ENTITY_IP_ADDRESS;
+use ou_security::sigma::watchlists::{split_values, IP_ADDRESS};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -835,7 +834,7 @@ fn build_loaded_watchlist(
         }
     } else if let Some(values) = values {
         let entity_type = if is_ip_entity_type(entity_type) {
-            WATCHLIST_ENTITY_IP_ADDRESS
+            IP_ADDRESS
         } else {
             entity_type
         };
