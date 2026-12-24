@@ -138,8 +138,8 @@ struct ListedRows<'a> {
     state: &'a AnalyticsApiState,
     sig: SignalSpec,
     req: &'a ScopedSignalRequest,
-    /// The metric whose points they are, where one is named.
-    metric: Option<&'a str>,
+    /// The metric whose points they are, where one is named, by the name it is stored under.
+    metric: Option<String>,
 }
 
 impl<'a> ListedRows<'a> {
@@ -151,15 +151,16 @@ impl<'a> ListedRows<'a> {
             sig,
             req,
             metric: metric
-                .map(str::trim)
+                .map(stored_metric_name)
                 .filter(|name| is_of_metrics && !name.is_empty()),
         }
     }
 
     /// The metric, where it is a measurement of incidents, alerts or scheduled maintenance: these
     /// are kept in a table of their own, and each is written again while it changes.
-    fn measurement(&self) -> Option<&'a str> {
-        self.metric.filter(|name| is_mutable_metric_name(name))
+    fn measurement(&self) -> Option<&str> {
+        let metric = self.metric.as_deref();
+        metric.filter(|name| is_mutable_metric_name(name))
     }
 
     fn sorted_by(&self) -> SortedBy {
@@ -182,7 +183,7 @@ impl<'a> ListedRows<'a> {
         stmt.push_param(ChParamType::String, req.project_id.clone());
         append_window(stmt, sig.ts_col, window);
         stmt.push_sql(" AND retentionDate >= now()");
-        if let Some(metric) = self.metric {
+        if let Some(metric) = &self.metric {
             stmt.push_sql(" AND name = ");
             stmt.push_text_param(metric, ParamOptions::plain());
         }
@@ -295,7 +296,7 @@ async fn run_signal_attributes(
         stmt.push_sql(&format!(" ORDER BY attributeKey LIMIT {MAX_ATTRIBUTES}"));
         stmt
     };
-    let budget = match (rows.measurement(), rows.metric) {
+    let budget = match (rows.measurement(), &rows.metric) {
         (Some(_), _) => whole_list(),
         // Of all metrics, a small budget reaches only those that come first by name.
         (None, None) if sig.table == SIG_METRIC.table => list_budget(PROJECT_LIST),

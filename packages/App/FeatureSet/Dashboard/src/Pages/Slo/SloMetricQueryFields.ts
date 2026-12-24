@@ -9,6 +9,7 @@ import ObjectID from "Common/Types/ObjectID";
 import type { ListResult as AnalyticsListResult } from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import { JSONObject } from "Common/Types/JSON";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
+import getStoredMetricName from "Common/Utils/Metrics/StoredMetricName";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import {
   CustomElementProps,
@@ -385,7 +386,7 @@ export const readSloMetricType: (
     const result: { data: Array<MetricType> } =
       await modelApi.default.getList<MetricType>({
         modelType: MetricType,
-        query: { name: name } as never,
+        query: { name: getStoredMetricName(name) } as never,
         limit: 1,
         skip: 0,
         select: { name: true, unit: true },

@@ -127,6 +127,7 @@ import {
   splitSeriesNameIntoSegments,
 } from "../../Utils/MetricSeriesInvestigation";
 import MetricSeriesScope from "Common/Utils/Metrics/MetricSeriesScope";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import { PREVIOUS_PERIOD_SERIES_SUFFIX } from "Common/UI/Components/Charts/ChartLibrary/Utils/TooltipEntries";
 import InvestigationDrawer from "../Telemetry/LazyInvestigationDrawer";
 import ExplorerLink from "./Utils/ExplorerLink";
@@ -3196,10 +3197,9 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
           return;
         }
 
-        const metricType: MetricType | undefined = props.metricTypes.find(
-          (m: MetricType) => {
-            return m.name === queryConfig.metricQueryData.filterData.metricName;
-          },
+        const metricType: MetricType | undefined = findMetricType(
+          props.metricTypes,
+          queryConfig.metricQueryData.filterData.metricName?.toString(),
         );
 
         const member: PanelMember = {

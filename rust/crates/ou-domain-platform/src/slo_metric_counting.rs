@@ -39,6 +39,7 @@ use ou_db_ch::{
     METRIC_ROW_HAS_RECORDED_VALUE_SQL,
 };
 use ou_model_hooks::js;
+use ou_model_hooks::metric_name::stored_metric_name;
 use ou_schema_ir::find_ch_table;
 use serde_json::{Map, Value};
 
@@ -243,10 +244,7 @@ fn increases_statement(
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id.to_string());
     stmt.push_sql(" AND name = ");
-    stmt.push_param(
-        ChParamType::String,
-        js::trim(&config.metric_name).to_string(),
-    );
+    stmt.push_param(ChParamType::String, stored_metric_name(&config.metric_name));
     stmt.push_sql(" AND primaryEntityId IN ");
     stmt.push_param(ChParamType::ArrayString, to_array_text(service_ids));
     stmt.push_sql(" AND time >= ");
@@ -417,7 +415,7 @@ pub async fn newest_metric_point_type(
     metric_name: &str,
     (from, to): (DateTime<Utc>, DateTime<Utc>),
 ) -> Result<Option<String>, String> {
-    let metric_name = js::trim(metric_name);
+    let metric_name = stored_metric_name(metric_name);
     if service_ids.is_empty() || metric_name.is_empty() {
         return Ok(None);
     }
@@ -426,7 +424,7 @@ pub async fn newest_metric_point_type(
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id.to_string());
     stmt.push_sql(" AND name = ");
-    stmt.push_param(ChParamType::String, metric_name.to_string());
+    stmt.push_param(ChParamType::String, metric_name);
     stmt.push_sql(" AND primaryEntityId IN ");
     stmt.push_param(ChParamType::ArrayString, to_array_text(service_ids));
     stmt.push_sql(" AND time >= ");

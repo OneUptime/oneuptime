@@ -52,6 +52,7 @@ pub(super) use ou_db_ch::{
     StatementGenerator, TopKConfig, DISTRIBUTION_POINT_TYPES,
 };
 pub(super) use ou_db_pg::InteractionProps;
+pub(super) use ou_model_hooks::metric_name::stored_metric_name;
 pub(super) use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
 pub(super) use ou_wire::{copy_safe_json_value, ListData, DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 pub(super) use serde::Deserialize;

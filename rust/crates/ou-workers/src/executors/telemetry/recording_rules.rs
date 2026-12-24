@@ -15,6 +15,7 @@ use ou_db_ch::{
     TimeoutOverflowMode,
 };
 use ou_db_pg::relation_id;
+use ou_model_hooks::metric_name::stored_metric_name;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -936,14 +937,14 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                 let metric_name = src_obj
                     .get("metricName")
                     .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
+                    .map(stored_metric_name)
+                    .unwrap_or_default();
                 let agg_type = src_obj
                     .get("aggregationType")
                     .and_then(Value::as_str)
                     .unwrap_or("Sum");
                 let mut conditions = rule_window(project_id, "time", window_start, window_end);
-                conditions.push(bound_text("name = ", metric_name, ""));
+                conditions.push(bound_text("name = ", &metric_name, ""));
                 let value = src_obj
                     .get("filterAttributeValue")
                     .and_then(Value::as_str)

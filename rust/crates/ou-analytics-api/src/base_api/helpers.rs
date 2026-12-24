@@ -110,6 +110,43 @@ pub(super) fn reads_original_occurrences(
     }
 }
 
+/// A metric is read by the name its rows are stored under ([`stored_metric_name`]), whatever
+/// capitals the request writes it with. A search for a part of a name has no regard to them.
+pub(super) fn reads_metrics_as_stored(table: &ChTableDescriptor, query: &mut Map<String, Value>) {
+    const COMPARES: &[&str] = &[
+        "EqualTo",
+        "EqualToOrNull",
+        "NotEqual",
+        "NotEqualOrNull",
+        "Includes",
+        "IncludesNone",
+        "IncludesNoneOrNull",
+    ];
+    if table.table_name != "MetricItemV3" {
+        return;
+    }
+    let asked = match query.get_mut("name") {
+        Some(Value::Object(filter)) => {
+            let kind = filter.get("_type").and_then(Value::as_str);
+            if !kind.is_some_and(|kind| COMPARES.contains(&kind)) {
+                return;
+            }
+            filter.get_mut("value")
+        }
+        name => name,
+    };
+    let names = match asked {
+        Some(Value::Array(names)) => names.as_mut_slice(),
+        Some(name) => std::slice::from_mut(name),
+        None => return,
+    };
+    for name in names {
+        if let Value::String(name) = name {
+            *name = stored_metric_name(name);
+        }
+    }
+}
+
 /// Rows of `table` as `caller` may read them, held as the list route holds its reads (a
 /// service's `findBy` with the caller's props): the occurrences that repeat none, the query
 /// held to the caller's projects, resources and columns, then its post-authorization
@@ -637,6 +674,7 @@ pub(super) fn looks_for_exemplars(query: &Map<String, Value>) -> bool {
 ///   keyed `[HASHED:<16 hex>]` tokens on `LogItemV3`, `SpanItemV3`, and `ExceptionItemV3`.
 /// - `SecurityWatchlistQueryBinder`: authorizes and binds `OnWatchlist` / `NotOnWatchlist`
 ///   operators into server-bound `__BoundWatchlist` predicates on `SecurityEventItemV1`.
+/// - [`reads_metrics_as_stored`]: compares the names of metrics as they are stored.
 pub(crate) async fn bind_post_auth_read_query(
     state: &AnalyticsApiState,
     caller: &CallerContext,
@@ -683,6 +721,7 @@ pub(crate) async fn bind_post_auth_read_query(
     if table.table_name == "SecurityEventItemV1" {
         bind_security_watchlists(query, caller, state.pg_pool()).await?;
     }
+    reads_metrics_as_stored(table, query);
 
     Ok(())
 }
