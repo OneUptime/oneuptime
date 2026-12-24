@@ -11,7 +11,7 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
 /// The labels, in order, and the title of each incident that the check of a monitor opened.
-async fn opened(
+pub(super) async fn opened(
     project: &Project,
     monitor: Uuid,
     at: DateTime<Utc>,
