@@ -628,7 +628,7 @@ pub async fn start(pool: &PgPool, id: Uuid) -> Result<Start, sqlx::Error> {
         Marked::Marked(fix, changes) => {
             let count = changes.len();
             let pool = pool.clone();
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 check(&pool, &fix, &changes).await;
             });
             Ok(Start::Started { changes: count })
@@ -643,7 +643,7 @@ pub fn start_for_proposed_plan(pool: &PgPool, id: Uuid, plan: Option<&CommandPla
         return;
     }
     let pool = pool.clone();
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         match mark(&pool, id, Utc::now()).await {
             Ok(Marked::Marked(fix, changes)) => {
                 check(&pool, &fix, &changes).await;

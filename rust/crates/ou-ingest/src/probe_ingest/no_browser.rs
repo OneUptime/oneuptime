@@ -42,7 +42,7 @@ pub(super) fn follow_up_check_in(
         return;
     }
     let (state, probe_id) = (state.clone(), probe.id.clone());
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         match store
             .monitors_without_a_browser(&probe_id, &reason, now)
             .await
