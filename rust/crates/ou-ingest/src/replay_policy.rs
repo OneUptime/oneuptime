@@ -18,6 +18,9 @@ use ou_db_pg::Slug;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::rum_application::normalize_user_property_keys;
 use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
+use ou_model_hooks::rum_application::replay_settings::{
+    read_allowed_origins, read_capture_trigger, read_consent_mode, read_masking_mode, StoredTexts,
+};
 use ou_telemetry::ttl_cache::{CacheClock, TtlCache};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -92,6 +95,16 @@ pub struct SessionReplayPageRules {
     pub record_only: Vec<String>,
     /// Never these.
     pub never_record: Vec<String>,
+}
+
+impl SessionReplayPageRules {
+    /// The rules that record no page.
+    fn no_page() -> Self {
+        Self {
+            record_only: Vec::new(),
+            never_record: vec!["*".to_string()],
+        }
+    }
 }
 
 /// A rage click as the recorder detects it.
@@ -369,33 +382,37 @@ pub fn policy_of(project_id: &str, app: &RumApplicationRow) -> SessionReplayGate
     let view = &app.view;
     let column = |name: &str| view.get(name);
     let is_true = |name: &str| column(name) == Some(&Value::Bool(true));
-    let text_is = |name: &str, value: &str| column(name).and_then(Value::as_str) == Some(value);
+    let text = |name: &str| column(name).and_then(Value::as_str);
+    let mask_selectors = StoredTexts::read(column("sessionReplayMaskSelectors"));
+    let block_selectors = StoredTexts::read(column("sessionReplayBlockSelectors"));
     let frustration = normalize_frustration_settings(column("sessionReplayFrustrationSignals"));
     SessionReplayGatePolicy {
         project_id: project_id.to_string(),
         rum_application_id: app.id.clone(),
-        allowed_origins: read_string_array(column("sessionReplayAllowedOrigins")),
-        masking_mode: parse_masking_mode(column("sessionReplayMaskingMode")),
-        consent_mode: if text_is("sessionReplayConsentMode", "RequireExplicit") {
-            "RequireExplicit"
-        } else {
-            "NotRequired"
-        },
-        capture_trigger: if text_is("sessionReplayCaptureTrigger", "OnErrorOrFrustration") {
-            "OnErrorOrFrustration"
-        } else {
-            "Always"
-        },
+        allowed_origins: read_allowed_origins(column("sessionReplayAllowedOrigins")),
+        masking_mode: read_masking_mode(text("sessionReplayMaskingMode"), &mask_selectors),
+        consent_mode: read_consent_mode(text("sessionReplayConsentMode")),
+        capture_trigger: read_capture_trigger(text("sessionReplayCaptureTrigger")),
         sample_percentage: read_number(
             column("sessionReplaySamplePercentage"),
             DEFAULT_SESSION_REPLAY_SAMPLE_PERCENTAGE,
         ),
-        mask_selectors: read_string_array(column("sessionReplayMaskSelectors")),
-        block_selectors: read_string_array(column("sessionReplayBlockSelectors")),
-        page_rules: read_page_rules(
-            column("sessionReplayRecordOnlyPages"),
-            column("sessionReplayNeverRecordPages"),
-        ),
+        // What cannot be told may lie in an element that the page itself shows in full.
+        mask_selectors: if mask_selectors.is_whole {
+            mask_selectors.texts
+        } else {
+            vec!["*".to_string()]
+        },
+        block_selectors: block_selectors.texts,
+        // Any page may show what cannot be told to be left out.
+        page_rules: if block_selectors.is_whole {
+            read_page_rules(
+                column("sessionReplayRecordOnlyPages"),
+                column("sessionReplayNeverRecordPages"),
+            )
+        } else {
+            SessionReplayPageRules::no_page()
+        },
         readable_event_property_keys: normalize_user_property_keys(column(
             "sessionReplayReadableEventProperties",
         )),
@@ -407,10 +424,11 @@ pub fn policy_of(project_id: &str, app: &RumApplicationRow) -> SessionReplayGate
             DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS as f64,
         )),
         monthly_budget_in_gb: read_nullable_number(column("sessionReplayMonthlyBudgetInGB")),
-        ignore_error_patterns: read_string_array(column("sessionReplayIgnoreErrorPatterns")),
-        trace_propagation_origins: read_string_array(column(
+        ignore_error_patterns: StoredTexts::read(column("sessionReplayIgnoreErrorPatterns")).texts,
+        trace_propagation_origins: StoredTexts::read(column(
             "sessionReplayTracePropagationOrigins",
-        )),
+        ))
+        .texts,
         same_origin_trace_propagation: column("sessionReplaySameOriginTracePropagation")
             != Some(&Value::Bool(false)),
         lcp_budget_ms: read_number(column("sessionReplayLcpBudgetMs"), 0.0),
@@ -912,28 +930,6 @@ pub fn read_nullable_number(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-/// The trimmed, non-empty text of a list (`readStringArray`).
-pub fn read_string_array(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(trim_js)
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// `parseSessionReplayMaskingMode`: anything it does not know masks all text.
-pub fn parse_masking_mode(value: Option<&Value>) -> &'static str {
-    match value.and_then(Value::as_str) {
-        Some("MaskSensitiveInputsOnly") => "MaskSensitiveInputsOnly",
-        Some("MaskInputsOnly") => "MaskInputsOnly",
-        _ => "MaskAllText",
-    }
-}
-
 /// `getApplicationSessionReplayRetentionInDays`: the smallest allowed
 /// retention at least as long as asked for, at most the longest, and the
 /// default for none.
@@ -979,10 +975,7 @@ pub fn read_page_rules(
             record_only,
             never_record,
         },
-        _ => SessionReplayPageRules {
-            record_only: Vec::new(),
-            never_record: vec!["*".to_string()],
-        },
+        _ => SessionReplayPageRules::no_page(),
     }
 }
 

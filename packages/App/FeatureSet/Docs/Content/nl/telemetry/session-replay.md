@@ -387,7 +387,7 @@ Gemaskeerde waarden behouden hun lengte niet. Een gemaskeerd veld is een plaatsh
 
 Onder _Mask all text_ wordt tekst in een element met de klasse `oneuptime-unmask` opgenomen zoals hij er staat: gebruik haar voor de eigen interfacewoorden van uw pagina, zoals knoppen, koppen en menu's. Een `oneuptime-mask`-element of een van uw extra maskeerselectors daarbinnen maskeert de tekst opnieuw, formuliervelden blijven gemaskeerd en in de andere maskeermodi doet de klasse niets. Een pagina kan op het init-globaal ook om meer maskering vragen dan haar beleid geeft: `maskAllText: true` neemt op onder _Mask all text_, wat het beleid ook zegt, en `blockSelectors` vult de blokkeerselectors van het beleid aan. Geen van beide kan een opname meer laten zien.
 
-Je kunt ook **Extra maskeerselectors** en **Blokkeerselectors** toevoegen op de pagina **Herhalingsbeleid** van je applicatie, zonder je markup te wijzigen. Met de standaardmaskeringsmodus zijn ze het belangrijkste middel om inhoud te beschermen die je markup niet als gevoelig aanmerkt.
+Je kunt ook **Extra maskeerselectors** en **Blokkeerselectors** toevoegen op de pagina **Herhalingsbeleid** van je applicatie, zonder je markup te wijzigen. Met de standaardmaskeringsmodus zijn ze het belangrijkste middel om inhoud te beschermen die je markup niet als gevoelig aanmerkt. Een selector die geen geldige CSS is, wordt geweigerd wanneer je hem opslaat. Kan de browser van een bezoeker een selector niet lezen, zoals een oude browser bij nieuwere CSS, dan verbergt hij meer in plaats van minder: bij een maskeerselector maskeert hij alle tekst, en bij een blokkeerselector neemt hij geen pagina op.
 
 ### Pagina's buiten opnamen houden
 

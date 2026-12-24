@@ -3,7 +3,7 @@
 //! matches trimmed, an id on every signal. The recorders leave out what they cannot follow
 //! without a word; here it is refused in words that name the rule or the signal.
 
-use super::{page_paths, Checked};
+use super::{css_selector, page_paths, Checked};
 use crate::js;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -129,7 +129,7 @@ impl<'a> Part<'a> {
     }
 
     /// The elements whose clicks a rule never counts.
-    fn selectors(&self, field: &str, what: &str) -> Checked<Vec<&'a str>> {
+    fn selectors(&self, field: &str, what: &str) -> Checked<Vec<String>> {
         let no_list = || format!("{what} must be a list of CSS selectors.");
         let entries = match self.get(field) {
             None | Some(Value::Null) => return Ok(Vec::new()),
@@ -149,10 +149,10 @@ impl<'a> Part<'a> {
                     "{what}: a selector can be at most {MAX_SELECTOR_LENGTH} characters."
                 ));
             }
-            if !selector.is_empty() && !is_plausible_selector(selector) {
+            if !selector.is_empty() && !is_selector(selector) {
                 return Err(format!("{what}: \"{selector}\" is not a CSS selector."));
             }
-            selectors.push(selector);
+            selectors.push(selector.to_string());
         }
         Ok(super::each_once(selectors))
     }
@@ -343,7 +343,7 @@ fn click_problem(selector: &str) -> Option<String> {
         Some(format!(
             "A selector can be at most {MAX_MATCH_LENGTH} characters."
         ))
-    } else if !is_plausible_selector(selector) {
+    } else if !is_selector(selector) {
         Some(format!("\"{selector}\" is not a CSS selector."))
     } else {
         None
@@ -385,51 +385,9 @@ pub(super) fn has_control_character(text: &str) -> bool {
     text.chars().any(|c| c < ' ' || c == '\u{7f}')
 }
 
-/// Whether a text could be a CSS selector (`isPlausibleCssSelector`). The server has no page to
-/// ask, so this is what a parser would refuse first: brackets and quotes that do not close, a
-/// declaration, and a comma or a combinator at either end or next to another.
-fn is_plausible_selector(selector: &str) -> bool {
-    if selector.is_empty() || has_control_character(selector) {
-        return false;
-    }
-    let joins = |c: char| matches!(c, ',' | '>' | '+' | '~');
-    let mut closers: Vec<char> = Vec::new();
-    let mut quote: Option<char> = None;
-    let mut previous = ',';
-    let mut characters = selector.chars();
-    while let Some(c) = characters.next() {
-        if c == '\\' {
-            characters.next();
-            previous = 'a';
-            continue;
-        }
-        if quote.is_some() {
-            quote = quote.filter(|open| *open != c);
-            continue;
-        }
-        match c {
-            '\'' | '"' => {
-                quote = Some(c);
-                previous = 'a';
-                continue;
-            }
-            '{' | '}' | ';' => return false,
-            '[' => closers.push(']'),
-            '(' => closers.push(')'),
-            ']' | ')' => {
-                if closers.pop() != Some(c) {
-                    return false;
-                }
-            }
-            ' ' => continue,
-            _ => {}
-        }
-        if joins(c) && closers.is_empty() && joins(previous) {
-            return false;
-        }
-        previous = c;
-    }
-    quote.is_none() && closers.is_empty() && !joins(previous)
+/// Whether a browser can find elements by `selector`.
+fn is_selector(selector: &str) -> bool {
+    !has_control_character(selector) && css_selector::problem(selector).is_none()
 }
 
 /// Stored settings with the pages of their page signals put right, and as a save stores them
