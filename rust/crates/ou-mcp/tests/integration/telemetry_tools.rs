@@ -302,7 +302,7 @@ async fn a_caller_lists_and_counts_its_own_projects_telemetry_and_no_other() -> 
         ..ToolExecutionContext::default()
     };
     let read = backend
-        .execute_tool(&catalog, count_logs, &Map::new(), &signed_in)
+        .execute_tool(count_logs, &Map::new(), &signed_in)
         .await?;
     assert_eq!(read["count"], json!(3), "{read}");
     // A token the API does not know reads nothing.
@@ -311,7 +311,7 @@ async fn a_caller_lists_and_counts_its_own_projects_telemetry_and_no_other() -> 
         ..signed_in
     };
     let refused = backend
-        .execute_tool(&catalog, count_logs, &Map::new(), &stale)
+        .execute_tool(count_logs, &Map::new(), &stale)
         .await
         .err()
         .ok_or("a token the API does not know read telemetry")?;

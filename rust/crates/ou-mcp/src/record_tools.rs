@@ -9,7 +9,9 @@ mod fields;
 mod run;
 mod select;
 
+pub(crate) use fields::{column_access, relation_access, Access};
 pub(crate) use run::RecordRequest;
+pub(crate) use select::{is_large, naming_fields};
 
 use crate::catalog::{
     takes_owners_on_create, tool_name_form, McpOperation, McpToolAccess, McpToolDescriptor,

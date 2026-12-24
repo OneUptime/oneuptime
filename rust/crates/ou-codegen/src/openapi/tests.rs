@@ -1599,9 +1599,9 @@ fn openapi_helper_edge_cases_cover_fallbacks_and_relation_filters() -> TestResul
 
     let mut hidden = *sample_col;
     hidden.can_read_on_relation_query = true;
-    assert!(is_read_on_relation_query(base_table, &hidden));
+    assert!(is_read_through_a_relation(base_table, &hidden));
     hidden.hide_column_in_documentation = true;
-    assert!(!is_read_on_relation_query(base_table, &hidden));
+    assert!(!is_read_through_a_relation(base_table, &hidden));
 
     let mut common_col = *sample_col;
     common_col.column_type = Some("Port");
