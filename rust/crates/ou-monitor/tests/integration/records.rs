@@ -598,10 +598,12 @@ fn record_as_node_writes(kind: RecordKind, handed: &Handed) -> Value {
         "telemetryQuery",
         "rolledUpSeriesFingerprints",
     ];
-    // Nothing is written that Node does not write.
+    // Nothing else is written that Node does not write, but for the record's id: that is known
+    // before the record is written (#17754).
     for key in handed.data.keys() {
+        let key = key.as_str();
         assert!(
-            keys.contains(&key.as_str()) || EVIDENCE_KEYS.contains(&key.as_str()),
+            keys.contains(&key) || EVIDENCE_KEYS.contains(&key) || key == "_id",
             "{key}"
         );
     }

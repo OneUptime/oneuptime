@@ -18,6 +18,10 @@ pub(super) struct OpenOneInput<'a> {
     pub(super) criteria_id: Option<&'a str>,
     pub(super) template_id: Option<&'a str>,
     pub(super) about: &'a About<'a>,
+    /// The id it is written with.
+    pub(super) id: Uuid,
+    /// What opens it ([`RecordToOpen::source`]).
+    pub(super) source: String,
     pub(super) evidence: Option<&'a RecordEvidence<'a>>,
 }
 
@@ -29,6 +33,8 @@ struct ResolvingPass<'a> {
     resolved_state: Option<String>,
     /// The check that resolves them, of which each keeps a copy.
     check: Option<CheckToKeep<'a>>,
+    /// Those of them that wait to be written, by id.
+    waiting: HashMap<Uuid, WaitingRecord>,
     resolution: Resolution,
 }
 
@@ -65,6 +71,10 @@ pub struct MonitorRecords {
     incidents_disabled: bool,
     alerts_disabled: bool,
     run_feed: OnCallRunFeedRelay,
+    /// Where a record waits that cannot be written.
+    pub(super) waiting: Option<PgJobQueue>,
+    /// The message that is judged, when that comes once.
+    pub(super) message: Option<MessageKey>,
 }
 
 impl std::fmt::Debug for MonitorRecords {
@@ -135,6 +145,8 @@ impl MonitorRecords {
             incidents_disabled,
             alerts_disabled,
             run_feed: OnCallRunFeedRelay::default(),
+            waiting: None,
+            message: None,
         }
     }
 
@@ -168,7 +180,7 @@ impl MonitorRecords {
         Ok(self.service.create_with(table, create).await?.record)
     }
 
-    pub(super) fn is_disabled(&self, kind: RecordKind) -> bool {
+    pub(crate) fn is_disabled(&self, kind: RecordKind) -> bool {
         match kind {
             RecordKind::Incident => self.incidents_disabled,
             RecordKind::Alert => self.alerts_disabled,
@@ -237,6 +249,11 @@ impl MonitorRecords {
                 series.extend(record.rolled_up_fingerprints);
             }
         }
+        for waiting in self.waiting_records(monitor_id).await? {
+            let record = waiting.record.as_open();
+            series.extend(record.series_fingerprint);
+            series.extend(record.rolled_up_fingerprints);
+        }
         Ok(series)
     }
 
@@ -284,14 +301,24 @@ impl MonitorRecords {
         check: Option<CheckToKeep<'a>>,
     ) -> Result<(ResolvingPass<'a>, Vec<OpenRecord>), RecordsError> {
         let states = self.project_states(kind, resolving.project_id).await?;
-        let open = self
+        let mut open = self
             .open_records(kind, resolving.monitor_id, &states.unresolved)
             .await?;
+        // One that waits to be written is as good as open, unless it was written already.
+        let mut waiting = self.waiting_records(resolving.monitor_id).await?;
+        waiting.retain(|one| {
+            one.record.kind == kind && open.iter().all(|open| open.id != one.record.id)
+        });
+        open.extend(waiting.iter().map(|one| one.record.as_open()));
         let pass = ResolvingPass {
             kind,
             resolving,
             resolved_state: states.resolved,
             check,
+            waiting: waiting
+                .into_iter()
+                .map(|one| (one.record.id, one))
+                .collect(),
             resolution: Resolution::default(),
         };
         Ok((pass, open))
@@ -313,17 +340,21 @@ impl MonitorRecords {
                 return self.resolve_one(pass, &record, root_cause).await;
             }
             AfterRecoveries::StandsFor(left) if resolves => {
-                // OneUptime's own note of what the record stands for: nobody is told of it.
-                let name = pass.kind.table();
-                let table = find_table(name).ok_or(DbError::NotFound(name.to_string()))?;
-                let stands_for = ("rolledUpSeriesFingerprints".to_string(), json!(left));
-                self.service
-                    .update_columns_by_id_without_hooks(
-                        table,
-                        record.id,
-                        Map::from_iter([stands_for]),
-                    )
-                    .await?;
+                if let Some(waiting) = pass.waiting.get_mut(&record.id) {
+                    self.stand_for(waiting, &left).await?;
+                } else {
+                    // OneUptime's own note of what the record stands for: nobody is told of it.
+                    let name = pass.kind.table();
+                    let table = find_table(name).ok_or(DbError::NotFound(name.to_string()))?;
+                    let stands_for = ("rolledUpSeriesFingerprints".to_string(), json!(left));
+                    self.service
+                        .update_columns_by_id_without_hooks(
+                            table,
+                            record.id,
+                            Map::from_iter([stands_for]),
+                        )
+                        .await?;
+                }
                 record.rolled_up_fingerprints = left;
             }
             _ => {}
@@ -427,13 +458,17 @@ impl MonitorRecords {
         Ok(pass.resolution)
     }
 
-    /// `resolveOpen*`: the record moves to the project's resolved state.
+    /// `resolveOpen*`: the record moves to the project's resolved state. One that was never
+    /// written is taken back.
     async fn resolve_one(
         &self,
         pass: &mut ResolvingPass<'_>,
         record: &OpenRecord,
         root_cause: &str,
     ) -> Result<(), RecordsError> {
+        if let Some(waiting) = pass.waiting.get(&record.id) {
+            return self.take_back(waiting).await;
+        }
         let kind = pass.kind;
         let record_id = record.id;
         let resolving = pass.resolving;
@@ -634,15 +669,23 @@ impl MonitorRecords {
         for record in
             self.records_to_open(kind, criteria, open, suppression, &[series], own_records)
         {
-            let id = self
+            match self
                 .open_planned_record(kind, &opening, &record, evidence)
-                .await;
-            opened.extend(id);
+                .await
+            {
+                Ok(id) => opened.extend(id),
+                Err(error) => tracing::error!(
+                    "{} - Failed to create {}: {error}",
+                    opening.monitor_id,
+                    kind.noun()
+                ),
+            }
         }
         opened
     }
 
-    /// One template's record; `None` when Node skips it.
+    /// One template's record: its id, or `None` when Node skips it, or when it waits to be
+    /// written.
     pub(super) async fn open_one(
         &self,
         input: OpenOneInput<'_>,
@@ -654,11 +697,12 @@ impl MonitorRecords {
             criteria_id,
             template_id,
             about,
+            id,
+            source,
             evidence,
         } = input;
         let monitor_id = opening.monitor_id;
         let project_id = opening.project_id;
-        let noun = kind.noun();
         let exceptions = evidence.map_or(&[][..], |evidence| &evidence.exceptions);
         let Some(words) = words_of_record(kind, opening, template, about, exceptions) else {
             return Ok(None);
@@ -888,31 +932,18 @@ impl MonitorRecords {
             OnCallPageTiming::monitor_data_received_at(opening.check)
                 .or_else(ou_delivery_ledger::timing::current_monitor_data_received_at)
         };
-        let created = ou_delivery_ledger::timing::run_as_monitor_triggered(
+        data.insert("_id".to_string(), json!(id));
+        self.write_or_wait(NewRecord {
+            kind,
+            project_id,
+            monitor_id,
+            id,
+            source,
+            columns: data,
+            misc,
             received_at,
-            self.create(kind.table(), data, misc),
-        )
-        .await?;
-        let id = created
-            .get("_id")
-            .and_then(Value::as_str)
-            .and_then(|id| Uuid::parse_str(id).ok());
-        // One that starts acknowledged pages nobody.
-        if let Some(record_id) = id.filter(|_| data_alert.starts_in.is_none()) {
-            if let Err(err) = self
-                .schedule_on_call_policies_if_unstarted(kind, project_id, record_id)
-                .await
-            {
-                tracing::error!(
-                    monitor_id = %monitor_id,
-                    project_id = %project_id,
-                    record_id = %record_id,
-                    error = %err,
-                    "Failed scheduling on-call policies for monitor-created {noun}"
-                );
-            }
-        }
-        Ok(id)
+        })
+        .await
     }
 
     /// What a record is about besides its monitor: what its series' labels name

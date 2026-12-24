@@ -59,6 +59,7 @@ mod records;
 mod renamed_resources;
 mod resource_parts;
 mod security_events;
+mod sent_once;
 mod series_records;
 mod server_reports;
 mod silent_devices;
