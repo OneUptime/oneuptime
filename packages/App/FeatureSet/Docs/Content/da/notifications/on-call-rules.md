@@ -97,7 +97,7 @@ En alvorlighed, som dit projekt har arkiveret, kommer efter de andre, markeret m
 
 ## De regler, du starter med
 
-Hver metode, du bekræfter, får en regel på hvert kort på hver fane, sendt så snart du bliver tilkaldt. Din login-e-mail har dem fra den dag, du blev medlem, så et tilkald altid når dig. Bekræft et telefonnummer til sms, og hvert tilkald sender dig også en sms. Når dit projekt har en standardrækkefølge, følger en metode, du bekræfter, den i stedet: se [Standardrækkefølgen](#standardrækkefølgen).
+Hver metode, du bekræfter, får en regel på hvert kort på hver fane, sendt så snart du bliver tilkaldt. Din login-e-mail har dem fra den dag, du blev medlem, så et tilkald altid når dig. Bekræft et telefonnummer til sms, og hvert tilkald sender dig også en sms. En alvorlighed, du har slået fra med vilje, forbliver slået fra. Når dit projekt har en standardrækkefølge, følger en metode, du bekræfter, den i stedet: se [Standardrækkefølgen](#standardrækkefølgen).
 
 Det er en sikker start, og som regel for meget. Skær det ned til det, hver alvorlighed fortjener:
 
@@ -167,7 +167,7 @@ En alvorlighed, dit projekt tilføjer senere, får regler inden for få minutter
 Et tilkald, der alligevel ikke finder en regel, sendes til dine bekræftede metoder alligevel, og du får en e-mail om det; se [Når ingen regel passer](/docs/notifications/index#når-ingen-regel-passer).
 
 :::details Slå en alvorlighed fra med vilje
-API'et kan gemme en fravalgsregel, med `isOptOut` sat og uden metode: du bliver så slet ikke tilkaldt for den slags tilkald og den alvorlighed, og intet træder i stedet. Rækken viser **Slået lyd fra – notifikationer er slået fra for denne regel**, og at slette den slår tilkaldene til igen. En alvorlighed, der tilføjes senere, er også lydløs, når hver regel, du har på den fane, er et fravalg.
+API'et kan gemme en fravalgsregel, med `isOptOut` sat og uden metode: du bliver så slet ikke tilkaldt for den slags tilkald og den alvorlighed, og intet træder i stedet. Rækken viser **Slået lyd fra – notifikationer er slået fra for denne regel**, og at slette den slår tilkaldene til igen. Indtil du sletter den, får en metode, du bekræfter senere, ingen regel der. En alvorlighed, der tilføjes senere, er også lydløs, når hver regel, du har på den fane, er et fravalg.
 :::
 
 :::details Slå reserven fra for et helt projekt

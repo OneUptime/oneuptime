@@ -97,7 +97,7 @@ A severity your project has archived comes after the others, marked **Archived**
 
 ## The rules you start with
 
-Every method you verify gets a rule on every card of every tab, sent as soon as you are paged. Your sign-in email has them from the day you join, so a page always reaches you. Verify a phone number for SMS, and every page texts you too. When your project has a default ladder, a method you verify follows it instead: see [The default ladder](#the-default-ladder).
+Every method you verify gets a rule on every card of every tab, sent as soon as you are paged. Your sign-in email has them from the day you join, so a page always reaches you. Verify a phone number for SMS, and every page texts you too. A severity you turned off on purpose stays off. When your project has a default ladder, a method you verify follows it instead: see [The default ladder](#the-default-ladder).
 
 That is a safe start, and usually too much. Trim it to what each severity deserves:
 
@@ -167,7 +167,7 @@ A severity your project adds later gets rules within a few minutes, made from th
 A page that still finds no rule is sent to your verified methods anyway, and you are emailed about it; see [When no rule matches](/docs/notifications/index#when-no-rule-matches).
 
 :::details Turning a severity off on purpose
-The API can store an opt-out rule, with `isOptOut` set and no method: you are then not paged for that kind of page and severity at all, and nothing falls back. The row reads **Muted - notifications turned off for this rule**, and deleting it turns paging back on. A severity added later is muted too, when every rule you have on that tab is an opt-out.
+The API can store an opt-out rule, with `isOptOut` set and no method: you are then not paged for that kind of page and severity at all, and nothing falls back. The row reads **Muted - notifications turned off for this rule**, and deleting it turns paging back on. Until you delete it, a method you verify later gets no rule there. A severity added later is muted too, when every rule you have on that tab is an opt-out.
 :::
 
 :::details Turning the fallback off for a whole project
