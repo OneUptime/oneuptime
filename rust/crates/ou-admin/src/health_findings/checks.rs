@@ -109,7 +109,7 @@ impl PgInstallationHealthFindings {
             }
             Some(Ok(Err(err))) => checks.failed(VALKEY_HEALTH_CHECK, err),
             Some(Err(reason)) => checks.not_run(VALKEY_HEALTH_CHECK, reason),
-            None => checks.not_made(VALKEY_HEALTH_CHECK, "Valkey is not set up on this server"),
+            None => checks.leave_out(VALKEY_HEALTH_CHECK),
         }
     }
 
@@ -521,41 +521,53 @@ impl PgInstallationHealthFindings {
         )
     }
 
-    /// Valkey, which live updates and the caches read.
-    pub(super) async fn check_valkey(&self, checks: &mut Checks) -> ValkeyHealthStatus {
-        let Some(ref cache) = self.cache else {
-            checks.not_made("valkey", "Valkey is not set up on this server");
-            return ValkeyHealthStatus {
-                configured: false,
-                reachable: false,
-                latency_ms: None,
-                error: None,
+    /// The server's cache, which live updates and the locks use, and its Valkey: a server
+    /// without one keeps the cache itself, and nothing is asked of a Valkey there.
+    pub(super) async fn check_valkey(&self, checks: &mut Checks) -> CacheProbe {
+        let no_valkey = ValkeyHealthStatus {
+            configured: false,
+            reachable: false,
+            latency_ms: None,
+            error: None,
+        };
+        let Some(cache) = &self.cache else {
+            checks.leave_out("valkey");
+            return CacheProbe {
+                answers: false,
+                valkey: no_valkey,
             };
         };
 
         let start = Instant::now();
-        match ping(
+        let answer = ping(
             cache.get("ou-admin:health-ping"),
             DatastoreFailure::of_valkey,
         )
-        .await
-        {
-            Ok(_) => ValkeyHealthStatus {
-                configured: true,
-                reachable: true,
-                latency_ms: Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(0)),
-                error: None,
-            },
+        .await;
+        let latency_ms = Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(0));
+        let error = match answer {
+            Ok(_) if cache.as_valkey().is_none() => {
+                checks.leave_out("valkey");
+                return CacheProbe {
+                    answers: true,
+                    valkey: no_valkey,
+                };
+            }
+            Ok(_) => None,
             Err(err) => {
                 let admin_path = catalogue().admin_path("redis");
                 checks.push(err.finding(Datastore::Valkey, admin_path, self.install_kind));
-                ValkeyHealthStatus {
-                    configured: true,
-                    reachable: false,
-                    latency_ms: Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(0)),
-                    error: Some(err.to_string()),
-                }
+                Some(err.to_string())
             }
+        };
+        CacheProbe {
+            answers: error.is_none(),
+            valkey: ValkeyHealthStatus {
+                configured: true,
+                reachable: error.is_none(),
+                latency_ms,
+                error,
+            },
         }
     }
 

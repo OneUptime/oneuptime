@@ -453,11 +453,23 @@ fn answered_findings(answer: &Value, public_url: Option<&str>) -> Vec<Finding> {
         let queues_checked = array_of(answer, "checked")
             .iter()
             .any(|check| check.as_str() == Some("queue-workers"));
-        findings.push(Finding::ok("server-healthy", if queues_checked {
-            "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
+        let runs_without_valkey = answer.pointer("/valkey/configured") == Some(&Value::Bool(false));
+        let datastores = if runs_without_valkey {
+            "PostgreSQL and ClickHouse"
         } else {
-            "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up."
-        }));
+            "PostgreSQL, ClickHouse and Valkey"
+        };
+        let queues = if queues_checked {
+            ", the queues are moving"
+        } else {
+            ""
+        };
+        findings.push(Finding::ok(
+            "server-healthy",
+            format!(
+                "{datastores} answer, migrations are complete{queues} and the server is set up."
+            ),
+        ));
         if !queues_checked {
             findings.push(Finding::note("queue-workers-unchecked", "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check."));
         }

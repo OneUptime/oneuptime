@@ -4741,6 +4741,11 @@ export interface InstallationHealthAnswer {
    */
   selfHeartbeat?: InstallationHealthSelfHeartbeat | null | undefined;
   /*
+   * The server runs without Valkey (its answer's `valkey.configured` is
+   * false) and keeps its cache itself: no check of a Valkey is listed.
+   */
+  isWithoutValkey?: boolean | undefined;
+  /*
    * The scheduled doctor's last report from the host and from the cluster
    * (#12820), for the card's line above what each saw: when it came, how
    * often it is due, and whether reports stopped. Left out where no doctor
@@ -11033,6 +11038,9 @@ export default class InstallationHealthUtil {
         : {}),
       ...(HostChecksUtil.readLines(value["hostChecks"]).length > 0
         ? { hostChecks: HostChecksUtil.readLines(value["hostChecks"]) }
+        : {}),
+      ...(isObject(value["valkey"]) && value["valkey"]["configured"] === false
+        ? { isWithoutValkey: true }
         : {}),
       addressProof: readText(value["addressProof"], 200),
       checkedAt: readText(value["checkedAt"], 100) || "",
