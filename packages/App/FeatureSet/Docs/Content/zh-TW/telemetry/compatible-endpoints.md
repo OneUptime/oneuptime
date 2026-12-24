@@ -153,7 +153,7 @@ curl https://oneuptime.com/telemetry/services/collector/event \
 
 ### 事件會變成什麼
 
-- **一筆日誌**，以其 `time` 作為時間戳記。字串事件本身就是內文；物件事件的 `message`、`msg`、`log`、`line` 或 `text` 是內文，其他欄位是屬性。
+- **一筆日誌**，以其 `time` 作為時間戳記。字串事件本身就是內文；物件事件的 `message`、`msg`、`log`、`line` 或 `text` 是內文，其他欄位是屬性。容器輸出的 JSON 行由 Docker 驅動程式以物件形式放入 `line`，讀取方式相同：它自己的訊息是內文，`level` 是日誌的等級，其他欄位是 `line.order` 這樣的屬性。
 - **中繼資料會保留：** `host` 是主機，`source`、`sourcetype` 與 `index` 分別保存為 `com.splunk.source`、`com.splunk.sourcetype` 與 `com.splunk.index`。事件中缺少的部分，由查詢字串中的 `host`、`source`、`sourcetype` 與 `index` 補上。
 - **欄位都是屬性。** `service.name` 欄位指定服務，日誌的 `service` 欄位也一樣。
 - **指標事件**（`"event": "metric"`，帶有 `metric_name` 與 `_value`，或 `metric_name:<name>` 欄位）會儲存為指標，絕不會儲存為日誌。
