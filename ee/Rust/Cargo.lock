@@ -3475,6 +3475,7 @@ dependencies = [
 name = "ou-config"
 version = "18.8.0"
 dependencies = [
+ "indexmap",
  "serde",
  "serde_json",
  "thiserror",

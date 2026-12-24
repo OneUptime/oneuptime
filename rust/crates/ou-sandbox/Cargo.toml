@@ -9,6 +9,7 @@ description = "Bounded zero-unsafe JavaScript execution sandbox enforcing ADR-00
 workspace = true
 
 [dependencies]
+ou-config.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 bytes.workspace = true
@@ -38,8 +39,6 @@ uuid.workspace = true
 [dev-dependencies]
 axum.workspace = true
 flate2.workspace = true
-# What JavaScript takes for white space.
-ou-config.workspace = true
 # A test run again in a child process, NODE_EXTRA_CA_CERTS set.
 ou-http-kit = { workspace = true, features = ["testing"] }
 # HTTPS servers for the tests, with certificates made when they run.

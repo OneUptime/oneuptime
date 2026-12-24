@@ -3,6 +3,7 @@
 //! digits that read back as the number, an exact tie going to the even
 //! digit. Every expectation here is what Node prints.
 
+use ou_config::js_json::JsValue;
 use ou_sandbox::{SandboxOptions, SandboxRunner};
 use serde_json::json;
 
@@ -166,7 +167,7 @@ async fn math_random_has_the_digits_of_a_double() {
         .await;
     assert_eq!(result.script_error, None, "{result:?}");
     assert!(
-        result.return_value.as_u64().is_some_and(|long| long > 0),
+        matches!(result.return_value, JsValue::Number(long) if long > 0.0),
         "{result:?}"
     );
 }

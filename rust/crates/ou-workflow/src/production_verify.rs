@@ -595,7 +595,8 @@ impl Judgement {
                 "metrics": self.metrics,
                 "mode": mode,
                 "breaches": self.breaches,
-            }),
+            })
+            .into(),
             execute_port: port.to_string(),
             execute_port_reason: Some(self.summary),
             suspend_for_ms: None,
@@ -1265,7 +1266,7 @@ mod tests {
             run_verify_production_health(args, Some(&bad), &mut harness.context()).await?;
         assert_eq!(outcome.execute_port, "regressed");
         assert_eq!(outcome.return_values["verdict"], json!("Regressed"));
-        let breaches = outcome.return_values["breaches"].as_array().map(Vec::len);
+        let breaches = outcome.return_values["breaches"].as_array().map(<[_]>::len);
         assert_eq!(breaches, Some(3));
         Ok(())
     }

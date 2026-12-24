@@ -6,8 +6,8 @@
 //! JSON5 when that fails. There is no JSON5 reader here, so text only JSON5
 //! accepts (single quotes, trailing commas, comments) is not a list.
 
+use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
-use serde_json::{json, Map, Value};
 
 use crate::components::{
     ComponentRunOutcome, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS, MAX_MADE_MB,
@@ -16,15 +16,18 @@ use crate::js;
 
 /// `parseItemsList`: a list, JSON text holding one, or text with one item
 /// per line, or per comma. None when the value cannot be a list.
-fn parse_items_list(raw: Option<&Value>) -> Option<Vec<Value>> {
+fn parse_items_list(raw: Option<&JsValue>) -> Option<Vec<JsValue>> {
     let text = match raw {
-        None | Some(Value::Null) => return Some(Vec::new()),
-        Some(Value::Array(items)) => return Some(items.clone()),
-        Some(Value::String(text)) => js::js_trim(text),
+        None | Some(JsValue::Null) => return Some(Vec::new()),
+        Some(JsValue::Array(items)) => return Some(items.clone()),
+        Some(JsValue::String(text)) => js::js_trim(text),
         Some(_) => return None,
     };
     if text.starts_with('[') {
-        return serde_json::from_str::<Vec<Value>>(text).ok();
+        return match js_json::parse(text) {
+            Some(JsValue::Array(items)) => Some(items),
+            _ => None,
+        };
     }
     let pieces: Vec<&str> = if text.contains('\n') {
         text.split('\n').collect()
@@ -38,7 +41,7 @@ fn parse_items_list(raw: Option<&Value>) -> Option<Vec<Value>> {
             .into_iter()
             .map(js::js_trim)
             .filter(|piece| !piece.is_empty())
-            .map(|piece| Value::String(piece.to_string()))
+            .map(JsValue::from)
             .collect(),
     )
 }
@@ -61,7 +64,7 @@ fn array_index(segment: &str) -> Option<usize> {
 /// by index, and its `length` is how many items it holds. Members objects
 /// and lists inherit in JavaScript (`toString`, `map`, ...) are not data and
 /// read as missing.
-fn read_item_path(item: &Value, path: &str) -> Option<Value> {
+fn read_item_path(item: &JsValue, path: &str) -> Option<JsValue> {
     let path = js::js_trim(path);
     if path.is_empty() || path == "this" {
         return Some(item.clone());
@@ -73,12 +76,13 @@ fn read_item_path(item: &Value, path: &str) -> Option<Value> {
             return None;
         }
         current = match current {
-            Value::Object(map) => map.get(segment)?,
+            JsValue::Object(map) => map.get(segment)?,
             // A number has no fields, so a length ends the path.
-            Value::Array(items) if segment == "length" => {
-                return segments.peek().is_none().then(|| json!(items.len()));
+            JsValue::Array(items) if segment == "length" => {
+                let length = JsValue::Number(items.len() as f64);
+                return segments.peek().is_none().then_some(length);
             }
-            Value::Array(items) => items.get(array_index(segment)?)?,
+            JsValue::Array(items) => items.get(array_index(segment)?)?,
             _ => return None,
         };
     }
@@ -89,7 +93,7 @@ fn read_item_path(item: &Value, path: &str) -> Option<Value> {
 /// between them) becomes `@index`, the item (`this`) or a path into it.
 fn render_item_template(
     template: &str,
-    item: &Value,
+    item: &JsValue,
     index: usize,
     room: &TextRoom,
 ) -> Result<String, TextTooLong> {
@@ -122,9 +126,9 @@ fn render_item_template(
 
 /// `Number(max-items)`, floored into 1 to 1000; nothing, NaN or an infinity
 /// is the default of 100.
-fn max_items(raw: Option<&Value>) -> usize {
+fn max_items(raw: Option<&JsValue>) -> usize {
     let number = match raw {
-        None | Some(Value::Null) => return FOREACH_DEFAULT_MAX_ITEMS,
+        None | Some(JsValue::Null) => return FOREACH_DEFAULT_MAX_ITEMS,
         Some(value) => js::value_to_number(value),
     };
     if !number.is_finite() {
@@ -134,34 +138,41 @@ fn max_items(raw: Option<&Value>) -> usize {
 }
 
 /// `value?.toString()`.
-fn text_arg(args: &Map<String, Value>, key: &str) -> Option<String> {
+fn text_arg(args: &JsObject, key: &str) -> Option<String> {
     js::to_string_unless_null(args.get(key))
 }
 
 /// `value ? value.toString().trim() : ""`.
-fn trimmed_truthy_arg(args: &Map<String, Value>, key: &str) -> String {
+fn trimmed_truthy_arg(args: &JsObject, key: &str) -> String {
     js::js_trim(&js::truthy_to_string(args.get(key))).to_string()
 }
 
 fn failed(message: String) -> ComponentRunOutcome {
-    ComponentRunOutcome::ok(
-        "error",
-        json!({ "results": [], "joined": "", "count": 0, "first": null, "error": message }),
-    )
+    let mut values = returned(Vec::new(), String::new());
+    values.insert("error".to_string(), message.into());
+    ComponentRunOutcome::ok("error", values)
+}
+
+fn returned(results: Vec<JsValue>, joined: String) -> JsObject {
+    let count = JsValue::Number(results.len() as f64);
+    let first = results.first().cloned().unwrap_or_default();
+    JsObject::from([
+        ("results", JsValue::Array(results)),
+        ("joined", joined.into()),
+        ("count", count),
+        ("first", first),
+    ])
 }
 
 /// Runs the For Each step.
-pub(crate) fn run_for_each(
-    args: &Map<String, Value>,
-    logs: &mut Vec<String>,
-) -> ComponentRunOutcome {
+pub(crate) fn run_for_each(args: &JsObject, logs: &mut Vec<String>) -> ComponentRunOutcome {
     for_each(args, logs, &TextRoom::of_megabytes(MAX_MADE_MB))
         .unwrap_or_else(|too_long| failed(format!("The results come to {too_long}.")))
 }
 
 /// The step, with `room` for the text of its results.
 fn for_each(
-    args: &Map<String, Value>,
+    args: &JsObject,
     logs: &mut Vec<String>,
     room: &TextRoom,
 ) -> Result<ComponentRunOutcome, TextTooLong> {
@@ -184,14 +195,14 @@ fn for_each(
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| "map-template".to_string());
 
-    let results: Vec<Value> = match operation.as_str() {
+    let results: Vec<JsValue> = match operation.as_str() {
         "map-template" => {
             let template = text_arg(args, "template").unwrap_or_else(|| "{{this}}".to_string());
             items
                 .iter()
                 .enumerate()
                 .map(|(index, item)| {
-                    render_item_template(&template, item, index, room).map(Value::String)
+                    render_item_template(&template, item, index, room).map(JsValue::String)
                 })
                 .collect::<Result<_, _>>()?
         }
@@ -233,11 +244,7 @@ fn for_each(
     } else {
         "success"
     };
-    let first = results.first().cloned().unwrap_or(Value::Null);
-    Ok(ComponentRunOutcome::ok(
-        port,
-        json!({ "count": results.len(), "first": first, "joined": joined, "results": results }),
-    ))
+    Ok(ComponentRunOutcome::ok(port, returned(results, joined)))
 }
 
 #[cfg(test)]
@@ -246,13 +253,14 @@ mod tests {
     //! same arguments.
 
     use super::*;
+    use serde_json::{json, Map, Value};
 
     /// The port taken, the values returned and the log.
     fn run(args: Value) -> (String, Value, Vec<String>) {
         let mut logs = Vec::new();
-        let args = args.as_object().cloned().unwrap_or_default();
-        let outcome = run_for_each(&args, &mut logs);
-        (outcome.execute_port, outcome.return_values, logs)
+        let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
+        let outcome = run_for_each(&args.into(), &mut logs);
+        (outcome.execute_port, outcome.return_values.into(), logs)
     }
 
     fn results(args: Value) -> Value {
@@ -327,9 +335,9 @@ mod tests {
         }
         let (_, _, logs) = run(json!({ "items": [1, 2, 3, 4, 5], "max-items": 2.7 }));
         assert_eq!(logs, ["For Each truncated input list from 5 to 2 items."]);
-        assert_eq!(max_items(Some(&json!(5000))), FOREACH_HARD_MAX_ITEMS);
+        assert_eq!(max_items(Some(&json!(5000).into())), FOREACH_HARD_MAX_ITEMS);
         assert_eq!(
-            max_items(Some(&json!("Infinity"))),
+            max_items(Some(&"Infinity".into())),
             FOREACH_DEFAULT_MAX_ITEMS
         );
     }
@@ -417,7 +425,7 @@ mod tests {
             )
         };
         assert_eq!(filter(json!("s"), json!("open")), json!([{ "s": "open" }]));
-        assert_eq!(filter(json!(" s "), json!(5)), json!([{ "s": 5.0 }]));
+        assert_eq!(filter(json!(" s "), json!(5)), json!([{ "s": 5 }]));
         assert_eq!(filter(json!("s"), Value::Null), json!([{}, { "s": null }]));
         assert_eq!(filter(Value::Null, json!({ "a": 1 })), json!([]));
         let whole =
@@ -433,7 +441,7 @@ mod tests {
         let numbers: Vec<usize> = (0..200).collect();
         let too_long = |args: Value| {
             let args = args.as_object().cloned().unwrap_or_default();
-            for_each(&args, &mut Vec::new(), &TextRoom::of_megabytes(1)).is_err()
+            for_each(&args.into(), &mut Vec::new(), &TextRoom::of_megabytes(1)).is_err()
         };
         // Many items in a long template, a long item many times over, and a long delimiter.
         assert!(too_long(json!({ "items": numbers, "template": long })));

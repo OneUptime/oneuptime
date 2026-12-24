@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_base_api::{AuthResolver, ProjectPlan, SubscriptionPlan};
+use ou_config::js_json;
 use ou_db_pg::{
     find_table, DbError, FindBy, InteractionProps, PgRow, PgService, PlanType, UpdateBy,
 };
@@ -472,7 +473,9 @@ impl PgWorkflowStore {
     fn new_log_row(log: &WorkflowLogRecord) -> Result<PgRow, WorkflowError> {
         // Null for a test of one step, and for a run started with more than its row keeps
         // (`kept_trigger_values`): neither can be run again.
-        let kept = log.trigger_values.as_object().and_then(run_again_values);
+        let kept = Some(&log.trigger_values)
+            .filter(|values| values.as_object().is_some())
+            .and_then(run_again_values);
         let (run_as, role_name) = match &log.run_as {
             WorkflowRunAs::Default => ("Default", None),
             WorkflowRunAs::ProjectOwner => ("ProjectOwner", None),
@@ -1446,8 +1449,8 @@ fn log_record(row: &PgRow) -> WorkflowLogRecord {
     let trigger_values = row
         .get("triggerValues")
         .and_then(Value::as_str)
-        .and_then(|kept| serde_json::from_str(kept).ok())
-        .unwrap_or(Value::Null);
+        .and_then(js_json::parse)
+        .unwrap_or_default();
     let run_as = match row.get("runAs").and_then(Value::as_str) {
         Some("ProjectOwner") => WorkflowRunAs::ProjectOwner,
         Some("CustomRole") => WorkflowRunAs::CustomRole {

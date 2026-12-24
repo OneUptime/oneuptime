@@ -126,7 +126,7 @@ pub(crate) fn chain_of(nodes: Vec<Value>) -> Value {
         .windows(2)
         .map(|pair| {
             let port = match pair[0]["data"]["metadataId"].as_str() {
-                Some("api-get" | "javascript") => "success",
+                Some("api-get" | "javascript" | "json-to-text") => "success",
                 _ => "out",
             };
             json!({ "source": pair[0]["id"], "sourceHandle": port, "target": pair[1]["id"] })

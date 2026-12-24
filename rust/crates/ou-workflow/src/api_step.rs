@@ -30,8 +30,6 @@
 //! - A text in a list the answer holds is split into characters, where Node
 //!   splits it into UTF-16 code units, so a character outside the Basic
 //!   Multilingual Plane stays whole.
-//! - Keys are in sorted order (see the `js` module), so of two headers whose
-//!   names differ only in case, the one sorted last is the one sent.
 //! - Node gives a request no time limit of its own; here each attempt has
 //!   what is left of the workflow's time.
 
@@ -41,6 +39,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
@@ -48,7 +47,6 @@ use ou_http_kit::{
     StepCertificateCheck, StepFailure, StepRequest, TlsOptions,
 };
 use ou_runtime::job_places::WaitsOutside;
-use serde_json::{json, Map, Value};
 use url::{form_urlencoded, Url};
 
 use crate::components::{
@@ -94,7 +92,7 @@ const NOT_SENDABLE: &str =
 /// Runs one of the six API steps.
 pub(crate) async fn run_api_step(
     component_id: &str,
-    args: &Map<String, Value>,
+    args: &JsObject,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let started = Instant::now();
@@ -102,7 +100,7 @@ pub(crate) async fn run_api_step(
     let mut url = args.get("url").cloned();
     if by_id {
         match place_id(args.get("url"), args.get("id")) {
-            Ok(placed) => url = Some(Value::String(placed)),
+            Ok(placed) => url = Some(JsValue::String(placed)),
             Err(error) => return Ok(id_not_placed(error, ctx.logs)),
         }
     }
@@ -124,9 +122,9 @@ fn method_of(component_id: &str) -> Method {
 }
 
 /// `buildApiGetByIdUrl`: the ID, checked, in place of every `{id}` in the URL.
-fn place_id(url: Option<&Value>, id: Option<&Value>) -> Result<String, &'static str> {
+fn place_id(url: Option<&JsValue>, id: Option<&JsValue>) -> Result<String, &'static str> {
     let url = match url {
-        Some(Value::String(text)) => js::js_trim(text),
+        Some(JsValue::String(text)) => js::js_trim(text),
         _ => "",
     };
     if url.is_empty() {
@@ -136,8 +134,8 @@ fn place_id(url: Option<&Value>, id: Option<&Value>) -> Result<String, &'static 
         return Err("URL has no {id} for the ID to go in, so nothing was read. Put {id} where the ID belongs, such as https://example.com/items/{id}.");
     }
     let id = match id {
-        Some(Value::String(text)) => js::js_trim(text).to_string(),
-        Some(number @ Value::Number(_)) => js::number_to_string(js::value_to_number(number)),
+        Some(JsValue::String(text)) => js::js_trim(text).to_string(),
+        Some(JsValue::Number(number)) => js::number_to_string(*number),
         _ => String::new(),
     };
     if id.is_empty() {
@@ -159,7 +157,7 @@ fn place_id(url: Option<&Value>, id: Option<&Value>) -> Result<String, &'static 
 /// error port with the reason.
 fn id_not_placed(error: &str, logs: &mut Vec<String>) -> ComponentRunOutcome {
     logs.push(error.to_string());
-    let mut outcome = ComponentRunOutcome::ok("error", json!({ "error": error }));
+    let mut outcome = ComponentRunOutcome::ok("error", JsObject::from([("error", error.into())]));
     outcome.execute_port_reason = Some(error.to_string());
     outcome
 }
@@ -250,8 +248,8 @@ fn ca_certificate_pem_refusal(pem: &str) -> Option<&'static str> {
 async fn prepare(
     method: Method,
     by_id: bool,
-    args: &Map<String, Value>,
-    url: Option<&Value>,
+    args: &JsObject,
+    url: Option<&JsValue>,
     ctx: &ComponentRunContext<'_>,
 ) -> Result<ApiRequest, String> {
     // Get By ID has no body: its step sends none.
@@ -262,7 +260,7 @@ async fn prepare(
     };
     let headers = read_headers(args.get("request-headers"))?;
     let url = match url {
-        Some(Value::String(text)) if !text.is_empty() => check_url(text)?,
+        Some(JsValue::String(text)) if !text.is_empty() => check_url(text)?,
         Some(other) if js::is_truthy(other) => return Err("URL is not type of string".into()),
         _ => return Err("URL not found".into()),
     };
@@ -277,12 +275,12 @@ async fn prepare(
         .map_err(|err| err.to_string())?;
     // Strictly boolean `true` enables self-signed bypass (`getHttpStepCertificateSettings`).
     let allow_self_signed_certificates =
-        args.get(ALLOW_SELF_SIGNED_CERTIFICATES_ARG) == Some(&Value::Bool(true));
+        args.get(ALLOW_SELF_SIGNED_CERTIFICATES_ARG) == Some(&JsValue::Bool(true));
     let ca_certificate = if allow_self_signed_certificates {
         None
     } else {
         args.get(CA_CERTIFICATE_ARG)
-            .and_then(Value::as_str)
+            .and_then(JsValue::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
@@ -306,32 +304,30 @@ async fn prepare(
 
 /// `JSONFunctions.parse` of an argument that is text with something in it;
 /// any other value as it is.
-fn read_json_text(value: Option<&Value>) -> Result<Option<Value>, String> {
+fn read_json_text(value: Option<&JsValue>) -> Result<Option<JsValue>, String> {
     match value {
-        Some(Value::String(text)) if !text.is_empty() => serde_json::from_str(text)
-            .map(Some)
-            .map_err(|err| err.to_string()),
+        Some(JsValue::String(text)) if !text.is_empty() => js::json_parse(text).map(Some),
         other => Ok(other.cloned()),
     }
 }
 
 /// The step's headers as `sanitizeArgs` flattens them: an object, each value
 /// as text (an object or list as JSON), a null value left out.
-fn read_headers(value: Option<&Value>) -> Result<Vec<(String, String)>, String> {
+fn read_headers(value: Option<&JsValue>) -> Result<Vec<(String, String)>, String> {
     match read_json_text(value)? {
-        Some(Value::Object(headers)) => Ok(headers
+        Some(JsValue::Object(headers)) => Ok(headers
             .iter()
             .filter(|(_, value)| !value.is_null())
-            .map(|(name, value)| (name.clone(), header_text(value)))
+            .map(|(name, value)| (name, header_text(value)))
             .collect()),
         Some(other) if js::is_truthy(&other) => Err(HEADERS_NOT_AN_OBJECT.to_string()),
         _ => Ok(Vec::new()),
     }
 }
 
-fn header_text(value: &Value) -> String {
+fn header_text(value: &JsValue) -> String {
     match value {
-        Value::Object(_) | Value::Array(_) => js::json_stringify(value),
+        JsValue::Object(_) | JsValue::Array(_) => js::json_stringify(value),
         other => js::value_to_string(other),
     }
 }
@@ -371,7 +367,7 @@ fn scheme_of(text: &str) -> Option<&str> {
 /// name that is not one - in the order Node finds them.
 fn build_message(
     url: &Url,
-    body: Option<&Value>,
+    body: Option<&JsValue>,
     step_headers: &[(String, String)],
 ) -> Result<(HeaderMap, Option<Bytes>), String> {
     let merged = merge_headers(step_headers);
@@ -446,7 +442,7 @@ fn header_value<'a>(merged: &'a [(String, String)], name: &str) -> &'a str {
 /// axios's `transformRequest` for the request's content type.
 fn encode_body(
     url: &Url,
-    body: &Value,
+    body: &JsValue,
     step_headers: &[(String, String)],
     merged: &[(String, String)],
 ) -> Result<String, String> {
@@ -459,12 +455,12 @@ fn encode_body(
     let content_type = header_value(merged, "content-type");
     let is_json = content_type.contains("application/json");
     match body {
-        Value::Object(_) | Value::Array(_) if content_type.contains(FORM_CONTENT_TYPE) => {
+        JsValue::Object(_) | JsValue::Array(_) if content_type.contains(FORM_CONTENT_TYPE) => {
             Ok(url_encoded_form(body))
         }
-        Value::Object(_) | Value::Array(_) => Ok(js::json_stringify(body)),
-        Value::String(text) if is_json => Ok(stringify_safely(text)),
-        Value::String(text) => Ok(text.clone()),
+        JsValue::Object(_) | JsValue::Array(_) => Ok(js::json_stringify(body)),
+        JsValue::String(text) if is_json => Ok(stringify_safely(text)),
+        JsValue::String(text) => Ok(text.clone()),
         _ if is_json => Ok(js::json_stringify(body)),
         _ => Err(request_failed(url, NOT_SENDABLE)),
     }
@@ -473,21 +469,21 @@ fn encode_body(
 /// axios's `stringifySafely`: text that is JSON as it is, trimmed; other
 /// text as a JSON string.
 fn stringify_safely(text: &str) -> String {
-    match serde_json::from_str::<Value>(text) {
-        Ok(_) => js::js_trim(text).to_string(),
-        Err(_) => js::json_stringify(&Value::String(text.to_string())),
+    match js_json::parse(text) {
+        Some(_) => js::js_trim(text).to_string(),
+        None => js_json::stringify(&text.into()),
     }
 }
 
 /// `new URLSearchParams(body).toString()`: an object's values as text, a
 /// list of `[name, value]` pairs, or anything else read as a query string.
-fn search_params(body: &Value) -> Result<String, String> {
+fn search_params(body: &JsValue) -> Result<String, String> {
     let pairs: Vec<(String, String)> = match body {
-        Value::Object(fields) => fields
+        JsValue::Object(fields) => fields
             .iter()
-            .map(|(name, value)| (name.clone(), js::value_to_string(value)))
+            .map(|(name, value)| (name, js::value_to_string(value)))
             .collect(),
-        Value::Array(items) => items
+        JsValue::Array(items) => items
             .iter()
             .map(query_pair)
             .collect::<Option<_>>()
@@ -503,8 +499,8 @@ fn search_params(body: &Value) -> Result<String, String> {
     Ok(serialize_form(pairs))
 }
 
-fn query_pair(item: &Value) -> Option<(String, String)> {
-    match item.as_array().map(Vec::as_slice) {
+fn query_pair(item: &JsValue) -> Option<(String, String)> {
+    match item.as_array() {
         Some([name, value]) => Some((js::value_to_string(name), js::value_to_string(value))),
         _ => None,
     }
@@ -521,7 +517,7 @@ fn serialize_form(pairs: Vec<(String, String)>) -> String {
 /// axios's `toURLEncodedForm`: a nested key in brackets after its parent's,
 /// the items of a flat list each under `key[]`, a key ending `{}` holding
 /// its value as JSON, nulls left out.
-fn url_encoded_form(body: &Value) -> String {
+fn url_encoded_form(body: &JsValue) -> String {
     let mut pairs = Vec::new();
     add_form_fields(body, &[], &mut pairs);
     serialize_form(pairs)
@@ -529,7 +525,7 @@ fn url_encoded_form(body: &Value) -> String {
 
 /// `toFormData`'s `build`: each field of an object or list that is not null,
 /// visited; the visitor says whether to go into it.
-fn add_form_fields(value: &Value, path: &[String], pairs: &mut Vec<(String, String)>) {
+fn add_form_fields(value: &JsValue, path: &[String], pairs: &mut Vec<(String, String)>) {
     for (key, item) in fields_of(value) {
         if item.is_null() {
             continue;
@@ -543,39 +539,36 @@ fn add_form_fields(value: &Value, path: &[String], pairs: &mut Vec<(String, Stri
 }
 
 /// An object's fields, or a list's items keyed by their index.
-fn fields_of(value: &Value) -> Vec<(String, &Value)> {
+fn fields_of(value: &JsValue) -> Vec<(String, &JsValue)> {
     match value {
-        Value::Array(items) => items
+        JsValue::Array(items) => items
             .iter()
             .enumerate()
             .map(|(index, item)| (index.to_string(), item))
             .collect(),
         other => other
             .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(key, item)| (key.clone(), item))
-            .collect(),
+            .map(|fields| fields.iter().collect())
+            .unwrap_or_default(),
     }
 }
 
 /// axios's `defaultVisitor`: adds what a field adds, and says whether to go
 /// into it.
 fn add_form_field(
-    value: &Value,
+    value: &JsValue,
     key: &str,
     path: &[String],
     pairs: &mut Vec<(String, String)>,
 ) -> bool {
-    let is_container = value.is_object() || value.is_array();
+    let is_container = value.is_object_like();
     if path.is_empty() && is_container {
         if key.ends_with("{}") {
             pairs.push((key.to_string(), js::json_stringify(value)));
             return false;
         }
         let items = value.as_array();
-        let is_flat = items
-            .is_some_and(|items| !items.iter().any(|item| item.is_object() || item.is_array()));
+        let is_flat = items.is_some_and(|items| !items.iter().any(JsValue::is_object_like));
         if let Some(items) = items.filter(|_| is_flat || key.ends_with("[]")) {
             let name = format!("{}[]", key.strip_suffix("[]").unwrap_or(key));
             pairs.extend(
@@ -644,7 +637,7 @@ struct RetrySettings {
     initial_delay_ms: u64,
 }
 
-fn read_retry_settings(args: &Map<String, Value>) -> RetrySettings {
+fn read_retry_settings(args: &JsObject) -> RetrySettings {
     let retries = retry_setting(args.get("retry-count")).unwrap_or(0.0);
     let max_retries = if retries.is_finite() {
         retries.floor().clamp(0.0, MAX_RETRY_COUNT) as u32
@@ -664,10 +657,10 @@ fn read_retry_settings(args: &Map<String, Value>) -> RetrySettings {
 }
 
 /// A retry setting as Node reads one: a number, or text that is not blank.
-fn retry_setting(value: Option<&Value>) -> Option<f64> {
+fn retry_setting(value: Option<&JsValue>) -> Option<f64> {
     match value {
-        Some(number @ Value::Number(_)) => Some(js::value_to_number(number)),
-        Some(Value::String(text)) if !js::js_trim(text).is_empty() => {
+        Some(JsValue::Number(number)) => Some(*number),
+        Some(JsValue::String(text)) if !js::js_trim(text).is_empty() => {
             Some(js::string_to_number(text))
         }
         _ => None,
@@ -809,28 +802,28 @@ fn request_failed(url: &Url, why: &str) -> String {
 fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
     let answer = match sent {
         Ok(answer) => answer,
-        Err(error) => return ComponentRunOutcome::ok("error", json!({ "error": error })),
+        Err(error) => {
+            return ComponentRunOutcome::ok("error", JsObject::from([("error", error.into())]))
+        }
     };
     let status = answer.status.as_u16();
     let Ok(body) = read_answer(&answer.body) else {
         let error = format!(
             "The values of the answer take more than {ANSWER_VALUES_MB}\u{a0}MB of memory, so it was not read."
         );
-        return ComponentRunOutcome::ok("error", json!({ "error": error }));
+        return ComponentRunOutcome::ok("error", JsObject::from([("error", error.into())]));
     };
-    let headers: Map<String, Value> = header_texts(&answer.headers)
-        .map(|(name, value)| (name, Value::String(value)))
-        .collect();
+    let returned = |body: JsValue, error: JsValue| {
+        let headers = header_texts(&answer.headers).map(|(name, value)| (name, value.into()));
+        JsObject::from([
+            ("response-status", JsValue::Number(status.into())),
+            ("response-body", body),
+            ("response-headers", headers.collect::<JsObject>().into()),
+            ("error", error),
+        ])
+    };
     if answer.status.is_success() {
-        return ComponentRunOutcome::ok(
-            "success",
-            json!({
-                "response-status": status,
-                "response-body": body,
-                "response-headers": headers,
-                "error": null,
-            }),
-        );
+        return ComponentRunOutcome::ok("success", returned(body, JsValue::Null));
     }
     let said = refusal_message(&body);
     let error = if said.is_empty() {
@@ -838,15 +831,7 @@ fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
     } else {
         said
     };
-    ComponentRunOutcome::ok(
-        "error",
-        json!({
-            "response-status": status,
-            "response-body": body,
-            "response-headers": headers,
-            "error": error,
-        }),
-    )
+    ComponentRunOutcome::ok("error", returned(body, error.into()))
 }
 
 /// The answer's body as `HTTPResponse` reads it. axios reads the text, a
@@ -856,93 +841,93 @@ fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
 ///
 /// # Errors
 /// When its values take more memory than a step may give them.
-pub(crate) fn read_answer(bytes: &[u8]) -> Result<Value, TextTooLong> {
+pub(crate) fn read_answer(bytes: &[u8]) -> Result<JsValue, TextTooLong> {
     let room = TextRoom::of_megabytes(ANSWER_VALUES_MB);
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     room.take_value_of(text)?;
-    let parsed = if text.is_empty() {
-        None
-    } else {
-        serde_json::from_str::<Value>(text).ok()
-    };
-    let list = |items: &[Value]| {
+    let list = |items: &[JsValue]| {
         let items = items.iter().map(|item| deserialize_item(item, &room));
-        items.collect::<Result<_, _>>().map(Value::Array)
+        items.collect::<Result<_, _>>().map(JsValue::Array)
     };
-    match parsed.unwrap_or_else(|| Value::String(text.to_string())) {
-        Value::String(text) => Ok(json!({ "data": text })),
-        Value::Array(items) => list(&items),
-        Value::Object(object) => match list_items(&object) {
+    match js_json::parse(text).unwrap_or_else(|| text.into()) {
+        text @ JsValue::String(_) => Ok(JsObject::from([("data", text)]).into()),
+        JsValue::Array(items) => list(&items),
+        JsValue::Object(object) => match list_items(&object) {
             Some(items) => list(items),
-            None => Ok(Value::Object(deserialize_object(&object, false))),
+            None => Ok(deserialize_object(&object, false).into()),
         },
-        _ => Ok(json!({})),
+        _ => Ok(JsObject::new().into()),
     }
 }
 
 /// The items of a page of a list (`isListEnvelope`): a list under `data`,
 /// with `count`, `skip` and `limit` beside it.
-fn list_items(object: &Map<String, Value>) -> Option<&Vec<Value>> {
+fn list_items(object: &JsObject) -> Option<&[JsValue]> {
     let items = object.get("data")?.as_array()?;
     ["count", "skip", "limit"]
         .iter()
-        .all(|key| object.contains_key(*key))
+        .all(|key| object.contains_key(key))
         .then_some(items)
 }
 
 /// `deserializeArray`'s item: `deserializeObject` of whatever it is - a
 /// text or a list by its indexes, a number, true, false or null as `{}`.
-fn deserialize_item(item: &Value, room: &TextRoom) -> Result<Value, TextTooLong> {
-    Ok(Value::Object(match item {
-        Value::Object(object) => deserialize_object(object, false),
-        Value::String(text) => {
+fn deserialize_item(item: &JsValue, room: &TextRoom) -> Result<JsValue, TextTooLong> {
+    let fields: JsObject = match item {
+        JsValue::Object(object) => deserialize_object(object, false),
+        JsValue::String(text) => {
             room.take(text.len().saturating_mul(CHARACTER_BYTES))?;
             text.chars()
                 .enumerate()
-                .map(|(index, c)| (index.to_string(), Value::String(c.to_string())))
+                .map(|(index, c)| (index.to_string(), c.to_string().into()))
                 .collect()
         }
-        Value::Array(items) => items
+        JsValue::Array(items) => items
             .iter()
             .enumerate()
             .map(|(index, item)| (index.to_string(), deserialize_value(item)))
             .collect(),
-        _ => Map::new(),
-    }))
+        _ => JsObject::new(),
+    };
+    Ok(fields.into())
 }
 
 /// `deserializeObject`: every field copied but `__proto__`, which is kept
 /// only inside a value, and only when it is text, a number or a boolean.
-fn deserialize_object(object: &Map<String, Value>, nested: bool) -> Map<String, Value> {
+fn deserialize_object(object: &JsObject, nested: bool) -> JsObject {
     object
         .iter()
         .filter(|(key, value)| {
             key.as_str() != "__proto__"
-                || (nested && matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_)))
+                || (nested
+                    && matches!(
+                        value,
+                        JsValue::String(_) | JsValue::Number(_) | JsValue::Bool(_)
+                    ))
         })
-        .map(|(key, value)| (key.clone(), deserialize_value(value)))
+        .map(|(key, value)| (key, deserialize_value(value)))
         .collect()
 }
 
 /// `deserializeAnyValue` inside an object.
-fn deserialize_value(value: &Value) -> Value {
+fn deserialize_value(value: &JsValue) -> JsValue {
     match value {
-        Value::Array(items) => Value::Array(items.iter().map(deserialize_value).collect()),
-        Value::Object(object) => Value::Object(deserialize_object(object, true)),
+        JsValue::Array(items) => JsValue::Array(items.iter().map(deserialize_value).collect()),
+        JsValue::Object(object) => deserialize_object(object, true).into(),
         other => other.clone(),
     }
 }
 
 /// `HTTPErrorResponse.message`: the first of the answer's `data`, `message`
 /// and `error` that says something.
-pub(crate) fn refusal_message(body: &Value) -> String {
+pub(crate) fn refusal_message(body: &JsValue) -> String {
     let Some(object) = body.as_object() else {
         return String::new();
     };
     ["data", "message", "error"]
         .iter()
-        .map(|key| coerce_to_message(object.get(*key)))
+        .map(|key| coerce_to_message(object.get(key)))
         .find(|message| !message.is_empty())
         .unwrap_or_default()
 }
@@ -950,11 +935,11 @@ pub(crate) fn refusal_message(body: &Value) -> String {
 /// `coerceToMessage`: text as it is; an object's or list's own `message`
 /// or `error` when that is text, else the whole as JSON; anything else as
 /// `String()` writes it.
-fn coerce_to_message(value: Option<&Value>) -> String {
+fn coerce_to_message(value: Option<&JsValue>) -> String {
     match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(value @ (Value::Object(_) | Value::Array(_))) => {
+        None | Some(JsValue::Null) => String::new(),
+        Some(JsValue::String(text)) => text.clone(),
+        Some(value @ (JsValue::Object(_) | JsValue::Array(_))) => {
             nested_message(value).unwrap_or_else(|| js::json_stringify(value))
         }
         Some(other) => js::value_to_string(other),
@@ -962,7 +947,7 @@ fn coerce_to_message(value: Option<&Value>) -> String {
 }
 
 /// `value.message ?? value.error`, when it is text with something in it.
-fn nested_message(value: &Value) -> Option<String> {
+fn nested_message(value: &JsValue) -> Option<String> {
     let nested = value
         .get("message")
         .filter(|message| !message.is_null())
@@ -990,6 +975,7 @@ mod tests {
     use parking_lot::Mutex;
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
     use rustls::pki_types::PrivateKeyDer;
+    use serde_json::{json, Map, Value};
     use std::collections::BTreeMap;
     use std::future::IntoFuture;
     use std::net::{Ipv4Addr, Ipv6Addr};
@@ -1142,13 +1128,13 @@ mod tests {
         component_id: &str,
         args: Value,
     ) -> Result<ComponentRunOutcome, WorkflowError> {
-        let args = args.as_object().cloned().unwrap_or_default();
-        run_api_step(component_id, &args, &mut harness.context()).await
+        let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
+        run_api_step(component_id, &args.into(), &mut harness.context()).await
     }
 
     /// The port and return values, without the headers every answer has.
     fn seen(outcome: ComponentRunOutcome) -> (String, Value) {
-        let mut values = outcome.return_values;
+        let mut values = Value::from(outcome.return_values);
         if let Some(headers) = values
             .get_mut("response-headers")
             .and_then(Value::as_object_mut)
@@ -1874,7 +1860,7 @@ mod tests {
             let outcome = run(&mut harness, "api-get-by-id", args).await?;
             actual.push((
                 outcome.execute_port,
-                outcome.return_values,
+                Value::from(outcome.return_values),
                 outcome.execute_port_reason,
             ));
             expected.push((
@@ -1934,7 +1920,8 @@ mod tests {
         let actual: Vec<_> = cases
             .iter()
             .map(|(args, _)| {
-                let settings = read_retry_settings(args.as_object().unwrap_or(&Map::new()));
+                let args = JsValue::from(args);
+                let settings = read_retry_settings(args.as_object().unwrap_or(&JsObject::new()));
                 (settings.max_retries, settings.initial_delay_ms)
             })
             .collect();

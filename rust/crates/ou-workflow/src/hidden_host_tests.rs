@@ -97,7 +97,7 @@ async fn said(
         match step {
             Step::Api => {
                 let args = object(json!({ "url": URL }));
-                let ran = run_api_step("api-get", &args, &mut ctx).await;
+                let ran = run_api_step("api-get", &args.into(), &mut ctx).await;
                 ran.err()
                     .map(|error| error.to_string())
                     .ok_or("it was sent")
@@ -118,7 +118,7 @@ async fn said(
                     .with_private_network_hint(WEBHOOK_PRIVATE_NETWORK_HINT);
                 ctx.sandbox_http_bridge = Some(Arc::new(bridge));
                 let args = object(json!({ "code": format!("await axios.get('{URL}');") }));
-                let ran = run_javascript(&args, &mut ctx).await;
+                let ran = run_javascript(&args.into(), &mut ctx).await;
                 ran.map(error_of).map_err(|_| "it did not run")
             }
         }
