@@ -199,6 +199,8 @@ async fn run_owner_job(
     let spec = find_job_spec(job_name, false).ok_or_else(|| format!("unknown job {job_name}"))?;
     let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), JobDeadline::none());
     let res = registry.resolve(spec).execute(spec, &ctx).await?;
+    // What it tells people goes out behind it.
+    ou_workers::notices_on_their_way::finish().await;
     Ok(res.records_processed)
 }
 

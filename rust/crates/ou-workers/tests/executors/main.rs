@@ -20,6 +20,7 @@ mod monitor_status_timelines;
 mod monitor_template_sweep;
 mod no_probe_can_check;
 mod no_probe_can_ping;
+mod notices_behind;
 mod on_call_page_counts;
 mod own_changes;
 mod probe_connection_status;

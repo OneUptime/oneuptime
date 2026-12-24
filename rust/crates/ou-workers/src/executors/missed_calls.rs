@@ -9,8 +9,8 @@ use crate::catalog::{JobDomain, JobKind, JobSpec};
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::owner_events::date_for;
 use crate::executors::owner_notifications::{
-    deliver_to_owner, load_user_locale_prefs, resolve_resource_owners, DeliveryRowParams,
-    OwnerDeliveryOutcome, UserLocalePrefs,
+    load_user_locale_prefs, owners_told, resolve_resource_owners, start_telling_owner,
+    DeliveryRowParams, OwnerDeliveryOutcome, Settled, UserLocalePrefs, OWNERS_TOLD_AT_ONCE,
 };
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::owner_words::{call, sms, OwnerPush, UNKNOWN_USER};
@@ -40,9 +40,6 @@ pub(super) static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
 
 /// What the owners' `OwnerNotificationDelivery` rows call it.
 const MISSED_CALL: &str = "IncomingCallMissed";
-
-/// How many owners are told at a time: one whose provider is slow to answer holds up nobody else.
-const OWNERS_TOLD_AT_ONCE: usize = 10;
 
 /// How many of the people rung the email lists, before it names how many more there were.
 const ATTEMPTS_IN_THE_EMAIL: usize = 25;
@@ -122,23 +119,12 @@ pub(super) async fn tell_owners(
 
     let service = &UserNotificationService::from_executor_deps(deps);
     let missed = &missed;
-    let outcomes: Vec<Result<OwnerDeliveryOutcome, sqlx::Error>> = stream::iter(owners)
+    let being_told: Vec<_> = stream::iter(owners)
         .map(|user_id| tell(pool, service, missed, user_id, are_project_owners))
         .buffer_unordered(OWNERS_TOLD_AT_ONCE)
         .collect()
         .await;
-    let mut told = 0;
-    let mut not_told = Vec::new();
-    for outcome in outcomes {
-        match outcome {
-            Ok(outcome) if outcome.is_transport_failure() => {
-                not_told.push("no channel of theirs took it".to_string());
-            }
-            Ok(OwnerDeliveryOutcome::Delivered(_)) => told += 1,
-            Ok(_) => {}
-            Err(error) => not_told.push(error.to_string()),
-        }
-    }
+    let (told, not_told) = owners_told(being_told).await;
     if not_told.is_empty() {
         return Ok(told);
     }
@@ -150,14 +136,14 @@ pub(super) async fn tell_owners(
     )))
 }
 
-/// Tells one of the owners, once.
+/// Starts to tell one of the owners, once.
 async fn tell(
     pool: &PgPool,
     service: &UserNotificationService,
     missed: &MissedCall,
     user_id: Uuid,
     is_project_owner: bool,
-) -> Result<OwnerDeliveryOutcome, sqlx::Error> {
+) -> Result<Result<Settled, OwnerDeliveryOutcome>, sqlx::Error> {
     // Somebody who joined before there was this notice has not chosen how to get it: by email,
     // then, as whoever joins now.
     UserNotificationService::ensure_default_email_notification_setting(
@@ -180,7 +166,7 @@ async fn tell(
         now: Utc::now(),
     };
     let request = missed.request(user_id, is_project_owner, &prefs);
-    Ok(deliver_to_owner(pool, service, &row, &request).await)
+    Ok(start_telling_owner(pool, service, &row, &request).await)
 }
 
 /// The call `call_log_id` is the log of. `None` when it is gone, or did not end as a missed one.

@@ -9,7 +9,7 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::code_fix_queue::why_nothing_takes_run;
 use ou_workers::executors::runner_status::update_runner_live_status_at;
-use ou_workers::ExecutorDeps;
+use ou_workers::{notices_on_their_way, ExecutorDeps};
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -133,10 +133,11 @@ impl Fleet {
         Ok(())
     }
 
-    /// The job looks at the Runners, as it does each minute: how many it found gone, gone again
-    /// and back.
+    /// The job looks at the Runners, as it does each minute, and those it tells are told: how many
+    /// it found gone, gone again and back.
     async fn look(&self) -> TestResult<[u64; 3]> {
         let run = update_runner_live_status_at(&self.job, &JobDeadline::none(), Utc::now()).await?;
+        notices_on_their_way::finish().await;
         Ok([run.went_offline, run.still_offline, run.back_online])
     }
 

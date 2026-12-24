@@ -1916,6 +1916,7 @@ async fn wave6_domain_jobs_sla_maintenance_owner_reminders_and_record_access_pg(
     let _ = send_unresolved_reminders(&deps, &deadline, ReminderRecordKind::Alert).await?;
     let _ = send_unresolved_reminders(&deps, &deadline, ReminderRecordKind::ScheduledMaintenance)
         .await?;
+    ou_domain_incidents::on_their_way::finish().await;
 
     // 5. record_access::build_record_access on Incident for root + tenant viewer!
     let ra_root = build_record_access(

@@ -2011,6 +2011,7 @@ async fn wave4_shift_materializer_and_reminders_sweep_and_change_pass_pg() -> Te
         cache: Some(&cache),
     };
     let stats1 = run_shift_reminder_sweep(&deps, now, &|| false).await?;
+    on_their_way::finish().await;
     assert!(stats1.sent >= 1, "stats1={stats1:?}");
     assert!(stats1.skipped_no_policy >= 1, "stats1={stats1:?}");
     assert!(stats1.watermark_written_at.is_some());
@@ -2051,6 +2052,7 @@ async fn wave4_shift_materializer_and_reminders_sweep_and_change_pass_pg() -> Te
         now + ChronoDuration::minutes(10),
     )
     .await;
+    on_their_way::finish().await;
     assert_eq!(change_stats.errors, 0, "change_stats={change_stats:?}");
     assert!(
         change_stats.reassigned_sent >= 1 || change_stats.catch_ups_sent >= 1,
