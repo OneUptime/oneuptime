@@ -1,29 +1,34 @@
 //! Network alert policies' monitors converged (`NetworkAlertPolicy:ReconcilePolicies`), as Node's
 //! `NetworkAlertPolicyEngineService` makes them: through the monitors' own create pipeline, from
 //! the policy's Network Device template, held to the project's plan - an unpaid subscription or a
-//! plan at its limit provisions nothing more and says so on the policy. And a deleted policy's
-//! monitors go with it, before it does (`NetworkAlertPolicyService.onBeforeDelete`), as do those
-//! made for a deleted device (`NetworkDeviceService.onBeforeDelete`).
+//! plan at its limit provisions nothing more and says so on the policy. A saved policy is synced
+//! by a job of its own (`NetworkAlertPolicy:SyncSavedPolicy`). And a deleted policy's monitors go
+//! with it, before it does (`NetworkAlertPolicyService.onBeforeDelete`), as do those made for a
+//! deleted device (`NetworkDeviceService.onBeforeDelete`).
 
 use crate::support::{keyless, signed_in, AnyError, TestResult};
 use async_trait::async_trait;
 use ou_billing::SubscriptionPlans;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
-    find_table, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete,
-    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    find_table, relation_id, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UpdateBy, UserPermission,
 };
-use ou_domain_core::infra_jobs::alert_policies::RECONCILE_POLICIES;
+use ou_domain_core::infra_jobs::alert_policies::{RECONCILE_POLICIES, SYNC_SAVED_POLICY};
 use ou_domain_core::network_alert_policy_engine::{
     MonitorPlanCheck, PolicyEngine, PolicyRunContext, UNPAID_SUBSCRIPTION_MESSAGE,
 };
 use ou_domain_core::network_parity::register_network_hooks;
 use ou_model_hooks::ModelHookDeps;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobKind};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -351,11 +356,11 @@ async fn the_sweep_provisions_adopts_and_removes_through_the_monitors_pipeline()
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_domain_core::register_executors(&mut registry, &deps);
     let spec = find_job_spec(RECONCILE_POLICIES, false).ok_or("the catalog has the job")?;
-    let ctx = ou_workers::cron::WorkerJobContext::new(
+    let ctx = WorkerJobContext::new(
         RECONCILE_POLICIES,
         spec.queue,
         json!({}),
-        ou_workers::execution::JobDeadline::none(),
+        JobDeadline::none(),
     );
     registry.resolve(spec).execute(spec, &ctx).await?;
 
@@ -591,10 +596,15 @@ impl ModelHooks for WatchedDeletes {
 
 /// The records' service with the monitors' and the policies' hooks, `watched` among the monitors'.
 fn service_watching(pool: &PgPool, watched: &Arc<WatchedDeletes>) -> Result<PgService, AnyError> {
+    service_with(pool, Arc::clone(watched) as Arc<dyn ModelHooks>)
+}
+
+/// The same service with `more` among the monitors' hooks.
+fn service_with(pool: &PgPool, more: Arc<dyn ModelHooks>) -> Result<PgService, AnyError> {
     let mut hooks = PgHookRegistry::new();
     ou_model_hooks::register_model_hooks(&mut hooks, &ModelHookDeps::new())?;
     register_network_hooks(&mut hooks)?;
-    hooks.register_additional("Monitor", Arc::clone(watched) as Arc<dyn ModelHooks>)?;
+    hooks.register_additional("Monitor", more)?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -950,5 +960,156 @@ async fn devices_stay_with_all_their_monitors_when_one_may_not_be_deleted() -> T
         left(&pool, "Monitor", &monitors).await?,
         [fleet.unowned_monitor]
     );
+    Ok(())
+}
+
+/// Runs the jobs that sync a saved policy, as many as wait, and answers what each was told.
+async fn run_waiting_syncs(deps: &ExecutorDeps) -> Result<Vec<Value>, AnyError> {
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_domain_core::register_executors(&mut registry, deps);
+    let mut extra = registry.extra_jobs().iter().copied();
+    let spec = extra.find(|spec| spec.name == SYNC_SAVED_POLICY);
+    let spec = spec.ok_or("no such job")?;
+    let waiting: Vec<Value> = sqlx::query_scalar(
+        r#"DELETE FROM "ou_jobs" WHERE "status" = 'queued' AND "payload" ->> 'jobName' = $1
+           RETURNING "payload""#,
+    )
+    .bind(SYNC_SAVED_POLICY)
+    .fetch_all(&deps.pool)
+    .await?;
+    let mut told = Vec::new();
+    for payload in waiting {
+        let data = payload["data"].clone();
+        let ctx =
+            WorkerJobContext::new(SYNC_SAVED_POLICY, spec.queue, payload, JobDeadline::none());
+        registry.resolve(spec).execute(spec, &ctx).await?;
+        told.push(data);
+    }
+    Ok(told)
+}
+
+/// The devices that a policy has a monitor of, and whether each is paused.
+async fn paused_by_device(
+    pool: &PgPool,
+    policy: Uuid,
+) -> Result<BTreeMap<Uuid, bool>, sqlx::Error> {
+    let monitors: Vec<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "autoProvisionedNetworkDeviceId", COALESCE("disableActiveMonitoring", FALSE)
+           FROM "Monitor" WHERE "networkAlertPolicyId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(policy)
+    .fetch_all(pool)
+    .await?;
+    Ok(monitors.into_iter().collect())
+}
+
+/// Issue #17708: whoever saves a policy does not wait until every device it covers has its
+/// monitor. A job makes, pauses and deletes them right after the save.
+#[tokio::test]
+async fn a_saved_policy_is_synced_by_a_job_after_the_save() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let fleet = fleet(&db, None, None).await?;
+    let template = another_template(&mut keyless(&db).await?, fleet.template).await?;
+    let service = Arc::new(service_watching(&pool, &Arc::default())?);
+    let cache = Arc::new(LocalCacheBackend::new(16));
+    let deps = ExecutorDeps::new(pool.clone(), Arc::clone(&service), cache);
+    let policies = find_table("NetworkAlertPolicy").ok_or("NetworkAlertPolicy")?;
+    let root = InteractionProps::root();
+
+    let policy = json!({
+        "projectId": fleet.project, "name": "Every device", "monitorTemplateId": template,
+    });
+    let policy = policy.as_object().cloned().ok_or("a policy")?;
+    let made = service.create(policies, policy, &root, Vec::new()).await?;
+    let policy = made.record.get("_id").and_then(relation_id::read);
+    let policy = Uuid::parse_str(&policy.ok_or("the policy has no id")?)?;
+    let told = |is_on_new_template: bool| {
+        [json!({ "networkAlertPolicyId": policy, "isOnNewTemplate": is_on_new_template })]
+    };
+    assert!(paused_by_device(&pool, policy).await?.is_empty());
+    assert_eq!(run_waiting_syncs(&deps).await?, told(true));
+    let everywhere = [fleet.covered, fleet.adoptable, fleet.gone];
+    let all = |is_paused: bool| BTreeMap::from(everywhere.map(|device| (device, is_paused)));
+    assert_eq!(paused_by_device(&pool, policy).await?, all(false));
+    assert_eq!(stamp(&pool, policy).await?, (true, None, Some(3)));
+
+    let at_the_site = BTreeMap::from([(fleet.covered, false), (fleet.adoptable, false)]);
+    let mut before = all(false);
+    for (change, after) in [
+        (json!({ "isEnabled": false }), all(true)),
+        (json!({ "isEnabled": true }), all(false)),
+        (json!({ "scope": { "siteIds": [fleet.site] } }), at_the_site),
+    ] {
+        let change = change.as_object().cloned().ok_or("a change")?;
+        let update = UpdateBy::by_id(policy, change, root.clone());
+        assert_eq!(service.update_by(policies, update).await?, 1);
+        assert_eq!(paused_by_device(&pool, policy).await?, before);
+        assert_eq!(run_waiting_syncs(&deps).await?, told(false));
+        assert_eq!(paused_by_device(&pool, policy).await?, after);
+        before = after;
+    }
+    Ok(())
+}
+
+/// Another run, which gives a device its monitor right before this one does: a policy's, or one
+/// that no policy owns.
+struct AnotherRun {
+    policy: Option<Uuid>,
+    status: Uuid,
+}
+
+#[async_trait]
+impl ModelHooks for AnotherRun {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let id = |column: &str| {
+            let id = create_by.data.get(column).and_then(relation_id::read);
+            id.and_then(|id| Uuid::parse_str(&id).ok())
+                .ok_or_else(|| DbError::BadData(format!("The monitor has no {column}.")))
+        };
+        let (project, device) = (id("projectId")?, id("autoProvisionedNetworkDeviceId")?);
+        let template = id("monitorTemplateId")?;
+        let failed = |err: sqlx::Error| DbError::Database(err.to_string());
+        let pool = ctx.service.primary_pool();
+        let pool = pool.ok_or_else(|| DbError::Database("no pool".to_string()))?;
+        let mut conn = pool.acquire().await.map_err(failed)?;
+        let (policy, status) = (self.policy, self.status);
+        insert_monitor(&mut conn, project, device, template, policy, status)
+            .await
+            .map_err(failed)?;
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+/// Issue #17708: a policy that is saved while the sweep is at it is synced twice at once. Two runs
+/// that meet at a device leave one monitor, the policy's, and nothing to complain about.
+#[tokio::test]
+async fn a_monitor_that_another_run_made_meanwhile_is_the_policys() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    for is_owned in [true, false] {
+        let fleet = fleet(&db, None, None).await?;
+        let another = AnotherRun {
+            policy: is_owned.then_some(fleet.policy),
+            status: fleet.operational,
+        };
+        let service = service_with(&pool, Arc::new(another))?;
+        let plans = MonitorPlanCheck::off();
+        let mut run = PolicyRunContext::new(fleet.project);
+        PolicyEngine::new(&service, &pool, &plans)
+            .sync_policy(fleet.policy, &mut run)
+            .await?;
+
+        assert_eq!(policy_monitors(&pool, fleet.policy).await?.len(), 2);
+        let covered = [(fleet.covered, false), (fleet.adoptable, false)];
+        let devices = paused_by_device(&pool, fleet.policy).await?;
+        assert_eq!(devices, BTreeMap::from(covered));
+        assert_eq!(stamp(&pool, fleet.policy).await?, (true, None, Some(2)));
+    }
     Ok(())
 }
