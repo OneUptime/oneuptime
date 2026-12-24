@@ -3,18 +3,14 @@
 //! quotes one is read only by people who may read that record: in the list, in the count and by
 //! its id, asked as the Dashboard asks.
 
-use std::sync::atomic::AtomicI64;
-
 use ou_ai::ask_ai::actions::ask_ai_action;
 use ou_ai::setup_actions::{ActionFailure, ConversationSoFar, SetupActionContext};
-use ou_ai::toolbox::{
-    install_code_write_backend, BranchCommitResult, CodeWriteBackend, CommitToBranchRequest,
-    OpenPullRequestRequest, OpenedPullRequestResult,
-};
+use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::InteractionProps;
 
 use super::*;
 use crate::ai_run_reads::{api_on, ask, listed, Rows};
+use crate::code_host::{connect, Hosts};
 use crate::setup_plan_limits::context as setup_context;
 
 const PULL_REQUESTS: &str = "/api/ai-agent-task-pull-request";
@@ -23,61 +19,26 @@ const MIGRATION: &str = include_str!(
     "../../../../ou-db-pg/migrations/1809358200000-KeepPullRequestsOfConversationsPrivate.sql"
 );
 
-/// A code host that opens every pull request it is asked for.
-#[derive(Debug, Default)]
-struct CodeHost {
-    opened: AtomicI64,
+/// A server whose project has one repository, on GitHub, and the code hosts it is on.
+async fn server(pool: PgPool) -> Result<(Fixture, Hosts), Failure> {
+    let f = fixture_with(pool, ScriptedProjectLlm::new(Vec::new()), None, true).await?;
+    let hosts = Hosts::install(&f.pool, &f.service).await?;
+    connect(&f.pool, f.project, CodeRepositoryType::GitHub).await?;
+    Ok((f, hosts))
 }
 
-#[async_trait]
-impl CodeWriteBackend for CodeHost {
-    async fn open_pull_request(
-        &self,
-        _request: OpenPullRequestRequest,
-    ) -> Result<OpenedPullRequestResult, String> {
-        let number = self.opened.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(OpenedPullRequestResult {
-            pull_request_number: number,
-            pull_request_url: format!("https://code.example.com/acme/shop/pull/{number}"),
-            branch_name: format!("oneuptime-ai/change-{number}"),
-            commit_sha: format!("c0ffee{number:034}"),
-        })
-    }
-
-    async fn commit_to_branch(
-        &self,
-        _request: CommitToBranchRequest,
-    ) -> Result<BranchCommitResult, String> {
-        Err("Only pull requests are opened here.".to_string())
-    }
+/// The project's open incidents are no critical ones, which would freeze its changes.
+async fn none_is_critical(pool: &PgPool) -> TestResult {
+    sqlx::query(r#"UPDATE "IncidentSeverity" SET "order" = 2"#)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
-/// The one of this server, which its actions write to.
-fn code_host() -> Arc<CodeHost> {
-    let host = Arc::new(CodeHost::default());
-    install_code_write_backend(Arc::clone(&host) as Arc<dyn CodeWriteBackend>);
-    host
-}
-
-/// A server whose model answers from `script`, its project with one repository.
-async fn server(pool: PgPool, script: Vec<Reply>) -> Result<Fixture, Failure> {
-    let f = fixture_with(pool, ScriptedProjectLlm::new(script), None, true).await?;
-    sqlx::query(
-        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
-               "organizationName", "repositoryName", "repositoryHostedAt", "mainBranchName")
-           VALUES ($1, 1, $2, 'Shop', 'shop', 'acme', 'shop', 'GitHub', 'main')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(f.project)
-    .execute(&f.pool)
-    .await?;
-    Ok(f)
-}
-
-fn pull_request(title: &str, description: &str) -> Value {
+fn pull_request(title: &str) -> Value {
     json!({
         "title": title,
-        "description": description,
+        "description": "What the conversation found is fixed here.",
         "commitMessage": title,
         "changes": [{ "filePath": "src/pay.ts", "content": "export const tries = 2;\n" }]
     })
@@ -85,7 +46,7 @@ fn pull_request(title: &str, description: &str) -> Value {
 
 /// The model opens this pull request, once somebody approved it.
 fn opens(title: &str) -> Reply {
-    let arguments = pull_request(title, "What the conversation found is fixed here.");
+    let arguments = pull_request(title);
     Reply::Call("open_code_pull_request", arguments.to_string().leak())
 }
 
@@ -172,9 +133,8 @@ async fn opened_on(f: &Fixture, page: Value) -> Result<Uuid, Failure> {
 async fn a_pull_request_is_read_by_those_who_may_read_what_its_conversation_is_about() -> TestResult
 {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    code_host();
     let answered = || Reply::Answer("The pull request is open [C1].");
-    let f = server(pool.clone(), Vec::new()).await?;
+    let (f, _hosts) = server(pool.clone()).await?;
     let rows = Rows { pool: &pool };
     let (owner, viewer) = (rows.person(false).await?, rows.person(false).await?);
     rows.member(f.project, owner, "ProjectMember").await?;
@@ -182,6 +142,7 @@ async fn a_pull_request_is_read_by_those_who_may_read_what_its_conversation_is_a
     let private_incident = rows.incident(f.project, true, Some(owner)).await?;
     let public_incident = rows.incident(f.project, false, None).await?;
     let private_alert = alert(&pool, f.project, true, owner).await?;
+    none_is_critical(&pool).await?;
     let timeline = json!({ "incidentId": private_incident.to_string() });
     let read_it = Reply::Call("get_incident_timeline", timeline.to_string().leak());
     f.llm.script.lock().extend([
@@ -274,10 +235,7 @@ fn acting(f: &Fixture, person: Uuid, conversation: Option<Uuid>) -> SetupActionC
 
 /// The incidents and alerts the pull request `ctx` opens under this title carries.
 async fn carried(ctx: &SetupActionContext, title: &str) -> Result<(Value, Value), Failure> {
-    let arguments = pull_request(title, "")
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    let arguments = pull_request(title).as_object().cloned().unwrap_or_default();
     let action = ask_ai_action("open_code_pull_request").ok_or("the action")?;
     action
         .execute(&arguments, ctx)
@@ -299,13 +257,14 @@ async fn carried(ctx: &SetupActionContext, title: &str) -> Result<(Value, Value)
 #[tokio::test]
 async fn what_a_conversation_is_asked_under_and_what_its_lists_showed_is_carried() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let host = code_host();
-    let f = server(pool.clone(), Vec::new()).await?;
+    let (f, hosts) = server(pool.clone()).await?;
+    let host = hosts.on(CodeRepositoryType::GitHub);
     let rows = Rows { pool: &pool };
     let (person, colleague) = (rows.person(false).await?, rows.person(false).await?);
     let theirs = rows.incident(f.project, true, Some(person)).await?;
     let colleagues = rows.incident(f.project, true, Some(colleague)).await?;
     let private_alert = alert(&pool, f.project, true, colleague).await?;
+    none_is_critical(&pool).await?;
     let conversation = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIConversation" ("_id", "version", "projectId", "title", "incidentId")
@@ -362,9 +321,9 @@ async fn what_a_conversation_is_asked_under_and_what_its_lists_showed_is_carried
     );
 
     // A conversation that cannot be read opens none, and nothing is written to the code host.
-    let opened = host.opened.load(Ordering::SeqCst);
+    let written = host.branches();
     let unread = acting(&f, person, Some(Uuid::new_v4()));
-    let arguments = pull_request("Retry the charge once", "")
+    let arguments = pull_request("Retry the charge once")
         .as_object()
         .cloned()
         .unwrap_or_default();
@@ -374,7 +333,7 @@ async fn what_a_conversation_is_asked_under_and_what_its_lists_showed_is_carried
         matches!(&refused, Some(ActionFailure::Failed(told)) if told.contains("no pull request was opened")),
         "{refused:?}"
     );
-    assert_eq!(host.opened.load(Ordering::SeqCst), opened);
+    assert_eq!(host.branches(), written);
     Ok(())
 }
 

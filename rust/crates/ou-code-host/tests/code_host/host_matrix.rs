@@ -703,9 +703,9 @@ async fn gitlab_api_covers_reviewers_mrs_members_notes_diffs_pipelines_learning_
     assert_eq!(api.commit_files_with_patches("101", SHA_A).await?.len(), 1);
     assert_eq!(api.list_merge_request_notes("101", 10).await?.len(), 1);
 
-    // file_text bad encoding
+    // A file in an encoding OneUptime does not read
     assert_eq!(
-        api.file_text("101", "main", "bad_encoding.txt")
+        api.file_content("101", "main", "bad_encoding.txt")
             .await
             .err()
             .map(|e| e.kind),
@@ -919,10 +919,13 @@ async fn forgejo_api_covers_repos_prs_reviewers_permissions_comments_ci_files_an
         2
     );
 
-    // file_text folder + missing content
-    assert_eq!(api.file_text("ada", "app", "main", "folder").await?, None);
+    // A folder, and a file the server does not return at once
     assert_eq!(
-        api.file_text("ada", "app", "main", "too_big")
+        api.file_content("ada", "app", "main", "folder").await?,
+        None
+    );
+    assert_eq!(
+        api.file_content("ada", "app", "main", "too_big")
             .await
             .err()
             .map(|e| e.kind),
@@ -1038,8 +1041,8 @@ async fn connection_api_delegates_every_method_across_gitlab_forgejo_and_plain_g
         .await?;
     assert!(gl_pr.html_url.ends_with("/-/merge_requests/20"));
     // Trigger 401 refusal and confirm settle marks connection refused, then recovery clears it
-    assert!(gl.file_text("develop", "unauth.ts").await.is_err());
-    assert!(gl.file_text("develop", "src/a.ts").await?.is_some());
+    assert!(gl.file_content("develop", "unauth.ts").await.is_err());
+    assert!(gl.file_content("develop", "src/a.ts").await?.is_some());
 
     // Forgejo delegation
     let (_, mut fj) = make_connection_api(&db, "Forgejo", &base, "ada", "app").await?;

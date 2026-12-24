@@ -27,6 +27,7 @@ mod code_fix_agent_routes;
 mod code_fix_code_hosts;
 mod code_fix_pull_request_sync;
 mod code_fix_runner_live;
+mod code_host;
 mod code_task_live;
 mod code_task_model_calls;
 mod code_task_writes_live;

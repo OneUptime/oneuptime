@@ -747,7 +747,7 @@ impl SetupAction for CreateWorkflow {
                 .ok()
                 .map(|fingerprints| {
                     let revision = graph_revision_of(&created.record);
-                    see_workflow(&id, Some(&graph), revision, &fingerprints)
+                    vec![see_workflow(&id, Some(&graph), revision, &fingerprints)]
                 });
         Ok(ActionResult {
             text_for_llm: describe_saved(

@@ -25,13 +25,7 @@ use uuid::Uuid;
 use super::page_context::collapse_white_space;
 use super::store::AskAiStore;
 use crate::setup_actions::reads::{read_as_person, row_id};
-use crate::setup_actions::{ActionFailure, SetupActionContext};
-use crate::tool_serialize::arg_string;
-
-/// The action whose words are kept for others to read.
-const OPEN_PULL_REQUEST: &str = "open_code_pull_request";
-/// Why no pull request was opened: whom its words are for could not be told.
-const NOT_READ: &str = "OneUptime could not read which incidents and alerts this conversation is about, so no pull request was opened. Nothing was written to the repository";
+use crate::setup_actions::SetupActionContext;
 
 /// The newest messages of a conversation that are read (`MAX_CHAT_MESSAGES_READ`): more than a
 /// turn shows the model again.
@@ -181,28 +175,9 @@ impl Kind {
     }
 }
 
-/// What the action `name` carries when it opens a pull request, read before anything is written
-/// to the code host; nothing for another action.
-pub(crate) async fn carried_by_action(
-    ctx: &SetupActionContext,
-    name: &str,
-    args: &Map<String, Value>,
-) -> Result<CarriedRecords, ActionFailure> {
-    if name != OPEN_PULL_REQUEST {
-        return Ok(CarriedRecords::default());
-    }
-    let words = |key: &str| arg_string(args, key).unwrap_or_default();
-    carried_by_pull_request(ctx, words("title"), words("description"))
-        .await
-        .map_err(|error| {
-            tracing::error!(project_id = %ctx.project_id, "What a pull request carries was not read: {error}");
-            ActionFailure::Failed(NOT_READ.to_string())
-        })
-}
-
 /// What the pull request that `ctx`'s conversation opens under this title and description
-/// carries.
-async fn carried_by_pull_request(
+/// carries. Read before anything is written to the code host.
+pub(crate) async fn carried_by_pull_request(
     ctx: &SetupActionContext,
     title: &str,
     description: &str,

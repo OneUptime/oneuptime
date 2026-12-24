@@ -10,6 +10,7 @@ use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, UnguardedTransportForTests,
 };
+use ou_code_host::hosts::writes::CodeHostFileContent;
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{InteractionProps, PgHookRegistry};
 use serde_json::{json, Map, Value};
@@ -149,8 +150,12 @@ async fn a_repositorys_branches_and_files_are_read_whichever_server_it_is_on() -
     assert!(git.has_branch(&listed.names[0]).await?);
     assert!(!git.has_branch("gone").await?);
     assert!(git.tree_paths("main").await.is_err());
-    assert!(git.file_text("main", "README.md").await.is_err());
+    assert!(git.file_content("main", "README.md").await.is_err());
     Ok(())
+}
+
+fn text_of(file: Option<CodeHostFileContent>) -> Option<String> {
+    file.map(|file| file.content)
 }
 
 #[tokio::test]
@@ -170,10 +175,10 @@ async fn one_file_is_read_whichever_server_it_is_on() -> TestResult {
     )
     .await?;
     assert_eq!(
-        gitlab.file_text("develop", "src/a.ts").await?,
+        text_of(gitlab.file_content("develop", "src/a.ts").await?),
         Some("export const a = 1;\n".to_string())
     );
-    assert_eq!(gitlab.file_text("develop", "src/gone.ts").await?, None);
+    assert_eq!(gitlab.file_content("develop", "src/gone.ts").await?, None);
 
     let mut forgejo = reader_of(
         &db,
@@ -184,12 +189,12 @@ async fn one_file_is_read_whichever_server_it_is_on() -> TestResult {
     )
     .await?;
     assert_eq!(
-        forgejo.file_text("release/1", "jobs/run.go").await?,
+        text_of(forgejo.file_content("release/1", "jobs/run.go").await?),
         Some("package jobs\n".to_string())
     );
 
     // A Git repository on an Azure DevOps Server: read through the file API beside it, with
-    // what Git signs in with.
+    // what Git signs in with. That API does not say which version a file is.
     let mut azure_devops = reader_of(
         &db,
         "Git",
@@ -200,11 +205,16 @@ async fn one_file_is_read_whichever_server_it_is_on() -> TestResult {
     .await?;
     assert!(azure_devops.azure_devops.is_some());
     assert_eq!(
-        azure_devops.file_text("develop", "src/Program.cs").await?,
-        Some("class Program {}\n".to_string())
+        azure_devops
+            .file_content("develop", "src/Program.cs")
+            .await?,
+        Some(CodeHostFileContent {
+            content: "class Program {}\n".to_string(),
+            blob_sha: None
+        })
     );
     assert_eq!(
-        azure_devops.file_text("develop", "src/gone.cs").await?,
+        azure_devops.file_content("develop", "src/gone.cs").await?,
         None
     );
     Ok(())

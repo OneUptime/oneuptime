@@ -472,7 +472,7 @@ impl GitLabApi {
                         .any(|refusal| error.message.contains(refusal)) =>
             {
                 return Err(CodeHostHttpError::new(
-                    CodeHostHttpErrorKind::Rejected,
+                    CodeHostHttpErrorKind::FilesMoved,
                     files_moved_message(
                         &held,
                         "GitLab refused the commit: a file it writes changed on the branch after it was read.",
@@ -618,40 +618,6 @@ impl GitLabApi {
             }
         }
         Ok(paths)
-    }
-
-    /// The text of the file at `file_path` on `reference` (`getFileContent`): none when there
-    /// is no such file, or it is binary.
-    pub async fn file_text(
-        &self,
-        project: &str,
-        reference: &str,
-        file_path: &str,
-    ) -> Result<Option<String>, CodeHostHttpError> {
-        let answer = self
-            .client
-            .get_json(
-                &format!(
-                    "{}/repository/files/{}",
-                    project_path(project),
-                    crate::js::encode_uri_component(file_path)
-                ),
-                vec![("ref", Some(reference.into()))],
-            )
-            .await;
-        let file = match answer {
-            Ok(answer) => answer.json.unwrap_or(Value::Null),
-            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let encoding = read_string(file.get("encoding"));
-        if !matches!(encoding.as_str(), "" | "base64") {
-            return Err(CodeHostHttpError::new(
-                CodeHostHttpErrorKind::BadResponse,
-                format!("{file_path} came back in an encoding OneUptime does not read (\"{encoding}\")."),
-            ));
-        }
-        Ok(decode_base64_text(&read_string(file.get("content"))))
     }
 
     /// Asks `reviewers` to review merge request `number` (`requestPullRequestReviewers`):
