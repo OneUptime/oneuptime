@@ -900,8 +900,7 @@ pub(crate) async fn terminate_signal() -> Option<()> {
 
 #[cfg(not(test))]
 pub(crate) fn main() -> ExitCode {
-    ou_runtime::faults::stop_on_panic();
-    ou_runtime::open_files::raise_limit();
+    ou_runtime::start_program();
     // Started by Windows' service manager, `run` must connect to it before
     // anything else (#14469); started from a console, it runs as a command.
     #[cfg(windows)]

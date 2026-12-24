@@ -1375,7 +1375,9 @@ mod tests {
     use crate::data_observability::spend_ingest::CollectedJobSpend;
     use async_trait::async_trait;
     use ou_database_agent::rows::{Cell, Row};
+    use ou_http_kit::testing::{TestCa, TestError};
     use ou_security_connectors::transport::{HttpBody, HttpRequest, HttpResponse, TransportError};
+    use ou_testkit::{DatabaseProtocol, TlsDatabase};
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use sqlx::mysql::MySqlSslMode;
@@ -1495,6 +1497,63 @@ mod tests {
                 "{payload}"
             );
         }
+    }
+
+    /// `sslmode=verify-ca`, and MySQL's `ssl-mode=VERIFY_CA`, check who signed a certificate and
+    /// not the name in it.
+    #[tokio::test]
+    async fn a_connection_that_checks_the_authority_alone_reads_the_database(
+    ) -> Result<(), TestError> {
+        ou_runtime::choose_tls_cryptography();
+        let ca = TestCa::new("Database CA")?;
+        let trusted = ca.pem_file()?;
+        let mut approved = ApprovedHosts::default();
+        approved.approve("127.0.0.1", vec![IpAddr::from([127, 0, 0, 1])]);
+        for (engine, scheme, protocol, settings, expected) in [
+            // A connection saved here names no file, so it trusts the public authorities alone.
+            (
+                "postgresql",
+                "postgres",
+                DatabaseProtocol::Postgres,
+                "sslmode=verify-ca".to_string(),
+                "certificate",
+            ),
+            (
+                "redshift",
+                "redshift",
+                DatabaseProtocol::Postgres,
+                "sslmode=verify-ca".to_string(),
+                "certificate",
+            ),
+            (
+                "mysql",
+                "mysql",
+                DatabaseProtocol::MySql,
+                "ssl-mode=VERIFY_CA".to_string(),
+                "certificate",
+            ),
+            (
+                "mysql",
+                "mysql",
+                DatabaseProtocol::MySql,
+                format!("ssl-mode=VERIFY_CA&ssl-ca={}", trusted.path().display()),
+                TlsDatabase::REFUSAL,
+            ),
+        ] {
+            let database =
+                TlsDatabase::start(protocol, ca.server_config(&["db.example.com"])?).await?;
+            let url = format!(
+                "{scheme}://reader:made-up@127.0.0.1:{}/shop?{settings}",
+                database.port()
+            );
+            let error =
+                collect_table_health(engine, &url, &approved, &TableHealthCollectOptions::new())
+                    .await
+                    .err()
+                    .ok_or("the database let someone in")?;
+            assert!(error.contains(expected), "{engine}?{settings}: {error}");
+        }
+        Ok(())
     }
 
     #[tokio::test]

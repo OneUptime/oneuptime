@@ -8,6 +8,7 @@
 //! - A log level raised for a while from the Admin Dashboard ([`log_level`])
 //! - What the process does when its own code panics ([`faults`])
 //! - How many files and connections it may have open at once ([`open_files`])
+//! - The first line of every program's `main` ([`start_program`])
 
 pub mod app_metrics;
 pub mod faults;
@@ -17,6 +18,7 @@ pub mod log_level;
 pub mod open_files;
 pub mod own_telemetry;
 pub mod requests;
+mod start;
 
 use app_metrics::{database, health, http};
 use axum::{
@@ -31,6 +33,7 @@ use axum::{
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+pub use start::{choose_tls_cryptography, start_program};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

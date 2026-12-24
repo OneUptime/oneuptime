@@ -19,7 +19,7 @@ use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
 use ou_runtime::requests::AtWork;
 use ou_runtime::{
-    init_tracing_on, open_files, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
+    init_tracing_on, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
     ShutdownController, ShutdownSignal, StartupGate,
 };
 use std::ffi::{OsStr, OsString};
@@ -1456,13 +1456,12 @@ where
 /// environment) the server decides its edition.
 #[tokio::main]
 pub async fn run(enterprise: Enterprise) -> ExitCode {
-    faults::stop_on_panic();
+    ou_runtime::start_program();
     // One database, read for another process of this server: it needs no setting.
     let first = std::env::args_os().nth(1);
     if first.as_deref() == Some(OsStr::new(ou_oracle_reader::READ_ORACLE_FLAG)) {
         return ou_oracle_reader::read_oracle();
     }
-    open_files::raise_limit();
     if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
         return ExitCode::from(code);
     }
