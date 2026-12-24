@@ -686,16 +686,6 @@ impl MonitorExecutor {
             .get("provider")
             .and_then(|v| serde_json::from_value::<ExternalStatusPageProviderType>(v.clone()).ok())
             .unwrap_or(ExternalStatusPageProviderType::Auto);
-        let component_names: Vec<String> = cfg
-            .get("componentNames")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
         let page_retries = resolve_retry_count(
             ctx.step,
             cfg.get("retries"),
@@ -706,11 +696,7 @@ impl MonitorExecutor {
             &ExternalStatusPageConfig {
                 url,
                 provider,
-                component_group_name: cfg
-                    .get("componentGroupName")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                component_names,
+                scope: PageScope::of_step(cfg),
                 timeout: resolve_timeout(ctx.step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS),
                 ssrf_policy: self.ssrf_policy.clone(),
                 trusted_cas: self.trusted_cas.clone(),
