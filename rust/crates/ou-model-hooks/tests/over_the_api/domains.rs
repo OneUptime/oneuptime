@@ -80,9 +80,14 @@ async fn a_renamed_domain_is_verified_again_under_its_new_name() -> TestResult {
             "{who}"
         );
 
-        // Nor does a write of the mark verify it: its TXT record does, which Verify looks up.
+        // Nor does a write of the mark verify it, however it is spelled: its TXT record does,
+        // which Verify looks up.
         for data in [
             json!({ "isVerified": true }),
+            json!({ "isVerified": "true" }),
+            json!({ "isVerified": "1" }),
+            json!({ "isVerified": "yes" }),
+            json!({ "isVerified": 1 }),
             json!({ "isVerified": true, "domain": ours }),
         ] {
             let answer = change(&server, caller, &id, data).await?;
@@ -170,5 +175,38 @@ async fn a_domain_is_given_a_name_a_domain_can_have() -> TestResult {
         .await?;
     let made = ("status.acme.io".to_string(), false);
     assert_eq!(stored(&server, &id).await?, made);
+    Ok(())
+}
+
+/// A domain is made unverified: nobody has looked its TXT record up yet, however the mark they
+/// send is spelled. What is no mark at all is refused as one.
+#[tokio::test]
+async fn a_domain_is_not_made_verified() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let owners = server.team(&[allow("ProjectOwner", &[])]).await?;
+    let owner = server.member_of(&owners).await?;
+    let verified_later = "Domain cannot be verified during creation. Please verify the domain after creation. Please set isVerified to false.";
+    let no_mark = "isVerified must be true or false.";
+    for (mark, message) in [
+        (json!(true), verified_later),
+        (json!("true"), verified_later),
+        (json!("1"), verified_later),
+        (json!("yes"), verified_later),
+        (json!(1), verified_later),
+        (json!("maybe"), no_mark),
+        (json!({ "_type": "Name", "value": "true" }), no_mark),
+    ] {
+        let made = json!({ "data": { "domain": "acme.io", "isVerified": mark } });
+        let made = server.ask(&owner, Method::POST, "/domain", made).await?;
+        assert_eq!(made, refused(message), "{mark}");
+    }
+    let domains = r#"SELECT COUNT(*) FROM "Domain" WHERE "projectId" = $1::uuid"#;
+    assert_eq!(server.count(domains).await?, 0);
+
+    let unverified = json!({ "domain": "acme.io", "isVerified": "no" });
+    let id = server.create(&owner, "/domain", unverified).await?;
+    assert_eq!(stored(&server, &id).await?, ("acme.io".to_string(), false));
     Ok(())
 }

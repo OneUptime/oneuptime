@@ -62,12 +62,11 @@ pub use emitters::{
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use emitters::{RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter};
-pub(crate) use executor::bind_sqlx_params;
 pub use executor::{
-    compile_list_lock, compile_list_write, CountByGroupExecRequest, CountByGroupResult,
-    CountByGroupRow, CountExecRequest, DeleteExecRequest, FindExecRequest, InsertExecRequest,
-    ListPlace, LockListExecRequest, LockedList, M2mWrite, PgExecutor, SqlxPgExecutor,
-    UpdateExecRequest,
+    bind_sqlx_params, compile_list_lock, compile_list_write, CountByGroupExecRequest,
+    CountByGroupResult, CountByGroupRow, CountExecRequest, DeleteExecRequest, FindExecRequest,
+    InsertExecRequest, ListPlace, LockListExecRequest, LockedList, M2mWrite, PgExecutor,
+    SqlxPgExecutor, UpdateExecRequest,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use in_memory::InMemoryPgExecutor;
@@ -424,18 +423,6 @@ fn page_size(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// Holds a write's `query` to `rows`, by their ids (none: the write reaches no row), and
-/// returns the size of the window that covers just them.
-fn is_truthy_switch_value(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0 && !v.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
-
 struct SwitchAttributionStamp {
     switch_column: &'static str,
     is_on: bool,
@@ -456,6 +443,8 @@ fn select_of_a_read(find_by: &FindBy) -> Option<Cow<'_, Map<String, Value>>> {
     Some(Cow::Owned(select))
 }
 
+/// Holds a write's `query` to `rows`, by their ids (none: the write reaches no row), and
+/// returns the size of the window that covers just them.
 fn hold_query_to_rows(query: &mut Map<String, Value>, rows: &[PgRow]) -> u32 {
     let ids: Vec<Uuid> = rows
         .iter()

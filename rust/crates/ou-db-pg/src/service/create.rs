@@ -14,6 +14,7 @@ use crate::query::{compile_insert, extract_uuid, ScopedQueryBranch};
 use crate::rbac::{effective_column_permissions, RbacEngine};
 use crate::record_privacy::{narrows_writes, private_parent_write_reason, PrivateRecordColumn};
 use crate::relation_id;
+use crate::stored_boolean::{make_switches_booleans, refuse_values_no_switch_stores};
 use crate::unique_constraints::is_numbers_taken_name;
 use chrono::Utc;
 use ou_schema_ir::PgTableDescriptor;
@@ -185,6 +186,9 @@ impl PgService {
             server_set_columns,
             caller_holds_follow_up,
         } = create_by;
+        // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
+        // or hook reads one.
+        make_switches_booleans(table, &mut raw_data);
         RbacEngine::assert_credential_can_write(&props, DatabaseRequestType::Create)?;
         boxed(|| self.assert_product_is_on_for_write(table, &props)).await?;
         enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
@@ -211,6 +215,7 @@ impl PgService {
             self.config
                 .rbac
                 .check_create_permission(table, &raw_data, &props, fields_left_out)?;
+        refuse_values_no_switch_stores(table, &raw_data)?;
         let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
         let hooks = hooks.filter(|_| !props.ignore_hooks);
         let mut data = rbac_res.data;
@@ -257,6 +262,8 @@ impl PgService {
         let on_create = match hooks.zip(checked) {
             Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
+                // What a hook set, too, for everything that reads the write from here on.
+                make_switches_booleans(table, &mut on_create.create_by.data);
                 refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
                 // And after them, when they named another parent, or other records.
@@ -653,6 +660,7 @@ impl PgService {
     ) -> Result<(), DbError> {
         let mut data = data;
         let mut fields_left_out = Vec::new();
+        make_switches_booleans(table, &mut data);
         enforce_tenant_relation_matches_scalar(table, &mut data, props)?;
         fill_id_columns_from_relations(
             table,
@@ -673,6 +681,7 @@ impl PgService {
             self.config
                 .rbac
                 .check_create_permission(table, &data, props, fields_left_out)?;
+        refuse_values_no_switch_stores(table, &data)?;
         let server_only_sent = server_only_columns_sent(table, &checked.data, props);
         let mut create_by = CreateBy {
             data: checked.data,

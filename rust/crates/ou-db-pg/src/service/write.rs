@@ -19,6 +19,9 @@ use crate::record_privacy::{
     write_reach, PrivateRecordCondition, PrivateRecordKind, ServiceRequest, PRIVATE_WRITE_REASON,
 };
 use crate::rule_emptied_limits;
+use crate::stored_boolean::{
+    make_switches_booleans, refuse_values_no_switch_stores, to_stored_boolean,
+};
 use crate::unique_constraints::is_numbers_taken_name;
 use chrono::{SecondsFormat, Utc};
 use ou_schema_ir::PgTableDescriptor;
@@ -109,6 +112,9 @@ impl PgService {
         statement: &mut FailedStatement,
     ) -> Result<u64, DbError> {
         let table = ctx.table;
+        // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
+        // or hook reads one.
+        make_switches_booleans(table, &mut update_by.data);
         RbacEngine::assert_credential_can_write(&update_by.props, DatabaseRequestType::Update)?;
         boxed(|| self.assert_product_is_on_for_write(table, &update_by.props)).await?;
         let hooks = hooks.filter(|_| !update_by.props.ignore_hooks);
@@ -146,6 +152,7 @@ impl PgService {
                 DatabaseRequestType::Update,
                 Some(&update_by.data),
             )?;
+            refuse_values_no_switch_stores(table, &update_by.data)?;
             self.config.rbac.check_update_system_columns(
                 table,
                 &update_by.data,
@@ -192,6 +199,8 @@ impl PgService {
                 Some(hooks) => handed_back.insert(hooks.on_before_update(ctx, update_by).await?),
                 None => handed_back.insert(OnUpdate::new(update_by)),
             };
+            // What a hook set, too, for everything that reads the write from here on.
+            make_switches_booleans(table, &mut on_update.update_by.data);
             // Node's checkUpdateQueryPermissions: the update as the hooks leave it, including
             // column-level update permissions and `@OwnerOnlyColumn`.
             let update_by = &on_update.update_by;
@@ -220,6 +229,7 @@ impl PgService {
                 &update_by.data,
                 &update_by.props,
             )?;
+            refuse_values_no_switch_stores(table, &update_by.data)?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
             // through its owners.
             boxed(|| self.check_moved_private_parent(table, &update_by, &checked.branches)).await?;
@@ -1362,10 +1372,10 @@ impl PgService {
         let now_str = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let mut stamps = Vec::new();
         for (switch_col, at_col, by_user_col) in ATTRIBUTED_SWITCHES {
-            let Some(raw_val) = data.get(switch_col) else {
+            let Some(written) = data.get(switch_col) else {
                 continue;
             };
-            let is_on = is_truthy_switch_value(raw_val);
+            let is_on = to_stored_boolean(Some(written)) == Some(true);
             let mut stamped_columns = Vec::new();
 
             if find_column(table, at_col).is_some() && !(props.is_root && data.contains_key(at_col))
@@ -1470,9 +1480,7 @@ fn trim_unchanged_row_patch(
     if !switch_stamps.is_empty() {
         if let Some(current) = before.and_then(UpdateDiffSnapshot::found_row) {
             for stamp in switch_stamps {
-                let was_on = current
-                    .get(stamp.switch_column)
-                    .is_some_and(is_truthy_switch_value);
+                let was_on = to_stored_boolean(current.get(stamp.switch_column)) == Some(true);
                 if was_on == stamp.is_on {
                     for col in &stamp.stamped_columns {
                         row_stored_patch.remove(*col);

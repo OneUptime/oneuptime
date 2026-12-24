@@ -9,8 +9,8 @@ use ou_db_ch::{
     StatementGenerator,
 };
 use ou_db_pg::{
-    column_expr_sql, compile_branches_where, find_table, quote_ident, quote_table_ident, DbError,
-    ParamBinder, PgRow, ScopedQueryBranch, SqlParam,
+    bind_sqlx_params, column_expr_sql, compile_branches_where, find_table, quote_ident,
+    quote_table_ident, DbError, ParamBinder, PgRow, ScopedQueryBranch, SqlParam,
 };
 use ou_db_pg::{FindBy, InteractionProps, PgService};
 use ou_model_hooks::state_order;
@@ -102,28 +102,6 @@ pub(super) fn sort_term_sql(
     Ok(format!("{expression} {direction}"))
 }
 
-pub(super) fn bind_params<'q>(
-    mut query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
-    params: &'q [SqlParam],
-) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
-    for param in params {
-        query = match param {
-            SqlParam::Text(text) => query.bind(text),
-            SqlParam::Uuid(id) => query.bind(*id),
-            SqlParam::Bool(flag) => query.bind(*flag),
-            SqlParam::I64(number) => query.bind(*number),
-            SqlParam::F64(number) => query.bind(*number),
-            SqlParam::Json(value) => query.bind(sqlx::types::Json(value)),
-            SqlParam::Bytes(bytes) => query.bind(bytes),
-            SqlParam::Timestamp(at) => query.bind(*at),
-            SqlParam::TextArray(texts) => query.bind(texts),
-            SqlParam::UuidArray(ids) => query.bind(ids),
-            SqlParam::Null => query.bind(Option::<String>::None),
-        };
-    }
-    query
-}
-
 /// The ids of one step's rows, in its order: the step's query as the server's query compiler
 /// reads every list's, and the order - which may run through a related record's field and keep
 /// empty values last, as the widget's does.
@@ -161,7 +139,7 @@ pub(super) async fn read_ordered_ids(
         order.join(", "),
     );
     let params = binder.into_params();
-    let rows = bind_params(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), &params)
+    let rows = bind_sqlx_params(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), &params)
         .fetch_all(pool)
         .await
         .map_err(sqlx_error)?;

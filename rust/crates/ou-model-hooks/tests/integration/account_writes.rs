@@ -499,6 +499,43 @@ async fn a_master_admins_changes_to_accounts_wait_for_theirs(world: &World) -> T
     Ok(())
 }
 
+/// A switch means what it is stored as, however it is sent: making a master admin waits for a
+/// confirmation, and a block ends the account's sessions.
+async fn a_switch_sent_as_a_word_guards_accounts_as_true_does(world: &World) -> TestResult {
+    let admin = world.person(true).await?;
+    let on = [
+        json!(true),
+        json!("true"),
+        json!("1"),
+        json!("yes"),
+        json!(1),
+    ];
+    for switch in &on {
+        let person = world.person(false).await?;
+        let made = json!({ "data": {
+            "email": format!("made-{}@example.com", person.id), "isMasterAdmin": switch,
+        }});
+        let asked = world.ask(&admin, Method::POST, "user", made).await?;
+        assert!(asked.asks_to_confirm("AdminChange"), "{switch} {asked:?}");
+        let promoted = json!({ "isMasterAdmin": switch });
+        let asked = world.change(&admin, &person.id, promoted).await?;
+        assert!(asked.asks_to_confirm("AdminChange"), "{switch} {asked:?}");
+
+        let blocked = json!({ "isBlocked": switch });
+        let blocked = world.change(&admin, &person.id, blocked).await?;
+        assert_eq!(blocked.status, StatusCode::OK, "{switch} {blocked:?}");
+        let ended = Some("User blocked".to_string());
+        assert_eq!(world.ends(&person.id).await?, [ended], "{switch}");
+        assert!(world.heard.heard_account_changed(&person.id), "{switch}");
+    }
+    let made: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "User" WHERE "email" LIKE 'made-%'"#)
+            .fetch_one(&world.pool)
+            .await?;
+    assert_eq!(made, 0);
+    Ok(())
+}
+
 async fn an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed(
     world: &World,
 ) -> TestResult {
@@ -672,6 +709,7 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     a_new_address_waits_for_a_confirmation_but_a_saved_profile_does_not(&world).await?;
     two_factor_authentication_is_its_owners_to_switch(&world).await?;
     a_master_admins_changes_to_accounts_wait_for_theirs(&world).await?;
+    a_switch_sent_as_a_word_guards_accounts_as_true_does(&world).await?;
     an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed(&world).await?;
     no_password_is_set_while_single_sign_on_manages_the_sign_in(&world).await?;
     the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(&world).await
