@@ -60,7 +60,7 @@ pub async fn group_record_in_postgres_with_options(
     kind: EpisodeKind,
     project_id: Uuid,
     record_id: Uuid,
-) -> Result<(GroupingOutcome, bool), DomainError> {
+) -> Result<(GroupingOutcome, bool), GroupingFailure> {
     group_record_in_postgres_with_grouping_options(
         service,
         pool,
@@ -114,7 +114,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
     project_id: Uuid,
     record_id: Uuid,
     options: PgGroupingOptions,
-) -> Result<(GroupingOutcome, bool), DomainError> {
+) -> Result<(GroupingOutcome, bool), GroupingFailure> {
     let meta = PgEpisodeMeta::for_kind(kind);
 
     // 1. The record's lock before checking single-episode holding, so concurrent grouping of the
@@ -401,11 +401,12 @@ pub async fn group_record_in_postgres_with_grouping_options(
         privacy_rules,
         now,
     };
-    open_episode(service, pool, meta, tx, locks, &raw_node_key, input).await
+    let opened = open_episode(service, pool, meta, tx, locks, &raw_node_key, input).await;
+    opened.map_err(|error| GroupingFailure::not_opened(rule.name.as_deref(), error))
 }
 
 /// Opens an episode for the records of `input`, and ends their grouping: writes what `tx` holds,
-/// and gives back `locks`.
+/// and gives back `locks`. No episode is there when it fails.
 async fn open_episode(
     service: &PgService,
     pool: &PgPool,
@@ -1154,9 +1155,7 @@ async fn create_pg_episode_in_tx(
         .iter()
         .find(|s| s.is_created_state)
         .and_then(|s| Uuid::parse_str(&s.id).ok())
-        .ok_or_else(|| {
-            DomainError::BadData("Created state not found for this project.".to_string())
-        })?;
+        .ok_or_else(|| DomainError::BadData(meta.no_created_state_message.to_string()))?;
 
     let highest_sev = highest_severity_in_tx(tx, meta.sev_table, &batch.severities).await?;
 
@@ -1374,7 +1373,7 @@ pub async fn group_record_in_postgres(
     kind: EpisodeKind,
     project_id: Uuid,
     record_id: Uuid,
-) -> Result<GroupingOutcome, DomainError> {
+) -> Result<GroupingOutcome, GroupingFailure> {
     let (outcome, _) = group_record_in_postgres_with_options(
         service,
         pool,
@@ -1398,6 +1397,8 @@ pub(super) struct PgEpisodeMeta {
     pub(super) member_table: &'static str,
     pub(super) rec_table: &'static str,
     pub(super) state_table: &'static str,
+    /// What a project is told that has no state its episodes start in.
+    pub(super) no_created_state_message: &'static str,
     pub(super) sev_table: &'static str,
     pub(super) ep_timeline_table: &'static str,
     pub(super) ep_col: &'static str,
@@ -1425,6 +1426,7 @@ impl PgEpisodeMeta {
                 member_table: "IncidentEpisodeMember",
                 rec_table: "Incident",
                 state_table: "IncidentState",
+                no_created_state_message: NO_CREATED_INCIDENT_STATE_MESSAGE,
                 sev_table: "IncidentSeverity",
                 ep_timeline_table: "IncidentEpisodeStateTimeline",
                 ep_col: "incidentEpisodeId",
@@ -1448,6 +1450,7 @@ impl PgEpisodeMeta {
                 member_table: "AlertEpisodeMember",
                 rec_table: "Alert",
                 state_table: "AlertState",
+                no_created_state_message: NO_CREATED_ALERT_STATE_MESSAGE,
                 sev_table: "AlertSeverity",
                 ep_timeline_table: "AlertEpisodeStateTimeline",
                 ep_col: "alertEpisodeId",
