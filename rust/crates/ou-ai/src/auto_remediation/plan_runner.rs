@@ -50,7 +50,10 @@ use super::mcp_fix_runner::{allowance_of, rule_mcp_servers};
 use super::read_audience::fix_readers;
 use super::round_run::{is_another_runs_round, ExplainNoFixTool, EXPLAIN_NO_RUNBOOK_RULE};
 use super::runbook_start::{start_runbook, RunbookStart, StartRefusal};
-use super::suggestion::{Subject, Suggestion, COLUMNS, DEFAULT_VERIFICATION_WINDOW_MINUTES};
+use super::suggestion::{
+    attempt_status_transition, StatusTransition, Subject, Suggestion, SuggestionStatus, COLUMNS,
+    DEFAULT_VERIFICATION_WINDOW_MINUTES,
+};
 use super::track_record::{
     describe_runbook_track_record_for_planner, read_runbook_track_records, ReadFor, TrackRecord,
     RUNBOOK_TRACK_RECORD_PLANNER_NOTE,
@@ -281,6 +284,11 @@ pub(crate) async fn execute_plan(
         )
         .await);
     };
+    match is_over_by_now(pool, fix, subject, run_id).await {
+        Ok(false) => {}
+        Ok(true) => return Ok(executed(run_id, None, 0, 0, 0)),
+        Err(error) => return Err(retry(pool, run_id, attempt, &error).await),
+    }
 
     let rule_runbooks = match read_rule_runbooks(pool, fix.auto_remediation_rule_id).await {
         Ok(rule_runbooks) => rule_runbooks,
@@ -461,6 +469,34 @@ pub(super) async fn complete_quietly(pool: &PgPool, run_id: Uuid) {
     if let Err(error) = completed {
         tracing::error!(%run_id, "AI: could not complete a plan run: {error}");
     }
+}
+
+/// Settles a fix whose incident or alert was resolved while its run waited for its turn, however
+/// long that was, and completes the run `run_id`: nothing is left to fix. Whether it was.
+pub(super) async fn is_over_by_now(
+    pool: &PgPool,
+    fix: &Suggestion,
+    subject: Subject,
+    run_id: Uuid,
+) -> Result<bool, String> {
+    let noun = subject.noun();
+    let failed =
+        |error: sqlx::Error| format!("could not tell whether the {noun} is resolved: {error}");
+    if !subject.is_resolved(pool).await.map_err(failed)? {
+        return Ok(false);
+    }
+    let settled = StatusTransition {
+        rationale_markdown: Some(format!(
+            "This {noun} was resolved before a fix was worked out, so nothing was run or proposed."
+        )),
+        ..StatusTransition::default()
+    };
+    let (from, to) = (SuggestionStatus::Planning, SuggestionStatus::NoneApplicable);
+    attempt_status_transition(pool, fix.id, from, to, &settled)
+        .await
+        .map_err(failed)?;
+    complete_quietly(pool, run_id).await;
+    Ok(true)
 }
 
 /// Hands a claimed run that failed before its model was asked to the queue's retry policy
