@@ -49,7 +49,8 @@
 //! - `SecurityWatchlist` (`SecurityWatchlistService`): [`security_watchlist`].
 //! - `SecurityWatchlistItem` (`SecurityWatchlistItemService`): [`security_watchlist_item`].
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
-//!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
+//!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`], and what an SLO's feed hears of
+//!   the first two's changes: [`slo_history_hooks`].
 
 pub mod common;
 pub mod compliance_catalog;
@@ -104,6 +105,7 @@ pub mod security_record_hooks;
 pub mod security_telemetry_source;
 pub mod security_watchlist;
 pub mod security_watchlist_item;
+mod slo_history_hooks;
 pub mod slo_hooks;
 pub mod threat_intel_feed;
 
@@ -148,6 +150,7 @@ use security_record_hooks::{SecurityBlocklistFeedHooks, SecurityUserErasureReque
 use security_telemetry_source::SecurityTelemetrySourceHooks;
 use security_watchlist::SecurityWatchlistHooks;
 use security_watchlist_item::SecurityWatchlistItemHooks;
+use slo_history_hooks::{BurnRateRuleHistoryHooks, SloHistoryHooks};
 use slo_hooks::{
     SloBurnRateRuleHooks, SloErrorBudgetPolicyTierHooks, SloValidationAndCleanupHooks,
 };
@@ -279,9 +282,18 @@ pub fn register_model_hooks(
         Arc::new(SecurityBlockCloudWafHooks::new(deps.clone())),
     )?;
     registry.register_additional("SecurityHunt", Arc::new(SecurityHuntHooks))?;
+    // What a change is comes first in the feed, and then what it closes.
+    registry.register_additional(
+        "ServiceLevelObjective",
+        Arc::new(SloHistoryHooks::new(deps.dashboard_url.clone())),
+    )?;
     registry.register_additional(
         "ServiceLevelObjective",
         Arc::new(SloValidationAndCleanupHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "ServiceLevelObjectiveBurnRateRule",
+        Arc::new(BurnRateRuleHistoryHooks::new(deps.dashboard_url.clone())),
     )?;
     registry.register_additional(
         "ServiceLevelObjectiveBurnRateRule",
