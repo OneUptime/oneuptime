@@ -2,8 +2,8 @@
 //! monitors' tests: each speaks just enough of its wire protocol for the probe's driver to
 //! connect and run statements, answering every statement as a test's script says.
 
+use ou_tls::testing::{accept, SslContext};
 use parking_lot::Mutex;
-use rustls::ServerConfig;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -12,7 +12,6 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
-use tokio_rustls::TlsAcceptor;
 
 /// What a fake answers a statement with.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,8 +100,9 @@ pub(crate) enum TdsPreloginConfig {
     DuplicateEncryption,
     /// Advertise an `ENCRYPTION` option with zero length / out-of-bounds offset.
     MalformedEncryption,
-    /// Advertise `ENCRYPTION=ON (0x01)` and perform a real TDS-framed TLS handshake using `ServerConfig`.
-    Tls(Arc<ServerConfig>),
+    /// Advertise `ENCRYPTION=ON (0x01)` and perform a real TDS-framed TLS handshake, of TLS 1.2 as
+    /// SQL Server's: the tickets of TLS 1.3 come after the client has left the framing.
+    Tls(SslContext),
 }
 
 /// The wire protocols the fakes speak.
@@ -673,7 +673,7 @@ async fn tds_write<S: AsyncWrite + Unpin>(socket: &mut S, payload: &[u8]) -> std
 const PRELOGIN_PACKET: u8 = 0x12;
 
 /// Server-side TDS PRELOGIN TLS wrapper: unwraps/wraps TLS handshake records inside TDS `0x12`
-/// packets during `TlsAcceptor::accept`, then passes raw TLS stream bytes straight through.
+/// packets during the handshake, then passes raw TLS stream bytes straight through.
 struct ServerTlsPreloginStream {
     inner: TcpStream,
     handshake: bool,
@@ -907,14 +907,13 @@ async fn serve_tds(
             tds_write(&mut socket, &prelogin).await?;
             hang(&mut socket).await
         }
-        TdsPreloginConfig::Tls(server_cfg) => {
+        TdsPreloginConfig::Tls(context) => {
             // Advertise ENCRYPTION=ON (0x01), perform TDS-wrapped TLS handshake, then serve TDS over TLS.
             let prelogin = build_prelogin_response(0x01);
             tds_write(&mut socket, &prelogin).await?;
-            let acceptor = TlsAcceptor::from(server_cfg);
             let wrapped = ServerTlsPreloginStream::new(socket);
-            let mut tls_stream = acceptor.accept(wrapped).await?;
-            tls_stream.get_mut().0.handshake_complete();
+            let mut tls_stream = accept(&context, wrapped).await.map_err(io::Error::other)?;
+            tls_stream.get_mut().handshake_complete();
             serve_tds_session(tls_stream, script, log).await
         }
     }

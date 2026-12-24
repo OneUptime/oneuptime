@@ -7,6 +7,7 @@ use openssl::error::ErrorStack;
 use openssl::ssl::{cipher_name, SslRef, SslVersion, StatusType};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// What a connection asks of the server's certificate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -67,10 +68,11 @@ pub struct Options {
     pub watcher: Option<Watcher>,
 }
 
-/// Is shown every connection a [`crate::Connector`] makes, before anything is sent over it: for
-/// a client whose connections are out of reach, as those inside reqwest are.
+/// Is shown every connection a [`crate::Connector`] makes, and how long its handshake took,
+/// before anything is sent over it: for a client whose connections are out of reach, as those
+/// inside reqwest are.
 #[derive(Clone)]
-pub struct Watcher(Arc<dyn Fn(Session<'_>) + Send + Sync>);
+pub struct Watcher(Arc<dyn Fn(Session<'_>, Duration) + Send + Sync>);
 
 impl fmt::Debug for Watcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -79,12 +81,12 @@ impl fmt::Debug for Watcher {
 }
 
 impl Watcher {
-    pub fn new(watch: impl Fn(Session<'_>) + Send + Sync + 'static) -> Self {
+    pub fn new(watch: impl Fn(Session<'_>, Duration) + Send + Sync + 'static) -> Self {
         Self(Arc::new(watch))
     }
 
-    pub(crate) fn show(&self, session: Session<'_>) {
-        (self.0)(session);
+    pub(crate) fn show(&self, session: Session<'_>, took: Duration) {
+        (self.0)(session, took);
     }
 }
 

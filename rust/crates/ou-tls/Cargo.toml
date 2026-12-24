@@ -15,6 +15,7 @@ testing = []
 [dependencies]
 openssl.workspace = true
 parking_lot.workspace = true
+rustls-native-certs.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-openssl.workspace = true
