@@ -17,16 +17,21 @@ use ou_db_ch::{
     ClickHouseBaseline, ClickHouseClient, ClickHouseError, ClusterTarget, IngestBuffer, WalConfig,
     WalRecord,
 };
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, TelemetryKeyPolicy};
 use ou_ingest::replay_artifacts::RecorderArtifacts;
 use ou_ingest::replay_liveness::InMemoryApplicationLiveness;
-use ou_ingest::replay_policy::{kill_key, PgSessionReplayPolicySource, SessionReplayGate};
+use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyReplay};
 use ou_ingest::rum_metrics::{IngestRumMetricStore, RumMetrics};
 use ou_ingest::session_replay::{
     self, derive_identified_user_key, SessionReplayChunkStorage, SessionReplaySettings,
     SessionReplayState,
 };
+use ou_model_hooks::rum_application::replay_gate::kill_key;
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_telemetry::auth::{
     InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
     TelemetryIngestionSwitch,
@@ -784,6 +789,57 @@ async fn an_application_that_is_off_tells_its_recorders_to_stop() -> TestResult 
         (StatusCode::NO_CONTENT, "project-killed".to_string())
     );
     Ok(())
+}
+
+/// An application added under Real User Monitoring is recorded from its first visitor on: nobody
+/// has to find the switch first.
+#[tokio::test]
+async fn an_application_added_on_the_page_has_its_first_events_stored() -> TestResult {
+    let shop =
+        ou_testkit::or_skip!(Shop::open(json!({ "isProductAnalyticsEnabled": false })).await?);
+    sqlx::query(r#"DELETE FROM "RumApplication" WHERE _id = $1"#)
+        .bind(shop.application)
+        .execute(&shop.pool)
+        .await?;
+    let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::default().with_postgres(shop.pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(shop.pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let table = find_table("RumApplication").ok_or("no such table")?;
+    let row = json!({ "projectId": shop.project, "name": APP, "appIdentifier": APP });
+    let row = row.as_object().cloned().unwrap_or_default();
+    let added = service
+        .create(table, row, &InteractionProps::root(), Vec::new())
+        .await?;
+
+    let mut sent = batch('a');
+    let at = Utc::now().timestamp_millis();
+    sent["events"] = json!([
+        { "kind": "session", "at": at },
+        { "kind": "page", "name": "/cart", "at": at },
+    ]);
+    assert_eq!(
+        shop.send(&[], &sent).await?,
+        (StatusCode::ACCEPTED, "accepted".to_string())
+    );
+    let rows: Vec<Value> = shop
+        .ch
+        .query_json_rows(&format!(
+            "SELECT kind, toString(rumApplicationId) AS application FROM RumProductAnalyticsEventV1 WHERE projectId = '{}' ORDER BY kind",
+            shop.project
+        ))
+        .await?;
+    assert_eq!(
+        rows,
+        ["page", "session"].map(|kind| json!({ "kind": kind, "application": added.record["_id"] }))
+    );
+    shop.forget(&[shop.claim_of('a')]).await
 }
 
 /// A replay chunk of `session`'s tab, that names the signals fired in it.
