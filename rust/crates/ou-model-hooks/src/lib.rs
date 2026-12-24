@@ -13,6 +13,7 @@
 
 pub mod account_writes;
 pub mod activation_milestones;
+mod added_by_hand;
 pub mod alert_episode_feed;
 pub mod alert_feed;
 pub mod api_key;
@@ -585,6 +586,7 @@ pub fn register_model_hooks(
     )?;
     monitor_rules::register_monitor_rule_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
+    added_by_hand::register(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
     resource_feeds::register_resource_feed_hooks(registry, deps)?;
@@ -736,6 +738,7 @@ mod tests {
         }
         tables.extend(resource_rules::kinds_ruled_on_create().map(|kind| kind.table));
         tables.extend(activation_milestones::ACTIVATION_MILESTONE_HOOK_TABLES);
+        tables.extend(["DatabaseServer", "DatabaseServerEndpoint"]);
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

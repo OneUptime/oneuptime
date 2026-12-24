@@ -23,6 +23,8 @@ hex.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+# The address a database added by hand is found by (added_by_hand).
+ou-databases.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true

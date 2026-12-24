@@ -2,15 +2,19 @@
 //! the test's own, and a run of a job as the worker runs it.
 
 use chrono::{DateTime, TimeZone, Utc};
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_telemetry_jobs::clock::JobClock;
 use ou_workers::catalog::{find_job_spec, DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::ExecutorDeps;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use uuid::Uuid;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 pub type AnyError = Box<dyn std::error::Error>;
@@ -44,6 +48,26 @@ pub fn deps(pool: &PgPool) -> ExecutorDeps {
         Arc::new(service),
         Arc::new(ou_cache::LocalCacheBackend::new(1000)),
     )
+}
+
+/// The id of the row a person adds to `table_name`, over the hooks of a server.
+pub async fn add_by_hand(pool: &PgPool, table_name: &str, row: Value) -> Result<Uuid, AnyError> {
+    let mut hooks = PgHookRegistry::new();
+    let hook_deps = ModelHookDeps::new().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &hook_deps)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let table = find_table(table_name).ok_or("there is no such table")?;
+    let row = row.as_object().cloned().ok_or("a row is an object")?;
+    let person = InteractionProps::master_admin(None::<String>);
+    let added = service.create(table, row, &person, Vec::new()).await?;
+    let id = added.record.get("_id").and_then(Value::as_str);
+    Ok(Uuid::parse_str(id.ok_or("the row has no id")?)?)
 }
 
 /// A deadline that has passed already.

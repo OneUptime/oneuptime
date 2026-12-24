@@ -7,8 +7,8 @@
 //! when discovery had archived it; a managed cluster's members one database.
 
 use crate::common::{
-    clickhouse_with, deps, unreachable_clickhouse, unreachable_pool, write_unchecked, AnyError,
-    TestResult,
+    add_by_hand, clickhouse_with, deps, unreachable_clickhouse, unreachable_pool, write_unchecked,
+    AnyError, TestResult,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -551,6 +551,69 @@ async fn a_database_its_clients_spans_add_takes_its_projects_rules() -> TestResu
         ruled(&pool, "DatabaseServer", &database.to_string()).await?,
         took(&rules)
     );
+    Ok(())
+}
+
+/// The calls to an address a person typed are its database's, however it was typed: no second
+/// database is added for them, and none of the budget is used.
+#[tokio::test]
+async fn a_database_a_person_added_is_the_one_its_clients_call() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(&["SpanItemV3"]).await?);
+    let deps = deps(&pool).with_clickhouse(ch.clone());
+    let project = seed_project(&pool).await?;
+    let now = Utc::now();
+    let typed = json!({
+        "projectId": project, "dbSystem": "postgresql", "serverAddress": "Orders-DB.example.com",
+    });
+    let orders = add_by_hand(&pool, "DatabaseServer", typed).await?;
+    let replica = json!({
+        "projectId": project, "databaseServerId": orders,
+        "endpoint": "Orders-Replica.example.com", "source": "auto",
+    });
+    add_by_hand(&pool, "DatabaseServerEndpoint", replica).await?;
+
+    let mut spans = Vec::new();
+    for address in ["ORDERS-DB.example.com", "orders-replica.example.com:5432"] {
+        let called = postgres(address);
+        let at = now - Duration::minutes(1);
+        spans.extend(calls(project, at, 12, "SELECT orders", &called));
+    }
+    insert_spans(&ch, &spans).await?;
+    let one_more = DatabaseDiscoverySettings {
+        min_calls: 10,
+        auto_create_budget: 1,
+    };
+    run(&deps, &ch, project, now, &one_more).await;
+
+    let databases: Vec<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT _id, "lastSeenAt" IS NOT NULL FROM "DatabaseServer" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(databases, [(orders, true)]);
+
+    let spans = calls(
+        project,
+        now - Duration::minutes(1),
+        12,
+        "SELECT stock",
+        &postgres("stock-db.example.com"),
+    );
+    insert_spans(&ch, &spans).await?;
+    run(&deps, &ch, project, now, &one_more).await;
+    let names: Vec<String> = sqlx::query_scalar(
+        r#"SELECT name FROM "DatabaseServer" WHERE "projectId" = $1 ORDER BY name"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    let expected = [
+        "PostgreSQL orders-db.example.com:5432",
+        "PostgreSQL stock-db.example.com:5432",
+    ];
+    assert_eq!(names, expected);
     Ok(())
 }
 

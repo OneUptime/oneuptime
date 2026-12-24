@@ -3,6 +3,7 @@
 //! tests' own, as people who signed in before the change.
 
 mod after_create_columns;
+mod databases;
 mod domains;
 mod monitor_parents;
 mod server;

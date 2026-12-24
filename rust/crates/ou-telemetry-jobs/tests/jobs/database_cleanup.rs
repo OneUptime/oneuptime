@@ -5,12 +5,15 @@
 //! while one a person added, labelled, renamed, described or restored, or one whose cluster
 //! went quiet before it, is left as it is.
 
-use crate::common::{deps, run_job, unreachable_pool, write_unchecked, AnyError, TestResult};
+use crate::common::{
+    add_by_hand, deps, run_job, unreachable_pool, write_unchecked, AnyError, TestResult,
+};
 use chrono::{DateTime, Duration, Utc};
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
+use serde_json::json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -339,6 +342,43 @@ async fn a_quiet_collector_is_disconnected_a_client_s_socket_deleted_and_an_unse
         "{}",
         feed[0]
     );
+    Ok(())
+}
+
+/// Whatever is sent beside the address, it is a person's.
+#[tokio::test]
+async fn an_unseen_database_a_person_gave_an_address_is_not_archived() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let long_ago = Utc::now() - Duration::days(10);
+    let mut databases = Vec::new();
+    for address in ["orders.example.com", "billing.example.com"] {
+        let (name, server) = (format!("PostgreSQL {address}:5432"), (address, 5432));
+        let database = seed_database(
+            &pool,
+            project,
+            &name,
+            "client-spans",
+            server,
+            long_ago,
+            "",
+            "",
+        );
+        databases.push(database.await?);
+    }
+    let address = json!({
+        "projectId": project, "databaseServerId": databases[0],
+        "endpoint": "10.0.0.7", "source": "auto",
+    });
+    add_by_hand(&pool, "DatabaseServerEndpoint", address).await?;
+
+    run(&deps(&pool), "DatabaseServer:CleanupStaleResources").await?;
+
+    let archived: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT _id FROM "DatabaseServer" WHERE "isArchived""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(archived, [databases[1]]);
     Ok(())
 }
 

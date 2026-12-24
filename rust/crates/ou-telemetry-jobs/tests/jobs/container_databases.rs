@@ -6,7 +6,9 @@
 //! identifier, endpoint and entity key below is what Node's code at `9d77202ce4e` computes for
 //! the same inventory.
 
-use crate::common::{deps, passed_deadline, run_job, unreachable_pool, TestResult};
+use crate::common::{
+    add_by_hand, deps, passed_deadline, run_job, unreachable_pool, AnyError, TestResult,
+};
 use chrono::{Duration, Utc};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::container_databases::{
@@ -777,15 +779,11 @@ async fn a_workload_adopts_the_database_traces_found_and_its_image_corrects_the_
     Ok(())
 }
 
-/// A Deployment moved to a StatefulSet: the old workload's row, unseen for three hours, is a
-/// workload that is gone, so the endpoint it held moves to the new workload's row - its primary
-/// one, as the new row could not claim it itself - while the old row keeps its history.
-#[tokio::test]
-async fn a_workload_takes_over_the_endpoints_of_the_workload_that_went_away() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project = seed_project(&pool).await?;
+/// The database of a Deployment `pg` that went away three hours ago, in the project's cluster
+/// `prod-k8s`, where a StatefulSet of the same name runs now: its id.
+async fn seed_gone_workload(pool: &PgPool, project: Uuid) -> Result<Uuid, AnyError> {
     let cluster = seed_parent(
-        &pool,
+        pool,
         project,
         "KubernetesCluster",
         "clusterIdentifier",
@@ -808,20 +806,10 @@ async fn a_workload_takes_over_the_endpoints_of_the_workload_that_went_away() ->
     .bind(gone)
     .bind(project)
     .bind(cluster)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "DatabaseServerEndpoint" ("_id", "createdAt", "updatedAt", "version", "projectId",
-               "databaseServerId", endpoint, "isPrimary", source, "lastMatchedAt")
-           VALUES ($1, NOW(), NOW(), 1, $2, $3, 'pg.data.svc.cluster.local:5432@prod-k8s', true, 'workload', NOW() - INTERVAL '3 hours')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(gone)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     seed_pod(
-        &pool,
+        pool,
         project,
         cluster,
         "data",
@@ -831,6 +819,51 @@ async fn a_workload_takes_over_the_endpoints_of_the_workload_that_went_away() ->
         serving(60),
         120,
     )
+    .await?;
+    Ok(gone)
+}
+
+/// An address a person gave a database stays with it, whatever workload serves it now.
+#[tokio::test]
+async fn a_workload_leaves_the_address_a_person_gave_the_workload_that_went_away() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let gone = seed_gone_workload(&pool, project).await?;
+    let typed = json!({
+        "projectId": project, "databaseServerId": gone,
+        "endpoint": "PG.data.svc.cluster.local", "source": "auto",
+    });
+    add_by_hand(&pool, "DatabaseServerEndpoint", typed).await?;
+
+    run(&deps(&pool)).await?;
+
+    let kept = (
+        "pg.data.svc.cluster.local:5432@prod-k8s".to_string(),
+        "user".to_string(),
+        false,
+    );
+    assert_eq!(endpoints(&pool, gone).await?, [kept]);
+    assert_eq!(databases(&pool).await?.len(), 2);
+    Ok(())
+}
+
+/// A Deployment moved to a StatefulSet: the old workload's row, unseen for three hours, is a
+/// workload that is gone, so the endpoint it held moves to the new workload's row - its primary
+/// one, as the new row could not claim it itself - while the old row keeps its history.
+#[tokio::test]
+async fn a_workload_takes_over_the_endpoints_of_the_workload_that_went_away() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let gone = seed_gone_workload(&pool, project).await?;
+    sqlx::query(
+        r#"INSERT INTO "DatabaseServerEndpoint" ("_id", "createdAt", "updatedAt", "version", "projectId",
+               "databaseServerId", endpoint, "isPrimary", source, "lastMatchedAt")
+           VALUES ($1, NOW(), NOW(), 1, $2, $3, 'pg.data.svc.cluster.local:5432@prod-k8s', true, 'workload', NOW() - INTERVAL '3 hours')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(gone)
+    .execute(&pool)
     .await?;
     let d = deps(&pool);
 

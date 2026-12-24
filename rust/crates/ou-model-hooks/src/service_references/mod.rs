@@ -569,7 +569,7 @@ fn tenant(props: &InteractionProps) -> Option<String> {
 }
 
 /// The project a create is made in: the request's, else the one it names.
-fn create_project(create_by: &CreateBy) -> Option<String> {
+pub(crate) fn create_project(create_by: &CreateBy) -> Option<String> {
     tenant(&create_by.props).or_else(|| create_by.data.get("projectId").and_then(read))
 }
 
@@ -643,7 +643,7 @@ fn list_ids(data: &PgRow, column: &str, added: &[String]) -> Vec<String> {
 }
 
 /// OneUptime's own props for a lookup, with no table's hooks, as Node's plain lookups make it.
-fn lookup_props() -> InteractionProps {
+pub(crate) fn lookup_props() -> InteractionProps {
     let mut props = InteractionProps::root();
     props.ignore_hooks = true;
     props
@@ -679,7 +679,7 @@ async fn find_rows(
 }
 
 /// The first row of `target` `query` names.
-async fn find_one(
+pub(crate) async fn find_one(
     service: &PgService,
     target: &str,
     query: Value,
