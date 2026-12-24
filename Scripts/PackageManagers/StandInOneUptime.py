@@ -2,18 +2,24 @@
 """A stand-in OneUptime for the infrastructure agent's service tests.
 
     StandInOneUptime.py serve --port <port> --requests <file>
+            [--watch-process <name>]
         Answers every request 200 with `{}`, as OneUptime answers a secret
         key it accepts and a report it takes, and appends each request to
         <file> as a line of JSON: method, path, the agent version header and
-        the body (gunzipped, as the agent sends its reports).
+        the body (gunzipped, as the agent sends its reports). With
+        --watch-process it asks for that process, as OneUptime does when a
+        monitor watches it.
 
     StandInOneUptime.py check-report --requests <file> --secret-key <key>
-            [--agent-version <version>] [--after <count>]
+            [--agent-version <version>] [--after <count>] [--process <json>]
         Exits 0 when one of the requests after the first <count> is a report
         for <key> - from <version>, when given - whose values the host's
         readers filled in: its host name, CPU cores, total memory and at
         least one disk. Otherwise it prints why the latest report does not
         do, or that none came, and exits 1.
+        With --process, the report must also describe that process, of which
+        <json> has some of the report's own fields, and give `/` the size and
+        the usage this system gives it. The report is then printed.
 
     StandInOneUptime.py count --requests <file>
         Prints how many requests there are so far.
@@ -27,11 +33,14 @@ import http.server
 import json
 import os
 import sys
+import time
 
 INGEST_PATH = "/server-monitor/response/ingest/"
 
 
-def serve(port, requests_file):
+def serve(port, requests_file, watch_process):
+    answer = {"watchedProcesses": {"names": [watch_process]}} if watch_process else {}
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def _answer(self):
             length = int(self.headers.get("Content-Length") or 0)
@@ -52,7 +61,7 @@ def serve(port, requests_file):
                     )
                     + "\n"
                 )
-            payload = b"{}"
+            payload = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -102,12 +111,57 @@ def why_not_a_full_report(request, secret_key, agent_version):
     return None
 
 
-def check_report(requests_file, secret_key, agent_version, after):
+def why_not_like_this_system(report, process):
+    """None when `report` describes `process` and the disk of `/` as they are."""
+    listed = report.get("processes") or []
+    found = [one for one in listed if one.get("pid") == process["pid"]]
+    if not found:
+        return f"a report without process {process['pid']}, among {len(listed)}"
+    wrong = [name for name, value in process.items() if found[0].get(name) != value]
+    if wrong:
+        return f"a report with another {', '.join(wrong)}: {found[0]}, not {process}"
+    # A minute ago at the most: its start is right, and in milliseconds of UTC.
+    age = time.time() - found[0].get("createTimeMs", 0) / 1000
+    if not 0 <= age < 600:
+        return f"a report in which the process started {age} seconds ago: {found[0]}"
+
+    disks = report["basicInfrastructureMetrics"]["diskMetrics"]
+    disk = next((one for one in disks if one.get("diskPath") == "/"), None)
+    if disk is None:
+        return f"a report without the disk of /: {disks}"
+    system = os.statvfs("/")
+    size = system.f_blocks * system.f_frsize
+    used = system.f_blocks - system.f_bfree
+    percent = 100 * used / (used + system.f_bavail)
+    if disk["total"] != size or abs(disk["percentUsed"] - percent) > 2:
+        return f"a report with another usage of /: {disk}, not {size} bytes, {percent} percent used"
+
+    cpu = report["basicInfrastructureMetrics"]["cpuMetrics"]
+    shares = sum(value for name, value in cpu.items() if name.startswith("time"))
+    if abs(shares - 100) > 1:
+        return f"a report whose shares of the processors' time are {shares} percent: {cpu}"
+    return None
+
+
+def show(report):
+    """Prints the report, with a line for each process."""
+    processes = report.get("processes") or []
+    print(json.dumps({**report, "processes": len(processes)}, indent=2, ensure_ascii=False))
+    for process in processes:
+        print(json.dumps(process, ensure_ascii=False))
+
+
+def check_report(requests_file, secret_key, agent_version, after, process):
     reasons = []
     for request in read_requests(requests_file)[after:]:
         reason = why_not_a_full_report(request, secret_key, agent_version)
+        if reason is None and process:
+            report = json.loads(request["body"])["serverMonitorResponse"]
+            reason = why_not_like_this_system(report, process)
         if reason is None:
             report = json.loads(request["body"])["serverMonitorResponse"]
+            if process:
+                show(report)
             print(
                 f"report from {report['hostname']} (agent {request['agentVersion']}): "
                 f"{report['basicInfrastructureMetrics']['cpuMetrics']['cores']} cores, "
@@ -127,22 +181,26 @@ def main():
     serve_args = commands.add_parser("serve")
     serve_args.add_argument("--port", type=int, required=True)
     serve_args.add_argument("--requests", required=True)
+    serve_args.add_argument("--watch-process", default="")
     check_args = commands.add_parser("check-report")
     check_args.add_argument("--requests", required=True)
     check_args.add_argument("--secret-key", required=True)
     check_args.add_argument("--agent-version", default="")
     check_args.add_argument("--after", type=int, default=0)
+    check_args.add_argument("--process", type=json.loads, default=None)
     count_args = commands.add_parser("count")
     count_args.add_argument("--requests", required=True)
     args = parser.parse_args()
 
     if args.command == "serve":
-        serve(args.port, args.requests)
+        serve(args.port, args.requests, args.watch_process)
         return 0
     if args.command == "count":
         print(len(read_requests(args.requests)))
         return 0
-    return check_report(args.requests, args.secret_key, args.agent_version, args.after)
+    return check_report(
+        args.requests, args.secret_key, args.agent_version, args.after, args.process
+    )
 
 
 if __name__ == "__main__":

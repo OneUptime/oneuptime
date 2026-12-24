@@ -1,509 +1,10 @@
-//! Cross-platform (macOS, FreeBSD, OpenBSD, Windows) parsers and LinuxMetricsReader.
+//! The Windows parser and LinuxMetricsReader (macOS, FreeBSD and OpenBSD: `mac_bsd`).
 
 use super::*;
 
 // ============================================================================
-// Cross-platform (macOS & Windows) pure parsers + native readers
+// Windows' pure parsers + native readers
 // ============================================================================
-
-/// Parses macOS `vm_stat` output given `total_bytes` (`sysctl -n hw.memsize`).
-pub fn parse_macos_vm_stat(content: &str, total_bytes: u64) -> Option<MemoryMetrics> {
-    if total_bytes == 0 {
-        return None;
-    }
-    let mut page_size = 4096u64;
-    let mut pages_free = 0u64;
-    let mut pages_inactive = 0u64;
-    let mut pages_speculative = 0u64;
-    let mut pages_purgeable = 0u64;
-    for line in content.lines() {
-        let lower = line.to_ascii_lowercase();
-        if let Some(pos) = lower.find("page size of ") {
-            let rest = &lower[pos + "page size of ".len()..];
-            if let Some(num) = rest
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<u64>().ok())
-            {
-                if num > 0 {
-                    page_size = num;
-                }
-            }
-            continue;
-        }
-        let Some((key, val_raw)) = line.split_once(':') else {
-            continue;
-        };
-        let count = val_raw
-            .trim()
-            .trim_end_matches('.')
-            .parse::<u64>()
-            .unwrap_or(0);
-        match key.trim().to_ascii_lowercase().as_str() {
-            "pages free" => pages_free = count,
-            "pages inactive" => pages_inactive = count,
-            "pages speculative" => pages_speculative = count,
-            "pages purgeable" => pages_purgeable = count,
-            _ => {}
-        }
-    }
-    let free = pages_free.saturating_mul(page_size);
-    let available = pages_free
-        .saturating_add(pages_inactive)
-        .saturating_add(pages_speculative)
-        .saturating_add(pages_purgeable)
-        .saturating_mul(page_size)
-        .min(total_bytes);
-    let used = total_bytes.saturating_sub(available);
-    let percent_used = (used as f64 / total_bytes as f64) * 100.0;
-    let percent_free = 100.0 - percent_used;
-    Some(MemoryMetrics {
-        total: total_bytes,
-        free,
-        used,
-        percent_used,
-        percent_free,
-        available,
-        ..MemoryMetrics::default()
-    })
-}
-
-/// Parses macOS `sysctl -n vm.loadavg` output (e.g. `"{ 1.25 0.90 0.55 }"`).
-pub fn parse_macos_loadavg(content: &str) -> Option<LoadMetrics> {
-    let cleaned = content.trim().trim_matches(|c| c == '{' || c == '}');
-    parse_proc_loadavg(cleaned)
-}
-
-/// Parses macOS `top -l 1 -n 0` `CPU usage:` line into [`CpuMetrics`].
-pub fn parse_macos_top_cpu(content: &str, cores: usize) -> Option<CpuMetrics> {
-    for line in content.lines() {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("CPU usage:") else {
-            continue;
-        };
-        let mut user = 0.0f64;
-        let mut sys = 0.0f64;
-        let mut idle = 0.0f64;
-        for part in rest.split(',') {
-            let p = part.trim();
-            let pct = p
-                .split('%')
-                .next()
-                .and_then(|n| n.trim().parse::<f64>().ok())
-                .unwrap_or(0.0);
-            if p.contains("user") {
-                user = pct;
-            } else if p.contains("sys") {
-                sys = pct;
-            } else if p.contains("idle") {
-                idle = pct;
-            }
-        }
-        let used = (user + sys).clamp(0.0, 100.0);
-        return Some(CpuMetrics {
-            percent_used: used,
-            cores: cores.max(1),
-            time_user_percent: user,
-            time_system_percent: sys,
-            time_idle_percent: idle,
-            ..CpuMetrics::default()
-        });
-    }
-    None
-}
-
-/// Raw cumulative CPU tick counters parsed from FreeBSD/OpenBSD `sysctl -n kern.cp_time`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BsdCpuTicks {
-    /// User ticks.
-    pub user: u64,
-    /// Nice ticks.
-    pub nice: u64,
-    /// System (plus OpenBSD spin) ticks.
-    pub sys: u64,
-    /// Interrupt ticks.
-    pub intr: u64,
-    /// Idle ticks.
-    pub idle: u64,
-}
-
-/// Parses FreeBSD (5 space-separated counters: `user nice sys intr idle`) or OpenBSD
-/// (5 or 6 comma-separated counters: `user,nice,sys,spin,intr,idle`) `kern.cp_time` output
-/// into [`BsdCpuTicks`].
-pub fn parse_bsd_cp_time_ticks(content: &str) -> Option<BsdCpuTicks> {
-    let vals: Vec<u64> = content
-        .trim()
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse::<u64>().ok())
-        .collect();
-    match vals.as_slice() {
-        [user, nice, sys, intr, idle] => Some(BsdCpuTicks {
-            user: *user,
-            nice: *nice,
-            sys: *sys,
-            intr: *intr,
-            idle: *idle,
-        }),
-        [user, nice, sys, spin, intr, idle] => Some(BsdCpuTicks {
-            user: *user,
-            nice: *nice,
-            sys: sys.saturating_add(*spin),
-            intr: *intr,
-            idle: *idle,
-        }),
-        _ => None,
-    }
-}
-
-fn bsd_cpu_metrics_from_counts(ticks: BsdCpuTicks, cores: usize) -> Option<CpuMetrics> {
-    let total = ticks
-        .user
-        .saturating_add(ticks.nice)
-        .saturating_add(ticks.sys)
-        .saturating_add(ticks.intr)
-        .saturating_add(ticks.idle);
-    if total == 0 {
-        return None;
-    }
-    let total_f = total as f64;
-    let pct = |v: u64| (v as f64 / total_f) * 100.0;
-    let idle_pct = pct(ticks.idle);
-    let used_pct = (100.0 - idle_pct).clamp(0.0, 100.0);
-    Some(CpuMetrics {
-        percent_used: used_pct,
-        cores: cores.max(1),
-        time_user_percent: pct(ticks.user),
-        time_nice_percent: pct(ticks.nice),
-        time_system_percent: pct(ticks.sys),
-        time_irq_percent: pct(ticks.intr),
-        time_idle_percent: idle_pct,
-        ..CpuMetrics::default()
-    })
-}
-
-/// Computes interval [`CpuMetrics`] from the delta between two FreeBSD/OpenBSD
-/// `kern.cp_time` snapshots (matching Go `cpu.go:cpuTimeSharesBetween`). Returns `None`
-/// if any counter moved backwards (reset) or no ticks elapsed.
-pub fn bsd_cpu_metrics_from_delta(
-    prev: BsdCpuTicks,
-    curr: BsdCpuTicks,
-    cores: usize,
-) -> Option<CpuMetrics> {
-    let delta = BsdCpuTicks {
-        user: curr.user.checked_sub(prev.user)?,
-        nice: curr.nice.checked_sub(prev.nice)?,
-        sys: curr.sys.checked_sub(prev.sys)?,
-        intr: curr.intr.checked_sub(prev.intr)?,
-        idle: curr.idle.checked_sub(prev.idle)?,
-    };
-    bsd_cpu_metrics_from_counts(delta, cores)
-}
-
-/// Stateful delta tracker for FreeBSD/OpenBSD `sysctl -n kern.cp_time` so repeated
-/// 30s ticks report interval CPU utilization rather than lifetime since-boot averages.
-#[derive(Debug, Default)]
-pub struct BsdCpuDeltaTracker {
-    prev: Mutex<Option<BsdCpuTicks>>,
-}
-
-impl BsdCpuDeltaTracker {
-    /// Creates an unprimed delta tracker.
-    pub const fn new() -> Self {
-        Self {
-            prev: Mutex::new(None),
-        }
-    }
-
-    /// Records `content` and returns interval delta [`CpuMetrics`] when a prior monotonic
-    /// sample exists, falling back to cumulative ratios on the initial sample or counter reset.
-    pub fn sample(&self, content: &str, cores: usize) -> Option<CpuMetrics> {
-        let curr = parse_bsd_cp_time_ticks(content)?;
-        let prev = {
-            let mut guard = self.prev.lock();
-            guard.replace(curr)
-        };
-        if let Some(prev_ticks) = prev {
-            if let Some(delta_metrics) = bsd_cpu_metrics_from_delta(prev_ticks, curr, cores) {
-                return Some(delta_metrics);
-            }
-        }
-        bsd_cpu_metrics_from_counts(curr, cores)
-    }
-}
-
-/// Parses FreeBSD or OpenBSD `sysctl -n kern.cp_time` output into [`CpuMetrics`].
-///
-/// FreeBSD emits 5 space-separated tick counters (`user nice sys intr idle`).
-/// OpenBSD emits 5 or 6 comma-separated tick counters (`user,nice,sys,spin,intr,idle`
-/// or `user,nice,sys,intr,idle`).
-pub fn parse_bsd_cp_time(content: &str, cores: usize) -> Option<CpuMetrics> {
-    let ticks = parse_bsd_cp_time_ticks(content)?;
-    bsd_cpu_metrics_from_counts(ticks, cores)
-}
-
-/// Parses macOS, FreeBSD, or OpenBSD `netstat -ibn` output into [`NetworkMetrics`],
-/// reading only link-layer (`<Link#...>` / `Link`) rows, skipping virtual interfaces
-/// ([`is_virtual_interface`]) and zero-traffic interfaces (matching Go `networkMetricsFrom`).
-pub fn parse_bsd_netstat_interfaces(content: &str) -> NetworkMetrics {
-    let mut metrics = NetworkMetrics::default();
-    let mut seen = HashSet::new();
-    let mut lines = content.lines();
-    let Some(header_line) = lines.find(|l| !l.trim().is_empty()) else {
-        return metrics;
-    };
-    let headers: Vec<&str> = header_line.split_whitespace().collect();
-    let col_idx = |name: &str| headers.iter().position(|h| h.eq_ignore_ascii_case(name));
-    let ipkts_col = col_idx("Ipkts");
-    let ierrs_col = col_idx("Ierrs");
-    let idrop_col = col_idx("Idrop");
-    let ibytes_col = col_idx("Ibytes");
-    let opkts_col = col_idx("Opkts");
-    let oerrs_col = col_idx("Oerrs");
-    let obytes_col = col_idx("Obytes");
-    let drop_col = col_idx("Drop");
-    if ibytes_col.is_none() && obytes_col.is_none() {
-        return metrics;
-    }
-
-    for line in lines {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 4 {
-            continue;
-        }
-        // Only link-layer rows carry interface-wide byte/packet counters without double-counting
-        // per-IPv4/IPv6 address aliases.
-        if !fields[2].starts_with("<Link") && !fields[2].eq_ignore_ascii_case("Link") {
-            continue;
-        }
-        // When an interface has no link-layer address (e.g. utun/lo/tun), `netstat -ibn` leaves
-        // the `Address` column blank, shifting all subsequent columns left by 1.
-        let shift = if fields.len() + 1 == headers.len() {
-            1usize
-        } else {
-            0usize
-        };
-        let read_u64 = |col: Option<usize>| -> u64 {
-            col.and_then(|idx| idx.checked_sub(shift))
-                .and_then(|idx| fields.get(idx))
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(0)
-        };
-
-        let iface_name = fields[0].trim_end_matches('*');
-        if iface_name.is_empty()
-            || is_virtual_interface(iface_name)
-            || !seen.insert(iface_name.to_string())
-        {
-            continue;
-        }
-        let bytes_received = read_u64(ibytes_col);
-        let bytes_sent = read_u64(obytes_col);
-        let packets_received = read_u64(ipkts_col);
-        let packets_sent = read_u64(opkts_col);
-        if bytes_received == 0 && bytes_sent == 0 && packets_received == 0 && packets_sent == 0 {
-            continue;
-        }
-        let errors_in = read_u64(ierrs_col);
-        let errors_out = read_u64(oerrs_col);
-        let drops_in = read_u64(idrop_col);
-        let drops_out = read_u64(drop_col);
-
-        metrics.total_bytes_received = metrics.total_bytes_received.saturating_add(bytes_received);
-        metrics.total_bytes_sent = metrics.total_bytes_sent.saturating_add(bytes_sent);
-        metrics.total_packets_received = metrics
-            .total_packets_received
-            .saturating_add(packets_received);
-        metrics.total_packets_sent = metrics.total_packets_sent.saturating_add(packets_sent);
-        metrics.interfaces.push(NetworkInterfaceMetrics {
-            interface_name: iface_name.to_string(),
-            bytes_received,
-            bytes_sent,
-            packets_received,
-            packets_sent,
-            errors_in,
-            errors_out,
-            drops_in,
-            drops_out,
-        });
-    }
-    metrics
-}
-
-/// Parses macOS, FreeBSD, or OpenBSD `netstat -an` output into
-/// `(connections_total, connections_established, connections_listen)`.
-pub fn parse_bsd_netstat_sockets(content: &str) -> (i32, i32, i32) {
-    let mut total = 0i32;
-    let mut established = 0i32;
-    let mut listen = 0i32;
-    for line in content.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let Some(proto) = fields.first() else {
-            continue;
-        };
-        let lower = proto.to_ascii_lowercase();
-        if lower.starts_with("tcp") {
-            total = total.saturating_add(1);
-            if let Some(state) = fields.last() {
-                if state.eq_ignore_ascii_case("ESTABLISHED") {
-                    established = established.saturating_add(1);
-                } else if state.eq_ignore_ascii_case("LISTEN") {
-                    listen = listen.saturating_add(1);
-                }
-            }
-        } else if lower.starts_with("udp") {
-            total = total.saturating_add(1);
-        }
-    }
-    (total, established, listen)
-}
-
-/// Parses FreeBSD or OpenBSD `sysctl -n vm.loadavg` output (e.g. `"{ 0.42 0.31 0.25 }"`
-/// or `"0.42 0.31 0.25"`).
-pub fn parse_bsd_loadavg(content: &str) -> Option<LoadMetrics> {
-    parse_macos_loadavg(content)
-}
-
-/// Builds [`MemoryMetrics`] from FreeBSD `hw.physmem` and `vm.stats.vm.*` page counters.
-pub fn parse_freebsd_vm_memory(
-    total_bytes: u64,
-    page_size: u64,
-    free_pages: u64,
-    inactive_pages: u64,
-    cache_pages: u64,
-    laundry_pages: u64,
-) -> Option<MemoryMetrics> {
-    if total_bytes == 0 || page_size == 0 {
-        return None;
-    }
-    let free = free_pages.saturating_mul(page_size);
-    let reclaimable = inactive_pages
-        .saturating_add(cache_pages)
-        .saturating_add(laundry_pages)
-        .saturating_mul(page_size);
-    let available = free.saturating_add(reclaimable).min(total_bytes);
-    let used = total_bytes.saturating_sub(available);
-    let percent_used = (used as f64 / total_bytes as f64) * 100.0;
-    let percent_free = (100.0 - percent_used).clamp(0.0, 100.0);
-    Some(MemoryMetrics {
-        total: total_bytes,
-        free,
-        used,
-        percent_used,
-        percent_free,
-        available,
-        cached: cache_pages.saturating_mul(page_size),
-        ..MemoryMetrics::default()
-    })
-}
-
-/// Parses a human-sized token from OpenBSD `top` (e.g. `256M`, `4096K`, `2G`, `512B`).
-pub(super) fn parse_bsd_human_bytes(token: &str) -> Option<u64> {
-    let trimmed = token.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (num_str, mult) = match trimmed.as_bytes().last().copied() {
-        Some(b'B' | b'b') => (&trimmed[..trimmed.len() - 1], 1u64),
-        Some(b'K' | b'k') => (&trimmed[..trimmed.len() - 1], 1024u64),
-        Some(b'M' | b'm') => (&trimmed[..trimmed.len() - 1], 1024u64 * 1024),
-        Some(b'G' | b'g') => (&trimmed[..trimmed.len() - 1], 1024u64 * 1024 * 1024),
-        Some(b'T' | b't') => (&trimmed[..trimmed.len() - 1], 1024u64 * 1024 * 1024 * 1024),
-        _ => (trimmed, 1u64),
-    };
-    let val = num_str.parse::<f64>().ok()?;
-    if !val.is_finite() || val < 0.0 {
-        return None;
-    }
-    Some((val * mult as f64) as u64)
-}
-
-/// Parses OpenBSD `top -b -d1` `Memory:` line (e.g.
-/// `"Memory: Real: 256M/1024M act/tot Free: 3000M Cache: 512M Swap: 10M/4096M"`)
-/// into [`MemoryMetrics`].
-pub fn parse_openbsd_top_memory(total_bytes: u64, content: &str) -> Option<MemoryMetrics> {
-    if total_bytes == 0 {
-        return None;
-    }
-    let line = content
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with("Memory:"))?;
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    let mut free = 0u64;
-    let mut cached = 0u64;
-    let mut swap_used = 0u64;
-    let mut swap_total = 0u64;
-    let mut saw_free = false;
-    for pair in tokens.windows(2) {
-        match pair[0] {
-            "Free:" => {
-                if let Some(b) = parse_bsd_human_bytes(pair[1]) {
-                    free = b;
-                    saw_free = true;
-                }
-            }
-            "Cache:" => {
-                if let Some(b) = parse_bsd_human_bytes(pair[1]) {
-                    cached = b;
-                }
-            }
-            "Swap:" => {
-                if let Some((used_s, tot_s)) = pair[1].split_once('/') {
-                    swap_used = parse_bsd_human_bytes(used_s).unwrap_or(0);
-                    swap_total = parse_bsd_human_bytes(tot_s).unwrap_or(0);
-                }
-            }
-            _ => {}
-        }
-    }
-    if !saw_free {
-        return None;
-    }
-    let available = free.saturating_add(cached).min(total_bytes);
-    let used = total_bytes.saturating_sub(available);
-    let percent_used = (used as f64 / total_bytes as f64) * 100.0;
-    let percent_free = (100.0 - percent_used).clamp(0.0, 100.0);
-    let swap_free = swap_total.saturating_sub(swap_used);
-    let swap_percent_used = if swap_total > 0 {
-        (swap_used as f64 / swap_total as f64) * 100.0
-    } else {
-        0.0
-    };
-    Some(MemoryMetrics {
-        total: total_bytes,
-        free,
-        used,
-        percent_used,
-        percent_free,
-        available,
-        cached,
-        swap_total,
-        swap_used,
-        swap_free,
-        swap_percent_used,
-        ..MemoryMetrics::default()
-    })
-}
-
-/// Parses FreeBSD (`"{ sec = 1700000000, usec = 12345 } ..."`) or OpenBSD (`"1700000000"`)
-/// or macOS (`"{ sec = 1700000000, usec = 12345 } ..."`) `sysctl -n kern.boottime` into
-/// `(boot_time_secs, uptime_seconds)`.
-pub fn parse_bsd_boottime(content: &str, now_secs: u64) -> Option<(u64, u64)> {
-    let trimmed = content.trim();
-    let boot = if let Some(idx) = trimmed.find("sec =") {
-        let rest = trimmed[idx + "sec =".len()..].trim_start();
-        rest.split(|c: char| !c.is_ascii_digit())
-            .next()
-            .and_then(|s| s.parse::<u64>().ok())?
-    } else {
-        trimmed
-            .split(|c: char| !c.is_ascii_digit())
-            .find(|s| !s.is_empty())
-            .and_then(|s| s.parse::<u64>().ok())?
-    };
-    Some((boot, now_secs.saturating_sub(boot)))
-}
 
 /// Normalizes a raw host identifier (e.g. FreeBSD `/etc/hostid`, `sysctl -n kern.hostuuid`,
 /// OpenBSD `sysctl -n hw.uuid`, or Windows `MachineGuid`), returning `None` for empty strings
@@ -514,125 +15,6 @@ pub fn parse_host_id_text(content: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.to_string())
-}
-
-/// Parses macOS `ioreg -rd1 -c IOPlatformExpertDevice` output and extracts the
-/// `IOPlatformUUID` value (stable hardware host identifier matching `gopsutil` on Darwin).
-pub fn parse_macos_platform_uuid(content: &str) -> Option<String> {
-    for line in content.lines() {
-        if !line.contains("IOPlatformUUID") {
-            continue;
-        }
-        let Some((_, raw_val)) = line.split_once('=') else {
-            continue;
-        };
-        let cleaned = raw_val.trim().trim_matches('"').trim();
-        if let Some(id) = parse_host_id_text(cleaned) {
-            return Some(id);
-        }
-    }
-    None
-}
-
-/// Parses POSIX `df -kP` output into [`BasicDiskMetrics`] (used on macOS and BSDs).
-pub fn parse_df_posix_disks(content: &str) -> Vec<BasicDiskMetrics> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for line in content.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 6 {
-            continue;
-        }
-        let device = fields[0];
-        if !device.starts_with('/') {
-            continue;
-        }
-        let Ok(blocks_kb) = fields[1].parse::<u64>() else {
-            continue;
-        };
-        let Ok(used_kb) = fields[2].parse::<u64>() else {
-            continue;
-        };
-        let Ok(avail_kb) = fields[3].parse::<u64>() else {
-            continue;
-        };
-        let mountpoint = fields[5..].join(" ");
-        if mountpoint.is_empty() || !seen.insert(mountpoint.clone()) {
-            continue;
-        }
-        let total = blocks_kb.saturating_mul(1024);
-        let used = used_kb.saturating_mul(1024);
-        let free = avail_kb.saturating_mul(1024);
-        let usable = used.saturating_add(free);
-        let (percent_used, percent_free) = if usable > 0 {
-            let pu = (used as f64 / usable as f64) * 100.0;
-            (pu, 100.0 - pu)
-        } else {
-            (0.0, 0.0)
-        };
-        out.push(BasicDiskMetrics {
-            total,
-            free,
-            used,
-            disk_path: mountpoint,
-            percent_used,
-            percent_free,
-            device: device.to_string(),
-            ..BasicDiskMetrics::default()
-        });
-    }
-    out
-}
-
-/// Parses `ps -axo pid=,pcpu=,rss=,state=,user=,comm=,args=` output (used on macOS).
-pub fn parse_ps_processes(content: &str, total_memory_bytes: u64) -> Vec<ServerProcess> {
-    let mut out = Vec::new();
-    for line in content.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 6 {
-            continue;
-        }
-        let Ok(pid) = fields[0].parse::<i32>() else {
-            continue;
-        };
-        if pid <= 0 {
-            continue;
-        }
-        let cpu_percent = fields[1].parse::<f64>().unwrap_or(0.0);
-        let rss_kb = fields[2].parse::<u64>().unwrap_or(0);
-        let memory_bytes = rss_kb.saturating_mul(1024);
-        let memory_percent = if total_memory_bytes > 0 {
-            (100.0 * (memory_bytes as f64) / (total_memory_bytes as f64)) as f32
-        } else {
-            0.0
-        };
-        let state_ch = fields[3].chars().next().unwrap_or('S');
-        let username = fields[4].to_string();
-        let name = fields[5]
-            .rsplit('/')
-            .next()
-            .unwrap_or(fields[5])
-            .to_string();
-        let raw_cmd = if fields.len() > 6 {
-            fields[6..].join(" ")
-        } else {
-            name.clone()
-        };
-        let command = truncate_utf8_bytes(&raw_cmd, MAX_PROCESS_CMDLINE_BYTES).to_string();
-        out.push(ServerProcess {
-            pid,
-            name,
-            command,
-            cpu_percent,
-            memory_bytes,
-            memory_percent,
-            status: linux_process_state_word(state_ch),
-            threads: 1,
-            create_time_ms: 0,
-            username,
-        });
-    }
-    out
 }
 
 /// Parses a structured JSON snapshot produced by the Windows PowerShell CIM probe.
@@ -916,16 +298,25 @@ pub fn parse_statfs_line(line: &str) -> Option<(u64, u64, u64, f64, f64)> {
         .split_whitespace()
         .filter_map(|s| s.parse::<u64>().ok())
         .collect();
-    if nums.len() < 4 {
-        return None;
+    match nums.as_slice() {
+        [frsize, blocks, bfree, bavail, ..] => Some(disk_usage(*frsize, *blocks, *bfree, *bavail)),
+        _ => None,
     }
-    let frsize = nums[0];
-    let blocks = nums[1];
-    let bfree = nums[2];
-    let bavail = nums[3];
-    let total = blocks.saturating_mul(frsize);
-    let free = bavail.saturating_mul(frsize);
-    let used = blocks.saturating_sub(bfree).saturating_mul(frsize);
+}
+
+/// Size, free and used bytes of a file system and its used and free share in percent, from what `statfs` says of it.
+/// What the system keeps back for itself is neither used nor free, as `df` counts it.
+pub(super) fn disk_usage(
+    block_size: u64,
+    blocks: u64,
+    free_blocks: u64,
+    available_blocks: u64,
+) -> (u64, u64, u64, f64, f64) {
+    let total = blocks.saturating_mul(block_size);
+    let free = available_blocks.saturating_mul(block_size);
+    let used = blocks
+        .saturating_sub(free_blocks)
+        .saturating_mul(block_size);
     let usable = used.saturating_add(free);
     let (percent_used, percent_free) = if usable > 0 {
         let pu = (used as f64 / usable as f64) * 100.0;
@@ -933,7 +324,7 @@ pub fn parse_statfs_line(line: &str) -> Option<(u64, u64, u64, f64, f64)> {
     } else {
         (0.0, 0.0)
     };
-    Some((total, free, used, percent_used, percent_free))
+    (total, free, used, percent_used, percent_free)
 }
 
 /// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8 codepoint.
@@ -1473,14 +864,23 @@ pub fn resolve_process_name(comm: &str, raw_cmdline: Option<&[u8]>) -> String {
         return comm.to_string();
     };
     for raw_arg in bytes.split(|&b| b == 0).filter(|s| !s.is_empty()).take(2) {
-        let arg = String::from_utf8_lossy(raw_arg);
-        let first_word = arg.split_whitespace().next().unwrap_or_default();
-        let basename = first_word.rsplit('/').next().unwrap_or(first_word);
-        if basename.len() > comm.len() && basename.starts_with(comm) {
-            return basename.to_string();
+        let argument = String::from_utf8_lossy(raw_arg);
+        if let Some(name) = name_in_argument(&argument, comm) {
+            return name.to_string();
         }
     }
     comm.to_string()
+}
+
+/// The program an argument names, without its path, when it begins with `kept`, what the process table kept of a long
+/// name. The name can have blanks. A process that rewrites its title has its options there as well, which are no part
+/// of the name.
+pub(super) fn name_in_argument<'a>(argument: &'a str, kept: &str) -> Option<&'a str> {
+    let before = |end: &str| argument.split_once(end).map_or(argument, |(path, _)| path);
+    [before(" -"), argument, before(" ")]
+        .into_iter()
+        .map(|path| path.rsplit('/').next().unwrap_or(path))
+        .find(|name| name.starts_with(kept))
 }
 
 /// Selects the top `max_reported` processes (already sorted by cpu desc / mem desc / pid asc)
@@ -1503,8 +903,8 @@ pub fn select_top_and_watched_processes(
     let mut pids: HashSet<String> = watch.pids.iter().cloned().collect();
 
     for p in &top {
-        names.remove(&p.name.trim().to_ascii_lowercase());
-        commands.remove(&p.command.trim().to_ascii_lowercase());
+        names.remove(&p.name.trim().to_lowercase());
+        commands.remove(&p.command.trim().to_lowercase());
         pids.remove(&p.pid.to_string());
     }
 
@@ -1516,10 +916,10 @@ pub fn select_top_and_watched_processes(
         if pids.remove(&p.pid.to_string()) {
             matched = true;
         }
-        if names.remove(&p.name.trim().to_ascii_lowercase()) {
+        if names.remove(&p.name.trim().to_lowercase()) {
             matched = true;
         }
-        if commands.remove(&p.command.trim().to_ascii_lowercase()) {
+        if commands.remove(&p.command.trim().to_lowercase()) {
             matched = true;
         }
         if matched {
