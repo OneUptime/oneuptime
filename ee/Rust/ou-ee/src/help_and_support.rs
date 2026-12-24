@@ -239,7 +239,7 @@ pub struct HelpAndSupportSeedProblem {
 /// Result of parsing `HELP_AND_SUPPORT_*` environment variables (`HelpAndSupportSeed`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HelpAndSupportSeed {
-    /// Valid non-default item changes to write on first boot.
+    /// What each valid value asks for, OneUptime's default included.
     pub changes: Vec<HelpItemChange>,
     /// Invalid environment variable values to report to admins.
     pub problems: Vec<HelpAndSupportSeedProblem>,
@@ -543,12 +543,12 @@ fn seed_value_to_choice(item: HelpItem, raw: &str) -> Option<(String, Option<Str
     }
     let word = text.to_ascii_lowercase();
     if word == "default" {
-        return None;
+        return Some((word, None));
     }
     match item {
         HelpItem::RequestDemo | HelpItem::GitHub => {
             if matches!(word.as_str(), "shown" | "show" | "true" | "yes") {
-                None
+                Some(("default".to_string(), None))
             } else if matches!(word.as_str(), "hidden" | "hide" | "false" | "no") {
                 Some(("hidden".to_string(), None))
             } else {
@@ -618,18 +618,34 @@ pub fn read_help_and_support_seed(env: &EnvSource) -> HelpAndSupportSeed {
 /// Converts a parsed seed into the JSON written to `GlobalConfig.helpAndSupport`,
 /// or `None` when nothing moves off defaults (`toSeededHelpAndSupportJSON`).
 pub fn to_seeded_help_and_support_json(seed: &HelpAndSupportSeed) -> Option<Value> {
-    if seed.changes.is_empty() {
-        return None;
-    }
     let mut cfg = default_help_and_support_config();
     let mut seeded = Vec::with_capacity(seed.changes.len());
     for change in &seed.changes {
-        cfg.insert(change.item, change.setting.clone());
-        seeded.push(Value::String(change.item.as_str().to_string()));
+        if change.setting.choice != HelpChoice::Default {
+            cfg.insert(change.item, change.setting.clone());
+            seeded.push(Value::String(change.item.as_str().to_string()));
+        }
+    }
+    if seeded.is_empty() {
+        return None;
     }
     let mut map = to_help_and_support_map(&cfg, &HELP_ITEMS);
     map.insert(SEEDED_ITEMS_KEY.to_string(), Value::Array(seeded));
     Some(Value::Object(map))
+}
+
+/// The variables of `seed` that ask for something else than `saved` holds, which are not applied
+/// (`getUnappliedSeedItems`).
+pub(crate) fn unapplied_seed_variables(
+    seed: &HelpAndSupportSeed,
+    saved: &Value,
+) -> Vec<&'static str> {
+    let held = read_help_and_support_settings(Some(saved));
+    seed.changes
+        .iter()
+        .filter(|change| held.get(&change.item) != Some(&change.setting))
+        .map(|change| change.item.seed_env_var())
+        .collect()
 }
 
 /// Builds Node's `HelpAndSupportAnswer` JSON (`toHelpAndSupportAnswerJSON`).
