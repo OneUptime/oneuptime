@@ -6,11 +6,12 @@ use super::compliance_input::{
     RecordDossier, RecordEntry, RecordHost, RecordService, MAX_ASSESSMENT_FIXED_ISSUES,
     MAX_ASSESSMENT_OPEN_ISSUES, MAX_RECORD_AI_PROVIDERS, MAX_RECORD_HOSTS, MAX_RECORD_SERVICES,
 };
-use super::dossier::{jsonb_entries, read_access, read_copies};
-use super::input::StoreRecord;
+use super::dossier::{jsonb_entries, read_access, read_copies, read_declared_code};
+use super::input::{IssueRecord, StoreRecord};
 use crate::data_security::record_of_processing::flow_kind;
 use crate::data_security::store_telemetry_retention::{read_for_stores, TelemetryStoreRef};
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_task::CodeTaskApiState;
 use ou_db_pg::DbError;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -315,9 +316,10 @@ pub async fn read_store_flows(
 }
 
 /// `RecordOfProcessingDossier.read`: reads all non-failing facts for a store's record of
-/// processing.
+/// processing. The code that declares the store is looked for with `code_tasks`, as for an issue.
 pub async fn read_record_dossier(
     pool: &PgPool,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     store: &PaperworkStore,
 ) -> RecordDossier {
@@ -364,6 +366,10 @@ pub async fn read_record_dossier(
         }
     };
 
+    // An issue without a check: the store's own code, whatever its issues are about.
+    let issue = IssueRecord::default();
+    let declared_code = read_declared_code(code_tasks, project_id, &issue, &store.record).await;
+
     RecordDossier {
         store: store.record.clone(),
         store_description: store.description.clone(),
@@ -373,9 +379,7 @@ pub async fn read_record_dossier(
         ai_providers: flows.ai_providers,
         copies,
         telemetry_retention,
-        // Declared code lookup in connected Code repositories lands in PR 2 alongside
-        // `ProposeProjectStoreOwners` / `AiEvaluateIssue` / `GroupIssues`.
-        declared_code: None,
+        declared_code,
     }
 }
 
@@ -442,12 +446,13 @@ async fn read_assessment_issues(
 /// `RecordOfProcessingDossier.readForAssessment`.
 pub async fn read_impact_assessment_dossier(
     pool: &PgPool,
+    code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,
     store: &PaperworkStore,
     record: Vec<RecordEntry>,
     now: DateTime<Utc>,
 ) -> ImpactAssessmentDossier {
-    let record_dossier = read_record_dossier(pool, project_id, store).await;
+    let record_dossier = read_record_dossier(pool, code_tasks, project_id, store).await;
     let access = match read_access(pool, project_id, store.id).await {
         Ok(access) => access,
         Err(error) => {

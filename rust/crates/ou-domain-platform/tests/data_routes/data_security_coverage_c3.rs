@@ -748,12 +748,13 @@ async fn audit_evidence_reader_and_record_dossier_cover_frameworks_exclusions_an
     assert_eq!(flows.external_hosts.len(), 1);
     assert_eq!(flows.ai_providers.len(), 2);
 
-    let dossier = read_record_dossier(&platform.pool, project_id, &pw).await;
+    let dossier = read_record_dossier(&platform.pool, None, project_id, &pw).await;
     assert_eq!(dossier.copies.len(), 1);
     assert_eq!(dossier.subject_countries, vec!["DE", "FR"]);
 
     let assessment = read_impact_assessment_dossier(
         &platform.pool,
+        None,
         project_id,
         &pw,
         vec![RecordEntry {
