@@ -2,13 +2,13 @@
 //! `DeviceAddressScope`).
 //!
 //! Two sites may number their devices alike, so an address alone does not tell which device a
-//! host is. The device the scan's probe polls there is the one; failing that, the only one in
-//! the sites that probe reaches - those it polls a device of, or is the default probe of. When
-//! several could be it, none is picked: the address is ambiguous.
+//! host is: [`seen_from`] does. When several could be it, none is picked: the address is
+//! ambiguous.
 
+use crate::device_address_scope::{seen_from, DeviceAt, ProbeReach};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// Addresses one read looks up (`HOSTNAME_LOOKUP_CHUNK_SIZE`).
@@ -54,6 +54,14 @@ impl ListedDevice {
         })
     }
 
+    fn place(&self) -> DeviceAt {
+        DeviceAt {
+            id: self.id,
+            site_id: self.site_id,
+            probe_id: self.probe_id,
+        }
+    }
+
     /// Whether it takes its status from a monitor (`isMonitorBacked`).
     pub fn is_monitor_backed(&self) -> bool {
         self.monitoring_method
@@ -88,105 +96,6 @@ impl SeenDevice {
             Self::Ambiguous => None,
         }
     }
-}
-
-/// The sites a probe reaches (`ProbeReach`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct ProbeReach {
-    /// The sites asked about that it is in; `None` is being in no site.
-    sites: HashSet<Option<Uuid>>,
-    /// Whether anything says where it is.
-    is_known: bool,
-}
-
-/// Which of `devices`, those at one address, the probe may mean there (`pickDeviceSeenFrom`,
-/// with `WhenReachUnknown.OnlyDeviceAnywhere`): one is the device it knows, several it cannot
-/// tell apart, and with none it found a machine that is no device here.
-fn may_be(
-    devices: Vec<ListedDevice>,
-    probe: Option<Uuid>,
-    reach: &ProbeReach,
-) -> Vec<ListedDevice> {
-    let is_polled = |device: &ListedDevice| probe.is_some() && device.probe_id == probe;
-    if devices.iter().any(is_polled) {
-        return devices.into_iter().filter(is_polled).collect();
-    }
-    if reach.is_known {
-        let is_in_reach = |device: &ListedDevice| reach.sites.contains(&device.site_id);
-        return devices.into_iter().filter(is_in_reach).collect();
-    }
-    devices
-}
-
-/// Where `probe` is, as far as `sites` are asked about (`readProbeReach`, `toProbeReach`).
-async fn probe_reach(
-    pool: &PgPool,
-    project_id: Uuid,
-    probe: Option<Uuid>,
-    sites: &[Uuid],
-) -> Result<ProbeReach, sqlx::Error> {
-    let Some(probe) = probe else {
-        return Ok(ProbeReach::default());
-    };
-    let facts = sqlx::query(
-        r#"SELECT
-             EXISTS (SELECT 1 FROM "NetworkDevice" WHERE "projectId" = $1 AND "probeId" = $2
-                       AND "siteId" IS NOT NULL AND "deletedAt" IS NULL) AS "inSites",
-             EXISTS (SELECT 1 FROM "NetworkDevice" WHERE "projectId" = $1 AND "probeId" = $2
-                       AND "siteId" IS NULL AND "deletedAt" IS NULL) AS "inNoSite",
-             EXISTS (SELECT 1 FROM "NetworkSite" WHERE "projectId" = $1 AND "probeId" = $2
-                       AND "deletedAt" IS NULL) AS "isDefault""#,
-    )
-    .bind(project_id)
-    .bind(probe)
-    .fetch_one(pool)
-    .await?;
-    let reached = sites_reached(pool, project_id, probe, sites, &[]).await?;
-    let in_no_site: bool = facts.try_get("inNoSite")?;
-    let in_a_site = facts.try_get::<bool, _>("inSites")?
-        || facts.try_get::<bool, _>("isDefault")?
-        || !reached.is_empty();
-    let mut sites: HashSet<Option<Uuid>> = reached.into_iter().map(Some).collect();
-    if in_no_site && !in_a_site {
-        sites.insert(None);
-    }
-    Ok(ProbeReach {
-        sites,
-        is_known: in_a_site || in_no_site,
-    })
-}
-
-/// Those of `sites` that `probe` polls a device of, `except` for these devices, and those it is
-/// the default probe of: a site's own, or the nearest parent's that has one.
-pub(super) async fn sites_reached(
-    pool: &PgPool,
-    project_id: Uuid,
-    probe: Uuid,
-    sites: &[Uuid],
-    except: &[Uuid],
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"WITH RECURSIVE up AS (
-             SELECT s."_id" AS "site", s."probeId", s."parentSiteId", 0 AS "depth"
-             FROM "NetworkSite" s
-             WHERE s."_id" = ANY($3) AND s."projectId" = $1 AND s."deletedAt" IS NULL
-             UNION ALL
-             SELECT up."site", p."probeId", p."parentSiteId", up."depth" + 1
-             FROM up JOIN "NetworkSite" p ON p."_id" = up."parentSiteId" AND p."deletedAt" IS NULL
-             WHERE up."probeId" IS NULL AND up."depth" < 64
-           )
-           SELECT "site" FROM up WHERE "probeId" = $2
-           UNION
-           SELECT "siteId" FROM "NetworkDevice"
-           WHERE "projectId" = $1 AND "probeId" = $2 AND "siteId" = ANY($3)
-             AND "_id" <> ALL($4) AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(probe)
-    .bind(sites)
-    .bind(except)
-    .fetch_all(pool)
-    .await
 }
 
 /// What is at each of `addresses` that something is at, seen from `probe`: every reader of an
@@ -245,26 +154,16 @@ pub(super) async fn devices_it_may_be(
             }
         }
     }
-    // Where the probe is matters only for an address it polls no device at.
-    let mut sites: HashSet<Uuid> = HashSet::new();
-    let mut asks_reach = false;
-    for devices in at_address.values() {
-        if probe.is_some() && devices.iter().any(|device| device.probe_id == probe) {
-            continue;
-        }
-        asks_reach = true;
-        sites.extend(devices.iter().filter_map(|device| device.site_id));
+    let probes = probe.as_slice();
+    let places = |devices: &Vec<ListedDevice>| devices.iter().map(ListedDevice::place).collect();
+    let at: Vec<Vec<DeviceAt>> = at_address.values().map(places).collect();
+    let at: Vec<&[DeviceAt]> = at.iter().map(Vec::as_slice).collect();
+    let reach = ProbeReach::read(pool, project_id, probes, &at).await?;
+    for devices in at_address.values_mut() {
+        let seen = seen_from(&places(devices), probes, &reach);
+        devices.retain(|device| seen.devices().iter().any(|seen| seen.id == device.id));
     }
-    let reach = if asks_reach {
-        let sites: Vec<Uuid> = sites.into_iter().collect();
-        probe_reach(pool, project_id, probe, &sites).await?
-    } else {
-        ProbeReach::default()
-    };
-    Ok(at_address
-        .into_iter()
-        .map(|(address, devices)| (address, may_be(devices, probe, &reach)))
-        .collect())
+    Ok(at_address)
 }
 
 /// The device a discovered one is (`findDiscoveredDevice`): the one with its MAC, else the one
@@ -327,60 +226,6 @@ pub async fn device_by_id(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn device(id: u128, site: Option<u128>, probe: Option<u128>) -> ListedDevice {
-        ListedDevice {
-            id: Uuid::from_u128(id),
-            site_id: site.map(Uuid::from_u128),
-            probe_id: probe.map(Uuid::from_u128),
-            ..ListedDevice::default()
-        }
-    }
-
-    fn pick(
-        devices: &[ListedDevice],
-        probe: Option<Uuid>,
-        reach: &ProbeReach,
-    ) -> Option<SeenDevice> {
-        SeenDevice::of(&may_be(devices.to_vec(), probe, reach))
-    }
-
-    fn picked(seen: Option<SeenDevice>) -> Option<u128> {
-        seen.and_then(SeenDevice::device)
-            .map(|device| device.id.as_u128())
-    }
-
-    #[test]
-    fn the_device_a_probe_polls_at_the_address_is_the_one_it_found() {
-        let probe = Some(Uuid::from_u128(90));
-        let devices = [device(1, Some(10), Some(91)), device(2, Some(11), Some(90))];
-        assert_eq!(
-            picked(pick(&devices, probe, &ProbeReach::default())),
-            Some(2)
-        );
-        let both = [device(1, Some(10), Some(90)), device(2, Some(11), Some(90))];
-        assert_eq!(
-            pick(&both, probe, &ProbeReach::default()),
-            Some(SeenDevice::Ambiguous)
-        );
-    }
-
-    #[test]
-    fn else_the_only_one_where_the_probe_is() {
-        let probe = Some(Uuid::from_u128(90));
-        let devices = [device(1, Some(10), None), device(2, Some(11), None)];
-        let in_site = |site: Option<u128>| ProbeReach {
-            sites: HashSet::from([site.map(Uuid::from_u128)]),
-            is_known: true,
-        };
-        assert_eq!(picked(pick(&devices, probe, &in_site(Some(11)))), Some(2));
-        // A probe that is elsewhere found something the list does not have.
-        assert_eq!(pick(&devices, probe, &in_site(None)), None);
-        // Nothing says where the probe is: only one device anywhere can be it.
-        let unknown = ProbeReach::default();
-        assert_eq!(pick(&devices, probe, &unknown), Some(SeenDevice::Ambiguous));
-        assert_eq!(picked(pick(&devices[..1], None, &unknown)), Some(1));
-    }
 
     #[tokio::test]
     async fn network_import_devices_pg_coverage_push() -> Result<(), Box<dyn std::error::Error>> {
