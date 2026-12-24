@@ -1150,20 +1150,13 @@ async fn a_fire_drill_s_pages_never_merge() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let statuses: Vec<UserNotificationExecutionStatus> = w
-        .store
-        .list_user_on_call_logs(PROJ)
-        .await?
-        .into_iter()
-        .map(|page| page.status)
-        .collect();
-    assert_eq!(
-        statuses,
-        [
-            UserNotificationExecutionStatus::Scheduled,
-            UserNotificationExecutionStatus::Scheduled
-        ]
-    );
+    let runs = body["executionLogIds"].as_array().ok_or("no runs")?;
+    assert_eq!(runs.len(), 2, "{body}");
+    for run in runs {
+        let pages = w.pages(run.as_str().ok_or("no id")?).await?;
+        let statuses: Vec<_> = pages.iter().map(|page| page.status).collect();
+        assert_eq!(statuses, [UserNotificationExecutionStatus::Scheduled]);
+    }
     assert_eq!(w.dispatcher.sent().len(), 2);
     Ok(())
 }

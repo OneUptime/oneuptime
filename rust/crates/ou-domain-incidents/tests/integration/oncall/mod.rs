@@ -626,18 +626,43 @@ impl World {
         Ok(self.store.get_execution_log(id).await?.ok_or("no run")?)
     }
 
+    /// How many runs were started, in any project.
+    async fn runs_started(&self) -> Result<i64, Box<dyn std::error::Error>> {
+        Ok(match &self.people {
+            ProjectMembers::Memory(store) => i64::try_from(store.runs().len())?,
+            ProjectMembers::Postgres(pool) => {
+                sqlx::query_scalar(r#"SELECT count(*) FROM "OnCallDutyPolicyExecutionLog""#)
+                    .fetch_one(pool)
+                    .await?
+            }
+        })
+    }
+
+    /// How many runs were started in `project`.
+    async fn runs_started_in(&self, project: &str) -> Result<i64, Box<dyn std::error::Error>> {
+        Ok(match &self.people {
+            ProjectMembers::Memory(store) => {
+                let runs = store.runs();
+                let of_project = |run: &&ExecutionLogRecord| run.project_id == project;
+                i64::try_from(runs.iter().filter(of_project).count())?
+            }
+            ProjectMembers::Postgres(pool) => {
+                sqlx::query_scalar(
+                    r#"SELECT count(*) FROM "OnCallDutyPolicyExecutionLog" WHERE "projectId"::text = $1"#,
+                )
+                .bind(project)
+                .fetch_one(pool)
+                .await?
+            }
+        })
+    }
+
     /// The pages of a run, oldest first.
     async fn pages(
         &self,
         run_id: &str,
     ) -> Result<Vec<UserOnCallLogRecord>, Box<dyn std::error::Error>> {
-        Ok(self
-            .store
-            .list_user_on_call_logs(PROJ)
-            .await?
-            .into_iter()
-            .filter(|page| page.execution_log_id == run_id)
-            .collect())
+        Ok(self.store.list_pages_of_run(run_id).await?)
     }
 
     /// The messages sent to a person in a run.
@@ -648,10 +673,10 @@ impl World {
     ) -> Result<Vec<UserOnCallLogTimelineRecord>, Box<dyn std::error::Error>> {
         Ok(self
             .store
-            .list_user_on_call_log_timelines(PROJ)
+            .list_notifications_of_run(run_id)
             .await?
             .into_iter()
-            .filter(|m| m.execution_log_id == run_id && m.user_id == user_id)
+            .filter(|m| m.user_id == user_id)
             .collect())
     }
 

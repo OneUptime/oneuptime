@@ -1252,14 +1252,11 @@ async fn an_escalation_step_is_claimed_once_and_given_back_only_by_its_claim() -
     oncall
         .upsert_execution_log(execution_log(c, t0 + Duration::hours(1)))
         .await?;
-    // Newest first, then by id; stored lower-cased.
-    let ids: Vec<String> = oncall
-        .list_execution_logs(PROJ)
-        .await?
-        .into_iter()
-        .map(|l| l.id)
-        .collect();
-    assert_eq!(ids, vec![c.to_string(), b.to_string(), a.to_string()]);
+    // Stored lower-cased, and found however the id is written.
+    for id in [a, b, c] {
+        let run = oncall.get_execution_log(&id.to_uppercase()).await?;
+        assert_eq!(run.map(|run| run.id).as_deref(), Some(id));
+    }
 
     let missing = "e2000009-0000-4000-8000-000000000009";
     let (t1, t2) = (t0 + Duration::minutes(5), t0 + Duration::minutes(6));

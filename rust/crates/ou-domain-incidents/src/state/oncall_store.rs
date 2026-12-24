@@ -304,11 +304,6 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         execution_log_id: &str,
     ) -> Result<Option<crate::escalation::ExecutionLogRecord>, DomainError>;
-    /// Lists execution logs for a project.
-    async fn list_execution_logs(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<crate::escalation::ExecutionLogRecord>, DomainError>;
     /// Upserts an execution log. A store that keeps the record's feed tells it of a run that
     /// waited starting to page, and of how a run ended ([`crate::paging_feed::runs`]).
     async fn upsert_execution_log(
@@ -394,10 +389,11 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         id: &str,
     ) -> Result<Option<crate::escalation::UserOnCallLogRecord>, DomainError>;
-    /// Lists `UserOnCallLog` rows matching a project.
-    async fn list_user_on_call_logs(
+    /// The pages of a run, the first written first. A project keeps every run, page and
+    /// notification it ever had, so nothing here reads those of a whole project.
+    async fn list_pages_of_run(
         &self,
-        project_id: &str,
+        execution_log_id: &str,
     ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError>;
     /// The pages `user_id` has in `run`, and about the record `run` pages about from any other
     /// run, the first written first.
@@ -405,11 +401,7 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         run: &crate::escalation::ExecutionLogRecord,
         user_id: &str,
-    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError> {
-        let mut pages = self.list_user_on_call_logs(&run.project_id).await?;
-        pages.retain(|page| page.is_of_person_in(run, user_id));
-        Ok(pages)
-    }
+    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError>;
     /// The pages `user_id` has about a record, the first written first.
     async fn list_pages_of_person_about(
         &self,
@@ -417,15 +409,7 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         record_kind: crate::escalation::TriggeredRecordKind,
         record_id: &str,
         user_id: &str,
-    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError> {
-        let mut pages = self.list_user_on_call_logs(project_id).await?;
-        pages.retain(|page| {
-            page.record_kind == record_kind
-                && page.record_id.eq_ignore_ascii_case(record_id)
-                && page.user_id.eq_ignore_ascii_case(user_id)
-        });
-        Ok(pages)
-    }
+    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError>;
     /// Upserts a `UserOnCallLog`.
     async fn upsert_user_on_call_log(
         &self,
@@ -437,10 +421,10 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         id: &str,
     ) -> Result<Option<crate::escalation::UserOnCallLogTimelineRecord>, DomainError>;
-    /// Lists `UserOnCallLogTimeline` rows for a project.
-    async fn list_user_on_call_log_timelines(
+    /// The notifications of a run's pages.
+    async fn list_notifications_of_run(
         &self,
-        project_id: &str,
+        execution_log_id: &str,
     ) -> Result<Vec<crate::escalation::UserOnCallLogTimelineRecord>, DomainError>;
     /// Upserts a `UserOnCallLogTimeline` row.
     async fn upsert_user_on_call_log_timeline(
@@ -636,6 +620,19 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
+    /// Whether the record a run pages about was acknowledged or beyond at `since` or at any time
+    /// after it, whatever became of it later. A store that keeps no states cannot tell, and says
+    /// so of every record.
+    async fn was_triggered_record_taken_since(
+        &self,
+        _project_id: &str,
+        _record_kind: crate::escalation::TriggeredRecordKind,
+        _record_id: &str,
+        _since: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        Ok(true)
+    }
+
     /// Who acknowledged a record last, by its state timeline
     /// (`OnCallAcknowledgementTimeout.readRecordStanding`). `None` when nobody did by name.
     async fn read_acknowledger(
@@ -760,6 +757,29 @@ impl InMemoryOnCallStore {
     /// Creates an empty in-memory on-call store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Every run it holds, the last started first: for a test that asks whether any started.
+    pub fn runs(&self) -> Vec<crate::escalation::ExecutionLogRecord> {
+        let mut runs: Vec<_> = self.execution_logs.read().values().cloned().collect();
+        runs.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        runs
+    }
+
+    /// The pages `is_meant` finds, the first written first.
+    fn pages(
+        &self,
+        is_meant: impl Fn(&crate::escalation::UserOnCallLogRecord) -> bool,
+    ) -> Vec<crate::escalation::UserOnCallLogRecord> {
+        let mut pages: Vec<_> = self
+            .user_on_call_logs
+            .read()
+            .values()
+            .filter(|page| is_meant(page))
+            .cloned()
+            .collect();
+        pages.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        pages
     }
 
     /// Makes `user_id` a member of `project_id`, as a membership of one of its teams does.
@@ -1315,22 +1335,6 @@ impl OnCallStore for InMemoryOnCallStore {
             .cloned())
     }
 
-    async fn list_execution_logs(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<crate::escalation::ExecutionLogRecord>, DomainError> {
-        let pid = project_id.to_lowercase();
-        let mut out: Vec<_> = self
-            .execution_logs
-            .read()
-            .values()
-            .filter(|e| e.project_id == pid)
-            .cloned()
-            .collect();
-        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
-        Ok(out)
-    }
-
     async fn upsert_execution_log(
         &self,
         mut log: crate::escalation::ExecutionLogRecord,
@@ -1496,20 +1500,34 @@ impl OnCallStore for InMemoryOnCallStore {
             .cloned())
     }
 
-    async fn list_user_on_call_logs(
+    async fn list_pages_of_run(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError> {
+        Ok(self.pages(|page| page.execution_log_id.eq_ignore_ascii_case(execution_log_id)))
+    }
+
+    async fn list_pages_of_person(
+        &self,
+        run: &crate::escalation::ExecutionLogRecord,
+        user_id: &str,
+    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError> {
+        Ok(self.pages(|page| page.is_of_person_in(run, user_id)))
+    }
+
+    async fn list_pages_of_person_about(
         &self,
         project_id: &str,
+        record_kind: crate::escalation::TriggeredRecordKind,
+        record_id: &str,
+        user_id: &str,
     ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError> {
-        let pid = project_id.to_lowercase();
-        let mut out: Vec<_> = self
-            .user_on_call_logs
-            .read()
-            .values()
-            .filter(|l| l.project_id == pid)
-            .cloned()
-            .collect();
-        out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
-        Ok(out)
+        Ok(self.pages(|page| {
+            page.project_id.eq_ignore_ascii_case(project_id)
+                && page.record_kind == record_kind
+                && page.record_id.eq_ignore_ascii_case(record_id)
+                && page.user_id.eq_ignore_ascii_case(user_id)
+        }))
     }
 
     async fn upsert_user_on_call_log(
@@ -1540,16 +1558,15 @@ impl OnCallStore for InMemoryOnCallStore {
             .cloned())
     }
 
-    async fn list_user_on_call_log_timelines(
+    async fn list_notifications_of_run(
         &self,
-        project_id: &str,
+        execution_log_id: &str,
     ) -> Result<Vec<crate::escalation::UserOnCallLogTimelineRecord>, DomainError> {
-        let pid = project_id.to_lowercase();
         Ok(self
             .user_on_call_timelines
             .read()
             .values()
-            .filter(|t| t.project_id == pid)
+            .filter(|sent| sent.execution_log_id.eq_ignore_ascii_case(execution_log_id))
             .cloned()
             .collect())
     }
@@ -1771,6 +1788,17 @@ impl OnCallStore for InMemoryOnCallStore {
     ) -> Result<bool, DomainError> {
         let key = (record_kind, record_id.to_lowercase());
         Ok(!goes_on_until_answered && self.acknowledged_records.read().contains_key(&key))
+    }
+
+    async fn was_triggered_record_taken_since(
+        &self,
+        project_id: &str,
+        record_kind: crate::escalation::TriggeredRecordKind,
+        record_id: &str,
+        _since: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        self.is_triggered_record_taken(project_id, record_kind, record_id, false)
+            .await
     }
 
     async fn read_acknowledger(
