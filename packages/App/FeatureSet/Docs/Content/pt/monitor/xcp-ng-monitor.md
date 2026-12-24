@@ -281,7 +281,7 @@ Um monitor que você não cria a partir de um modelo começa com dois critérios
 | 2 | Verificar se _nome do monitor_ está online | A primeira consulta tem dados | Marca o monitor como **Operacional**. |
 
 > [!IMPORTANT]
-> Um valor `0` é um dado, então uma métrica que costuma ser zero, como os erros de rede de uma VM, não deixa o monitor offline. Para alertar sobre um valor, comece de um modelo ou adicione um critério com um limite. Quando nenhum dado chega e nenhum critério corresponde, o monitor mantém o seu status e os incidentes abertos continuam abertos: silêncio não é recuperação. O tempo em que o próprio OneUptime não estava recebendo nunca é ausência de dados: uma verificação cuja janela o contém espera, como explica [Quando o OneUptime não está recebendo dados](/docs/monitor/when-oneuptime-is-not-receiving).
+> Um valor `0` é um dado, então uma métrica que costuma ser zero, como os erros de rede de uma VM, não deixa o monitor offline. Para alertar sobre um valor, comece de um modelo ou adicione um critério com um limite. Quando nenhum dado chega e nenhum critério corresponde, o monitor mantém o seu status e os incidentes abertos continuam abertos: silêncio não é recuperação. O mesmo vale para um recurso que fica em silêncio enquanto outros enviam dados, até que ele volte a enviar, seja arquivado ou complete 24 horas em silêncio. O tempo em que o próprio OneUptime não estava recebendo nunca é ausência de dados: uma verificação cuja janela o contém espera, como explica [Quando o OneUptime não está recebendo dados](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Terraform
 

@@ -1,3 +1,4 @@
+use super::silent::WindowOfStep;
 use super::*;
 use crate::criteria::date_at;
 use crate::criteria_types::is_only_missed;
@@ -1022,9 +1023,19 @@ impl PgMonitorEvaluator {
         };
         let started = Instant::now();
         let configured_dest = configured_destination_of_step(step);
-        let criteria_in_effect = self
+        let mut criteria_in_effect = self
             .load_criteria_in_effect_if_needed(monitor, monitor_id, step)
             .await?;
+        if let Some(window) = &judged_window {
+            let of = WindowOfStep {
+                monitor,
+                monitor_id,
+                step,
+                check: response,
+                window,
+            };
+            criteria_in_effect = self.with_silent_series(criteria_in_effect, &of).await?;
+        }
         let probe_id = id_in(response, "probeId");
         let series = self.series_with(measured);
         let async_ctx = AsyncJudgeContext {

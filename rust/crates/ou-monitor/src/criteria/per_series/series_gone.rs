@@ -15,6 +15,7 @@
 //! series to alert on then, and tells nobody.
 
 use super::grouped::{judge_each_series, GroupedCheck};
+use super::silent::hold_silent_series;
 use super::*;
 use crate::criteria::types::is_infrastructure_monitor_type;
 use crate::retry_hints::opens_records;
@@ -107,6 +108,7 @@ pub(super) async fn judge_step_without_series(
         judged.add(on_check, None);
     }
     let rows = judge_each_series(input, GroupedCheck::Metric, silent, of_the_silent).await?;
+    hold_silent_series(input, &mut criteria).await?;
     // The silent ones are known by name, and were not read.
     let judged_on = |_: &Map<String, Value>| Some(Vec::new());
     write_down_series(

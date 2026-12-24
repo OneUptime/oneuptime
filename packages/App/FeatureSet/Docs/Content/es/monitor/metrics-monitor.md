@@ -195,6 +195,8 @@ Sin Group By, el mismo monitor es un único escalar: la consulta reduce todos lo
 
 Cada alerta por grupo sigue a su propio grupo. Cuando el host A vuelve por debajo del umbral, su alerta se resuelve por su cuenta, y la alerta del host B sigue abierta hasta que el host B se recupere. La recuperación de un grupo nunca cierra la alerta de otro.
 
+Un grupo que no envía nada no se ha recuperado. Cuando sus etiquetas nombran un host, un clúster, una base de datos u otro recurso que OneUptime tiene en sus listas, y no se sabe nada de ese recurso mientras otros informan, su alerta sigue abierta y el monitor conserva el estado que tiene por él. La evaluación en los registros del monitor nombra el recurso y dice desde cuándo está en silencio. La alerta se resuelve cuando el recurso vuelve a informar y está bien, se archiva o lleva 24 horas en silencio. Un grupo que termina mientras su recurso sigue informando, como un pod eliminado o un disco desmontado, se resuelve por su cuenta. Con **Si no hay datos** en **Treat As Zero**, un grupo en silencio cuenta como 0, así que su alerta se resuelve salvo que 0 también cumpla el criterio.
+
 ### Muchos grupos a la vez
 
 Una comprobación abre la alerta de un criterio para 50 grupos como máximo, y su incidente para 50 como máximo. Cuando más grupos superan el umbral a la vez, como cuando cae un nodo con todos sus pods, los 50 primeros reciben la suya, y se abre una alerta (o un incidente) más para el resto: su título dice por cuántos grupos responde y su descripción los nombra. Mientras está abierta, esos grupos no abren nada propio, y se resuelve en cuanto ninguno de ellos supera el umbral. Un grupo que supera el umbral más tarde recibe la suya, como cualquier grupo.
