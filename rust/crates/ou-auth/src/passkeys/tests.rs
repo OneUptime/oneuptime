@@ -139,7 +139,7 @@ fn relying_party_strips_port_and_brackets_and_checks_origin(
     assert!(assert_passkey_origin(Some("https://evil.com"), &rp.origin).is_err());
     assert!(assert_passkey_origin(None, &rp.origin).is_err());
 
-    let cookie = build_passkey_login_cookie("chal-1", HttpProtocol::Https);
+    let cookie = build_passkey_login_cookie("chal-1", false, HttpProtocol::Https);
     let hdr = cookie.to_header_value();
     assert!(hdr.starts_with("oneuptime-passkey-login=chal-1;"));
     assert!(hdr.contains("HttpOnly; Secure; SameSite=Strict"));
