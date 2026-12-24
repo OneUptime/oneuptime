@@ -587,14 +587,7 @@ fn parse_azure_resource_id(id: &str) -> Result<ParsedCloudResource, String> {
 
 // GCP_PROJECT_REGEX: /^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{1,20})$/
 fn is_gcp_project(text: &str) -> bool {
-    is_bounded_name(
-        text,
-        6,
-        30,
-        |c| c.is_ascii_lowercase(),
-        |c| is_lower_alnum(c) || c == '-',
-        is_lower_alnum,
-    ) || is_digits(text, 1, 20)
+    is_cloud_account_id(CloudProvider::Gcp, text) || is_digits(text, 1, 20)
 }
 
 // GCP_SERVICE_HOST_REGEX: /^[a-z][a-z0-9-]{0,62}\.googleapis\.com$/
@@ -844,6 +837,24 @@ pub fn get_cloud_write_target(resource: &ParsedCloudResource) -> String {
     }
 }
 
+/// Whether `id` is written as `provider` writes the id of an account: the 12 digits of an AWS
+/// account, an Azure subscription's GUID in lower case, a Google Cloud project's id
+/// (`CLOUD_ACCOUNT_ID_PATTERNS`).
+pub fn is_cloud_account_id(provider: CloudProvider, id: &str) -> bool {
+    match provider {
+        CloudProvider::Aws => is_digits(id, 12, 12),
+        CloudProvider::Azure => is_uuid_of(id, is_lower_hex),
+        CloudProvider::Gcp => is_bounded_name(
+            id,
+            6,
+            30,
+            |c| c.is_ascii_lowercase(),
+            |c| is_lower_alnum(c) || c == '-',
+            is_lower_alnum,
+        ),
+    }
+}
+
 /// Whether two ids name the same resource the way each cloud compares them: Azure ids
 /// case-insensitively, the others exactly (`isSameCloudResourceId`).
 pub fn is_same_cloud_resource_id(provider: CloudProvider, left: &str, right: &str) -> bool {
@@ -857,6 +868,29 @@ pub fn is_same_cloud_resource_id(provider: CloudProvider, left: &str, right: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_account_id_is_written_as_its_cloud_writes_it() {
+        const SUBSCRIPTION: &str = "3f1c9a52-7b0e-4c1d-9a65-0d2f8e7b4c11";
+        for (id, of) in [
+            ("123456789012", Some(CloudProvider::Aws)),
+            (SUBSCRIPTION, Some(CloudProvider::Azure)),
+            ("shop-prod-1", Some(CloudProvider::Gcp)),
+            ("", None),
+            ("12345678901", None),
+            ("1234567890123", None),
+            ("3F1C9A52-7B0E-4C1D-9A65-0D2F8E7B4C11", None),
+            ("ip-10-0-0-1.eu-west-1.compute.internal", None),
+            ("Shop-prod-1", None),
+            ("shop-prod-", None),
+            ("shop", None),
+        ] {
+            for provider in CloudProvider::ALL {
+                let is_one = is_cloud_account_id(provider, id);
+                assert_eq!(is_one, of == Some(provider), "{id} of {}", provider.name());
+            }
+        }
+    }
 
     #[test]
     fn cloud_resource_id_helpers_cover_parts_quoting_and_provider_comparison() -> Result<(), String>

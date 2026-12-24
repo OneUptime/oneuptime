@@ -3,6 +3,7 @@
 mod ai_agent_settings_pg_tests;
 mod ai_output_redaction_pg_tests;
 mod audit_regressions_tests;
+mod cloud_account_agent_pg_tests;
 mod code_agent_backend_tests;
 mod code_agent_command_tests;
 mod code_agent_context_tests;
