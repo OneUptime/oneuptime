@@ -49,7 +49,8 @@ pub use ou_connect::{
 };
 pub use outbound_target::OutboundTarget;
 pub use proxy::{
-    through_the_outbound_proxy, through_twilios_proxy, ProxyConfig, ProxySettingError,
+    through_the_outbound_proxy, through_the_proxies, through_twilios_proxy, ProxyConfig,
+    ProxySettingError,
 };
 pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{
