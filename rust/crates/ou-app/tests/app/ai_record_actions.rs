@@ -1,6 +1,7 @@
 //! What Ask AI does to incidents and alerts, with every hook of the app: declaring one on a
 //! resource's page, moving one, answering one and linking one, each as the person who asked,
-//! and what the card says of it before they allow it.
+//! and what the card says of it before they allow it. And that Data Security's buttons are
+//! pressed the same way.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -115,7 +116,6 @@ impl World {
                 public_origin: None,
                 plan_limits: PlanLimits::default(),
                 is_outside_chat: false,
-                code_tasks: None,
                 enterprise_features: None,
                 page: None,
                 project_llm: None,
@@ -1058,5 +1058,54 @@ async fn linking_adds_to_what_a_record_is_linked_to() -> TestResult {
         assert!(refused.is_err(), "{refused:?}");
         assert_eq!(w.hosts_of(kind, record).await?, expected, "{kind:?}");
     }
+    Ok(())
+}
+
+/// A change of Data Security's goes to the buttons of the server the conversation is on, which
+/// name the issue on the card and change it once it is allowed.
+#[tokio::test]
+async fn an_issue_of_data_security_is_changed_from_a_conversation() -> TestResult {
+    const TOOL: &str = "change_data_security_issue";
+    let Some(w) = World::new().await? else {
+        return Ok(());
+    };
+    let (store, issue) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind")
+           VALUES ($1, 1, $2, 'invoices', 'cloud:invoices', 'AWS S3 Bucket')"#,
+    )
+    .bind(store)
+    .bind(w.project)
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId",
+                  "issueKey", "checkId", "title", "status", "severity", "riskScore")
+           VALUES ($1, 1, $2, $3, 'issue:invoices', 'public-access', 'Anyone can read it',
+                  'Open', 'High', 70)"#,
+    )
+    .bind(issue)
+    .bind(w.project)
+    .bind(store)
+    .execute(&w.pool)
+    .await?;
+
+    let change = json!({
+        "dataSecurityIssueId": issue,
+        "change": "not-an-issue",
+        "reason": "The bucket serves our website"
+    });
+    let asked = card(&w.ctx, TOOL, change).await?;
+    assert_eq!(
+        asked.words.title.as_ref().map(|title| title.english()),
+        Some("Mark \"Anyone can read it\" on \"invoices\" as not an issue".to_string())
+    );
+    let done = run(&w.ctx, TOOL, Value::Object(asked.arguments)).await??;
+    assert_eq!(left(&done)[0], "Issue changed");
+    let status = r#"SELECT "status" FROM "DataSecurityIssue" WHERE "_id" = $1"#;
+    assert_eq!(
+        w.text(status, issue).await?.as_deref(),
+        Some("Not an issue")
+    );
     Ok(())
 }

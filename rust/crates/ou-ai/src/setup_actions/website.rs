@@ -428,6 +428,7 @@ impl SetupAction for SetUpWebsiteMonitoring {
                     "isApi".to_string(),
                     "checkEveryMinutes".to_string(),
                 ],
+                ..CardWords::default()
             },
         }
     }
