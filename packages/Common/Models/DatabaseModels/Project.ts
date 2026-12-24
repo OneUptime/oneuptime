@@ -5937,7 +5937,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Total Daily Budget (GB)",
     description:
-      "Set by the instance admin. The most telemetry across all signals combined this project may send in a budget day, in GB, counted decompressed as it arrives; once used up telemetry is refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+      "Set by the instance admin. The most telemetry across all signals combined this project may send in a budget day, in GB, counted at the size it is stored in; once used up telemetry is refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
   public totalDailyIngestionBudgetInGB?: number = undefined;
@@ -5959,7 +5959,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Logs Daily Budget (GB)",
     description:
-      "Set by the instance admin. The most logs this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+      "Set by the instance admin. The most logs this project may send in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
   public logsDailyIngestionBudgetInGB?: number = undefined;
@@ -5970,7 +5970,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Traces Daily Budget (GB)",
     description:
-      "Set by the instance admin. The most traces this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+      "Set by the instance admin. The most traces this project may send in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
   public tracesDailyIngestionBudgetInGB?: number = undefined;
@@ -5981,7 +5981,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Metrics Daily Budget (GB)",
     description:
-      "Set by the instance admin. The most metrics this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+      "Set by the instance admin. The most metrics this project may send in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
   public metricsDailyIngestionBudgetInGB?: number = undefined;
@@ -5992,7 +5992,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Profiles Daily Budget (GB)",
     description:
-      "Set by the instance admin. The most profiles this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+      "Set by the instance admin. The most profiles this project may send in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
   public profilesDailyIngestionBudgetInGB?: number = undefined;
@@ -6003,7 +6003,7 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     title: "Security Events Daily Budget (GB)",
     description:
-      "Set by the instance admin. The most security events this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
+      "Set by the instance admin. The most security events this project may send in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
   public securityEventsDailyIngestionBudgetInGB?: number = undefined;

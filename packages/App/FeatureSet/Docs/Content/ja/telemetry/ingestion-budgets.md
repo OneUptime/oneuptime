@@ -27,8 +27,8 @@ flowchart TB
 - **5 つのシグナル。** ログ、トレース、メトリクス、プロファイル、セキュリティイベントには、それぞれ独自の予算があります。セッションリプレイには独自の上限があります。[セッションリプレイ](/docs/telemetry/session-replay) を参照してください。
 - **任意の合計予算。** インスタンス管理者は **デフォルトの合計予算** または **このプロジェクトの合計予算** で全シグナル共通の 1 日の予算とレート制限を設定できます（**すべてのシグナル** 行として表示され、`signal` `total` として公開されます）。
 - **プロジェクト管理者によるシグナル配分。** プロジェクト所有者とプロジェクト管理者は、使用量ページの **シグナル別予算** でプロジェクトの 1 日の予算内に収まる個別のシグナル上限を設定でき、1 つのノイズの多いシグナルが全体を使い切るのを防げます。
-- **バイト数は展開後に集計されます。** リクエストは本文を展開した後のサイズで集計されるため、圧縮しても集計される量は変わりません。1 GB は 1024³ バイト、1 MB は 1024² バイトです。
-- **集計されるのは届いたもので、保存されたものではありません。** 後で [破棄フィルター](/docs/telemetry/drop-filters-and-scrub-rules) が削除するテレメトリも集計されるため、予算の値は、保存された量を集計する [テレメトリ使用量](/docs/telemetry/usage) ページより大きくなることがあります。
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **最後のリクエストは丸ごと保存されます。** 予算にまだ余裕があるうちに届いたリクエストは全体が保存されるため、使い切った予算は 100% を少し超えることがあります。
 - **予算を設定するまでは何も制限されません。** どのインストールも予算なしで始まり、予算のないプロジェクトはまったく集計されません。
 - **変更は 1 分以内にすべてのサーバーに届きます。**
@@ -51,6 +51,8 @@ Admin Dashboard で **設定 → サーバー → 取り込み予算** に移動
 ### 1 日の予算を設定する
 
 **デフォルトの 1 日の予算** カードで **デフォルトの 1 日の予算を編集** をクリックし、**ログ（GB/日）** のように、制限する各シグナルに GB 数を入力して、**変更を保存** をクリックします。制限しないシグナルは空欄のままにします。
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### 必要に応じてレート制限を設定する
 
@@ -201,7 +203,7 @@ OneUptime は 5 分ごとに、各予算のその日の数値をプロジェク�
 ## トラブルシューティング
 
 :::details collector のエクスポートで 403 がログに出る
-そのシグナルのプロジェクトまたはキーの 1 日の予算を使い切っており、collector は送信できないものを予算がリセットされるまで破棄します。使用量ページの **今日の使用量** を確認してください。インスタンス管理者にプロジェクトの予算を引き上げてもらうか、送信量を減らしてください。破棄フィルターは集計の後にテレメトリを削除するため、ここでは役に立ちません。
+そのシグナルのプロジェクトまたはキーの 1 日の予算を使い切っており、collector は送信できないものを予算がリセットされるまで破棄します。使用量ページの **今日の使用量** を確認してください。インスタンス管理者にプロジェクトの予算を引き上げてもらうか、送信量を減らすか、不要なレコードが保存されないように破棄フィルターを追加してください。
 :::
 
 :::details チームのテレメトリが届かなくなったが、どの送信元もエラーをログに出していない
@@ -213,7 +215,7 @@ OneUptime は 5 分ごとに、各予算のその日の数値をプロジェク�
 :::
 
 :::details 今日の使用量がテレメトリ使用量ページの表示より大きい
-予算は、テレメトリを到着時に展開後のサイズで集計し、後で破棄フィルターが削除するものも含めます。使用量ページは、保存された量を翌日に集計します。
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details 予算に今日の集計を読み取れなかったと表示される
