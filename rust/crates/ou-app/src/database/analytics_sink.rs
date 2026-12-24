@@ -20,6 +20,7 @@ use ou_model_hooks::state_order::{
 use ou_telemetry::measurements::{recompute, retention_days, MeasuredRecord};
 use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use ou_telemetry::resource_attributes::resource_attributes;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -70,7 +71,8 @@ const ALL_ALERT_METRIC_NAMES: [&str; 4] = [ALERT_TTA, ALERT_TTR, ALERT_COUNT, AL
 const MOST_ROUNDS: usize = 5;
 
 /// A record of a project that has metrics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct MeasuredRecordRef {
     pub(super) kind: MeasuredRecordKind,
     pub(super) project_id: Uuid,
@@ -79,7 +81,7 @@ pub(super) struct MeasuredRecordRef {
 
 /// Why metrics of a record were not written.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum MetricsError {
+pub(crate) enum MetricsError {
     /// What they are worked out from could not be read, or a value not be kept.
     #[error("PostgreSQL: {0}")]
     Postgres(#[from] sqlx::Error),
@@ -90,7 +92,7 @@ pub(super) enum MetricsError {
 
 impl MetricsError {
     /// Whether ClickHouse is only away, or too busy, for now.
-    pub(super) fn is_for_now(&self) -> bool {
+    pub(crate) fn is_for_now(&self) -> bool {
         matches!(self, Self::ClickHouse(error) if !is_permanent_clickhouse_insert_error(error))
     }
 }
