@@ -84,7 +84,8 @@ async fn labels_and_monitors_by_entry() -> TestResult {
         records.push(id);
     }
 
-    // The owners of a monitor's incidents are added when the monitor is put on one.
+    // The rules of an incident run again when its labels change, and not when a monitor is put on
+    // it.
     let columns =
         json!({ "monitorType": "Website", "currentMonitorStatusId": project["MonitorStatus"] });
     let monitor = row(&pool, "Monitor", of_project, columns).await?;
@@ -101,13 +102,16 @@ async fn labels_and_monitors_by_entry() -> TestResult {
     assert!(owners().await?.is_empty());
     let monitors = ("Incident", records[0], "monitors");
     assert_eq!(change(&service, monitors, &[monitor], &[]).await?, 1);
-    assert_eq!(owners().await?, [project["Team"]]);
     assert_eq!(
         told(&pool, "Incident", records[0], "Monitors Added")
             .await?
             .len(),
         1
     );
+    assert!(owners().await?.is_empty());
+    let labels = ("Incident", records[0], "labels");
+    assert_eq!(change(&service, labels, &[eu], &[]).await?, 1);
+    assert_eq!(owners().await?, [project["Team"]]);
     Ok(())
 }
 

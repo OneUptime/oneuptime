@@ -58,11 +58,8 @@ impl ModelHooks for RecordHooks {
             self.record == Record::Incident && is_postmortem_written_by(&update_by.data);
         let sev_keys = severity_keys_for(self.record);
         let sev_written = is_present(&update_by.data, &sev_keys);
-        let labels_written = update_by.data.contains_key("labels")
-            || update_by
-                .list_changes
-                .as_ref()
-                .is_some_and(|lists| lists.contains_key("labels"));
+        let labels_written = update_by.data.contains_key("labels");
+        let is_rule_input_written = writes_rule_input(&update_by.data, &sev_keys);
         let reminders_written = update_by.data.contains_key("enableReminders");
         let analytics_written = is_analytics_update_written(self.record, &update_by.data);
         let root_cause_written =
@@ -70,15 +67,11 @@ impl ModelHooks for RecordHooks {
         let needs_snapshot = told.is_some()
             || is_told_alone(&update_by.data)
             || is_postmortem_written
-            || sev_written
-            || labels_written
+            || is_rule_input_written
             || reminders_written
             || analytics_written
             || root_cause_written
-            || !scope_changes.is_empty()
-            || update_by.data.contains_key("title")
-            || update_by.data.contains_key("description")
-            || update_by.data.contains_key("monitors");
+            || !scope_changes.is_empty();
         if needs_snapshot {
             let mut select = told.unwrap_or_default();
             select.extend(columns(&["_id", "projectId"]));
@@ -108,6 +101,12 @@ impl ModelHooks for RecordHooks {
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
+            if is_rule_input_written && self.postgres.is_some() {
+                let kind = self.record.triggered_kind();
+                queue_pages_with_update(&mut update_by, kind, &before, |data, row| {
+                    detect_record_rule_changes(self.record, data, Some(row)).for_paging()
+                });
+            }
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
                 CarryForward::new(EditedRecords {
@@ -444,9 +443,15 @@ impl ModelHooks for RecordHooks {
         if let (true, Some((pool, proj_uuid, rec_uuid))) =
             (new_alert.is_some_and(NewAlert::finish), parsed_uuids)
         {
+            let change = RecordChange {
+                kind: TriggeredRecordKind::Alert,
+                project_id: proj_uuid,
+                record_id: rec_uuid,
+                changed: Changed::Owners,
+            };
             let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
-            let runs = alert_owners_changed(feed, proj_uuid, rec_uuid).await;
-            self.run_starter.start_in_background(runs);
+            let job = change.job(Uuid::new_v4());
+            change.page_now(feed, &self.run_starter, &job).await;
         }
         // What was queued and decided before the server stopped stands.
         let begun = match parsed_uuids {
@@ -857,29 +862,13 @@ impl RecordHooks {
         updated_ids: &[Uuid],
         moved_state_ids: &[Uuid],
     ) {
-        let data = &update_by.data;
-        let sev_keys = severity_keys_for(self.record);
-        let sev_written = is_present(data, &sev_keys);
-        let labels_list_changed = update_by
-            .list_changes
-            .as_ref()
-            .is_some_and(|lists| lists.contains_key("labels"));
-        let labels_written = data.contains_key("labels") || labels_list_changed;
-        let reminders_written = data.contains_key("enableReminders");
-        let affects_on_call_rules = sev_written
-            || data.contains_key("title")
-            || data.contains_key("description")
-            || labels_written
-            || data.contains_key("monitors");
-        if !affects_on_call_rules && !reminders_written {
+        let affects_on_call_rules =
+            writes_rule_input(&update_by.data, &severity_keys_for(self.record));
+        if !affects_on_call_rules && !update_by.data.contains_key("enableReminders") {
             return;
         }
         let Some(ref pool) = self.postgres else {
             return;
-        };
-        let kind = match self.record {
-            Record::Incident => TriggeredRecordKind::Incident,
-            Record::Alert => TriggeredRecordKind::Alert,
         };
         let reminder_kind = match self.record {
             Record::Incident => ReminderRecordKind::Incident,
@@ -899,66 +888,20 @@ impl RecordHooks {
             else {
                 continue;
             };
-            let changes = detect_record_rule_changes(
-                pool,
-                self.record,
-                rec_id,
-                data,
-                labels_list_changed,
-                before_row,
-            )
-            .await;
+            let changes = detect_record_rule_changes(self.record, &update_by.data, before_row);
 
             if affects_on_call_rules {
-                match reevaluate_waiting_runs_on_record_change_with_feed(
-                    pool,
-                    Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
-                    kind,
-                    proj_uuid,
-                    rec_id,
-                )
-                .await
-                {
-                    Ok(started) => self.run_starter.start_in_background(started),
-                    Err(err) => tracing::error!(
-                        record_id = %rec_id,
-                        project_id = %proj_uuid,
-                        error = %err,
-                        "Failed to re-evaluate waiting on-call runs on record update"
-                    ),
-                }
-                if changes.severity_changed || changes.labels_changed {
-                    match release_ai_holds_on_record_change(
-                        pool,
-                        Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
-                        kind,
-                        proj_uuid,
-                        rec_id,
-                        now,
-                    )
-                    .await
-                    {
-                        Ok(released) => self.run_starter.start_in_background(released),
-                        Err(err) => tracing::error!(
-                            record_id = %rec_id,
-                            project_id = %proj_uuid,
-                            error = %err,
-                            "Failed releasing AI first-responder holds on record update"
-                        ),
-                    }
-                }
-                // A resolved incident runs nothing.
+                let change = RecordChange {
+                    kind: self.record.triggered_kind(),
+                    project_id: proj_uuid,
+                    record_id: rec_id,
+                    changed: changes.for_paging(),
+                };
+                let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                page_for_update(feed, &self.run_starter, change, update_by).await;
                 if self.record == Record::Incident
                     && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id).await
                 {
-                    if let Some(what_changed) =
-                        changed_in_words(changes.severity_changed, changes.labels_changed)
-                    {
-                        let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
-                        let incident = (proj_uuid, rec_id);
-                        let runs = run_incident_rules_again(feed, incident, what_changed).await;
-                        self.run_starter.start_in_background(runs);
-                    }
                     if let Err(err) =
                         recalculate_sla_for_incident(pool, ctx.service, proj_uuid, rec_id).await
                     {
@@ -1533,18 +1476,31 @@ struct RecordRuleFieldChanges {
     enable_reminders_changed: bool,
 }
 
+impl RecordRuleFieldChanges {
+    /// What of it decides who is paged about the record.
+    const fn for_paging(self) -> Changed {
+        if self.severity_changed || self.labels_changed {
+            Changed::SeverityOrLabels {
+                severity: self.severity_changed,
+                labels: self.labels_changed,
+            }
+        } else {
+            Changed::Details
+        }
+    }
+}
+
 fn normalized_sorted_ids(value: Option<&Value>) -> Vec<String> {
     let mut ids = status_page_ids(value);
     ids.sort();
     ids
 }
 
-async fn detect_record_rule_changes(
-    pool: &PgPool,
+/// What the update changes of a record that was `before_row`. One that was not read counts as
+/// changed.
+fn detect_record_rule_changes(
     record: Record,
-    rec_id: Uuid,
     data: &PgRow,
-    labels_list_changed: bool,
     before_row: Option<&PgRow>,
 ) -> RecordRuleFieldChanges {
     let sev_keys = severity_keys_for(record);
@@ -1566,39 +1522,10 @@ async fn detect_record_rule_changes(
         false
     };
 
-    let labels_written = data.contains_key("labels") || labels_list_changed;
-    let labels_changed = if labels_written {
-        match before_row {
-            None => true,
-            Some(row) => {
-                let before_labels = normalized_sorted_ids(row.get("labels"));
-                let after_labels = if data.contains_key("labels") {
-                    normalized_sorted_ids(data.get("labels"))
-                } else {
-                    let (join_tbl, rec_col) = match record {
-                        Record::Incident => ("IncidentLabel", "incidentId"),
-                        Record::Alert => ("AlertLabel", "alertId"),
-                    };
-                    let mut ids: Vec<String> = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(
-                        format!(r#"SELECT "labelId" FROM "{join_tbl}" WHERE "{rec_col}" = $1"#),
-                    ))
-                    .bind(rec_id)
-                    .fetch_all(pool)
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|u| u.to_string().to_ascii_lowercase())
-                    .collect();
-                    ids.sort();
-                    ids.dedup();
-                    ids
-                };
-                before_labels != after_labels
-            }
-        }
-    } else {
-        false
-    };
+    let labels_changed = data.contains_key("labels")
+        && before_row.is_none_or(|row| {
+            normalized_sorted_ids(row.get("labels")) != normalized_sorted_ids(data.get("labels"))
+        });
 
     let enable_reminders_changed = if data.contains_key("enableReminders") {
         let after = to_stored_boolean(data.get("enableReminders")).unwrap_or(true);
