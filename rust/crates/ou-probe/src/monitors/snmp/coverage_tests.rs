@@ -444,7 +444,7 @@ async fn snmp_b7_covers_session_get_scalars_and_walk_subtree_error_truncation_pa
 }
 
 #[tokio::test]
-async fn snmp_topology_covers_parsers_cache_and_live_walks() -> TestResult {
+async fn snmp_topology_covers_parsers_and_live_walks() -> TestResult {
     // 1. Pure helpers in monitors/snmp/topology.rs
     assert_eq!(
         topology::normalize_ipv4_str(" 10.0.0.1 "),
@@ -702,57 +702,7 @@ async fn snmp_topology_covers_parsers_cache_and_live_walks() -> TestResult {
     ]);
     assert_eq!(bpmap.get(&12), Some(&101));
 
-    // 3. SnmpInventoryCache lifecycle: record (with/without uptime), eviction, get_valid (reboot/identity/TTL/hit), clear
-    let cache = SnmpInventoryCache::new(1, Duration::from_secs(60));
-    let t0 = Instant::now();
-    let sys_no_up = SnmpSystemInfo {
-        sys_descr: Some("IOS".into()),
-        sys_object_id: Some("1.3.6.1.4.1.9".into()),
-        sys_up_time_seconds: None,
-        sys_contact: None,
-        sys_name: Some("sw1".into()),
-        sys_location: None,
-        snmp_engine_id: None,
-    };
-    cache.record("d0", &sys_no_up, None, t0);
-    assert!(cache.get_valid("d0", Some(&sys_no_up), t0).is_none());
-    assert!(cache.get_valid("d0", None, t0).is_none());
-
-    let mut sys1 = SnmpSystemInfo {
-        sys_up_time_seconds: Some(100),
-        ..sys_no_up.clone()
-    };
-    cache.record("d1", &sys1, Some(serde_json::json!({"ok": true})), t0);
-    // Evicts d1 when d2 inserted (max_entries=1)
-    cache.record("d2", &sys1, None, t0);
-    assert!(cache.get_valid("d1", Some(&sys1), t0).is_none());
-    // Valid hit advancing uptime
-    sys1.sys_up_time_seconds = Some(200);
-    assert!(cache
-        .get_valid("d2", Some(&sys1), t0 + Duration::from_secs(10))
-        .is_some());
-    // Reboot (uptime decreased) -> None
-    sys1.sys_up_time_seconds = Some(50);
-    assert!(cache
-        .get_valid("d2", Some(&sys1), t0 + Duration::from_secs(20))
-        .is_none());
-    // TTL expired -> None
-    sys1.sys_up_time_seconds = Some(300);
-    assert!(cache
-        .get_valid("d2", Some(&sys1), t0 + Duration::from_secs(61))
-        .is_none());
-    // Identity mismatch -> None
-    let mut sys_diff = sys1.clone();
-    sys_diff.sys_name = Some("sw2".into());
-    assert!(cache
-        .get_valid("d2", Some(&sys_diff), t0 + Duration::from_secs(5))
-        .is_none());
-    cache.clear();
-    assert!(cache
-        .get_valid("d2", Some(&sys1), t0 + Duration::from_secs(5))
-        .is_none());
-
-    // 4. Live UDP fake SNMP agent covering walk_if_mib_interfaces, walk_lldp/cdp/arp/fdb_entries
+    // 3. Live UDP fake SNMP agent covering walk_if_mib_interfaces, walk_lldp/cdp/arp/fdb_entries
     let sock = UdpSocket::bind("127.0.0.1:0").await?;
     let port = sock.local_addr()?.port();
     let mode = Arc::new(parking_lot::Mutex::new("fail".to_string()));

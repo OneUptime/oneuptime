@@ -1,6 +1,7 @@
 //! IF-MIB interface walking, LLDP/CDP/ARP/FDB topology parsers, and cross-poll SNMP inventory cache.
 
 use super::*;
+use crate::monitors::revocation::cache::ExpiringCache;
 use ou_network_events::device_text::plain_ascii_or_hex;
 
 /// Reads the ports of a device, or says why there are none. Without the column that says whether
@@ -578,54 +579,66 @@ pub(super) async fn walk_fdb_entries(
 }
 
 // ---------------------------------------------------------------------------
-// SNMP Inventory Cache (`SnmpInventoryCache.ts`, #12307 / #13954)
+// What a device is and what it is cabled to, kept between its polls (`SnmpInventoryCache.ts`,
+// #12307 / #13954)
 // ---------------------------------------------------------------------------
 
-/// How long static SNMP inventory stays cached before refresh (60 minutes).
-pub const SNMP_INVENTORY_REFRESH_TTL: Duration = Duration::from_secs(60 * 60);
-/// Maximum devices kept in the process-wide SNMP inventory cache.
-pub const SNMP_INVENTORY_CACHE_MAX_DEVICES: usize = 50_000;
+/// How long what was read of a device's inventory is trusted.
+const SNMP_INVENTORY_REFRESH_TTL: Duration = Duration::from_secs(60 * 60);
+/// The most devices whose inventory is kept. The one that was polled longest ago goes first.
+const SNMP_INVENTORY_CACHE_MAX_DEVICES: usize = 50_000;
 
-/// Cached static inventory snapshot for one device.
+/// What changes only when somebody swaps hardware or moves a cable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InventoryPart {
+    /// The maker, model, serial number and firmware of the device.
+    Hardware,
+    LldpNeighbors,
+    CdpNeighbors,
+}
+
+/// What a poll reads of its device's inventory, and what it need not.
 #[derive(Debug, Clone)]
-pub struct CachedSnmpInventory {
-    /// Identity fingerprint (`SHA-1(sysObjectID\nsysName\nsysDescr)`).
-    pub identity: String,
-    /// `sysUpTimeSeconds` at the last poll (monotonically non-decreasing unless rebooted).
-    pub sys_up_time_seconds: u64,
-    /// Timestamp when the inventory was read.
-    pub read_at: Instant,
-    /// Parsed chassis `entityInfo` JSON.
-    pub entity_info: Option<Value>,
+pub(super) struct InventoryOfPoll {
+    at: Instant,
+    /// When each part was read; `None` for one that is due.
+    read_at: [Option<Instant>; 3],
+    /// The hardware that is kept, or that this poll has read.
+    pub(super) hardware: Option<Value>,
 }
 
-#[derive(Debug, Default)]
-pub(super) struct InventoryCacheInner {
-    entries: HashMap<String, CachedSnmpInventory>,
-    order: VecDeque<String>,
-}
-
-/// Bounded TTL cache for static SNMP device inventory (ENTITY-MIB), invalidated on TTL expiry,
-/// device reboot (`sysUpTimeSeconds` drop), or identity change (`sysObjectId`/`sysName`/`sysDescr`).
-#[derive(Debug)]
-pub struct SnmpInventoryCache {
-    max_entries: usize,
-    refresh_ttl: Duration,
-    inner: Mutex<InventoryCacheInner>,
-}
-
-impl SnmpInventoryCache {
-    /// Creates an `SnmpInventoryCache` with explicit capacity and refresh TTL.
-    pub fn new(max_entries: usize, refresh_ttl: Duration) -> Self {
-        Self {
-            max_entries: max_entries.max(1),
-            refresh_ttl,
-            inner: Mutex::new(InventoryCacheInner::default()),
-        }
+impl InventoryOfPoll {
+    /// Whether the poll is to read `part`: it was not read within the hour, or not whole.
+    pub(super) fn is_due(&self, part: InventoryPart) -> bool {
+        self.read_at[part as usize].is_none()
     }
 
-    /// Computes the SHA-1 identity fingerprint of `sys` (`sysObjectID`, `sysName`, `sysDescr`).
-    pub fn identity_of(sys: &SnmpSystemInfo) -> String {
+    /// Notes that the poll has read the whole of `part`.
+    pub(super) fn has_read(&mut self, part: InventoryPart) {
+        self.read_at[part as usize] = Some(self.at);
+    }
+}
+
+/// What is kept of one device.
+#[derive(Debug, Clone)]
+struct KeptInventory {
+    /// Who answered: its `sysObjectID`, `sysName` and `sysDescr`, hashed.
+    identity: String,
+    /// How long it had been up at its last poll.
+    up_time_seconds: u64,
+    inventory: InventoryOfPoll,
+}
+
+/// The inventories of the devices that this probe polls.
+#[derive(Debug)]
+pub(crate) struct SnmpInventoryCache(Mutex<ExpiringCache<KeptInventory>>);
+
+impl SnmpInventoryCache {
+    pub(super) fn new(max_devices: usize) -> Self {
+        Self(Mutex::new(ExpiringCache::new(max_devices, max_devices)))
+    }
+
+    fn identity_of(sys: &SnmpSystemInfo) -> String {
         let mut h = Sha1::new();
         h.update(sys.sys_object_id.as_deref().unwrap_or(""));
         h.update(b"\n");
@@ -635,71 +648,68 @@ impl SnmpInventoryCache {
         hex::encode(h.finalize())
     }
 
-    /// Returns a cached snapshot if `key` is cached, within TTL, matches `sys` identity, and
-    /// `sysUpTimeSeconds` has not rolled backwards (no reboot).
-    pub fn get_valid(
+    /// What the poll of `device` that begins `now` reads: what was not read for an hour, and all
+    /// of it when the device is new to this probe, was restarted since its last poll, or answers
+    /// as another one. `sys` is what it says of itself on this poll.
+    pub(super) fn plan(
         &self,
-        key: &str,
-        sys: Option<&SnmpSystemInfo>,
+        device: Option<&str>,
+        sys: &SnmpSystemInfo,
         now: Instant,
-    ) -> Option<CachedSnmpInventory> {
-        let sys = sys?;
-        let uptime = sys.sys_up_time_seconds?;
-        let id = Self::identity_of(sys);
-        let mut guard = self.inner.lock();
-        let entry = guard.entries.get_mut(key)?;
-        if entry.identity != id
-            || uptime < entry.sys_up_time_seconds
-            || now.saturating_duration_since(entry.read_at) >= self.refresh_ttl
-        {
-            return None;
+    ) -> InventoryOfPoll {
+        let known = device.and_then(|device| self.0.lock().get(device, now));
+        let known = known.filter(|known| {
+            let up_time = sys.sys_up_time_seconds;
+            up_time.is_some_and(|up_time| up_time >= known.up_time_seconds)
+                && known.identity == Self::identity_of(sys)
+        });
+        let Some(KeptInventory { mut inventory, .. }) = known else {
+            return InventoryOfPoll {
+                at: now,
+                read_at: [None; 3],
+                hardware: None,
+            };
+        };
+        let is_fresh = |read_at: &Instant| {
+            now.saturating_duration_since(*read_at) < SNMP_INVENTORY_REFRESH_TTL
+        };
+        inventory.at = now;
+        inventory.read_at = inventory.read_at.map(|read_at| read_at.filter(is_fresh));
+        if inventory.is_due(InventoryPart::Hardware) {
+            inventory.hardware = None;
         }
-        entry.sys_up_time_seconds = uptime;
-        Some(entry.clone())
+        inventory
     }
 
-    /// Stores a fresh inventory snapshot for `key` (only when `sys.sys_up_time_seconds` is known).
-    pub fn record(
+    /// Keeps what the poll of `device` left of its inventory. Nothing is kept of a device that
+    /// does not say how long it has been up: that it was restarted could not be told.
+    pub(super) fn record(
         &self,
-        key: &str,
+        device: Option<&str>,
         sys: &SnmpSystemInfo,
-        entity_info: Option<Value>,
-        now: Instant,
+        inventory: InventoryOfPoll,
     ) {
-        let Some(uptime) = sys.sys_up_time_seconds else {
+        let Some(device) = device else { return };
+        let mut kept = self.0.lock();
+        let Some(up_time_seconds) = sys.sys_up_time_seconds else {
+            kept.forget(device);
             return;
         };
-        let mut guard = self.inner.lock();
-        let is_new = !guard.entries.contains_key(key);
-        if is_new {
-            while guard.entries.len() >= self.max_entries {
-                let Some(oldest) = guard.order.pop_front() else {
-                    break;
-                };
-                guard.entries.remove(&oldest);
-            }
-            guard.order.push_back(key.to_string());
-        }
-        guard.entries.insert(
-            key.to_string(),
-            CachedSnmpInventory {
-                identity: Self::identity_of(sys),
-                sys_up_time_seconds: uptime,
-                read_at: now,
-                entity_info,
-            },
-        );
+        let now = inventory.at;
+        let known = KeptInventory {
+            identity: Self::identity_of(sys),
+            up_time_seconds,
+            inventory,
+        };
+        kept.set(device, known, 1, now + SNMP_INVENTORY_REFRESH_TTL, now);
     }
 
-    /// Removes all entries from the cache.
-    pub fn clear(&self) {
-        let mut guard = self.inner.lock();
-        guard.entries.clear();
-        guard.order.clear();
+    /// Lets go of what is kept of `device`, so that its next poll reads all of it.
+    pub(crate) fn forget(&self, device: &str) {
+        self.0.lock().forget(device);
     }
 }
 
-/// Process-wide SNMP inventory cache shared across device polls.
-pub static GLOBAL_SNMP_INVENTORY_CACHE: LazyLock<SnmpInventoryCache> = LazyLock::new(|| {
-    SnmpInventoryCache::new(SNMP_INVENTORY_CACHE_MAX_DEVICES, SNMP_INVENTORY_REFRESH_TTL)
-});
+/// The inventories of the devices that this process polls.
+pub(crate) static GLOBAL_SNMP_INVENTORY_CACHE: LazyLock<SnmpInventoryCache> =
+    LazyLock::new(|| SnmpInventoryCache::new(SNMP_INVENTORY_CACHE_MAX_DEVICES));

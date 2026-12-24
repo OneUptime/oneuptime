@@ -77,11 +77,12 @@ const PING_NAME_RESOLUTION_MARKERS: [&str; 5] = [
 const PING_DID_NOT_RUN: &str = "ping.probe: there was an error while executing the ping program. . Check the path or permissions...";
 
 /// The programs a check runs: `ping` for IPv4 and `ping6` for IPv6, as the `ping` library
-/// picks them on Linux.
+/// picks them on Linux, and `fping` for many network devices at once.
 #[derive(Debug, Clone)]
 pub(crate) struct PingProgram {
     ipv4: PathBuf,
     ipv6: PathBuf,
+    many: PathBuf,
     grace: Duration,
 }
 
@@ -90,20 +91,28 @@ impl Default for PingProgram {
         Self {
             ipv4: PathBuf::from("ping"),
             ipv6: PathBuf::from("ping6"),
+            many: PathBuf::from("fping"),
             grace: PING_GRACE,
         }
     }
 }
 
 impl PingProgram {
-    /// The scripts `ping` and `ping6` in `dir`, killed `grace` after their last reply wait.
+    /// The scripts `ping`, `ping6` and `fping` in `dir`; the first two are killed `grace` after
+    /// their last reply wait.
     #[cfg(test)]
     pub(crate) fn in_dir(dir: &std::path::Path, grace: Duration) -> Self {
         Self {
             ipv4: dir.join("ping"),
             ipv6: dir.join("ping6"),
+            many: dir.join("fping"),
             grace,
         }
+    }
+
+    /// The program that pings many devices at once.
+    pub(crate) fn many(&self) -> PathBuf {
+        self.many.clone()
     }
 
     /// What one run at `target`, waiting `reply_wait_secs` for each reply, printed: standard
