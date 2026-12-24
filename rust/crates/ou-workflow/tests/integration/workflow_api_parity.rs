@@ -2608,6 +2608,12 @@ impl ou_workflow::WorkflowStore for DownStore {
     ) -> Result<bool, ou_workflow::WorkflowError> {
         Err(down())
     }
+    async fn is_done_once(&self, _: &str) -> Result<bool, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn record_done_once(&self, _: &str) -> Result<(), ou_workflow::WorkflowError> {
+        Err(down())
+    }
 }
 
 // What each route answers when its store or queue fails: Node's error handler

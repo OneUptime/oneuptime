@@ -1,6 +1,7 @@
 //! Scheduled runbook dispatching, lost-run requeue, and stuck-execution timeouts.
 
 use super::*;
+use ou_model_hooks::runbook::FiveFieldCron;
 
 pub(super) const RUNBOOK_SCHEDULER_BATCH_SIZE: i64 = 200;
 pub(super) const RUNBOOK_MISSED_RUN_GRACE_MINUTES: i64 = 5;
@@ -14,25 +15,20 @@ pub(super) const RUNBOOK_RUN_NOT_QUEUED_REASON: &str =
 pub(super) const RUNBOOK_LOST_RUN_FAILED_REASON: &str =
     "OneUptime could not start this scheduled run after retrying it.";
 
+/// When a runbook next runs after `after`, by its schedule as its save read it
+/// (`RunbookSchedule.ts`); `None` when it has none that can be read.
 pub(super) fn compute_next_runbook_run(
     cron_raw: Option<&str>,
     timezone_raw: Option<&str>,
     after: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
-    let cron_str = cron_raw?.trim();
-    if cron_str.is_empty() {
-        return None;
-    }
-    let expr = CronExpression::parse(cron_str).ok()?;
-    if expr.is_six_field() {
-        return None;
-    }
+    let cron = FiveFieldCron::parse(cron_raw?).ok()?;
     let tz: Tz = timezone_raw
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|s| s.parse::<Tz>().ok())
         .unwrap_or(Tz::UTC);
-    expr.next_after_in_tz(after, tz)
+    cron.next_run_in_tz(after, tz)
 }
 
 pub(super) fn build_step_executions_json(steps: Option<&Value>) -> Option<Value> {

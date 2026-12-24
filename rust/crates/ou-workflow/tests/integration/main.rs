@@ -8,6 +8,8 @@ mod live_stores_and_executor;
 mod model_store;
 mod oauth2_token;
 mod record_events;
+mod resume_state;
+mod scheduled_runs;
 mod send_email_step;
 mod template_oauth_suite;
 mod templates;

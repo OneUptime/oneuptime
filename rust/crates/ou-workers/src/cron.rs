@@ -6,13 +6,12 @@
 use crate::queues::{QueueName, WorkerQueuesSetting, DEFAULT_JOB_TIMEOUT_MS};
 use async_trait::async_trait;
 use chrono::{
-    DateTime, Datelike, Duration as ChronoDuration, LocalResult, SecondsFormat, TimeZone, Timelike,
-    Utc,
+    DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, TimeZone, Timelike, Utc,
 };
 use ou_cache::CacheBackend;
+use ou_model_hooks::runbook::{parse_cron_field, DAY_NAMES, MONTH_NAMES};
 use ou_runtime::app_metrics::cron as cron_metrics;
 use ou_runtime::faults::caught;
-use ou_tz::Tz;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -253,27 +252,21 @@ pub fn effective_cron_schedule(
     }
 }
 
-/// Errors produced when parsing a 5-field or 6-field cron expression.
+/// Why a cron expression cannot be read, in the words the Dashboard has for it (`CronTab.parse`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CronParseError {
+    /// There is no expression.
+    #[error("Schedule is required.")]
+    Empty,
     /// Expression did not have 5 or 6 whitespace-separated fields.
-    #[error("cron expression '{expression}' must have 5 or 6 fields, found {found}")]
+    #[error("A cron expression must have 5 or 6 fields (got {found}). Example: \"0 */18 * * *\".")]
     InvalidFieldCount {
-        /// Raw expression string.
-        expression: String,
         /// Number of whitespace-delimited fields encountered.
         found: usize,
     },
-    /// A field token was syntactically invalid or out of range.
-    #[error("invalid cron field '{field_name}' value '{token}': {reason}")]
-    InvalidField {
-        /// Field name (`second`, `minute`, `hour`, `day_of_month`, `month`, `day_of_week`).
-        field_name: &'static str,
-        /// Offending token.
-        token: String,
-        /// Detailed explanation.
-        reason: String,
-    },
+    /// A field that cannot be read, and what is wrong with it.
+    #[error("{0}")]
+    InvalidField(String),
 }
 
 /// Parsed 5-field or 6-field cron expression with UTC next-tick evaluation.
@@ -287,34 +280,52 @@ pub struct CronExpression {
     days_of_month: BTreeSet<u32>,
     months: BTreeSet<u32>,
     days_of_week: BTreeSet<u32>,
-    dom_is_wildcard: bool,
     dow_is_wildcard: bool,
 }
 
 impl CronExpression {
     /// Parses a standard 5-field (`min hour dom month dow`) or 6-field
-    /// (`sec min hour dom month dow`) cron expression.
+    /// (`sec min hour dom month dow`) cron expression. Months and weekdays may go by their
+    /// names of three letters, in any case (`JAN`, `mon-FRI`).
     pub fn parse(expression: &str) -> Result<Self, CronParseError> {
+        let parsed = Self::parse_as_shown(expression)?;
+        let mut words = expression.split(|c: char| !c.is_alphabetic());
+        // Read as Node's jobs and monitors read it: `MONDAY` is no weekday there.
+        match words.find(|word| word.chars().count() > 3) {
+            Some(word) => Err(CronParseError::InvalidField(format!(
+                "\"{word}\" is not a recognized value."
+            ))),
+            None => Ok(parsed),
+        }
+    }
+
+    /// Parses an expression as the Dashboard does where it says when it runs (`CronTab.parse`):
+    /// longer names are read too, by their first three letters.
+    pub fn parse_as_shown(expression: &str) -> Result<Self, CronParseError> {
         let trimmed = expression.trim();
         let fields: Vec<&str> = trimmed.split_whitespace().collect();
         let (is_six_field, sec_str, min_str, hour_str, dom_str, month_str, dow_str) =
             match fields.as_slice() {
                 [min, hour, dom, month, dow] => (false, "0", *min, *hour, *dom, *month, *dow),
                 [sec, min, hour, dom, month, dow] => (true, *sec, *min, *hour, *dom, *month, *dow),
+                [] => return Err(CronParseError::Empty),
                 _ => {
                     return Err(CronParseError::InvalidFieldCount {
-                        expression: trimmed.to_string(),
                         found: fields.len(),
                     });
                 }
             };
-
-        let seconds = parse_cron_field("second", sec_str, 0, 59, false)?;
-        let minutes = parse_cron_field("minute", min_str, 0, 59, false)?;
-        let hours = parse_cron_field("hour", hour_str, 0, 23, false)?;
-        let days_of_month = parse_cron_field("day_of_month", dom_str, 1, 31, false)?;
-        let months = parse_cron_field("month", month_str, 1, 12, false)?;
-        let days_of_week = parse_cron_field("day_of_week", dow_str, 0, 7, true)?;
+        let read = |field, min, max, field_name, names| {
+            parse_cron_field(field, min, max, field_name, names)
+                .map(|(values, _)| values)
+                .map_err(CronParseError::InvalidField)
+        };
+        let seconds = read(sec_str, 0, 59, "second", None)?;
+        let minutes = read(min_str, 0, 59, "minute", None)?;
+        let hours = read(hour_str, 0, 23, "hour", None)?;
+        let days_of_month = read(dom_str, 1, 31, "day of month", None)?;
+        let months = read(month_str, 1, 12, "month", Some(MONTH_NAMES))?;
+        let weekdays = read(dow_str, 0, 7, "day of week", Some(DAY_NAMES))?;
 
         Ok(Self {
             raw: trimmed.to_string(),
@@ -324,9 +335,11 @@ impl CronExpression {
             hours,
             days_of_month,
             months,
-            days_of_week,
-            dom_is_wildcard: dom_str == "*",
-            dow_is_wildcard: dow_str == "*",
+            // Every weekday, with Sunday as 7 or as both 0 and 7. `0-6` is not that: next to a
+            // day of the month it has the schedule run every day, as on Node.
+            dow_is_wildcard: weekdays.len() == 8
+                || (weekdays.len() == 7 && !weekdays.contains(&0) && !dow_str.contains(',')),
+            days_of_week: weekdays.into_iter().map(|day| day % 7).collect(),
         })
     }
 
@@ -349,15 +362,21 @@ impl CronExpression {
         {
             return false;
         }
-        let dom_match = self.days_of_month.contains(&dt.day());
-        let dow = dt.weekday().num_days_from_sunday();
-        let dow_match = self.days_of_week.contains(&dow);
+        self.matches_day(dt.month(), dt.day(), dt.weekday().num_days_from_sunday())
+    }
 
-        match (self.dom_is_wildcard, self.dow_is_wildcard) {
-            (true, true) => true,
-            (true, false) => dow_match,
-            (false, true) => dom_match,
-            (false, false) => dom_match || dow_match,
+    /// Whether the schedule runs on `day` of `month`, which is a `weekday` counted from Sunday.
+    /// Where both fields name some days only, a day that either names will do.
+    fn matches_day(&self, month: u32, day: u32, weekday: u32) -> bool {
+        let is_named = self.days_of_month.contains(&day);
+        let is_weekday_named = self.days_of_week.contains(&weekday);
+        // Every day of a leap February, as cron-parser counts them.
+        let names_every_day = u32::try_from(self.days_of_month.len())
+            .is_ok_and(|days| days >= days_in_month(2000, month));
+        if names_every_day || self.dow_is_wildcard {
+            is_named && is_weekday_named
+        } else {
+            is_named || is_weekday_named
         }
     }
 
@@ -428,18 +447,8 @@ impl CronExpression {
                 second = 0;
                 continue;
             };
-            let dom_ok = self.days_of_month.contains(&day);
-            let dow_ok = self
-                .days_of_week
-                .contains(&date_midnight.weekday().num_days_from_sunday());
-            let day_matches = match (self.dom_is_wildcard, self.dow_is_wildcard) {
-                (true, true) => true,
-                (true, false) => dow_ok,
-                (false, true) => dom_ok,
-                (false, false) => dom_ok || dow_ok,
-            };
-
-            if !day_matches {
+            let weekday = date_midnight.weekday().num_days_from_sunday();
+            if !self.matches_day(month, day, weekday) {
                 day += 1;
                 hour = 0;
                 minute = 0;
@@ -497,195 +506,6 @@ impl CronExpression {
         None
     }
 
-    /// Computes the earliest UTC timestamp strictly after `after` matching this
-    /// schedule on the wall clock of `tz`, following cron's DST conventions
-    /// (`RunbookSchedule.ts`):
-    /// - skipped spring-forward wall times run once right after the gap;
-    /// - repeated fall-back wall times run once on the first pass (or on both
-    ///   passes when the schedule matches every hour of the day).
-    pub fn next_after_in_tz(&self, after: DateTime<Utc>, tz: Tz) -> Option<DateTime<Utc>> {
-        let start_utc = Utc
-            .with_ymd_and_hms(
-                after.year(),
-                after.month(),
-                after.day(),
-                after.hour(),
-                after.minute(),
-                after.second(),
-            )
-            .single()?
-            .checked_add_signed(ChronoDuration::seconds(1))?;
-        let start_local = start_utc.with_timezone(&tz);
-
-        let mut year = start_local.year();
-        let max_year = year + 8;
-        let mut month = start_local.month();
-        let mut day = start_local.day();
-        let mut hour = start_local.hour();
-        let mut minute = start_local.minute();
-        let mut second = start_local.second();
-        let every_hour = self.hours.len() == 24;
-
-        while year <= max_year {
-            let Some(&next_month) = self.months.range(month..).next() else {
-                year += 1;
-                month = 1;
-                day = 1;
-                hour = 0;
-                minute = 0;
-                second = 0;
-                continue;
-            };
-            if next_month != month {
-                month = next_month;
-                day = 1;
-                hour = 0;
-                minute = 0;
-                second = 0;
-            }
-
-            let dim = days_in_month(year, month);
-            if day > dim {
-                month += 1;
-                if month > 12 {
-                    year += 1;
-                    month = 1;
-                }
-                day = 1;
-                hour = 0;
-                minute = 0;
-                second = 0;
-                continue;
-            }
-
-            let Some(date_midnight) = Utc.with_ymd_and_hms(year, month, day, 0, 0, 0).single()
-            else {
-                day += 1;
-                hour = 0;
-                minute = 0;
-                second = 0;
-                continue;
-            };
-            let dom_ok = self.days_of_month.contains(&day);
-            let dow_ok = self
-                .days_of_week
-                .contains(&date_midnight.weekday().num_days_from_sunday());
-            let day_matches = match (self.dom_is_wildcard, self.dow_is_wildcard) {
-                (true, true) => true,
-                (true, false) => dow_ok,
-                (false, true) => dom_ok,
-                (false, false) => dom_ok || dow_ok,
-            };
-            if !day_matches {
-                day += 1;
-                hour = 0;
-                minute = 0;
-                second = 0;
-                continue;
-            }
-
-            let Some(&next_hour) = self.hours.range(hour..).next() else {
-                day += 1;
-                hour = 0;
-                minute = 0;
-                second = 0;
-                continue;
-            };
-            if next_hour != hour {
-                hour = next_hour;
-                minute = 0;
-                second = 0;
-            }
-
-            let Some(&next_min) = self.minutes.range(minute..).next() else {
-                hour += 1;
-                minute = 0;
-                second = 0;
-                if hour > 23 {
-                    day += 1;
-                    hour = 0;
-                }
-                continue;
-            };
-            if next_min != minute {
-                minute = next_min;
-                second = 0;
-            }
-
-            let Some(&next_sec) = self.seconds.range(second..).next() else {
-                minute += 1;
-                second = 0;
-                if minute > 59 {
-                    hour += 1;
-                    minute = 0;
-                    if hour > 23 {
-                        day += 1;
-                        hour = 0;
-                    }
-                }
-                continue;
-            };
-
-            let resolved: Option<DateTime<Utc>> =
-                match tz.with_ymd_and_hms(year, month, day, hour, minute, next_sec) {
-                    LocalResult::Single(dt) => {
-                        let utc = dt.with_timezone(&Utc);
-                        (utc > after).then_some(utc)
-                    }
-                    LocalResult::Ambiguous(earliest, latest) => {
-                        let e_utc = earliest.with_timezone(&Utc);
-                        let l_utc = latest.with_timezone(&Utc);
-                        if e_utc > after {
-                            Some(e_utc)
-                        } else if every_hour && l_utc > after {
-                            Some(l_utc)
-                        } else {
-                            None
-                        }
-                    }
-                    LocalResult::None => {
-                        // Spring-forward gap: advance past the nonexistent wall time to the
-                        // first valid instant in the zone.
-                        let mut shifted = None;
-                        let base_naive = chrono::NaiveDate::from_ymd_opt(year, month, day)
-                            .and_then(|d| d.and_hms_opt(hour, minute, next_sec))?;
-                        for mins in 1..=180_i64 {
-                            let cand = base_naive + ChronoDuration::minutes(mins);
-                            if let Some(dt) = cand.and_local_timezone(tz).earliest() {
-                                let utc = dt.with_timezone(&Utc);
-                                if utc > after {
-                                    shifted = Some(utc);
-                                }
-                                break;
-                            }
-                        }
-                        shifted
-                    }
-                };
-
-            if let Some(dt_utc) = resolved {
-                return Some(dt_utc);
-            }
-
-            // Candidate was at or before `after` (e.g. second half of fall-back hour); step forward.
-            second = next_sec + 1;
-            if second > 59 {
-                minute += 1;
-                second = 0;
-                if minute > 59 {
-                    hour += 1;
-                    minute = 0;
-                    if hour > 23 {
-                        day += 1;
-                        hour = 0;
-                    }
-                }
-            }
-        }
-
-        None
-    }
-
     /// Computes the nominal period in seconds between two consecutive ticks
     /// (matching `CronTab.getIntervalInSeconds`).
     pub fn interval_seconds(&self) -> Option<u64> {
@@ -710,103 +530,6 @@ fn days_in_month(year: i32, month: u32) -> u32 {
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
-}
-
-fn parse_cron_field(
-    field_name: &'static str,
-    raw: &str,
-    min: u32,
-    max: u32,
-    is_dow: bool,
-) -> Result<BTreeSet<u32>, CronParseError> {
-    let mut values = BTreeSet::new();
-    for part in raw.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            return Err(CronParseError::InvalidField {
-                field_name,
-                token: raw.to_string(),
-                reason: "empty list element".to_string(),
-            });
-        }
-
-        let (range_part, step) = match part.split_once('/') {
-            Some((lhs, rhs)) => {
-                let step_val = rhs
-                    .parse::<u32>()
-                    .map_err(|_| CronParseError::InvalidField {
-                        field_name,
-                        token: part.to_string(),
-                        reason: "step must be a positive integer".to_string(),
-                    })?;
-                if step_val == 0 {
-                    return Err(CronParseError::InvalidField {
-                        field_name,
-                        token: part.to_string(),
-                        reason: "step must be >= 1".to_string(),
-                    });
-                }
-                (lhs, step_val)
-            }
-            None => (part, 1),
-        };
-
-        let (start, end) = if range_part == "*" {
-            (min, if is_dow { 6 } else { max })
-        } else if let Some((a_str, b_str)) = range_part.split_once('-') {
-            let a = parse_bound(field_name, part, a_str, min, max)?;
-            let b = parse_bound(field_name, part, b_str, min, max)?;
-            if a > b {
-                return Err(CronParseError::InvalidField {
-                    field_name,
-                    token: part.to_string(),
-                    reason: format!("range start {a} exceeds end {b}"),
-                });
-            }
-            (a, b)
-        } else {
-            let val = parse_bound(field_name, part, range_part, min, max)?;
-            if part.contains('/') {
-                (val, if is_dow { 6 } else { max })
-            } else {
-                (val, val)
-            }
-        };
-
-        // `end` is at most 59, so a step that saturates at u32::MAX ends the walk.
-        let mut cur = start;
-        while cur <= end {
-            let normalized = if is_dow && cur == 7 { 0 } else { cur };
-            values.insert(normalized);
-            cur = cur.saturating_add(step);
-        }
-    }
-
-    Ok(values)
-}
-
-fn parse_bound(
-    field_name: &'static str,
-    full_token: &str,
-    raw: &str,
-    min: u32,
-    max: u32,
-) -> Result<u32, CronParseError> {
-    let v = raw
-        .parse::<u32>()
-        .map_err(|_| CronParseError::InvalidField {
-            field_name,
-            token: full_token.to_string(),
-            reason: format!("'{raw}' is not a valid unsigned integer"),
-        })?;
-    if v < min || v > max {
-        return Err(CronParseError::InvalidField {
-            field_name,
-            token: full_token.to_string(),
-            reason: format!("value {v} outside allowed range {min}..={max}"),
-        });
-    }
-    Ok(v)
 }
 
 /// Metadata recorded in `ScheduledJobRegistry` / `JobDictionary` for every cron job,
@@ -1766,132 +1489,12 @@ async fn record_server_alerts_standby(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-    use chrono::TimeZone;
     use ou_cache::LocalCacheBackend;
 
     #[test]
-    fn cron_next_after_in_tz_handles_dst_gaps_ambiguous_hours_rollovers_and_dom_dow(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let ny: Tz = "America/New_York".parse()?;
-        let utc_tz: Tz = "UTC".parse()?;
-
-        // 1. Spring-forward gap: 2026-03-08 02:30 America/New_York does not exist (clocks jump 02:00 -> 03:00 EDT).
-        let spring_expr = CronExpression::parse("30 2 8 3 *")?;
-        let before = Utc
-            .with_ymd_and_hms(2026, 3, 8, 6, 0, 0)
-            .single()
-            .ok_or("bad dt")?;
-        let next = spring_expr.next_after_in_tz(before, ny);
-        assert!(next.is_some_and(|dt| dt > before));
-
-        // 2. Fall-back ambiguous hour: 2026-11-01 01:30 America/New_York occurs twice (05:30Z EDT & 06:30Z EST).
-        //    a) Fixed hour (01:30): fires on first occurrence (05:30Z), skips second pass (from 06:00Z) to 2027!
-        let fixed_fb = CronExpression::parse("30 1 1 11 *")?;
-        let before_first = Utc
-            .with_ymd_and_hms(2026, 11, 1, 5, 0, 0)
-            .single()
-            .ok_or("bad dt")?;
-        assert_eq!(
-            fixed_fb.next_after_in_tz(before_first, ny),
-            Utc.with_ymd_and_hms(2026, 11, 1, 5, 30, 0).single()
-        );
-        let start_second_pass = Utc
-            .with_ymd_and_hms(2026, 11, 1, 6, 0, 0)
-            .single()
-            .ok_or("bad dt")?;
-        let skipped = fixed_fb.next_after_in_tz(start_second_pass, ny);
-        assert!(skipped.is_some_and(|dt| dt.year() == 2027));
-
-        //    b) Fixed hour at 01:59:59 during second pass exercises second > 59 -> minute > 59 -> hour rollover!
-        let fixed_fb_sec = CronExpression::parse("59 59 1 1 11 *")?;
-        let sec_pass_late = Utc
-            .with_ymd_and_hms(2026, 11, 1, 6, 59, 50)
-            .single()
-            .ok_or("bad dt")?;
-        assert!(fixed_fb_sec
-            .next_after_in_tz(sec_pass_late, ny)
-            .is_some_and(|dt| dt.year() == 2027));
-
-        //    c) Every hour (*): fires on second pass of 01:30 EST (06:30Z)!
-        let every_hr = CronExpression::parse("30 * * * *")?;
-        assert_eq!(
-            every_hr.next_after_in_tz(start_second_pass, ny),
-            Utc.with_ymd_and_hms(2026, 11, 1, 6, 30, 0).single()
-        );
-
-        // 3. Year rollover (Dec -> Jan), month rollover (Dec 31 day>dim -> year+1, Feb 29), DOM/DOW, second/minute/hour rollover!
-        let jan_expr = CronExpression::parse("0 0 1 1 *")?;
-        let dec = Utc
-            .with_ymd_and_hms(2026, 12, 31, 23, 59, 59)
-            .single()
-            .ok_or("bad dt")?;
-        assert_eq!(
-            jan_expr.next_after_in_tz(dec, utc_tz),
-            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).single()
-        );
-
-        // Dec 31 23:59:59 with a schedule that rolls day > 31 inside December (month 12 -> month 13 -> year + 1)
-        let dec_only = CronExpression::parse("0 0 0 15 12 *")?;
-        let dec31_late = Utc
-            .with_ymd_and_hms(2026, 12, 31, 23, 59, 0)
-            .single()
-            .ok_or("bad dt")?;
-        assert_eq!(
-            dec_only.next_after_in_tz(dec31_late, utc_tz),
-            Utc.with_ymd_and_hms(2027, 12, 15, 0, 0, 0).single()
-        );
-
-        let feb29 = CronExpression::parse("0 0 29 2 *")?;
-        let start_feb = Utc
-            .with_ymd_and_hms(2026, 2, 28, 12, 0, 0)
-            .single()
-            .ok_or("bad dt")?;
-        assert_eq!(
-            feb29.next_after_in_tz(start_feb, utc_tz),
-            Utc.with_ymd_and_hms(2028, 2, 29, 0, 0, 0).single()
-        );
-
-        let dow_only = CronExpression::parse("15 10 * * 1")?;
-        let sun = Utc
-            .with_ymd_and_hms(2026, 1, 4, 23, 50, 0)
-            .single()
-            .ok_or("bad dt")?;
-        assert_eq!(
-            dow_only.next_after_in_tz(sun, utc_tz),
-            Utc.with_ymd_and_hms(2026, 1, 5, 10, 15, 0).single()
-        );
-
-        let dom_and_dow = CronExpression::parse("10 0 15 1 1")?;
-        let jan1 = Utc
-            .with_ymd_and_hms(2026, 1, 1, 23, 59, 0)
-            .single()
-            .ok_or("bad dt")?;
-        assert!(dom_and_dow.next_after_in_tz(jan1, utc_tz).is_some());
-
-        // Six-field second > max_sec -> minute > 59 -> hour > 23 -> day + 1!
-        let six_field_late = CronExpression::parse("5 59 23 * * *")?;
-        let late_sec = Utc
-            .with_ymd_and_hms(2026, 1, 1, 23, 59, 30)
-            .single()
-            .ok_or("bad dt")?;
-        assert_eq!(
-            six_field_late.next_after_in_tz(late_sec, utc_tz),
-            Utc.with_ymd_and_hms(2026, 1, 2, 23, 59, 5).single()
-        );
-        assert_eq!(six_field_late.interval_seconds(), Some(86_400));
-
-        // Impossible date (Feb 31) returns None after exhausting max_year.
-        let impossible = CronExpression::parse("0 0 31 2 *")?;
-        let jan1_zero = Utc
-            .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
-            .single()
-            .ok_or("bad dt")?;
-        assert_eq!(impossible.next_after_in_tz(jan1_zero, utc_tz), None);
-
-        // CacheServerAlertsCheckStore Debug & with_key
+    fn a_server_alerts_store_shows_the_key_it_keeps_its_runs_under() {
         let store = CacheServerAlertsCheckStore::new(Arc::new(LocalCacheBackend::new(8)))
             .with_key("custom:server-alerts:key");
         assert!(format!("{store:?}").contains("custom:server-alerts:key"));
-        Ok(())
     }
 }

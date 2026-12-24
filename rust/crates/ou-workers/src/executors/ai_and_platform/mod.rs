@@ -23,7 +23,7 @@ use runbooks::*;
 pub(super) use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
-pub(super) use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
+pub(super) use crate::cron::{HandlerError, WorkerJobContext};
 pub(super) use crate::execution::JobDeadline;
 pub(super) use crate::executors::ai_agent_status;
 pub(super) use crate::executors::code_fix_queue;

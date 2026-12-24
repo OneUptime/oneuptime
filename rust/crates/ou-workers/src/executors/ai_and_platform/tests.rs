@@ -1310,3 +1310,77 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
 
     Ok(())
 }
+
+/// A runbook's next run is worked out as its save worked out the first one (`RunbookSchedule.ts`):
+/// by the names of days and months, and on the clock of its zone, whatever that does that day.
+#[test]
+fn a_runbooks_next_run_is_read_from_its_schedule_as_its_save_reads_it() -> TestResult {
+    let new_york = Some("America/New_York");
+    for (cron, zone, after, next) in [
+        (
+            "0 9 * * MON-FRI",
+            None,
+            "2026-12-25T09:00:00Z",
+            "2026-12-28T09:00:00Z",
+        ),
+        (
+            "0 9 1 jan,JUL *",
+            None,
+            "2026-12-25T09:00:00Z",
+            "2027-01-01T09:00:00Z",
+        ),
+        (
+            "0 0 29 2 *",
+            None,
+            "2026-03-01T00:00:00Z",
+            "2028-02-29T00:00:00Z",
+        ),
+        // A day of the month or a weekday that either field names. Only a bare `*` names none.
+        (
+            "0 9 15 * 1",
+            None,
+            "2026-12-25T09:00:00Z",
+            "2026-12-28T09:00:00Z",
+        ),
+        (
+            "0 9 */1 * 1",
+            None,
+            "2026-12-25T09:00:00Z",
+            "2026-12-26T09:00:00Z",
+        ),
+        // The clocks skip 02:30 that night: it runs as late as the jump makes it.
+        (
+            "30 2 8 3 *",
+            new_york,
+            "2026-03-08T06:00:00Z",
+            "2026-03-08T07:30:00Z",
+        ),
+        // They pass 01:30 twice that night: it runs the first time, and every hour's run both.
+        (
+            "30 1 1 11 *",
+            new_york,
+            "2026-11-01T05:00:00Z",
+            "2026-11-01T05:30:00Z",
+        ),
+        (
+            "30 1 1 11 *",
+            new_york,
+            "2026-11-01T06:00:00Z",
+            "2027-11-01T05:30:00Z",
+        ),
+        (
+            "30 * * * *",
+            new_york,
+            "2026-11-01T06:00:00Z",
+            "2026-11-01T06:30:00Z",
+        ),
+    ] {
+        let (after, next): (DateTime<Utc>, DateTime<Utc>) = (after.parse()?, next.parse()?);
+        assert_eq!(
+            compute_next_runbook_run(Some(cron), zone, after),
+            Some(next),
+            "{cron} after {after}"
+        );
+    }
+    Ok(())
+}

@@ -255,6 +255,13 @@ pub trait WorkflowStore: Send + Sync + Debug {
         Ok(Vec::new())
     }
 
+    /// Whether the work named `name`, done once for an installation, is recorded as done
+    /// ([`Self::record_done_once`]).
+    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError>;
+
+    /// Records the work named `name`, done once for an installation, as done.
+    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError>;
+
     /// Checks whether `project_id`'s subscription plan refuses a new workflow run right now
     /// (`QueueWorkflow.checkPlan`), returning `Some(reason)` when refused.
     async fn check_plan_refusal(&self, _project_id: &str) -> Result<Option<String>, WorkflowError> {
@@ -377,11 +384,11 @@ pub struct RunByHand<'a> {
     pub refusal: &'a str,
 }
 
-/// Outcome of queueing a new workflow run through [`enqueue_workflow_run`]
-/// (`QueueWorkflow.addWorkflowToQueue`).
+/// Outcome of letting a new workflow run in ([`enqueue_workflow_run`],
+/// `QueueWorkflow.addWorkflowToQueue`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnqueuedWorkflowRun {
-    /// A `Scheduled` `WorkflowLog` row was created and a `Workflow:Run` job was queued.
+    /// A `Scheduled` `WorkflowLog` row was created for the run.
     Scheduled {
         /// Identifier of the newly created `WorkflowLog` row.
         workflow_log_id: String,
@@ -396,15 +403,33 @@ pub enum EnqueuedWorkflowRun {
 }
 
 /// Unified `QueueWorkflow.addWorkflowToQueue` entrypoint for manual, webhook, Huntress,
-/// incoming-email, model-trigger, child-workflow, and scheduled runs:
-/// validates archived / enabled / blocked-project / plan gates, creates the initial
-/// `WorkflowLog` row (`Scheduled` or `Workflow Count Exceeded`), and enqueues a `Workflow:Run`
-/// job carrying that `workflowLogId`.
+/// incoming-email, model-trigger, child-workflow, and scheduled runs: lets the run in
+/// ([`admit_workflow_run`]) and enqueues a `Workflow:Run` job carrying its `workflowLogId`.
 pub async fn enqueue_workflow_run(
     store: &dyn WorkflowStore,
     queue: &dyn WorkflowQueue,
     mut request: ExecuteWorkflowRequest,
     idempotency_key: Option<String>,
+) -> Result<EnqueuedWorkflowRun, WorkflowError> {
+    let admitted = admit_workflow_run(store, &mut request).await?;
+    if let EnqueuedWorkflowRun::Scheduled { workflow_log_id } = &admitted {
+        queue
+            .enqueue(QueuedWorkflowJob {
+                request,
+                delay_ms: 0,
+                idempotency_key: idempotency_key.or_else(|| Some(workflow_log_id.clone())),
+            })
+            .await?;
+    }
+    Ok(admitted)
+}
+
+/// Lets a run in, or refuses it: validates archived / enabled / blocked-project / plan gates and
+/// creates the run's `WorkflowLog` row (`Scheduled` or `Workflow Count Exceeded`), which
+/// `request` names from then on.
+pub(crate) async fn admit_workflow_run(
+    store: &dyn WorkflowStore,
+    request: &mut ExecuteWorkflowRequest,
 ) -> Result<EnqueuedWorkflowRun, WorkflowError> {
     let wf = store
         .get_workflow(&request.workflow_id)
@@ -432,7 +457,7 @@ pub async fn enqueue_workflow_run(
         .workflow_log_id
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let trigger_values = kept_trigger_values(&request);
+    let trigger_values = kept_trigger_values(request);
 
     if let Some(refusal) = store.check_plan_refusal(&wf.project_id).await? {
         let log_line = format!("{}: {refusal}", crate::run_queue::run_log_time(now));
@@ -500,14 +525,6 @@ pub async fn enqueue_workflow_run(
         .await;
 
     request.workflow_log_id = Some(log_id.clone());
-    queue
-        .enqueue(QueuedWorkflowJob {
-            request,
-            delay_ms: 0,
-            idempotency_key: idempotency_key.or_else(|| Some(log_id.clone())),
-        })
-        .await?;
-
     Ok(EnqueuedWorkflowRun::Scheduled {
         workflow_log_id: log_id,
     })
@@ -528,6 +545,7 @@ pub struct InMemoryWorkflowStore {
     webhook_states: Mutex<BTreeMap<String, WorkflowWebhookState>>,
     blocked_projects: Mutex<BTreeSet<String>>,
     project_plans: Mutex<BTreeMap<String, ProjectPlan>>,
+    done_once: Mutex<BTreeSet<String>>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -826,6 +844,15 @@ impl WorkflowStore for InMemoryWorkflowStore {
             .lock()
             .get(&project_id.to_lowercase())
             .copied())
+    }
+
+    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError> {
+        Ok(self.done_once.lock().contains(name))
+    }
+
+    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError> {
+        self.done_once.lock().insert(name.to_string());
+        Ok(())
     }
 
     async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
