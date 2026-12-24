@@ -79,6 +79,7 @@ pub(super) fn storage_object(metric: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_model_hooks::metric_name::stored_metric_name;
     use serde_json::json;
 
     #[test]
@@ -113,6 +114,21 @@ mod tests {
         assert_eq!(storage_object("k8s.pod.phase"), None);
         assert_eq!(storage_system("netapp.ontap"), "NetApp ONTAP");
         assert_eq!(storage_system("acme.box"), "acme.box");
+    }
+
+    /// A query is read by the name its metric is stored under, whatever its exporter writes.
+    #[test]
+    fn every_metric_is_known_by_the_name_it_is_stored_under() {
+        for Named { metric, .. } in KNOWN.metrics.values().flatten() {
+            assert_eq!(&stored_metric_name(metric), metric);
+        }
+        for (start, _) in &KNOWN.storage_objects {
+            assert_eq!(&stored_metric_name(start), start);
+        }
+        let failed = "powerstore_hardware_drive_state";
+        let name = metric_name(Platform::StorageArray, failed, None);
+        assert_eq!(name, Some("Drive Healthy"));
+        assert_eq!(storage_object(failed), Some("Drive"));
     }
 
     /// The text that a field of a catalogue has: `friendlyName: translationKey("Pod Phase")`,
