@@ -583,7 +583,7 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
         "{\"type\":\"event\"}\n",
         "{\"exception\":{\"values\":[{\"type\":\"TypeError\",\"value\":\"bad null\",\"stacktrace\":{\"frames\":[{\"function\":\"pay\",\"filename\":\"pay.ts\",\"lineno\":10}]}}]},\"release\":\"shop@1.0.0\"}\n",
         "{\"type\":\"transaction\"}\n",
-        "{\"transaction\":\"POST /pay\",\"contexts\":{\"trace\":{\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"span_id\":\"1111111111111111\"}},\"spans\":[{\"span_id\":\"2222222222222222\",\"op\":\"db.sql\",\"description\":\"INSERT orders\"}]}\n",
+        "{\"transaction\":\"POST /pay\",\"contexts\":{\"trace\":{\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"span_id\":\"1111111111111111\"}},\"spans\":[{\"span_id\":\"2222222222222222\",\"op\":\"db.sql\",\"description\":\"INSERT orders\",\"start_timestamp\":1772366400.1,\"timestamp\":1772366400.2}]}\n",
         "{\"type\":\"log\"}\n",
         "{\"items\":[{\"body\":\"sentry log entry\",\"level\":\"error\"}]}\n",
         "{\"type\":\"check_in\"}\n",
