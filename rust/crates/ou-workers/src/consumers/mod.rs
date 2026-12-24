@@ -13,6 +13,7 @@ pub mod probe_ingest_queues;
 pub mod probe_offline;
 pub mod record_created_follow_up;
 pub mod telemetry;
+pub mod workflows_of_change;
 
 use crate::consumers::ai_investigation::{
     AiInvestigationConsumer, AI_INVESTIGATION_HANDLER_NAME, RUN_AI_INVESTIGATION_JOB_NAME,
@@ -29,10 +30,12 @@ use crate::consumers::record_created_follow_up::{
 use crate::consumers::telemetry::{
     TelemetryConsumer, PROCESS_TELEMETRY_JOB_NAME, TELEMETRY_HANDLER_NAME,
 };
+use crate::consumers::workflows_of_change::WorkflowsOfChangeConsumer;
 use crate::cron::WorkerJobHandler;
 use crate::executors::support::ExecutorDeps;
 use crate::queues::{QueueName, DEFAULT_JOB_TIMEOUT_MS};
 use crate::WorkerRuntime;
+use ou_db_pg::WORKFLOWS_OF_CHANGE_JOB;
 use std::sync::Arc;
 
 /// All 5 queues registered by [`register_queue_consumers`].
@@ -87,6 +90,12 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
 
     // 3. RecordCreatedFollowUp (4 job types on one queue)
     let follow_up_timeout = Some(RECORD_FOLLOW_UP_TIMEOUT_MS);
+    // And, beside those, the workflows that wait for a change of a record.
+    dict.register_handler(
+        WORKFLOWS_OF_CHANGE_JOB,
+        follow_up_timeout,
+        Arc::new(WorkflowsOfChangeConsumer::new(deps.clone())),
+    );
     dict.register_handler(
         RECORD_CREATED_FOLLOW_UP_JOB,
         follow_up_timeout,

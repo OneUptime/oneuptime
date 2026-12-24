@@ -26,7 +26,7 @@
 use chrono::{DateTime, Utc};
 use futures::{stream, StreamExt};
 use ou_db_pg::job_with_record::JobWithRecord;
-use ou_db_pg::metadata::find_table;
+use ou_db_pg::{make_update, OwnUpdate};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
@@ -514,26 +514,29 @@ impl Breach {
     /// Writes on the SLA when its owners were first told of a deadline it missed.
     async fn note_when_told(&self, deps: &ExecutorDeps) -> Result<(), sqlx::Error> {
         let sla_id = self.missed.incident_sla_id;
-        let noted = sqlx::query(
-            r#"UPDATE "IncidentSla"
-               SET "breachNotificationSentAt" = NOW(), "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "breachNotificationSentAt" IS NULL AND "deletedAt" IS NULL"#,
-        )
-        .bind(sla_id)
-        .execute(&deps.pool)
-        .await?;
-        if noted.rows_affected() == 0 {
-            return Ok(());
-        }
-        if let Some(table) = find_table("IncidentSla") {
-            let project = Some(self.project_id.to_string());
-            let noted = ["breachNotificationSentAt"];
-            (deps.service)
-                .start_workflows_watching(table, sla_id, project, &noted)
-                .await;
-        }
-        Ok(())
+        let note = OwnUpdate {
+            table_name: "IncidentSla",
+            id: sla_id,
+            project_id: Some(self.project_id),
+            columns: &["breachNotificationSentAt"],
+            is_bookkeeping: true,
+        };
+        let noted = make_update(Some(&deps.service), &deps.pool, note, move |conn| {
+            Box::pin(async move {
+                let noted = sqlx::query(
+                    r#"UPDATE "IncidentSla"
+                       SET "breachNotificationSentAt" = NOW(), "updatedAt" = NOW(),
+                           "version" = "version" + 1
+                       WHERE "_id" = $1 AND "breachNotificationSentAt" IS NULL
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(sla_id)
+                .execute(conn)
+                .await?;
+                Ok(noted.rows_affected() > 0)
+            })
+        });
+        noted.await.map(|_| ())
     }
 }
 

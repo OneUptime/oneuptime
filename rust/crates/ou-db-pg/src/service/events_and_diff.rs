@@ -1,6 +1,7 @@
 //! Audit, workflow, and realtime event emission and pre/post-update diff computation.
 
 use super::audit_changes::{AuditedChange, ChangedRow};
+use super::workflow_changes::AwaitedUpdate;
 use super::*;
 use crate::heap_future::boxed;
 use crate::hooks::{OnCreate, UpdateBy};
@@ -28,30 +29,10 @@ pub(super) struct RowUpdateDiffRequest<'a> {
     pub(super) before: &'a UpdateDiffSnapshot,
     pub(super) spec: &'a UpdateWriteSpec<'a>,
     pub(super) stored_patch: &'a PgRow,
-    pub(super) heard_only_where_watched: bool,
-    pub(super) need_workflow_payload: bool,
     pub(super) need_audited_change: bool,
 }
 
 impl PgService {
-    /// Tells the workflows listening for it, and the pages open on it, that a record is gone:
-    /// `row` is what was kept of it.
-    pub(super) async fn emit_delete_events(
-        &self,
-        table: &PgTableDescriptor,
-        (record_id, readers_before): (&str, Option<RealtimeWriteDecision>),
-        row: &PgRow,
-        props: &InteractionProps,
-    ) {
-        let op = DatabaseRequestType::Delete;
-        let tenant_id = Self::event_tenant_id(table, row, props);
-        let workflows = (op, table.workflow_delete);
-        self.emit_workflow(table, workflows, record_id, tenant_id.clone(), row)
-            .await;
-        self.emit_realtime_with(table, (op, readers_before), record_id, tenant_id)
-            .await;
-    }
-
     /// Node's `getRealtimeAccessBeforeDelete`: who could read the rows `ids` before this delete,
     /// asked of the realtime emitter before the `DELETE`, with each row's project as read before
     /// it (`snapshots`).
@@ -130,46 +111,17 @@ impl PgService {
         tenant_id: Option<String>,
         row: &PgRow,
     ) {
-        self.emit_workflow_with_meta(
-            table,
-            (op, starts_workflows),
-            record_id,
-            tenant_id,
-            row,
-            WorkflowUpdateMeta::default(),
-        )
-        .await;
-    }
-
-    pub(super) async fn emit_workflow_with_meta(
-        &self,
-        table: &PgTableDescriptor,
-        (op, starts_workflows): (DatabaseRequestType, bool),
-        record_id: &str,
-        tenant_id: Option<String>,
-        row: &PgRow,
-        meta: WorkflowUpdateMeta,
-    ) {
-        if starts_workflows {
-            if let Some(wf) = self.workflow_emitter() {
-                wf.emit_workflow(WorkflowTriggerEvent {
-                    table_name: table.table_name.to_string(),
-                    trigger: format!("on-{}", op.verb()),
-                    record_id: record_id.to_string(),
-                    tenant_id,
-                    data: row.clone(),
-                    is_part_of_create: meta.is_part_of_create,
-                    heard_only_where_watched: meta.heard_only_where_watched,
-                    updated_custom_fields: meta.updated_custom_fields,
-                })
-                .await;
-            }
+        if let Some(emitter) = self.workflow_emitter().filter(|_| starts_workflows) {
+            let row = row.clone();
+            let event = WorkflowTriggerEvent::of_write(table, op, record_id, tenant_id, row);
+            emitter.emit_workflow(event).await;
         }
     }
 
     /// Starts the workflows that listen for a new record of `table`, unless a hook of its create
-    /// says otherwise: `row` is the record as `on_create` leaves it. Those that cannot be started
-    /// for now are a step left to do.
+    /// says otherwise: `row` is the record as `on_create` leaves it. When they cannot be started
+    /// for now, that is a step left to whoever goes on with the create, if anybody does, and to
+    /// what starts workflows: each starts once.
     pub(super) async fn start_workflows_of_new(
         &self,
         table: &PgTableDescriptor,
@@ -184,74 +136,18 @@ impl PgService {
         let Some(emitter) = self.workflow_emitter() else {
             return;
         };
-        let started = emitter
-            .emit_create(WorkflowTriggerEvent {
-                table_name: table.table_name.to_string(),
-                trigger: "on-create".to_string(),
-                record_id: record_id.to_string(),
-                tenant_id,
-                data: row.clone(),
-                is_part_of_create: false,
-                heard_only_where_watched: false,
-                updated_custom_fields: None,
-            })
-            .await;
-        let failure = format!(
-            "The workflows that listen for a new {} could not be started for {record_id}",
-            table.singular_name.to_lowercase()
-        );
-        on_create.steps_left.or_left(started, (), &failure);
-    }
-
-    /// Starts the `on-update` workflows of the row `id` of `table` in `tenant_id` that watch one
-    /// of `columns`, and only those, handing them what the row holds in those columns now (Node's
-    /// `onTriggerWorkflow` with `HEARD_ONLY_WHERE_WATCHED_KEY`). For a write of OneUptime's own
-    /// bookkeeping made without the service, such as a reminder moved on: it reaches only the
-    /// workflows that ask for it. Nothing when the table starts no workflows on update, when no
-    /// workflows are wired, or when the row is gone.
-    pub async fn start_workflows_watching(
-        &self,
-        table: &'static PgTableDescriptor,
-        id: Uuid,
-        tenant_id: Option<String>,
-        columns: &[&str],
-    ) {
-        let Some(emitter) = self.workflow_emitter() else {
-            return;
-        };
-        if !table.workflow_update || columns.is_empty() {
-            return;
+        let (create, row) = (DatabaseRequestType::Create, row.clone());
+        let event = WorkflowTriggerEvent::of_write(table, create, record_id, tenant_id, row);
+        let change = WorkflowChange::new(event);
+        let started = emitter.emit_change(&change).await;
+        if started.is_err() {
+            let failure = format!(
+                "The workflows that listen for a new {} could not be started for {record_id}",
+                table.singular_name.to_lowercase()
+            );
+            on_create.steps_left.or_left(started, (), &failure);
+            emitter.emit_workflow(change.event).await;
         }
-        let Some((data, _)) = self.columns_now(table, id, columns).await else {
-            return;
-        };
-        emitter
-            .emit_workflow(WorkflowTriggerEvent {
-                table_name: table.table_name.to_owned(),
-                trigger: "on-update".to_owned(),
-                record_id: id.to_string(),
-                tenant_id,
-                data,
-                is_part_of_create: false,
-                heard_only_where_watched: true,
-                updated_custom_fields: None,
-            })
-            .await;
-    }
-
-    /// Starts the `on-create` workflows of the row `id` of `table` in `tenant_id`, whose create
-    /// started none because the row was held back: a public note that is approved only now
-    /// (Node's `onTriggerWorkflow` with "on-create"). Nothing when the table starts no workflows
-    /// on create, or when no workflows are wired.
-    pub async fn start_workflows_of_create(
-        &self,
-        table: &PgTableDescriptor,
-        id: Uuid,
-        tenant_id: Option<String>,
-    ) {
-        let create = (DatabaseRequestType::Create, table.workflow_create);
-        self.emit_workflow(table, create, &id.to_string(), tenant_id, &PgRow::new())
-            .await;
     }
 
     pub(super) async fn read_update_diff_snapshot(
@@ -349,8 +245,6 @@ impl PgService {
             before,
             spec,
             stored_patch,
-            heard_only_where_watched,
-            need_workflow_payload,
             need_audited_change,
         } = req;
         let mut changed_scalar_cols: Vec<String> = Vec::new();
@@ -406,97 +300,33 @@ impl PgService {
             }
         }
 
-        for (col_name, written_val) in spec.written_scalars {
-            if col_name == "_id"
-                || col_name == "updatedAt"
-                || spec.valid_row_sql_cols.contains(col_name)
-            {
-                continue;
-            }
-            let Some(col_desc) = find_column(table, col_name) else {
-                continue;
-            };
-            if is_virtual_column(table.table_name, col_desc.name) {
-                continue;
-            }
-            let changed = match before.found_row() {
-                Some(before_row) => {
-                    is_column_value_changed(Some(col_desc), before_row.get(col_name), written_val)
-                }
-                None => true,
-            };
-            if changed {
-                changed_scalar_cols.push(col_name.clone());
-            }
-        }
-
-        let mut changed_m2m: Vec<(String, BTreeSet<Uuid>)> = Vec::new();
-        for (prop, write) in spec.m2m_prop_names.iter().zip(spec.m2m_replacements.iter()) {
-            let after_set: BTreeSet<Uuid> = write.target_ids.iter().copied().collect();
-            let changed = match before.m2m_before.get(prop) {
-                Some(Some(before_set)) => *before_set != after_set,
-                _ => true,
-            };
-            if changed {
-                changed_m2m.push((prop.clone(), after_set));
-            }
-        }
-        if let Some(changes) = spec.list_changes {
-            for (rel_name, change) in changes {
-                if find_relation(table, rel_name)
-                    .and_then(|rel| rel.join_table)
-                    .is_none()
-                {
-                    continue;
-                }
-                match before.m2m_before.get(rel_name) {
-                    Some(Some(before_set)) => {
-                        let mut after_set = before_set.clone();
-                        for rem in &change.remove {
-                            after_set.remove(rem);
-                        }
-                        for add in &change.add {
-                            after_set.insert(*add);
-                        }
-                        if *before_set != after_set {
-                            changed_m2m.push((rel_name.clone(), after_set));
-                        }
-                    }
-                    _ => {
-                        let after_set: BTreeSet<Uuid> = change.add.iter().copied().collect();
-                        changed_m2m.push((rel_name.clone(), after_set));
-                    }
-                }
-            }
-        }
-
+        changed_scalar_cols.extend(changed_scalars(table, before, spec));
+        let changed_m2m = changed_lists(table, before, spec);
         if changed_scalar_cols.is_empty() && changed_m2m.is_empty() {
             return None;
         }
 
         let snapshot_tenant = before.tenant_id(table);
-        if !need_workflow_payload && !need_audited_change {
+        if !need_audited_change {
             return Some(RowUpdateChange {
                 snapshot_tenant,
                 audited: None,
-                workflow: None,
             });
         }
 
         // Who turned the row's switch, and when: only on a row whose switch turned, which alone
-        // is written with them (`trim_unchanged_row_patch`), and only for the audit log.
+        // is written with them (`trim_unchanged_row_patch`).
         let turned_stamps: Vec<&str> = spec
             .switch_stamps
             .iter()
-            .filter(|_| need_audited_change)
             .flat_map(|stamp| stamp.stamped_columns.iter().copied())
             .filter(|col| {
                 stored_patch.contains_key(*col) && !spec.written_scalars.contains_key(*col)
             })
             .collect();
 
-        // Read post-update stored values for non-secret changed scalar columns so the workflow
-        // and the audit log receive stored DB values rather than raw API inputs (#14146).
+        // Read post-update stored values for non-secret changed scalar columns so the audit log
+        // receives stored DB values rather than raw API inputs (#14146).
         let readable_after: Vec<String> = changed_scalar_cols
             .iter()
             .map(String::as_str)
@@ -544,76 +374,37 @@ impl PgService {
             changed_data.insert(col.clone(), value);
         }
 
-        let audited = if need_audited_change {
-            let mut columns = changed_data.clone();
-            // A column the database worked out and did not hand back is not claimed at all.
-            columns.retain(|col, _| {
-                !spec.valid_row_sql_cols.contains(col)
-                    || row_sql_after_values.contains_key(col)
-                    || after_row.contains_key(col)
-            });
-            for col in turned_stamps {
-                let now = after_row.get(col).or_else(|| stored_patch.get(col));
-                let was = before.found_row().and_then(|row| row.get(col));
-                if let Some(now) = now {
-                    if is_column_value_changed(find_column(table, col), was, now) {
-                        columns.insert(col.to_string(), now.clone());
-                    }
+        // A column the database worked out and did not hand back is not claimed at all.
+        changed_data.retain(|col, _| {
+            !spec.valid_row_sql_cols.contains(col)
+                || row_sql_after_values.contains_key(col)
+                || after_row.contains_key(col)
+        });
+        for col in turned_stamps {
+            let now = after_row.get(col).or_else(|| stored_patch.get(col));
+            let was = before.found_row().and_then(|row| row.get(col));
+            if let Some(now) = now {
+                if is_column_value_changed(find_column(table, col), was, now) {
+                    changed_data.insert(col.to_string(), now.clone());
                 }
             }
-            let project = spec.props.normalized_tenant_id();
-            let project = project.or_else(|| snapshot_tenant.clone());
-            boxed(|| {
-                self.audited_change(ChangedRow {
-                    table,
-                    before,
-                    written: spec.written_scalars,
-                    columns,
-                    lists: &changed_m2m,
-                    project: project.and_then(|id| Uuid::parse_str(&id).ok()),
-                })
+        }
+        let project = spec.props.normalized_tenant_id();
+        let project = project.or_else(|| snapshot_tenant.clone());
+        let audited = boxed(|| {
+            self.audited_change(ChangedRow {
+                table,
+                before,
+                written: spec.written_scalars,
+                columns: changed_data,
+                lists: &changed_m2m,
+                project: project.and_then(|id| Uuid::parse_str(&id).ok()),
             })
-            .await
-        } else {
-            None
-        };
-        if !need_workflow_payload {
-            return Some(RowUpdateChange {
-                snapshot_tenant,
-                audited,
-                workflow: None,
-            });
-        }
-
-        for (rel_name, after_ids) in changed_m2m {
-            let list: Vec<Value> = after_ids
-                .into_iter()
-                .map(|uid| json!({ "_id": uid.to_string() }))
-                .collect();
-            changed_data.insert(rel_name, Value::Array(list));
-        }
-
-        let updated_custom_fields = if changed_data.contains_key("customFields") {
-            let after_cf = changed_data.get("customFields");
-            Some(get_changed_custom_field_names(
-                before.found_row().and_then(|row| row.get("customFields")),
-                after_cf,
-            ))
-        } else {
-            None
-        };
-
+        })
+        .await;
         Some(RowUpdateChange {
             snapshot_tenant,
             audited,
-            workflow: Some((
-                changed_data,
-                WorkflowUpdateMeta {
-                    is_part_of_create: is_record_being_created(table.table_name, &id.to_string()),
-                    heard_only_where_watched,
-                    updated_custom_fields,
-                },
-            )),
         })
     }
 
@@ -813,13 +604,6 @@ pub(super) fn fill_id_columns_from_relations(
     }
 }
 
-#[derive(Debug, Default)]
-pub(super) struct WorkflowUpdateMeta {
-    pub(super) is_part_of_create: bool,
-    pub(super) heard_only_where_watched: bool,
-    pub(super) updated_custom_fields: Option<Vec<String>>,
-}
-
 pub(super) enum RowSnapshotState {
     Found(PgRow),
     Missing,
@@ -866,7 +650,6 @@ pub(super) struct RowUpdateChange {
     /// What the audit log is told changed. `None` where the row could not be read before the
     /// write, or where nothing keeps an audit log of its table.
     pub(super) audited: Option<AuditedChange>,
-    pub(super) workflow: Option<(PgRow, WorkflowUpdateMeta)>,
 }
 
 pub(super) struct PreparedRowUpdate {
@@ -874,6 +657,8 @@ pub(super) struct PreparedRowUpdate {
     pub(super) branches: Vec<ScopedQueryBranch>,
     pub(super) before: Option<UpdateDiffSnapshot>,
     pub(super) pre_write_changed: bool,
+    /// What workflows wait for of its update.
+    pub(super) awaited: Option<Arc<AwaitedUpdate>>,
 }
 
 pub(super) struct UpdateWriteSpec<'a> {
@@ -939,56 +724,61 @@ pub(super) fn is_row_changing_before_write(
         return true;
     }
 
-    for (col_name, written_val) in spec.written_scalars {
-        if col_name == "_id" || col_name == "updatedAt" {
-            continue;
-        }
-        let Some(col_desc) = find_column(table, col_name) else {
-            continue;
-        };
-        if is_virtual_column(table.table_name, col_desc.name) {
-            continue;
-        }
-        if is_column_value_changed(Some(col_desc), before_row.get(col_name), written_val) {
-            return true;
+    !changed_scalars(table, before, spec).is_empty()
+        || !changed_lists(table, before, spec).is_empty()
+}
+
+/// The columns `spec` gives a value that a row which was `before` did not hold: all of them where
+/// the row could not be read. Those the database works out are not among them.
+pub(super) fn changed_scalars(
+    table: &PgTableDescriptor,
+    before: &UpdateDiffSnapshot,
+    spec: &UpdateWriteSpec<'_>,
+) -> Vec<String> {
+    let written = spec.written_scalars.iter().filter(|(name, _)| {
+        !matches!(name.as_str(), "_id" | "updatedAt") && !spec.valid_row_sql_cols.contains(name)
+    });
+    written
+        .filter(|(name, value)| {
+            find_column(table, name).is_some_and(|column| {
+                !is_virtual_column(table.table_name, column.name)
+                    && before.found_row().is_none_or(|row| {
+                        is_column_value_changed(Some(column), row.get(*name), value)
+                    })
+            })
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// The lists `spec` changes of a row that was `before`, each with the records it then holds: those
+/// it adds where the list could not be read.
+pub(super) fn changed_lists(
+    table: &PgTableDescriptor,
+    before: &UpdateDiffSnapshot,
+    spec: &UpdateWriteSpec<'_>,
+) -> Vec<(String, BTreeSet<Uuid>)> {
+    let mut changed = Vec::new();
+    for (list, write) in spec.m2m_prop_names.iter().zip(spec.m2m_replacements) {
+        let after: BTreeSet<Uuid> = write.target_ids.iter().copied().collect();
+        if before.list_held(list) != Some(&after) {
+            changed.push((list.clone(), after));
         }
     }
-
-    for (prop, write) in spec.m2m_prop_names.iter().zip(spec.m2m_replacements.iter()) {
-        let after_set: BTreeSet<Uuid> = write.target_ids.iter().copied().collect();
-        match before.m2m_before.get(prop) {
-            Some(Some(before_set)) if *before_set == after_set => {}
-            _ => return true,
+    for (list, change) in spec.list_changes.into_iter().flatten() {
+        let relation = find_relation(table, list);
+        if relation.and_then(|relation| relation.join_table).is_none() {
+            continue;
+        }
+        let held = before.list_held(list);
+        let mut after = held.cloned().unwrap_or_default();
+        after.retain(|id| !change.remove.contains(id));
+        after.extend(&change.add);
+        if held != Some(&after) {
+            changed.push((list.clone(), after));
         }
     }
-
-    if let Some(changes) = spec.list_changes {
-        for (rel_name, change) in changes {
-            if find_relation(table, rel_name)
-                .and_then(|rel| rel.join_table)
-                .is_none()
-            {
-                continue;
-            }
-            match before.m2m_before.get(rel_name) {
-                Some(Some(before_set)) => {
-                    let mut after_set = before_set.clone();
-                    for rem in &change.remove {
-                        after_set.remove(rem);
-                    }
-                    for add in &change.add {
-                        after_set.insert(*add);
-                    }
-                    if *before_set != after_set {
-                        return true;
-                    }
-                }
-                _ => return true,
-            }
-        }
-    }
-
-    false
+    changed
 }
 
 /// Compares a column's stored value before an update against what the update writes, matching
@@ -1627,27 +1417,15 @@ mod tests {
             ["isEnabled", "emptiedLimits"]
         );
 
-        // start_workflows_watching: empty columns skipped, missing row skipped, existing row emits
-        let before_wf = wf.events().len();
-        service
-            .start_workflows_watching(monitor, mon_id, Some(P1.to_string()), &[])
-            .await;
-        service
-            .start_workflows_watching(monitor, Uuid::new_v4(), Some(P1.to_string()), &["name"])
-            .await;
-        assert_eq!(wf.events().len(), before_wf);
-        service
-            .start_workflows_watching(monitor, mon_id, Some(P1.to_string()), &["name"])
-            .await;
-        assert_eq!(wf.events().len(), before_wf + 1);
-        assert!(wf.events()[before_wf].heard_only_where_watched);
-
-        // start_workflows_of_create: the create of a row that was held back until now.
+        // awaited_create: the create of a row that was held back until now.
         let note_table = find_table("IncidentPublicNote").ok_or("IncidentPublicNote")?;
-        service
-            .start_workflows_of_create(note_table, mon_id, Some(P1.to_string()))
-            .await;
+        let awaited = service
+            .awaited_create(note_table, mon_id, Some(P1.to_string()))
+            .await
+            .ok_or("a workflow may wait for it")?;
+        service.start_awaited_workflows(&awaited).await;
         let created = wf.events().pop().ok_or("the create")?;
+        assert_eq!(created, awaited.event);
         assert_eq!(
             (created.table_name.as_str(), created.trigger.as_str()),
             ("IncidentPublicNote", "on-create")

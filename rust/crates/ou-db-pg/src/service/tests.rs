@@ -1,3 +1,4 @@
+use super::direct_writes::OwnUpdate;
 use super::events_and_diff::*;
 use super::in_memory::*;
 use super::slug_and_errors::*;
@@ -1890,6 +1891,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             list_changes: None,
             job: None,
             writes: vec![],
+            awaited: None,
             props: root.clone(),
         })
         .await
@@ -4117,43 +4119,44 @@ async fn a_server_set_column_is_saved_though_the_caller_may_not_write_it(
     Ok(())
 }
 
-/// A row's bookkeeping written without the service starts the `on-update` workflows that
-/// watch it, and only those, with what the row holds now; a table that starts no workflows
-/// on update starts none.
+/// A row's bookkeeping that OneUptime writes with a statement of its own starts the `on-update`
+/// workflows that watch it, and only those, with what the row holds since; a table that starts no
+/// workflows on update starts none.
 #[tokio::test]
 async fn bookkeeping_starts_only_the_workflows_watching_it(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let exec = Arc::new(InMemoryPgExecutor::new());
     let wf = Arc::new(RecordingWorkflowEmitter::new_default());
     let config = PgServiceConfig {
         workflow_emitter: Some(wf.clone()),
         ..PgServiceConfig::default()
     };
-    let service = PgService::new(exec.clone(), config);
+    let service = PgService::new(Arc::new(InMemoryPgExecutor::new()), config);
     let incident = find_pg_table("Incident").ok_or("Incident")?;
     let id = Uuid::new_v4();
-    exec.seed_row(
-        "Incident",
-        row_of(json!({
-            "_id": id.to_string(),
-            "projectId": P1,
-            "title": "Payments down",
-            "nextReminderNotificationAt": "2026-12-17T10:30:00.000Z",
-            "reminderNotificationSentCount": 2,
-        })),
-    );
+    let row = row_of(json!({
+        "_id": id.to_string(),
+        "projectId": P1,
+        "title": "Payments down",
+        "nextReminderNotificationAt": "2026-12-17T10:30:00.000Z",
+        "reminderNotificationSentCount": 2,
+    }));
+    let reminded = OwnUpdate {
+        table_name: "Incident",
+        id,
+        project_id: None,
+        columns: &[
+            "nextReminderNotificationAt",
+            "reminderNotificationSentCount",
+        ],
+        is_bookkeeping: true,
+    };
 
-    service
-        .start_workflows_watching(
-            incident,
-            id,
-            Some(P1.to_owned()),
-            &[
-                "nextReminderNotificationAt",
-                "reminderNotificationSentCount",
-            ],
-        )
-        .await;
+    let project = Some(P1.to_owned());
+    let awaited = service.awaited_own_update(incident, reminded, project);
+    let awaited = awaited.await.ok_or("a workflow may wait for it")?;
+    let change = awaited.note(&PgRow::new(), &row).ok_or("the change")?;
+    assert_eq!(awaited.take().as_ref(), Some(&change));
+    service.start_awaited_workflows(&change).await;
     let events = wf.events();
     assert_eq!(events.len(), 1, "{events:?}");
     let event = &events[0];
@@ -4171,28 +4174,23 @@ async fn bookkeeping_starts_only_the_workflows_watching_it(
         })
     );
 
-    // No columns, no row, or a table whose updates start no workflow: nothing starts.
-    service
-        .start_workflows_watching(incident, id, Some(P1.to_owned()), &[])
-        .await;
-    service
-        .start_workflows_watching(
-            incident,
-            Uuid::new_v4(),
-            Some(P1.to_owned()),
-            &["nextReminderNotificationAt"],
-        )
-        .await;
+    // No columns, or a table whose updates start no workflow: nothing is to be started.
+    let nothing = OwnUpdate {
+        columns: &[],
+        ..reminded
+    };
+    let awaited = service.awaited_own_update(incident, nothing, Some(P1.to_owned()));
+    let awaited = awaited.await.ok_or("a workflow may wait for it")?;
+    assert_eq!(awaited.note(&PgRow::new(), &row), None);
     let quiet = find_pg_table("AcmeCertificate").ok_or("AcmeCertificate")?;
     assert!(!quiet.workflow_update);
-    let certificate = Uuid::new_v4();
-    exec.seed_row(
-        "AcmeCertificate",
-        row_of(json!({ "_id": certificate.to_string(), "domain": "status.example.com" })),
-    );
-    service
-        .start_workflows_watching(quiet, certificate, None, &["domain"])
-        .await;
+    let renewed = OwnUpdate {
+        table_name: "AcmeCertificate",
+        columns: &["domain"],
+        ..reminded
+    };
+    let awaited = service.awaited_own_update(quiet, renewed, None);
+    assert!(awaited.await.is_none());
     assert_eq!(wf.events().len(), 1);
     Ok(())
 }
