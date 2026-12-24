@@ -755,10 +755,11 @@ async fn reports_are_judged_whatever_characters_they_hold() -> TestResult {
     Ok(())
 }
 
-/// A health endpoint that breaks answers 200 with nothing in it, or with a number. The monitor that
-/// looks for "healthy" goes offline, from the probe's request to the incident (#17128).
+/// A health endpoint that breaks answers 200 with nothing in it, or with a number, and a website
+/// with an empty page. The monitor that looks for "healthy" goes offline, from the probe's request
+/// to the incident (#17128, #17505).
 #[tokio::test]
-async fn an_api_that_answers_with_nothing_has_its_incident() -> TestResult {
+async fn an_answer_of_nothing_has_its_incident() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
     let project = Project::new(pool.clone()).await?;
     let probe = project.probe().await?;
@@ -789,12 +790,20 @@ async fn an_api_that_answers_with_nothing_has_its_incident() -> TestResult {
         "filterType": "Not Contains",
         "value": "healthy",
     }]);
-    for (answer, incidents) in [("healthy", 0), ("", 1), ("0", 2), ("down", 3)] {
+    let echoed = "The answer is '{{responseBody.data}}'";
+    let empty = "The page is not the shop's";
+    for (kind, title, answer, incidents) in [
+        ("API", echoed, "healthy", 0),
+        ("API", echoed, "", 1),
+        ("API", echoed, "0", 2),
+        ("API", echoed, "down", 3),
+        ("Website", empty, "healthy", 3),
+        ("Website", empty, "", 4),
+    ] {
         let url = json!({ "_type": "URL", "value": format!("http://{address}/?{answer}") });
         let step = json!({ "monitorDestination": url, "requestType": "GET" });
-        let title = "The answer is '{{responseBody.data}}'";
         let monitor = project
-            .monitor_titled("API", step, is_down.clone(), title)
+            .monitor_titled(kind, step, is_down.clone(), title)
             .await?;
         project.assign(monitor, probe).await?;
         let steps: Value =
@@ -805,7 +814,7 @@ async fn an_api_that_answers_with_nothing_has_its_incident() -> TestResult {
         let monitor = json!({
             "_id": monitor,
             "projectId": project.id,
-            "monitorType": "API",
+            "monitorType": kind,
             "monitorSteps": steps,
         });
         for check in checks.execute_monitor_json(&monitor, &probe_id).await {
@@ -819,7 +828,7 @@ async fn an_api_that_answers_with_nothing_has_its_incident() -> TestResult {
             assert_eq!(status, StatusCode::OK);
         }
         assert_eq!(project.judge_reports().await?, 1);
-        assert_eq!(project.incidents().await?, incidents, "{answer}");
+        assert_eq!(project.incidents().await?, incidents, "{kind} {answer}");
     }
     server.abort();
     assert_eq!(
@@ -829,6 +838,7 @@ async fn an_api_that_answers_with_nothing_has_its_incident() -> TestResult {
             // A number has no field.
             "The answer is '{{responseBody.data}}'",
             "The answer is 'down'",
+            empty,
         ]
     );
     Ok(())
