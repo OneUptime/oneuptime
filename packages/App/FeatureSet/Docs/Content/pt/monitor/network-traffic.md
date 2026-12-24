@@ -60,7 +60,7 @@ O coletor vem ativado por padrão. As configurações dele são variáveis de am
 
 Na `probe-1`, a sonda que um OneUptime auto-hospedado executa com o Docker Compose, defina as quatro primeiras no `config.env` como `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` e `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` e depois execute `npm start`.
 
-Esses 6.000 datagramas por minuto são compartilhados por todos os dispositivos que exportam para a sonda. Com centenas de dispositivos, aumente `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` ou distribua os dispositivos entre várias sondas: os datagramas acima do limite são descartados, e o log da sonda diz quantos (veja [Solução de problemas](#solução-de-problemas)). Um parque Meraki não precisa de nenhuma exportação: veja [Cisco Meraki sem NetFlow](#cisco-meraki-sem-netflow).
+Esses 6.000 datagramas por minuto são compartilhados por todos os dispositivos que exportam para a sonda. Quando eles se esgotam, um dispositivo que enviou menos de um décimo deles ainda passa, até outro tanto para todos esses dispositivos. Com centenas de dispositivos, aumente `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` ou distribua os dispositivos entre várias sondas: os datagramas acima do limite são descartados, e o log da sonda diz quantos, e qual endereço enviou mais (veja [Solução de problemas](#solução-de-problemas)). Um parque Meraki não precisa de nenhuma exportação: veja [Cisco Meraki sem NetFlow](#cisco-meraki-sem-netflow).
 
 ### Cisco IOS XE (Flexible NetFlow)
 
