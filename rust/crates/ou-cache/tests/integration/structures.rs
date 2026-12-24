@@ -68,12 +68,18 @@ async fn a_set_holds_each_member_once() -> TestResult {
         for member in ["a", "b", "a"] {
             cache.set_add_with_expiry(&key, member, MINUTE).await?;
         }
+        let more = texts(["c", "b", "c"]);
+        cache.set_add_all_with_expiry(&key, &more, MINUTE).await?;
+        cache.set_add_all_with_expiry(&key, &[], MINUTE).await?;
         let mut members = cache.set_members(&key).await?;
         members.sort();
-        assert_eq!(members, ["a", "b"]);
-        cache.set_remove(&key, &texts(["a", "c"])).await?;
+        assert_eq!(members, ["a", "b", "c"]);
+        cache.set_remove(&key, &texts(["a", "c", "d"])).await?;
         cache.set_remove(&key, &[]).await?;
         assert_eq!(cache.set_members(&key).await?, ["b"]);
+        assert!(cache.set_contains(&key, "b").await?);
+        assert!(!cache.set_contains(&key, "a").await?);
+        assert!(!cache.set_contains(&a_key(), "b").await?);
         cache.delete(&key).await?;
         assert!(cache.set_members(&key).await?.is_empty());
     }

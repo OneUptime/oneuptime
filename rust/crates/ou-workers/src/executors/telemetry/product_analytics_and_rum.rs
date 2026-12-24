@@ -7,7 +7,7 @@ use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::support::{failed, ExecutorDeps};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
 use futures::stream::{self, StreamExt};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::EnvSource;
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, SettingValue, Statement};
@@ -370,10 +370,9 @@ pub(super) async fn enforce_product_analytics_retention(
     Ok(mutations_issued.saturating_add(blobs_deleted))
 }
 
-/// Whether erasure tombstoned the session (`replay:erased:<projectId>`,
-/// `isSessionErased`): reads Valkey when configured (failing closed if
-/// disconnected) and falls back to `deps.cache` (`LocalCacheBackend`) on
-/// zero-Valkey single-node installs (matching `CacheReplayValkey`).
+/// Whether erasure tombstoned the session (`replay:erased:<projectId>`, `isSessionErased`). An
+/// error while the server's cache is away: nothing may be written for a session nobody can tell
+/// about.
 pub(super) async fn is_session_erased(
     deps: &ExecutorDeps,
     project_id: &str,
@@ -382,53 +381,9 @@ pub(super) async fn is_session_erased(
     if session_id.is_empty() {
         return Ok(false);
     }
-    let key = format!("replay:erased:{project_id}");
-    if let Some(valkey) = deps.valkey.as_deref().or_else(|| deps.cache.as_valkey()) {
-        let client = valkey.client();
-        if !fred::interfaces::ClientLike::is_connected(client) {
-            return Err(
-                "Redis is not connected; cannot check the session replay erasure tombstone"
-                    .to_string(),
-            );
-        }
-        let member: i64 = fred::interfaces::ClientLike::custom(
-            client,
-            fred::types::CustomCommand::new_static(
-                "SISMEMBER",
-                fred::types::ClusterHash::FirstKey,
-                false,
-            ),
-            vec![key, session_id.to_string()],
-        )
-        .await
-        .map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))?;
-        return Ok(member == 1);
-    }
-
-    // Zero-Valkey single-node fallback via `deps.cache` (matching `CacheReplayValkey`).
-    let member_key = format!("{key}:{session_id}");
-    if deps
-        .cache
-        .get(&member_key)
-        .await
-        .map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))?
-        .is_some()
-    {
-        return Ok(true);
-    }
-    if let Some(raw) = deps
-        .cache
-        .get(&key)
-        .await
-        .map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))?
-    {
-        if let Ok(members) = serde_json::from_str::<Vec<String>>(&raw) {
-            if members.iter().any(|m| m == session_id) {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    let erased = format!("replay:erased:{project_id}");
+    let is_erased = deps.cache.set_contains(&erased, session_id).await;
+    is_erased.map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
