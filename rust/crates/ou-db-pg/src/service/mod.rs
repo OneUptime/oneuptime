@@ -16,7 +16,9 @@ use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     extract_uuid, quote_ident, quote_table_ident, FindStrategy, ScopePredicate, ScopedQueryBranch,
 };
-use crate::rbac::{effective_column_permissions, ColumnWithholdingPlan, RbacEngine};
+use crate::rbac::{
+    effective_column_permissions, stamp_tenant_on_create, ColumnWithholdingPlan, RbacEngine,
+};
 use crate::read_replica::ReadReplicaRouter;
 use crate::record_privacy::{
     read_through, service_narrowing, write_narrowing, PrivateRecordColumn, ServiceRequest,
