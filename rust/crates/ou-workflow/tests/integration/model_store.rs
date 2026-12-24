@@ -260,6 +260,16 @@ async fn a_run_creates_as_its_caller() -> TestResult {
         .await?;
     assert_eq!(made, 1);
 
+    // What a step made is kept in the workflow's log: nothing of it that nobody may read.
+    let secret = json!({ "name": "token", "secretValue": "not-read-again", "projectId": project });
+    let created = store
+        .store
+        .create_one("MonitorSecret", run, query(secret))
+        .await?;
+    assert_eq!(created["name"], json!("token"));
+    assert!(created["_id"].is_string());
+    assert_eq!(created.get("secretValue"), None);
+
     let open = seed_incident(pool, project, "open", false, false).await?;
     let secret = seed_incident(pool, project, "secret", true, false).await?;
     let note = |incident: &str| {
