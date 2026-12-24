@@ -12,7 +12,7 @@ use crate::security_data_hooks::common::{select, table};
 use crate::service_window::{
     count, number, push_request_figures, read_settings, ServiceWindow, Unread,
 };
-use crate::slo::{measure_until_now, validate_target_percentage};
+use crate::slo::measure_until_now;
 use crate::state::PlatformConfig;
 use crate::PlatformError;
 use async_trait::async_trait;
@@ -206,12 +206,6 @@ impl LiveProductionHealth {
             .ok_or_else(|| {
                 PlatformError::NotFound("Service Level Objective not found.".to_string())
             })?;
-        validate_target_percentage(slo.target_percentage)?;
-        if !slo.sli_type.is_event_sli() && slo.monitor_ids.is_empty() {
-            return Err(PlatformError::BadData(
-                "No monitors are attached to this SLO, so there is nothing to check.".to_string(),
-            ));
-        }
         let start = query
             .start
             .max(query.end - Duration::minutes(LONGEST_SLO_WINDOW_MINUTES));
