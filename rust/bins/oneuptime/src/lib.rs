@@ -19,7 +19,7 @@ use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
 use ou_runtime::requests::AtWork;
 use ou_runtime::{
-    init_tracing_on, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
+    init_tracing_on, open_files, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
     ShutdownController, ShutdownSignal, StartupGate,
 };
 use std::ffi::OsString;
@@ -641,6 +641,11 @@ pub async fn serve_router_with_timeouts(
 /// `header_read_timeout`: accepts connections until `shutdown_signal` fires, then tells each
 /// to finish what it is doing and waits for them, and for the requests whose client left
 /// ([`AtWork`]).
+///
+/// When this process may open no more files, the connections that only wait for a next request
+/// are closed, and the others once their request is answered, so whoever comes next is served:
+/// the health check among them (#17245). One that was let in a moment ago has yet to ask, and
+/// keeps its place until room is needed once more, a second later.
 async fn serve_http(
     listener: TcpListener,
     router: Router,
@@ -653,11 +658,15 @@ async fn serve_http(
         drop(signal_rx);
     });
     let (close_tx, close_rx) = watch::channel(());
+    let (make_room, _) = watch::channel(());
     loop {
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => (stream, peer),
                 Err(error) => {
+                    if is_out_of_files(&error) {
+                        make_room.send_replace(());
+                    }
                     handle_accept_error(error).await;
                     continue;
                 }
@@ -665,10 +674,14 @@ async fn serve_http(
             () = signal_tx.closed() => break,
         };
         let signal_tx = signal_tx.clone();
+        let mut room_is_needed = make_room.subscribe();
         let close_rx = close_rx.clone();
         let at_work = AtWork::new(close_rx.clone());
+        let has_asked = Arc::new(AtomicBool::new(false));
+        let asks = Arc::clone(&has_asked);
         let service = TowerToHyperService::new(router.clone().map_request(
             move |mut request: http::Request<Incoming>| {
+                asks.store(true, Ordering::Relaxed);
                 request.extensions_mut().insert(ConnectInfo(peer));
                 request.extensions_mut().insert(at_work.clone());
                 request.map(axum::body::Body::new)
@@ -685,12 +698,20 @@ async fn serve_http(
             let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
             let mut connection = std::pin::pin!(connection);
             let mut asked_to_finish = false;
+            let mut was_spared = false;
             loop {
                 tokio::select! {
                     _ = connection.as_mut() => break,
                     () = signal_tx.closed(), if !asked_to_finish => {
                         asked_to_finish = true;
                         connection.as_mut().graceful_shutdown();
+                    }
+                    Ok(()) = room_is_needed.changed(), if !asked_to_finish => {
+                        if has_asked.load(Ordering::Relaxed) || was_spared {
+                            asked_to_finish = true;
+                            connection.as_mut().graceful_shutdown();
+                        }
+                        was_spared = true;
                     }
                 }
             }
@@ -700,6 +721,15 @@ async fn serve_http(
     drop(close_rx);
     drop(listener);
     close_tx.closed().await;
+}
+
+/// Whether accepting failed as this process, or the whole system, may open no more files.
+fn is_out_of_files(error: &std::io::Error) -> bool {
+    /// `ENFILE`: the system's limit.
+    const SYSTEM: i32 = 23;
+    /// `EMFILE`: the process's own.
+    const PROCESS: i32 = 24;
+    matches!(error.raw_os_error(), Some(SYSTEM | PROCESS))
 }
 
 /// What `axum::serve` does when accepting fails: a client that went away is no error, and
@@ -1414,6 +1444,7 @@ where
 #[tokio::main]
 pub async fn run(enterprise: Enterprise) -> ExitCode {
     faults::stop_on_panic();
+    open_files::raise_limit();
     if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
         return ExitCode::from(code);
     }
@@ -2781,6 +2812,88 @@ mod tests {
 
         shutdown.trigger(&gate);
         tokio::time::timeout(Duration::from_secs(5), server).await??;
+        Ok(())
+    }
+
+    /// Asks `server` for its one page on a connection that stays open after the answer, a moment
+    /// after the connection is there, as a client far away does.
+    async fn answered_and_kept_open(
+        server: &str,
+    ) -> Result<tokio::net::TcpStream, Box<dyn std::error::Error>> {
+        use tokio::io::AsyncReadExt as _;
+
+        let mut stream = tokio::net::TcpStream::connect(server).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await?;
+        let mut answer = vec![0; 1024];
+        let read = stream.read(&mut answer).await?;
+        let answer = String::from_utf8_lossy(answer.get(..read).unwrap_or_default()).to_string();
+        if answer.starts_with("HTTP/1.1 200 OK") {
+            Ok(stream)
+        } else {
+            Err(format!("not answered: {answer:?}").into())
+        }
+    }
+
+    /// A server that may open only 64 files, and 100 clients that ask once and keep their
+    /// connection, as browsers and proxies do: each is answered, as those that only wait are
+    /// closed when there is no room left (#17245). The server is this test run again, as the
+    /// limit is the process's own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_with_no_files_left_closes_idle_connections_and_answers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+        const SERVES: &str = "OU_TEST_SERVES_WITH_FEW_FILES";
+        const TEST: &str = "tests::a_server_with_no_files_left_closes_idle_connections_and_answers";
+        if std::env::var_os(SERVES).is_some() {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            println!("\nserves on {}", listener.local_addr()?);
+            let router = Router::new().route("/", get(|| async { "well" }));
+            let shutdown = ShutdownController::new();
+            let serves = serve_http(
+                listener,
+                router,
+                shutdown.subscribe(),
+                Duration::from_secs(120),
+            );
+            // Until it is ended by the test that started it.
+            let _ = tokio::time::timeout(Duration::from_secs(120), serves).await;
+            return Ok(());
+        }
+
+        let mut server = tokio::process::Command::new("sh")
+            .args(["-c", "ulimit -n 64; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe()?)
+            .args(["--exact", TEST, "--nocapture"])
+            .env(SERVES, "1")
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut printed = BufReader::new(server.stdout.take().ok_or("no output")?).lines();
+        let address = tokio::time::timeout(Duration::from_secs(60), async {
+            while let Some(line) = printed.next_line().await? {
+                if let Some(address) = line.strip_prefix("serves on ") {
+                    return Ok::<_, std::io::Error>(Some(address.to_string()));
+                }
+            }
+            Ok(None)
+        })
+        .await??
+        .ok_or("the server did not start")?;
+
+        let mut open = Vec::new();
+        for client in 0..100 {
+            let connection =
+                tokio::time::timeout(Duration::from_secs(20), answered_and_kept_open(&address))
+                    .await
+                    .map_err(|_| format!("client {client} got no answer"))??;
+            open.push(connection);
+        }
+        server.kill().await?;
         Ok(())
     }
 
