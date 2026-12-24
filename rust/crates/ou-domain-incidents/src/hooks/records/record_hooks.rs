@@ -1096,14 +1096,14 @@ impl RecordHooks {
             Record::Alert => ReminderRecordKind::Alert,
         };
         or_logged(
-            apply_label_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
-            0,
-            &format!("Label rules failed in {}.onCreateSuccess", names.service),
-        );
-        or_logged(
             apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
             0,
             &format!("Owner rules failed in {}.onCreateSuccess", names.service),
+        );
+        or_logged(
+            apply_label_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
+            0,
+            &format!("Label rules failed in {}.onCreateSuccess", names.service),
         );
         let now = Utc::now();
         if self.record == Record::Incident && stage != StartingStage::Resolved {
