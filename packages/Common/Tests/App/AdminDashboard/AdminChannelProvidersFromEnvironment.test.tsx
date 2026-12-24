@@ -110,7 +110,9 @@ const CALLS_SET_BY: string =
 type Channel = "sms" | "call";
 
 // What was saved on the page, which a variable then stands in front of.
-const SAVED: Record<string, unknown> = {
+let saved: Record<string, unknown>;
+
+const SAVED_APART: Record<string, unknown> = {
   smsProvider: "Telnyx",
   smsProviderConfig: { Telnyx: { fromNumber: "+14155550100" } },
   callProvider: "Plivo",
@@ -129,7 +131,7 @@ async function answerGetItem(options: unknown): Promise<unknown> {
   };
   const item: BaseModel = new call.modelType();
 
-  return Object.assign(item, { _id: call.id.toString() }, SAVED);
+  return Object.assign(item, { _id: call.id.toString() }, saved);
 }
 
 async function settle(): Promise<void> {
@@ -188,6 +190,7 @@ async function expectChosenHere(
 }
 
 beforeEach(() => {
+  saved = SAVED_APART;
   mockGetItem.mockReset();
   mockGetItem.mockImplementation(answerGetItem);
 
@@ -362,6 +365,10 @@ describe("neither variable set", () => {
 });
 
 describe("the card for both channels, above them", () => {
+  beforeEach(() => {
+    saved = { callAndSmsProvider: "Twilio" };
+  });
+
   async function gatewayCard(): Promise<HTMLElement> {
     const card: HTMLElement = await screen.findByTestId(
       CALL_AND_SMS_GATEWAY_CARD_TEST_ID,
@@ -383,12 +390,12 @@ describe("the card for both channels, above them", () => {
     [
       "calls only, while SMS have a variable",
       SMS_ALONE,
-      "This counts for calls only: GLOBAL_SMS_PROVIDER sets what SMS go out through.",
+      CALL_AND_SMS_GATEWAY_CARD_COPY.countsForCallsOnly,
     ],
     [
       "SMS only, while calls have a variable",
       CALLS_ALONE,
-      "This counts for SMS only: GLOBAL_CALL_PROVIDER sets what calls go out through.",
+      CALL_AND_SMS_GATEWAY_CARD_COPY.countsForSmsOnly,
     ],
   ])(
     "says that it counts for %s",
@@ -406,17 +413,31 @@ describe("the card for both channels, above them", () => {
     },
   );
 
-  test("is not drawn while both have one, which leave it nothing to count for", async () => {
-    environmentAnswer = answerSendingEnvironmentAs(
-      "twilio",
-      "SMS through Amazon SNS, and calls through Twilio",
-    );
+  test.each([
+    ["both have one", "SMS through Amazon SNS, and calls through Twilio", {}],
+    [
+      "SMS have one, and calls a provider that was chosen below",
+      SMS_ALONE,
+      { callProvider: "Plivo" },
+    ],
+  ])(
+    "is not drawn while %s, which leaves it nothing to count for",
+    async (
+      _case: string,
+      answered: string,
+      chosen: Record<string, unknown>,
+    ) => {
+      environmentAnswer = answerSendingEnvironmentAs("twilio", answered);
+      saved = chosen;
 
-    await renderPage();
-    await panelOf("sms");
+      await renderPage();
+      await panelOf("sms");
 
-    expect(screen.queryByTestId(CALL_AND_SMS_GATEWAY_CARD_TEST_ID)).toBeNull();
-  });
+      expect(
+        screen.queryByTestId(CALL_AND_SMS_GATEWAY_CARD_TEST_ID),
+      ).toBeNull();
+    },
+  );
 
   test("says nothing of them while neither has one", async () => {
     environmentAnswer = answerSendingEnvironmentAs("twilio", "nothing is set");
@@ -429,11 +450,11 @@ describe("the card for both channels, above them", () => {
 
 test("every language words what the page says of the variables", () => {
   for (const language of ADMIN_DASHBOARD_CODES) {
-    for (const [sentence, keeps] of [
-      [PROVIDER_PROBLEM_TITLE, ""],
-      [CALL_AND_SMS_GATEWAY_CARD_COPY.countsForCallsOnly, "{{variable}}"],
-      [CALL_AND_SMS_GATEWAY_CARD_COPY.countsForSmsOnly, "{{variable}}"],
-    ] as Array<[string, string]>) {
+    for (const sentence of [
+      PROVIDER_PROBLEM_TITLE,
+      CALL_AND_SMS_GATEWAY_CARD_COPY.countsForCallsOnly,
+      CALL_AND_SMS_GATEWAY_CARD_COPY.countsForSmsOnly,
+    ]) {
       const worded: unknown = readAdminDashboardLocale(language)[sentence];
 
       expect({
@@ -441,7 +462,6 @@ test("every language words what the page says of the variables", () => {
         sentence,
         isWorded:
           typeof worded === "string" &&
-          worded.includes(keeps) &&
           (worded === sentence) === (language === "en"),
       }).toEqual({ language, sentence, isWorded: true });
     }

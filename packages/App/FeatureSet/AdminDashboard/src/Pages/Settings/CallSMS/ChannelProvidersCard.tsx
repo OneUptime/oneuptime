@@ -4,13 +4,9 @@ import {
   SetByEnvironment,
   SMS_PROVIDER,
 } from "../../../Utils/SetByEnvironment";
+import { UseSavedProvidersResult } from "./SavedProviders";
 import { UseServerTwilioEnvironmentResult } from "./ServerTwilioEnvironmentCard";
-import React, {
-  FunctionComponent,
-  ReactElement,
-  useEffect,
-  useState,
-} from "react";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 import { useTranslation } from "react-i18next";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import ObjectID from "Common/Types/ObjectID";
@@ -62,7 +58,10 @@ export const PROVIDER_PROBLEM_TITLE: string = translationKey(
 );
 
 export interface ComponentProps {
-  onSaveSuccess?: (() => void) | undefined;
+  // A provider was saved: the page reads what is saved again.
+  onSaveSuccess: () => void;
+  // What is saved, the page's one reading.
+  saved: UseSavedProvidersResult;
   /*
    * What the server says its variables set, the page's one reading. A server
    * that cannot say leaves both to choose here, and refuses a wrong save.
@@ -172,9 +171,8 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  const { config, error: loadError, reload } = props.saved;
 
-  const [globalConfig, setGlobalConfig] = useState<GlobalConfig | null>(null);
-  const [loadError, setLoadError] = useState<string>("");
   const [editingKind, setEditingKind] = useState<TwilioMessageKind | null>(
     null,
   );
@@ -216,33 +214,6 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
     },
   );
 
-  const loadConfig: () => Promise<void> = async (): Promise<void> => {
-    setLoadError("");
-
-    try {
-      const item: GlobalConfig | null = await ModelAPI.getItem<GlobalConfig>({
-        modelType: GlobalConfig,
-        id: ObjectID.getZeroObjectID(),
-        select: {
-          _id: true,
-          callAndSmsProvider: true,
-          callAndSmsGatewayUrl: true,
-          smsProvider: true,
-          callProvider: true,
-          smsProviderConfig: true,
-          callProviderConfig: true,
-        },
-      });
-      setGlobalConfig(item || new GlobalConfig());
-    } catch (err: unknown) {
-      setLoadError(API.getFriendlyMessage(err));
-    }
-  };
-
-  useEffect(() => {
-    void loadConfig();
-  }, []);
-
   // What is saved of a provider for a channel, without its secrets.
   const getSaved: (
     channel: Channel,
@@ -251,10 +222,7 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
     channel: Channel,
     provider: CallAndSmsProviderType,
   ): JSONObject => {
-    return extractProviderBucket(
-      globalConfig?.[channel.configColumn],
-      provider,
-    );
+    return extractProviderBucket(config?.[channel.configColumn], provider);
   };
 
   const editProvider: (
@@ -317,8 +285,7 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
       });
 
       setEditingKind(null);
-      await loadConfig();
-      props.onSaveSuccess?.();
+      props.onSaveSuccess();
     } catch (err: unknown) {
       setModalError(API.getFriendlyMessage(err));
     } finally {
@@ -332,10 +299,7 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
     const environment: ProviderFromEnvironment | null | undefined =
       props.environment.answer?.[channel.providerColumn];
     const chosen: CallAndSmsProviderType =
-      CallAndSmsProviderResolver.resolveGlobalProvider(
-        globalConfig,
-        channel.kind,
-      );
+      CallAndSmsProviderResolver.resolveGlobalProvider(config, channel.kind);
 
     return (
       <ChannelPanel
@@ -361,14 +325,14 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
         <ErrorMessage
           message={loadError}
           onRefreshClick={() => {
-            void loadConfig();
+            void reload();
           }}
         />
       );
     }
 
     // Until both are known: no name that may be another, no button that may not apply.
-    if (!globalConfig || props.environment.isLoading) {
+    if (!config || props.environment.isLoading) {
       return <DetailListSkeleton fields={channels.length} columns={2} />;
     }
 

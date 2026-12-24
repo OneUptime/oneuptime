@@ -10,11 +10,12 @@ import {
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
 import path from "path";
-import React from "react";
+import React, { FunctionComponent, ReactElement } from "react";
 import { I18nextProvider } from "react-i18next";
 import ChannelProvidersCard, {
   CHANNEL_PROVIDERS_CARD_TEST_ID,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/ChannelProvidersCard";
+import useSavedProviders from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/SavedProviders";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
 import { readTwilioEnvironmentAs } from "../../Helpers/SendingEnvironmentAnswers";
@@ -63,6 +64,21 @@ async function createAdminI18n(): Promise<i18n> {
   return instance;
 }
 
+// The card with what is saved as its page reads it, where no variable names a provider.
+const TheCard: FunctionComponent<{ onSaveSuccess?: () => void }> = (props: {
+  onSaveSuccess?: () => void;
+}): ReactElement => {
+  return (
+    <ChannelProvidersCard
+      environment={readTwilioEnvironmentAs("nothing is set")}
+      saved={useSavedProviders()}
+      onSaveSuccess={() => {
+        props.onSaveSuccess?.();
+      }}
+    />
+  );
+};
+
 describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call providers)", () => {
   beforeEach(() => {
     mockGetItem.mockReset();
@@ -95,9 +111,7 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
 
     render(
       <I18nextProvider i18n={i18nInstance}>
-        <ChannelProvidersCard
-          environment={readTwilioEnvironmentAs("nothing is set")}
-        />
+        <TheCard />
       </I18nextProvider>,
     );
 
@@ -126,8 +140,7 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
 
     render(
       <I18nextProvider i18n={i18nInstance}>
-        <ChannelProvidersCard
-          environment={readTwilioEnvironmentAs("nothing is set")}
+        <TheCard
           onSaveSuccess={() => {
             onSaveSuccess();
           }}
@@ -200,9 +213,7 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
 
     render(
       <I18nextProvider i18n={await createAdminI18n()}>
-        <ChannelProvidersCard
-          environment={readTwilioEnvironmentAs("nothing is set")}
-        />
+        <TheCard />
       </I18nextProvider>,
     );
 

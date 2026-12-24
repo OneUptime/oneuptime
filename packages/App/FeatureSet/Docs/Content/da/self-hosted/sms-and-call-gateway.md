@@ -34,7 +34,7 @@ Gatewayen træder i stedet for serverens egen Twilio-konto for alt, der ellers v
 4. Klik på **Tjek gateway**. Din gateway skal svare med en 2xx-status og ikke sende noget.
 :::
 
-For at udskifte hemmeligheden skal du rydde **Signeringshemmelighed** under **Flere felter** og gemme: OneUptime laver en ny. For at gå tilbage til Twilio skal du vælge **Twilio** og gemme.
+For at udskifte hemmeligheden skal du rydde **Signeringshemmelighed** under **Flere felter** og gemme: OneUptime laver en ny. For at gå tilbage til Twilio skal du vælge **Twilio** og gemme. Hvis sms'er og opkald hver har deres egen udbyder under **SMS- og opkaldsudbydere**, vises dette kort ikke: Vælg **Custom Webhook Gateway** dér for hver af dem.
 
 ## Hvad din gateway modtager
 
