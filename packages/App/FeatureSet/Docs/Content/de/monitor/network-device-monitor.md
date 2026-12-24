@@ -166,6 +166,8 @@ Jede Abfrage eines sondenabgefragten Geräts ist ein Ping. Wenn das Gerät brauc
 
 Die Sonde pingt die IPv4-Geräte, deren Abfragen gleichzeitig beginnen, aus einem einzigen `fping`-Prozess, mit den zwei Echos im Abstand von einer Sekunde, die `ping` jedem von ihnen schicken würde. Ein Gerät, das auf keines antwortet, wird noch einmal mit dem `ping` des Betriebssystems gepingt, das den Grund meldet. Geräte, die über einen Hostnamen oder eine IPv6-Adresse angegeben sind, und alle Geräte auf einer Sonde ohne `fping` werden mit `ping` gepingt, was die Sonde mehr CPU kostet.
 
+A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 | Ergebnis | Nur angepingtes Gerät | Gerät mit SNMP-Anmeldedaten |
 | --- | --- | --- |
 | Status (Up oder Ausgefallen) | Aus dem Ping | Aus dem Ping oder dem Walk: Es genügt, wenn einer antwortet |
@@ -1240,6 +1242,8 @@ Ein Gerät zeigt **Ausstehend**, solange noch nichts über es berichtet hat. Les
 - **Keine Sonde**: Weisen Sie eine Sonde zu oder schalten Sie **Abfrage aktiviert** wieder ein. Bis dahin fragt nichts das Gerät ab.
 - **Kein Monitor**: Das Gerät nutzt die [Überschreibung mit gebundenem Monitor](#die-überschreibung-mit-gebundenem-monitor), und nichts ist gebunden. Binden Sie einen Monitor oder verwenden Sie **Switch to Probe Polling**, damit seine Sonde es anpingt.
 - Gar kein Zusatz: Das Gerät hat eine Sonde und wartet auf seine erste Abfrage. In einer großen Flotte verteilt eine Sonde pro Zyklus eine begrenzte Zahl von Geräten, die erste Abfrage kann also länger dauern als das Intervall des Geräts.
+
+A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
 
 Wenn ein nur angepingtes Gerät stundenlang auf Ausstehend bleibt, während Geräte mit Anmeldedaten auf derselben Sonde in Ordnung sind, prüfen Sie die Version dieser Sonde. Eine Sonde aus der Zeit vor der Ping-zuerst-Abfrage kann ein Gerät nicht anpingen, und ihr ein Gerät ohne Anmeldedaten zu geben, würde sie mit einer Standard-Community abfragen und ein gesundes Gerät als ausgefallen melden lassen. Der Server hält deshalb nur angepingte Geräte von einer alten Sonde zurück und protokolliert pro Stapel eine Warnung, die die Sonde und die Zahl der zurückgehaltenen Geräte nennt. Diese Geräte bleiben auf Ausstehend, sichtbar wartend und nie fälschlich ausgefallen, bis die Sonde aktualisiert ist; dann melden sie beim nächsten Zyklus, ohne dass sonst etwas zu tun ist.
 :::

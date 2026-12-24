@@ -145,6 +145,20 @@ async fn monitors_mod_covers_device_ping_icmp_fallback_and_status_code_range_par
             .check_device_reachability("127.0.0.1", Duration::from_millis(500))
             .await;
         assert_eq!(reached.is_online, is_there);
+        // The server hears that this was no ping, and so does who asks for one.
+        let reached = json!(reached);
+        assert_eq!(reached["pingFallback"]["port"], port, "{reached}");
+        assert_eq!(reached["pingFallback"]["cause"], "no-icmp-on-probe");
+        let job = json!({
+            "id": "a-ping", "diagnosticType": "Ping", "hostname": "127.0.0.1", "timeoutInMs": 500,
+        });
+        let asked = run_network_device_diagnostic(&executor, &job).await;
+        let asked = asked.ok_or("the ping's report")?["pingResult"].take();
+        assert_eq!(asked["isOnline"], is_there, "{asked}");
+        let cause = asked["failureCause"].as_str().unwrap_or_default();
+        assert!(cause.starts_with("This probe cannot send pings: its page says why."));
+        assert_eq!(cause.ends_with("the device answered."), is_there, "{cause}");
+        assert!(asked.get("pingResponse").is_none(), "{asked}");
     }
 
     accept_task.abort();

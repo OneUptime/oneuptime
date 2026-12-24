@@ -39,6 +39,8 @@ mod ports;
 type TestError = Box<dyn Error + Send + Sync>;
 type TestResult = Result<(), TestError>;
 
+mod without_ping;
+
 /// `polls`: what the probe of release 18.8.0 reports in each case, and `monitor`: the criteria
 /// the dashboard gives a new Network Device monitor.
 const NODE_PROBE: &str = include_str!("../fixtures/node_probe_device_polls.json");

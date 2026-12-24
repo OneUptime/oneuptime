@@ -166,6 +166,8 @@ Every poll of a probe-polled device is a ping. When the device has usable SNMP c
 
 The probe pings the IPv4 devices whose polls start together from one `fping` process, with the two echoes a second apart that `ping` would send each. A device that answers neither is pinged again with the operating system's `ping`, which reports why. Devices named by a host name or an IPv6 address, and every device on a probe without `fping`, are pinged with `ping`, which costs the probe more CPU.
 
+A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 | Result | Ping-only device | Device with SNMP credentials |
 | --- | --- | --- |
 | Status (Up or Down) | From the ping | From the ping or the walk: either answering is enough |
@@ -1240,6 +1242,8 @@ A device shows **Pending** while nothing has reported on it yet. Read the qualif
 - **No probe**: assign a probe, or turn **Polling Enabled** back on. Nothing polls the device until you do.
 - **No monitor**: the device is on the [bound-monitor override](#the-bound-monitor-override) with nothing bound. Bind a monitor, or use **Switch to Probe Polling** to have its probe ping it.
 - No qualifier at all: the device has a probe and is waiting for its first poll. On a large fleet a probe hands out a limited number of devices per cycle, so the first poll can take longer than the device's interval.
+
+A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
 
 If a ping-only device stays Pending for hours while devices with credentials on the same probe are fine, check that probe's version. A probe from before ping-first polling cannot ping a device, and handing it a device without credentials would make it walk with a default community and report a healthy device Down. So the server withholds ping-only devices from an old probe and logs one warning per batch naming the probe and how many devices it withheld. Those devices stay Pending, visibly waiting and never wrongly Down, until the probe is upgraded; then they report on the next cycle with nothing else to do.
 :::

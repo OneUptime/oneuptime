@@ -166,6 +166,8 @@ Chaque interrogation d'un équipement interrogé par sonde est un ping. Quand l'
 
 La sonde envoie ses pings aux équipements IPv4 dont les interrogations commencent ensemble depuis un seul processus `fping`, avec les deux échos à une seconde d'intervalle que `ping` enverrait à chacun. Un équipement qui ne répond à aucun reçoit un nouveau ping du `ping` du système d'exploitation, qui en indique la raison. Les équipements désignés par un nom d'hôte ou une adresse IPv6, et tous les équipements d'une sonde sans `fping`, reçoivent leurs pings de `ping`, ce qui coûte plus de CPU à la sonde.
 
+A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 | Résultat | Équipement seulement pingué | Équipement avec identifiants SNMP |
 | --- | --- | --- |
 | Statut (Up ou Hors service) | Du ping | Du ping ou du parcours : il suffit que l'un réponde |
@@ -1240,6 +1242,8 @@ Un équipement affiche **En attente** tant que rien n'a encore rendu compte de l
 - **Aucune sonde** : assignez une sonde, ou réactivez **Polling Enabled**. Rien n'interroge l'équipement d'ici là.
 - **Aucun moniteur** : l'équipement est en [remplacement par un moniteur lié](#le-remplacement-par-un-moniteur-lié) sans moniteur lié. Liez un moniteur, ou utilisez **Switch to Probe Polling** pour que sa sonde le pingue.
 - Aucun qualificatif : l'équipement a une sonde et attend sa première interrogation. Sur une grande flotte, une sonde distribue un nombre limité d'équipements par cycle, la première interrogation peut donc prendre plus que l'intervalle de l'équipement.
+
+A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
 
 Si un équipement seulement pingué reste En attente pendant des heures alors que les équipements avec identifiants de la même sonde vont bien, vérifiez la version de cette sonde. Une sonde antérieure à l'interrogation par ping d'abord ne peut pas pinguer un équipement, et lui confier un équipement sans identifiants la ferait interroger avec une communauté par défaut et signaler hors service un équipement en bonne santé. Le serveur retient donc les équipements seulement pingués loin d'une ancienne sonde et journalise un avertissement par lot nommant la sonde et le nombre d'équipements retenus. Ces équipements restent En attente, visiblement en attente et jamais à tort hors service, jusqu'à la mise à jour de la sonde ; ils rendent alors compte au cycle suivant sans rien d'autre à faire.
 :::
