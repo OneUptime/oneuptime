@@ -2,9 +2,7 @@
 //! all. One that is away is asked again after a second and after four more, whatever kept it from
 //! answering, as Node's `SignedWebhookPost` and `MqttCustomChannelSender` do (#17524).
 
-use crate::custom_channel_video_push_and_hooks_pg::{
-    spawn_tcp_mqtt_broker, spawn_tls_mqtt_broker, MockBrokerBehavior,
-};
+use crate::custom_channel_mqtt::{certificates, Certificates};
 use crate::support::{hang_up_server, Answer, FakeServer};
 use axum::http::StatusCode;
 use axum::Router;
@@ -13,6 +11,7 @@ use ou_notifications::custom_channel::{
     send_custom_channel, CustomChannelConfig, CustomChannelDeliveryOutcome, CustomChannelFailure,
     MqttChannelConfig,
 };
+use ou_notifications::mqtt_broker::{AskedForFive, Broker};
 use ou_runtime::job_places::JobPlaces;
 use serde_json::json;
 use std::future::pending;
@@ -40,7 +39,7 @@ fn over_http(url: &str) -> CustomChannelConfig {
     }
 }
 
-fn over_mqtt(broker_url: String, ca_cert_pem: Option<String>) -> CustomChannelConfig {
+fn over_mqtt(broker_url: String, tls: Option<&Certificates>) -> CustomChannelConfig {
     CustomChannelConfig {
         transport: "mqtt".to_string(),
         webhook_url: None,
@@ -52,9 +51,9 @@ fn over_mqtt(broker_url: String, ca_cert_pem: Option<String>) -> CustomChannelCo
             client_id_prefix: "oneuptime".to_string(),
             username: None,
             password: None,
-            ca_cert_pem,
-            client_cert_pem: None,
-            client_key_pem: None,
+            ca_cert_pem: tls.map(|tls| tls.authority.clone()),
+            client_cert_pem: tls.map(|tls| tls.own.clone()),
+            client_key_pem: tls.map(|tls| tls.own_key.clone()),
         }),
         ..over_http("")
     }
@@ -124,14 +123,15 @@ async fn a_page_reaches_a_channel_that_is_away_for_four_seconds() -> TestResult 
         }
     })
     .await?;
-    let (broker, _) = spawn_tcp_mqtt_broker(MockBrokerBehavior::QoS2Ok, 1).await?;
-    let mqtt = load_balancer(broker, away).await?;
-    let (broker, ca, ..) = spawn_tls_mqtt_broker(MockBrokerBehavior::QoS2Ok).await?;
-    let mqtts = load_balancer(broker, away).await?;
+    let broker = Broker::start(AskedForFive::SpeaksIt).await?;
+    let mqtt = load_balancer(broker.address, away).await?;
+    let tls = certificates()?;
+    let broker_behind_tls = Broker::behind_tls(tls.broker.clone()).await?;
+    let mqtts = load_balancer(broker_behind_tls.address, away).await?;
     let (http, mqtt, mqtts) = tokio::join!(
         page(over_http(&http), None),
         page(over_mqtt(format!("mqtt://{mqtt}"), None), None),
-        page(over_mqtt(format!("mqtts://{mqtts}"), Some(ca)), None),
+        page(over_mqtt(format!("mqtts://{mqtts}"), Some(&tls)), None),
     );
     for outcome in [http, mqtt, mqtts] {
         assert!(outcome.delivered, "{outcome:?}");
