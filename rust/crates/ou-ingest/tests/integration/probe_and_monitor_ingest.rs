@@ -2700,6 +2700,53 @@ async fn inbound_emails_are_read_as_node_reads_them() -> TestResult {
     Ok(())
 }
 
+/// SendGrid hands an email's text on in the character set that it was written in, and says which
+/// that is.
+#[tokio::test]
+async fn an_email_is_read_in_the_character_set_that_it_was_written_in() -> TestResult {
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    state.set_inbound_email(
+        Some("in.example.com".to_string()),
+        Some("email-secret".to_string()),
+    );
+    let app = probe_ingest::router(state);
+    let charsets = json!({
+        "to": "UTF-8", "subject": "UTF-8", "text": "iso-8859-1", "html": "us-ascii", "from": "gbk"
+    });
+    let charsets = charsets.to_string();
+    let fields: [(&str, &[u8]); 6] = [
+        ("text", b"St\xF6rung: 3 \x80 zu wenig"),
+        ("to", b"ops@in.example.com"),
+        ("from", b"\xBC\xE0\xBF\xD8 <monitoring@shop.example>"),
+        ("subject", "Störung".as_bytes()),
+        ("html", "<p>Störung</p>".as_bytes()),
+        ("charsets", charsets.as_bytes()),
+    ];
+    let mut form: Vec<u8> = Vec::new();
+    for (name, value) in fields {
+        let head = format!("--sg\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n");
+        form.extend_from_slice(head.as_bytes());
+        form.extend_from_slice(value);
+        form.extend_from_slice(b"\r\n");
+    }
+    form.extend_from_slice(b"--sg--\r\n");
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/incoming-email/sendgrid/email-secret")
+        .header("content-type", "multipart/form-data; boundary=sg")
+        .body(Body::from(form))?;
+    let (status, _, _) = send(&app, request).await?;
+    assert_eq!(status, StatusCode::OK);
+    let queued = jobs.snapshot();
+    let email = &queued[0].payload["data"];
+    assert_eq!(email["emailBody"], "Störung: 3 € zu wenig");
+    assert_eq!(email["emailSubject"], "Störung");
+    // What is UTF-8 is read as such, whatever its label says.
+    assert_eq!(email["emailBodyHtml"], "<p>Störung</p>");
+    assert_eq!(email["emailFrom"], "monitoring@shop.example");
+    Ok(())
+}
+
 /// The traps a probe sends wait in the list of the device they came from, in the order they came
 /// (#17350): all of a batch, or none of it while the queue is away. A device that sends more than
 /// can wait loses its oldest, and the log says so.
