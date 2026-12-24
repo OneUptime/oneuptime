@@ -562,7 +562,7 @@ Anmodningen siger `Content-Type: application/json`, men dens brødtekst er ikke 
 
 ## Noter om selvhosting
 
-En monitor, der grupperer efter et felt i indholdet, holder hver anmodning i Valkey, indtil det er dens tur. På en selvhostet installation begrænser tre indstillinger det. Med Docker Compose sætter du dem i `config.env`; med Helm under `incomingRequests` i chartets værdier, som giver app- og worker-pods de samme:
+En monitor, der grupperer efter et felt i indholdet, holder hver anmodning i Valkey, indtil det er dens tur, eller i PostgreSQL på en server uden Valkey. På en selvhostet installation begrænser tre indstillinger det. Med Docker Compose sætter du dem i `config.env`; med Helm under `incomingRequests` i chartets værdier, som giver app- og worker-pods de samme:
 
 | Indstilling | Helm-værdi | Standard | Interval | Hvad den begrænser |
 | --- | --- | --- | --- | --- |

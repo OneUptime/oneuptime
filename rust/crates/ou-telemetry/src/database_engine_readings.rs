@@ -294,7 +294,7 @@ pub async fn record_engine_readings(
         Err(error) => {
             // Re-open the window, so the next batch tries again.
             MEMO.lock().delete(&gate_key);
-            heartbeat::release_claim(&cache_key).await;
+            heartbeat::release_claims(&[&cache_key]).await;
             tracing::warn!(
                 "DatabaseServerService: could not record the engine readings of database {database_id}: {error}"
             );

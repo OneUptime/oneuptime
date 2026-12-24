@@ -148,6 +148,19 @@ describe("CallAndSmsProviderConfig validation", () => {
       }),
     ).toBeNull();
 
+    // The private key as the dashboards' form names it.
+    for (const kind of [TwilioMessageKind.SMS, TwilioMessageKind.Call]) {
+      expect(
+        validateProviderConfiguration({
+          providerType: CallAndSmsProviderType.Vonage,
+          config: { applicationId: "app-id", fromNumber: "+15551234567" },
+          secrets: { privateKeyPem: "-----BEGIN PRIVATE KEY-----" },
+          scope: "project",
+          kind,
+        }),
+      ).toBeNull();
+    }
+
     expect(
       validateProviderConfiguration({
         providerType: CallAndSmsProviderType.Plivo,

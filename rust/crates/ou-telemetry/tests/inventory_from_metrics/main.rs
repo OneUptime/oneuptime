@@ -1,6 +1,6 @@
 //! The inventories written from the metrics an agent or an exporter sends (#14502), through
-//! the ingest, on a live PostgreSQL and Valkey: what each platform's series say lands in its
-//! tables as Node's ingest wrote it.
+//! the ingest, on a live PostgreSQL: what each platform's series say lands in its tables as
+//! Node's ingest wrote it, on a server with Valkey and on one without.
 
 mod ceph;
 mod cloud_apps;

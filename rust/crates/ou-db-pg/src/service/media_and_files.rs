@@ -3,6 +3,7 @@
 use super::*;
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer};
 use crate::metadata::{find_column, join_table_columns};
+use crate::product_usage;
 use crate::relation_id;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::Value;
@@ -20,25 +21,75 @@ impl PgService {
         persisted: &PgRow,
         tenant_id: Option<&str>,
     ) {
+        let Some(project_id) = resolve_row_project_uuid(table, persisted, tenant_id) else {
+            return;
+        };
         if let Some(pool) = self.primary_pool() {
-            if let Some(pid) = resolve_row_project_uuid(table, persisted, tenant_id) {
-                record_shown_images_for_rows(pool, table, &[(record_id, pid)], persisted).await;
-                publish_images_after_create(pool, table, record_id, pid).await;
+            record_shown_images_for_rows(pool, table, &[(record_id, project_id)], persisted).await;
+            publish_images_after_create(pool, table, record_id, project_id).await;
+        }
+        self.tell_of_product_usage(table, project_id, Some(record_id))
+            .await;
+    }
+
+    /// The projects of the rows `ids` of `table` that a delete is about to take, when it may
+    /// take a product's last record with them; none for a table no product counts. Read before
+    /// the delete, for [`Self::tell_of_product_usage`] after it.
+    pub(super) async fn projects_a_delete_may_empty(
+        &self,
+        table: &PgTableDescriptor,
+        ids: &[Uuid],
+    ) -> Vec<Uuid> {
+        let is_counted =
+            self.access_changes.is_some() && product_usage::is_counted(table.table_name);
+        let Some(pool) = self.primary_pool().filter(|_| is_counted) else {
+            return Vec::new();
+        };
+        let read = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT DISTINCT "projectId" FROM "{}"
+               WHERE "_id" = ANY($1) AND "projectId" IS NOT NULL AND "deletedAt" IS NULL"#,
+            table.table_name
+        )))
+        .bind(ids)
+        .fetch_all(pool)
+        .await;
+        read.unwrap_or_else(|error| {
+            tracing::warn!(
+                table = table.table_name,
+                %error,
+                "Could not read the projects of the records a delete takes: their open pages are not told when a product is empty"
+            );
+            Vec::new()
+        })
+    }
+
+    /// Tells the project's open pages that what it uses changed, when `made` is the first record
+    /// of a product, or, with none, when a product's last record is gone
+    /// (`ProjectUsageCache.afterCreate`, `afterDelete`): the products menu stops saying "Not set
+    /// up", or says it again. A question the database does not answer fails no write.
+    pub(super) async fn tell_of_product_usage(
+        &self,
+        table: &PgTableDescriptor,
+        project_id: Uuid,
+        made: Option<Uuid>,
+    ) {
+        let (Some(announcer), Some(pool)) = (&self.access_changes, self.primary_pool()) else {
+            return;
+        };
+        match product_usage::usage_changed(pool, table.table_name, project_id, made).await {
+            Ok(false) => {}
+            Ok(true) => {
+                let project_id = project_id.to_string();
+                announcer
+                    .announce(AccessChange::ProjectUsageChanged { project_id })
+                    .await;
             }
-            if let (Some(announcer), Some(pid_str)) = (&self.access_changes, tenant_id) {
-                if table_belongs_to_switchable_product(table.table_name) {
-                    if let Ok(pid) = Uuid::parse_str(pid_str.trim()) {
-                        let has_other = row_exists_besides_id(pool, table, pid, record_id).await;
-                        if !has_other {
-                            announcer
-                                .announce(AccessChange::ProjectUsageChanged {
-                                    project_id: pid.to_string(),
-                                })
-                                .await;
-                        }
-                    }
-                }
-            }
+            Err(error) => tracing::warn!(
+                table = table.table_name,
+                %project_id,
+                %error,
+                "Could not read whether a project uses other products now: its open pages are not told"
+            ),
         }
     }
 
@@ -484,38 +535,6 @@ const PUBLISHED_CASCADES: &[(&str, &str, &str)] = &[
     ("StatusPage", "StatusPageResource", "statusPageId"),
     ("StatusPageGroup", "StatusPageResource", "statusPageGroupId"),
 ];
-
-fn table_belongs_to_switchable_product(table_name: &str) -> bool {
-    crate::server_products::PRODUCT_RECORD_TABLES
-        .iter()
-        .any(|(product, tables)| product.is_switchable() && tables.contains(&table_name))
-}
-
-async fn row_exists_besides_id(
-    pool: &PgPool,
-    table: &PgTableDescriptor,
-    project_id: Uuid,
-    created_id: Uuid,
-) -> bool {
-    let Some(tc) = table.tenant_column else {
-        return true;
-    };
-    let deleted_clause = if find_column(table, "deletedAt").is_some() {
-        r#" AND "deletedAt" IS NULL"#
-    } else {
-        ""
-    };
-    let sql = format!(
-        r#"SELECT EXISTS (SELECT 1 FROM "{}" WHERE "{tc}" = $1 AND "_id" <> $2{deleted_clause})"#,
-        table.table_name
-    );
-    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-        .bind(project_id)
-        .bind(created_id)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(true)
-}
 
 fn resolve_row_project_uuid(
     table: &PgTableDescriptor,

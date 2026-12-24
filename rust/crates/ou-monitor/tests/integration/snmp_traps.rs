@@ -15,8 +15,9 @@ use ou_monitor::criteria_types::{judge_extended_filter, monitor_type};
 use ou_monitor::evaluator::{EvaluationError, PgMonitorEvaluator};
 use ou_monitor::snmp_trap_routing::{
     file_snmp_trap, judge_snmp_trap, lookup_device_tiers_by_probe_and_source, trap_of_device,
-    FiledSnmpTrap,
+    FiledSnmpTrap, SnmpTrapHistory,
 };
+use ou_telemetry::named_logs::NamedLogFiler;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -33,6 +34,12 @@ const NET_SNMP_TRAPS: &str = include_str!("../../../ou-probe/tests/fixtures/net_
 /// The varbind each of them carries.
 const TEMPERATURE: &str = "1.3.6.1.4.1.318.2.3.3.0";
 
+/// The history of traps in `clickhouse`, as a server knows it that was started just now.
+pub(super) fn history_in(pool: &PgPool, clickhouse: &ClickHouseClient) -> SnmpTrapHistory {
+    let filer = NamedLogFiler::new(pool.clone(), None, Default::default());
+    SnmpTrapHistory::new(clickhouse.clone(), filer)
+}
+
 /// Files a trap that a probe received and has every monitor of its sender judge it, once.
 pub(super) async fn process_snmp_trap(
     pool: &PgPool,
@@ -43,7 +50,8 @@ pub(super) async fn process_snmp_trap(
 ) -> Result<FiledSnmpTrap, EvaluationError> {
     let address = trap["sourceIpAddress"].as_str().unwrap_or_default();
     let senders = lookup_device_tiers_by_probe_and_source(pool, probe_id, address).await?;
-    let filed = file_snmp_trap(pool, clickhouse, probe_id, &senders, &trap).await?;
+    let history = clickhouse.map(|clickhouse| history_in(pool, clickhouse));
+    let filed = file_snmp_trap(pool, history.as_ref(), probe_id, &senders, &trap).await?;
     for evaluation in &filed.evaluations {
         let trap = trap_of_device(pool, evaluation.network_device_id, &trap).await;
         judge_snmp_trap(evaluator, probe_id, &trap, Utc::now(), evaluation).await?;

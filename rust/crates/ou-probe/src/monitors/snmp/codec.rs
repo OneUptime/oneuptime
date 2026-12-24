@@ -1,6 +1,7 @@
 //! ASN.1 BER TLV codec, SNMP v1/v2c/v3 USM HMAC & AES-CFB128 encryption, and PDU decoding.
 
 use super::*;
+use std::borrow::Cow;
 
 pub(super) fn ber_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(content.len() + 6);
@@ -23,7 +24,7 @@ pub(super) fn ber_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(super) fn ber_read_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), SnmpError> {
+pub(crate) fn ber_read_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), SnmpError> {
     let (&tag, after_tag) = input
         .split_first()
         .ok_or_else(|| SnmpError::MalformedBer("unexpected EOF reading BER tag".to_string()))?;
@@ -328,81 +329,60 @@ pub fn localize_snmp_v3_key(
     engine_id: &[u8],
     alg: SnmpV3AuthProtocol,
 ) -> Vec<u8> {
-    const ONE_MEGABYTE: usize = 1_048_576;
-    let pass = passphrase.as_bytes();
-    if pass.is_empty() {
+    localize_snmp_v3_password_key(&snmp_v3_password_key(passphrase, alg), engine_id, alg)
+}
+
+/// The key of a passphrase (`Ku`, RFC 3414 section 2.6), the same for every engine: a hash of a
+/// megabyte of it, which is the slow step of a key. Empty for an empty passphrase.
+pub(crate) fn snmp_v3_password_key(passphrase: &str, alg: SnmpV3AuthProtocol) -> Vec<u8> {
+    fn hash_a_megabyte<D: Md5Digest>(passphrase: &[u8]) -> Vec<u8> {
+        // Whole repetitions, so that one piece after the other is one unbroken repetition.
+        let piece = passphrase.repeat(65_536usize.div_ceil(passphrase.len()));
+        let mut hasher = D::new();
+        let mut left: usize = 1_048_576;
+        while left > 0 {
+            let taken = left.min(piece.len());
+            hasher.update(&piece[..taken]);
+            left -= taken;
+        }
+        hasher.finalize().to_vec()
+    }
+
+    let passphrase = passphrase.as_bytes();
+    if passphrase.is_empty() {
         return Vec::new();
     }
-    let mut buf = [0u8; 64];
     match alg {
-        SnmpV3AuthProtocol::Md5 => {
-            let mut hasher = Md5::new();
-            let mut written = 0usize;
-            while written < ONE_MEGABYTE {
-                for slot in &mut buf {
-                    *slot = pass[written % pass.len()];
-                    written += 1;
-                }
-                hasher.update(buf);
-            }
-            let ku = hasher.finalize();
-            let mut loc = Md5::new();
-            loc.update(ku);
-            loc.update(engine_id);
-            loc.update(ku);
-            loc.finalize().to_vec()
-        }
-        SnmpV3AuthProtocol::Sha1 => {
-            let mut hasher = Sha1::new();
-            let mut written = 0usize;
-            while written < ONE_MEGABYTE {
-                for slot in &mut buf {
-                    *slot = pass[written % pass.len()];
-                    written += 1;
-                }
-                hasher.update(buf);
-            }
-            let ku = hasher.finalize();
-            let mut loc = Sha1::new();
-            loc.update(ku);
-            loc.update(engine_id);
-            loc.update(ku);
-            loc.finalize().to_vec()
-        }
-        SnmpV3AuthProtocol::Sha256 => {
-            let mut hasher = Sha256::new();
-            let mut written = 0usize;
-            while written < ONE_MEGABYTE {
-                for slot in &mut buf {
-                    *slot = pass[written % pass.len()];
-                    written += 1;
-                }
-                hasher.update(buf);
-            }
-            let ku = hasher.finalize();
-            let mut loc = Sha256::new();
-            loc.update(ku);
-            loc.update(engine_id);
-            loc.update(ku);
-            loc.finalize().to_vec()
-        }
-        SnmpV3AuthProtocol::Sha512 => {
-            let mut hasher = Sha512::new();
-            let mut written = 0usize;
-            while written < ONE_MEGABYTE {
-                for slot in &mut buf {
-                    *slot = pass[written % pass.len()];
-                    written += 1;
-                }
-                hasher.update(buf);
-            }
-            let ku = hasher.finalize();
-            let mut loc = Sha512::new();
-            loc.update(ku);
-            loc.update(engine_id);
-            loc.update(ku);
-            loc.finalize().to_vec()
-        }
+        SnmpV3AuthProtocol::Md5 => hash_a_megabyte::<Md5>(passphrase),
+        SnmpV3AuthProtocol::Sha1 => hash_a_megabyte::<Sha1>(passphrase),
+        SnmpV3AuthProtocol::Sha256 => hash_a_megabyte::<Sha256>(passphrase),
+        SnmpV3AuthProtocol::Sha512 => hash_a_megabyte::<Sha512>(passphrase),
+    }
+}
+
+/// The key of a passphrase for one engine (`Kul`): one short hash of the passphrase's key.
+pub(crate) fn localize_snmp_v3_password_key(
+    key: &[u8],
+    engine_id: &[u8],
+    alg: SnmpV3AuthProtocol,
+) -> Vec<u8> {
+    fn localize<D: Md5Digest>(key: &[u8], engine_id: &[u8]) -> Vec<u8> {
+        D::new()
+            .chain_update(key)
+            .chain_update(engine_id)
+            .chain_update(key)
+            .finalize()
+            .to_vec()
+    }
+
+    if key.is_empty() {
+        return Vec::new();
+    }
+    match alg {
+        SnmpV3AuthProtocol::Md5 => localize::<Md5>(key, engine_id),
+        SnmpV3AuthProtocol::Sha1 => localize::<Sha1>(key, engine_id),
+        SnmpV3AuthProtocol::Sha256 => localize::<Sha256>(key, engine_id),
+        SnmpV3AuthProtocol::Sha512 => localize::<Sha512>(key, engine_id),
     }
 }
 
@@ -476,6 +456,14 @@ pub fn verify_snmp_v3_hmac(
     expected.len() == auth_params.len() && bool::from(expected.ct_eq(auth_params))
 }
 
+/// `msgFlags` of a message with a digest (RFC 3412 section 6.4).
+pub(crate) const SNMP_V3_SIGNED: u8 = 0x01;
+/// `msgFlags` of a message whose scoped PDU is encrypted.
+pub(crate) const SNMP_V3_ENCRYPTED: u8 = 0x02;
+/// `msgFlags` of a message that wants an answer, a Report when it is refused: a request, an
+/// inform.
+pub(crate) const SNMP_V3_REPORTABLE: u8 = 0x04;
+
 /// USM security header parameters for encoding an SNMPv3 message.
 #[derive(Debug, Clone, Copy)]
 pub struct SnmpV3SecurityContext<'a> {
@@ -527,7 +515,19 @@ pub fn localize_snmp_v3_priv_key(
     auth_alg: SnmpV3AuthProtocol,
     priv_alg: SnmpV3PrivProtocol,
 ) -> Vec<u8> {
-    let mut key = localize_snmp_v3_key(passphrase, engine_id, auth_alg);
+    fit_snmp_v3_priv_key(
+        localize_snmp_v3_key(passphrase, engine_id, auth_alg),
+        auth_alg,
+        priv_alg,
+    )
+}
+
+/// A localized key as long as the cipher `priv_alg` takes it.
+pub(crate) fn fit_snmp_v3_priv_key(
+    mut key: Vec<u8>,
+    auth_alg: SnmpV3AuthProtocol,
+    priv_alg: SnmpV3PrivProtocol,
+) -> Vec<u8> {
     if key.is_empty() {
         return key;
     }
@@ -699,15 +699,16 @@ pub fn encode_snmp_v3_priv_pdu_message(
     security: SnmpV3SecurityContext<'_>,
     pdu: SnmpV3Pdu<'_>,
 ) -> Result<Vec<u8>, SnmpError> {
-    let SnmpV3SecurityContext {
-        engine_id,
-        engine_boots,
-        engine_time,
-        user_name,
-        context_name,
-        auth,
-        privacy,
-    } = security;
+    let scoped_pdu = encode_snmp_v3_scoped_pdu(security.engine_id, security.context_name, pdu)?;
+    seal_snmp_v3_message(msg_id, true, security, scoped_pdu)
+}
+
+/// A PDU in the context `context_name` of the engine `context_engine_id`.
+pub(crate) fn encode_snmp_v3_scoped_pdu(
+    context_engine_id: &[u8],
+    context_name: &str,
+    pdu: SnmpV3Pdu<'_>,
+) -> Result<Vec<u8>, SnmpError> {
     let SnmpV3Pdu {
         pdu_tag,
         request_id,
@@ -715,13 +716,41 @@ pub fn encode_snmp_v3_priv_pdu_message(
         error_index_or_max_rep,
         varbinds,
     } = pdu;
+    let mut pdu_body = ber_encode_int(request_id);
+    pdu_body.extend_from_slice(&ber_encode_int(error_status_or_non_rep));
+    pdu_body.extend_from_slice(&ber_encode_int(error_index_or_max_rep));
+    pdu_body.extend_from_slice(&encode_varbinds(varbinds)?);
+
+    let mut scoped = ber_tlv(0x04, context_engine_id);
+    scoped.extend_from_slice(&ber_tlv(0x04, context_name.as_bytes()));
+    scoped.extend_from_slice(&ber_tlv(pdu_tag, &pdu_body));
+    Ok(ber_tlv(0x30, &scoped))
+}
+
+/// An SNMPv3 message around `scoped_pdu`, encrypted and signed as `security` says. One that is
+/// `reportable` wants an answer also when it is refused; an answer itself never is.
+pub(crate) fn seal_snmp_v3_message(
+    msg_id: i64,
+    is_reportable: bool,
+    security: SnmpV3SecurityContext<'_>,
+    scoped_pdu: Vec<u8>,
+) -> Result<Vec<u8>, SnmpError> {
+    let SnmpV3SecurityContext {
+        engine_id,
+        engine_boots,
+        engine_time,
+        user_name,
+        context_name: _,
+        auth,
+        privacy,
+    } = security;
     let auth_len = auth.map_or(0usize, |(alg, _)| alg.digest_len());
-    let mut msg_flags: u8 = 0x04; // reportable
+    let mut msg_flags = if is_reportable { SNMP_V3_REPORTABLE } else { 0 };
     if auth.is_some() {
-        msg_flags |= 0x01;
+        msg_flags |= SNMP_V3_SIGNED;
     }
     if privacy.is_some() {
-        msg_flags |= 0x02;
+        msg_flags |= SNMP_V3_ENCRYPTED;
     }
 
     let mut global_data = ber_encode_int(msg_id);
@@ -746,17 +775,6 @@ pub fn encode_snmp_v3_priv_pdu_message(
     let usm_seq = ber_tlv(0x30, &usm_inner);
     let sec_params = ber_tlv(0x04, &usm_seq);
 
-    let mut pdu_body = ber_encode_int(request_id);
-    pdu_body.extend_from_slice(&ber_encode_int(error_status_or_non_rep));
-    pdu_body.extend_from_slice(&ber_encode_int(error_index_or_max_rep));
-    pdu_body.extend_from_slice(&encode_varbinds(varbinds)?);
-    let pdu = ber_tlv(pdu_tag, &pdu_body);
-
-    let mut scoped = ber_tlv(0x04, engine_id);
-    scoped.extend_from_slice(&ber_tlv(0x04, context_name.as_bytes()));
-    scoped.extend_from_slice(&pdu);
-    let scoped_plain = ber_tlv(0x30, &scoped);
-
     let msg_data = match privacy {
         Some((priv_alg, priv_key, salt)) => {
             let ct = encrypt_snmp_v3_scoped_pdu(
@@ -765,11 +783,11 @@ pub fn encode_snmp_v3_priv_pdu_message(
                 engine_boots,
                 engine_time,
                 &salt,
-                &scoped_plain,
+                &scoped_pdu,
             )?;
             ber_tlv(0x04, &ct)
         }
-        None => scoped_plain,
+        None => scoped_pdu,
     };
 
     let mut msg_body = ber_encode_int(SnmpVersion::V3 as i64);
@@ -859,6 +877,8 @@ pub fn decode_snmp_message_with_priv(
 pub struct SnmpV3Envelope<'a> {
     /// Message ID (`msgGlobalData.msgID`).
     pub msg_id: i64,
+    /// The octet `msgFlags`.
+    pub flags: u8,
     /// Security level parsed from `msgFlags`.
     pub security_level: SnmpSecurityLevel,
     /// Authoritative engine ID bytes (`msgAuthoritativeEngineID`).
@@ -937,7 +957,7 @@ pub(super) fn decode_snmp_v3_envelope_tail(
     let (_, _, r2) = ber_read_tlv(r1)?; // msgMaxSize
     let (_, flags_bytes, _) = ber_read_tlv(r2)?;
     let flags = flags_bytes.first().copied().unwrap_or(0);
-    let security_level = match (flags & 0x01 != 0, flags & 0x02 != 0) {
+    let security_level = match (flags & SNMP_V3_SIGNED != 0, flags & SNMP_V3_ENCRYPTED != 0) {
         (true, true) => SnmpSecurityLevel::AuthPriv,
         (true, false) => SnmpSecurityLevel::AuthNoPriv,
         _ => SnmpSecurityLevel::NoAuthNoPriv,
@@ -971,6 +991,7 @@ pub(super) fn decode_snmp_v3_envelope_tail(
 
     Ok(SnmpV3Envelope {
         msg_id,
+        flags,
         security_level,
         engine_id: engine_id.to_vec(),
         engine_boots,
@@ -989,16 +1010,23 @@ pub fn decode_snmp_v3_scoped_pdu(
     env: &SnmpV3Envelope<'_>,
     priv_ctx: Option<(SnmpV3PrivProtocol, &[u8])>,
 ) -> Result<SnmpMessage, SnmpError> {
-    let decrypted_buf: Vec<u8>;
-    let scoped_content = if env.msg_data_tag == 0x30 {
-        env.msg_data_content
+    read_snmp_v3_scoped_pdu(env, &open_snmp_v3_scoped_pdu(env, priv_ctx)?)
+}
+
+/// What is in the ScopedPDU of a message, decrypted with `priv_ctx` when it is encrypted.
+pub(crate) fn open_snmp_v3_scoped_pdu<'a>(
+    env: &SnmpV3Envelope<'a>,
+    priv_ctx: Option<(SnmpV3PrivProtocol, &[u8])>,
+) -> Result<Cow<'a, [u8]>, SnmpError> {
+    if env.msg_data_tag == 0x30 {
+        Ok(Cow::Borrowed(env.msg_data_content))
     } else if env.msg_data_tag == 0x04 {
         let Some((priv_alg, priv_key)) = priv_ctx else {
             return Err(SnmpError::MalformedBer(
                 "encrypted SNMPv3 ScopedPDU requires privacy key decryption".to_string(),
             ));
         };
-        decrypted_buf = decrypt_snmp_v3_scoped_pdu(
+        let decrypted = decrypt_snmp_v3_scoped_pdu(
             priv_alg,
             priv_key,
             env.engine_boots,
@@ -1006,20 +1034,26 @@ pub fn decode_snmp_v3_scoped_pdu(
             &env.priv_params,
             env.msg_data_content,
         )?;
-        let (dec_tag, dec_content, _) = ber_read_tlv(&decrypted_buf)?;
+        let (dec_tag, dec_content, _) = ber_read_tlv(&decrypted)?;
         if dec_tag != 0x30 {
             return Err(SnmpError::MalformedBer(
                 "decrypted SNMPv3 ScopedPDU is not a BER SEQUENCE".to_string(),
             ));
         }
-        dec_content
+        Ok(Cow::Owned(dec_content.to_vec()))
     } else {
-        return Err(SnmpError::MalformedBer(
+        Err(SnmpError::MalformedBer(
             "encrypted SNMPv3 ScopedPDU requires privacy key decryption".to_string(),
-        ));
-    };
+        ))
+    }
+}
 
-    let (_, ctx_engine, s1) = ber_read_tlv(scoped_content)?;
+/// The message whose opened ScopedPDU is `scoped` ([`open_snmp_v3_scoped_pdu`]).
+pub(crate) fn read_snmp_v3_scoped_pdu(
+    env: &SnmpV3Envelope<'_>,
+    scoped: &[u8],
+) -> Result<SnmpMessage, SnmpError> {
+    let (_, ctx_engine, s1) = ber_read_tlv(scoped)?;
     let (_, ctx_name_bytes, s2) = ber_read_tlv(s1)?;
     let (pdu_tag, pdu_content, _) = ber_read_tlv(s2)?;
 
@@ -1044,6 +1078,27 @@ pub(super) fn decode_snmp_v3_tail(
 ) -> Result<SnmpMessage, SnmpError> {
     let env = decode_snmp_v3_envelope_tail(after_ver)?;
     decode_snmp_v3_scoped_pdu(&env, priv_ctx)
+}
+
+/// The answer to an inform (RFC 3416 section 4.2.7). `inform` is what is in the SEQUENCE around
+/// it: two fields, a version and a community or the context of an SNMPv3 message, and the inform
+/// itself. The answer has the same fields and a Response in the inform's place, with its request
+/// ID and its varbinds, all as they came.
+pub(crate) fn acknowledge_snmp_inform(inform: &[u8]) -> Result<Vec<u8>, SnmpError> {
+    let (_, _, after_first_field) = ber_read_tlv(inform)?;
+    let (_, _, pdu) = ber_read_tlv(after_first_field)?;
+    let (_, content, _) = ber_read_tlv(pdu)?;
+    let (_, request_id, after_request_id) = ber_read_tlv(content)?;
+    let (_, _, after_error_status) = ber_read_tlv(after_request_id)?;
+    let (_, _, varbinds) = ber_read_tlv(after_error_status)?;
+
+    let mut response = ber_tlv(0x02, request_id);
+    response.extend_from_slice(&ber_encode_int(0));
+    response.extend_from_slice(&ber_encode_int(0));
+    response.extend_from_slice(varbinds);
+    let mut answer = inform[..inform.len() - pdu.len()].to_vec();
+    answer.extend_from_slice(&ber_tlv(PDU_GET_RESPONSE, &response));
+    Ok(ber_tlv(0x30, &answer))
 }
 
 /// Maps an RFC 3414 §5 `usmStats` OID to its human-readable counter name.

@@ -1,6 +1,6 @@
 //! Production OTLP HTTP router & gRPC server builder (`production.rs`).
 //!
-//! Assembles the PostgreSQL + Valkey + ClickHouse + local-disk WAL OTLP ingestion
+//! Assembles the PostgreSQL + server's cache + ClickHouse + local-disk WAL OTLP ingestion
 //! stack ready for `ou-app` / `bins/oneuptime`:
 //! - [`PgBillingProjectAdmission`] + [`ProjectAdmission`] + [`PgIngestionKeys`]
 //! - [`ValkeyRpmLimiter`] (or [`InMemoryRpmLimiter`] in single-node deployments without Valkey)
@@ -46,7 +46,7 @@ use crate::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
 use axum::Router;
 use ou_admin::telemetry_refusals::TelemetryIngestRefusalsFleet;
 use ou_billing::{BillingService, SubscriptionPlans};
-use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ServerCache};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_model_hooks::DashboardUrl;
@@ -61,10 +61,10 @@ use tokio::task::JoinHandle;
 pub struct ProductionOtlpConfig {
     /// PostgreSQL connection pool.
     pub pool: PgPool,
-    /// Optional multi-replica Valkey backend (powers RPM, budgets, shedding, backpressure, cache invalidation).
-    pub valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// The server's cache: Valkey, or its own process where none is set up.
+    pub cache: Arc<dyn ServerCache>,
     /// When the projects' scrub rules, drop filters, pipelines and prices last changed, as this
-    /// process's own writes of them are announced to; one on `valkey` where none is given.
+    /// process's own writes of them are announced to; one on `cache` where none is given.
     pub config_versions: Option<Arc<TelemetryConfigVersions>>,
     /// Local-disk WAL batcher settings.
     pub wal_config: WalBatcherConfig,
@@ -113,7 +113,7 @@ pub struct ProductionOtlpConfig {
 impl fmt::Debug for ProductionOtlpConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProductionOtlpConfig")
-            .field("has_valkey", &self.valkey.is_some())
+            .field("cache", &self.cache)
             .field("billing_enabled", &self.billing_enabled)
             .field("ingestion_disabled", &self.ingestion_disabled)
             .field("shedder_settings", &self.shedder_settings)
@@ -127,7 +127,7 @@ impl ProductionOtlpConfig {
     /// Creates a `ProductionOtlpConfig` with standard production body ceilings and shedder defaults.
     pub fn new(
         pool: PgPool,
-        valkey: Option<Arc<ValkeyCacheBackend>>,
+        cache: Arc<dyn ServerCache>,
         wal_config: WalBatcherConfig,
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
@@ -136,7 +136,7 @@ impl ProductionOtlpConfig {
         let key_secrets = KeySecrets::new(encryption_secret.clone(), previous_encryption_secret);
         Self {
             pool,
-            valkey,
+            cache,
             config_versions: None,
             wal_config,
             key_secrets,
@@ -258,11 +258,11 @@ pub fn build_production_otlp_router(
     config: ProductionOtlpConfig,
 ) -> Result<ProductionOtlpRuntime, WalWriterError> {
     let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
-    let cache: Option<Arc<dyn CacheBackend>> =
-        config.valkey.clone().map(|v| v as Arc<dyn CacheBackend>);
+    let valkey = config.cache.as_valkey().cloned().map(Arc::new);
+    let cache: Option<Arc<dyn CacheBackend>> = valkey.clone().map(|v| v as Arc<dyn CacheBackend>);
     let pubsub: Option<Arc<dyn PubSubBackend>> =
-        config.valkey.clone().map(|v| v as Arc<dyn PubSubBackend>);
-    let valkey_client = config.valkey.as_ref().map(|v| v.client().clone());
+        valkey.clone().map(|v| v as Arc<dyn PubSubBackend>);
+    let valkey_client = valkey.as_ref().map(|v| v.client().clone());
 
     let billing_admission = Arc::new(PgBillingProjectAdmission::new(
         config.pool.clone(),
@@ -294,7 +294,7 @@ pub fn build_production_otlp_router(
         config.shedder_settings,
     );
     // What it refuses, where OneUptime Health reads it (#12764).
-    if let Some(valkey) = &config.valkey {
+    if let Some(valkey) = &valkey {
         shedder = shedder.with_refusals_fleet(Arc::new(TelemetryIngestRefusalsFleet::new(
             Arc::clone(valkey),
         )));
@@ -332,7 +332,7 @@ pub fn build_production_otlp_router(
         TelemetryServiceResolver::new(
             Arc::new(
                 PgTelemetryServiceStore::new(config.pool)
-                    .with_valkey(config.valkey.clone())
+                    .with_valkey(valkey.clone())
                     .with_dashboard_url(config.dashboard_url.clone())
                     .with_database_server_budget(config.database_server_auto_create_budget),
             ),
@@ -350,11 +350,9 @@ pub fn build_production_otlp_router(
     shedder.attach_wal_writer(Arc::clone(&wal_writer));
     set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
     crate::decode_budget::configure(config.decode_max_inflight_bytes);
-    snapshot_throttle::configure(config.snapshot_throttle_ms, config.valkey.clone());
+    snapshot_throttle::configure(config.snapshot_throttle_ms, valkey);
     inventory_settings::configure(config.inventory_settings);
-    crate::inventory::heartbeat::configure(config.valkey.clone());
-    // Where one iOS crash's two reports are paired (#9923).
-    crate::apple_crash_register::configure(config.valkey.clone());
+    crate::server_cache::configure(config.cache);
     crate::inventory::openstack::store::configure(config.openstack_stale_minutes.as_deref());
 
     let service = Arc::new(OtlpIngestService {
@@ -413,7 +411,7 @@ mod tests {
 
         let mut cfg = ProductionOtlpConfig::new(
             pool.clone(),
-            None,
+            Arc::new(LocalCacheBackend::new(64)),
             WalBatcherConfig::new(WalConfig::new(wal_dir.path().to_path_buf())),
             "secret-current",
             Some("secret-prev".to_string()),
@@ -459,21 +457,19 @@ mod tests {
 
         // Also build with a Valkey backend when available to cover backpressure/refusals wiring.
         if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
-            let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+            let valkey = Arc::new(ou_cache::ValkeyCacheBackend::connect(&url).await?);
             let wal_dir_v = tempfile::tempdir()?;
             let cfg_v = ProductionOtlpConfig::new(
                 pool,
-                Some(valkey),
+                valkey,
                 WalBatcherConfig::new(WalConfig::new(wal_dir_v.path().to_path_buf())),
                 "secret-current",
                 None,
             );
             let runtime_v = build_production_otlp_router(cfg_v)?;
             assert!(runtime_v.backpressure.is_some());
-            // Reset process-global Valkey hooks back to None for test isolation.
+            // The process-wide throttle is put back for the tests after this one.
             snapshot_throttle::configure(0, None);
-            crate::inventory::heartbeat::configure(None);
-            crate::apple_crash_register::configure(None);
         }
         Ok(())
     }

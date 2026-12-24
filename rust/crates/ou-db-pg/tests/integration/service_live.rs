@@ -6,10 +6,10 @@ use async_trait::async_trait;
 use ou_crypto::verify_password;
 use ou_db_pg::{
     compute_move_in_list, decode_buffer_object, encode_bytea_wire, AccessChange,
-    AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError, HookContext, InteractionProps,
-    ListChange, ListChanges, LockListExecRequest, ModelHooks, MovedRow, OnCreate, PgExecutor,
-    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError, DeleteBy, HookContext,
+    InteractionProps, ListChange, ListChanges, LockListExecRequest, ModelHooks, MovedRow, OnCreate,
+    PgExecutor, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter, WorkflowTriggerEvent,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
@@ -1866,6 +1866,129 @@ async fn virtual_columns_required_fields_and_empty_secret_update_hold_on_live_pg
     Ok(())
 }
 
+/// The changes a service announces, in their order.
+#[derive(Default)]
+struct RecordingAnnouncer(Mutex<Vec<AccessChange>>);
+
+#[async_trait]
+impl AccessChangeAnnouncer for RecordingAnnouncer {
+    async fn announce(&self, change: AccessChange) {
+        self.0.lock().push(change);
+    }
+}
+
+impl RecordingAnnouncer {
+    /// How often it was told since it was last asked that what `project` uses changed.
+    fn usage_changes(&self, project: Uuid) -> usize {
+        let told = std::mem::take(&mut *self.0.lock());
+        let changed = AccessChange::ProjectUsageChanged {
+            project_id: project.to_string(),
+        };
+        told.iter().filter(|change| **change == changed).count()
+    }
+}
+
+/// The products menu of everybody in a project hears of the first record of a product and of the
+/// last one gone, and of no other (#17123).
+#[tokio::test]
+async fn a_products_first_record_and_its_last_one_gone_are_told() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ours, theirs) = (Uuid::new_v4(), Uuid::new_v4());
+    for project in [ours, theirs] {
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'Acme', $2)"#,
+        )
+        .bind(project)
+        .bind(project.to_string())
+        .execute(&pool)
+        .await?;
+    }
+    let told = Arc::new(RecordingAnnouncer::default());
+    let relay = AccessChangeRelay::new();
+    relay.relay_to(told.clone());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    )
+    .with_access_changes(relay);
+    let root = InteractionProps::root();
+    let fleets = table("IoTFleet")?;
+    let make = async |table: &'static PgTableDescriptor, project: Uuid, mut data: Value| {
+        data["projectId"] = json!(project.to_string());
+        let made = service
+            .create(table, object(data)?, &root, Vec::new())
+            .await?;
+        let id = made.record["_id"].as_str().ok_or("no _id")?;
+        Ok::<_, Box<dyn std::error::Error>>(Uuid::parse_str(id)?)
+    };
+    let fleet = |name: &str| json!({ "name": name, "slug": Uuid::new_v4().to_string() });
+
+    // The first of each project, once.
+    let first = make(fleets, ours, fleet("Trackers")).await?;
+    assert_eq!(told.usage_changes(ours), 1);
+    let second = make(fleets, ours, fleet("Freezers")).await?;
+    assert_eq!(told.usage_changes(ours), 0);
+    make(fleets, theirs, fleet("Trackers")).await?;
+    assert_eq!(told.usage_changes(theirs), 1);
+
+    // One is left after the first delete, none after the second.
+    service
+        .delete_one_by_id(fleets, first, false, &root)
+        .await?;
+    assert_eq!(told.usage_changes(ours), 0);
+    service
+        .delete_one_by_id(fleets, second, false, &root)
+        .await?;
+    assert_eq!(told.usage_changes(ours), 1);
+
+    // Set up again, then deleted for good in every project at once.
+    make(fleets, ours, fleet("Trackers")).await?;
+    assert_eq!(told.usage_changes(ours), 1);
+    let all = DeleteBy::new(object(json!({ "name": "Trackers" }))?, root.clone());
+    service.hard_delete_by(fleets, all).await?;
+    let changes: Vec<AccessChange> = std::mem::take(&mut *told.0.lock());
+    let mut projects: Vec<String> = changes
+        .into_iter()
+        .filter_map(|change| match change {
+            AccessChange::ProjectUsageChanged { project_id } => Some(project_id),
+            _ => None,
+        })
+        .collect();
+    projects.sort();
+    let mut both = vec![ours.to_string(), theirs.to_string()];
+    both.sort();
+    assert_eq!(projects, both);
+
+    // Several first ones made at once: another is there already when the oldest asks, and the
+    // oldest still tells.
+    sqlx::query(
+        r#"INSERT INTO "IoTFleet" (_id, version, "projectId", name, slug, "createdAt")
+           VALUES ($1, 1, $2, 'Made with it', $3, now() + interval '1 hour')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ours)
+    .bind(Uuid::new_v4().to_string())
+    .execute(&pool)
+    .await?;
+    make(fleets, ours, fleet("Trackers")).await?;
+    assert_eq!(told.usage_changes(ours), 1);
+
+    // A record its product does not count changes nothing; one that it counts does.
+    let items = table("InventoryItem")?;
+    let item = |is_archived: bool| {
+        json!({
+            "entityType": "host",
+            "entityKey": Uuid::new_v4().to_string(),
+            "isArchived": is_archived,
+        })
+    };
+    make(items, ours, item(true)).await?;
+    assert_eq!(told.usage_changes(ours), 0);
+    make(items, ours, item(false)).await?;
+    assert_eq!(told.usage_changes(ours), 1);
+    Ok(())
+}
+
 /// Verifies `#14406` Finding 5 (deleting records cleans up unheld attached files
 /// and custom-field files while preserving files still held elsewhere),
 /// `#14421` Finding 7 (`PublishedImages` toggles `File.isPublic` and `ShownImages`
@@ -1875,15 +1998,6 @@ async fn virtual_columns_required_fields_and_empty_secret_update_hold_on_live_pg
 async fn delete_cleans_unheld_files_published_images_toggle_and_usage_announced() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
-
-    #[derive(Default)]
-    struct RecordingAnnouncer(Mutex<Vec<AccessChange>>);
-    #[async_trait]
-    impl AccessChangeAnnouncer for RecordingAnnouncer {
-        async fn announce(&self, change: AccessChange) {
-            self.0.lock().push(change);
-        }
-    }
 
     let announcer = Arc::new(RecordingAnnouncer::default());
     let relay = AccessChangeRelay::new();

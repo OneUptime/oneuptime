@@ -70265,5 +70265,13 @@
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "اختياري. اتركه فارغًا لربط كل مراقبة بجهازها الخاص عند الاستيراد أو مزامنة سياسة التنبيه.",
   "Hides whole values": "تُخفي القيم كاملةً",
   "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "لا يستطيع OneUptime تشغيل نمط هذه القاعدة، لذا تُخفي القاعدة كل قيمة تقرؤها كاملةً. عدّل النمط، أو احذف القاعدة.",
-  "Why No Probe Can Check This Monitor": "لماذا لا يستطيع أي مسبار فحص هذه المراقبة"
+  "Why No Probe Can Check This Monitor": "لماذا لا يستطيع أي مسبار فحص هذه المراقبة",
+  "A port below 1024 needs privileges the probe does not have. Run the probe with them, or choose a port above 1024.": "يحتاج المنفذ الأدنى من 1024 إلى صلاحيات لا يملكها المسبار. شغّل المسبار بها، أو اختر منفذًا أعلى من 1024.",
+  "Another program on the probe's host already listens on it. Stop that program, or choose another port.": "يستمع عليه برنامج آخر على مضيف المسبار بالفعل. أوقف ذلك البرنامج، أو اختر منفذًا آخر.",
+  "Devices send syslog and network flows to this probe. What they send to these ports is lost. The probe tries to open them again every 30 seconds.": "ترسل الأجهزة رسائل syslog وتدفقات الشبكة إلى هذا المسبار. يضيع ما ترسله إلى هذه المنافذ. يحاول المسبار فتحها من جديد كل 30 ثانية.",
+  "Network flows, UDP port {{port}}": "تدفقات الشبكة، منفذ UDP رقم {{port}}",
+  "Ports This Probe Cannot Listen On": "منافذ لا يستطيع هذا المسبار الاستماع عليها",
+  "Syslog, TCP port {{port}}": "Syslog، منفذ TCP رقم {{port}}",
+  "Syslog, UDP port {{port}}": "Syslog، منفذ UDP رقم {{port}}",
+  "The probe's system gave this reason: {{code}}.": "ذكر نظام المسبار هذا السبب: {{code}}."
 }

@@ -16,8 +16,8 @@ use ou_workers::owner_dispatch::{
 };
 use ou_workers::queues::QueueName;
 use ou_workers::{
-    DriverSettings, InMemoryQueueBackend, PgProcessRegistry, PgQueueBackend, WorkerConfig,
-    WorkerError, WorkerQueueBackend, WorkerRunReport, WorkerRuntime,
+    DriverSettings, PgProcessRegistry, PgQueueBackend, WorkerConfig, WorkerError,
+    WorkerQueueBackend, WorkerRunReport, WorkerRuntime,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -81,7 +81,7 @@ pub fn runtime_on(pool: &PgPool, config: WorkerConfig) -> Arc<WorkerRuntime> {
 /// A runtime on memory alone, its owner probe `runner`.
 pub fn runtime_in_memory(
     config: WorkerConfig,
-    queue: Arc<InMemoryQueueBackend>,
+    queue: Arc<impl WorkerQueueBackend + 'static>,
     runner: Arc<dyn OwnerProbeRunner>,
 ) -> Arc<WorkerRuntime> {
     Arc::new(WorkerRuntime::new(

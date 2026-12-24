@@ -28,6 +28,7 @@ use crate::execution::JobDeadline;
 use crate::executors::owner_added::{self, OwnerAddedSpec};
 use crate::executors::owner_events;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::node_dates::date_for_reader;
 use crate::owner_dispatch::{
     all_owner_notification_jobs, build_owner_notification_probe, owner_delivery_left_alone_since,
     DispatchedOwnerNotificationJob, OwnerProbeRunner, PgOwnerProbeRunner,
@@ -42,7 +43,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_markdown::email::render_email_markdown;
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::telephony_config::{build_notification_sms, format_time_in_user_preference};
+use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_from_map, WhatsAppTemplateId};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -384,7 +385,12 @@ pub(crate) async fn load_user_language(pool: &PgPool, user_id: Uuid) -> Option<S
 }
 
 fn format_user_time(dt: DateTime<Utc>, prefs: &UserLocalePrefs) -> String {
-    format_time_in_user_preference(dt, prefs.timezone.as_deref(), prefs.clock_format.as_deref())
+    date_for_reader(
+        dt,
+        prefs.timezone.as_deref(),
+        prefs.clock_format.as_deref(),
+        "en",
+    )
 }
 
 pub(crate) fn build_whatsapp_payload(
@@ -458,7 +464,8 @@ pub enum OwnerDeliveryOutcome {
     Delivered(Option<Uuid>),
     /// User has no notification setting / no enabled channels — nothing to transmit.
     NoEnabledChannels(Option<Uuid>),
-    /// Delivery failed on all attempted channels, still under retry cap (`Pending`).
+    /// Delivery failed on all attempted channels, or what it takes could not be read; still
+    /// under retry cap (`Pending`).
     TransportFailed(Option<Uuid>),
     /// Delivery failed and reached `MAX_DELIVERY_ATTEMPTS` (`Failed`).
     Exhausted(Option<Uuid>),
@@ -545,7 +552,7 @@ pub async fn deliver_to_owner(
     params: &DeliveryRowParams<'_>,
     req: &SendUserNotificationRequest,
 ) -> OwnerDeliveryOutcome {
-    let existing = sqlx::query(
+    let existing = match sqlx::query(
         r#"SELECT "_id", "status", COALESCE("attempts", 0) AS "attempts", "attemptedAt"
            FROM "OwnerNotificationDelivery"
            WHERE "projectId" = $1
@@ -566,8 +573,19 @@ pub async fn deliver_to_owner(
     .bind(params.user_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(existing) => existing,
+        Err(err) => {
+            tracing::error!(
+                kind = params.kind,
+                resource_id = %params.resource_id,
+                user_id = %params.user_id,
+                error = %err,
+                "Could not read whether an owner was told already; they are told by the next run"
+            );
+            return OwnerDeliveryOutcome::TransportFailed(None);
+        }
+    };
 
     let (delivery_id, attempts) = if let Some(row) = existing {
         let id: Uuid = match row.try_get("_id") {

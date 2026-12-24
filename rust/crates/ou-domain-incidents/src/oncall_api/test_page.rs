@@ -1,7 +1,7 @@
 //! `OnCallTestPageAPI` (including Fire Drills).
 
 use super::*;
-use crate::state::ReadinessCoverageCellRecord;
+use crate::state::{DispatchPageOutcome, ReadinessCoverageCellRecord};
 use ou_config::EnvSource;
 use ou_db_pg::{find_table, DbError};
 use serde_json::Map;
@@ -1091,29 +1091,19 @@ pub(super) async fn test_page_person(
             updated_at: now,
         })
         .await?;
-    let delivered = state
+    let outcome = state
         .notification_dispatcher
-        .dispatch_page(&project_id, &exec_id, &target_uid, &msg)
+        .dispatch_page_outcome(&project_id, &exec_id, &target_uid, &msg)
         .await?;
+    let delivered = outcome.is_reached();
 
     // What the run comes to: paging the person, or - the page not sent - reaching nobody,
-    // with the person's line saying why.
+    // with the person's line saying why. One that starts later says so once it does.
     if delivered {
-        let already_updated = state
-            .oncall_store
-            .list_execution_log_timelines(&exec_id)
-            .await?
-            .into_iter()
-            .find(|row| row.id.eq_ignore_ascii_case(&line_id))
-            .is_some_and(|row| row.status != "Executing");
-        if !already_updated {
+        if outcome != DispatchPageOutcome::StartsLater {
             state
-                .oncall_store
-                .set_execution_log_timeline_status(
-                    &line_id,
-                    "Notification Sent",
-                    ON_CALL_PAGE_SENT_STATUS_MESSAGE,
-                )
+                .escalation_engine
+                .mark_line_sent(&exec_id, &line_id)
                 .await?;
         }
         run.status = OnCallDutyPolicyStatus::Executing;

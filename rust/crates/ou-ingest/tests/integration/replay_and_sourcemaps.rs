@@ -1539,6 +1539,32 @@ fn frames_resolve_through_sections_and_empty_sources_as_node_resolves_them() -> 
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_section_of_a_source_map_is_read_wherever_it_starts() -> TestResult {
+    let sections = [0, 1_000_000].map(|line| {
+        json!({
+            "offset": { "line": line, "column": 0 },
+            "map": { "version": 3, "sources": ["pay.ts"], "names": [], "mappings": "AACA" }
+        })
+    });
+    let map = json!({ "version": 3, "sections": sections }).to_string();
+    let before = ou_testkit::most_memory_kb()?;
+    let index = SourceMapIndex::parse(&map)?;
+    let took = ou_testkit::most_memory_kb()? - before;
+    assert!(took < 8_000, "{took} kB");
+    for (line, original) in [
+        (1, Some(2)),
+        (2, None),
+        (1_000_000, None),
+        (1_000_001, Some(2)),
+    ] {
+        let position = index.resolve_position(line, 0).map(|found| found.line);
+        assert_eq!(position, original, "{line}");
+    }
+    Ok(())
+}
+
 #[test]
 fn stack_lines_without_a_readable_location_are_passed_over() {
     // parse_stack_trace is its own reader, not Node's StackTraceParser (its

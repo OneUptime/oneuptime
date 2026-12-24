@@ -689,6 +689,7 @@ pub(super) async fn send_sso_sign_in_links_in_background(
     if projects.is_empty() {
         return;
     }
+    let origin = written_for(&user, origin);
     let has_more = projects.len() > max_projects;
     projects.truncate(max_projects);
     let server = state.config.server_address();
@@ -709,7 +710,7 @@ pub(super) async fn send_sso_sign_in_links_in_background(
             home_url: None,
             resource_name: None,
             project_id: None,
-            origin: Some(origin.to_email_vars(Utc::now())),
+            origin: Some(origin),
             status_page_delivery: None,
             sso_projects,
             has_more_sso_projects: has_more,

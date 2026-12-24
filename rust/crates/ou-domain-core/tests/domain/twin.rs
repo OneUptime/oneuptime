@@ -25,6 +25,7 @@
 //! device, a packet capture's file) keeps that name here too, as no row
 //! holds what it names.
 
+use ou_db_pg::product_usage::ProductUsage;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState, GlobalConfigStore,
@@ -1393,7 +1394,7 @@ impl ProjectStore for TwinStore {
     async fn get_project_product_usage(
         &self,
         project_id: &str,
-    ) -> Result<HashMap<String, bool>, DomainError> {
+    ) -> Result<ProductUsage, DomainError> {
         match self.pg().await? {
             Some(pg) => pg.get_project_product_usage(project_id).await,
             None => self.memory.get_project_product_usage(project_id).await,

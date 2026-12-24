@@ -9,6 +9,8 @@ use fred::clients::SubscriberClient;
 use fred::prelude::*;
 use fred::socket2::TcpKeepalive;
 use fred::types::config::{Server, TlsConnector};
+use fred::types::scan::Scanner;
+use futures::TryStreamExt;
 use ou_http_kit::TrustRoots;
 use ou_runtime::app_metrics::cache::{
     count_shared_cache_lookups, count_valkey_reconnect, observe_valkey_connection, CacheOutcome,
@@ -18,8 +20,9 @@ use paced_attempts::{millis, read_answer, START_PACED_ATTEMPT_LUA};
 use percent_encoding::percent_decode_str;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
@@ -1130,6 +1133,27 @@ impl CacheBackend for ValkeyCacheBackend {
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         let deleted: Result<i64, CacheError> = self.answer("DEL", key, self.client.del(key)).await;
         self.or_delete_later(key, None, deleted).map(|_| ())
+    }
+
+    async fn keys_starting_with(&self, prefix: &str) -> Result<Vec<String>, CacheError> {
+        self.may_ask(prefix)?;
+        let mut pattern = String::new();
+        for letter in prefix.chars() {
+            if matches!(letter, '*' | '?' | '[' | ']' | '\\') {
+                pattern.push('\\');
+            }
+            pattern.push(letter);
+        }
+        pattern.push('*');
+        // `SCAN` may name a key more than once.
+        let mut found: HashSet<String> = HashSet::new();
+        let mut pages = pin!(self.client.scan(pattern, Some(500), None));
+        while let Some(mut page) = pages.try_next().await? {
+            let keys = page.take_results().unwrap_or_default();
+            page.next();
+            found.extend(keys.into_iter().filter_map(fred::types::Key::into_string));
+        }
+        Ok(found.into_iter().collect())
     }
 
     fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {

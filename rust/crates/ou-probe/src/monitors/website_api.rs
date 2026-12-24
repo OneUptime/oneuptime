@@ -44,7 +44,7 @@ use rustls::{
     SignatureScheme,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use std::collections::{BTreeMap, HashMap};
@@ -57,13 +57,13 @@ use std::time::{Duration, Instant};
 use url::{form_urlencoded, Url};
 
 mod ssrf_and_errors;
-mod tls_and_json5;
+mod tls;
 
 #[cfg(test)]
 mod coverage_tests;
 
 pub(crate) use ssrf_and_errors::*;
-pub(crate) use tls_and_json5::*;
+use tls::*;
 
 /// Maximum response body size captured by Website/API monitors (`5 MiB`).
 pub const MAX_HTTP_MONITOR_BODY_BYTES: usize = 5 * 1024 * 1024;
@@ -930,7 +930,7 @@ async fn prepare_http_attempt_request(
                 let (parsed_val, strict_json_text) =
                     match serde_json::from_str::<Value>(&body_filled) {
                         Ok(val) => (val, body_filled),
-                        Err(_) => match parse_json5_to_value(&body_filled) {
+                        Err(_) => match ou_config::json5::parse(&body_filled) {
                             Ok(val) => {
                                 let serialized = serde_json::to_string(&val).unwrap_or_default();
                                 (val, serialized)

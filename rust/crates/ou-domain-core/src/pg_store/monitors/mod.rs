@@ -11,6 +11,7 @@ use super::{
     at, failed, flag, id_of, optional_id, required_id, required_ids, text, uuid_text, PgCoreStore,
     SYSTEM_ACTOR,
 };
+use crate::monitor_uptime::{read_status_periods, Span, StatusPeriod};
 use crate::shown_image_access::{enrich_props_for_project, is_access_refusal};
 use crate::state::{
     AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, GlobalProbeMove,
@@ -401,6 +402,16 @@ impl MonitorStore for PgCoreStore {
             .map_err(failed)
     }
 
+    async fn list_status_periods(
+        &self,
+        monitor_ids: &[String],
+        span: Span,
+    ) -> Result<Vec<StatusPeriod>, DomainError> {
+        read_status_periods(&self.pool, &required_ids(monitor_ids)?, span)
+            .await
+            .map_err(failed)
+    }
+
     async fn save_monitor_timeline(
         &self,
         monitor_id: &str,
@@ -433,17 +444,25 @@ impl MonitorStore for PgCoreStore {
         status_id: &str,
     ) -> Result<(), DomainError> {
         let status = required_id(status_id)?;
-        sqlx::query(
+        let changed: Option<(Uuid, Uuid)> = sqlx::query_as(
             r#"UPDATE "Monitor" SET "currentMonitorStatusId" = $2, "version" = "version" + 1,
                "updatedAt" = now()
                WHERE "_id" = $1 AND "deletedAt" IS NULL
-               AND "currentMonitorStatusId" IS DISTINCT FROM $2"#,
+               AND "currentMonitorStatusId" IS DISTINCT FROM $2
+               RETURNING "_id", "projectId""#,
         )
         .bind(id_of(monitor_id))
         .bind(status)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
+        if let (Some((monitor, project)), Some(records), Some(monitors)) =
+            (changed, &self.records, find_table("Monitor"))
+        {
+            records
+                .tell_open_pages_of_update(monitors, monitor, project)
+                .await;
+        }
         Ok(())
     }
 

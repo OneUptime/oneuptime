@@ -518,8 +518,6 @@ pub struct NetworkDeviceRecord {
     pub site_id: Option<String>,
     /// Status (`Up`, `Down`, `Degraded`).
     pub status: String,
-    /// Latency in ms.
-    pub latency_ms: f64,
     /// Connected neighbor device IDs for topology.
     pub neighbor_device_ids: Vec<String>,
     /// Linked Meraki/controller appliance serial number (`serialNumber`, `#14157`).

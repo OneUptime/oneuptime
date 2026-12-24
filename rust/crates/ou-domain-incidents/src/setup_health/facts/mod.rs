@@ -24,6 +24,7 @@ pub(super) use crate::who_is_told::resolve::{read_chain_monitors, resolve_projec
 pub(super) use chrono::{DateTime, Duration, Utc};
 pub(super) use hmac::{Hmac, Mac};
 pub(super) use ou_config::EnvSource;
+use ou_db_pg::product_usage::read_product_usage;
 pub(super) use ou_db_pg::server_products::ProductKey;
 pub(super) use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 pub(super) use ou_notifications::email_settings::{
@@ -97,13 +98,6 @@ const TELEMETRY_MONITOR_TYPES: [&str; 19] = [
     "Ceph",
     "Storage Array",
     "IoT Device",
-];
-
-/// The object stores Data Observability watches paths of (`OBJECT_STORE_KINDS`).
-const OBJECT_STORE_KINDS: [&str; 3] = [
-    "AWS S3 Bucket",
-    "Google Cloud Storage Bucket",
-    "Azure Storage Account",
 ];
 
 /// The cache key a failed certificate order is kept under (`CertificateOrderFailures`).
@@ -687,51 +681,14 @@ const READ_PRODUCTS: [ProductKey; 12] = [
     ProductKey::DataObservability,
 ];
 
-/// Which of [`READ_PRODUCTS`] the project has something of
-/// (`ProjectProductsService.getProjectUsage`).
+/// Which of [`READ_PRODUCTS`] the project has something of.
 async fn read_usage(pool: &PgPool, project: Uuid) -> Result<HashSet<ProductKey>, DomainError> {
-    let exists = |table: &str, where_: &str| {
-        format!(
-            r#"EXISTS (SELECT 1 FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL{where_})"#
-        )
-    };
-    let sql = format!(
-        r#"SELECT {monitors} AS "monitors", {network} AS "network", {runbooks} AS "runbooks",
-                  {kubernetes} AS "kubernetes", {code} AS "code", {hosts} AS "hosts",
-                  {docker} AS "docker", {cloud} AS "cloud", {dashboards} AS "dashboards",
-                  {forms} AS "forms",
-                  ({security} OR {logs} OR {telemetry}) AS "security-events",
-                  {data} AS "data-observability""#,
-        monitors = exists("Monitor", ""),
-        network = exists("NetworkDevice", ""),
-        runbooks = exists("Runbook", ""),
-        kubernetes = exists("KubernetesCluster", ""),
-        code = exists("CodeRepository", ""),
-        hosts = exists("Host", ""),
-        docker = exists("DockerHost", ""),
-        cloud = exists("CloudConnection", ""),
-        dashboards = exists("Dashboard", ""),
-        forms = exists("Form", ""),
-        security = exists("SecurityEventConnection", r#" AND ("isEnabled" = true)"#),
-        logs = exists("SecurityLogSource", r#" AND ("isEnabled" = true)"#),
-        telemetry = exists("SecurityTelemetrySource", r#" AND ("isEnabled" = true)"#),
-        data = exists(
-            "DataStore",
-            r#" AND ("isArchived" = false AND ("kind" = ANY($2) OR ("kind" = ANY($3) AND "watchedPaths" IS NOT NULL)))"#,
-        ),
-    );
-    let data_kinds: Vec<&str> = ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS.to_vec();
-    let object_kinds: Vec<&str> = OBJECT_STORE_KINDS.to_vec();
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(project)
-        .bind(&data_kinds)
-        .bind(&object_kinds)
-        .fetch_one(pool)
+    let usage = read_product_usage(pool, project)
         .await
         .map_err(failed("the project's active products"))?;
     Ok(READ_PRODUCTS
         .into_iter()
-        .filter(|product| flag(&row, product.as_str()).unwrap_or(false))
+        .filter(|product| usage.get(product) == Some(&true))
         .collect())
 }
 

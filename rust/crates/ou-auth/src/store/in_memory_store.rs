@@ -237,7 +237,7 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         user_id: &str,
         new_email: &str,
-    ) -> Result<Option<(String, UserRecord)>, AuthError> {
+    ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
         let normalized = new_email.trim().to_ascii_lowercase();
         let mut inner = self.inner.write();
         let matches = inner
@@ -250,12 +250,15 @@ impl IdentityStore for InMemoryIdentityStore {
         let Some(user) = inner.users.get_mut(user_id) else {
             return Ok(None);
         };
-        let old_email = user.email.clone();
-        user.email = normalized;
+        let previous_email = std::mem::replace(&mut user.email, normalized);
         user.is_email_verified = true;
-        let updated = user.clone();
+        let user = user.clone();
         inner.pending_email_changes.remove(user_id);
-        Ok(Some((old_email, updated)))
+        Ok(Some(ConfirmedEmailChange {
+            previous_email,
+            language: None,
+            user,
+        }))
     }
 
     async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {

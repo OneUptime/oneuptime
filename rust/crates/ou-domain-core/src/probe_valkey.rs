@@ -570,7 +570,8 @@ pub async fn compute_probe_device_poll_capacity(
 
 /// Sanitizes `Probe.snmpTrapReceiver` for global-probe sharing (Node's
 /// `SnmpTrapReceiverUtil.toSharedReport`): strips `userCount`, `lastReceivedAt`,
-/// and all refusal items while keeping `isEnabled`, `port`, `listenError`, `engineId`, `refusals: []`.
+/// and all refusal items while keeping `isEnabled`, `port`, `listenError`, `engineId`,
+/// `closedPorts`, `refusals: []`.
 pub fn sanitize_snmp_trap_receiver(raw: Option<&Value>) -> Value {
     let Some(obj) = raw.and_then(Value::as_object) else {
         return Value::Null;
@@ -592,6 +593,9 @@ pub fn sanitize_snmp_trap_receiver(raw: Option<&Value>) -> Value {
     }
     if let Some(eid) = obj.get("engineId").filter(|v| !v.is_null()) {
         out.insert("engineId".to_string(), eid.clone());
+    }
+    if let Some(ports) = obj.get("closedPorts").filter(|v| v.is_array()) {
+        out.insert("closedPorts".to_string(), ports.clone());
     }
     out.insert("refusals".to_string(), Value::Array(Vec::new()));
     Value::Object(out)
@@ -791,11 +795,13 @@ mod tests {
             "engineId": "80001f88",
             "userCount": 4,
             "lastReceivedAt": "2026-12-18T10:00:00Z",
-            "refusals": [{"ip": "1.2.3.4"}]
+            "refusals": [{"ip": "1.2.3.4"}],
+            "closedPorts": [{"receiver": "syslog", "port": 514}]
         })));
         assert_eq!(sanitized["isEnabled"], true);
         assert_eq!(sanitized["port"], 162);
         assert_eq!(sanitized["refusals"], json!([]));
+        assert_eq!(sanitized["closedPorts"][0]["port"], 514);
         assert!(sanitized.get("userCount").is_none());
         Ok(())
     }

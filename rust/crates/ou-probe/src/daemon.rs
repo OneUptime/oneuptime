@@ -45,12 +45,14 @@ use crate::network_device::{
 };
 use crate::packet_capture::describe_packet_capture_settings;
 use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
+use crate::receivers::closed_ports::{ClosedPorts, Receiver, ReceiverPort};
 use crate::receivers::flow_address_namer::FlowAddressNamer;
-use crate::receivers::netflow::{bind_flow_port, NetFlowReceiver};
-use crate::receivers::snmp_trap::{
-    bind_trap_port, parse_v3_users_from_receiver_response, SnmpTrapReceiver,
-};
-use crate::receivers::syslog::{bind_syslog_port, SyslogReceiver};
+use crate::receivers::netflow::NetFlowReceiver;
+use crate::receivers::open_port::Transport;
+use crate::receivers::snmp_trap::SnmpTrapReceiver;
+use crate::receivers::snmp_v3::parse_v3_users_from_receiver_response;
+use crate::receivers::syslog::SyslogReceiver;
+use crate::receivers::{bind_tcp, bind_udp};
 use crate::recent_problems::{
     ProbeRecentLogLevel, ProbeRecentProblemsTracker, CHECK_IN_LOG_LINES_FIELD,
     PROBE_RECENT_PROBLEMS_FIELD,
@@ -319,7 +321,6 @@ fn next_check_of(
     }
 }
 
-const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
 /// Interval between SNMPv3 trap receiver user syncs (`SyncSnmpTrapReceiver.ts`: 30 seconds).
 const DEFAULT_SNMP_TRAP_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -353,6 +354,7 @@ pub struct ProbeDaemon {
     recent_problems: ProbeRecentProblemsTracker,
     agentless: AgentlessCoordinator,
     snmp_trap_receiver: Arc<SnmpTrapReceiver>,
+    closed_ports: ClosedPorts,
     poll_interval: Duration,
     alive_interval: Duration,
     snmp_trap_sync_interval: Duration,
@@ -407,10 +409,10 @@ impl ProbeDaemon {
             pending_work.clone(),
             server_busy.clone(),
         );
-        let snmp_trap_receiver = Arc::new(SnmpTrapReceiver::new(
-            client.clone(),
-            config.snmp_trap_rate_limit_per_minute,
-        ));
+        let snmp_trap_receiver =
+            SnmpTrapReceiver::new(client.clone(), config.snmp_trap_rate_limit_per_minute)
+                .with_engine_id(config.snmp_engine_id.clone());
+        let snmp_trap_receiver = Arc::new(snmp_trap_receiver);
         let started_at = Instant::now();
         let batcher_for_telemetry = batcher.clone();
         let self_telemetry = ProbeSelfTelemetry::new(
@@ -437,6 +439,7 @@ impl ProbeDaemon {
             recent_problems,
             agentless,
             snmp_trap_receiver,
+            closed_ports: ClosedPorts::default(),
             poll_interval: Duration::from_secs(5),
             alive_interval: Duration::from_secs(60),
             snmp_trap_sync_interval: DEFAULT_SNMP_TRAP_SYNC_INTERVAL,
@@ -1434,14 +1437,17 @@ impl ProbeDaemon {
 
     /// Syncs `/probe/snmp-trap/receiver` once and loads the returned SNMPv3 users into the
     /// shared [`SnmpTrapReceiver`]. Keeps existing users unchanged if the server cannot be reached.
+    /// A OneUptime without the route has none to give: SNMPv3 traps then wait no longer for them.
     pub async fn sync_snmp_trap_receiver_users_once(&self) -> Result<usize, ProbeClientError> {
-        let body = self
-            .agentless
-            .sync_snmp_trap_receiver_with_report(
-                Some(self.snmp_trap_receiver.v3_user_count()),
-                Some(&self.instance_id),
-            )
-            .await?;
+        let report = json!({
+            "snmpTrapReceiver": self.receivers_report(),
+            "probeInstanceId": self.instance_id,
+        });
+        let answer = self.client.sync_snmp_trap_receiver(report).await;
+        if self.config.snmp_trap_receiver_enabled && answer.as_ref().is_err_and(has_no_route) {
+            self.snmp_trap_receiver.set_v3_users(Vec::new());
+        }
+        let body = answer?;
         if self.config.snmp_trap_receiver_enabled {
             let users = parse_v3_users_from_receiver_response(&body);
             let count = users.len();
@@ -1449,6 +1455,25 @@ impl ProbeDaemon {
             return Ok(count);
         }
         Ok(0)
+    }
+
+    /// What the probe's page shows of its trap receiver, and which ports of the other receivers
+    /// are not open.
+    fn receivers_report(&self) -> Value {
+        let mut report = json!({ "isEnabled": false, "refusals": [] });
+        if self.config.snmp_trap_receiver_enabled {
+            report = Value::Object(self.snmp_trap_receiver.report());
+            report["isEnabled"] = json!(true);
+            report["port"] = json!(self.config.snmp_trap_receiver_port);
+            if let Some(listen_error) = self.closed_ports.of_traps() {
+                report["listenError"] = json!(listen_error);
+            }
+        }
+        let closed_ports = self.closed_ports.of_others();
+        if !closed_ports.is_empty() {
+            report["closedPorts"] = Value::Array(closed_ports);
+        }
+        report
     }
 
     async fn run_slow_auxiliary_tick(&self) {
@@ -1573,6 +1598,25 @@ fn record_device_poll(poll_mode: &str, outcome: &str, took: Duration) {
     ou_runtime::app_metrics::probe::NETWORK_DEVICE_POLL_COUNT.add(1.0, &attributes);
     ou_runtime::app_metrics::probe::NETWORK_DEVICE_POLL_DURATION
         .record(took.as_secs_f64() * 1000.0, &attributes);
+}
+
+/// Whether OneUptime answered that it has no such route: it is older than what the probe asked
+/// for.
+fn has_no_route(error: &ProbeClientError) -> bool {
+    matches!(error, ProbeClientError::HttpStatus { status, .. } if *status == StatusCode::NOT_FOUND)
+}
+
+/// What the log says when OneUptime did not take the trap receiver's report
+/// (`SyncSnmpTrapReceiver.ts`).
+fn trap_receiver_sync_problem(error: &ProbeClientError) -> String {
+    match error {
+        error if has_no_route(error) => "This OneUptime is older than SNMPv3 traps: the trap receiver takes v1 and v2c traps only until it is upgraded.".to_string(),
+        ProbeClientError::HttpStatus { status, stated, .. } => {
+            let stated = if stated.is_empty() { String::new() } else { format!(" - {stated}") };
+            format!("OneUptime did not take the SNMP trap receiver's report: HTTP {}{stated}. It keeps the SNMPv3 users it has and asks again in thirty seconds.", status.as_u16())
+        }
+        error => format!("Could not report the SNMP trap receiver to OneUptime, so its SNMPv3 users were not refreshed: {error}. It keeps the users it has and asks again in thirty seconds."),
+    }
 }
 
 #[cfg(test)]
@@ -2386,8 +2430,9 @@ mod tests {
         assert_eq!(first["monitorId"]["value"], json!("mon-syn-1"));
         assert_eq!(first["isOnline"], json!(false));
         assert_eq!(logs.count("probe incoming-request ingress listening"), 1);
-        assert_eq!(logs.count("SNMP trap receiver could not bind UDP port"), 0);
-        assert_eq!(logs.count(SYSLOG_BIND_FAILED), 0);
+        for could_not in ["could not bind UDP port", "could not listen on TCP port"] {
+            assert_eq!(logs.count(could_not), 0);
+        }
         Ok(())
     }
 
@@ -2781,32 +2826,110 @@ mod tests {
             .ok_or("no port number is free over both UDP and TCP")
     }
 
-    #[tokio::test]
-    async fn passive_receivers_warn_about_ports_they_cannot_bind() -> TestResult {
-        let (udp, _tcp) = hold_udp_and_tcp_port()?;
+    /// Issue #17349: a port that did not open at the start stayed closed, and no page said so.
+    #[tokio::test(start_paused = true)]
+    async fn a_port_that_does_not_open_is_reported_and_tried_again() -> TestResult {
+        let (udp, tcp) = hold_udp_and_tcp_port()?;
         let port = udp.local_addr()?.port();
         let mut cfg = daemon_config("http://127.0.0.1:1", &[])?;
+        cfg.config_env_prefix = Some("GLOBAL_PROBE_1".to_string());
         cfg.snmp_trap_receiver_enabled = true;
-        cfg.syslog_receiver_enabled = true;
-        cfg.netflow_receiver_enabled = true;
         cfg.snmp_trap_receiver_port = port;
+        cfg.syslog_receiver_enabled = true;
         cfg.syslog_receiver_port = port;
+        cfg.netflow_receiver_enabled = true;
         cfg.netflow_receiver_port = port;
         cfg.ipfix_receiver_port = 0;
-        cfg.sflow_receiver_port = 0;
+        cfg.sflow_receiver_port = port;
         let daemon = ProbeDaemon::new(cfg)?;
         let (logs, _guard) = capture_logs();
         let mut tasks = JoinSet::new();
+        let shutdown = ShutdownController::new();
         daemon
-            .spawn_passive_receivers(&mut tasks, &ShutdownController::new().subscribe())
+            .spawn_passive_receivers(&mut tasks, &shutdown.subscribe())
             .await;
-        assert!(tasks.is_empty());
-        assert_eq!(logs.count("SNMP trap receiver could not bind UDP port"), 1);
-        // The syslog warning names both halves that failed.
-        assert_eq!(logs.count(SYSLOG_BIND_FAILED), 1);
-        assert_eq!(logs.count("udp_err=Some("), 1);
-        assert_eq!(logs.count("tcp_err=Some("), 1);
-        assert_eq!(logs.count("NetFlow collector could not bind UDP port"), 1);
+
+        let report = daemon.receivers_report();
+        assert_eq!(report["listenError"], json!("EADDRINUSE"));
+        let closed = |receiver: &str, protocol: &str| {
+            json!({
+                "receiver": receiver, "protocol": protocol, "port": port,
+                "listenError": "EADDRINUSE",
+            })
+        };
+        assert_eq!(
+            report["closedPorts"],
+            json!([
+                closed("syslog", "udp"),
+                closed("syslog", "tcp"),
+                closed("flows", "udp"),
+            ])
+        );
+        // Tried again meanwhile, and said once.
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        for said in [
+            format!("SNMP trap receiver could not bind UDP port {port} (EADDRINUSE)."),
+            format!("Syslog receiver could not bind UDP port {port} (EADDRINUSE)."),
+            format!("Syslog receiver could not listen on TCP port {port} (EADDRINUSE)."),
+            format!("Flow collector could not bind UDP port {port} (EADDRINUSE)."),
+            "Fix: set GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT in config.env to a free port above 1024, or GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false to turn this receiver off, then run npm start.".to_string(),
+            "Fix: set GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT or GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT in config.env to a free port above 1024, or to 0 to close it,".to_string(),
+        ] {
+            assert_eq!(logs.count(&said), 1, "{said}");
+        }
+
+        // The other program ends: one of the three takes the UDP port, and syslog the TCP one.
+        drop((udp, tcp));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(logs.count(&format!("listens on Udp port {port}")), 1);
+        assert_eq!(logs.count(&format!("listens on Tcp port {port}")), 1);
+        let report = daemon.receivers_report();
+        let closed = report["closedPorts"].as_array().map_or(0, Vec::len);
+        let traps = usize::from(report["listenError"] == json!("EADDRINUSE"));
+        assert_eq!(closed + traps, 2, "{report}");
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        while tasks.join_next().await.is_some() {}
+        Ok(())
+    }
+
+    /// Issue #17349: a probe whose trap receiver is off says so, and which ports of the others
+    /// are not open.
+    #[tokio::test]
+    async fn a_probe_without_a_trap_receiver_reports_its_other_ports() -> TestResult {
+        let (udp, _tcp) = hold_udp_and_tcp_port()?;
+        let port = udp.local_addr()?.port();
+        let reports: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sent = Arc::clone(&reports);
+        let app = Router::new()
+            .route("/probe-ingest/alive", post(|| async { Json(json!({})) }))
+            .route(
+                "/probe-ingest/probe/snmp-trap/receiver",
+                post(move |Json(body): Json<Value>| {
+                    sent.lock().push(body["snmpTrapReceiver"].clone());
+                    async { Json(json!({ "users": [] })) }
+                }),
+            );
+        let url = format!("http://{}", serve(app).await?);
+        let mut cfg = daemon_config(&url, &[])?;
+        cfg.syslog_receiver_enabled = true;
+        cfg.syslog_receiver_port = port;
+        cfg.netflow_receiver_enabled = false;
+        let exec = executor_asking(&cfg, Vec::new());
+        let daemon = ProbeDaemon::new(cfg)?.with_executor(exec);
+        assert_eq!(
+            daemon.receivers_report(),
+            json!({ "isEnabled": false, "refusals": [] })
+        );
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let gate = runtime.gate().clone();
+        let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+        wait_until(&|| !reports.lock().is_empty()).await?;
+        shutdown.trigger(&gate);
+        joined(run).await??;
+        let report = reports.lock().first().cloned().unwrap_or_default();
+        assert_eq!(report["isEnabled"], json!(false));
+        assert_eq!(report["port"], Value::Null);
+        assert_eq!(report["closedPorts"].as_array().map(Vec::len), Some(2));
         Ok(())
     }
 
@@ -4097,7 +4220,13 @@ mod tests {
                 post(move |Json(body): Json<Value>| {
                     let sync_c = Arc::clone(&sync_c);
                     async move {
-                        assert_eq!(body["snmpTrapReceiver"]["isEnabled"], json!(true));
+                        let report = &body["snmpTrapReceiver"];
+                        assert_eq!(report["isEnabled"], json!(true));
+                        assert_eq!(report["port"], json!(10_162));
+                        assert_eq!(report["engineId"], json!("80001F8801020304"));
+                        assert_eq!(report["userCount"], json!(0));
+                        assert_eq!(report["listenError"], Value::Null);
+                        assert!(body["probeInstanceId"].is_string());
                         sync_c.fetch_add(1, Ordering::SeqCst);
                         Json(json!({
                             "probeId": "probe-sync-v3",
@@ -4135,7 +4264,8 @@ mod tests {
             &[
                 ("PROBE_ID", "probe-sync-v3"),
                 ("PROBE_SNMP_TRAP_RECEIVER_ENABLED", "true"),
-                ("PROBE_SNMP_TRAP_RECEIVER_PORT", "0"),
+                ("PROBE_SNMP_TRAP_RECEIVER_PORT", "10162"),
+                ("PROBE_SNMP_ENGINE_ID", "80001F8801020304"),
             ],
         )?;
         let daemon = ProbeDaemon::new(cfg)?;
@@ -4189,6 +4319,64 @@ mod tests {
         assert_eq!(got[0]["securityName"], json!("synced-v3-user"));
         assert_eq!(got[0]["securityLevel"], json!("authPriv"));
         assert_eq!(got[0]["signedBy"], json!({ "projectIds": ["proj-synced"] }));
+        Ok(())
+    }
+
+    /// Issue #17352: why OneUptime did not take the trap receiver's report is said once, each time
+    /// it changes. The receiver keeps its SNMPv3 users then, but a OneUptime without the route
+    /// has none to give.
+    #[tokio::test]
+    async fn a_receivers_report_that_is_not_taken_is_said_once() -> TestResult {
+        let taken = || {
+            let user = json!({ "username": "switch", "securityLevel": "noAuthNoPriv" });
+            (StatusCode::OK, json!({ "users": [user] }))
+        };
+        let refused = || {
+            let message = json!({ "message": "The database is down" });
+            (StatusCode::INTERNAL_SERVER_ERROR, message)
+        };
+        let answer = Arc::new(Mutex::new(taken()));
+        let answer_now = Arc::clone(&answer);
+        let app = Router::new().route(
+            "/probe-ingest/probe/snmp-trap/receiver",
+            post(move || {
+                let (status, body) = answer_now.lock().clone();
+                async move { (status, Json(body)) }
+            }),
+        );
+        let url = format!("http://{}", serve(app).await?);
+        let mut daemon = ProbeDaemon::new(daemon_config(
+            &url,
+            &[("PROBE_SNMP_TRAP_RECEIVER_ENABLED", "true")],
+        )?)?;
+        daemon.snmp_trap_sync_interval = Duration::from_millis(5);
+        let (logs, _guard) = capture_logs();
+        let shutdown = ShutdownController::new();
+        let (syncing, stop) = (daemon.clone(), shutdown.subscribe());
+        let sync = tokio::spawn(async move { syncing.keep_snmp_trap_receiver_in_sync(stop).await });
+
+        let users = || daemon.snmp_trap_receiver.v3_user_count();
+        let not_taken = "OneUptime did not take the SNMP trap receiver's report: HTTP 500 - The database is down. It keeps the SNMPv3 users it has and asks again in thirty seconds.";
+        let too_old = "This OneUptime is older than SNMPv3 traps: the trap receiver takes v1 and v2c traps only until it is upgraded.";
+        wait_until(&|| users() == 1).await?;
+        for times in 1..3 {
+            *answer.lock() = refused();
+            wait_until(&|| logs.count(not_taken) == times).await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!((logs.count(not_taken), users()), (times, 1));
+            *answer.lock() = (StatusCode::NOT_FOUND, json!({}));
+            wait_until(&|| users() == 0).await?;
+            *answer.lock() = taken();
+            wait_until(&|| users() == 1).await?;
+            assert_eq!(logs.count(too_old), times);
+        }
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(sync).await?;
+
+        assert_eq!(
+            trap_receiver_sync_problem(&ProbeClientError::Transport("refused".to_string())),
+            "Could not report the SNMP trap receiver to OneUptime, so its SNMPv3 users were not refreshed: control-plane transport error: refused. It keeps the users it has and asks again in thirty seconds."
+        );
         Ok(())
     }
 

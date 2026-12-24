@@ -984,7 +984,7 @@ Con la rete host, che usa ogni configurazione della pagina [Sonde personalizzate
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
-Fuori da Docker, una porta sotto la 1024 richiede privilegi elevati: esegui la sonda con questi privilegi, oppure imposta `PROBE_SNMP_TRAP_RECEIVER_PORT` su una porta sopra la 1024 e invia lì i trap dei tuoi dispositivi. Un bind fallito viene registrato nei log e non influisce mai sul polling.
+Fuori da Docker, una porta sotto la 1024 richiede privilegi elevati: esegui la sonda con questi privilegi, oppure imposta `PROBE_SNMP_TRAP_RECEIVER_PORT` su una porta sopra la 1024 e invia lì i trap dei tuoi dispositivi. Un bind fallito viene registrato nei log e non influisce mai sul polling. La pagina della sonda indica la porta che non riesce ad aprire, e la sonda riprova ogni 30 secondi.
 
 `probe-1`, la sonda che un OneUptime self-hosted esegue con Docker Compose, usa la rete del server stesso e non ha il privilegio per la porta 162. Imposta `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, esegui `npm start` e invia i trap dei tuoi dispositivi alla porta 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` disattiva il suo ricevitore di trap.
 
@@ -1300,7 +1300,7 @@ Quando i dispositivi ci sono tutti ma i monitor no: dispositivi e monitor sono l
 :::details I trap non arrivano
 - Pubblica e consenti UDP 162 fino alla sonda, o la porta indicata in `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Controlla che l'hostname del dispositivo, o uno dei suoi **Altri indirizzi**, sia l'indirizzo da cui invia i trap: è così che i trap vengono abbinati ai dispositivi.
-- Controlla nei log della sonda gli errori di bind: la porta già in uso, o nessun privilegio per una porta sotto la 1024.
+- Controlla nella pagina della sonda e nei suoi log gli errori di bind: la porta già in uso, o nessun privilegio per una porta sotto la 1024.
 :::
 
 :::details I trap SNMPv3 vengono rifiutati

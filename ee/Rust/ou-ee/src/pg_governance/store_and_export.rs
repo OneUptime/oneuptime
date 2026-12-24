@@ -535,7 +535,7 @@ pub fn build_audit_export_failure_email(
 }
 
 impl PgGovernanceStore {
-    /// Creates a new governance store over PostgreSQL, ClickHouse, and optional Valkey cache.
+    /// Creates a new governance store over PostgreSQL, ClickHouse and the server's cache.
     pub fn new(
         pool: PgPool,
         clickhouse: ClickHouseClient,
@@ -1660,9 +1660,14 @@ impl PgGovernanceStore {
         })
     }
 
+    /// The server's cache: a Valkey, or its own process's.
+    pub fn cache(&self) -> Option<&dyn CacheBackend> {
+        self.cache.as_deref()
+    }
+
     /// The instance's Valkey, when its cache is one.
     pub fn valkey(&self) -> Option<&ValkeyCacheBackend> {
-        self.cache.as_deref().and_then(|cache| cache.as_valkey())
+        self.cache().and_then(CacheBackend::as_valkey)
     }
 
     /// The ClickHouse cluster OneUptime's tables are spread over

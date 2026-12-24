@@ -595,6 +595,8 @@ async fn what_a_sign_up_sent_is_what_is_sent_again() -> TestResult {
             "invited@example.com"
         ))
     );
+    // Each of the three that somebody has an account says when and from where it was asked for.
+    assert_eq!(app.mailer.origins().len(), 3);
     Ok(())
 }
 

@@ -49,7 +49,7 @@ pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, SecondsFormat, Utc};
 pub(super) use ou_auth::account_links::{hash_link_token, RESET_PASSWORD_LINK_EXPIRY_DAYS};
 pub(super) use ou_auth::account_mail::{
-    AccountMail, AccountMailError, AccountMailKind, PRODUCT_NAME,
+    AccountMail, AccountMailError, AccountMailKind, AccountSecurityEvent, PRODUCT_NAME,
 };
 pub(super) use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
@@ -72,9 +72,6 @@ pub(super) use ou_notifications::custom_channel::{
     webhook_ssrf_policy_from_process_env, CustomChannelConfig, CustomChannelPerson,
     CustomChannelReference, CustomChannelTestInput, MqttChannelConfig,
     DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
-};
-pub(super) use ou_notifications::email_senders::{
-    send_account_security_email, AccountSecurityEmail,
 };
 pub(super) use ou_notifications::email_service::{MailService, ProviderMailTransports};
 pub(super) use ou_notifications::email_settings::{

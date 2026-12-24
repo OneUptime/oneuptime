@@ -7,11 +7,14 @@ pub mod datastores;
 pub mod escape;
 pub mod js;
 pub mod js_json;
+pub mod json5;
 pub mod limits;
+pub mod oldest_key_map;
 mod password_file;
 pub mod settings_list;
 pub mod settings_read;
 pub mod setup;
+mod text_room;
 
 pub use connection_shares::ConnectionShares;
 pub use datastores::{
@@ -28,6 +31,7 @@ pub use setup::{
     is_shipped_secret_value, ClickhouseCapacitySettings, EncryptionSettings, FirstAdminSettings,
     GlobalLlmProviderSettings, GlobalRunnerSettings, InstallKind, MessagingSettings, SetupConfig,
 };
+pub use text_room::{TextRoom, TextTooLong};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

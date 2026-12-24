@@ -1575,6 +1575,60 @@ async fn a_run_says_when_it_suspends_as_node_does() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_run_stops_at_the_step_whose_values_it_has_no_room_for() -> TestResult {
+    let text = "x".repeat(400 * 1024);
+    let step = |id: &str| node(id, "transform-data", json!({ "input": text }));
+    let (mut engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            step("a"),
+            step("b"),
+            step("c"),
+            step("d"),
+        ],
+        vec![
+            edge("t", "out", "a"),
+            edge("a", "success", "b"),
+            edge("b", "success", "c"),
+            edge("c", "success", "d"),
+        ],
+    )]);
+    let ran = |log: &WorkflowLogRecord| {
+        let steps = log.step_trace.iter();
+        let steps = steps.map(|step| (step.node_id.clone(), step.status.clone()));
+        steps.collect::<Vec<_>>()
+    };
+    let step = |id: &str, status: &str| (id.to_string(), status.to_string());
+
+    let log = engine.execute(request("wf")).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Success);
+    assert_eq!(
+        ran(&log),
+        ["t", "a", "b", "c", "d"].map(|id| step(id, "Success"))
+    );
+
+    engine.config.max_values_mb = 1;
+    let log = engine.execute(request("wf")).await?;
+    let too_much = "What the steps of this run returned and logged takes more than 1 MB of memory. Let them return less, such as fewer records at a time.";
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    let expected = [
+        step("t", "Success"),
+        step("a", "Success"),
+        step("b", "Success"),
+        step("c", "Error"),
+    ];
+    assert_eq!(ran(&log), expected);
+    let said = log
+        .step_trace
+        .last()
+        .and_then(|step| step.error_message.as_deref());
+    assert!(said.is_some_and(|said| said.contains(too_much)), "{said:?}");
+    assert!(log.logs.contains(too_much), "{}", log.logs);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_runs_log_and_resume_state_are_held_to_the_limits_the_settings_give() -> TestResult {
     let env = ou_config::EnvSource::from_pairs([
         ("WORKFLOW_MAX_LOG_CHARS", "1024"),

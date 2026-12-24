@@ -39,7 +39,7 @@ pub const NODE_KEY_REQUIRED_MESSAGE: &str = "Node key is required.";
 pub const NODE_ALREADY_HIDDEN_MESSAGE: &str = "This node is already hidden from the map.";
 
 /// Root, skipping hooks: the reads a hook makes of what is already saved.
-fn root_no_hooks() -> InteractionProps {
+pub(crate) fn root_no_hooks() -> InteractionProps {
     let mut props = InteractionProps::root();
     props.ignore_hooks = true;
     props
@@ -51,7 +51,7 @@ fn text<'a>(row: &'a PgRow, key: &str) -> Option<&'a str> {
 }
 
 /// `ObjectID.isValidUUID`: the 8-4-4-4-12 hex form, in either case.
-fn is_valid_uuid(text: &str) -> bool {
+pub(crate) fn is_valid_uuid(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 36
         && bytes.iter().enumerate().all(|(at, byte)| match at {
@@ -932,7 +932,7 @@ const MAX_SCANS_REARMED_PER_RULE_WRITE: i64 = 100;
 /// `DISCOVERY_SCAN_IMPORTABLE_STATUSES`: a scan that is still sweeping counts.
 const DISCOVERY_SCAN_IMPORTABLE_STATUSES: &[&str] = &["Completed", "In Progress"];
 
-const MONITOR_TEMPLATE_KEYS: &[&str] = &["monitorTemplateId", "monitorTemplate"];
+pub(crate) const MONITOR_TEMPLATE_KEYS: &[&str] = &["monitorTemplateId", "monitorTemplate"];
 
 /// `readDiscoveryImportPollingInterval`: one of the intervals the import offers, or nothing
 /// (the devices' default). Refused, never rounded.

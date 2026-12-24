@@ -16,9 +16,10 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_notifications::video_calls::{
-    create_meeting_for_ephemeral_settings, create_meeting_for_saved_connection,
-    EphemeralVideoCallConnection, UnifiedVideoCallTokenStore, VideoCallMeetingRequest,
-    VideoCallProviderEndpoints,
+    check_connection_settings, check_settings_after_sign_in, create_meeting_for_ephemeral_settings,
+    create_meeting_for_saved_connection, merge_connection_secrets, provider_title,
+    read_connection_settings, EphemeralVideoCallConnection, UnifiedVideoCallTokenStore,
+    VideoCallMeetingRequest, VideoCallProviderEndpoints,
 };
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -62,66 +63,22 @@ fn provider_endpoints_from_oauth(
     endpoints
 }
 
-fn parse_json_object_field(val: Option<&Value>, label: &str) -> Result<Map<String, Value>, String> {
-    match val {
-        None | Some(Value::Null) => Ok(Map::new()),
-        Some(Value::Object(map)) => Ok(map.clone()),
-        Some(Value::String(raw)) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Ok(Map::new());
-            }
-            serde_json::from_str::<Value>(trimmed)
-                .ok()
-                .and_then(|v| v.as_object().cloned())
-                .ok_or_else(|| format!("{label} must be a JSON object."))
-        }
-        Some(_) => Err(format!("{label} must be a JSON object.")),
-    }
-}
+/// The settings of a connection, and its credentials.
+type Settings = (Map<String, Value>, Map<String, Value>);
 
-/// Merges provided secret edits over stored secrets by Node's rule
-/// (`VideoCallConnectionSettingsUtil.mergeSecrets`):
-/// - non-empty string replaces the stored secret
-/// - empty string `""` keeps the stored secret
-/// - `null` removes the stored secret
-fn merge_video_call_secrets(
-    stored: &Map<String, Value>,
-    provided: &Map<String, Value>,
-) -> Map<String, Value> {
-    let mut merged = stored.clone();
-    for (key, value) in provided {
-        match value {
-            Value::Null => {
-                merged.remove(key);
-            }
-            Value::String(s) if s.trim().is_empty() => {}
-            other => {
-                merged.insert(key.clone(), other.clone());
-            }
-        }
-    }
-    merged
-}
-
-fn normalize_video_call_provider(raw: &str) -> Option<&'static str> {
-    match raw.trim() {
-        "Zoom" => Some("Zoom"),
-        "GoogleMeet" => Some("GoogleMeet"),
-        "MicrosoftTeams" => Some("MicrosoftTeams"),
-        "CustomLink" => Some("CustomLink"),
-        _ => None,
-    }
-}
-
-fn provider_display_name(provider: &str) -> &str {
-    match provider {
-        "Zoom" => "Zoom",
-        "GoogleMeet" => "Google Meet",
-        "MicrosoftTeams" => "Microsoft Teams",
-        "CustomLink" => "Meeting link",
-        other => other,
-    }
+/// Settings as a form sends them, credentials over the stored ones, held to what a save holds
+/// them to.
+fn checked_settings(
+    provider: &str,
+    config: Option<&Value>,
+    secrets: Option<&Value>,
+    stored_secrets: &Map<String, Value>,
+) -> Result<Settings, String> {
+    let config = read_connection_settings(config, "Configuration")?;
+    let sent = read_connection_settings(secrets, "Credentials")?;
+    let secrets = merge_connection_secrets(provider, stored_secrets, &sent)?;
+    let config = check_connection_settings(provider, config, &secrets)?;
+    Ok((config, secrets))
 }
 
 // ---------- VideoCallConnectionAPI (/test & /zoom-transcript-reconnect) ----------
@@ -229,31 +186,20 @@ pub(in super::super) async fn video_call_connection_test(
                     "A connection made by signing in is tested with its own sign-in. Send only its configuration.",
                 );
             }
-            let stored_config_val: Option<Value> = row.try_get("config").ok().flatten();
-            let stored_config =
-                match parse_json_object_field(stored_config_val.as_ref(), "Configuration") {
-                    Ok(m) => m,
-                    Err(e) => return json_error_response(StatusCode::BAD_REQUEST, e),
-                };
-            let config = if has_config_overlay {
-                match parse_json_object_field(payload.get("config"), "Configuration") {
-                    Ok(m) => m,
-                    Err(e) => return json_error_response(StatusCode::BAD_REQUEST, e),
-                }
+            let stored_config: Option<Value> = row.try_get("config").ok().flatten();
+            let config = payload.get("config").or(stored_config.as_ref());
+            let checked = if is_oauth {
+                read_connection_settings(config, "Configuration")
+                    .and_then(|config| check_settings_after_sign_in(&provider, config))
+                    .map(|config| (config, Map::new()))
             } else {
-                stored_config
+                let stored: Option<String> = row.try_get("secrets").ok().flatten();
+                let stored = token_store.decrypt_secrets_json(stored.as_deref());
+                checked_settings(&provider, config, payload.get("secrets"), &stored)
             };
-            let secrets = if is_oauth {
-                Map::new()
-            } else {
-                let stored_raw: Option<String> = row.try_get("secrets").ok().flatten();
-                let stored_secrets = token_store.decrypt_secrets_json(stored_raw.as_deref());
-                let provided_secrets =
-                    match parse_json_object_field(payload.get("secrets"), "Credentials") {
-                        Ok(m) => m,
-                        Err(e) => return json_error_response(StatusCode::BAD_REQUEST, e),
-                    };
-                merge_video_call_secrets(&stored_secrets, &provided_secrets)
+            let (config, secrets) = match checked {
+                Ok(checked) => checked,
+                Err(problem) => return json_error_response(StatusCode::BAD_REQUEST, problem),
             };
             let ephemeral = EphemeralVideoCallConnection {
                 provider,
@@ -278,23 +224,19 @@ pub(in super::super) async fn video_call_connection_test(
         }
     } else {
         // Unsaved create form test: `{ provider, config, secrets }`
-        let Some(provider) = payload
+        let provider = payload
             .get("provider")
             .and_then(Value::as_str)
-            .and_then(normalize_video_call_provider)
-        else {
-            return json_error_response(
-                StatusCode::BAD_REQUEST,
-                "A valid video call provider or connectionId is required.",
-            );
-        };
-        let config = match parse_json_object_field(payload.get("config"), "Configuration") {
-            Ok(m) => m,
-            Err(e) => return json_error_response(StatusCode::BAD_REQUEST, e),
-        };
-        let secrets = match parse_json_object_field(payload.get("secrets"), "Credentials") {
-            Ok(m) => m,
-            Err(e) => return json_error_response(StatusCode::BAD_REQUEST, e),
+            .unwrap_or("");
+        let checked = checked_settings(
+            provider,
+            payload.get("config"),
+            payload.get("secrets"),
+            &Map::new(),
+        );
+        let (config, secrets) = match checked {
+            Ok(checked) => checked,
+            Err(problem) => return json_error_response(StatusCode::BAD_REQUEST, problem),
         };
         let ephemeral = EphemeralVideoCallConnection {
             provider: provider.to_owned(),
@@ -313,7 +255,7 @@ pub(in super::super) async fn video_call_connection_test(
             "ok": true,
             "provider": meeting.provider,
             "joinUrl": meeting.join_url,
-            "message": format!("{} connection is working.", provider_display_name(&meeting.provider)),
+            "message": format!("{} connection is working.", provider_title(&meeting.provider)),
         }))
         .into_response(),
         Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),

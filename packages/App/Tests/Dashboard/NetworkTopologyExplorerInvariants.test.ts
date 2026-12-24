@@ -858,7 +858,7 @@ describe("the explorer's search reaches every level of the hierarchy", () => {
         '.route("/network-site/search", post(network_site_search))',
       );
       expect(routeStart).toBeGreaterThan(-1);
-      expect(SEARCH_ROUTE).toContain("list_network_sites(&project_id)");
+      expect(SEARCH_ROUTE).toContain("read_sites(reads, named_so).await?");
     });
 
     /*
@@ -866,19 +866,23 @@ describe("the explorer's search reaches every level of the hierarchy", () => {
      * project: this early return means the query never runs.
      */
     test("an empty text short-circuits before the query", () => {
-      const emptyReturn: number = SEARCH_ROUTE.indexOf("if q.is_empty()");
+      const emptyReturn: number = SEARCH_ROUTE.indexOf(
+        "!words.is_empty()) else {",
+      );
       expect(emptyReturn).toBeGreaterThan(-1);
       expect(emptyReturn).toBeLessThan(
-        SEARCH_ROUTE.indexOf("list_network_sites(&project_id)"),
+        SEARCH_ROUTE.indexOf("search(&reads, words).await?"),
       );
     });
 
-    // Still scoped to the caller's project.
-    test("stays project- and auth-scoped", () => {
+    // Still scoped to the caller's project, and to what they may read.
+    test("stays project- and permission-scoped", () => {
       expect(SEARCH_ROUTE).toContain(
         "auth_project_request(&state, &headers, qp, &body, false).await?",
       );
-      expect(SEARCH_ROUTE).toContain("list_network_sites(&project_id)");
+      expect(SEARCH_ROUTE).toContain(
+        "ProjectReads::of_caller(&state, pool, &project_id, &props).await?",
+      );
     });
   });
 });

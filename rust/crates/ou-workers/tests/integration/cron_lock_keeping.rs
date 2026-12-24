@@ -139,13 +139,18 @@ async fn a_store_that_cannot_be_reached_while_keeping_is_tried_again() -> TestRe
     let guard = take(&store, "Job:Flaky", &deadline).await?;
 
     store.set_unavailable(true);
-    tokio::time::sleep(Duration::from_secs(16)).await;
+    tokio::time::sleep(Duration::from_millis(15_500)).await;
     assert_eq!(store.renewals_for("Job:Flaky"), 0);
     assert!(!deadline.has_passed(), "nobody else can take it either");
 
+    // A moment later, and from then on as ever.
     store.set_unavailable(false);
-    tokio::time::sleep(Duration::from_secs(15)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(store.renewals_for("Job:Flaky"), 1);
+    tokio::time::sleep(Duration::from_secs(14)).await;
+    assert_eq!(store.renewals_for("Job:Flaky"), 1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(store.renewals_for("Job:Flaky"), 2);
 
     // Giving it back while the store is away: it lapses on its own instead.
     store.set_unavailable(true);
@@ -155,9 +160,85 @@ async fn a_store_that_cannot_be_reached_while_keeping_is_tried_again() -> TestRe
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(
         store.renewals_for("Job:Flaky"),
-        1,
+        2,
         "not kept once given back"
     );
+    Ok(())
+}
+
+/// A store whose database never answers the first `in_vain` of what it is asked.
+#[derive(Debug)]
+struct NoAnswerAtFirst {
+    in_vain: AtomicU32,
+    asked: AtomicU32,
+}
+
+impl NoAnswerAtFirst {
+    fn new(in_vain: u32) -> Arc<Self> {
+        Arc::new(Self {
+            in_vain: AtomicU32::new(in_vain),
+            asked: AtomicU32::new(0),
+        })
+    }
+
+    async fn answer(&self) -> Result<bool, CronLeaseError> {
+        if self.asked.fetch_add(1, Ordering::SeqCst) < self.in_vain.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        Ok(true)
+    }
+
+    /// The next `times` it is asked, there is no answer.
+    fn falls_silent(&self, times: u32) {
+        let until = self.asked.load(Ordering::SeqCst) + times;
+        self.in_vain.store(until, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl CronLeaseStore for NoAnswerAtFirst {
+    async fn try_acquire(&self, _: &str, _: &str, _: Duration) -> Result<bool, CronLeaseError> {
+        self.answer().await
+    }
+
+    async fn renew(&self, _: &str, _: &str, _: Duration) -> Result<bool, CronLeaseError> {
+        self.answer().await
+    }
+
+    async fn release(&self, _: &str, _: &str) -> Result<bool, CronLeaseError> {
+        self.answer().await
+    }
+}
+
+/// What the lease's database never answers holds no run up (#17633): the lock is asked for a
+/// second time, a renewal is given up and tried again before the lease lapses, and giving the
+/// lock back ends.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_never_answers_holds_no_run_up() -> TestResult {
+    let store = NoAnswerAtFirst::new(1);
+    let deadline = JobDeadline::none();
+    let take = |store: &Arc<NoAnswerAtFirst>| {
+        let store: Arc<dyn CronLeaseStore> = Arc::clone(store) as _;
+        take_cron_lock(store, "Job:Silent", "run-1", deadline.clone(), CONFIG)
+    };
+    let CronLockTakeResult::Taken(guard) = take(&store).await else {
+        return Err("the lock was not taken over another connection".into());
+    };
+    assert_eq!(store.asked.load(Ordering::SeqCst), 2);
+
+    // Asked at 15 seconds, given up at 25, and asked again at 26.
+    store.falls_silent(1);
+    tokio::time::sleep(Duration::from_secs(27)).await;
+    assert_eq!(store.asked.load(Ordering::SeqCst), 4);
+    assert!(!deadline.has_passed());
+
+    store.falls_silent(1);
+    let giving_back = tokio::time::timeout(Duration::from_secs(11), guard.release());
+    giving_back.await?;
+
+    let never = NoAnswerAtFirst::new(u32::MAX);
+    let taking = tokio::time::timeout(Duration::from_secs(21), take(&never));
+    assert!(matches!(taking.await?, CronLockTakeResult::Unavailable));
     Ok(())
 }
 

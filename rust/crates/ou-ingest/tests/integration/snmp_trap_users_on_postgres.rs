@@ -7,7 +7,10 @@ use super::probe_work_claims_on_postgres::{
 };
 use axum::http::StatusCode;
 use axum::Router;
+use fred::prelude::Client as ValkeyClient;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_ingest::probe_heartbeat::ProbeHeartbeatStores;
+use ou_ingest::probe_ingest::{self, ProbeIngestState};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::error::Error;
@@ -15,7 +18,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use uuid::Uuid;
 
-type Fallible<T> = Result<T, Box<dyn Error + Send + Sync>>;
+pub(super) type Fallible<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 /// A user as the probe of Node 18.8.0 takes it, or none when it leaves the entry out
 /// (`SnmpTrapReceiverUtil.sanitizeUser` of `Common/Types/Probe/SnmpTrapReceiver.ts`).
@@ -62,13 +65,14 @@ fn as_the_node_probe_reads_it(entry: &Value) -> Option<Value> {
 }
 
 /// A project with a probe, and rows saved in it as the API saves them.
-struct Fleet {
-    pool: PgPool,
-    router: Router,
+pub(super) struct Fleet {
+    pub(super) pool: PgPool,
+    state: ProbeIngestState,
+    pub(super) router: Router,
     service: PgService,
-    project_id: Uuid,
-    probe_id: Uuid,
-    probe_key: String,
+    pub(super) project_id: Uuid,
+    pub(super) probe_id: Uuid,
+    pub(super) probe_key: String,
 }
 
 impl Fleet {
@@ -93,8 +97,22 @@ impl Fleet {
         Ok(saved.record["_id"].as_str().ok_or("_id")?.to_string())
     }
 
+    /// The same with a server that has a Valkey.
+    pub(super) fn with_valkey(self, valkey: ValkeyClient) -> Self {
+        let stores = ProbeHeartbeatStores {
+            valkey: Some(valkey),
+            ..ProbeHeartbeatStores::default()
+        };
+        let state = self.state.with_heartbeat_stores(stores);
+        Self {
+            router: probe_ingest::router(state.clone()),
+            state,
+            ..self
+        }
+    }
+
     /// A device of the probe, with the columns given beside its address.
-    async fn device(&self, hostname: &str, columns: Value) -> Fallible<String> {
+    pub(super) async fn device(&self, hostname: &str, columns: Value) -> Fallible<String> {
         let mut row = json!({
             "name": hostname,
             "hostname": hostname,
@@ -136,8 +154,8 @@ impl Fleet {
     }
 }
 
-async fn fleet() -> Fallible<Option<(ou_testkit::TestPgDatabase, Fleet)>> {
-    let Some((db, pool, _state, _jobs, router)) = setup_pg().await? else {
+pub(super) async fn fleet() -> Fallible<Option<(ou_testkit::TestPgDatabase, Fleet)>> {
+    let Some((db, pool, state, _jobs, router)) = setup_pg().await? else {
         return Ok(None);
     };
     let project_id = insert_project(&pool).await?;
@@ -152,6 +170,7 @@ async fn fleet() -> Fallible<Option<(ou_testkit::TestPgDatabase, Fleet)>> {
     );
     let fleet = Fleet {
         pool,
+        state,
         router,
         service,
         project_id,

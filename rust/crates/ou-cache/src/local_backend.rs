@@ -7,6 +7,8 @@ use fred::prelude::*;
 use moka::future::Cache;
 use moka::notification::RemovalCause;
 use moka::ops::compute::{CompResult, Op};
+use moka::policy::EvictionPolicy;
+use moka::{Entry, Expiry};
 use ou_runtime::app_metrics::cache::{
     count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
 };
@@ -23,10 +25,60 @@ use uuid::Uuid;
 // Single-Node Default: In-Process `moka` + Tokio Broadcast (Zero Valkey)
 // ============================================================================
 
+/// The most bytes the keys and values of one store hold together.
+const MOST_BYTES: u64 = 256 * 1024 * 1024;
+
+/// How often a server that forgets early says so at most.
+const TOLD_EVERY: Duration = Duration::from_secs(60 * 60);
+
 #[derive(Debug, Clone)]
 pub(crate) struct TimedEntry {
     pub(crate) value: String,
     pub(crate) expires_at: Instant,
+}
+
+impl TimedEntry {
+    fn kept_for(ttl: Duration, value: String) -> Self {
+        Self {
+            value,
+            expires_at: Instant::now() + ttl,
+        }
+    }
+
+    /// The whole number it counts.
+    fn count(&self) -> Result<i64, CacheError> {
+        self.value.trim().parse().map_err(|_| not_an_integer())
+    }
+}
+
+/// An entry leaves when its time is over, also where nobody asks for it again: `moka` never
+/// answers with one that has expired, and clears it away by itself.
+struct ByItsOwnTime;
+
+impl Expiry<String, TimedEntry> for ByItsOwnTime {
+    fn expire_after_create(
+        &self,
+        _: &String,
+        entry: &TimedEntry,
+        now: Instant,
+    ) -> Option<Duration> {
+        Some(entry.expires_at.saturating_duration_since(now))
+    }
+
+    fn expire_after_update(
+        &self,
+        _: &String,
+        entry: &TimedEntry,
+        now: Instant,
+        _: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(entry.expires_at.saturating_duration_since(now))
+    }
+}
+
+/// What Valkey answers to counting on in a value that is no whole number, or too large a one.
+fn not_an_integer() -> CacheError {
+    CacheError::Backend("ERR value is not an integer or out of range".to_string())
 }
 
 const LOCK_PRUNE_MIN_THRESHOLD: usize = 64;
@@ -82,9 +134,22 @@ fn prune_empty_channel(
     }
 }
 
+/// Where a server without Valkey keeps what the next server needs when this one is killed.
+pub trait KeptStore: CacheBackend + AtomicCacheBackend + std::fmt::Debug {}
+
+impl<T: CacheBackend + AtomicCacheBackend + std::fmt::Debug> KeptStore for T {}
+
+/// The keys of `namespaces` are in `store`, and never in the memory.
+#[derive(Clone)]
+struct KeptOutside {
+    namespaces: &'static [&'static str],
+    store: Arc<dyn KeptStore>,
+}
+
 /// Single-node in-process cache, lock manager, and broadcast pub/sub backend.
 #[derive(Clone)]
 pub struct LocalCacheBackend {
+    kept_outside: Option<KeptOutside>,
     pub(crate) cache: Cache<String, TimedEntry>,
     pub(crate) locks: Arc<Mutex<LocalLockTable>>,
     pub(crate) channels: Arc<Mutex<HashMap<String, broadcast::Sender<String>>>>,
@@ -148,18 +213,78 @@ pub(crate) fn record_redis_op<T>(
 }
 
 impl LocalCacheBackend {
-    /// Creates a new in-process backend with `max_capacity` entries.
-    pub fn new(max_capacity: u64) -> Self {
+    /// A store of at most `max_entries` entries, which hold at most 256 MiB together. A full one
+    /// takes in what is new, and forgets what was not used for the longest time.
+    pub fn new(max_entries: u64) -> Self {
+        Self::with_limits(max_entries, MOST_BYTES, |cause| {
+            record_moka_eviction(CacheTier::MemoryTtl, cause);
+        })
+    }
+
+    /// [`new`](Self::new) for a server without Valkey, which keeps here what it would have kept
+    /// there. The log says when it is full, since what it then forgets early may matter.
+    pub fn in_place_of_valkey(max_entries: u64) -> Self {
+        let told_at = Mutex::new(None);
+        Self::with_limits(max_entries, MOST_BYTES, move |cause| {
+            record_moka_eviction(CacheTier::MemoryTtl, cause);
+            if cause == RemovalCause::Size && is_due(&mut told_at.lock(), Instant::now()) {
+                tracing::warn!(
+                    max_entries,
+                    "The cache this server keeps in its own process is full, so it forgets early what was not used for the longest time: a limit may start again, and a message may be sent twice. Set up Valkey (VALKEY_HOST), which has room for more."
+                );
+            }
+        })
+    }
+
+    fn with_limits(
+        max_entries: u64,
+        max_bytes: u64,
+        on_removal: impl Fn(RemovalCause) + Send + Sync + 'static,
+    ) -> Self {
+        // An entry counts for as many as its share of the bytes goes into it, and at least for
+        // itself. A single one always has room.
+        let bytes_of_one = (max_bytes / max_entries.max(1)).max(1);
+        let weight = move |key: &String, entry: &TimedEntry| -> u32 {
+            let bytes = u64::try_from(key.len() + entry.value.len()).unwrap_or(u64::MAX);
+            let entries = bytes.div_ceil(bytes_of_one).min(max_entries).max(1);
+            u32::try_from(entries).unwrap_or(u32::MAX)
+        };
         Self {
+            kept_outside: None,
             cache: Cache::builder()
-                .max_capacity(max_capacity)
-                .eviction_listener(|_key, _value, cause| {
-                    record_moka_eviction(CacheTier::MemoryTtl, cause);
-                })
+                .max_capacity(max_entries)
+                .weigher(weight)
+                .eviction_policy(EvictionPolicy::lru())
+                .expire_after(ByItsOwnTime)
+                .eviction_listener(move |_key, _value, cause| on_removal(cause))
                 .build(),
             locks: Arc::new(Mutex::new(LocalLockTable::new())),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// The same store, but for the values of `namespaces`: they are read and written in `store`
+    /// alone, so that they outlive this process. The key of such a value is its namespace, `-`
+    /// and its name.
+    pub fn keeping_in(
+        self,
+        store: Arc<dyn KeptStore>,
+        namespaces: &'static [&'static str],
+    ) -> Self {
+        Self {
+            kept_outside: Some(KeptOutside { namespaces, store }),
+            ..self
+        }
+    }
+
+    /// Where the value of `key` is, when it is not in this process's memory.
+    fn kept_outside(&self, key: &str) -> Option<&dyn KeptStore> {
+        let kept = self.kept_outside.as_ref()?;
+        let is_kept = kept.namespaces.iter().any(|namespace| {
+            key.strip_prefix(namespace)
+                .is_some_and(|name| name.starts_with('-'))
+        });
+        is_kept.then(|| kept.store.as_ref())
     }
 
     /// Runs pending `moka` maintenance tasks (such as capacity eviction callbacks) immediately.
@@ -177,65 +302,72 @@ impl LocalCacheBackend {
     }
 }
 
+/// Whether what was told at `told_at` is told again now, noting it.
+fn is_due(told_at: &mut Option<Instant>, now: Instant) -> bool {
+    let is_due = told_at.is_none_or(|told_at| now.duration_since(told_at) >= TOLD_EVERY);
+    if is_due {
+        *told_at = Some(now);
+    }
+    is_due
+}
+
 #[async_trait]
 impl CacheBackend for LocalCacheBackend {
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
-        let Some(entry) = self.cache.get(key).await else {
-            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
-            return Ok(None);
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.get(key).await;
+        }
+        let found = self.cache.get(key).await.map(|entry| entry.value);
+        let outcome = if found.is_some() {
+            CacheOutcome::Hit
+        } else {
+            CacheOutcome::Miss
         };
-        if Instant::now() < entry.expires_at {
-            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
-            return Ok(Some(entry.value));
-        }
-        // Re-check under moka's per-key lock so an expired read can never
-        // evict a fresher value written concurrently after the fast-path read.
-        let result = self
-            .cache
-            .entry_by_ref(key)
-            .and_compute_with(|held| {
-                let now = Instant::now();
-                let op = match held {
-                    Some(existing) if now >= existing.value().expires_at => Op::Remove,
-                    _ => Op::Nop,
-                };
-                std::future::ready(op)
-            })
-            .await;
-        match result {
-            CompResult::Removed(_) => {
-                count_cache_eviction(CacheTier::MemoryTtl, EvictionReason::Ttl, 1);
-                count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
-                Ok(None)
-            }
-            CompResult::Unchanged(fresh) => {
-                count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
-                Ok(Some(fresh.into_value().value))
-            }
-            CompResult::StillNone(_) | CompResult::Inserted(_) | CompResult::ReplacedWith(_) => {
-                count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
-                Ok(None)
-            }
-        }
+        count_cache_lookups(CacheTier::MemoryTtl, outcome, 1);
+        Ok(found)
     }
 
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
-        let entry = TimedEntry {
-            value,
-            expires_at: Instant::now() + ttl,
-        };
-        self.cache.insert(key.to_string(), entry).await;
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.set(key, value, ttl).await;
+        }
+        self.cache
+            .insert(key.to_string(), TimedEntry::kept_for(ttl, value))
+            .await;
         Ok(())
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.delete(key).await;
+        }
         self.cache.invalidate(key).await;
         Ok(())
     }
+
+    async fn keys_starting_with(&self, prefix: &str) -> Result<Vec<String>, CacheError> {
+        if let Some(kept) = self.kept_outside(prefix) {
+            return kept.keys_starting_with(prefix).await;
+        }
+        let keys = self.cache.iter().map(|(key, _)| key);
+        let found = keys.filter(|key| key.starts_with(prefix));
+        Ok(found.map(Arc::unwrap_or_clone).collect())
+    }
 }
 
-/// Each runs under moka's lock on its key, so the ones on one key run one at a
-/// time.
+/// What a counter holds after `updated`, where it was counted on.
+fn count_after(updated: CompResult<String, TimedEntry>) -> Result<Option<u64>, CacheError> {
+    match updated {
+        CompResult::Inserted(entry) | CompResult::ReplacedWith(entry) => {
+            let count = entry.into_value().count()?;
+            Ok(Some(u64::try_from(count).unwrap_or(0)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Each runs under moka's lock on its key, so the ones on one key run one at a time. What it is
+/// given has not expired.
 #[async_trait]
 impl AtomicCacheBackend for LocalCacheBackend {
     async fn set_if_absent(
@@ -244,48 +376,49 @@ impl AtomicCacheBackend for LocalCacheBackend {
         value: String,
         ttl: Duration,
     ) -> Result<bool, CacheError> {
-        let now = Instant::now();
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.set_if_absent(key, value, ttl).await;
+        }
         let stored = self
             .cache
             .entry_by_ref(key)
             .and_compute_with(|held| {
-                let is_held = held.is_some_and(|held| now < held.value().expires_at);
-                let entry = TimedEntry {
-                    value,
-                    expires_at: now + ttl,
-                };
-                std::future::ready(if is_held { Op::Nop } else { Op::Put(entry) })
+                std::future::ready(match held {
+                    Some(_) => Op::Nop,
+                    None => Op::Put(TimedEntry::kept_for(ttl, value)),
+                })
             })
             .await;
-        Ok(matches!(
-            stored,
-            CompResult::Inserted(_) | CompResult::ReplacedWith(_)
-        ))
+        Ok(matches!(stored, CompResult::Inserted(_)))
     }
 
     async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.take(key).await;
+        }
         let taken = self
             .cache
             .entry_by_ref(key)
-            .and_compute_with(|_| std::future::ready(Op::Remove))
+            .and_compute_with(|held| {
+                // One that has expired may not be cleared away yet: it is not handed over.
+                std::future::ready(if held.is_some() { Op::Remove } else { Op::Nop })
+            })
             .await;
-        let CompResult::Removed(taken) = taken else {
-            return Ok(None);
-        };
-        let taken = taken.into_value();
-        Ok((Instant::now() < taken.expires_at).then_some(taken.value))
+        Ok(match taken {
+            CompResult::Removed(taken) => Some(taken.into_value().value),
+            _ => None,
+        })
     }
 
     async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
-        let now = Instant::now();
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.delete_if_value(key, expected).await;
+        }
         let deleted = self
             .cache
             .entry_by_ref(key)
             .and_compute_with(|held| {
-                let is_held = held.is_some_and(|held| {
-                    let held = held.value();
-                    now < held.expires_at && held.value == expected
-                });
+                let is_held = held.is_some_and(|held| held.value().value == expected);
                 std::future::ready(if is_held { Op::Remove } else { Op::Nop })
             })
             .await;
@@ -298,53 +431,28 @@ impl AtomicCacheBackend for LocalCacheBackend {
         delta: u64,
         ttl: Duration,
     ) -> Result<u64, CacheError> {
-        let delta_i64 = i64::try_from(delta).map_err(|_| {
-            CacheError::Backend("ERR value is not an integer or out of range".to_string())
-        })?;
-        let now = Instant::now();
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.increment_by_with_expiry(key, delta, ttl).await;
+        }
+        let delta = i64::try_from(delta).map_err(|_| not_an_integer())?;
+        let count_on = |held: Option<Entry<String, TimedEntry>>| {
+            // The window starts with the first increment and never moves after it.
+            let held = held
+                .map(Entry::into_value)
+                .unwrap_or_else(|| TimedEntry::kept_for(ttl, "0".to_string()));
+            let count = held.count()?.checked_add(delta);
+            Ok::<_, CacheError>(Op::Put(TimedEntry {
+                value: count.ok_or_else(not_an_integer)?.to_string(),
+                expires_at: held.expires_at,
+            }))
+        };
         let updated = self
             .cache
             .entry_by_ref(key)
-            .and_try_compute_with(|held| async move {
-                match held {
-                    Some(held) if now < held.value().expires_at => {
-                        let current = held.value().value.trim().parse::<i64>().map_err(|_| {
-                            CacheError::Backend(
-                                "ERR value is not an integer or out of range".to_string(),
-                            )
-                        })?;
-                        let next = current.checked_add(delta_i64).ok_or_else(|| {
-                            CacheError::Backend(
-                                "ERR value is not an integer or out of range".to_string(),
-                            )
-                        })?;
-                        // Fixed window: keep the first increment's expiry unchanged.
-                        Ok::<_, CacheError>(Op::Put(TimedEntry {
-                            value: next.to_string(),
-                            expires_at: held.value().expires_at,
-                        }))
-                    }
-                    _ => Ok(Op::Put(TimedEntry {
-                        value: delta_i64.to_string(),
-                        expires_at: now + ttl,
-                    })),
-                }
-            })
+            .and_try_compute_with(|held| std::future::ready(count_on(held)))
             .await?;
-        let value = match updated {
-            CompResult::Inserted(entry) | CompResult::ReplacedWith(entry) => {
-                entry.into_value().value
-            }
-            _ => {
-                return Err(CacheError::Backend(
-                    "counter entry was not updated".to_string(),
-                ));
-            }
-        };
-        let parsed = value.parse::<i64>().map_err(|_| {
-            CacheError::Backend("ERR value is not an integer or out of range".to_string())
-        })?;
-        Ok(u64::try_from(parsed).unwrap_or(0))
+        count_after(updated)?
+            .ok_or_else(|| CacheError::Backend("counter entry was not updated".to_string()))
     }
 
     async fn increment_if_below(
@@ -353,87 +461,52 @@ impl AtomicCacheBackend for LocalCacheBackend {
         limit: u64,
         ttl: Duration,
     ) -> Result<Option<u64>, CacheError> {
-        let not_an_integer =
-            || CacheError::Backend("ERR value is not an integer or out of range".to_string());
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.increment_if_below(key, limit, ttl).await;
+        }
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let now = Instant::now();
+        let count_on = |held: Option<Entry<String, TimedEntry>>| {
+            let held = held.map(Entry::into_value);
+            let current = held.as_ref().map_or(Ok(0), TimedEntry::count)?;
+            if current >= limit {
+                return Ok::<_, CacheError>(Op::Nop);
+            }
+            let count = current.checked_add(1).ok_or_else(not_an_integer)?;
+            // The window starts with the first increment and never moves after it.
+            let mut counted = TimedEntry::kept_for(ttl, count.to_string());
+            if let Some(held) = held.filter(|_| count != 1) {
+                counted.expires_at = held.expires_at;
+            }
+            Ok(Op::Put(counted))
+        };
         let updated = self
             .cache
             .entry_by_ref(key)
-            .and_try_compute_with(|held| async move {
-                let live = held.filter(|held| now < held.value().expires_at);
-                let current = match &live {
-                    Some(held) => held
-                        .value()
-                        .value
-                        .trim()
-                        .parse::<i64>()
-                        .map_err(|_| not_an_integer())?,
-                    None => 0,
-                };
-                if current >= limit {
-                    return Ok::<_, CacheError>(Op::Nop);
-                }
-                let count = current.checked_add(1).ok_or_else(not_an_integer)?;
-                // The window starts with the first increment and never moves after it.
-                let expires_at = match &live {
-                    Some(held) if count != 1 => held.value().expires_at,
-                    _ => now + ttl,
-                };
-                Ok(Op::Put(TimedEntry {
-                    value: count.to_string(),
-                    expires_at,
-                }))
-            })
+            .and_try_compute_with(|held| std::future::ready(count_on(held)))
             .await?;
-        match updated {
-            CompResult::Inserted(entry) | CompResult::ReplacedWith(entry) => {
-                let count = entry
-                    .into_value()
-                    .value
-                    .parse::<i64>()
-                    .map_err(|_| not_an_integer())?;
-                Ok(Some(u64::try_from(count).unwrap_or(0)))
-            }
-            _ => Ok(None),
-        }
+        count_after(updated)
     }
 
     async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
-        let not_an_integer =
-            || CacheError::Backend("ERR value is not an integer or out of range".to_string());
-        let now = Instant::now();
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.increment_if_exists(key).await;
+        }
+        let count_on = |held: Option<Entry<String, TimedEntry>>| {
+            let Some(held) = held.map(Entry::into_value) else {
+                return Ok::<_, CacheError>(Op::Nop);
+            };
+            let count = held.count()?.checked_add(1).ok_or_else(not_an_integer)?;
+            Ok(Op::Put(TimedEntry {
+                value: count.to_string(),
+                expires_at: held.expires_at,
+            }))
+        };
         let updated = self
             .cache
             .entry_by_ref(key)
-            .and_try_compute_with(|held| async move {
-                let Some(live) = held.filter(|held| now < held.value().expires_at) else {
-                    return Ok::<_, CacheError>(Op::Nop);
-                };
-                let current = live
-                    .value()
-                    .value
-                    .trim()
-                    .parse::<i64>()
-                    .map_err(|_| not_an_integer())?;
-                let next = current.checked_add(1).ok_or_else(not_an_integer)?;
-                Ok(Op::Put(TimedEntry {
-                    value: next.to_string(),
-                    expires_at: live.value().expires_at,
-                }))
-            })
+            .and_try_compute_with(|held| std::future::ready(count_on(held)))
             .await?;
-        match updated {
-            CompResult::ReplacedWith(entry) => {
-                let count = entry
-                    .into_value()
-                    .value
-                    .parse::<i64>()
-                    .map_err(|_| not_an_integer())?;
-                Ok(Some(u64::try_from(count).unwrap_or(0)))
-            }
-            _ => Ok(None),
-        }
+        count_after(updated)
     }
 
     async fn set_if_changed(
@@ -442,19 +515,18 @@ impl AtomicCacheBackend for LocalCacheBackend {
         value: String,
         ttl: Duration,
     ) -> Result<bool, CacheError> {
-        let now = Instant::now();
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.set_if_changed(key, value, ttl).await;
+        }
         let updated = self
             .cache
             .entry_by_ref(key)
-            .and_compute_with(|held| async move {
-                if let Some(live) = held.filter(|held| now < held.value().expires_at) {
-                    if live.value().value == value {
-                        return Op::Nop;
-                    }
-                }
-                Op::Put(TimedEntry {
-                    value,
-                    expires_at: now + ttl,
+            .and_compute_with(|held| {
+                let is_held = held.is_some_and(|held| held.value().value == value);
+                std::future::ready(if is_held {
+                    Op::Nop
+                } else {
+                    Op::Put(TimedEntry::kept_for(ttl, value))
                 })
             })
             .await;
@@ -470,32 +542,29 @@ impl AtomicCacheBackend for LocalCacheBackend {
         now_ms: i64,
         pace: &AttemptPace,
     ) -> Result<PacedAttempt, CacheError> {
-        let now = Instant::now();
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.start_paced_attempt(key, now_ms, pace).await;
+        }
         let mut decided = None;
+        let mut decide = |held: Option<Entry<String, TimedEntry>>| {
+            let counted = match &held {
+                None => AttemptsInARow::default(),
+                Some(held) => AttemptsInARow::from_value(&held.value().value).ok_or_else(|| {
+                    CacheError::Backend("the attempts in a row cannot be read".to_string())
+                })?,
+            };
+            let (after, attempt) = counted.attempt(now_ms, pace);
+            decided = Some(attempt);
+            Ok::<_, CacheError>(match attempt {
+                PacedAttempt::Waiting { .. } => Op::Nop,
+                PacedAttempt::Allowed { .. } => {
+                    Op::Put(TimedEntry::kept_for(pace.forgotten_after, after.to_value()))
+                }
+            })
+        };
         self.cache
             .entry_by_ref(key)
-            .and_try_compute_with(|held| {
-                let held = held.filter(|held| now < held.value().expires_at);
-                let counted = match &held {
-                    None => Ok(AttemptsInARow::default()),
-                    Some(held) => {
-                        AttemptsInARow::from_value(&held.value().value).ok_or_else(|| {
-                            CacheError::Backend("the attempts in a row cannot be read".to_string())
-                        })
-                    }
-                };
-                std::future::ready(counted.map(|counted| {
-                    let (after, attempt) = counted.attempt(now_ms, pace);
-                    decided = Some(attempt);
-                    match attempt {
-                        PacedAttempt::Waiting { .. } => Op::Nop,
-                        PacedAttempt::Allowed { .. } => Op::Put(TimedEntry {
-                            value: after.to_value(),
-                            expires_at: now + pace.forgotten_after,
-                        }),
-                    }
-                }))
-            })
+            .and_try_compute_with(|held| std::future::ready(decide(held)))
             .await?;
         decided.ok_or_else(|| CacheError::Backend("the attempt was not counted".to_string()))
     }
@@ -506,29 +575,29 @@ impl AtomicCacheBackend for LocalCacheBackend {
         now_ms: i64,
         bound: &FailedSignInBound,
     ) -> Result<FailedSignInCount, CacheError> {
-        let now = Instant::now();
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.count_failed_sign_in(key, now_ms, bound).await;
+        }
         let mut decided = None;
+        let mut decide = |held: Option<Entry<String, TimedEntry>>| {
+            let counted = match &held {
+                None => FailedSignInsCounted::default(),
+                Some(held) => {
+                    FailedSignInsCounted::from_value(&held.value().value).ok_or_else(|| {
+                        CacheError::Backend("the failed sign-ins cannot be read".to_string())
+                    })?
+                }
+            };
+            let (after, count) = counted.attempt(now_ms, bound);
+            decided = Some(count);
+            Ok::<_, CacheError>(Op::Put(TimedEntry::kept_for(
+                bound.kept_for,
+                after.to_value(),
+            )))
+        };
         self.cache
             .entry_by_ref(key)
-            .and_try_compute_with(|held| {
-                let held = held.filter(|held| now < held.value().expires_at);
-                let counted = match &held {
-                    None => Ok(FailedSignInsCounted::default()),
-                    Some(held) => {
-                        FailedSignInsCounted::from_value(&held.value().value).ok_or_else(|| {
-                            CacheError::Backend("the failed sign-ins cannot be read".to_string())
-                        })
-                    }
-                };
-                std::future::ready(counted.map(|counted| {
-                    let (after, count) = counted.attempt(now_ms, bound);
-                    decided = Some(count);
-                    Op::Put(TimedEntry {
-                        value: after.to_value(),
-                        expires_at: now + bound.kept_for,
-                    })
-                }))
-            })
+            .and_try_compute_with(|held| std::future::ready(decide(held)))
             .await?;
         decided.ok_or_else(|| CacheError::Backend("the failed sign-in was not counted".to_string()))
     }
@@ -715,5 +784,65 @@ impl PubSubBackend for LocalCacheBackend {
             }
         });
         Ok(mpsc_rx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(max_entries: u64, max_bytes: u64) -> LocalCacheBackend {
+        LocalCacheBackend::with_limits(max_entries, max_bytes, |_| {})
+    }
+
+    async fn holds(store: &LocalCacheBackend, keys: &[&str]) -> Result<Vec<bool>, CacheError> {
+        let mut held = Vec::new();
+        for key in keys {
+            held.push(store.get(key).await?.is_some());
+        }
+        Ok(held)
+    }
+
+    #[tokio::test]
+    async fn what_a_store_holds_is_limited_in_bytes_as_well() -> Result<(), CacheError> {
+        // Ten entries, or 1,000 bytes: what holds more than 100 bytes counts for more than one.
+        let store = store(10, 1_000);
+        let ttl = Duration::from_secs(60);
+        for key in ["a", "b", "c", "d"] {
+            store.set(key, "x".repeat(99), ttl).await?;
+        }
+        store.set("large", "x".repeat(595), ttl).await?;
+        store.run_pending_tasks().await;
+        assert_eq!(
+            holds(&store, &["a", "b", "c", "d", "large"]).await?,
+            [true; 5]
+        );
+
+        // One more has no room: what was not used for the longest time goes.
+        store.set("e", "x".to_string(), ttl).await?;
+        store.run_pending_tasks().await;
+        assert_eq!(
+            holds(&store, &["a", "b", "c", "d", "large", "e"]).await?,
+            [false, true, true, true, true, true]
+        );
+
+        // What is larger than the whole store is kept all the same, alone.
+        store.set("huge", "x".repeat(5_000), ttl).await?;
+        store.run_pending_tasks().await;
+        assert_eq!(
+            holds(&store, &["b", "large", "e", "huge"]).await?,
+            [false, false, false, true]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_store_is_told_once_an_hour() {
+        let start = Instant::now();
+        let mut told_at = None;
+        assert!(is_due(&mut told_at, start));
+        assert!(!is_due(&mut told_at, start + Duration::from_secs(3_599)));
+        assert!(is_due(&mut told_at, start + Duration::from_secs(3_600)));
+        assert!(!is_due(&mut told_at, start + Duration::from_secs(3_601)));
     }
 }

@@ -50,7 +50,7 @@ pub const CANCEL_ANSWER_WAIT: Duration = Duration::from_millis(CANCEL_ANSWER_WAI
 
 /// Error text returned when a timed-out statement receives no answer after
 /// [`CANCEL_ANSWER_WAIT`] (`QUERY_READ_TIMEOUT_MESSAGE`).
-pub const QUERY_READ_TIMEOUT_MESSAGE: &str = "Query read timeout";
+pub const QUERY_READ_TIMEOUT_MESSAGE: &str = sqlx::QUERY_READ_TIMEOUT_MESSAGE;
 
 /// Maximum duration a connection stays in the local PID-cached idle queue before
 /// the background reaper releases it back to `sqlx::PgPool` so the pool's own
@@ -99,8 +99,8 @@ pub fn longest_statement_wait_ms(query_timeout_ms: u64) -> u64 {
     }
 }
 
-/// Returns `true` when `error` is a client-side `Query read timeout` raised by
-/// [`CancelOnTimeoutPool`] after PostgreSQL failed to answer a cancel request.
+/// Returns `true` when `error` is a client-side `Query read timeout`: PostgreSQL answered
+/// neither the statement nor the request to stop it, whichever pool asked.
 pub fn is_query_read_timeout(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::Io(io) => {
@@ -109,14 +109,6 @@ pub fn is_query_read_timeout(error: &sqlx::Error) -> bool {
         }
         _ => false,
     }
-}
-
-/// Builds the canonical `Query read timeout` [`sqlx::Error`].
-fn query_read_timeout_error() -> sqlx::Error {
-    sqlx::Error::Io(std::io::Error::new(
-        std::io::ErrorKind::TimedOut,
-        QUERY_READ_TIMEOUT_MESSAGE,
-    ))
 }
 
 /// Whether `error` leaves the underlying connection healthy enough to reuse.
@@ -423,6 +415,8 @@ impl CancelOnTimeoutPool {
             return Ok(cached);
         }
         let mut conn = self.waiters.acquire(&self.pool, self.role).await?;
+        // `run_on_checked` has the limit, and stops the statement by its process.
+        conn.answer_within(None);
         let pid_query =
             sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()").fetch_one(&mut *conn);
         let backend_pid = match self.effective_query_timeout() {
@@ -434,7 +428,7 @@ impl CancelOnTimeoutPool {
                 }
                 Err(_) => {
                     conn.close_on_drop();
-                    return Err(query_read_timeout_error());
+                    return Err(sqlx::query_read_timeout());
                 }
             },
             None => pid_query.await?,
@@ -592,7 +586,7 @@ impl CancelOnTimeoutPool {
                 });
                 match tokio::time::timeout(self.cancel_answer_wait, &mut fut).await {
                     Ok(settled) => (settled, true),
-                    Err(_) => (Err(query_read_timeout_error()), true),
+                    Err(_) => (Err(sqlx::query_read_timeout()), true),
                 }
             }
         }
@@ -645,7 +639,7 @@ impl CancelOnTimeoutPool {
             } else {
                 checked.close_now().await;
             }
-            return Err(begun.err().unwrap_or_else(query_read_timeout_error));
+            return Err(begun.err().unwrap_or_else(sqlx::query_read_timeout));
         }
         if let Err(err) = begun {
             checked.close_and_drop();
@@ -817,7 +811,7 @@ mod tests {
 
     #[test]
     fn query_read_timeout_error_matches_nodes_message() {
-        let err = query_read_timeout_error();
+        let err = sqlx::query_read_timeout();
         assert!(is_query_read_timeout(&err));
         assert!(err.to_string().contains(QUERY_READ_TIMEOUT_MESSAGE));
         assert!(!is_query_read_timeout(&sqlx::Error::RowNotFound));

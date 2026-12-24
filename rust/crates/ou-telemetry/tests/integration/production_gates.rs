@@ -1185,7 +1185,7 @@ async fn build_production_otlp_router_and_grpc_server_end_to_end() -> TestResult
 
     let mut config = ProductionOtlpConfig::new(
         pool.clone(),
-        Some(Arc::clone(&valkey)),
+        valkey.clone(),
         WalBatcherConfig::new(WalConfig::new(wal_dir.path())),
         enc,
         None,

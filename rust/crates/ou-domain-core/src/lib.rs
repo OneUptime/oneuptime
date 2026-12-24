@@ -35,6 +35,7 @@ pub mod kubernetes_views;
 pub mod live_clients;
 pub mod metric_readers;
 pub mod monitor_status_hooks;
+pub mod monitor_uptime;
 pub mod monitors_parity;
 pub mod monitors_probes;
 pub mod network_alert_policy_engine;

@@ -13,6 +13,7 @@ use ou_monitor::snmp_trap_routing::{
     canonicalize_ip_or_host, parse_other_addresses, resolve_hostnames,
 };
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -34,26 +35,41 @@ const MAX_HOLDER_DEVICES: usize = 256;
 const MAX_HOLDER_SITES: usize = 64;
 /// How long the names of devices are looked up for while the probe waits for its answer. A name
 /// that takes longer is known at the probe's next ask.
-const DNS_BUDGET: Duration = Duration::from_secs(3);
+pub(super) const DNS_BUDGET: Duration = Duration::from_secs(3);
+
+/// A device, and what says which addresses its traps come from.
+pub(super) struct AddressedDevice {
+    pub(super) id: Uuid,
+    pub(super) project_id: Uuid,
+    pub(super) hostname: String,
+    pub(super) other_addresses: Option<String>,
+}
 
 /// A device with the SNMPv3 logins it carries.
 struct TrapDevice<'a> {
-    id: Uuid,
-    project_id: Uuid,
-    hostname: String,
-    other_addresses: Option<String>,
+    device: AddressedDevice,
     logins: Vec<&'a SnmpCredentialCarrier>,
 }
 
-impl TrapDevice<'_> {
+impl AddressedDevice {
+    pub(super) fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        let hostname: Option<String> = row.try_get("hostname")?;
+        Ok(Self {
+            id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            hostname: canonicalize_ip_or_host(hostname.as_deref().unwrap_or_default()),
+            other_addresses: row.try_get("otherAddresses")?,
+        })
+    }
+
     /// The name the device was added by, when that is no address.
-    fn dns_name(&self) -> Option<&str> {
+    pub(super) fn dns_name(&self) -> Option<&str> {
         let is_name = !self.hostname.is_empty() && self.hostname.parse::<IpAddr>().is_err();
         is_name.then_some(self.hostname.as_str())
     }
 
     /// The addresses its traps come from, each once.
-    fn addresses(&self, resolved: &HashMap<String, Vec<String>>) -> Vec<String> {
+    pub(super) fn addresses(&self, resolved: &HashMap<String, Vec<String>>) -> Vec<String> {
         let of_name = self.dns_name().and_then(|name| resolved.get(name));
         let own = self.dns_name().is_none().then(|| self.hostname.clone());
         let mut addresses: Vec<String> = Vec::new();
@@ -106,8 +122,9 @@ impl TrapUsers {
         self.users.get_mut(place).map(|(_, user)| user)
     }
 
-    fn add_device(&mut self, device: &TrapDevice<'_>, resolved: &HashMap<String, Vec<String>>) {
-        for login in &device.logins {
+    fn add_device(&mut self, of: &TrapDevice<'_>, resolved: &HashMap<String, Vec<String>>) {
+        let device = &of.device;
+        for login in &of.logins {
             let Some(user) = self.user_of(login) else {
                 continue;
             };
@@ -256,16 +273,11 @@ impl PgProbeWorkStore {
             if logins.is_empty() {
                 continue;
             }
-            devices.push(TrapDevice {
-                id: device.id,
-                project_id: device.project_id,
-                hostname: canonicalize_ip_or_host(&device.hostname),
-                other_addresses: row.try_get("otherAddresses")?,
-                logins,
-            });
+            let device = AddressedDevice::of_row(row)?;
+            devices.push(TrapDevice { device, logins });
         }
 
-        let names = devices.iter().filter_map(TrapDevice::dns_name);
+        let names = devices.iter().filter_map(|of| of.device.dns_name());
         let resolved = resolve_hostnames(names, DNS_BUDGET).await;
         let mut users = TrapUsers::default();
         for device in &devices {

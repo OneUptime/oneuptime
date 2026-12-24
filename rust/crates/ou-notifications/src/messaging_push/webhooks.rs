@@ -351,7 +351,7 @@ pub async fn send_unified_push(
     if (200..300).contains(&code) {
         Ok(PushEndpointOutcome::Delivered)
     } else if code == 404 || code == 410 {
-        Ok(PushEndpointOutcome::UnverifySubscription)
+        Ok(PushEndpointOutcome::UnverifySubscription(code))
     } else {
         let body = resp.text().await.unwrap_or_default();
         Err(MessagingError::Provider {

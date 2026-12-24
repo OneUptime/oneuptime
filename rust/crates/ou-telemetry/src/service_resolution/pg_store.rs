@@ -251,20 +251,12 @@ impl PgTelemetryServiceStore {
                 .reconciled
                 .set(id, true, AUTO_RESTORE_CHECK_MEMO_TTL, now);
         }
-        let valkey = self.valkey.clone().or_else(resource_heartbeat::valkey);
-        let claimed = match valkey {
-            Some(valkey) => valkey
-                .set_if_absent(
-                    &format!("{AUTO_RESTORE_CHECK_CACHE_NAMESPACE}-{id}"),
-                    "1".to_string(),
-                    Duration::from_secs(with_jitter(AUTO_RESTORE_CHECK_WINDOW_SECONDS)),
-                )
-                .await
-                .unwrap_or(false),
-            // One process and no shared cache: its memo is the gate.
-            None => true,
-        };
-        if !claimed {
+        let claimed = resource_heartbeat::claim_once(
+            &format!("{AUTO_RESTORE_CHECK_CACHE_NAMESPACE}-{id}"),
+            Duration::from_secs(with_jitter(AUTO_RESTORE_CHECK_WINDOW_SECONDS)),
+        )
+        .await;
+        if claimed != Some(true) {
             return;
         }
         let (Ok(project), Ok(database_server_id)) =

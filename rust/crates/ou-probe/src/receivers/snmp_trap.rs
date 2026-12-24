@@ -1,37 +1,34 @@
 //! Passive UDP SNMP v1/v2c/v3 Trap & Inform receiver (`SnmpTrapReceiver`).
 //!
-//! Decodes incoming SNMP traps and informs using `monitors::snmp`'s BER codec,
-//! maps SNMPv1 generic/enterprise traps to RFC 3584 notification OIDs, validates
-//! SNMPv3 USM credentials with constant-time HMAC checks, sends GetResponse ACKs
-//! for InformRequests, applies the probe's limit a minute, and batches forwards to
+//! Decodes incoming SNMP traps and informs using `monitors::snmp`'s BER codec, maps SNMPv1
+//! generic/enterprise traps to RFC 3584 notification OIDs, has `snmp_v3` judge SNMPv3 messages,
+//! acknowledges informs, applies the probe's limit a minute, and batches forwards to
 //! `POST /probe/snmp-trap/batch`.
 
 use crate::client::{ProbeApiClient, SnmpTrapBatchAnswer};
 use crate::monitors::snmp::{
-    decode_snmp_message, decode_snmp_v3_envelope, decode_snmp_v3_scoped_pdu,
-    encode_snmp_v1_v2c_message, encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key,
-    localize_snmp_v3_priv_key, parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol,
-    parse_snmp_v3_security_level, peek_snmp_version, trap_value_text, verify_snmp_v3_hmac,
-    SnmpMessage, SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3Pdu, SnmpV3PrivProtocol,
-    SnmpV3SecurityContext, SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST, PDU_TRAP_V1,
-    PDU_TRAP_V2,
+    acknowledge_snmp_inform, ber_read_tlv, decode_snmp_message, peek_snmp_version, trap_value_text,
+    SnmpMessage, SnmpVersion, PDU_INFORM_REQUEST, PDU_TRAP_V1, PDU_TRAP_V2,
+};
+use crate::receivers::recent_informs::RecentInforms;
+use crate::receivers::snmp_v3::{
+    engine_id, shown, written, Notification, Outcome, SnmpV3, SnmpV3TrapUser,
 };
 use crate::receivers::{
-    bind_udp, forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses,
-    MinuteLimiter,
+    forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any, RateLimiter,
 };
-use crate::wire::{SnmpSecurityLevel, SnmpTrap, SnmpTrapVarbind};
-use chrono::Utc;
+use crate::wire::{SnmpTrap, SnmpTrapVarbind};
+use chrono::{DateTime, Utc};
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
-use rand::Rng;
 use serde_json::{json, Map, Value};
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::net::UdpSocket;
+use tokio::sync::{watch, Notify};
 
 /// OID carrying the notification identifier in SNMPv2c/v3 traps (`snmpTrapOID.0`).
 pub const SNMP_TRAP_OID_VARBIND: &str = "1.3.6.1.6.3.1.1.4.1.0";
@@ -40,189 +37,14 @@ pub const SNMP_TRAP_OID_VARBIND: &str = "1.3.6.1.6.3.1.1.4.1.0";
 pub const MAX_BUFFERED_SNMP_TRAPS: usize = 2000;
 /// Maximum traps sent per HTTP batch request.
 pub const SNMP_TRAP_FLUSH_BATCH_SIZE: usize = 50;
-/// The most logins of one user name that a trap is tried with (`MAX_CANDIDATES_PER_MESSAGE`).
-const MAX_USERS_TRIED: usize = 64;
-
-/// Configured SNMPv3 USM user allowed to authenticate/decrypt incoming v3 traps/informs.
-#[derive(Debug, Clone)]
-pub struct SnmpV3TrapUser {
-    /// USM user name (`securityName`).
-    pub user_name: String,
-    /// Minimum required security level.
-    pub security_level: SnmpSecurityLevel,
-    /// Optional auth protocol + passphrase (required for `authNoPriv`/`authPriv`).
-    pub auth: Option<(SnmpV3AuthProtocol, String)>,
-    /// Optional privacy protocol + passphrase (required for `authPriv`).
-    pub priv_config: Option<(SnmpV3PrivProtocol, String)>,
-    /// The addresses of the devices that carry it. Traps from them are tried with it first.
-    pub addresses: Vec<IpAddr>,
-    /// Optional credential holder metadata echoed onto `SnmpTrap.signedBy`.
-    pub signed_by: Option<Value>,
-}
-
-/// Parses the `/probe/snmp-trap/receiver` JSON response into authorized [`SnmpV3TrapUser`] entries.
-///
-/// Accepts the server's `users` array (`username`/`userName`, `securityLevel`, `authProtocol`,
-/// `authKey`, `privProtocol`, `privKey`, optional `addresses`, `projectId`,
-/// `signedBy`/`heldBy`), skipping malformed entries or credentials with unrecognized protocols or
-/// missing keys. The `engineId` that the first Rust servers send is passed over: a device that
-/// was replaced has another one, and signs with the same keys. Those servers name a login once
-/// for each engine ID of its devices: it is one user, held by all of them.
-pub fn parse_v3_users_from_receiver_response(body: &Value) -> Vec<SnmpV3TrapUser> {
-    let Some(arr) = body.get("users").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out: Vec<SnmpV3TrapUser> = Vec::with_capacity(arr.len());
-    let mut places = HashMap::new();
-    for entry in arr {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(user_name) = obj
-            .get("username")
-            .or_else(|| obj.get("userName"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-        else {
-            continue;
-        };
-        let security_level = match obj.get("securityLevel").and_then(Value::as_str) {
-            Some(raw) => match parse_snmp_v3_security_level(raw) {
-                Ok(lvl) => lvl,
-                Err(_) => continue,
-            },
-            None => SnmpSecurityLevel::NoAuthNoPriv,
-        };
-
-        let auth = if security_level == SnmpSecurityLevel::NoAuthNoPriv {
-            None
-        } else {
-            let Some(auth_key) = obj
-                .get("authKey")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-            else {
-                continue;
-            };
-            let auth_proto = match obj
-                .get("authProtocol")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(raw) => match parse_snmp_v3_auth_protocol(raw) {
-                    Ok(p) => p,
-                    Err(_) => continue,
-                },
-                None => SnmpV3AuthProtocol::Md5,
-            };
-            Some((auth_proto, auth_key))
-        };
-
-        let priv_config = if security_level != SnmpSecurityLevel::AuthPriv {
-            None
-        } else {
-            let Some(priv_key) = obj
-                .get("privKey")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-            else {
-                continue;
-            };
-            let priv_proto = match obj
-                .get("privProtocol")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(raw) => match parse_snmp_v3_priv_protocol(raw) {
-                    Ok(p) => p,
-                    Err(_) => continue,
-                },
-                None => SnmpV3PrivProtocol::Des,
-            };
-            Some((priv_proto, priv_key))
-        };
-
-        let addresses = obj
-            .get("addresses")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|address| address.as_str()?.trim().parse().ok())
-            .collect();
-
-        let signed_by = obj
-            .get("signedBy")
-            .or_else(|| obj.get("heldBy"))
-            .filter(|v| v.is_object())
-            .cloned()
-            .or_else(|| {
-                obj.get("projectId")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|pid| json!({ "projectIds": [pid] }))
-            });
-
-        let user = SnmpV3TrapUser {
-            user_name,
-            security_level,
-            auth,
-            priv_config,
-            addresses,
-            signed_by,
-        };
-        let login = (
-            user.user_name.clone(),
-            security_level,
-            user.auth.clone(),
-            user.priv_config.clone(),
-        );
-        match places.entry(login) {
-            Entry::Vacant(place) => {
-                place.insert(out.len());
-                out.push(user);
-            }
-            Entry::Occupied(place) => {
-                if let Some(known) = out.get_mut(*place.get()) {
-                    known.addresses.extend(user.addresses);
-                    known.signed_by = holders_of_both(known.signed_by.take(), user.signed_by);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Who holds a login that two entries name (`SnmpV3CredentialHolderUtil.merge`): the projects,
-/// devices and sites of both. A list that one entry does not know is not known, and one longer
-/// than a server takes is left out.
-fn holders_of_both(one: Option<Value>, other: Option<Value>) -> Option<Value> {
-    let (one, other) = (one?, other?);
-    let mut holders = Map::new();
-    for (list, most) in [("projectIds", 1000), ("deviceIds", 256), ("siteIds", 64)] {
-        let (Some(ids), Some(more)) = (one[list].as_array(), other[list].as_array()) else {
-            continue;
-        };
-        let mut ids = ids.clone();
-        for id in more {
-            if !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
-        if ids.len() <= most {
-            holders.insert(list.to_string(), Value::Array(ids));
-        }
-    }
-    holders
-        .contains_key("projectIds")
-        .then_some(Value::Object(holders))
-}
+/// The SNMPv3 datagrams that are judged a second. Each may cost a digest for many users, so that
+/// a sender who knows one user name could keep the probe busy with forged ones
+/// (`MAX_SNMP_V3_DATAGRAMS_PER_SECOND`).
+const MAX_V3_DATAGRAMS_A_SECOND: u32 = 2000;
+/// How long SNMPv3 datagrams wait for the first users after the start (`USERS_LOAD_WAIT_MS`), and
+/// how many of them (`MAX_DATAGRAMS_WAITING_FOR_USERS`).
+const USERS_AWAITED_FOR: Duration = Duration::from_secs(60);
+const MAX_DATAGRAMS_WAITING_FOR_USERS: usize = 1000;
 
 /// Maps an SNMPv1 generic-trap number (`0..=6`) and enterprise OID to its RFC 3584 v2 OID.
 pub fn map_v1_trap_oid(enterprise: &str, generic_trap: i64, specific_trap: i64) -> String {
@@ -237,286 +59,99 @@ pub fn map_v1_trap_oid(enterprise: &str, generic_trap: i64, specific_trap: i64) 
     }
 }
 
-/// Outcome of parsing a raw UDP SNMP trap/inform datagram.
-#[derive(Debug, Clone)]
-pub struct ParsedTrapDatagram {
-    /// Normalized `SnmpTrap` wire payload ready to forward.
-    pub trap: SnmpTrap,
-    /// Optional UDP GetResponse acknowledgement packet (present for InformRequests).
-    pub inform_ack_packet: Option<Vec<u8>>,
-}
-
-struct VerifiedV3Trap {
-    msg: SnmpMessage,
-    auth_key: Option<(SnmpV3AuthProtocol, Vec<u8>)>,
-    priv_key: Option<(SnmpV3PrivProtocol, Vec<u8>)>,
-    signed_by: Option<Value>,
-}
-
-fn security_level_rank(level: SnmpSecurityLevel) -> u8 {
-    match level {
-        SnmpSecurityLevel::NoAuthNoPriv => 0,
-        SnmpSecurityLevel::AuthNoPriv => 1,
-        SnmpSecurityLevel::AuthPriv => 2,
-    }
-}
-
-fn verify_and_decode_v3_trap(
-    raw_datagram: &[u8],
-    env: &SnmpV3Envelope<'_>,
-    source_ip: &str,
-    v3_users: &HashMap<String, Vec<SnmpV3TrapUser>>,
-) -> Result<VerifiedV3Trap, String> {
-    let candidates = v3_users
-        .get(&env.user_name)
-        .filter(|list| !list.is_empty())
-        .ok_or_else(|| format!("unknown SNMPv3 trap user '{}'", env.user_name))?;
-
-    let pkt_rank = security_level_rank(env.security_level);
-    let mut last_err = format!(
-        "SNMPv3 trap verification failed for user '{}'",
-        env.user_name
-    );
-
-    let source = source_ip.parse::<IpAddr>().ok();
-    let (of_source, others): (Vec<_>, Vec<_>) = candidates
+/// The trap that OneUptime is told of. None for a message that does not say which trap it is.
+fn trap_of(
+    notification: Notification,
+    sender: String,
+    received_at: DateTime<Utc>,
+) -> Option<SnmpTrap> {
+    let message = notification.message;
+    let trap_oid = match &message.v1_trap {
+        Some(v1) => map_v1_trap_oid(&v1.enterprise, v1.generic_trap, v1.specific_trap),
+        None => {
+            let mut varbinds = message.varbinds.iter();
+            let named = varbinds.find(|varbind| varbind.oid == SNMP_TRAP_OID_VARBIND);
+            named?.value.to_display_string()
+        }
+    };
+    let varbinds = message
+        .varbinds
         .iter()
-        .partition(|user| source.is_some_and(|source| user.addresses.contains(&source)));
-    for user in of_source.into_iter().chain(others).take(MAX_USERS_TRIED) {
-        if pkt_rank < security_level_rank(user.security_level) {
-            last_err = "SNMPv3 trap security level below user requirement".to_string();
-            continue;
-        }
-
-        let localized_auth = if env.security_level != SnmpSecurityLevel::NoAuthNoPriv {
-            if env.auth_params.is_empty() {
-                last_err = "SNMPv3 trap missing authentication digest".to_string();
-                continue;
-            }
-            let Some((alg, ref passphrase)) = user.auth else {
-                last_err = "SNMPv3 trap user missing authentication key".to_string();
-                continue;
-            };
-            let localized = localize_snmp_v3_key(passphrase, &env.engine_id, alg);
-            if !verify_snmp_v3_hmac(raw_datagram, &env.auth_params, &localized, alg) {
-                last_err = "SNMPv3 trap HMAC verification failed".to_string();
-                continue;
-            }
-            Some((alg, localized))
-        } else {
-            None
-        };
-
-        let (msg, localized_priv) = if env.security_level == SnmpSecurityLevel::AuthPriv
-            || env.msg_data_tag == 0x04
-        {
-            if env.security_level != SnmpSecurityLevel::AuthPriv || env.msg_data_tag != 0x04 {
-                last_err = "SNMPv3 authPriv trap missing encrypted ScopedPDU".to_string();
-                continue;
-            }
-            let Some((auth_alg, _)) = user.auth else {
-                last_err =
-                    "SNMPv3 trap user missing authentication protocol for privacy key".to_string();
-                continue;
-            };
-            let Some((priv_alg, ref priv_pass)) = user.priv_config else {
-                last_err = "SNMPv3 trap user missing privacy key".to_string();
-                continue;
-            };
-            let priv_key = localize_snmp_v3_priv_key(priv_pass, &env.engine_id, auth_alg, priv_alg);
-            match decode_snmp_v3_scoped_pdu(env, Some((priv_alg, &priv_key))) {
-                Ok(decoded) => (decoded, Some((priv_alg, priv_key))),
-                Err(e) => {
-                    last_err = format!("SNMPv3 trap decryption failed: {e}");
-                    continue;
-                }
-            }
-        } else {
-            match decode_snmp_v3_scoped_pdu(env, None) {
-                Ok(decoded) => (decoded, None),
-                Err(e) => {
-                    last_err = e.to_string();
-                    continue;
-                }
-            }
-        };
-
-        let signed_by = if env.security_level != SnmpSecurityLevel::NoAuthNoPriv {
-            user.signed_by.clone()
-        } else {
-            None
-        };
-
-        return Ok(VerifiedV3Trap {
-            msg,
-            auth_key: localized_auth,
-            priv_key: localized_priv,
-            signed_by,
-        });
-    }
-
-    Err(last_err)
-}
-
-/// Parses a raw SNMP v1/v2c/v3 trap or inform datagram, validating SNMPv3 USM
-/// credentials (and decrypting `authPriv` ScopedPDUs) against `v3_users` when version is v3.
-pub fn parse_trap_datagram(
-    datagram: &[u8],
-    source_ip: &str,
-    v3_users: &HashMap<String, Vec<SnmpV3TrapUser>>,
-) -> Result<ParsedTrapDatagram, String> {
-    let version = peek_snmp_version(datagram).map_err(|e| e.to_string())?;
-    let (msg, v3_ack_auth, v3_ack_priv, signed_by) = if version == SnmpVersion::V3 {
-        let env = decode_snmp_v3_envelope(datagram).map_err(|e| e.to_string())?;
-        let verified = verify_and_decode_v3_trap(datagram, &env, source_ip, v3_users)?;
-        (
-            verified.msg,
-            verified.auth_key,
-            verified.priv_key,
-            verified.signed_by,
-        )
-    } else {
-        let decoded = decode_snmp_message(datagram).map_err(|e| e.to_string())?;
-        (decoded, None, None, None)
-    };
-
-    if !matches!(msg.pdu_tag, PDU_TRAP_V1 | PDU_TRAP_V2 | PDU_INFORM_REQUEST) {
-        return Err(format!(
-            "ignoring non-trap SNMP PDU tag 0x{:02x}",
-            msg.pdu_tag
-        ));
-    }
-
-    let is_inform = msg.pdu_tag == PDU_INFORM_REQUEST;
-    let (trap_oid, varbinds) = if let Some(ref v1) = msg.v1_trap {
-        let oid = map_v1_trap_oid(&v1.enterprise, v1.generic_trap, v1.specific_trap);
-        let vbs = v1
-            .varbinds
-            .iter()
-            .map(|vb| SnmpTrapVarbind {
-                oid: vb.oid.clone(),
-                value: trap_value_text(&vb.value),
-            })
-            .collect();
-        (oid, vbs)
-    } else {
-        let oid = msg
-            .varbinds
-            .iter()
-            .find(|vb| vb.oid == SNMP_TRAP_OID_VARBIND)
-            .map(|vb| vb.value.to_display_string())
-            .ok_or_else(|| "SNMPv2c/v3 trap missing snmpTrapOID.0 varbind".to_string())?;
-        let vbs = msg
-            .varbinds
-            .iter()
-            .map(|vb| SnmpTrapVarbind {
-                oid: vb.oid.clone(),
-                value: trap_value_text(&vb.value),
-            })
-            .collect();
-        (oid, vbs)
-    };
-
-    let inform_ack_packet = if is_inform && msg.version == SnmpVersion::V2c {
-        encode_snmp_v1_v2c_message(
-            SnmpVersion::V2c,
-            msg.community.as_deref().unwrap_or("public"),
-            PDU_GET_RESPONSE,
-            msg.request_id,
-            0,
-            0,
-            &msg.varbinds,
-        )
-        .ok()
-    } else if is_inform && msg.version == SnmpVersion::V3 {
-        if let Some(ref hdr) = msg.v3 {
-            let auth_ref = v3_ack_auth
-                .as_ref()
-                .map(|(alg, key)| (*alg, key.as_slice()));
-            let mut salt: [u8; 8] = rand::thread_rng().gen();
-            if matches!(v3_ack_priv, Some((SnmpV3PrivProtocol::Des, _))) {
-                salt[0..4].copy_from_slice(&(hdr.engine_boots as u32).to_be_bytes());
-            }
-            let priv_ref = v3_ack_priv
-                .as_ref()
-                .map(|(alg, key)| (*alg, key.as_slice(), salt));
-            encode_snmp_v3_priv_pdu_message(
-                hdr.msg_id,
-                SnmpV3SecurityContext {
-                    engine_id: &hdr.engine_id,
-                    engine_boots: hdr.engine_boots,
-                    engine_time: hdr.engine_time,
-                    user_name: &hdr.user_name,
-                    context_name: &hdr.context_name,
-                    auth: auth_ref,
-                    privacy: priv_ref,
-                },
-                SnmpV3Pdu {
-                    pdu_tag: PDU_GET_RESPONSE,
-                    request_id: msg.request_id,
-                    error_status_or_non_rep: 0,
-                    error_index_or_max_rep: 0,
-                    varbinds: &msg.varbinds,
-                },
-            )
-            .ok()
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let (security_name, security_level, engine_id, context_name) = match msg.v3 {
-        Some(ref hdr) => (
-            Some(hdr.user_name.clone()),
-            Some(hdr.security_level),
-            Some(hex::encode_upper(&hdr.engine_id)),
-            if hdr.context_name.is_empty() {
-                None
-            } else {
-                Some(hdr.context_name.clone())
-            },
-        ),
-        None => (None, None, None, None),
-    };
-
-    let version_str = match msg.version {
+        .map(|varbind| SnmpTrapVarbind {
+            oid: varbind.oid.clone(),
+            value: trap_value_text(&varbind.value),
+        })
+        .collect();
+    let snmp_version = match message.version {
         SnmpVersion::V1 => "1",
         SnmpVersion::V2c => "2c",
         SnmpVersion::V3 => "3",
     };
-
-    Ok(ParsedTrapDatagram {
-        trap: SnmpTrap {
-            source_ip_address: source_ip.to_string(),
-            trap_oid,
-            snmp_version: version_str.to_string(),
-            community: msg.community,
-            received_at: Utc::now(),
-            varbinds,
-            is_inform: if is_inform { Some(true) } else { None },
-            security_name,
-            security_level,
-            engine_id,
-            signed_by,
-            context_name,
-        },
-        inform_ack_packet,
+    let v3 = message.v3.as_ref();
+    Some(SnmpTrap {
+        source_ip_address: sender,
+        trap_oid,
+        snmp_version: snmp_version.to_string(),
+        received_at,
+        varbinds,
+        is_inform: (message.pdu_tag == PDU_INFORM_REQUEST).then_some(true),
+        security_name: v3.map(|v3| v3.user_name.clone()),
+        security_level: v3.map(|v3| v3.security_level),
+        engine_id: notification.engine_id.map(hex::encode_upper),
+        signed_by: notification.signed_by,
+        context_name: v3
+            .map(|v3| shown(&v3.context_name))
+            .filter(|name| !name.is_empty()),
+        community: message.community,
     })
+}
+
+/// A v1 or v2c trap or inform, with the acknowledgement of an inform.
+fn read_community_message(datagram: &[u8]) -> Result<(SnmpMessage, Option<Vec<u8>>), String> {
+    let message = decode_snmp_message(datagram).map_err(|error| error.to_string())?;
+    match message.pdu_tag {
+        PDU_TRAP_V1 | PDU_TRAP_V2 => Ok((message, None)),
+        PDU_INFORM_REQUEST => {
+            let (_, inform, _) = ber_read_tlv(datagram).map_err(|error| error.to_string())?;
+            let answer = acknowledge_snmp_inform(inform).map_err(|error| error.to_string())?;
+            Ok((message, Some(answer)))
+        }
+        other => Err(format!(
+            "it is neither a trap nor an inform but a PDU 0x{other:02x}"
+        )),
+    }
+}
+
+fn is_snmp_v3(datagram: &[u8]) -> bool {
+    peek_snmp_version(datagram).is_ok_and(|version| version == SnmpVersion::V3)
 }
 
 /// Stateful UDP SNMP Trap & Inform receiver with the probe's limit a minute and batch forwarding.
 #[derive(Debug, Clone)]
 pub struct SnmpTrapReceiver {
     client: ProbeApiClient,
-    limiter: Arc<MinuteLimiter>,
-    v3_users: Arc<Mutex<HashMap<String, Vec<SnmpV3TrapUser>>>>,
+    limiter: Arc<RateLimiter>,
+    v3_limiter: Arc<RateLimiter>,
+    /// `PROBE_SNMP_ENGINE_ID`.
+    configured_engine_id: Option<String>,
+    engine_id: Arc<OnceLock<Vec<u8>>>,
+    v3: Arc<Mutex<SnmpV3>>,
+    /// Whether OneUptime has named the SNMPv3 users, once at least.
+    users_known: Arc<watch::Sender<bool>>,
+    heard: Arc<Mutex<Heard>>,
     buffer: Arc<Mutex<VecDeque<SnmpTrap>>>,
     max_buffer: usize,
     flush_batch_size: usize,
+    batch_is_full: Arc<Notify>,
     /// Held while a flush runs: a flush asked for meanwhile has nothing to add.
     flushing: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The traps and informs that were taken.
+#[derive(Debug, Default)]
+struct Heard {
+    last_at: Option<DateTime<Utc>>,
+    informs: RecentInforms,
 }
 
 impl SnmpTrapReceiver {
@@ -524,32 +159,64 @@ impl SnmpTrapReceiver {
     /// most, whoever sends them, and holds as many waiting for OneUptime, 2,000 at least
     /// (`maxWaiting` of Node's `SnmpTrapForwarder`).
     pub fn new(client: ProbeApiClient, rate_limit_per_minute: u32) -> Self {
-        let limiter = MinuteLimiter::new(rate_limit_per_minute);
-        let max_buffer = MAX_BUFFERED_SNMP_TRAPS.max(limiter.limit_per_minute() as usize);
+        let limiter = RateLimiter::per_minute(rate_limit_per_minute);
+        let max_buffer = MAX_BUFFERED_SNMP_TRAPS.max(limiter.limit() as usize);
         Self {
             client,
             limiter: Arc::new(limiter),
-            v3_users: Arc::new(Mutex::new(HashMap::new())),
+            v3_limiter: Arc::new(RateLimiter::per_second(MAX_V3_DATAGRAMS_A_SECOND)),
+            configured_engine_id: None,
+            engine_id: Arc::default(),
+            v3: Arc::default(),
+            users_known: Arc::new(watch::Sender::new(false)),
+            heard: Arc::default(),
             buffer: Arc::new(Mutex::new(VecDeque::new())),
             max_buffer,
             flush_batch_size: SNMP_TRAP_FLUSH_BATCH_SIZE,
+            batch_is_full: Arc::default(),
             flushing: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// The receiver with the SNMP engine ID that the setting `PROBE_SNMP_ENGINE_ID` names.
+    pub fn with_engine_id(mut self, configured: Option<String>) -> Self {
+        self.configured_engine_id = configured;
+        self
+    }
+
+    /// The probe's SNMP engine ID. It is made of the probe's ID, so it is known once the probe is
+    /// registered.
+    fn engine_id(&self) -> &[u8] {
+        self.engine_id.get_or_init(|| {
+            let probe_id = self.client.probe_id();
+            engine_id(self.configured_engine_id.as_deref(), probe_id.as_deref())
+        })
     }
 
     /// Replaces the authorized SNMPv3 USM user table, preserving multiple credentials
     /// sharing the same `user_name` across devices or projects.
     pub fn set_v3_users(&self, users: Vec<SnmpV3TrapUser>) {
-        let mut guard = self.v3_users.lock();
-        guard.clear();
-        for u in users {
-            guard.entry(u.user_name.clone()).or_default().push(u);
+        self.v3.lock().replace_users(users);
+        self.users_known.send_replace(true);
+    }
+
+    /// Makes the keys of new users beside the receiver, so that the first traps of many devices
+    /// do not wait for them.
+    pub async fn prepare_v3_keys(&self) {
+        let users = self.v3.lock().users();
+        let prepared = tokio::task::spawn_blocking(move || {
+            for user in users {
+                user.prepare_keys();
+            }
+        });
+        if let Err(error) = prepared.await {
+            tracing::warn!("Could not prepare the keys of the SNMPv3 trap users: {error}");
         }
     }
 
     /// Returns the total number of configured SNMPv3 trap credentials across all usernames.
     pub fn v3_user_count(&self) -> usize {
-        self.v3_users.lock().values().map(Vec::len).sum()
+        self.v3.lock().user_count()
     }
 
     /// Current number of traps buffered awaiting batch upload.
@@ -557,48 +224,145 @@ impl SnmpTrapReceiver {
         self.buffer.lock().len()
     }
 
-    /// Handles a single incoming UDP datagram, returning an optional Inform ACK packet.
-    ///
-    /// A datagram spends a slot of the probe's limit a minute before it is read: reading an
-    /// SNMPv3 trap derives its user's keys, and the limit is what bounds that work. Node
-    /// counted the traps it forwarded, and bounded the key derivations apart.
+    /// What the probe's page says of the receiver: its engine ID, which some devices have to be
+    /// told, its users, when the last trap came, and the SNMPv3 traps it refused.
+    pub fn report(&self) -> Map<String, Value> {
+        let now = Utc::now();
+        let engine_id = hex::encode_upper(self.engine_id());
+        let refusals = self.v3.lock().reported_refusals(now);
+        let mut report = Map::new();
+        report.insert("engineId".to_string(), json!(engine_id));
+        report.insert("userCount".to_string(), json!(self.v3_user_count()));
+        report.insert("refusals".to_string(), Value::Array(refusals));
+        // To the minute, so that the report changes once a minute at most.
+        let last_at = self.heard.lock().last_at.map(|at| at.timestamp());
+        let minute = last_at.and_then(|at| DateTime::from_timestamp(at - at.rem_euclid(60), 0));
+        if let Some(minute) = minute {
+            report.insert("lastReceivedAt".to_string(), json!(written(minute)));
+        }
+        report
+    }
+
+    /// Takes a datagram and returns the answer to it, if it wants one: the acknowledgement of an
+    /// inform, or the Report of an SNMPv3 message that is refused.
     pub fn ingest_datagram(&self, datagram: &[u8], peer: SocketAddr) -> Option<Vec<u8>> {
-        let src = normalize_source_ip(peer.ip());
-        let admission = self.limiter.take();
-        if admission.dropped_last_minute > 0 {
+        let now = Utc::now();
+        if is_snmp_v3(datagram) {
+            return self.ingest_v3(datagram, peer, now);
+        }
+        let sender = normalize_source_ip(peer.ip());
+        match read_community_message(datagram) {
+            Ok((message, answer)) => {
+                let notification = Notification {
+                    message,
+                    engine_id: None,
+                    signed_by: None,
+                };
+                self.take(notification, sender, now);
+                answer
+            }
+            Err(why) => {
+                tracing::debug!("SNMP datagram from {sender} ignored: {why}");
+                None
+            }
+        }
+    }
+
+    fn ingest_v3(&self, datagram: &[u8], peer: SocketAddr, now: DateTime<Utc>) -> Option<Vec<u8>> {
+        let admission = self.v3_limiter.take();
+        if admission.dropped_before > 0 {
             tracing::warn!(
-                "SNMP trap receiver dropped {} traps in the last minute (rate limit: {}/min)",
-                admission.dropped_last_minute,
-                self.limiter.limit_per_minute()
+                "SNMP trap receiver dropped {} SNMPv3 datagrams in one second, past {MAX_V3_DATAGRAMS_A_SECOND} a second.",
+                admission.dropped_before
             );
         }
         if !admission.allowed {
             return None;
         }
-        let users_snapshot = self.v3_users.lock().clone();
-        match parse_trap_datagram(datagram, &src, &users_snapshot) {
-            Ok(parsed) => {
-                let shed = {
-                    let mut buf = self.buffer.lock();
-                    let mut shed = 0usize;
-                    while buf.len() >= self.max_buffer && buf.pop_front().is_some() {
-                        shed += 1;
-                    }
-                    buf.push_back(parsed.trap);
-                    shed
-                };
-                if shed > 0 {
-                    tracing::warn!(
-                        "SNMP trap receiver: more than {} traps were waiting for OneUptime, so the oldest {shed} were not forwarded.",
-                        self.max_buffer
-                    );
-                }
-                parsed.inform_ack_packet
+        let engine_id = self.engine_id();
+        let judged = self
+            .v3
+            .lock()
+            .judge(engine_id, datagram, peer.ip().to_canonical(), now);
+        let sender = normalize_source_ip(peer.ip());
+        match judged.outcome {
+            Outcome::Taken(notification) => self.take(*notification, sender, now),
+            Outcome::Refused {
+                reason,
+                user_name,
+                is_first: true,
+            } => tracing::warn!(
+                "Refused an SNMPv3 trap from {sender} (user \"{user_name}\"): {reason}. Further ones like it are counted on this probe's page in OneUptime."
+            ),
+            Outcome::Refused {
+                reason, user_name, ..
+            } => {
+                tracing::debug!("Refused an SNMPv3 trap from {sender} (user \"{user_name}\"): {reason}.");
             }
-            Err(reason) => {
-                tracing::debug!(source = %src, %reason, "rejected incoming SNMP trap datagram");
-                None
+            Outcome::Asked => {
+                tracing::debug!("{sender} asked for the probe's SNMP engine ID, boots and time");
             }
+            Outcome::Ignored(why) => {
+                tracing::debug!("SNMPv3 datagram from {sender} ignored: {why}");
+            }
+        }
+        judged.answer
+    }
+
+    /// Holds a trap for the next forward, unless it is an inform that was sent again or the
+    /// probe's limit a minute is spent.
+    fn take(&self, notification: Notification, sender: String, now: DateTime<Utc>) {
+        self.heard.lock().last_at = Some(now);
+        let request_id = notification.message.request_id;
+        let Some(trap) = trap_of(notification, sender, now) else {
+            tracing::debug!(
+                "An SNMP message does not say which trap it is, so it is not forwarded"
+            );
+            return;
+        };
+        if trap.is_inform == Some(true) {
+            let sent_as = trap.security_name.as_deref().or(trap.community.as_deref());
+            let sender = [
+                &trap.source_ip_address,
+                &trap.snmp_version,
+                sent_as.unwrap_or(""),
+            ];
+            let mut heard = self.heard.lock();
+            if !heard
+                .informs
+                .is_new(sender, request_id, &trap.varbinds, now)
+            {
+                return;
+            }
+        }
+        let admission = self.limiter.take();
+        if admission.dropped_before > 0 {
+            tracing::warn!(
+                "SNMP trap receiver dropped {} traps in the last minute (rate limit: {}/min)",
+                admission.dropped_before,
+                self.limiter.limit()
+            );
+        }
+        if !admission.allowed {
+            return;
+        }
+        let mut shed = 0usize;
+        let waiting = {
+            let mut buffer = self.buffer.lock();
+            while buffer.len() >= self.max_buffer && buffer.pop_front().is_some() {
+                shed += 1;
+            }
+            buffer.push_back(trap);
+            buffer.len()
+        };
+        if shed > 0 {
+            tracing::warn!(
+                "SNMP trap receiver: more than {} traps were waiting for OneUptime, so the oldest {shed} were not forwarded.",
+                self.max_buffer
+            );
+        }
+        if waiting >= self.flush_batch_size {
+            self.batch_is_full.notify_one();
         }
     }
 
@@ -665,85 +429,143 @@ impl SnmpTrapReceiver {
             .await;
     }
 
-    /// Runs the receiver on `sockets` (a port's IPv4 and IPv6 sockets) and a periodic flush,
-    /// until `shutdown` fires. An inform is acknowledged on the socket it came in on.
+    /// Runs the receiver on `sockets` (a port's IPv4 and IPv6 sockets) and a periodic flush beside
+    /// it, until `shutdown` fires. A message is answered on the socket it came in on.
     pub async fn run_on_sockets(
         self,
         sockets: Vec<UdpSocket>,
         flush_interval: Duration,
         shutdown: ShutdownSignal,
     ) {
-        let mut buf = [0u8; 65535];
-        let mut tick = tokio::time::interval(flush_interval);
-        let mut shutdown_fut = Box::pin(shutdown.wait());
+        let receive = self.receive(&sockets, shutdown);
+        receive_and_forward(receive, flush_interval, &self.batch_is_full, || async {
+            // What is lost is logged there.
+            let _ = self.flush().await;
+        })
+        .await;
+    }
 
+    /// Takes what comes in until `shutdown` fires. After the start, SNMPv3 datagrams wait for the
+    /// users that OneUptime names, for without them they would all be refused.
+    async fn receive(&self, sockets: &[UdpSocket], shutdown: ShutdownSignal) {
+        let mut datagram = vec![0u8; 65_535];
+        let mut waiting: Option<Vec<(&UdpSocket, Vec<u8>, SocketAddr)>> = Some(Vec::new());
+        let mut shutdown = pin!(shutdown.wait());
+        let mut users_are_known = pin!(self.users_are_known());
         loop {
             tokio::select! {
-                _ = &mut shutdown_fut => {
-                    let _ = self.flush().await;
-                    return;
-                }
-                _ = tick.tick() => {
-                    if self.buffered_count() > 0 {
-                        let _ = self.flush().await;
+                () = &mut shutdown => return,
+                () = &mut users_are_known, if waiting.is_some() => {
+                    for (socket, datagram, peer) in waiting.take().into_iter().flatten() {
+                        self.answer(socket, &datagram, peer).await;
                     }
                 }
-                (index, res) = recv_from_any(&sockets, &mut buf) => {
-                    if let Some(socket) = sockets.get(index) {
-                        self.on_recv(socket, res, &buf).await;
+                (index, received) = recv_from_any(sockets, &mut datagram) => {
+                    let (Some(socket), Ok((length, peer))) = (sockets.get(index), received) else {
+                        continue;
+                    };
+                    let datagram = &datagram[..length];
+                    match &mut waiting {
+                        Some(waiting) if is_snmp_v3(datagram) => {
+                            if waiting.len() < MAX_DATAGRAMS_WAITING_FOR_USERS {
+                                waiting.push((socket, datagram.to_vec(), peer));
+                            }
+                        }
+                        _ => self.answer(socket, datagram, peer).await,
                     }
                 }
             }
         }
     }
 
-    /// Handles one `recv_from` result: acknowledges informs, buffers the trap and
-    /// flushes early once a full batch is buffered. A failed receive is skipped.
-    async fn on_recv(
-        &self,
-        socket: &UdpSocket,
-        res: std::io::Result<(usize, SocketAddr)>,
-        buf: &[u8],
-    ) {
-        if let Ok((len, peer)) = res {
-            if let Some(ack) = self.ingest_datagram(&buf[..len], peer) {
-                let _ = socket.send_to(&ack, peer).await;
-            }
-            if self.buffered_count() >= self.flush_batch_size {
-                let _ = self.flush().await;
+    /// Waits until OneUptime has named the SNMPv3 users, a minute at most.
+    async fn users_are_known(&self) {
+        let mut users_known = self.users_known.subscribe();
+        let named = users_known.wait_for(|known| *known);
+        if tokio::time::timeout(USERS_AWAITED_FOR, named)
+            .await
+            .is_err()
+        {
+            tracing::debug!("OneUptime has not named the SNMPv3 trap users yet");
+        }
+    }
+
+    async fn answer(&self, socket: &UdpSocket, datagram: &[u8], peer: SocketAddr) {
+        if let Some(answer) = self.ingest_datagram(datagram, peer) {
+            if let Err(error) = socket.send_to(&answer, peer).await {
+                tracing::debug!("Could not answer the SNMP message from {peer}: {error}");
             }
         }
     }
-}
-
-/// The receiver's sockets on `port`: `BIND_HOST`'s, and IPv6 beside it when that is every IPv4
-/// address. Says in the log why IPv6 did not open.
-pub async fn bind_trap_port(bind_host: &str, port: u16) -> std::io::Result<Vec<UdpSocket>> {
-    let addresses = ListenAddresses::of(bind_host, port)?;
-    let (sockets, ipv6_error) = bind_udp(addresses).await?;
-    if let Some(error) = ipv6_error {
-        tracing::warn!(
-            "SNMP trap receiver could not bind udp6 port {port} ({error}); this host may not have IPv6. Traps sent over IPv4 are still received."
-        );
-    }
-    Ok(sockets)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::monitors::snmp::{
-        decode_snmp_message_with_priv, encode_snmp_v1_trap, encode_snmp_v3_message, SnmpError,
-        SnmpV1TrapPdu, SnmpValue, SnmpVarbind,
+        decode_snmp_message_with_priv, decode_snmp_v3_envelope, encode_snmp_v1_trap,
+        encode_snmp_v1_v2c_message, encode_snmp_v3_message, encode_snmp_v3_priv_pdu_message,
+        localize_snmp_v3_key, localize_snmp_v3_priv_key, open_snmp_v3_scoped_pdu,
+        parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol, verify_snmp_v3_hmac, SnmpError,
+        SnmpV1TrapPdu, SnmpV3AuthProtocol, SnmpV3Pdu, SnmpV3PrivProtocol, SnmpV3SecurityContext,
+        SnmpValue, SnmpVarbind, PDU_GET_RESPONSE,
     };
-    use crate::test_support::{joined, probe_client, spawn_ingest_collector};
+    use crate::receivers::snmp_v3::parse_v3_users_from_receiver_response;
+    use crate::receivers::{bind_udp, ListenAddresses};
+    use crate::test_support::{joined, probe_client, serve, spawn_ingest_collector, wait_until};
+    use crate::wire::SnmpSecurityLevel;
     use axum::http::StatusCode;
     use ou_runtime::ShutdownController;
     use serde_json::json;
-    use std::net::Ipv4Addr;
+    use std::collections::HashMap;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     const TRAP_BATCH_ROUTE: &str = "/probe-ingest/probe/snmp-trap/batch";
     const ENGINE_ID: [u8; 5] = [0x80, 0x00, 0x1f, 0x88, 0x01];
+    /// The engine ID of the probe in these tests.
+    const PROBE_ENGINE_ID: [u8; 6] = [0x80, 0x00, 0x1f, 0x88, 0x04, 0x70];
+
+    /// What a new receiver took of one datagram, and what it answered.
+    struct Taken {
+        trap: SnmpTrap,
+        inform_ack_packet: Option<Vec<u8>>,
+    }
+
+    /// Gives one datagram to a new receiver. The error names the reason of a refusal.
+    fn parse_trap_datagram(
+        datagram: &[u8],
+        source_ip: &str,
+        v3_users: &HashMap<String, Vec<SnmpV3TrapUser>>,
+    ) -> Result<Taken, Box<dyn std::error::Error>> {
+        let receiver = SnmpTrapReceiver::new(probe_client("http://127.0.0.1:9")?, 10)
+            .with_engine_id(Some(hex::encode(PROBE_ENGINE_ID)));
+        receiver.set_v3_users(v3_users.values().flatten().cloned().collect());
+        let peer = SocketAddr::new(source_ip.parse()?, 162);
+        let answer = receiver.ingest_datagram(datagram, peer);
+        let trap = receiver.buffer.lock().pop_front();
+        let refusal = &receiver.report()["refusals"][0]["reason"];
+        Ok(Taken {
+            trap: trap.ok_or_else(|| refusal.as_str().unwrap_or("ignored").to_string())?,
+            inform_ack_packet: answer,
+        })
+    }
+
+    fn v2c_inform(request_id: i64) -> Result<Vec<u8>, SnmpError> {
+        encode_snmp_v1_v2c_message(
+            SnmpVersion::V2c,
+            "public",
+            PDU_INFORM_REQUEST,
+            request_id,
+            0,
+            0,
+            &[SnmpVarbind {
+                oid: SNMP_TRAP_OID_VARBIND.to_string(),
+                value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.4".to_string()),
+            }],
+        )
+    }
 
     fn v2c_trap(request_id: i64) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         Ok(encode_snmp_v1_v2c_message(
@@ -1062,11 +884,9 @@ mod tests {
                 signed_by: None,
             }],
         )]);
-        let err = parse_trap_datagram(&pkt, "10.0.0.1", &users).err();
-        assert_eq!(
-            err.as_deref(),
-            Some("SNMPv3 trap missing authentication digest")
-        );
+        let refused = parse_trap_datagram(&pkt, "10.0.0.1", &users).err();
+        let reason = refused.map(|reason| reason.to_string());
+        assert_eq!(reason.as_deref(), Some("wrongDigest"));
         Ok(())
     }
 
@@ -1095,24 +915,30 @@ mod tests {
         let mut receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
         receiver.flush_batch_size = 2;
         let socket = UdpSocket::bind("127.0.0.1:0").await?;
-        let peer: SocketAddr = "10.0.0.1:162".parse()?;
+        let address = socket.local_addr()?;
 
-        let first = v2c_trap(1)?;
-        receiver
-            .on_recv(&socket, Ok((first.len(), peer)), &first)
-            .await;
-        receiver
-            .on_recv(&socket, Err(std::io::Error::other("recv failed")), &[])
-            .await;
-        assert_eq!(receiver.buffered_count(), 1);
+        // A sender that is gone when it is answered: a socket that knows it alone is told, and
+        // its next receive fails.
+        let sender = UdpSocket::bind("127.0.0.1:0").await?;
+        let sender_address = sender.local_addr()?;
+        sender.send_to(&v2c_inform(1)?, address).await?;
+        drop(sender);
+        socket.connect(sender_address).await?;
+
+        let shutdown = ShutdownController::new();
+        let an_hour = Duration::from_secs(3600);
+        let running = receiver
+            .clone()
+            .run_on_socket(socket, an_hour, shutdown.subscribe());
+        let task = tokio::spawn(running);
+        wait_until(&|| receiver.buffered_count() == 1).await?;
         assert!(received.lock().is_empty());
 
-        let second = v2c_trap(2)?;
-        receiver
-            .on_recv(&socket, Ok((second.len(), peer)), &second)
-            .await;
-        assert_eq!(receiver.buffered_count(), 0);
-        assert_eq!(received.lock().len(), 2);
+        let sender = UdpSocket::bind(sender_address).await?;
+        sender.send_to(&v2c_trap(2)?, address).await?;
+        wait_until(&|| received.lock().len() == 2).await?;
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(task).await?;
         Ok(())
     }
 
@@ -1228,13 +1054,17 @@ mod tests {
                 Some(json!({ "projectIds": ["proj-priv"], "deviceIds": ["dev-1"] }))
             );
 
-            // InformRequest -> must return authenticated + encrypted GetResponse ACK!
+            // InformRequest, signed for the engine of the probe -> must return authenticated +
+            // encrypted GetResponse ACK!
+            let auth_key = localize_snmp_v3_key("auth-secret-xyz", &PROBE_ENGINE_ID, auth_alg);
+            let priv_key =
+                localize_snmp_v3_priv_key("priv-secret-xyz", &PROBE_ENGINE_ID, auth_alg, priv_alg);
             let inform_pkt = encode_snmp_v3_priv_pdu_message(
                 99,
                 SnmpV3SecurityContext {
-                    engine_id: &eng,
-                    engine_boots: 4,
-                    engine_time: 260,
+                    engine_id: &PROBE_ENGINE_ID,
+                    engine_boots: 1,
+                    engine_time: probe_engine_time(),
                     user_name: "priv-user",
                     context_name: "VF:128",
                     auth: Some((auth_alg, &auth_key)),
@@ -1516,7 +1346,7 @@ mod tests {
     #[test]
     fn a_trap_is_tried_first_with_the_users_of_its_sender() -> Result<(), Box<dyn std::error::Error>>
     {
-        let mut users: Vec<Value> = (0..MAX_USERS_TRIED)
+        let mut users: Vec<Value> = (0..64)
             .map(|other| {
                 let addresses = json!({ "addresses": ["198.51.100.7"] });
                 user_of_netops(&format!("another-auth-{other}"), "proj-other", addresses)
@@ -1528,6 +1358,343 @@ mod tests {
         let trap = trap_of_netops(&engine_id)?;
         let taken = parse_trap_datagram(&trap, "192.0.2.10", &users_by_name(users))?.trap;
         assert_eq!(taken.signed_by, Some(json!({ "projectIds": ["proj-1"] })));
+        Ok(())
+    }
+
+    /// The time of the probe's SNMP engine: seconds since 2020.
+    fn probe_engine_time() -> i64 {
+        Utc::now().timestamp() - 1_577_836_800
+    }
+
+    /// Issue #17352: what net-snmp's client sent to the Node probe (18.8.0), what that made of
+    /// each message and what it answered. The client was satisfied with every answer to an inform
+    /// that is taken, and said the reason of every other.
+    const NET_SNMP_V3_EXCHANGE: &str =
+        include_str!("../../tests/fixtures/net_snmp_v3_exchange.json");
+
+    /// The content of an answer, decrypted with the keys of `user` and with its digest checked.
+    fn opened(
+        answer: &[u8],
+        user: &Value,
+        engine_id: &[u8],
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let text = |field: &str| user[field].as_str().unwrap_or_default();
+        let envelope = decode_snmp_v3_envelope(answer)?;
+        let auth = parse_snmp_v3_auth_protocol(text("authProtocol"))?;
+        let cipher = parse_snmp_v3_priv_protocol(text("privProtocol"))?;
+        let auth_key = localize_snmp_v3_key(text("authKey"), engine_id, auth);
+        assert!(verify_snmp_v3_hmac(
+            answer,
+            &envelope.auth_params,
+            &auth_key,
+            auth
+        ));
+        let priv_key = localize_snmp_v3_priv_key(text("privKey"), engine_id, auth, cipher);
+        let mut content = format!(
+            "{} {} {} {} {} ",
+            envelope.msg_id,
+            envelope.flags,
+            envelope.engine_boots,
+            envelope.engine_time,
+            envelope.user_name
+        )
+        .into_bytes();
+        content.extend_from_slice(&envelope.engine_id);
+        if cipher == SnmpV3PrivProtocol::Des {
+            // The first half of the salt is the probe's boots.
+            content.extend_from_slice(&envelope.priv_params[..4]);
+        }
+        let scoped_pdu = open_snmp_v3_scoped_pdu(&envelope, Some((cipher, &priv_key)))?;
+        content.extend_from_slice(&scoped_pdu);
+        Ok(content)
+    }
+
+    #[test]
+    fn net_snmp_is_answered_as_the_node_probe_answered_it() -> TestResult {
+        let exchange: Value = serde_json::from_str(NET_SNMP_V3_EXCHANGE)?;
+        let start: DateTime<Utc> = exchange["start"].as_str().unwrap_or_default().parse()?;
+        let engine_id = hex::decode(exchange["engineId"].as_str().unwrap_or_default())?;
+        let from: IpAddr = exchange["from"].as_str().unwrap_or_default().parse()?;
+        let mut v3 = SnmpV3::default();
+        v3.replace_users(parse_v3_users_from_receiver_response(&exchange));
+
+        for step in exchange["steps"].as_array().into_iter().flatten() {
+            let name = &step["name"];
+            let at = start + chrono::TimeDelta::seconds(step["after"].as_i64().unwrap_or(0));
+            if !step["refusals"].is_null() {
+                assert_eq!(json!(v3.reported_refusals(at)), step["refusals"], "{name}");
+                continue;
+            }
+            let datagram = hex::decode(step["datagram"].as_str().unwrap_or_default())?;
+            let judged = v3.judge(&engine_id, &datagram, from, at);
+
+            let (mut trap, kind, reason) = match judged.outcome {
+                Outcome::Taken(notification) => {
+                    let trap = trap_of(*notification, from.to_string(), at);
+                    (serde_json::to_value(trap)?, Value::Null, Value::Null)
+                }
+                Outcome::Refused { reason, .. } => (Value::Null, json!("refused"), json!(reason)),
+                Outcome::Asked => (Value::Null, json!("discovery"), Value::Null),
+                Outcome::Ignored(_) => (Value::Null, json!("ignored"), Value::Null),
+            };
+            assert_eq!((&kind, &reason), (&step["kind"], &step["reason"]), "{name}");
+            if let Some(trap) = trap.as_object_mut() {
+                trap.remove("receivedAt");
+                // The Node probe named it for a trap as well.
+                trap.entry("isInform").or_insert(json!(false));
+            }
+            assert_eq!(trap, step["trap"], "{name}");
+
+            let expected = step["answer"].as_str().map(hex::decode).transpose()?;
+            let users = exchange["users"].as_array().into_iter().flatten();
+            let mut encrypting = users.filter(|user| user["privKey"].is_string());
+            match (&judged.answer, &expected) {
+                (Some(answer), Some(expected)) if answer != expected => {
+                    // Encrypted ones differ in their salt.
+                    let sent_as = &step["trap"]["securityName"];
+                    let user = encrypting.find(|user| &user["userName"] == sent_as);
+                    let user = user.ok_or_else(|| format!("{name}: another answer"))?;
+                    let (ours, nodes) = (
+                        opened(answer, user, &engine_id)?,
+                        opened(expected, user, &engine_id)?,
+                    );
+                    assert_eq!(hex::encode(ours), hex::encode(nodes), "{name}");
+                }
+                (answer, expected) => assert_eq!(answer, expected, "{name}"),
+            }
+        }
+        Ok(())
+    }
+
+    /// Issue #17352, over a socket: a device asks for the probe's engine, signs an inform for it,
+    /// loses the acknowledgement, and sends it again.
+    #[tokio::test]
+    async fn an_inform_sent_again_is_acknowledged_again_and_forwarded_once() -> TestResult {
+        let (base_url, received) =
+            spawn_ingest_collector(TRAP_BATCH_ROUTE, "snmpTraps", StatusCode::OK).await?;
+        let receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
+        let user = user_of_netops("netops-auth", "proj-1", json!({}));
+        let users = parse_v3_users_from_receiver_response(&json!({ "users": [user] }));
+        receiver.set_v3_users(users);
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = socket.local_addr()?;
+        let shutdown = ShutdownController::new();
+        let interval = Duration::from_millis(40);
+        let running = receiver
+            .clone()
+            .run_on_socket(socket, interval, shutdown.subscribe());
+        let task = tokio::spawn(running);
+
+        let device = UdpSocket::bind("127.0.0.1:0").await?;
+        let asked = async |message: &[u8]| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            device.send_to(message, address).await?;
+            let mut answer = vec![0u8; 2048];
+            let received = device.recv(&mut answer);
+            let length = tokio::time::timeout(Duration::from_secs(20), received).await??;
+            answer.truncate(length);
+            Ok(answer)
+        };
+        let security = SnmpV3SecurityContext {
+            engine_id: &[],
+            engine_boots: 0,
+            engine_time: 0,
+            user_name: "",
+            context_name: "",
+            auth: None,
+            privacy: None,
+        };
+        let question = encode_snmp_v3_message(1, security, 0xa0, 1, &[])?;
+        let report = asked(&question).await?;
+        let engine = decode_snmp_v3_envelope(&report)?;
+        assert_eq!(engine.engine_id.len(), 17);
+        assert_eq!(engine.engine_boots, 1);
+
+        let (auth, privacy) = (SnmpV3AuthProtocol::Sha256, SnmpV3PrivProtocol::Aes128);
+        let auth_key = localize_snmp_v3_key("netops-auth", &engine.engine_id, auth);
+        let priv_key = localize_snmp_v3_priv_key("netops-priv", &engine.engine_id, auth, privacy);
+        let inform = encode_snmp_v3_priv_pdu_message(
+            2,
+            SnmpV3SecurityContext {
+                engine_id: &engine.engine_id,
+                engine_boots: engine.engine_boots,
+                engine_time: engine.engine_time,
+                user_name: "netops",
+                context_name: "",
+                auth: Some((auth, &auth_key)),
+                privacy: Some((privacy, &priv_key, [1, 2, 3, 4, 5, 6, 7, 8])),
+            },
+            SnmpV3Pdu {
+                pdu_tag: PDU_INFORM_REQUEST,
+                request_id: 2,
+                error_status_or_non_rep: 0,
+                error_index_or_max_rep: 0,
+                varbinds: &[SnmpVarbind {
+                    oid: SNMP_TRAP_OID_VARBIND.to_string(),
+                    value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
+                }],
+            },
+        )?;
+        for _ in 0..2 {
+            let answer = asked(&inform).await?;
+            let answer = decode_snmp_message_with_priv(&answer, Some((privacy, &priv_key)))?;
+            assert_eq!((answer.pdu_tag, answer.request_id), (PDU_GET_RESPONSE, 2));
+        }
+        for _ in 0..2 {
+            let answer = decode_snmp_message(&asked(&v2c_inform(3)?).await?)?;
+            assert_eq!((answer.pdu_tag, answer.request_id), (PDU_GET_RESPONSE, 3));
+        }
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(task).await?;
+        let forwarded = received.lock().clone();
+        let versions: Vec<_> = forwarded.iter().map(|trap| &trap["snmpVersion"]).collect();
+        assert_eq!(versions, [&json!("3"), &json!("2c")]);
+
+        let report = receiver.report();
+        assert_eq!(
+            report["engineId"],
+            json!(hex::encode_upper(&engine.engine_id))
+        );
+        assert_eq!(report["userCount"], json!(1));
+        assert_eq!(report["refusals"], json!([]));
+        let last: DateTime<Utc> = report["lastReceivedAt"]
+            .as_str()
+            .unwrap_or_default()
+            .parse()?;
+        assert_eq!(last.timestamp() % 60, 0);
+        assert!(
+            (0..120).contains(&(Utc::now() - last).num_seconds()),
+            "{last}"
+        );
+        Ok(())
+    }
+
+    /// What a v2c inform carries comes back octet for octet, whether the probe can read it or not.
+    #[test]
+    fn the_acknowledgement_of_a_v2c_inform_has_what_the_inform_had() -> TestResult {
+        // The community "gerät" in Latin-1, and a value of an unknown kind.
+        let mut inform = v2c_inform(300)?;
+        let at = inform.windows(6).position(|octets| octets == b"public");
+        let at = at.ok_or("no community")?;
+        inform[at..at + 6].copy_from_slice(b"ger\xe4t!");
+        let kind = inform.windows(2).rposition(|octets| octets == [0x06, 0x09]);
+        inform[kind.ok_or("no value")?] = 0x47;
+
+        let receiver = SnmpTrapReceiver::new(probe_client("http://127.0.0.1:9")?, 10);
+        let answer = receiver.ingest_datagram(&inform, "192.0.2.10:162".parse()?);
+        let pdu = inform.iter().position(|octet| *octet == PDU_INFORM_REQUEST);
+        let mut expected = inform.clone();
+        expected[pdu.ok_or("no PDU")?] = PDU_GET_RESPONSE;
+        assert_eq!(answer, Some(expected));
+        Ok(())
+    }
+
+    /// At the start OneUptime has not named the SNMPv3 users yet: their traps wait for them.
+    #[tokio::test]
+    async fn snmpv3_traps_wait_for_the_first_users() -> TestResult {
+        let receiver = SnmpTrapReceiver::new(probe_client("http://127.0.0.1:9")?, 100);
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = socket.local_addr()?;
+        let shutdown = ShutdownController::new();
+        let running =
+            receiver
+                .clone()
+                .run_on_socket(socket, Duration::from_secs(3600), shutdown.subscribe());
+        let _running = tokio::spawn(running);
+        let sender = UdpSocket::bind("127.0.0.1:0").await?;
+        sender
+            .send_to(&trap_of_netops(&ENGINE_ID)?, address)
+            .await?;
+        // One of v2c does not wait.
+        sender.send_to(&v2c_trap(1)?, address).await?;
+        wait_until(&|| receiver.buffered_count() == 1).await?;
+        assert_eq!(receiver.report()["refusals"], json!([]));
+
+        let user = user_of_netops("netops-auth", "proj-1", json!({}));
+        let users = parse_v3_users_from_receiver_response(&json!({ "users": [user] }));
+        receiver.set_v3_users(users);
+        wait_until(&|| receiver.buffered_count() == 2).await?;
+        assert_eq!(receiver.report()["refusals"], json!([]));
+        Ok(())
+    }
+
+    /// Without users for a minute, they are refused as they would be.
+    #[tokio::test(start_paused = true)]
+    async fn snmpv3_traps_wait_a_minute_for_the_first_users() -> TestResult {
+        let (logs, _guard) = crate::test_support::capture_logs();
+        let receiver = SnmpTrapReceiver::new(probe_client("http://127.0.0.1:9")?, 100);
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let sender = UdpSocket::bind("127.0.0.1:0").await?;
+        for _ in 0..2 {
+            let trap = trap_of_netops(&ENGINE_ID)?;
+            sender.send_to(&trap, socket.local_addr()?).await?;
+        }
+        let shutdown = ShutdownController::new();
+        let running =
+            receiver
+                .clone()
+                .run_on_socket(socket, Duration::from_secs(3600), shutdown.subscribe());
+        let _running = tokio::time::timeout(Duration::from_secs(61), running).await;
+        let refusals = receiver.report()["refusals"].clone();
+        assert_eq!(refusals.as_array().map(Vec::len), Some(1));
+        let refusal = [
+            &refusals[0]["reason"],
+            &refusals[0]["userName"],
+            &refusals[0]["count"],
+        ];
+        assert_eq!(
+            refusal,
+            [&json!("unknownUser"), &json!("netops"), &json!(2)]
+        );
+        // Said once; the second is on the probe's page.
+        let said = "Refused an SNMPv3 trap from 127.0.0.1 (user \"netops\"): unknownUser. Further ones like it are counted on this probe's page in OneUptime.";
+        assert_eq!(logs.count(said), 1);
+        Ok(())
+    }
+
+    /// OneUptime takes its time for a batch: informs are acknowledged meanwhile, and nothing that
+    /// comes in is lost.
+    #[tokio::test]
+    async fn informs_are_acknowledged_while_oneuptime_is_slow() -> TestResult {
+        let taken = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let answers = Arc::new(tokio::sync::Semaphore::new(0));
+        let route = axum::routing::post({
+            let (taken, answers) = (Arc::clone(&taken), Arc::clone(&answers));
+            move |body: axum::Json<Value>| async move {
+                let traps = body["snmpTraps"].as_array().cloned().unwrap_or_default();
+                taken.lock().extend(traps);
+                let _answered = answers.acquire().await;
+                StatusCode::OK
+            }
+        });
+        let oneuptime = serve(axum::Router::new().route(TRAP_BATCH_ROUTE, route)).await?;
+        let receiver = SnmpTrapReceiver::new(probe_client(&format!("http://{oneuptime}"))?, 100);
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = socket.local_addr()?;
+        let shutdown = ShutdownController::new();
+        let running =
+            receiver.run_on_socket(socket, Duration::from_millis(20), shutdown.subscribe());
+        let task = tokio::spawn(running);
+
+        let device = UdpSocket::bind("127.0.0.1:0").await?;
+        device.send_to(&v2c_trap(1)?, address).await?;
+        wait_until(&|| taken.lock().len() == 1).await?;
+        for request_id in 2..5 {
+            device.send_to(&v2c_inform(request_id)?, address).await?;
+            let mut answer = [0u8; 512];
+            let answered = device.recv(&mut answer);
+            let length = tokio::time::timeout(Duration::from_secs(20), answered).await??;
+            assert_eq!(
+                decode_snmp_message(&answer[..length])?.request_id,
+                request_id
+            );
+        }
+        assert_eq!(taken.lock().len(), 1);
+
+        // It answers, and the probe stops: what came in meanwhile is forwarded first.
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        answers.add_permits(10);
+        joined(task).await?;
+        assert_eq!(taken.lock().len(), 4);
         Ok(())
     }
 
@@ -1616,7 +1783,7 @@ mod tests {
         let (base_url, received) =
             spawn_ingest_collector(TRAP_BATCH_ROUTE, "snmpTraps", StatusCode::OK).await?;
         let receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
-        let sockets = bind_trap_port("0.0.0.0", port).await?;
+        let (sockets, _) = bind_udp(ListenAddresses::of("0.0.0.0", port)?).await?;
         assert_eq!(sockets.len(), 2);
         let shutdown = ShutdownController::new();
         let sig = shutdown.subscribe();

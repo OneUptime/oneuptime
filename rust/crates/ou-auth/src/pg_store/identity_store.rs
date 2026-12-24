@@ -451,20 +451,20 @@ impl IdentityStore for PgIdentityStore {
         &self,
         user_id: &str,
         new_email: &str,
-    ) -> Result<Option<(String, UserRecord)>, AuthError> {
+    ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
         let Some(id) = id_of(user_id) else {
             return Ok(None);
         };
         let normalized = new_email.trim().to_ascii_lowercase();
-        let row: Option<(String, Option<String>)> = sqlx::query_as(
-            r#"SELECT "email", "newUnverifiedTemporaryEmail"
+        let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "email", "newUnverifiedTemporaryEmail", "language"
                FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
         )
         .bind(id)
         .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
-        let Some((old_email, Some(pending))) = row else {
+        let Some((previous_email, Some(pending), language)) = row else {
             return Ok(None);
         };
         if !pending.trim().eq_ignore_ascii_case(&normalized) {
@@ -483,10 +483,12 @@ impl IdentityStore for PgIdentityStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
-        let Some(updated) = self.find_user_by_id(user_id).await? else {
-            return Ok(None);
-        };
-        Ok(Some((old_email, updated)))
+        let user = self.find_user_by_id(user_id).await?;
+        Ok(user.map(|user| ConfirmedEmailChange {
+            previous_email,
+            language,
+            user,
+        }))
     }
 
     async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {

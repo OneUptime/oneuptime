@@ -278,6 +278,7 @@ pub(super) async fn handle_signup(
             welcome_token,
             attempt_id,
             permit,
+            origin: meta.origin,
         };
         if state.config.exposes_verification_code_for_e2e {
             let is_new = existing.is_none();
@@ -601,6 +602,8 @@ pub(super) struct SignUp {
     attempt_id: String,
     /// Its count of emails to the address, given back when none goes.
     permit: MessagePermit,
+    /// Where it came from: told to an account that has the address already.
+    origin: RequestOrigin,
 }
 
 pub(super) async fn email_the_address(
@@ -613,8 +616,9 @@ pub(super) async fn email_the_address(
         welcome_token,
         attempt_id,
         permit,
+        origin,
     } = sign_up;
-    let (mail, user_id, kind) = match existing {
+    let (user_id, kind) = match existing {
         None => {
             let made = create_account(state, &account, false).await;
             let user = given_back_unless_made(state, permit, made).await?;
@@ -628,34 +632,39 @@ pub(super) async fn email_the_address(
                 subject: format!("Welcome to {PRODUCT_NAME}. Please verify your email."),
                 link: Some(format!("{server}/accounts/verify-email/{token}")),
             };
-            (mail, user.id, SignUpAttemptKind::NewAccount)
+            state.mailer.send(mail).await;
+            (user.id, SignUpAttemptKind::NewAccount)
         }
         Some(user) if !user.password_hash.is_empty() => {
-            let mail = account_already_exists_mail(state, &user);
-            (mail, user.id, SignUpAttemptKind::ExistingAccount)
+            send_account_already_exists(state, &user, &origin).await;
+            (user.id, SignUpAttemptKind::ExistingAccount)
         }
         Some(user) => {
             let mail = complete_registration_mail(state, &user).await?;
-            (mail, user.id, SignUpAttemptKind::UnclaimedAccount)
+            state.mailer.send(mail).await;
+            (user.id, SignUpAttemptKind::UnclaimedAccount)
         }
     };
-    state.mailer.send(mail).await;
     sign_up_attempt::record(&*state.challenges, &attempt_id, &user_id, kind).await
 }
 
-/// What an account that has signed up is told when somebody signs up with
-/// its address (`AuthenticationEmail.sendAccountAlreadyExistsEmail`).
-pub(super) fn account_already_exists_mail(
+/// Tells an account that has signed up that somebody signed up with its
+/// address (`AuthenticationEmail.sendAccountAlreadyExistsEmail`), when, from
+/// where and on which device: its owner tells their own from a stranger's.
+pub(super) async fn send_account_already_exists(
     state: &IdentityAppState,
     user: &UserRecord,
-) -> AccountMail {
+    origin: &RequestOrigin,
+) {
     let server = state.config.server_address();
-    AccountMail {
+    let mail = AccountMail {
         kind: AccountMailKind::AccountAlreadyExists,
         to: user.email.clone(),
         subject: format!("You already have a {PRODUCT_NAME} account"),
         link: Some(format!("{server}/accounts/login")),
-    }
+    };
+    let asked_from = written_for(user, origin);
+    state.mailer.send_asked_from(mail, asked_from).await;
 }
 
 /// An account nobody has signed up to yet, sent a new link to finish setting
@@ -949,13 +958,13 @@ pub(super) async fn email_password_link(
     user.reset_password_expires_at = Some(Utc::now() + lifetime);
     state.store.update_user(&read, &user).await?;
     let link = format!("{}/accounts/{page}/{token}", state.config.server_address());
+    let origin = written_for(&user, origin);
     let mail = AccountMail {
         kind,
         to: user.email,
         subject,
         link: Some(link),
     };
-    let origin = origin.to_email_vars(Utc::now());
     state.mailer.send_asked_from(mail, origin).await;
     Ok(())
 }
@@ -1006,12 +1015,14 @@ pub(super) async fn handle_reset_password(
     // Match Node's `UserService.onUpdateSuccess`: tell the owner when an existing
     // password was changed, never when an account without one sets its first password.
     if had_password {
+        let origin = written_for(&user, &meta.origin);
         state
             .mailer
             .send_security(AccountSecurityMail {
                 to: user.email,
                 event: AccountSecurityEvent::PasswordChanged,
-                origin: meta.origin.to_email_vars(Utc::now()),
+                origin,
+                language: None,
             })
             .await;
     }
@@ -1084,13 +1095,13 @@ pub(super) async fn email_sign_in_link(
         "{}/accounts/magic-link-login/{token}",
         state.config.server_address()
     );
+    let origin = written_for(&user, origin);
     let mail = AccountMail {
         kind: AccountMailKind::MagicLink,
         to: user.email,
         subject: format!("Sign in to {PRODUCT_NAME}"),
         link: Some(link),
     };
-    let origin = origin.to_email_vars(Utc::now());
     state.mailer.send_asked_from(mail, origin).await;
     Ok(())
 }
@@ -1100,6 +1111,7 @@ pub(super) async fn email_sign_in_link(
 /// sent to, for the account it was sent for.
 pub(super) async fn handle_verify_email(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
@@ -1134,7 +1146,7 @@ pub(super) async fn handle_verify_email(
                     ));
                 }
             }
-            let Some((old_email, updated)) = state
+            let Some(changed) = state
                 .store
                 .confirm_user_email_change(&link.user_id, &link.email)
                 .await?
@@ -1145,23 +1157,13 @@ pub(super) async fn handle_verify_email(
                 .store
                 .delete_email_verification_token(&link.token)
                 .await;
-            if !old_email.is_empty() && !old_email.eq_ignore_ascii_case(&updated.email) {
-                state
-                    .mailer
-                    .send(AccountMail {
-                        kind: AccountMailKind::EmailVerified,
-                        to: old_email,
-                        subject: "Your email address has been changed.".to_string(),
-                        link: None,
-                    })
-                    .await;
-            }
             let answer = json!({
                 "_miscData": {
                     "emailChanged": true,
-                    "email": updated.email,
+                    "email": changed.user.email,
                 }
             });
+            tell_address_left(&state, changed, &meta.origin);
             return Ok((StatusCode::OK, Json(answer)).into_response());
         }
     }
@@ -1192,6 +1194,42 @@ pub(super) async fn handle_verify_email(
     Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
+/// Tells the address an account left that it did
+/// (`EmailAddressChangedNotice`), once the request is answered: where to,
+/// masked, when and from where, and whom to ask when it was not them. It is
+/// the one place an owner whose session somebody else holds learns of it.
+fn tell_address_left(
+    state: &IdentityAppState,
+    change: ConfirmedEmailChange,
+    origin: &RequestOrigin,
+) {
+    let ConfirmedEmailChange {
+        previous_email,
+        language,
+        user,
+    } = change;
+    if previous_email.is_empty() || previous_email.eq_ignore_ascii_case(&user.email) {
+        return;
+    }
+    let reader = EmailReader {
+        language: language.as_deref(),
+        ..user.email_reader()
+    };
+    let mail = AccountSecurityMail {
+        to: previous_email,
+        event: AccountSecurityEvent::EmailAddressChanged {
+            changed_by: EmailAddressChanger::AccountOwner,
+            masked_address: mask_email_address(&user.email),
+        },
+        origin: RequestOriginEmailVars::written_for(reader, Some(origin), Utc::now()),
+        language,
+    };
+    let mailer = Arc::clone(&state.mailer);
+    state
+        .after_answer
+        .run(async move { mailer.send_security(mail).await });
+}
+
 /// Node's `/resend-verification-email`: another verification email for the
 /// account a resend token or the link it was sent names - once a minute,
 /// five times an hour, three times per credential - answered
@@ -1205,9 +1243,10 @@ pub(super) async fn handle_verify_email(
 pub(super) async fn handle_resend_verification_email(
     State(state): State<Arc<IdentityAppState>>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     body: Option<Json<Value>>,
 ) -> Response {
-    let resent = resend_verification_email(&state, &client, body).await;
+    let resent = resend_verification_email(&state, &client, &meta.origin, body).await;
     resent.unwrap_or_else(AuthError::into_thrown_response)
 }
 
@@ -1216,6 +1255,7 @@ pub(super) async fn handle_resend_verification_email(
 pub(super) async fn resend_verification_email(
     state: &IdentityAppState,
     client: &str,
+    origin: &RequestOrigin,
     body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
     let now = Utc::now();
@@ -1231,7 +1271,7 @@ pub(super) async fn resend_verification_email(
         (Some(token), None) => {
             let key = &state.config.token_signing_key;
             if let Some(claims) = verify_sign_up_resend_token(key, token, now) {
-                return resend_sign_up_email(state, client, claims, now).await;
+                return resend_sign_up_email(state, client, origin, claims, now).await;
             }
             let claims = verify_resend_token(key, token, now).ok_or_else(invalid)?;
             (claims.user_id, claims.email, claims.issued_at)
@@ -1318,6 +1358,7 @@ pub(super) fn resend_answer(
 pub(super) async fn resend_sign_up_email(
     state: &IdentityAppState,
     client: &str,
+    origin: &RequestOrigin,
     claims: SignUpResendTokenClaims,
     now: DateTime<Utc>,
 ) -> Result<Response, AuthError> {
@@ -1355,7 +1396,7 @@ pub(super) async fn resend_sign_up_email(
     let kind = MessageKind::SignUpEmail;
     limits.assert_may_send(client, kind, &claims.email).await?;
     let cooldown = VERIFICATION_EMAIL_RESEND_COOLDOWN_SECONDS;
-    let send = send_sign_up_email_again(state, attempt.kind, &user);
+    let send = send_sign_up_email_again(state, attempt.kind, &user, origin);
     if !send_behind_resend_fence(state, &user.id, now, send).await? {
         return Ok(reply(false, false, cooldown));
     }
@@ -1380,16 +1421,17 @@ pub(super) async fn send_sign_up_email_again(
     state: &IdentityAppState,
     kind: SignUpAttemptKind,
     user: &UserRecord,
+    origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
     if kind == SignUpAttemptKind::NewAccount {
         return send_verification_email(state, user).await;
     }
-    let mail = if user.password_hash.is_empty() {
-        complete_registration_mail(state, user).await?
+    if user.password_hash.is_empty() {
+        let mail = complete_registration_mail(state, user).await?;
+        state.mailer.send(mail).await;
     } else {
-        account_already_exists_mail(state, user)
-    };
-    state.mailer.send(mail).await;
+        send_account_already_exists(state, user, origin).await;
+    }
     Ok(())
 }
 

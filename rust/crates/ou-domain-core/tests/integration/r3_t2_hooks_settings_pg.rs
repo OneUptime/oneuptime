@@ -412,9 +412,9 @@ async fn r3_t2_09_connection_hooks_block_cross_tenant_and_cross_label_oracles() 
                 "projectId": proj_b.to_string(),
                 "name": "B Zoom",
                 "provider": "Zoom",
-                "authMethod": "oauth",
+                "authMethod": "OAuth",
                 "config": {},
-                "secrets": { "accessToken": "zoom-tok" }
+                "secrets": { "accessToken": "zoom-tok", "refreshToken": "zoom-refresh" }
             })),
             &root,
             Vec::new(),

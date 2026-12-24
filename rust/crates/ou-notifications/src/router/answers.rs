@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_base_api::router::route_error_answer;
 use ou_db_pg::DbError;
+use ou_security::qs::FORM_FIELD_LIMIT;
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
@@ -128,7 +129,7 @@ pub(crate) fn express_body(
 /// than once.
 fn form_body(raw: &[u8]) -> Value {
     let mut fields = Map::new();
-    for (name, value) in url::form_urlencoded::parse(raw) {
+    for (name, value) in url::form_urlencoded::parse(raw).take(FORM_FIELD_LIMIT) {
         let value = Value::String(value.into_owned());
         match fields.get_mut(name.as_ref()) {
             Some(Value::Array(values)) => values.push(value),

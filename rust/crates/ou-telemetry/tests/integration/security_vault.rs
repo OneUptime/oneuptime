@@ -509,6 +509,7 @@ async fn vaults_stay_empty_when_security_disabled_and_erased_user_never_rewritte
     let syslog_ip = "198.51.100.99";
     let expected_syslog_ip_tok = scrub_hash_token(TEST_SECRET, &project_erased, syslog_ip);
     let named_service = service
+        .service_resolver
         .telemetry_service_from_name(&project_erased, "edge-syslog", Utc::now())
         .await?;
     let processing = service.named_log_processing(&project_erased).await?;

@@ -562,7 +562,7 @@ Event Grid がエンドポイントを検証するのは、エンドポイント
 
 ## セルフホストに関する注意
 
-ペイロードのフィールドでグループ化するモニターは、各リクエストを順番が来るまで Valkey に保持します。セルフホストのインストールでは、これを 3 つの設定で制限します。Docker Compose では `config.env` に、Helm ではチャートの値の `incomingRequests` に設定します。Helm はアプリと worker の Pod に同じ値を渡します。
+ペイロードのフィールドでグループ化するモニターは、各リクエストを順番が来るまで Valkey に、Valkey のないサーバーでは PostgreSQL に保持します。セルフホストのインストールでは、これを 3 つの設定で制限します。Docker Compose では `config.env` に、Helm ではチャートの値の `incomingRequests` に設定します。Helm はアプリと worker の Pod に同じ値を渡します。
 
 | 設定 | Helm の値 | デフォルト | 範囲 | 制限するもの |
 | --- | --- | --- | --- | --- |

@@ -26,7 +26,6 @@ pub mod kubernetes_compliance;
 pub mod monitor_destination;
 pub mod monitor_resources;
 pub mod network_settings;
-pub mod node_dates;
 pub mod not_ported;
 pub mod owner_dispatch;
 pub mod owner_words;
@@ -35,6 +34,9 @@ mod queue_clock;
 /// Whether a probe is behind, read by OneUptime Health too: kept in ou-admin,
 /// which the checks are in, and named here as the jobs have always named it.
 pub use ou_admin::probe_behind;
+/// Dates as Node writes them: kept in ou-i18n, which the emails about an account are written
+/// with too, and named here as the jobs have always named it.
+pub use ou_i18n::node_dates;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
@@ -141,6 +143,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 use crate::catalog::DomainExecutorRegistry;
 use crate::execution::BootError;
 use crate::owner_dispatch::OwnerDispatchError;
+use ou_jobs::JobError;
 pub use ou_runtime::app_metrics::worker::QueueSizes;
 use thiserror::Error;
 
@@ -154,6 +157,10 @@ pub enum WorkerError {
     /// Queue storage operation failed.
     #[error("worker queue error: {0}")]
     Queue(String),
+    /// The queue's database was not reached or gave no answer: the same may go through a moment
+    /// later.
+    #[error("worker queue error: {0}")]
+    Unanswered(String),
     /// Boot readiness or migration gate failed.
     #[error(transparent)]
     Boot(#[from] BootError),
@@ -166,4 +173,14 @@ pub enum WorkerError {
     /// Owner notification dispatch error.
     #[error(transparent)]
     OwnerDispatch(#[from] OwnerDispatchError),
+}
+
+impl From<JobError> for WorkerError {
+    fn from(error: JobError) -> Self {
+        if error.may_pass() {
+            Self::Unanswered(error.to_string())
+        } else {
+            Self::Queue(error.to_string())
+        }
+    }
 }

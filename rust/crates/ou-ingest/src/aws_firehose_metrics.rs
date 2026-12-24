@@ -26,6 +26,7 @@
 
 use chrono::{DateTime, Utc};
 use ou_config::js_json;
+use ou_config::oldest_key_map::OldestKeyMap;
 use ou_telemetry::aws_catalog::{
     is_key_metric_series, is_key_metric_streamable, key_metric_of_stored_name, stored_metric_name,
     StoredAwsKeyMetric,
@@ -33,7 +34,6 @@ use ou_telemetry::aws_catalog::{
 use ou_telemetry::aws_stream_stack::{does_aws_stream_stack_carry, AwsStreamStack};
 use ou_telemetry::cloud_stream_readings::{to_streamed_reading_minute, StreamedReadingMinute};
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
-use ou_telemetry::oldest_key_map::OldestKeyMap;
 use ou_telemetry::otlp_codec::{
     decode_metrics_protobuf, flatten_attributes, AnyValue, InstrumentationScope, KeyValue,
     NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData, OtlpResource, ProtoReader,
@@ -553,7 +553,7 @@ pub fn read_metric_resource_facts(resource_metrics: &ResourceMetrics) -> MetricR
 /// dropped.
 #[derive(Debug, Default)]
 pub struct StreamedSeriesMemory {
-    entries: OldestKeyMap<(usize, i64)>,
+    entries: OldestKeyMap<String, (usize, i64)>,
 }
 
 impl StreamedSeriesMemory {

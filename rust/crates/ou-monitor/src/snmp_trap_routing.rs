@@ -7,18 +7,23 @@ use crate::criteria::stored_id;
 use crate::criteria_types::normalize_snmp_oid;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_ch::ClickHouseClient;
+use chrono::{DateTime, NaiveDateTime, Utc};
+use ou_db_ch::{quote_clickhouse_in_list, quote_clickhouse_string, ClickHouseClient};
 use ou_network_events::device_vendor::device_vendor_text;
 use ou_network_events::mark_network_event;
 use ou_network_events::snmp_trap::snmp_trap_event_attributes;
 use ou_network_events::text::{is_js_whitespace, js_prefix, js_trim};
+use ou_telemetry::named_logs::{named_log_retention_date, NamedLogFiler};
+use ou_telemetry::otlp_codec::{
+    format_ch_datetime, format_ch_datetime64, LogItemV3, ScalarEntityKeys,
+};
+use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -31,7 +36,21 @@ const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 const DNS_LOOKUPS_AT_ONCE: usize = 8;
 /// How long the names of a probe's devices are looked up to find the one a trap came from.
 const DNS_BUDGET_PER_SENDER: Duration = Duration::from_secs(5);
-const DEFAULT_TRAP_LOG_RETENTION_DAYS: i64 = 15;
+/// The service of the traps whose sender is no device (`DEFAULT_SERVICE_NAME`).
+const SERVICE_OF_UNKNOWN_SENDERS: &str = "network-devices";
+/// The attribute of a trap's log with the name of the device that sent it.
+const DEVICE_NAME_ATTRIBUTE: &str = "networkDevice.name";
+/// The severity of a trap's log: a trap says of itself how bad it is only by what it is.
+const TRAP_SEVERITY: &str = "Information";
+
+/// The logs of traps as an earlier build of this server wrote them ([`SnmpTrapHistory::file_again`]).
+const FILED_UNDER_NO_SERVICE: &str =
+    "primaryEntityType IN ('NetworkDevice', 'Project') AND mapContains(attributes, 'snmpTrap.oid')";
+/// How many of them are read at once.
+const REPAIR_PAGE: usize = 5_000;
+/// The most projects one statement names.
+const REPAIR_PROJECTS_PER_STATEMENT: usize = 1_000;
+const REPAIR_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Candidate `NetworkDevice` loaded for trap/flow/syslog attribution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -646,7 +665,7 @@ const MAX_TRAP_VARBINDS_JSON_LENGTH: usize = 8192;
 
 /// An SNMPv3 user or context name as a log may show it: its first 32 characters, each control
 /// character a `?` (`SnmpTrapReceiverUtil.toDisplayableUserName`).
-fn displayable_user_name(value: &str) -> String {
+pub fn displayable_user_name(value: &str) -> String {
     js_prefix(value, MAX_SNMP_USER_NAME_LENGTH)
         .chars()
         .map(|c| {
@@ -661,7 +680,7 @@ fn displayable_user_name(value: &str) -> String {
 
 /// An engine ID as hex, upper case, with no separators or `0x`, when it is one: an even number
 /// of hex digits, 5 to 32 octets (`SnmpTrapReceiverUtil.normalizeEngineId`).
-fn displayable_engine_id(value: &str) -> Option<String> {
+pub fn displayable_engine_id(value: &str) -> Option<String> {
     let compact: String = js_trim(value)
         .chars()
         .filter(|c| !(is_js_whitespace(*c) || matches!(c, ':' | '.' | '-')))
@@ -728,8 +747,8 @@ fn insert_trap_sender_attributes(trap: &Value, attributes: &mut Map<String, Valu
     }
 }
 
-/// Builds the ClickHouse `LogItemV3` row of an SNMP trap, matched or unmatched, as Node's
-/// `SnmpTrapLogWriter` wrote it: the `snmpTrap.*` attributes Network Events reads, and, for
+/// The log of an SNMP trap, matched or unmatched, as Node's `SnmpTrapLogWriter` wrote it, still
+/// without its service ([`SnmpTrapHistory`]): the `snmpTrap.*` attributes Network Events reads, and, for
 /// linkDown, linkUp, coldStart and warmStart, the network event they are
 /// (`getSnmpTrapEventAttributes`): the same `event.name` a device's syslog line for the same
 /// thing is stored under, with `event.device` (the device's name, else the trap's address)
@@ -741,7 +760,7 @@ pub fn build_snmp_trap_log_row(
     device: Option<&TrapCandidateDevice>,
     trap: &Value,
     now: DateTime<Utc>,
-) -> Value {
+) -> LogItemV3 {
     let trap_oid = trap
         .get("trapOid")
         .and_then(Value::as_str)
@@ -778,7 +797,7 @@ pub fn build_snmp_trap_log_row(
     }
     insert_trap_sender_attributes(trap, &mut attrs);
 
-    let (primary_entity_id, primary_entity_type) = match device {
+    match device {
         Some(dev) => {
             attrs.insert(
                 "networkDevice.id".to_string(),
@@ -786,20 +805,18 @@ pub fn build_snmp_trap_log_row(
             );
             if !dev.name.is_empty() {
                 attrs.insert(
-                    "networkDevice.name".to_string(),
+                    DEVICE_NAME_ATTRIBUTE.to_string(),
                     Value::String(dev.name.clone()),
                 );
             }
-            (dev.id.to_string(), "NetworkDevice")
         }
         None => {
             attrs.insert(
                 "snmpTrap.unmatched".to_string(),
                 Value::String("true".to_string()),
             );
-            (project_id.to_string(), "Project")
         }
-    };
+    }
 
     // Which device a trap that is an event is about: its name, else its address.
     let device_words = device
@@ -832,42 +849,201 @@ pub fn build_snmp_trap_log_row(
         .and_then(Value::as_str)
         .and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok())
         .map_or(now, |at| at.with_timezone(&Utc));
-    let attr_keys: Vec<String> = attrs.keys().cloned().collect();
-    let ts_dt64 = received_at.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
-    let ts_sec = now.format("%Y-%m-%d %H:%M:%S").to_string();
-    let ret_sec = (now + ChronoDuration::days(DEFAULT_TRAP_LOG_RETENTION_DAYS))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    let time_ns = u64::try_from(received_at.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
+    let time_unix_nano =
+        u64::try_from(received_at.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
+    let attributes: BTreeMap<String, String> = attrs
+        .into_iter()
+        .map(|(key, value)| match value {
+            Value::String(text) => (key, text),
+            other => (key, other.to_string()),
+        })
+        .collect();
 
-    json!({
-        "_id": Uuid::now_v7().to_string(),
-        "createdAt": ts_sec,
-        "projectId": project_id.to_string(),
-        "primaryEntityId": primary_entity_id,
-        "primaryEntityType": primary_entity_type,
-        "time": ts_dt64,
-        "timeUnixNano": time_ns,
-        "severityText": "INFO",
-        "severityNumber": 9,
-        "attributes": attrs,
-        "attributeKeys": attr_keys,
-        "entityKeys": [],
-        "serviceEntityKey": "",
-        "hostEntityKey": "",
-        "k8sPodEntityKey": "",
-        "k8sNodeEntityKey": "",
-        "k8sClusterEntityKey": "",
-        "containerEntityKey": "",
-        "traceId": "",
-        "spanId": "",
-        "sessionId": "",
-        "body": body,
-        "observedTimeUnixNano": time_ns,
-        "droppedAttributesCount": 0,
-        "flags": 0,
-        "retentionDate": ret_sec,
-    })
+    LogItemV3 {
+        id: Uuid::now_v7().to_string(),
+        created_at: format_ch_datetime(now),
+        project_id: project_id.to_string(),
+        primary_entity_id: String::new(),
+        primary_entity_type: None,
+        time: format_ch_datetime64(time_unix_nano, received_at),
+        time_unix_nano,
+        severity_text: TRAP_SEVERITY.to_string(),
+        severity_number: 9,
+        attribute_keys: attributes.keys().cloned().collect(),
+        attributes,
+        nested_attributes: BTreeSet::new(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        trace_id: Some(String::new()),
+        span_id: Some(String::new()),
+        session_id: String::new(),
+        body: Some(body),
+        observed_time_unix_nano: Some(time_unix_nano),
+        dropped_attributes_count: Some(0),
+        flags: Some(0),
+        retention_date: String::new(),
+    }
+}
+
+/// The history of the traps: a log of each, in the project of the device that sent it, under the
+/// service named as that device, where its syslog is too.
+#[derive(Debug, Clone)]
+pub struct SnmpTrapHistory {
+    clickhouse: ClickHouseClient,
+    filer: NamedLogFiler,
+}
+
+impl SnmpTrapHistory {
+    pub fn new(clickhouse: ClickHouseClient, filer: NamedLogFiler) -> Self {
+        Self { clickhouse, filer }
+    }
+
+    /// Keeps the `logs` of a trap: how many of them. One that cannot be kept is said in the
+    /// server's log, and its trap is judged all the same.
+    async fn keep(&self, logs: Vec<LogItemV3>, now: DateTime<Utc>) -> usize {
+        let mut rows = Vec::with_capacity(logs.len());
+        for log in logs {
+            let project_id = log.project_id.clone();
+            match self.row(log, now, now).await {
+                Ok(row) => rows.push(row),
+                Err(error) => {
+                    tracing::error!(project_id, "An SNMP trap is missing in the logs: {error}");
+                }
+            }
+        }
+        match self.insert(&rows).await {
+            Ok(()) => rows.len(),
+            Err(error) => {
+                tracing::error!("An SNMP trap is missing in the logs: {error}");
+                0
+            }
+        }
+    }
+
+    /// The log of a trap as it is stored: under the service of the device that sent it, and from
+    /// when it was `written` for as long as the project keeps such logs.
+    async fn row(
+        &self,
+        mut log: LogItemV3,
+        written: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<String, String> {
+        let device = log.attributes.get(DEVICE_NAME_ATTRIBUTE);
+        let service = match device.map(|name| js_trim(name)) {
+            None | Some("") => SERVICE_OF_UNKNOWN_SENDERS.to_string(),
+            Some(name) => name.to_string(),
+        };
+        let days = self
+            .filer
+            .file(&mut log, &service, now)
+            .await
+            .map_err(|error| format!("the service {service}: {error}"))?;
+        log.retention_date = named_log_retention_date(written, days);
+        serde_json::to_string(&log).map_err(|error| error.to_string())
+    }
+
+    async fn insert(&self, rows: &[String]) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.clickhouse
+            .insert_json_each_row_bytes("LogItemV3", rows.join("\n").as_bytes())
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Files the traps again that an earlier build of this server kept as logs of no service, with
+    /// a severity of their own and for 15 days: how many. What is filed already is left out, so a
+    /// run that was ended may be made again.
+    pub async fn file_again(&self, pool: &PgPool, cluster: &str) -> Result<usize, String> {
+        let clickhouse = self
+            .clickhouse
+            .reading_from_primary()
+            .with_request_timeout(REPAIR_STATEMENT_TIMEOUT)
+            .map_err(|error| error.to_string())?;
+        let logs = format!("{}.LogItemV3", clickhouse.database());
+        let read = |sql: String| {
+            let clickhouse = &clickhouse;
+            async move {
+                let settings = [("output_format_json_quote_64bit_integers", "0")];
+                let read = clickhouse.execute_with_settings(&sql, &settings).await;
+                read.map_err(|error| error.to_string())
+            }
+        };
+        let now = Utc::now();
+        let old = format!(
+            "{FILED_UNDER_NO_SERVICE} AND createdAt <= toDateTime('{}')",
+            format_ch_datetime(now)
+        );
+        let projects = read(format!(
+            "SELECT DISTINCT projectId FROM {logs} WHERE {old} FORMAT TSV"
+        ))
+        .await?;
+        let projects: Vec<Uuid> = projects
+            .lines()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        // Those of a project that is gone go with its other logs.
+        let projects: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Project" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&projects)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+
+        let mut filed = 0;
+        for project in &projects {
+            let mut after = String::new();
+            loop {
+                let page = read(format!(
+                    "SELECT * FROM {logs} WHERE projectId = '{project}' AND {old} {after} \
+                     AND _id GLOBAL NOT IN (SELECT _id FROM {logs} WHERE projectId = '{project}' \
+                     AND primaryEntityType = '{SERVICE_ENTITY_TYPE}' AND mapContains(attributes, 'snmpTrap.oid')) \
+                     ORDER BY time, _id LIMIT {REPAIR_PAGE} FORMAT JSONEachRow"
+                ))
+                .await?;
+                let page: Vec<LogItemV3> = page
+                    .lines()
+                    .map(serde_json::from_str)
+                    .collect::<Result<_, _>>()
+                    .map_err(|error| error.to_string())?;
+                let Some(last) = page.last() else {
+                    break;
+                };
+                after = format!(
+                    "AND time >= toDateTime64({time}, 9) AND (time, _id) > (toDateTime64({time}, 9), {id})",
+                    time = quote_clickhouse_string(&last.time),
+                    id = quote_clickhouse_string(&last.id),
+                );
+                let mut rows = Vec::with_capacity(page.len());
+                for mut log in page {
+                    let written =
+                        NaiveDateTime::parse_from_str(&log.created_at, "%Y-%m-%d %H:%M:%S")
+                            .map_err(|error| format!("{}: {error}", log.created_at))?
+                            .and_utc();
+                    log.severity_text = TRAP_SEVERITY.to_string();
+                    rows.push(self.row(log, written, now).await?);
+                }
+                self.insert(&rows).await?;
+                filed += rows.len();
+            }
+        }
+        for projects in projects.chunks(REPAIR_PROJECTS_PER_STATEMENT) {
+            let projects: Vec<String> = projects.iter().map(Uuid::to_string).collect();
+            clickhouse
+                .execute_on_server_with_settings(
+                    &format!(
+                        "ALTER TABLE {logs}Local ON CLUSTER '{cluster}' DELETE WHERE projectId IN ({}) AND {old}",
+                        quote_clickhouse_in_list(&projects)
+                    ),
+                    &[("mutations_sync", "0")],
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(filed)
+    }
 }
 
 /// Writes a trap into the history of the network it came from, and finds what it is to be judged
@@ -876,14 +1052,14 @@ pub fn build_snmp_trap_log_row(
 /// fails here can be filed again and is in the history once.
 pub async fn file_snmp_trap(
     pool: &PgPool,
-    clickhouse: Option<&ClickHouseClient>,
+    history: Option<&SnmpTrapHistory>,
     probe_id: Uuid,
     senders: &DeviceTiers,
     trap: &Value,
 ) -> Result<FiledSnmpTrap, sqlx::Error> {
     let now = Utc::now();
     let mut filed = FiledSnmpTrap::default();
-    let mut log_rows: Vec<Value> = Vec::new();
+    let mut logs: Vec<LogItemV3> = Vec::new();
     let matched = select_trap_devices(senders, trap);
     if matched.is_empty() {
         let unmatched_home = find_unmatched_trap_home(pool, probe_id, trap).await?;
@@ -898,7 +1074,7 @@ pub async fn file_snmp_trap(
         );
         if let Some(project_id) = unmatched_home {
             let trap = strip_trap_signers(trap);
-            log_rows.push(build_snmp_trap_log_row(
+            logs.push(build_snmp_trap_log_row(
                 project_id, probe_id, None, &trap, now,
             ));
         }
@@ -909,7 +1085,7 @@ pub async fn file_snmp_trap(
             .evaluations
             .extend(find_trap_evaluations(pool, device).await?);
         let trap = trap_of_device(pool, device.id, trap).await;
-        log_rows.push(build_snmp_trap_log_row(
+        logs.push(build_snmp_trap_log_row(
             device.project_id,
             probe_id,
             Some(device),
@@ -918,19 +1094,8 @@ pub async fn file_snmp_trap(
         ));
     }
 
-    if let Some(clickhouse) = clickhouse.filter(|_| !log_rows.is_empty()) {
-        let ndjson = log_rows
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        match clickhouse
-            .insert_json_each_row_bytes("LogItemV3", ndjson.as_bytes())
-            .await
-        {
-            Ok(_) => filed.log_rows_written = log_rows.len(),
-            Err(err) => tracing::warn!(error = %err, "failed to write SNMP trap LogItemV3 rows"),
-        }
+    if let Some(history) = history {
+        filed.log_rows_written = history.keep(logs, now).await;
     }
     Ok(filed)
 }
@@ -1075,8 +1240,8 @@ mod tests {
         }
     }
 
-    fn text<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
-        row["attributes"].get(key).and_then(Value::as_str)
+    fn text<'a>(row: &'a LogItemV3, key: &str) -> Option<&'a str> {
+        row.attributes.get(key).map(String::as_str)
     }
 
     #[test]
@@ -1121,21 +1286,12 @@ mod tests {
         );
         assert_eq!(text(&row, "snmpTrap.unmatched"), None);
         assert_eq!(
-            row["body"],
-            "SNMP trap 1.3.6.1.6.3.1.1.5.3 (linkDown) received from 10.0.0.1"
+            row.body.as_deref(),
+            Some("SNMP trap 1.3.6.1.6.3.1.1.5.3 (linkDown) received from 10.0.0.1")
         );
-        assert_eq!(row["primaryEntityId"], device.id.to_string());
         // The row's time is when the probe received the trap.
-        assert_eq!(row["time"], "2026-12-17 10:00:00.000000000");
-        let keys: Vec<&str> = row["attributeKeys"]
-            .as_array()
-            .map(|keys| keys.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        assert_eq!(
-            keys.len(),
-            row["attributes"].as_object().map_or(0, Map::len)
-        );
-        assert!(keys.contains(&"event.name"));
+        assert_eq!(row.time, "2026-12-17 10:00:00.000000");
+        assert!(row.attribute_keys.iter().eq(row.attributes.keys()));
     }
 
     #[test]
@@ -1157,10 +1313,9 @@ mod tests {
         // Node names a trap by its OID as the probe wrote it.
         assert_eq!(text(&row, "snmpTrap.name"), None);
         assert_eq!(
-            row["body"],
-            "SNMPv3 inform .1.3.6.1.6.3.1.1.5.1 received from 192.0.2.7"
+            row.body.as_deref(),
+            Some("SNMPv3 inform .1.3.6.1.6.3.1.1.5.1 received from 192.0.2.7")
         );
-        assert_eq!(row["primaryEntityId"], project_id.to_string());
     }
 
     #[test]
@@ -1181,8 +1336,8 @@ mod tests {
             &trap,
             Utc::now(),
         );
-        let attributes = row["attributes"].as_object().cloned().unwrap_or_default();
-        assert!(attributes.keys().all(|key| !key.starts_with("event.")));
+        let mut keys = row.attributes.keys();
+        assert!(keys.all(|key| !key.starts_with("event.")));
         assert_eq!(text(&row, "network.interface.name"), None);
         assert_eq!(text(&row, "snmpTrap.varbindCount"), Some("500"));
         assert_eq!(
@@ -1190,8 +1345,8 @@ mod tests {
             Some(MAX_TRAP_VARBINDS_JSON_LENGTH)
         );
         assert_eq!(
-            row["body"],
-            "SNMP trap 1.3.6.1.4.1.9.9.41.2.0.1 received from 10.0.0.9"
+            row.body.as_deref(),
+            Some("SNMP trap 1.3.6.1.4.1.9.9.41.2.0.1 received from 10.0.0.9")
         );
     }
 

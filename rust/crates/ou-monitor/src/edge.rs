@@ -27,7 +27,7 @@ use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys};
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use crate::server_process_watch::{from_monitor_steps, WatchedProcesses};
 use chrono::{DateTime, Utc};
-use ou_cache::{CacheBackend, DistributedLock};
+use ou_cache::{CacheBackend, DistributedLock, LockLease};
 use ou_config::js::trim as js_trim;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -171,6 +171,17 @@ fn parse_kept_monitor(kept: &str) -> Option<MonitorAtEdge> {
         monitor_id: Uuid::parse_str(monitor_id).ok()?,
         project_id: Uuid::parse_str(project_id).ok()?,
     })
+}
+
+/// What came of remembering the signature of a request that is accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignatureMemory {
+    /// It was accepted before, so the request is a repeat.
+    SeenBefore,
+    /// It is remembered, until [`EdgeKeys::forget_accepted`] gives this back.
+    Kept(LockLease),
+    /// It could not be remembered. The request is accepted.
+    NotKept,
 }
 
 /// A Server monitor its agent's key names, and what its process filters
@@ -445,23 +456,34 @@ impl EdgeKeys {
     }
 
     /// Remembers a signature that was accepted, for as long as it could be
-    /// accepted again (`rememberAccepted`): `true` the first time, `false`
-    /// for a request that sends it again. Without Valkey nothing is
-    /// remembered and the request is accepted: a signature with a time
-    /// still expires on its own.
-    pub async fn remember_accepted(&self, signature: &MatchedSignature) -> bool {
+    /// accepted again (`rememberAccepted`). While Valkey does not answer
+    /// nothing is remembered: a signature with a time still expires on its
+    /// own.
+    pub async fn remember_accepted(&self, signature: &MatchedSignature) -> SignatureMemory {
         let Some(fence) = &self.fence else {
-            return true;
+            return SignatureMemory::NotKept;
         };
         match fence
             .acquire(&seen_key(signature), seen_for(signature))
             .await
         {
-            Ok(claimed) => claimed.is_some(),
+            Ok(Some(lease)) => SignatureMemory::Kept(lease),
+            Ok(None) => SignatureMemory::SeenBefore,
             Err(error) => {
                 tracing::debug!(%error, "Could not remember an incoming request's signature. The request is accepted.");
-                true
+                SignatureMemory::NotKept
             }
+        }
+    }
+
+    /// Forgets a signature whose request was not taken after all, so that
+    /// its sender can send it again (#17511).
+    pub async fn forget_accepted(&self, remembered: &LockLease) {
+        let Some(fence) = &self.fence else {
+            return;
+        };
+        if let Err(error) = fence.release(remembered).await {
+            tracing::warn!(%error, "Could not forget the signature of an incoming request that was not taken. It is refused when it is sent again.");
         }
     }
 

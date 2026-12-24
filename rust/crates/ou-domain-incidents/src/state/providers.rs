@@ -377,15 +377,31 @@ pub enum DispatchPageOutcome {
     /// (`notifyAfterMinutes > 0`): the page is `Executing` and counts as reached so the level
     /// waits its escalation time instead of skipping to level 2.
     WaitingForDelayedRules,
-    /// No notification could go out (no eligible methods, opted out, or all immediate sends failed).
-    Failed,
+    /// A read or a write failed before anything went out. The page stays open, and the job
+    /// that runs every minute starts it again: until then the level is paging this person.
+    StartsLater,
+    /// Nothing goes out to this person, and trying again would not change that.
+    NotSent(WhyNotSent),
+}
+
+/// Why a page sends its person nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNotSent {
+    /// They chose not to be paged for records of this kind and severity.
+    OptedOut,
+    /// None of their rules is for the page, and the project wants no other way to them.
+    NoRule,
+    /// None of their rules is for the page, and they have no verified method.
+    NoMethod,
+    /// It was not delivered.
+    NotDelivered,
 }
 
 impl DispatchPageOutcome {
     /// Whether the responder counts as reached at this escalation level
     /// (`OnCallEmptyLevel.isOnCallPageLineReached`).
     pub fn is_reached(self) -> bool {
-        matches!(self, Self::Sent | Self::WaitingForDelayedRules)
+        !matches!(self, Self::NotSent(_))
     }
 }
 
@@ -394,6 +410,7 @@ impl DispatchPageOutcome {
 pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
     /// Dispatches an on-call page to `user_id` for an execution log.
     /// Returns `Ok(true)` if delivered, `Ok(false)` if delivery failed across channels.
+    /// After an error the page stays open: it is started again.
     async fn dispatch_page(
         &self,
         project_id: &str,
@@ -403,7 +420,8 @@ pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
     ) -> Result<bool, DomainError>;
 
     /// Dispatches an on-call page and distinguishes immediate delivery (`Sent`), pending delayed
-    /// notification rules (`WaitingForDelayedRules`), and failed/unreached (`Failed`).
+    /// notification rules (`WaitingForDelayedRules`), a start that failed and is made again
+    /// (`StartsLater`), and a page that reaches nobody (`NotSent`).
     async fn dispatch_page_outcome(
         &self,
         project_id: &str,
@@ -417,7 +435,7 @@ pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
         Ok(if delivered {
             DispatchPageOutcome::Sent
         } else {
-            DispatchPageOutcome::Failed
+            DispatchPageOutcome::NotSent(WhyNotSent::NotDelivered)
         })
     }
 
@@ -629,7 +647,7 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
                 .await?;
         }
         if !delivered {
-            return Ok(DispatchPageOutcome::Failed);
+            return Ok(DispatchPageOutcome::NotSent(WhyNotSent::NotDelivered));
         }
         self.sent.write().push(DispatchedNotification {
             kind: "page".to_string(),

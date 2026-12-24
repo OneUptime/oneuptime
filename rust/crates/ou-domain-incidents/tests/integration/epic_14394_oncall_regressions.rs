@@ -357,7 +357,7 @@ async fn issue_14414_one_failing_responder_never_aborts_rest_of_level() -> TestR
         })
         .await?;
 
-    // Alice's notification dispatch throws an internal error; Bob MUST still be paged!
+    // Alice's page cannot be started; Bob MUST still be paged!
     h.dispatcher
         .set_user_dispatch_error(ALICE_ID, Some("SMTP connection refused".to_string()));
 
@@ -375,11 +375,14 @@ async fn issue_14414_one_failing_responder_never_aborts_rest_of_level() -> TestR
         .await?;
 
     assert_eq!(log.status, OnCallDutyPolicyStatus::Executing);
-    assert_eq!(outcome.paged_user_ids, vec![BOB_ID.to_string()]);
+    assert_eq!(
+        outcome.paged_user_ids,
+        vec![ALICE_ID.to_string(), BOB_ID.to_string()]
+    );
     assert_eq!(h.dispatcher.sent().len(), 1);
     assert_eq!(h.dispatcher.sent()[0].target_id, BOB_ID);
 
-    // Alice's failure is recorded on the timeline as Error rather than aborting Bob.
+    // Alice's page stays open, and is started again.
     let lines = h
         .state
         .oncall_store
@@ -387,7 +390,7 @@ async fn issue_14414_one_failing_responder_never_aborts_rest_of_level() -> TestR
         .await?;
     assert!(lines
         .iter()
-        .any(|l| l.alerted_user_id.as_deref() == Some(ALICE_ID) && l.status == "Error"));
+        .any(|l| l.alerted_user_id.as_deref() == Some(ALICE_ID) && l.status == "Executing"));
     Ok(())
 }
 

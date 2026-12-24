@@ -44,7 +44,8 @@ pub const MAX_POLICIES_PER_RUN: i64 = 500;
 
 /// Failures a run keeps (`MAX_RECORDED_FAILURES_PER_RUN`).
 const MAX_RECORDED_FAILURES_PER_RUN: usize = 20;
-/// How many of a deleted policy's monitors are deleted at a time (`POLICY_SYNC_PAGE_SIZE`).
+/// How many of a deleted policy's or device's monitors are deleted at a time
+/// (`POLICY_SYNC_PAGE_SIZE`).
 const POLICY_MONITOR_DELETE_PAGE_SIZE: u32 = 500;
 
 /// What a project whose subscription is unpaid is told (`stopIfPlanRefusesAnotherMonitor`).
@@ -1076,30 +1077,49 @@ impl<'a> PolicyEngine<'a> {
         project_id: Uuid,
         policy_id: Uuid,
     ) -> Result<u64, DbError> {
+        self.delete_owned_monitors(project_id, OwnedMonitors::OfPolicy(policy_id))
+            .await
+    }
+
+    /// Deletes every monitor a policy made for one of `device_ids`, the same way
+    /// (`deletePolicyMonitorsForDevices`), and answers how many went.
+    ///
+    /// Asked before the devices' own rows are deleted, which the database refuses while a
+    /// monitor made for one of them is there.
+    pub async fn delete_policy_monitors_of_devices(
+        &self,
+        project_id: Uuid,
+        device_ids: &[Uuid],
+    ) -> Result<u64, DbError> {
+        self.delete_owned_monitors(project_id, OwnedMonitors::ForDevices(device_ids))
+            .await
+    }
+
+    async fn delete_owned_monitors(
+        &self,
+        project_id: Uuid,
+        owned: OwnedMonitors<'_>,
+    ) -> Result<u64, DbError> {
         let table =
             find_table("Monitor").ok_or_else(|| DbError::NotFound("Monitor".to_string()))?;
+        let (first_page, named, still_owned) = owned.read_and_delete();
         let mut deleted: u64 = 0;
         let mut previous_first: Option<Uuid> = None;
         loop {
             // Always the first page of what is left: each delete is to shrink the set.
-            let ids: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT "_id" FROM "Monitor"
-                   WHERE "projectId" = $1 AND "networkAlertPolicyId" = $2
-                     AND "deletedAt" IS NULL
-                   ORDER BY "_id" ASC LIMIT $3"#,
-            )
-            .bind(project_id)
-            .bind(policy_id)
-            .bind(i64::from(POLICY_MONITOR_DELETE_PAGE_SIZE))
-            .fetch_all(self.pool)
-            .await
-            .map_err(db)?;
+            let ids: Vec<Uuid> = sqlx::query_scalar(first_page)
+                .bind(project_id)
+                .bind(&named)
+                .bind(i64::from(POLICY_MONITOR_DELETE_PAGE_SIZE))
+                .fetch_all(self.pool)
+                .await
+                .map_err(db)?;
             let Some(first) = ids.first().copied() else {
                 return Ok(deleted);
             };
             if previous_first == Some(first) {
                 tracing::error!(
-                    "NetworkAlertPolicy engine: could not delete the monitors of policy {policy_id}; the set stopped shrinking at {} row(s).",
+                    "NetworkAlertPolicy engine: could not delete the monitors of {owned:?}; the set stopped shrinking at {} row(s).",
                     ids.len()
                 );
                 return Ok(deleted);
@@ -1116,13 +1136,44 @@ impl<'a> PolicyEngine<'a> {
                 }),
             );
             query.insert("projectId".to_string(), json!(project_id.to_string()));
-            query.insert(
-                "networkAlertPolicyId".to_string(),
-                json!(policy_id.to_string()),
-            );
+            query.insert("networkAlertPolicyId".to_string(), still_owned.clone());
             let mut delete = DeleteBy::new(query, InteractionProps::root());
             delete.limit = POLICY_MONITOR_DELETE_PAGE_SIZE;
             deleted = deleted.saturating_add(self.service.delete_by(table, delete).await?);
+        }
+    }
+}
+
+/// Which of the monitors that policies own to delete.
+#[derive(Debug, Clone, Copy)]
+enum OwnedMonitors<'a> {
+    /// Those of this policy.
+    OfPolicy(Uuid),
+    /// Those any policy made for one of these devices.
+    ForDevices(&'a [Uuid]),
+}
+
+impl OwnedMonitors<'_> {
+    /// The statement that reads the first `$3` of them in the project `$1`, the ids it takes as
+    /// `$2`, and what a monitor's policy must still be when it is deleted.
+    fn read_and_delete(&self) -> (&'static str, Vec<Uuid>, Value) {
+        match self {
+            Self::OfPolicy(policy_id) => (
+                r#"SELECT "_id" FROM "Monitor"
+                   WHERE "projectId" = $1 AND "networkAlertPolicyId" = ANY($2)
+                     AND "deletedAt" IS NULL
+                   ORDER BY "_id" ASC LIMIT $3"#,
+                vec![*policy_id],
+                json!(policy_id.to_string()),
+            ),
+            Self::ForDevices(device_ids) => (
+                r#"SELECT "_id" FROM "Monitor"
+                   WHERE "projectId" = $1 AND "autoProvisionedNetworkDeviceId" = ANY($2)
+                     AND "networkAlertPolicyId" IS NOT NULL AND "deletedAt" IS NULL
+                   ORDER BY "_id" ASC LIMIT $3"#,
+                device_ids.to_vec(),
+                json!({ "_type": "NotNull", "value": null }),
+            ),
         }
     }
 }
@@ -1221,7 +1272,7 @@ mod coverage_push_tests {
         sqlx::query(
             r#"INSERT INTO "MonitorTemplate"
                ("_id", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "version")
-               VALUES ($1, $2, 'PolTpl', $3, 'Network Device', '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[{"_type":"MonitorStep","value":{"id":"step-1","networkDeviceMonitor":{"networkDeviceId":""}}}]}}'::jsonb, 1)"#,
+               VALUES ($1, $2, 'PolTpl', $3, 'Network Device', '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[{"_type":"MonitorStep","value":{"id":"step-1","networkDeviceMonitor":{"networkDeviceId":""},"monitorCriteria":{"_type":"MonitorCriteria","value":{"monitorCriteriaInstanceArray":[]}}}}]}}'::jsonb, 1)"#,
         )
         .bind(tpl_id).bind(pid).bind(format!("ptpl-{sfx}")).execute(&pool).await?;
 
