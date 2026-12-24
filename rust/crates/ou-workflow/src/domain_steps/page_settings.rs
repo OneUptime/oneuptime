@@ -24,7 +24,7 @@ const MAX_ALERT_TITLE_LENGTH: usize = 500;
 /// The most of an entry, or of a setting's value, that is quoted back.
 const MAX_QUOTED_LENGTH: usize = 80;
 /// The most entries that are quoted back; the rest are counted.
-const MAX_QUOTED_ENTRIES: usize = 3;
+pub(crate) const MAX_QUOTED_ENTRIES: usize = 3;
 
 /// What a page is about, as Page About says it (`PageAbout`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,15 +34,15 @@ enum PageAbout {
     Alert,
 }
 
-/// Who a page names, taken apart (`PageIdList`).
+/// Who a page names, or a record's owners, taken apart (`PageIdList`).
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct PageIdList {
+pub(crate) struct PageIdList {
     /// Record ids, each once, in the order they were named.
-    pub(super) ids: Vec<String>,
+    pub(crate) ids: Vec<String>,
     /// Email addresses in lower case, each once.
-    pub(super) emails: Vec<String>,
+    pub(crate) emails: Vec<String>,
     /// What is neither, as it was written, each once.
-    pub(super) unreadable: Vec<String>,
+    pub(crate) unreadable: Vec<String>,
 }
 
 /// What a page step asks for (`PageStepRequest`).
@@ -221,19 +221,10 @@ pub(super) fn unreadable_note(target: PageTargetKind, unreadable: &[String]) -> 
     if unreadable.is_empty() {
         return None;
     }
-    let mut held = unreadable
-        .iter()
-        .take(MAX_QUOTED_ENTRIES)
-        .map(|entry| format!("\"{entry}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let more = unreadable.len().saturating_sub(MAX_QUOTED_ENTRIES);
-    if more > 0 {
-        held.push_str(&format!(" and {more} more"));
-    }
     Some(format!(
-        "{} held {held}, which {} not {}.",
+        "{} held {}, which {} not {}.",
         target_name(target),
+        quoted_entries(unreadable, MAX_QUOTED_ENTRIES),
         if unreadable.len() == 1 { "is" } else { "are" },
         if target == PageTargetKind::Users {
             "an ID or an email address"
@@ -241,6 +232,20 @@ pub(super) fn unreadable_note(target: PageTargetKind, unreadable: &[String]) -> 
             "an ID"
         }
     ))
+}
+
+/// The first `most` of `entries`, quoted, and how many more there are.
+pub(crate) fn quoted_entries(entries: &[String], most: usize) -> String {
+    let quoted = entries
+        .iter()
+        .take(most)
+        .map(|entry| format!("\"{entry}\""));
+    let mut said = quoted.collect::<Vec<_>>().join(", ");
+    let more = entries.len().saturating_sub(most);
+    if more > 0 {
+        said.push_str(&format!(" and {more} more"));
+    }
+    said
 }
 
 /// A setting's value, quoted and cut short, for a sentence about it (`describeValue`).
@@ -319,10 +324,10 @@ fn read_record_id(value: Option<&Value>) -> Option<String> {
     }
 }
 
-/// A who-to-page setting as ids and email addresses, whatever shape its entries arrived in: an
-/// id or an email address, several of them in one text, a list or a record, also written as
-/// JSON text, and lists of any of those (`readPageIdList`).
-pub(super) fn read_id_list(value: Option<&Value>, allow_emails: bool) -> PageIdList {
+/// A setting for whom to page, or for owners, as ids and email addresses, whatever shape its
+/// entries arrived in: an id or an email address, several of them in one text, a list or a
+/// record, also written as JSON text, and lists of any of those (`readPageIdList`).
+pub(crate) fn read_id_list(value: Option<&Value>, allow_emails: bool) -> PageIdList {
     let mut reader = IdListReader {
         allow_emails,
         ..IdListReader::default()
@@ -337,7 +342,7 @@ pub(super) fn read_id_list(value: Option<&Value>, allow_emails: bool) -> PageIdL
 struct IdListReader {
     allow_emails: bool,
     list: PageIdList,
-    seen_ids: BTreeSet<String>,
+    seen: BTreeSet<String>,
 }
 
 impl IdListReader {
@@ -390,20 +395,19 @@ impl IdListReader {
             return;
         }
         if is_uuid(text) {
-            if self.seen_ids.insert(text.to_ascii_lowercase()) {
+            if self.seen.insert(text.to_ascii_lowercase()) {
                 self.list.ids.push(text.to_string());
             }
-        } else if self.allow_emails && looks_like_an_email(text) {
-            push_once(&mut self.list.emails, text.to_lowercase());
-        } else {
-            push_once(&mut self.list.unreadable, shortened(text));
+            return;
         }
-    }
-}
-
-fn push_once(list: &mut Vec<String>, entry: String) {
-    if !list.contains(&entry) {
-        list.push(entry);
+        let (list, entry) = if self.allow_emails && looks_like_an_email(text) {
+            (&mut self.list.emails, text.to_lowercase())
+        } else {
+            (&mut self.list.unreadable, shortened(text))
+        };
+        if self.seen.insert(entry.clone()) {
+            list.push(entry);
+        }
     }
 }
 
