@@ -2,6 +2,7 @@
 
 use super::*;
 use chrono::SecondsFormat;
+use ou_db_pg::{find_table, InteractionProps, RecordChange};
 use ou_jobs::{runbook_execution_job, RUNBOOK_QUEUE_NAME};
 use ou_model_hooks::runbook::FiveFieldCron;
 use ou_model_hooks::runner_job_timeout::{RunnerJobTimeoutKind, TimedOutRunnerJob};
@@ -124,7 +125,7 @@ pub(super) async fn enqueue_runbook_execution_job(
 }
 
 pub(super) async fn start_scheduled_runbook_execution(
-    pool: &sqlx::PgPool,
+    deps: &ExecutorDeps,
     project_id: Uuid,
     runbook_id: Uuid,
     runbook_name: &str,
@@ -138,7 +139,7 @@ pub(super) async fn start_scheduled_runbook_execution(
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
-    .fetch_optional(pool)
+    .fetch_optional(&deps.pool)
     .await
     .map_err(failed)?;
     if project_blocked != Some(false) {
@@ -170,18 +171,18 @@ pub(super) async fn start_scheduled_runbook_execution(
     .bind(&trigger_details)
     .bind(json!({}))
     .bind(stuck_after)
-    .execute(pool)
+    .execute(&deps.pool)
     .await
     .map_err(failed)?;
 
-    if let Err(err) = enqueue_runbook_execution_job(pool, exec_id, now).await {
+    if let Err(err) = enqueue_runbook_execution_job(&deps.pool, exec_id, now).await {
         tracing::error!(
             runbook_id = %runbook_id,
             execution_id = %exec_id,
             error = %err,
             "Runbook:StartScheduledRuns failed to enqueue execution; marking Failed"
         );
-        if let Err(mark_err) = sqlx::query(
+        let marked = sqlx::query(
             r#"UPDATE "RunbookExecution"
                SET "status" = 'Failed',
                    "completedAt" = $2,
@@ -192,14 +193,24 @@ pub(super) async fn start_scheduled_runbook_execution(
         .bind(exec_id)
         .bind(now)
         .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
-        .execute(pool)
-        .await
-        {
-            tracing::error!(
+        .execute(&deps.pool)
+        .await;
+        match marked {
+            Ok(_) => {
+                let run = FailedRun {
+                    id: exec_id,
+                    project_id,
+                    status_before: "Scheduled",
+                    reason: RUNBOOK_RUN_NOT_QUEUED_REASON,
+                    failed_at: now,
+                };
+                run.record(deps).await;
+            }
+            Err(mark_err) => tracing::error!(
                 execution_id = %exec_id,
                 error = %mark_err,
                 "Failed to mark unqueued RunbookExecution as Failed"
-            );
+            ),
         }
         return Ok(false);
     }
@@ -362,7 +373,7 @@ pub(super) async fn start_scheduled_runbooks(
         }
 
         match start_scheduled_runbook_execution(
-            &deps.pool,
+            deps,
             project_id,
             runbook_id,
             &name,
@@ -468,7 +479,7 @@ pub(super) async fn start_scheduled_runbooks(
             "waitedForPreviousRun": true,
         });
         if start_scheduled_runbook_execution(
-            &deps.pool,
+            deps,
             project_id,
             *runbook_id,
             &name,
@@ -500,7 +511,8 @@ pub(super) async fn requeue_lost_scheduled_runbooks(
     let now = Utc::now();
     let queue = PgJobQueue::new(deps.pool.clone());
     let lost_runs = sqlx::query(
-        r#"SELECT e."_id", e."updatedAt", COALESCE(e."requeueCount", 0) AS "requeueCount"
+        r#"SELECT e."_id", e."projectId", e."updatedAt",
+                  COALESCE(e."requeueCount", 0) AS "requeueCount"
            FROM "RunbookExecution" e
            WHERE e."deletedAt" IS NULL
              AND e."status" = 'Scheduled'
@@ -534,7 +546,14 @@ pub(super) async fn requeue_lost_scheduled_runbooks(
             now - waits_since > ChronoDuration::hours(RUNBOOK_LOST_RUN_MAX_WAIT_HOURS);
         if requeue_count >= RUNBOOK_LOST_RUN_MAX_REQUEUES || has_waited_too_long {
             let reason = lost_run_failure_reason(requeue_count);
-            handled += fail_lost_run(deps, execution_id, &reason, now).await?;
+            let run = FailedRun {
+                id: execution_id,
+                project_id: run.try_get("projectId").map_err(failed)?,
+                status_before: "Scheduled",
+                reason: &reason,
+                failed_at: now,
+            };
+            handled += fail_lost_run(deps, run).await?;
             continue;
         }
         // Counted before it is queued, and only while it is as it was read: a run that somebody
@@ -585,12 +604,7 @@ fn lost_run_failure_reason(requeue_count: i32) -> String {
 }
 
 /// Fails a run nothing took up, unless it has moved on since; answers how many it failed.
-async fn fail_lost_run(
-    deps: &ExecutorDeps,
-    execution_id: Uuid,
-    reason: &str,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
+async fn fail_lost_run(deps: &ExecutorDeps, run: FailedRun<'_>) -> Result<u64, HandlerError> {
     let failed_run = sqlx::query(
         r#"UPDATE "RunbookExecution"
            SET "status" = 'Failed',
@@ -600,23 +614,60 @@ async fn fail_lost_run(
                "version" = "version" + 1
            WHERE "_id" = $1 AND "status" = 'Scheduled' AND "deletedAt" IS NULL"#,
     )
-    .bind(execution_id)
-    .bind(now)
-    .bind(reason)
+    .bind(run.id)
+    .bind(run.failed_at)
+    .bind(run.reason)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;
     if failed_run.rows_affected() > 0 {
-        record_ended_run(deps, execution_id);
-        tracing::warn!(%execution_id, reason, "a runbook's run whose job was lost has failed");
+        run.record(deps).await;
+        tracing::warn!(
+            execution_id = %run.id,
+            reason = run.reason,
+            "a runbook's run whose job was lost has failed"
+        );
     }
     Ok(failed_run.rows_affected())
 }
 
-/// Has the run, which a job here ended, recorded as a change.
-fn record_ended_run(deps: &ExecutorDeps, execution_id: Uuid) {
-    if let Some(changes) = deps.own_changes() {
-        changes.runbook_run_ended(execution_id);
+/// A run that OneUptime itself failed: nothing took it up, or it made no progress any more.
+struct FailedRun<'a> {
+    id: Uuid,
+    project_id: Uuid,
+    status_before: &'a str,
+    reason: &'a str,
+    failed_at: DateTime<Utc>,
+}
+
+impl FailedRun<'_> {
+    /// Has it recorded as a change in the project, and in its audit log as OneUptime's: that the
+    /// run failed, when and why (`RunbookLostRuns.ts`).
+    async fn record(&self, deps: &ExecutorDeps) {
+        if let Some(changes) = deps.own_changes() {
+            changes.runbook_run_ended(self.id);
+        }
+        let Some(runs) = find_table("RunbookExecution") else {
+            return;
+        };
+        let failed_at = self.failed_at.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let columns = |status: &str, completed_at: Value, reason: Value| {
+            Map::from_iter([
+                ("status".to_string(), json!(status)),
+                ("completedAt".to_string(), completed_at),
+                ("failureReason".to_string(), reason),
+            ])
+        };
+        let change = RecordChange::new(
+            self.id,
+            Some(self.project_id),
+            Some(columns(self.status_before, Value::Null, Value::Null)),
+            columns("Failed", json!(failed_at), json!(self.reason)),
+        )
+        .telling(&["status", "completedAt", "failureReason"]);
+        deps.service
+            .record_update_in_audit_log(runs, change, &InteractionProps::root())
+            .await;
     }
 }
 
@@ -682,7 +733,7 @@ pub(super) async fn timeout_stuck_runbook_executions(
     let now = Utc::now();
     let grace_cutoff = now - ChronoDuration::minutes(RUNBOOK_STUCK_GRACE_MINUTES);
     let stuck_rows = sqlx::query(
-        r#"SELECT "_id", "stepExecutions"
+        r#"SELECT "_id", "projectId", "status", "stepExecutions"
            FROM "RunbookExecution"
            WHERE "deletedAt" IS NULL
              AND "status" = ANY(ARRAY['Running', 'WaitingOnRunner', 'Waiting on Runner'])
@@ -706,6 +757,8 @@ pub(super) async fn timeout_stuck_runbook_executions(
             break;
         }
         let exec_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let status_before: String = row.try_get("status").map_err(failed)?;
         let step_execs: Option<Value> = row.try_get("stepExecutions").ok().flatten();
         let (updated_steps, failure_reason) = fail_running_step_executions(step_execs, now);
 
@@ -731,7 +784,14 @@ pub(super) async fn timeout_stuck_runbook_executions(
 
         if upd.rows_affected() > 0 {
             failed_execs = failed_execs.saturating_add(upd.rows_affected());
-            record_ended_run(deps, exec_id);
+            let run = FailedRun {
+                id: exec_id,
+                project_id,
+                status_before: &status_before,
+                reason: &failure_reason,
+                failed_at: now,
+            };
+            run.record(deps).await;
             if let Err(err) = sqlx::query(
                 r#"UPDATE "RunnerJob"
                    SET "status" = 'Cancelled',
