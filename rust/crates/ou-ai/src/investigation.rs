@@ -6,7 +6,7 @@
 
 use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner, CancellationProbe,
-    LlmCompletionBackend, ObservabilityToolExecutor,
+    LlmCompletionBackend, NewContextSource, ObservabilityToolExecutor,
 };
 use crate::ai_context::AiContextActivity;
 use crate::ai_rules::{ai_context_rules, mcp_server_allowance, RuleEntity};
@@ -27,6 +27,7 @@ use crate::governance::{
 use crate::insight_triage::{insight_summary, keep_triage};
 use crate::investigation_card::SubjectKind;
 use crate::investigation_context::{self, log_stall, RunSubject};
+use crate::investigation_coverage::{CoveredAlerts, Opening};
 use crate::investigation_engine::{
     has_command_targets, offered_tools, record_summary, ActivityEvent, Confidence, EngineLlm,
     EngineTools, ReportReader, RunActivity, COMMAND_ACCESS_ADDENDUM, INVESTIGATION_PERSONA,
@@ -463,6 +464,21 @@ struct Briefing {
     extra_tools: Vec<InvestigationRecordedToolDefinition>,
 }
 
+impl Briefing {
+    /// Adds the alerts of other series that joined the run, and what it does with them.
+    fn covers(&mut self, opening: &Opening) {
+        self.question.push_str(&opening.context);
+        self.context_text.push_str(&opening.context);
+        let instructions = self.additional_instructions.get_or_insert_with(String::new);
+        for text in [&mut self.system, instructions] {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(opening.instructions);
+        }
+    }
+}
+
 /// The briefing of an incident's or alert's investigation, or of a security case's response,
 /// with what the starting context left out written to the run's activity. `Ok(None)` when the
 /// record is gone.
@@ -592,6 +608,23 @@ async fn brief(
     }))
 }
 
+/// The alerts that joined an alert's run. Its briefing names those that did already; its model is
+/// told of the others before its next step.
+async fn covered_alerts(
+    pool: &PgPool,
+    run: &InvestigationToRun,
+    briefing: &mut Briefing,
+) -> Option<Arc<CoveredAlerts>> {
+    if run.subject_kind != "alert" {
+        return None;
+    }
+    let covered = CoveredAlerts::new(pool.clone(), run.project_id, run.run_id, run.subject_id);
+    if let Some(opening) = covered.opening().await {
+        briefing.covers(&opening);
+    }
+    Some(Arc::new(covered))
+}
+
 /// The project's MCP servers the run may use (`McpInvestigationTools`): those the rules that
 /// investigate the incident or alert allow; every one for a security case. A failure leaves
 /// the run with every other tool.
@@ -623,10 +656,11 @@ const SECURITY_CASE_PERSONA: &str = "You are OneUptime AI. A security case needs
 /// Investigates a claimed run to its end (`AIInvestigationEngine.executeRun`): what the team
 /// wrote for OneUptime AI first, then the incident or alert, with the tools that read this
 /// project, each step written to the run as it happens. The report is posted to the record's
-/// timeline and as an internal note; the run keeps its TL;DR and the impact's numbers, and
-/// the record is handed to the rules that fix it. A run that failed, or that is no longer this
-/// attempt's, posts nothing. The run keeps to its project's limits per run, an incident's or
-/// alert's own time limit first (#14466).
+/// timeline, an incident's as an internal note too, and to the timelines of the alerts that
+/// joined the run; the run keeps its TL;DR and the impact's numbers, and the record is handed to
+/// the rules that fix it. A run that failed, or that is no longer this attempt's, posts nothing.
+/// The run keeps to its project's limits per run, an incident's or alert's own time limit first
+/// (#14466).
 pub async fn run_agentic_investigation(
     services: &InvestigationServices,
     run: InvestigationToRun,
@@ -685,7 +719,7 @@ pub async fn run_agentic_investigation(
     }
     let mcp = mcp_servers(services, &run).await;
     let prompt_time = Utc::now();
-    let briefing = match brief(services, &run, &activity, mcp.as_ref(), prompt_time).await {
+    let mut briefing = match brief(services, &run, &activity, mcp.as_ref(), prompt_time).await {
         Ok(Some(briefing)) => briefing,
         Ok(None) => {
             let gone = format!("The {} no longer exists.", subject_kind.replace('_', " "));
@@ -697,6 +731,7 @@ pub async fn run_agentic_investigation(
             return Err(error);
         }
     };
+    let covered = covered_alerts(pool, &run, &mut briefing).await;
 
     // Incident and alert investigations sampled by `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`
     // keep what they saw so a replay can run on the exact same data later (#14717).
@@ -729,19 +764,6 @@ pub async fn run_agentic_investigation(
         Some(ai_context) => ai_context.with_prompt(&briefing.system),
         None => briefing.system,
     };
-    let mut question = briefing.question;
-    let mut context_text = briefing.context_text;
-    if subject_kind == "alert" {
-        if let Some(covered_section) =
-            crate::investigation_coverage::load_covered_alerts_prompt_section(
-                pool, project_id, run_id,
-            )
-            .await
-        {
-            question = format!("{question}\n\n{covered_section}");
-            context_text = format!("{context_text}\n\n{covered_section}");
-        }
-    }
     let run_lane = AIRunLane::of_subject(subject_kind);
     let run_limits = services
         .run_limits
@@ -750,7 +772,10 @@ pub async fn run_agentic_investigation(
     let mut step = AgenticStepRunRequest::new(
         project_id.to_string(),
         investigation_feature(subject_kind),
-        vec![LLMMessage::system(system), LLMMessage::user(question)],
+        vec![
+            LLMMessage::system(system),
+            LLMMessage::user(briefing.question),
+        ],
         services.provider_config.clone(),
     );
     step.temperature = Some(0.2);
@@ -769,6 +794,9 @@ pub async fn run_agentic_investigation(
         pool: pool.clone(),
         attempt,
     }));
+    step.new_context = covered
+        .clone()
+        .map(|covered| covered as Arc<dyn NewContextSource>);
 
     let heartbeat = attempt.keep_alive(pool.clone());
     let answered = AgenticStepRunner::new(
@@ -862,13 +890,17 @@ pub async fn run_agentic_investigation(
         return Err(ATTEMPT_SUPERSEDED.to_string());
     }
 
-    if let Some(recorder) = recorder {
+    // Not of a run that was told of more alerts while it worked: a replay would not be.
+    let was_told_more = covered
+        .as_ref()
+        .is_some_and(|covered| covered.has_told_while_it_worked());
+    if let Some(recorder) = recorder.filter(|_| !was_told_more) {
         save_completed_investigation_recording(
             services,
             project_id,
             run_id,
             recorder,
-            context_text,
+            briefing.context_text,
             briefing.additional_instructions,
             briefing.extra_tools,
             ai_context.as_ref(),
@@ -889,6 +921,7 @@ pub async fn run_agentic_investigation(
         subject_id,
         run.llm_provider_id,
         fix_subject,
+        covered.as_deref(),
         completed_at,
         &report,
         impact.as_ref(),
@@ -982,6 +1015,7 @@ async fn finalize_and_post_investigation_report(
     subject_id: Uuid,
     llm_provider_id: Option<Uuid>,
     fix_subject: Option<FixSubject>,
+    covered: Option<&CoveredAlerts>,
     completed_at: DateTime<Utc>,
     report: &str,
     impact: Option<&ImpactNumbers>,
@@ -1102,18 +1136,12 @@ async fn finalize_and_post_investigation_report(
             confidence.is_none_or(Confidence::is_told_in_channels),
         )
         .await;
-        post_internal_note(pool, project_id, subject, &posted).await;
-        if let InvestigationSubject::Alert(alert_id) = subject {
-            crate::investigation_coverage::post_report_to_covered_alerts(
-                pool,
-                project_id,
-                run_id,
-                alert_id,
-                &posted,
-                completed_at,
-            )
-            .await;
+        if let InvestigationSubject::Incident(incident_id) = subject {
+            post_internal_note(pool, project_id, incident_id, &posted).await;
         }
+    }
+    if let Some(covered) = covered {
+        covered.post_report(&posted, completed_at).await;
     }
     // Only once the report is posted is its fix pull request offered: when the classification
     // positively says a change in the code addresses the cause, with the posted report kept as
@@ -1456,38 +1484,22 @@ async fn load_security_case(
 /// Files the report as an internal note too, where responders work together: without the
 /// notice a person's note gives, since the report's feed item is the one that tells them
 /// (`isOwnerNotified`).
-async fn post_internal_note(
-    pool: &PgPool,
-    project_id: Uuid,
-    subject: InvestigationSubject,
-    markdown: &str,
-) {
-    let (table, sql, subject_id) = match subject {
-        InvestigationSubject::Incident(id) => (
-            "IncidentInternalNote",
-            r#"INSERT INTO "IncidentInternalNote" ("_id", "version", "projectId", "incidentId", "note", "isOwnerNotified")
-               VALUES ($1, 1, $2, $3, $4, TRUE)"#,
-            id,
-        ),
-        InvestigationSubject::Alert(id) => (
-            "AlertInternalNote",
-            r#"INSERT INTO "AlertInternalNote" ("_id", "version", "projectId", "alertId", "note", "isOwnerNotified")
-               VALUES ($1, 1, $2, $3, $4, TRUE)"#,
-            id,
-        ),
-    };
+async fn post_internal_note(pool: &PgPool, project_id: Uuid, incident_id: Uuid, markdown: &str) {
     let note_id = Uuid::new_v4();
-    let posted = sqlx::query(sql)
-        .bind(note_id)
-        .bind(project_id)
-        .bind(subject_id)
-        .bind(markdown)
-        .execute(pool)
-        .await;
+    let posted = sqlx::query(
+        r#"INSERT INTO "IncidentInternalNote" ("_id", "version", "projectId", "incidentId", "note", "isOwnerNotified")
+           VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+    )
+    .bind(note_id)
+    .bind(project_id)
+    .bind(incident_id)
+    .bind(markdown)
+    .execute(pool)
+    .await;
     match posted {
-        Ok(_) => announce_insert(table, &[note_id]).await,
+        Ok(_) => announce_insert("IncidentInternalNote", &[note_id]).await,
         Err(error) => {
-            tracing::error!(%subject_id, "AI: failed to file the investigation's report as an internal note: {error}");
+            tracing::error!(%incident_id, "AI: failed to file the investigation's report as an internal note: {error}");
         }
     }
 }

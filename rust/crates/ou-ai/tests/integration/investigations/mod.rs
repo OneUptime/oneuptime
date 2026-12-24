@@ -3,16 +3,19 @@
 //! with a model that follows a script.
 
 mod chat_products;
+mod covered_alerts;
 mod in_chat;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_ai::ai_rules::RuleEntity;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{
-    execute_queued_ai_run, LLMToolCall, PgAiRunLimitsReader, QueuedRunServices, StopReason,
+    execute_queued_ai_run, InvestigationStarter, InvestigationTriggerOutcome, LLMMessage,
+    LLMToolCall, PgAiRunLimitsReader, QueuedRunServices, StopReason,
     AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE,
 };
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
@@ -31,6 +34,31 @@ type TestResult = Result<(), Failure>;
 enum Step {
     /// Calls a tool with these arguments.
     Tool(&'static str, Value),
+    /// Thinks on while this alert is up for investigation, then does what follows.
+    Meanwhile(NewAlert),
+}
+
+/// An alert that opened, and the server's database.
+#[derive(Debug, Clone)]
+struct NewAlert {
+    pool: PgPool,
+    project: Uuid,
+    record: WorkspaceRecord,
+}
+
+impl NewAlert {
+    /// What becomes of it when it is up for investigation.
+    async fn arrives(&self) -> Result<InvestigationTriggerOutcome, String> {
+        let starter = InvestigationStarter {
+            pool: &self.pool,
+            project_llm: None,
+            server_products: None,
+        };
+        let id = Uuid::parse_str(&self.record.id).map_err(|error| error.to_string())?;
+        starter
+            .investigate_new(self.project, RuleEntity::Alert, id, None)
+            .await
+    }
 }
 
 /// The report the model writes.
@@ -42,6 +70,8 @@ const REPORT: &str = "**Summary**: Checkout is down, its connection pool is exha
 struct ScriptedModel {
     script: Mutex<VecDeque<Step>>,
     verdict: &'static str,
+    /// What the investigation's model was sent, call by call.
+    asked: Mutex<Vec<Vec<LLMMessage>>>,
 }
 
 impl ScriptedModel {
@@ -54,8 +84,30 @@ impl ScriptedModel {
         Arc::new(Self {
             script: Mutex::new(script.into_iter().collect()),
             verdict,
+            asked: Mutex::default(),
         })
     }
+
+    /// What the investigation's model answers next.
+    async fn next_step(&self, sent: Vec<LLMMessage>) -> Result<Answer, DbError> {
+        self.asked.lock().push(sent);
+        loop {
+            let step = self.script.lock().pop_front();
+            match step {
+                None => return Ok(Answer::Says(REPORT)),
+                Some(Step::Tool(name, arguments)) => return Ok(Answer::Calls(name, arguments)),
+                Some(Step::Meanwhile(alert)) => {
+                    alert.arrives().await.map_err(DbError::BadData)?;
+                }
+            }
+        }
+    }
+}
+
+/// What the model answers.
+enum Answer {
+    Says(&'static str),
+    Calls(&'static str, Value),
 }
 
 #[async_trait]
@@ -65,14 +117,16 @@ impl ProjectLlm for ScriptedModel {
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
-        let step = match request.feature.as_str() {
-            AI_INVESTIGATION_TLDR_FEATURE => Err("Checkout's connection pool is exhausted."),
-            AI_CONFIDENCE_CLASSIFICATION_FEATURE => Err(self.verdict),
-            _ => self.script.lock().pop_front().ok_or(REPORT),
+        let answer = match request.feature.as_str() {
+            AI_INVESTIGATION_TLDR_FEATURE => {
+                Answer::Says("Checkout's connection pool is exhausted.")
+            }
+            AI_CONFIDENCE_CLASSIFICATION_FEATURE => Answer::Says(self.verdict),
+            _ => self.next_step(request.messages.clone()).await?,
         };
-        let (content, tool_calls) = match step {
-            Err(said) => (said.to_string(), None),
-            Ok(Step::Tool(name, arguments)) => {
+        let (content, tool_calls) = match answer {
+            Answer::Says(words) => (words.to_string(), None),
+            Answer::Calls(name, arguments) => {
                 let call = LLMToolCall {
                     id: format!("call-{name}"),
                     name: name.to_string(),
@@ -186,12 +240,24 @@ impl World {
             _ => "triggeredByIncidentId",
         };
         let run: Uuid = sqlx::query_scalar(AssertSqlSafe(format!(
-            r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "{subject}", "startedAt")
-               VALUES (1, $1, 'Investigation', 'Running', $2::uuid, now()) RETURNING "_id""#
+            r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "{subject}")
+               VALUES (1, $1, 'Investigation', 'Queued', $2::uuid) RETURNING "_id""#
         )))
         .bind(self.project)
         .bind(&record.id)
         .fetch_one(&self.pool)
+        .await?;
+        self.work_off(run, model).await?;
+        Ok(run)
+    }
+
+    /// Works off `run`, as a worker that claimed it does.
+    async fn work_off(&self, run: Uuid, model: &Arc<ScriptedModel>) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "AIRun" SET status = 'Running', "startedAt" = now() WHERE "_id" = $1"#,
+        )
+        .bind(run)
+        .execute(&self.pool)
         .await?;
         let services = QueuedRunServices {
             pool: self.pool.clone(),
@@ -201,10 +267,10 @@ impl World {
             external_mcp: None,
             model_service: None,
             remediation: None,
-            recording_sample_percent: 0,
+            recording_sample_percent: 100,
         };
         execute_queued_ai_run(&services, Some(run), None, Some(self.project)).await?;
-        Ok(run)
+        Ok(())
     }
 
     /// The analyses on a record's timeline: each one's words, and the run it came from.
