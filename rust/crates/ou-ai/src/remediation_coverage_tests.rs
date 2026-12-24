@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::response::IntoResponse as _;
 use chrono::Utc;
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
@@ -143,8 +144,20 @@ fn pure_remediation_fingerprint_risk_approval_step_and_error_mapping() {
     );
     assert_eq!(
         refused(DbError::NotAuthorized("x".into())).0,
-        http::StatusCode::FORBIDDEN
+        http::StatusCode::UNPROCESSABLE_ENTITY
     );
+    // A route answers an approval's refusal with the status the refusal has.
+    for (error, status) in [
+        (DbError::BadData("x".into()), 400),
+        (DbError::Forbidden("x".into()), 403),
+        (DbError::NotFound("x".into()), 404),
+        (DbError::SsoRequired("x".into()), 406),
+        (DbError::Conflict("x".into()), 409),
+        (DbError::NotAuthorized("x".into()), 422),
+    ] {
+        let told = approval_error(refused(error)).into_response();
+        assert_eq!(told.status().as_u16(), status);
+    }
 }
 
 #[tokio::test]

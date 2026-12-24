@@ -346,7 +346,7 @@ async fn assert_audit_export_project_access(
     if require_write && session.props().is_read_only_credential {
         return Err(thrown(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "This credential has read-only access and cannot perform write operations.",
+            ou_db_pg::READ_ONLY_CREDENTIAL_MESSAGE,
         ));
     }
     if !session.holds_any_of(AUDIT_LOG_EXPORT_ADMIN_PERMISSIONS) {

@@ -15,7 +15,8 @@ use ou_db_pg::table_permission::{
 };
 use ou_db_pg::{
     plan_required_message, DatabaseRequestType, HeldPermissions, InteractionProps, PermissionScope,
-    PlanType, ReadAudience, UserPermission, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
+    PlanType, ReadAudience, UserPermission, PLAN_UNKNOWN_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_schema_ir::{
     permission_display_title, permission_title, ChColumnDescriptor, ChTableDescriptor,
@@ -1591,7 +1592,7 @@ pub fn authorize_and_scope_query_with_columns(
 
     if op.is_write() && !caller.can_write {
         return Err(ScopeError::NotAuthorized(
-            "This credential is read-only and cannot modify analytics records.".to_string(),
+            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
         ));
     }
 

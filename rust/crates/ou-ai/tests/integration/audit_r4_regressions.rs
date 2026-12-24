@@ -390,7 +390,11 @@ async fn a4_t8_03_triage_try_again_refuses_read_only_credential() -> TestResult 
         ],
     )
     .await?;
-    assert_eq!(ro_status, StatusCode::FORBIDDEN, "ro_body={ro_body}");
+    assert_eq!(
+        ro_status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "ro_body={ro_body}"
+    );
 
     let runs_after_ro: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,

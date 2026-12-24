@@ -21,9 +21,9 @@ use crate::investigation::release_first_responder_holds_in_pg_with_feed;
 use crate::investigation_card::{bad_data, viewer_of, CardError, TenantCheck};
 use crate::investigation_report::{did_not_finish, is_uuid};
 use crate::remediation::{
-    approve_and_execute_suggestion_pg, cannot_be_approved, compute_remediation_plan_fingerprint,
-    is_valid_plan_fingerprint, record_feeds_for_remediation, resolve_product_name,
-    PLAN_CHANGED_MESSAGE,
+    approval_error, approve_and_execute_suggestion_pg, cannot_be_approved,
+    compute_remediation_plan_fingerprint, is_valid_plan_fingerprint, record_feeds_for_remediation,
+    resolve_product_name, PLAN_CHANGED_MESSAGE,
 };
 use crate::run_queue::{send_to_workers, QueuedAiRun};
 use crate::store::{
@@ -510,13 +510,7 @@ pub(super) async fn auto_remediation_approve(
             "Dashboard",
         )
         .await
-        .map_err(|(code, msg)| match code {
-            http::StatusCode::NOT_FOUND => AiError::NotFound(msg),
-            http::StatusCode::FORBIDDEN => AiError::Forbidden(msg),
-            http::StatusCode::CONFLICT => AiError::Conflict(msg),
-            http::StatusCode::BAD_REQUEST => AiError::BadData(msg),
-            _ => AiError::Internal(msg),
-        })?;
+        .map_err(approval_error)?;
         if let Some(messaging) = state.workspace_messaging.as_deref() {
             crate::auto_remediation::chat_message::refresh_kept_messages(
                 pool,
@@ -1457,7 +1451,7 @@ pub(super) async fn auto_remediation_round_try_again(
     // Only someone who may change the fix's incident or alert asks AI to try it again.
     if let (Some(viewer), Some(signal)) = (&viewer, fix_signal(&existing)) {
         if !viewer.may_change(signal).await? {
-            return Err(AiError::Forbidden(format!(
+            return Err(AiError::NotAuthorized(format!(
                 "You do not have permission to change this {}, so you cannot ask OneUptime AI to try this fix again.",
                 signal.word()
             )));

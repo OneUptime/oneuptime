@@ -906,7 +906,7 @@ async fn investigation_rules_old_route_is_gone() -> TestResult {
 }
 
 /// Regression test for `#16359` (`R2-T5-02`): a read-only credential (`mcp:read` OAuth delegation
-/// token with `ProjectOwner` permission) must be rejected with 403 Forbidden on `POST /ai/recharge`
+/// token with `ProjectOwner` permission) must be rejected with 422 on `POST /ai/recharge`
 /// with zero Stripe charges, while read-only AI routes remain accessible.
 #[tokio::test]
 async fn read_only_credential_cannot_recharge_ai_credits() -> TestResult {
@@ -949,7 +949,8 @@ async fn read_only_credential_cannot_recharge_ai_credits() -> TestResult {
             Some(json!({ "amount": 500, "projectId": project_str })),
         )
         .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["message"], ou_db_pg::READ_ONLY_CREDENTIAL_MESSAGE);
     assert_eq!(
         *app.charger.charges.lock(),
         0,

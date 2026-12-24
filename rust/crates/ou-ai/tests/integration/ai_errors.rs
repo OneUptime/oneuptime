@@ -41,6 +41,16 @@ async fn each_error_answers_with_its_exception_status_and_message() -> TestResul
             403,
         ),
         (
+            AiError::SsoRequired("single sign-on".into()),
+            ExceptionCode::SsoAuthorizationException,
+            406,
+        ),
+        (
+            AiError::NotAuthorized("not you".into()),
+            ExceptionCode::NotAuthorizedException,
+            422,
+        ),
+        (
             AiError::NotFound("gone".into()),
             ExceptionCode::NotFoundException,
             404,
@@ -77,6 +87,23 @@ async fn each_error_answers_with_its_exception_status_and_message() -> TestResul
         let (answered, body) = answer(error).await?;
         assert_eq!(answered, status);
         assert_eq!(body["message"], Value::String(message));
+    }
+    Ok(())
+}
+
+/// A refusal keeps its reason on the way to an AI route's answer: 403 is what the server does not
+/// offer, 406 who has to use single sign-on first, 422 who may not.
+#[tokio::test]
+async fn a_refusal_keeps_its_status_in_an_ai_routes_answer() -> TestResult {
+    for (refused, status) in [
+        (DbError::Forbidden("switched off".into()), 403),
+        (DbError::SsoRequired("single sign-on".into()), 406),
+        (DbError::NotAuthorized("not you".into()), 422),
+    ] {
+        let why = refused.to_string();
+        assert_eq!(refused.http_status(), status);
+        let (answered, body) = answer(AiError::from(refused)).await?;
+        assert_eq!((answered, &body["message"]), (status, &json!(why)));
     }
     Ok(())
 }
