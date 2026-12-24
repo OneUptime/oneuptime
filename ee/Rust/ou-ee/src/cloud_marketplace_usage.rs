@@ -23,12 +23,15 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, TimeZone
 use ou_billing::SubscriptionPlans;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
+use ou_domain_core::projects_served_again::{may_serve_again, read_served_before, resume};
 use ou_runtime::app_metrics::access::{
     count_marketplace_usage_report, MarketplaceUsageReportOutcome,
 };
 use ou_workers::execution::JobDeadline;
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgArguments;
+use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::fmt;
 use std::time::Duration;
@@ -1298,7 +1301,8 @@ impl CloudMarketplaceBilling<'_> {
     /// Every purchase that has not ended, read back from its marketplace
     /// (`syncAll`), so one whose webhook or event never arrived still ends, or
     /// resumes, within a day. Every marketplace API rate-limits: a quarter of a
-    /// second between purchases.
+    /// second between purchases. Then the projects are given the status of their
+    /// purchase, where they have another.
     pub(crate) async fn sync_all(
         &self,
         job_name: &str,
@@ -1309,7 +1313,7 @@ impl CloudMarketplaceBilling<'_> {
                 r#"LOWER("status") IN ('pending', 'active', 'suspended')"#
             ))
             .await?;
-        Ok(rotate(
+        let result = rotate(
             self.cache,
             job_name,
             deadline,
@@ -1322,7 +1326,57 @@ impl CloudMarketplaceBilling<'_> {
                 synced
             },
         )
-        .await)
+        .await;
+        self.bring_projects_along().await?;
+        Ok(result)
+    }
+
+    /// Gives every project the status of the purchase that bills it, where it has another: the
+    /// two were once written one after the other, so a server that stopped in between left the
+    /// project behind, and a purchase that ends while it is being linked still does. Nothing
+    /// else would find it: a marketplace that says the same again changes no purchase.
+    async fn bring_projects_along(&self) -> Result<(), String> {
+        type BilledProject = (Uuid, Option<String>, Option<String>, Uuid, String);
+        // The purchase in force if there is one, else the last one (`findPurchaseForProject`).
+        let projects: Vec<BilledProject> = sqlx::query_as(
+            r#"SELECT DISTINCT ON (project."_id")
+                      project."_id", project."paymentProviderSubscriptionStatus",
+                      project."paymentProviderMeteredSubscriptionStatus",
+                      purchase."_id", purchase."status"
+               FROM "Project" project
+               JOIN "MarketplaceSubscription" purchase
+                 ON purchase."projectId" = project."_id" AND purchase."deletedAt" IS NULL
+               WHERE project."billingMarketplace" IS NOT NULL AND project."deletedAt" IS NULL
+               ORDER BY project."_id", LOWER(purchase."status") IN ('cancelled', 'canceled'),
+                        purchase."linkedAt" DESC NULLS LAST"#,
+        )
+        .fetch_all(self.pool)
+        .await
+        .map_err(said)?;
+        for (project_id, plan, usage, purchase_id, stored) in projects {
+            let Some(status) = PurchaseStatus::parse(&stored) else {
+                continue;
+            };
+            let followed = Some(status.project_subscription_status());
+            if plan.as_deref() == followed && usage.as_deref() == followed {
+                continue;
+            }
+            // Unless the purchase has moved on meanwhile, and taken its project along.
+            let still = sqlx::query(
+                r#"SELECT 1 FROM "MarketplaceSubscription"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "status" = $3 FOR SHARE"#,
+            )
+            .bind(purchase_id)
+            .bind(project_id)
+            .bind(&stored);
+            let project = Some((project_id, status));
+            if let Err(err) = write_purchase(self.pool, self.notices, still, project).await {
+                tracing::error!(
+                    "Project {project_id} could not be given the status of marketplace purchase {purchase_id}, {stored}. {err}"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// One purchase read back (`syncPurchase`): billed for what it used when the
@@ -1348,8 +1402,8 @@ impl CloudMarketplaceBilling<'_> {
     }
 
     /// A new status and facts for a purchase on record (`updatePurchase`): only the
-    /// columns the marketplace spoke of change, and a new status reaches the linked
-    /// project at once.
+    /// columns the marketplace spoke of change, and the linked project takes a new
+    /// status with the purchase.
     pub(crate) async fn update_purchase(
         &self,
         purchase: &MarketplacePurchase,
@@ -1358,7 +1412,7 @@ impl CloudMarketplaceBilling<'_> {
     ) -> Result<(), String> {
         let new_status = effective_status(purchase.status, reported, purchase.project_id.is_some());
         let reset_usage_cursor = resumes_billing(purchase.status, new_status);
-        sqlx::query(
+        let update = sqlx::query(
             r#"UPDATE "MarketplaceSubscription"
                SET "externalCustomerId" = COALESCE($2, "externalCustomerId"),
                    "externalEntitlementId" = COALESCE($3, "externalEntitlementId"),
@@ -1389,32 +1443,38 @@ impl CloudMarketplaceBilling<'_> {
         .bind(facts.external_state.as_deref())
         .bind(facts.details.as_ref())
         .bind(new_status.map(PurchaseStatus::as_str))
-        .bind(reset_usage_cursor)
-        .execute(self.pool)
-        .await
-        .map_err(said)?;
-        if let (Some(status), Some(project_id)) = (new_status, purchase.project_id) {
-            set_marketplace_billing_status(self.pool, self.notices, project_id, status).await?;
-        }
-        Ok(())
+        .bind(reset_usage_cursor);
+        let project = purchase.project_id.zip(new_status);
+        write_purchase(self.pool, self.notices, update, project)
+            .await
+            .map_err(said)
     }
 }
 
-/// A marketplace-billed project's subscription columns follow its purchase
-/// (`ProjectService.setMarketplaceBillingStatus`), and `notices` are told; a project paid for
-/// again has its probes' work made due now (#12697).
-pub(crate) async fn set_marketplace_billing_status(
+/// Writes what a marketplace said of a purchase, `purchase`, and with it the new status of the
+/// `project` it bills, if it has one: the project's subscription columns follow its purchase
+/// (`ProjectService.setMarketplaceBillingStatus`). Both are written or neither is, so whatever
+/// stops the one, the marketplace's next word still finds a purchase to change; and a `purchase`
+/// that touches no row changes no project. Then `notices` are told, and a project paid for again
+/// has its probes' work made due now (#12697).
+pub(crate) async fn write_purchase(
     pool: &PgPool,
     notices: &SubscriptionNotices,
-    project_id: Uuid,
-    status: PurchaseStatus,
-) -> Result<(), String> {
-    let billing = crate::pg_billing::PgBillingStore::new(pool.clone());
-    let served_before = billing
-        .read_served_projects(&[project_id])
-        .await
-        .map_err(said)?;
-    let updated = sqlx::query(
+    purchase: Query<'_, Postgres, PgArguments>,
+    project: Option<(Uuid, PurchaseStatus)>,
+) -> Result<(), sqlx::Error> {
+    let Some((project_id, status)) = project else {
+        return purchase.execute(pool).await.map(|_| ());
+    };
+    let status = status.project_subscription_status();
+    let may_serve = may_serve_again(None, Some(Some(status)), None);
+    let served_before = read_served_before(pool, &[project_id], may_serve).await;
+    let mut transaction = pool.begin().await?;
+    let written = purchase.execute(&mut *transaction).await?;
+    if written.rows_affected() == 0 {
+        return Ok(());
+    }
+    let followed = sqlx::query(
         r#"UPDATE "Project"
            SET "paymentProviderSubscriptionStatus" = $2,
                "paymentProviderMeteredSubscriptionStatus" = $2,
@@ -1422,17 +1482,15 @@ pub(crate) async fn set_marketplace_billing_status(
            WHERE "_id" = $1 AND "deletedAt" IS NULL AND "billingMarketplace" IS NOT NULL"#,
     )
     .bind(project_id)
-    .bind(status.project_subscription_status())
-    .execute(pool)
-    .await
-    .map_err(said)?;
-    if updated.rows_affected() > 0 {
+    .bind(status)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    if followed.rows_affected() > 0 {
         // First of all: a project nobody pays for uses nothing more from here on.
         notices.subscription_changed(pool, project_id, &[]).await;
-        billing
-            .resume_served_projects(&[project_id], &served_before, Utc::now())
-            .await
-            .map_err(said)?;
+        let cache = notices.cache.as_deref();
+        resume(pool, cache, &[project_id], served_before.as_ref()).await;
     }
     Ok(())
 }
