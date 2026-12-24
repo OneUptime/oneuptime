@@ -8,6 +8,7 @@ use axum::http::{HeaderName, HeaderValue, Method};
 use bytes::Bytes;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt as _;
+use ou_database_agent::session::one_mysql_statement;
 use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::client::{HttpClientError, PinnedRequest, RetryConfig};
 use ou_http_kit::{
@@ -934,7 +935,8 @@ impl LiveDataSourceExecutor {
             })?;
 
             let read_fut = async {
-                let mut stream = conn.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(final_sql)));
+                let statement = one_mysql_statement(&mut conn, final_sql).await?;
+                let mut stream = conn.fetch(statement);
                 let mut rows = RowsRead::up_to(fetch_limit);
                 while let Some(row) = stream.try_next().await? {
                     size.row_is_read();
@@ -1438,7 +1440,7 @@ mod tests {
     use axum::Router;
     use chrono::TimeZone as _;
     use ou_http_kit::SsrfPolicy;
-    use ou_testkit::{FreshMySql, MySqlLogin};
+    use ou_testkit::{FreshMySql, MySqlLogin, TestMySqlDatabase};
     use ou_tls::testing::{Certificate, Server, Speaks, Wanted};
     use serde_json::json;
     use tokio::net::TcpListener;
@@ -1697,6 +1699,76 @@ mod tests {
             source.additional_options = Some(options.clone());
             let answered = permissive_executor(10_000).test_clickhouse(&source).await;
             assert_eq!(answered.is_ok(), is_taken, "{options}: {answered:?}");
+        }
+        Ok(())
+    }
+
+    /// The login may write.
+    #[tokio::test]
+    async fn a_real_mysql_is_charted_as_it_prints_its_values_and_never_written() -> TestResult {
+        let end = Utc::now();
+        let start = end - chrono::Duration::hours(1);
+        for database in TestMySqlDatabase::on_each_server().await? {
+            database
+                .execute(
+                    "CREATE TABLE orders (id INT, note VARCHAR(20), weight FLOAT, took TIME(3), \
+                     paid DECIMAL(10, 2), made DATETIME(3), due DATE)",
+                )
+                .await?;
+            database
+                .execute(
+                    "INSERT INTO orders VALUES (1, 'a;b -- c', 3.14159, '10:20:30.5', 9.9, \
+                     '2026-06-15 10:20:30.25', '2026-06-15')",
+                )
+                .await?;
+            let url = url::Url::parse(database.url())?;
+            let source = DataSourceRecord {
+                database_host: url.host_str().map(str::to_string),
+                database_port: url.port(),
+                database_name: Some(url.path().trim_start_matches('/').to_string()),
+                username: Some(url.username().to_string()),
+                password: url.password().map(str::to_string),
+                ..base_source("MySQL", "")
+            };
+            let exec = permissive_executor(15_000);
+            let rows = async |sql: &str| {
+                let request = query_req(sql, "Table", start, end);
+                let table = exec.query_mysql(&source, &request).await?;
+                Ok::<_, String>(table.result["rows"].clone())
+            };
+
+            let order = json!([{
+                "id": 1.0,
+                "note": "a;b -- c",
+                "weight": 3.14159,
+                "took": "10:20:30.500",
+                "paid": "9.90",
+                "made": "2026-06-15T10:20:30.250+00:00",
+                "due": "2026-06-15T00:00:00+00:00",
+            }]);
+            for sql in [
+                "SELECT * FROM orders WHERE note = 'a;b -- c' -- the first",
+                "/* Orders; all of them */ SELECT * FROM `orders`;",
+                "# Orders\nSELECT * FROM orders WHERE id = 1--0",
+                "WITH paid AS (SELECT * FROM orders) SELECT * FROM paid; -- done",
+            ] {
+                assert_eq!(rows(sql).await?, order, "{sql}");
+            }
+            for sql in [
+                "SHOW TABLES",
+                "DESCRIBE orders;",
+                "EXPLAIN SELECT * FROM orders WHERE note = 'a;b'",
+            ] {
+                assert_ne!(rows(sql).await?, json!([]), "{sql}");
+            }
+            for sql in [
+                "SELECT 1; SELECT 2",
+                "SELECT 1; INSERT INTO orders (id) VALUES (2)",
+                "INSERT INTO orders (id) VALUES (2)",
+            ] {
+                assert!(rows(sql).await.is_err(), "{sql}");
+            }
+            assert_eq!(database.number("SELECT COUNT(*) FROM orders").await?, 1);
         }
         Ok(())
     }

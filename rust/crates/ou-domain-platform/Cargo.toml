@@ -112,7 +112,7 @@ ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-telemetry-jobs = { version = "18.8.0", path = "../ou-telemetry-jobs" }
 # What a request is answered with, and what the log says of it.
 ou-runtime = { workspace = true, features = ["testing"] }
-ou-testkit.workspace = true
+ou-testkit = { workspace = true, features = ["mysql"] }
 # The engine that runs the workflow a form started, in a test.
 ou-workflow = { version = "18.8.0", path = "../ou-workflow", features = ["testing"] }
 rcgen.workspace = true
