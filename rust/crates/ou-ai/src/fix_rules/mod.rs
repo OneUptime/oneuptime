@@ -19,6 +19,7 @@
 //! fix starts from what was found ([`apply_rules_to_new_record`]). What was decided is kept
 //! (`AutoRemediationDecision`), and the record's AI card words it.
 
+mod decision;
 mod remediation_lanes;
 mod rounds;
 mod try_again;
@@ -61,6 +62,7 @@ use crate::remediation::{
     post_remediation_feed, start_runbook_execution_in_pg, DEFAULT_VERIFICATION_WINDOW_MINUTES,
     MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR, MAX_SUGGESTIONS_PER_SUBJECT,
 };
+use decision::{entry, Reason};
 use rounds::Target;
 
 /// Why a follow-up round asks first when the fix before it could not be undone.
@@ -286,14 +288,6 @@ pub(super) fn may_mcp_fix_change_without_asking(
 /// (`MAX_MCP_REMEDIATION_ROUNDS_PER_SUBJECT`).
 pub const MAX_MCP_REMEDIATION_ROUNDS_PER_SUBJECT: i64 = 2;
 
-/// One entry of a decision (`AutoRemediationDecisionEntry`).
-pub(super) fn entry(lane: &str, reason: &str) -> Map<String, Value> {
-    let mut entry = Map::new();
-    entry.insert("lane".to_string(), json!(lane));
-    entry.insert("reason".to_string(), json!(reason));
-    entry
-}
-
 /// `applyRules`: the project's switches, the fixes the record already has, the rules that
 /// match it, and what each that fixes does.
 pub(super) async fn apply_rules(
@@ -334,9 +328,7 @@ pub(super) async fn decide_and_record(
     if let Some(error) = &stopped_by {
         // What was started before it failed stays in the decision.
         tracing::error!(%project_id, subject_id = %id, "AI: could not apply the AI rules: {error}");
-        subject
-            .entries
-            .push(Value::Object(entry("Project", "EvaluationFailed")));
+        subject.decided(entry(Reason::EvaluationFailed));
     }
     Ok((subject.record().await?, stopped_by))
 }
@@ -526,10 +518,10 @@ pub(super) async fn follow_up_cluster_remediation(
     let target = Target::from(&status);
     let llm_provider_id = subject.last_rounds_llm_provider(target).await?;
     let asks_first = force_suggest.then_some(force_suggest_reason.unwrap_or(UNDO_DID_NOT_COMPLETE));
-    let (started, _reason) = subject
+    let round = subject
         .start_round(target, next_round, asks_first, llm_provider_id)
         .await?;
-    Ok(started)
+    Ok(round.is_started())
 }
 
 /// Starts a follow-up resource remediation round after a previous resource fix failed verification
@@ -638,10 +630,10 @@ pub(super) async fn follow_up_resource_remediation(
     let target = Target::from(&status);
     let llm_provider_id = subject.last_rounds_llm_provider(target).await?;
     let asks_first = force_suggest.then_some(force_suggest_reason.unwrap_or(UNDO_DID_NOT_COMPLETE));
-    let (started, _reason) = subject
+    let round = subject
         .start_round(target, next_round, asks_first, llm_provider_id)
         .await?;
-    Ok(started)
+    Ok(round.is_started())
 }
 
 impl Subject<'_> {
@@ -659,28 +651,22 @@ impl Subject<'_> {
             .ok_or("Project not found.")?;
         let is = |name: &str| project.try_get::<bool, _>(name).unwrap_or(false);
         for (is_on, reason) in [
-            (is("isAiOn"), "EnableAiOff"),
-            (is("isFixingOn"), "RemediationOff"),
+            (is("isAiOn"), Reason::EnableAiOff),
+            (is("isFixingOn"), Reason::RemediationOff),
         ] {
             if !is_on {
-                self.entries.push(Value::Object(entry("Project", reason)));
+                self.decided(entry(reason));
                 return Ok(());
             }
         }
 
         let sql = format!(
-            r#"SELECT "autoRemediationRuleId", "kubernetesClusterId", "resourceType", "resourceId", "suggestionType"
+            r#"SELECT "autoRemediationRuleId", "kubernetesClusterId", "resourceId", "suggestionType"
                  FROM "AutoRemediationSuggestion"
                 WHERE "projectId" = $1 AND {} = $2 AND "deletedAt" IS NULL"#,
             subject_column(self.entity)
         );
-        type Existing = (
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<String>,
-            Option<Uuid>,
-            Option<String>,
-        );
+        type Existing = (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<String>);
         let existing: Vec<Existing> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
             .bind(self.project_id)
             .bind(self.id)
@@ -689,37 +675,31 @@ impl Subject<'_> {
             .map_err(|error| format!("could not read the fixes it already has: {error}"))?;
         self.budget -= i64::try_from(existing.len()).unwrap_or(i64::MAX);
         if self.budget <= 0 {
-            self.entries
-                .push(Value::Object(entry("Project", "SuggestionLimitReached")));
+            self.decided(entry(Reason::SuggestionLimitReached));
             return Ok(());
         }
         let acted: HashSet<Uuid> = existing.iter().filter_map(|fix| fix.0).collect();
         let existing_cluster_ids: HashSet<Uuid> = existing.iter().filter_map(|fix| fix.1).collect();
-        let existing_resource_keys: HashSet<(String, Uuid)> = existing
-            .iter()
-            .filter_map(|fix| Some((fix.2.clone()?, fix.3?)))
-            .collect();
-        let has_existing_cluster_round = !existing_cluster_ids.is_empty();
-        let has_existing_resource_round = !existing_resource_keys.is_empty();
+        let has_existing_resource_round = existing.iter().any(|fix| fix.2.is_some());
 
         let mut lanes = Lanes {
             // An AI agent fixes the record on a cluster or host already: a runbook OneUptime AI
             // picks then waits for approval.
             agent_rounds_started: existing
                 .iter()
-                .filter(|fix| fix.1.is_some() || fix.3.is_some())
+                .filter(|fix| fix.1.is_some() || fix.2.is_some())
                 .count(),
             // One pick from any runbook per record (`isDefaultRunbookPick`).
             any_runbook_pick_started: existing.iter().any(|fix| {
                 fix.0.is_none()
                     && fix.1.is_none()
-                    && fix.3.is_none()
-                    && !matches!(fix.4.as_deref(), Some("CommandPlan" | "McpToolCalls"))
+                    && fix.2.is_none()
+                    && !matches!(fix.3.as_deref(), Some("CommandPlan" | "McpToolCalls"))
             }),
             // One fix through every server per record (`hasMcpFix`).
             every_server_mcp_fix_started: existing
                 .iter()
-                .any(|fix| fix.4.as_deref() == Some("McpToolCalls")),
+                .any(|fix| fix.3.as_deref() == Some("McpToolCalls")),
             another_rule_asks_first: false,
             ai_available: Vec::new(),
         };
@@ -734,15 +714,15 @@ impl Subject<'_> {
                 }
             }
             if matching.is_empty() {
-                let mut nothing = entry("Rule", "NotMatchedByAnyRule");
+                let mut nothing = entry(Reason::NotMatchedByAnyRule);
                 nothing.insert("rulesChecked".to_string(), json!(checked));
-                self.entries.push(Value::Object(nothing));
+                self.decided(nothing);
                 return Ok(());
             }
             if !matching.iter().any(|rule| rule.fixes) {
-                let mut only_investigate = matching[0].entry("MatchedRulesDoNotFix");
+                let mut only_investigate = matching[0].entry(Reason::MatchedRulesDoNotFix);
                 only_investigate.insert("rulesChecked".to_string(), json!(matching.len()));
-                self.entries.push(Value::Object(only_investigate));
+                self.decided(only_investigate);
                 return Ok(());
             }
         }
@@ -754,50 +734,41 @@ impl Subject<'_> {
             .collect();
         let is_ai_fix_on = checked == 0 || !ai_fix_rules.is_empty();
         if checked > 0 && ai_fix_rules.is_empty() {
-            self.entries
-                .push(Value::Object(entry("Rule", "NoAiFixRuleMatched")));
+            self.decided(entry(Reason::NoAiFixRuleMatched));
         }
         // Of several matching OneUptime AI rules, one that asks before fixing makes the others'
         // fixes ask too (including cluster and resource rounds).
         let asking_rule = ai_fix_rules.iter().find(|rule| !rule.is_unattended);
         lanes.another_rule_asks_first = asking_rule.is_some();
-        let asks_first =
-            asking_rule.map(|rule| format!("AI rule \"{}\" asks before fixing", rule.name));
+        let asking_rule = asking_rule.map(|rule| rule.name.as_str());
         let rounds_llm_provider_id = ai_fix_rules.iter().find_map(|rule| rule.llm_provider_id);
 
         if is_ai_fix_on {
+            let has_existing_round = lanes.agent_rounds_started > 0;
             let cluster_rounds = self
                 .apply_cluster_level_remediation(
                     &existing_cluster_ids,
                     has_existing_resource_round,
-                    asks_first.as_deref(),
+                    asking_rule,
                     rounds_llm_provider_id,
                 )
-                .await?;
+                .await;
             lanes.agent_rounds_started += cluster_rounds;
-            if self.budget <= 0 {
-                self.entries
-                    .push(Value::Object(entry("Resource", "ResourceSkippedLimit")));
-                if !fixing.is_empty() {
-                    self.entries
-                        .push(Value::Object(entry("Rule", "RulesSkippedLimit")));
-                }
-                return Ok(());
+            if self.budget > 0 {
+                lanes.agent_rounds_started += self
+                    .apply_resource_level_remediation(
+                        cluster_rounds > 0,
+                        has_existing_round,
+                        asking_rule,
+                        rounds_llm_provider_id,
+                    )
+                    .await;
+            } else {
+                self.decided(entry(Reason::ResourceSkippedLimit));
             }
-
-            let resource_rounds = self
-                .apply_resource_level_remediation(
-                    &existing_resource_keys,
-                    has_existing_cluster_round || cluster_rounds > 0,
-                    asks_first.as_deref(),
-                    rounds_llm_provider_id,
-                )
-                .await?;
-            lanes.agent_rounds_started += resource_rounds;
             if self.budget <= 0 {
                 if !fixing.is_empty() {
-                    self.entries
-                        .push(Value::Object(entry("Rule", "RulesSkippedLimit")));
+                    self.decided(entry(Reason::RulesSkippedLimit));
                 }
                 return Ok(());
             }
@@ -888,14 +859,11 @@ impl Subject<'_> {
             return Ok(false);
         }
         let is_started = self.start_ai_planning(None, false, false).await?;
-        self.entries.push(Value::Object(entry(
-            "Project",
-            if is_started {
-                "AiPickingRunbook"
-            } else {
-                "AiRunbookPickNotStarted"
-            },
-        )));
+        self.decided(entry(if is_started {
+            Reason::AiPickingRunbook
+        } else {
+            Reason::AiRunbookPickNotStarted
+        }));
         Ok(true)
     }
 
@@ -929,31 +897,28 @@ impl Subject<'_> {
         lanes: &mut Lanes,
     ) -> Result<(), String> {
         if self.budget <= 0 {
-            self.entries
-                .push(Value::Object(rule.entry("RuleSkippedLimit")));
+            self.decided(rule.entry(Reason::RuleSkippedLimit));
             return Ok(());
         }
         if acted.contains(&rule.id) {
-            self.entries
-                .push(Value::Object(rule.entry("RuleAlreadyProposed")));
+            self.decided(rule.entry(Reason::RuleAlreadyProposed));
             return Ok(());
         }
         match rule.kind {
             FixKind::OneUptimeAi => return self.apply_ai_fix(rule, lanes).await,
             FixKind::CommandsOnRunners => {
                 if !self.is_ai_available(lanes, rule.llm_provider_id).await? {
-                    self.entries
-                        .push(Value::Object(rule.entry("RuleSkippedNoLlmProvider")));
+                    self.decided(rule.entry(Reason::RuleSkippedNoLlmProvider));
                     return Ok(());
                 }
                 let is_started = self
                     .start_ai_command_run(rule, lanes.another_rule_asks_first)
                     .await?;
-                self.entries.push(Value::Object(rule.entry(if is_started {
-                    "RuleAiComposingCommands"
+                self.decided(rule.entry(if is_started {
+                    Reason::RuleAiComposingCommands
                 } else {
-                    "RuleAiRunNotStarted"
-                })));
+                    Reason::RuleAiRunNotStarted
+                }));
                 if is_started {
                     self.budget -= 1;
                 }
@@ -961,29 +926,23 @@ impl Subject<'_> {
             }
             FixKind::AiPicksRunbook => {
                 if !self.is_ai_available(lanes, rule.llm_provider_id).await? {
-                    self.entries
-                        .push(Value::Object(rule.entry("RuleSkippedNoLlmProvider")));
+                    self.decided(rule.entry(Reason::RuleSkippedNoLlmProvider));
                     return Ok(());
                 }
                 // Saved before rules were simplified: its pick is always proposed.
                 let is_started = self.start_ai_planning(Some(rule), false, true).await?;
-                self.entries.push(Value::Object(rule.entry(if is_started {
-                    "RuleAiPickingRunbook"
+                self.decided(rule.entry(if is_started {
+                    Reason::RuleAiPickingRunbook
                 } else {
-                    "RuleAiRunNotStarted"
-                })));
+                    Reason::RuleAiRunNotStarted
+                }));
                 self.budget -= 1;
                 return Ok(());
             }
             FixKind::RunbooksEveryTime => {}
         }
-        let reason = if rule.runbooks.is_empty() {
-            Some("RuleHasNoRunbooks")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            self.entries.push(Value::Object(rule.entry(reason)));
+        if rule.runbooks.is_empty() {
+            self.decided(rule.entry(Reason::RuleHasNoRunbooks));
             return Ok(());
         }
         // Counted once, before the rule's own: what it starts below counts too.
@@ -994,8 +953,7 @@ impl Subject<'_> {
         };
         for (runbook_id, runbook_name) in &rule.runbooks {
             if self.budget <= 0 {
-                self.entries
-                    .push(Value::Object(rule.entry("RuleSkippedLimit")));
+                self.decided(rule.entry(Reason::RuleSkippedLimit));
                 break;
             }
             let runbook = Runbook {
@@ -1004,25 +962,30 @@ impl Subject<'_> {
             };
             let reason = if !rule.is_unattended {
                 self.propose(rule, &runbook, false).await?;
-                "RuleRunbookProposed"
+                Reason::RuleRunbookProposed
             } else if started_in_hour >= MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR {
                 self.propose(rule, &runbook, true).await?;
-                "RuleRunbookProposedByCircuitBreaker"
+                Reason::RuleRunbookProposedByCircuitBreaker
             } else {
                 started_in_hour += 1;
                 if self.start(rule, &runbook).await? {
-                    "RuleRunbookStarted"
+                    Reason::RuleRunbookStarted
                 } else {
-                    "RuleRunbookNotStarted"
+                    Reason::RuleRunbookNotStarted
                 }
             };
             let mut decided = rule.entry(reason);
             decided.insert("runbookId".to_string(), json!(runbook.id.to_string()));
             decided.insert("runbookName".to_string(), json!(runbook.name));
-            self.entries.push(Value::Object(decided));
+            self.decided(decided);
             self.budget -= 1;
         }
         Ok(())
+    }
+
+    /// Adds `entry` to what is decided.
+    pub(super) fn decided(&mut self, entry: Map<String, Value>) {
+        self.entries.push(Value::Object(entry));
     }
 
     pub(super) fn incident_id(&self) -> Option<Uuid> {
@@ -1349,13 +1312,6 @@ impl Rule {
         let is_on: bool = row.try_get("isEnabled")?;
         let rule = Self::of_row(&row)?;
         Ok((is_on && rule.fixes).then_some(rule))
-    }
-
-    pub(super) fn entry(&self, reason: &str) -> Map<String, Value> {
-        let mut entry = entry("Rule", reason);
-        entry.insert("ruleId".to_string(), json!(self.id.to_string()));
-        entry.insert("ruleName".to_string(), json!(self.name));
-        entry
     }
 
     /// Whether the rule matches the record. A fix changes things, so conditions that cannot be

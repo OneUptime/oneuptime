@@ -321,7 +321,7 @@ mod tests {
             remediation_mode: TargetRemediationMode::RequireApproval,
             gaps: vec![
                 AiAccessGap {
-                    code: "runner_read_only",
+                    code: "remediation_write_access_missing",
                     title: "Kubernetes AI agent is read-only".to_string(),
                     description: "Detailed cluster description with runner name".to_string(),
                     next_step: "Detailed cluster next step".to_string(),
