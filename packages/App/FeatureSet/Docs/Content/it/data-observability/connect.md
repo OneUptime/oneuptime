@@ -161,19 +161,19 @@ Ogni cinque minuti la Web API fornisce la definizione di ogni tabella, le sue ri
 I controlli vengono eseguiti come SQL di sola lettura sull'endpoint TDS dell'ambiente, sulla porta 1433 o 5558, accedendo come la stessa app. L'endpoint è attivo a meno che un amministratore non l'abbia disattivato. Dove per esso è attivo il controllo di accesso a livello di utente, il ruolo dell'app ha bisogno del privilegio **Allow user to access TDS endpoint**. Il suo SQL non ha espressioni regolari, né `WITH`, né campionamento, quindi lì un controllo legge ogni riga.
 :::
 
-## TLS to PostgreSQL, Redshift and MySQL
+## TLS verso PostgreSQL, Redshift e MySQL
 
-The connection string says whether OneUptime uses TLS, and what it checks. Wherever a PostgreSQL or Redshift string asks for TLS, OneUptime checks the certificate and the host it names, so `sslmode=require` is as strict as `sslmode=verify-full`, unlike in `psql`.
+La stringa di connessione dice se OneUptime usa TLS e che cosa controlla. Ovunque una stringa PostgreSQL o Redshift chieda TLS, OneUptime controlla il certificato e l'host che nomina, quindi `sslmode=require` è rigoroso quanto `sslmode=verify-full`, a differenza di `psql`.
 
-| PostgreSQL and Redshift | MySQL and MariaDB | What it does |
+| PostgreSQL e Redshift | MySQL e MariaDB | Che cosa fa |
 | --- | --- | --- |
-| `sslmode=require`, `sslmode=verify-ca` or `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Connects over TLS, and only to a database whose certificate is trusted and names the host in the connection string. |
-| | `ssl-mode=VERIFY_CA` with `ssl-ca` | Connects over TLS, and only to a database whose certificate the authority in `ssl-ca` signed, whatever host it names. |
-| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Connects over TLS and takes any certificate. Somebody between OneUptime and the database could read the password and the data, so use it only on a network you trust. |
-| `sslmode=disable` | `ssl-mode=DISABLED` | Connects without TLS. |
-| None of these | None of these | Uses TLS where the database offers it, with any certificate, and connects without TLS elsewhere. |
+| `sslmode=require`, `sslmode=verify-ca` o `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Si connette con TLS, e solo a un database il cui certificato è attendibile e nomina l'host della stringa di connessione. |
+| | `ssl-mode=VERIFY_CA` con `ssl-ca` | Si connette con TLS, e solo a un database il cui certificato è firmato dall'autorità in `ssl-ca`, qualunque host nomini. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Si connette con TLS e accetta qualsiasi certificato. Qualcuno tra OneUptime e il database potrebbe leggere la password e i dati, quindi usalo solo su una rete di cui ti fidi. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Si connette senza TLS. |
+| Nessuno di questi | Nessuno di questi | Usa TLS dove il database lo offre, con qualsiasi certificato, e altrove si connette senza TLS. |
 
-A certificate is trusted when a public certificate authority signed it. For one that your own authority signed, connect through a probe and name the file that holds the authority's certificate, by its path on the probe: add `sslrootcert=/path/to/ca.pem` to a PostgreSQL or Redshift string, or `ssl-ca=/path/to/ca.pem` to a MySQL one. If you run OneUptime yourself, you can [trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) for every connection at once instead.
+Un certificato è attendibile quando lo ha firmato un'autorità di certificazione pubblica. Per uno firmato dalla tua autorità, collegati tramite una sonda e indica il file che contiene il certificato dell'autorità, con il suo percorso sulla sonda: aggiungi `sslrootcert=/path/to/ca.pem` a una stringa PostgreSQL o Redshift, oppure `ssl-ca=/path/to/ca.pem` a una MySQL. Se gestisci OneUptime in proprio, puoi invece [fidarti della tua autorità di certificazione](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) per tutte le connessioni in una volta.
 
 ## Cosa viene letto, e ogni quanto
 
