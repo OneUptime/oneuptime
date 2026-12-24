@@ -179,7 +179,7 @@ Webhook のアドレスは暗号化して保存され、読み返せるのはあ
 
 ## 通知方法を削除する
 
-通知方法の行の **削除** をクリックします。通知方法を削除すると、それを使うオンコールルールもすべて削除されるため、ダイアログはまずそれらのルールの数を示し、削除によってルールが一つもなくなる重大度を挙げます。
+通知方法の行の **削除** をクリックします。通知方法を削除すると、それを使うオンコールルールもすべて削除されるため、ダイアログはまずそれらのルールの数を示し、削除によってルールが一つもなくなる重大度を挙げます。 It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## トラブルシューティング
 
