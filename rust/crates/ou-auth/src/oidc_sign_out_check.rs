@@ -13,6 +13,7 @@ use crate::oidc::{OidcHttpFetcher, SsrfGuardedOidcHttpFetcher};
 use async_trait::async_trait;
 use http::{header, HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
+use ou_db_pg::typed_values::stored_url;
 use ou_db_pg::{
     DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, PgHookRegistry, UpdateBy,
 };
@@ -121,7 +122,7 @@ impl ModelHooks for OidcSignOutCheckHooks {
         if data.get("signOutOfIdentityProvider") != Some(&Value::Bool(true)) {
             return Ok(());
         }
-        self.assert_provider_signs_out(&text_of(data.get("discoveryURL")))
+        self.assert_provider_signs_out(&stored_url(&text_of(data.get("discoveryURL"))))
             .await
     }
 
@@ -140,7 +141,7 @@ impl ModelHooks for OidcSignOutCheckHooks {
         if (!turns_on && !moves_discovery) || turns_off {
             return Ok(());
         }
-        let written = text_of(update_by.data.get("discoveryURL"));
+        let written = stored_url(&text_of(update_by.data.get("discoveryURL")));
         let select = Map::from_iter(
             ["_id", "discoveryURL", "signOutOfIdentityProvider"]
                 .into_iter()
@@ -155,7 +156,7 @@ impl ModelHooks for OidcSignOutCheckHooks {
             if !turns_on && !was_on {
                 continue;
             }
-            let stored = text_of(row.get("discoveryURL"));
+            let stored = stored_url(&text_of(row.get("discoveryURL")));
             let discovery_url = if moves_discovery { &written } else { &stored };
             if was_on && *discovery_url == stored {
                 continue;

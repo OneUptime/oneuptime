@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `ou-db-pg` (#15509).
 
+mod addresses;
 mod audit_changes_live;
 mod audit_coverage_pg;
 mod base_hooks;
@@ -42,6 +43,7 @@ mod security_and_query_matrix;
 mod server_products;
 mod service_live;
 mod switches_as_stored;
+mod typed_columns;
 mod unique_names;
 mod who_made_it;
 mod workspace_messaging;

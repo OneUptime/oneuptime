@@ -16,6 +16,7 @@ use crate::record_actor::stamp_creator;
 use crate::record_privacy::{narrows_writes, private_parent_write_reason, PrivateRecordColumn};
 use crate::relation_id;
 use crate::stored_boolean::{make_switches_booleans, refuse_values_no_switch_stores};
+use crate::typed_columns::{read_typed_values, store_typed_values};
 use crate::unique_constraints::is_numbers_taken_name;
 use chrono::Utc;
 use ou_schema_ir::PgTableDescriptor;
@@ -250,6 +251,7 @@ impl PgService {
         // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
         // or hook reads one.
         make_switches_booleans(table, &mut raw_data);
+        read_typed_values(table, &mut raw_data)?;
         RbacEngine::assert_credential_can_write(&props, DatabaseRequestType::Create)?;
         boxed(|| self.assert_product_is_on_for_write(table, &props)).await?;
         enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
@@ -388,6 +390,7 @@ impl PgService {
                 .await?;
             hooks.on_create_permitted(ctx, on_create).await?;
         }
+        store_typed_values(table, &mut on_create.create_by.data, false)?;
 
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
         // (#14405 Finding 1). A name OneUptime picked for the person is numbered first, when
@@ -723,6 +726,7 @@ impl PgService {
         let mut data = data;
         let mut fields_left_out = Vec::new();
         make_switches_booleans(table, &mut data);
+        read_typed_values(table, &mut data)?;
         enforce_tenant_relation_matches_scalar(table, &mut data, props)?;
         fill_id_columns_from_relations(
             table,

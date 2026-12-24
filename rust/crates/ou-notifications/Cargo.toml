@@ -36,7 +36,6 @@ ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-runtime.workspace = true
 ou-security.workspace = true
-ou-setup.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true

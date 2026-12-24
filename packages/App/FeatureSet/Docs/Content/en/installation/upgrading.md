@@ -559,6 +559,13 @@ master admin turned off ClickHouse's disk notification.
   `sudo pacman -R oneuptime-infrastructure-agent`, then install it with the
   install script and run `configure` and `start` again. On Termux, keep the
   agent of 18.7.0, which goes on reporting but gets no further fixes.
+- **From the release after 18.7.6, an account's email address can't be saved
+  empty or wrong. Give accounts that lost theirs before an address again.** On
+  18.7.1 to 18.7.6, saving an empty email address through the API left the
+  account without one, and nobody could sign in to it again. To find such
+  accounts, sort the list under **Admin Dashboard → Users** by **Email**: they
+  come first, with no address. Open each one, choose **Edit User** and enter
+  its address again.
 - **From the release after 18.4.0, ClickHouse's disk tells the master admins
   when it is filling, on every self-hosted server, existing ones too.** Its
   notification, **Notify on high capacity** on the ClickHouse page of

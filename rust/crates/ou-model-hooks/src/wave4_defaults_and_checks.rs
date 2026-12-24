@@ -1414,6 +1414,34 @@ mod tests {
         Ok(())
     }
 
+    /// Nobody could sign in to an account again whose address is none.
+    #[tokio::test]
+    async fn an_account_is_never_left_without_an_address() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for props in [
+            InteractionProps::for_user(PERSON, None::<String>),
+            InteractionProps::master_admin(Some(PERSON)),
+            InteractionProps::root(),
+        ] {
+            for (email, refusal) in [
+                ("", "Email  is not in valid format."),
+                ("  ", "Email  is not in valid format."),
+                ("Nope", "Email nope is not in valid format."),
+                (
+                    "ada@example.com, bo@example.com",
+                    "Email ada@example.com, bo@example.com is not in valid format.",
+                ),
+            ] {
+                assert_eq!(
+                    email_change(Some(email), props.clone(), true).await?,
+                    Err(DbError::BadData(refusal.to_string())),
+                    "{email:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn an_update_that_leaves_the_address_alone_is_not_asked(
     ) -> Result<(), Box<dyn std::error::Error>> {
