@@ -78,6 +78,15 @@ fn rendered(envelope: &Value) -> Result<RenderedEmail, Box<dyn std::error::Error
     )?)
 }
 
+/// What the style sheet has beyond Node's: the colours of a table and of code in rich text on a
+/// dark screen, where Node's showed the cells' dark text on the dark card.
+const DARK_RICH_TEXT: [&str; 4] = [
+    ".st-Rich table, .st-Rich td { border-color: #334155 !important; }",
+    ".st-Rich th { background-color: #0f172a !important; color: #94a3b8 !important; }",
+    ".st-Rich td { color: #e2e8f0 !important; }",
+    ".st-Rich code { background-color: #0f172a !important; color: #e2e8f0 !important; }",
+];
+
 /// Whether `email` is what Node rendered for `case`: its subject, and its body whole
 /// or by its length and SHA-256.
 fn renders_as_node(
@@ -85,7 +94,12 @@ fn renders_as_node(
     case: &Value,
     placeholder: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let body = email.body.replace(EmailLogo::data_url(), placeholder);
+    let body: String = email
+        .body
+        .replace(EmailLogo::data_url(), placeholder)
+        .split_inclusive('\n')
+        .filter(|line| !DARK_RICH_TEXT.contains(&line.trim()))
+        .collect();
     let subject = email.subject.replace(EmailLogo::data_url(), placeholder);
     let same_body = match case["body"].as_str() {
         Some(expected) => body == expected,
