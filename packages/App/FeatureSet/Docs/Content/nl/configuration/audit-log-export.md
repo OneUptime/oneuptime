@@ -53,7 +53,7 @@ Klik op **Testbestand schrijven** of **Testvermelding verzenden**. Opslag krijgt
 Klik op **Volgende**, geef de export een naam en klik op **Beginnen met exporteren**. De eerste vermeldingen komen binnen een paar minuten aan.
 :::
 
-De rij van de export toont hoe het ermee staat: **Exporteert**, **Mislukt**, **Gepauzeerd**, **Wacht op vermeldingen** of **Wordt gestart**. **Stuur een test** stuurt een test met de opgeslagen instellingen, en **Bewerken** wijzigt ze: inloggegevens die u leeg laat, houden de opgeslagen waarde.
+De rij van de export toont hoe het ermee staat: **Exporteert**, **Mislukt**, **Gepauzeerd**, **Wacht op vermeldingen** of **Wordt gestart**. **Stuur een test** stuurt een test met de opgeslagen instellingen, en **Bewerken** wijzigt ze: inloggegevens die u leeg laat, houden de opgeslagen waarde. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ## Bestemmingen
 

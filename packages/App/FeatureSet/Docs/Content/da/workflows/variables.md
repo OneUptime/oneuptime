@@ -146,7 +146,7 @@ Under nogle felter tilføjer formularen en hjælpelinje til den udbyder, du valg
 
 Når du gemmer en ny OAuth 2.0-variabel, henter OneUptime dens første token med det samme og fortæller dig, hvad udbyderen svarede. En slåfejl i hemmeligheden eller URL'en viser sig da, ikke timer senere i en mislykket kørsel. At hente et token skriver til variablen, så det kræver tilladelse til at redigere arbejdsgangsvariabler; kan du oprette variabler, men ikke redigere dem, er det den første arbejdsgangskørsel, der bruger variablen, der henter dens token.
 
-Variablens side (klik på **Vis** i dens række) har et kort **OAuth 2.0-indstillinger**. **Rediger indstillinger** går gennem de samme trin **Udbyder** (token-URL), **Loginoplysninger** (klient-ID) og **Avanceret** (omfang, yderligere parametre, klientgodkendelse). **Næste** går videre, og **Gem ændringer** er på det sidste trin. Hvert trin er allerede udfyldt, så trinlisten ved siden af formularen åbner ethvert af dem: ændr én indstilling på dens trin, åbn så det sidste trin, og gem. Tildelingstypen er fast, når den er gemt.
+Variablens side (klik på **Vis** i dens række) har et kort **OAuth 2.0-indstillinger**. **Rediger indstillinger** går gennem de samme trin **Udbyder** (token-URL), **Loginoplysninger** (klient-ID) og **Avanceret** (omfang, yderligere parametre, klientgodkendelse). **Næste** går videre, og **Gem ændringer** er på det sidste trin. Hvert trin er allerede udfyldt, så trinlisten ved siden af formularen åbner ethvert af dem: ændr én indstilling på dens trin, åbn så det sidste trin, og gem. Tildelingstypen er fast, når den er gemt. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres token-URL'en, skal den indtastes igen.
 
 ### Kortet Adgangstoken
 

@@ -105,7 +105,7 @@ O impacto real de dados ruins é o painel que alguém abre. Em **Painéis de BI*
 
 Hightouch e Census são ferramentas de ETL reverso: uma sincronização que copia uma tabela para um CRM depende dessa tabela como um painel depende, então é lida do mesmo modo e citada nos alertas da tabela.
 
-Somente nomes e links dos painéis, as tabelas que eles consultam e, no Power BI, quem os abre e como foram suas atualizações são lidos: nunca seus dados.
+Somente nomes e links dos painéis, as tabelas que eles consultam e, no Power BI, quem os abre e como foram suas atualizações são lidos: nunca seus dados. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o endereço faz com que ela seja pedida novamente.
 
 ### Visualizações e atualizações no Power BI
 

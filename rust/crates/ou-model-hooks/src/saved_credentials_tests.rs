@@ -395,3 +395,55 @@ fn every_address_of_a_security_connection_is_named() {
         }
     }
 }
+
+/// What the forms' copy of the rule says (`Common/Utils/SavedCredentials.ts`), as its own test
+/// writes it.
+const OF_THE_FORMS: &str = include_str!("../tests/fixtures/saved_credentials.json");
+
+#[test]
+fn the_forms_ask_for_a_credential_where_a_change_without_it_is_refused(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let forms: Value = serde_json::from_str(OF_THE_FORMS)?;
+    let named = |part: Part| match part {
+        Part::Url => ("url", ""),
+        Part::Host => ("host", ""),
+        Part::Port => ("port", ""),
+        Part::Name(usual) => ("name", usual),
+        Part::Runner => ("runner", ""),
+    };
+    let rule_of = |binding: &Binding| {
+        let address = binding.address.iter().map(|at| {
+            let (part, usual) = named(at.part);
+            json!({ "field": at.field, "part": part, "usual": usual })
+        });
+        let credentials = match binding.credentials {
+            Credentials::Columns(columns) => columns.iter().map(|(column, _)| *column).collect(),
+            Credentials::Document => Value::Null,
+        };
+        json!({ "address": address.collect::<Value>(), "credentials": credentials })
+    };
+    let rules = IN_COLUMNS.iter().chain(&IN_DOCUMENTS).map(|setting| {
+        let bindings = setting.bindings.iter().map(rule_of);
+        (setting.table.to_string(), bindings.collect::<Value>())
+    });
+    assert_eq!(Value::Object(rules.collect()), forms["rules"]);
+
+    let cases = forms["addresses"].as_array().ok_or("no addresses")?;
+    assert!(cases.len() > 30);
+    for case in cases {
+        let parts = [Part::Url, Part::Host, Part::Port, Part::Runner];
+        let names = ["", "public", "na"].map(Part::Name);
+        let part = parts.into_iter().chain(names).find(|part| {
+            let (part, usual) = named(*part);
+            case["part"] == part && case["usual"] == usual
+        });
+        let address = Address {
+            field: "at",
+            part: part.ok_or_else(|| format!("{case} names no part of an address"))?,
+        };
+        let settings = |at: &Value| object(json!({ "at": at }));
+        let is_moved = address.is_moved(&settings(&case["saved"]), &settings(&case["changed"]));
+        assert_eq!(case["isMoved"], is_moved, "{case}");
+    }
+    Ok(())
+}

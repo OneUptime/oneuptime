@@ -253,7 +253,7 @@ It is kept as an Informational event, `oneuptime-probe-traffic`, naming the prob
 
 ### Connect a security product
 
-**Connections** polls a security product for you and imports its new records as security events. A connection holds the product's settings and an encrypted credential; a worker polls it on the interval you set and skips records it already imported.
+**Connections** polls a security product for you and imports its new records as security events. A connection holds the product's settings and an encrypted credential; a worker polls it on the interval you set and skips records it already imported. A saved credential is only ever sent to the address it was entered for: changing the server, the region or the tenant asks for it again.
 
 | Product | Imports | Setup guide |
 | --- | --- | --- |

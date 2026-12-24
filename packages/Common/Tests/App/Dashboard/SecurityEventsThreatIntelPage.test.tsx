@@ -312,6 +312,8 @@ describe("Threat Intel page", () => {
         (field: FormField): boolean => {
           return (
             Object.keys(field.field || {})[0] === column &&
+            // Beside a feed's address, an edit asks again for what is sent there.
+            !("drawWriteOnlyOnEdit" in field) &&
             (stepId === undefined || field.stepId === stepId)
           );
         },

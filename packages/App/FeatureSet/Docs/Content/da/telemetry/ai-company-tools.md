@@ -42,7 +42,7 @@ Chattene kommer ind på samme måde som dine apps' AI-kald, så scrub-regler, dr
 
 ### Indsæt legitimationsoplysningerne
 
-Under **Loginoplysninger** udfylder du det, værktøjet beder om. Hemmeligheder gemmes krypteret og vises aldrig igen.
+Under **Loginoplysninger** udfylder du det, værktøjet beder om. Hemmeligheder gemmes krypteret og vises aldrig igen. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres lejeren eller dens cloud, skal den indtastes igen.
 
 ### Vælg, hvem der må læse
 

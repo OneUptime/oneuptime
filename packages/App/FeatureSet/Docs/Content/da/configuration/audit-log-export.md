@@ -53,7 +53,7 @@ Klik på **Skriv en testfil** eller **Send en testpost**. Et lager får filen `o
 Klik på **Næste**, giv eksporten et navn, og klik på **Start eksport**. De første poster kommer frem inden for få minutter.
 :::
 
-Eksportens række viser, hvordan det går: **Eksporterer**, **Fejler**, **Sat på pause**, **Venter på poster** eller **Starter**. **Send en test** sender en test med de gemte indstillinger, og **Rediger** ændrer dem: En loginoplysning, du lader stå tom, beholder den gemte.
+Eksportens række viser, hvordan det går: **Eksporterer**, **Fejler**, **Sat på pause**, **Venter på poster** eller **Starter**. **Send en test** sender en test med de gemte indstillinger, og **Rediger** ændrer dem: En loginoplysning, du lader stå tom, beholder den gemte. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres adressen, skal den indtastes igen.
 
 ## Destinationer
 

@@ -174,7 +174,7 @@ Register an application and give it a client secret, as in [Register an applicat
 
 ### Add the destination
 
-Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Microsoft Sentinel under **SIEM** and click **Next**. Fill in the **Directory (tenant) ID**, the **Application (client) ID** and the **Client secret**, the **Logs ingestion endpoint** from the data collection endpoint's (or the rule's) **Overview**, and the **Data collection rule immutable ID** from the rule's **JSON View**. **Stream** is optional: left empty, it is `Custom-OneUptimeSecurityEvents_CL`.
+Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Microsoft Sentinel under **SIEM** and click **Next**. Fill in the **Directory (tenant) ID**, the **Application (client) ID** and the **Client secret**, the **Logs ingestion endpoint** from the data collection endpoint's (or the rule's) **Overview**, and the **Data collection rule immutable ID** from the rule's **JSON View**. **Stream** is optional: left empty, it is `Custom-OneUptimeSecurityEvents_CL`. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### Send a test event and start sending
 

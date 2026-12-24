@@ -5,6 +5,7 @@ import {
   destinationConfigFieldName,
   destinationSecretFieldName,
   destinationTestDisabledReason,
+  isDestinationMoved,
   readSecurityEventDestinationForm,
   securityEventDestinationTestBody,
   securityEventDestinationUpdatePayload,
@@ -31,6 +32,7 @@ import Field, {
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import { credentialOnEdit } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
@@ -90,7 +92,8 @@ const advancedSection: FormFieldCollapsibleSection<JSONObject> =
  */
 export function getDestinationConnectionFields(data: {
   definitions: Array<SecurityEventDestinationDefinition>;
-  isEditing: boolean;
+  // Set to edit; left out to add one.
+  destination?: SecurityEventDestination | undefined;
   lockedProvider?: string | undefined;
 }): Array<Field<JSONObject>> {
   const fields: Array<Field<JSONObject>> = [];
@@ -154,7 +157,7 @@ export function getDestinationConnectionFields(data: {
     }
 
     for (const field of definition.secretFields) {
-      fields.push({
+      const asked: Field<JSONObject> = {
         field: {
           [destinationSecretFieldName(definition.provider, field.key)]: true,
         },
@@ -165,15 +168,26 @@ export function getDestinationConnectionFields(data: {
           field.type === "json"
             ? FormFieldSchemaType.JSON
             : FormFieldSchemaType.Password,
-        // A stored secret is never read back, so an edit never requires it.
-        required: data.isEditing ? false : field.required,
+        required: field.required,
         showIf: isSelected(definition),
-        ...(data.isEditing
-          ? { placeholder: "Unchanged" }
-          : field.placeholder
-            ? { placeholder: field.placeholder }
-            : {}),
-      });
+        ...(field.placeholder ? { placeholder: field.placeholder } : {}),
+      };
+
+      fields.push(
+        ...(data.destination?.id
+          ? credentialOnEdit<JSONObject>({
+              // A stored secret is never read back: blank keeps it.
+              kept: { ...asked, required: false, placeholder: "Unchanged" },
+              asked,
+              isMoved: (values: FormValues<JSONObject>): boolean => {
+                return isDestinationMoved({
+                  values: values as JSONObject,
+                  destination: data.destination,
+                });
+              },
+            })
+          : [asked]),
+      );
     }
 
     for (const field of definition.configFields) {
@@ -257,7 +271,7 @@ const SecurityEventDestinationFormModal: FunctionComponent<ComponentProps> = (
         ]),
     ...getDestinationConnectionFields({
       definitions,
-      isEditing,
+      destination: props.destination,
       lockedProvider,
     }),
     {
