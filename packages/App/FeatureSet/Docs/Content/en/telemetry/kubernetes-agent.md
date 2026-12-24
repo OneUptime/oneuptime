@@ -780,7 +780,7 @@ oneuptime:
 clusterName: prod
 ```
 
-Labels are matched case-insensitively, so an existing `Production` label you created by hand is reused rather than duplicated, and labels added in OneUptime are never removed by the agent.
+Labels are matched case-insensitively, so an existing `Production` label you created by hand is reused rather than duplicated, and labels added in OneUptime are never removed by the agent. A cluster gives at most 100 labels, and more are left out.
 
 ## Application traces and HTTP metrics via eBPF (off by default)
 
