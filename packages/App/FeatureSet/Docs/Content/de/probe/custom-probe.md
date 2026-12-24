@@ -664,11 +664,11 @@ Sobald die Sonde OneUptime wieder erreicht, können Sie dasselbe auf ihrer Seite
 :::steps
 #### Den beim Start ausgegebenen Umgebungsblock lesen
 
-Jede Sonde gibt beim Start einen JSON-Block aus, mit der verwendeten OneUptime-URL, ihrer Anfragefrist, ihren Proxy-Einstellungen, den geerbten DNS-Resolvern, der Node- und OS-Version und der Angabe, ob die TLS-Prüfung abgeschaltet wurde. Die Seite der Sonde zeigt ihn unter **Starteinstellungen**. Fügen Sie diesen Block jeder Problemmeldung bei.
+Jede Sonde gibt beim Start ihre Einstellungen aus, in einer Zeile, die mit `Settings of this probe` beginnt: die verwendete OneUptime-URL, ihre Anfragefrist, ihre Proxy-Einstellungen, die geerbten DNS-Resolver, ihre Version und das Betriebssystem, auf dem sie läuft. Die Seite der Sonde zeigt sie unter **Starteinstellungen**. Fügen Sie sie jeder Problemmeldung bei.
 
 #### Den Fehlerbericht finden
 
-Jede fehlgeschlagene Anfrage an OneUptime protokolliert einen Block mit `stalledAt` und `whatThisMeans`. `stalledAt` ist die Phase, über die die Anfrage nie hinauskam:
+Jede fehlgeschlagene Anfrage an OneUptime protokolliert eine Zeile mit `stalledAt` und dem, was das bedeutet. `stalledAt` ist die Phase, über die die Anfrage nie hinauskam:
 
 | `stalledAt` | Was es bedeutet |
 | --- | --- |
@@ -679,8 +679,6 @@ Jede fehlgeschlagene Anfrage an OneUptime protokolliert einen Block mit `stalled
 | `WaitingForServerResponse` | Die Anfrage wurde zugestellt, und der Server hat nichts zurückgeschickt. **Das Netzwerk der Sonde ist in Ordnung** – prüfen Sie den OneUptime-Server, seinen Load Balancer und seinen Reverse Proxy. |
 | `ResponseBody` | Der Server hat zu antworten begonnen und ist mittendrin stehen geblieben. |
 | `Unknown` | Die Sonde konnte nicht feststellen, wo die Anfrage stehen geblieben ist. Als Nächstes lesen Sie den Konnektivitäts-Selbsttest unten. |
-
-Derselbe Block meldet auch `deadlineOverrunInMs`. Hat eine Frist von 45000ms deutlich länger als 45000ms Echtzeit gedauert, war der Prozess der Sonde selbst blockiert – prüfen Sie `probeProcess.eventLoopMaxDriftInMs` im Block, bevor Sie das Netzwerk untersuchen.
 
 #### Den Konnektivitäts-Selbsttest lesen
 

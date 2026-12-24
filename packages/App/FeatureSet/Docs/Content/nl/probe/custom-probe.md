@@ -664,11 +664,11 @@ Zodra de sonde OneUptime weer bereikt, kunt u hetzelfde op haar pagina lezen, zo
 :::steps
 #### Het omgevingsblok lezen dat bij het starten wordt afgedrukt
 
-Elke sonde drukt bij het opstarten één JSON-blok af met de OneUptime-URL die ze gebruikt, haar termijn voor verzoeken, haar proxy-instellingen, de DNS-resolvers die ze heeft overgenomen, de Node-/OS-versie en of TLS-verificatie is uitgeschakeld. Haar pagina toont het onder **Opstartinstellingen**. Voeg dit blok altijd toe wanneer u een probleem meldt.
+Elke sonde drukt bij het opstarten haar instellingen af, op een regel die begint met `Settings of this probe`: de OneUptime-URL die ze gebruikt, haar termijn voor verzoeken, haar proxy-instellingen, de DNS-resolvers die ze heeft overgenomen, haar versie en het besturingssysteem waarop ze draait. Haar pagina toont ze onder **Opstartinstellingen**. Voeg ze altijd toe wanneer u een probleem meldt.
 
 #### Het foutrapport vinden
 
-Elk mislukt verzoek aan OneUptime logt een blok met `stalledAt` en `whatThisMeans`. `stalledAt` is de fase waar het verzoek nooit voorbij kwam:
+Elk mislukt verzoek aan OneUptime logt een regel met `stalledAt` en wat dat betekent. `stalledAt` is de fase waar het verzoek nooit voorbij kwam:
 
 | `stalledAt` | Wat het betekent |
 | --- | --- |
@@ -679,8 +679,6 @@ Elk mislukt verzoek aan OneUptime logt een blok met `stalledAt` en `whatThisMean
 | `WaitingForServerResponse` | Het verzoek is afgeleverd en de server stuurde niets terug. **Het netwerk van de sonde is in orde**: controleer de OneUptime-server, zijn load balancer en zijn reverse proxy. |
 | `ResponseBody` | De server begon te antwoorden en bleef halverwege steken. |
 | `Unknown` | De sonde kon niet vaststellen waar het verzoek bleef steken. Lees daarna de connectiviteitszelftest hieronder. |
-
-Hetzelfde blok meldt ook `deadlineOverrunInMs`. Duurde een termijn van 45000ms veel langer dan 45000ms in werkelijke tijd, dan was het proces van de sonde zelf geblokkeerd: controleer `probeProcess.eventLoopMaxDriftInMs` in het blok voordat u het netwerk onderzoekt.
 
 #### De connectiviteitszelftest lezen
 

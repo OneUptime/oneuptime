@@ -664,11 +664,11 @@ När sonden når OneUptime igen kan du läsa detsamma på dess sida, utan ett sk
 :::steps
 #### Läs miljöblocket som skrivs ut vid start
 
-Varje sond skriver ut ett JSON-block vid start med den OneUptime-URL den använder, sin tidsfrist för förfrågningar, sina proxyinställningar, de DNS-namnservrar den ärvde, Node/OS-versionen och om TLS-verifiering har stängts av. Dess sida visar det under **Startinställningar**. Bifoga det här blocket när du rapporterar ett problem.
+Varje sond skriver ut sina inställningar vid start, på en rad som börjar med `Settings of this probe`: den OneUptime-URL den använder, sin tidsfrist för förfrågningar, sina proxyinställningar, de DNS-namnservrar den ärvde, sin version och operativsystemet den kör på. Dess sida visar dem under **Startinställningar**. Bifoga dem när du rapporterar ett problem.
 
 #### Hitta felrapporten
 
-Varje misslyckad förfrågan till OneUptime loggar ett block med `stalledAt` och `whatThisMeans`. `stalledAt` är den fas som förfrågan aldrig kom förbi:
+Varje misslyckad förfrågan till OneUptime loggar en rad med `stalledAt` och vad det betyder. `stalledAt` är den fas som förfrågan aldrig kom förbi:
 
 | `stalledAt` | Vad det betyder |
 | --- | --- |
@@ -679,8 +679,6 @@ Varje misslyckad förfrågan till OneUptime loggar ett block med `stalledAt` och
 | `WaitingForServerResponse` | Förfrågan levererades och servern skickade ingenting tillbaka. **Sondens nätverk är i ordning**: kontrollera OneUptime-servern, dess lastbalanserare och dess omvända proxy. |
 | `ResponseBody` | Servern började svara och fastnade halvvägs. |
 | `Unknown` | Sonden kunde inte avgöra var förfrågan fastnade. Läs anslutningens självtest nedan härnäst. |
-
-Samma block rapporterar också `deadlineOverrunInMs`. Tog en tidsfrist på 45000ms mycket längre än 45000ms i verklig tid var själva sondprocessen blockerad: kontrollera `probeProcess.eventLoopMaxDriftInMs` i blocket innan du undersöker nätverket.
 
 #### Läs anslutningens självtest
 

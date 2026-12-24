@@ -8,9 +8,9 @@
 use crate::config::ProbeConfig;
 use crate::outbound_proxy::ProbeProxy;
 use crate::recent_problems::{
-    run_connectivity_self_test, ProbeRecentLogLevel, ProbeRecentProblemsTracker,
-    STALL_RESPONSE_BODY, STALL_SOCKET_ASSIGNMENT, STALL_TCP_CONNECT, STALL_TLS_HANDSHAKE,
-    STALL_UNKNOWN, STALL_WAITING_FOR_RESPONSE,
+    run_connectivity_self_test, what_it_means, ProbeRecentLogLevel, ProbeRecentProblemsTracker,
+    CONNECTION_LOG, STALL_RESPONSE_BODY, STALL_SOCKET_ASSIGNMENT, STALL_TCP_CONNECT,
+    STALL_TLS_HANDSHAKE, STALL_UNKNOWN, STALL_WAITING_FOR_RESPONSE,
 };
 use crate::registration::js_trim;
 use crate::trusted_ca::TrustedCas;
@@ -1268,21 +1268,10 @@ impl ProbeApiClient {
         let resp = match request.send().await {
             Ok(resp) => resp,
             Err(e) => {
+                let after = started.elapsed();
                 let scrubbed = scrub_secret(&error_chain(&e), &self.probe_key);
-                let phase = self.stalled_at(url, &e).await;
-                if self
-                    .recent_problems
-                    .record_request_failure(started_wall, phase, Some(&scrubbed))
-                {
-                    let tracker = self.recent_problems.clone();
-                    let target = self.ingest_base_url.clone();
-                    let cas = self.trusted_cas.clone();
-                    let proxy = self.proxy.clone();
-                    tokio::spawn(async move {
-                        let test = run_connectivity_self_test(&target, &cas, &proxy).await;
-                        tracker.record_self_test(&test);
-                    });
-                }
+                let stalled_at = self.stalled_at(url, &e).await;
+                self.note_failed_request(url, (started_wall, after), stalled_at, &scrubbed);
                 return Err(if e.is_connect() {
                     ProbeClientError::NotDelivered(scrubbed)
                 } else {
@@ -1296,21 +1285,9 @@ impl ProbeApiClient {
         let body_bytes = match resp.bytes().await {
             Ok(bytes) => bytes,
             Err(e) => {
+                let ran = (started_wall, started.elapsed());
                 let scrubbed = scrub_secret(&error_chain(&e), &self.probe_key);
-                if self.recent_problems.record_request_failure(
-                    started_wall,
-                    STALL_RESPONSE_BODY,
-                    Some(&scrubbed),
-                ) {
-                    let tracker = self.recent_problems.clone();
-                    let target = self.ingest_base_url.clone();
-                    let cas = self.trusted_cas.clone();
-                    let proxy = self.proxy.clone();
-                    tokio::spawn(async move {
-                        let test = run_connectivity_self_test(&target, &cas, &proxy).await;
-                        tracker.record_self_test(&test);
-                    });
-                }
+                self.note_failed_request(url, ran, STALL_RESPONSE_BODY, &scrubbed);
                 return Err(ProbeClientError::Transport(scrubbed));
             }
         };
@@ -1368,6 +1345,40 @@ impl ProbeApiClient {
             headers: resp_headers,
             json,
         })
+    }
+
+    /// Says in the log, and keeps for the probe's page, that a request to `url` got no answer: when
+    /// it began and how long it took (`ran`), where it stopped, and why. Tests the connection step
+    /// by step when that is due.
+    fn note_failed_request(
+        &self,
+        url: &str,
+        ran: (DateTime<Utc>, Duration),
+        stalled_at: &'static str,
+        error: &str,
+    ) {
+        let (began, after) = ran;
+        tracing::error!(
+            target: CONNECTION_LOG,
+            stalledAt = stalled_at,
+            "A request to OneUptime failed after {} ms: POST {url}: {error}. {}",
+            after.as_millis(),
+            what_it_means(stalled_at)
+        );
+        let problems = self.recent_problems.clone();
+        if !problems.record_request_failure(began, stalled_at, Some(error)) {
+            return;
+        }
+        let target = self.ingest_base_url.clone();
+        let cas = self.trusted_cas.clone();
+        let proxy = self.proxy.clone();
+        let probe_key = self.probe_key.clone();
+        tokio::spawn(async move {
+            let test = run_connectivity_self_test(&target, &cas, &proxy).await;
+            let stages = scrub_secret(&test.to_string(), &probe_key);
+            tracing::error!(target: CONNECTION_LOG, "Connection test of {target}: {stages}.");
+            problems.record_self_test(&test);
+        });
     }
 
     /// Where a request to `url` stopped that ended in `error`, in the words that the docs explain
@@ -1545,7 +1556,7 @@ mod tests {
     use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
     use crate::test_support::{
         capture_logs, probe_client, saturated_listener, serve, serve_raw_http,
-        spawn_changing_collector,
+        spawn_changing_collector, wait_until,
     };
     use crate::wire::{NetworkFlowFormat, SnmpTrapVarbind};
     use axum::{
@@ -2491,6 +2502,38 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("Connection refused"), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_log_says_where_a_request_stopped_and_how_the_connection_test_went() -> TestResult {
+        // Port 1 is closed.
+        let base = "http://127.0.0.1:1";
+        let client = probe_client(base)?;
+        let (logs, _guard) = capture_logs();
+        for _ in 0..3 {
+            assert!(client.send_alive(json!({})).await.is_err());
+        }
+        let failed = format!(" ms: POST {base}/probe-ingest/alive: error sending request for url");
+        assert_eq!(
+            logs.count("ERROR message=A request to OneUptime failed after "),
+            3
+        );
+        for said in [
+            failed.as_str(),
+            ": Connection refused (os error ",
+            "stalledAt=\"TcpConnect\"",
+            "nothing listens on that port",
+        ] {
+            assert_eq!(logs.count(said), 3, "{said}");
+        }
+        // After the third in a row the probe tests the connection, one step after the other.
+        let tested = format!(
+            "ERROR message=Connection test of {base}/probe-ingest: dns skipped, tcp failed after "
+        );
+        wait_until(&|| logs.count("Connection test of ") > 0).await?;
+        assert_eq!(logs.count(&tested), 1);
+        assert_eq!(logs.count("tls skipped, http skipped."), 1);
         Ok(())
     }
 
