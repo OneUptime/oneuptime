@@ -17,7 +17,7 @@ use crate::connect_requests::{
     connect_link, ConnectLink, ConnectPress, WorkspaceConnectRequestData,
     WorkspaceConnectRequestTeamsPlace,
 };
-use crate::router::workspace_common::{database_of, product_name_of};
+use crate::router::workspace_common::{database_of, name_of_one_of, product_name_of};
 use crate::router::NotificationRouterState;
 use crate::teams::answer_card::{answer_card, CardLink};
 use crate::teams::{MicrosoftTeamsClient, TeamsError, TeamsMember};
@@ -117,15 +117,7 @@ impl<'a> TeamsPlace<'a> {
             return false;
         };
         // An account is connected in each project on its own, so it is said which.
-        let project_name: Option<String> = if projects.len() > 1 {
-            sqlx::query_scalar(r#"SELECT "name" FROM "Project" WHERE "_id" = $1"#)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await
-                .unwrap_or_default()
-        } else {
-            None
-        };
+        let project_name = name_of_one_of(pool, projects, project_id).await;
         let link = self.link_to_connect(press, project_id).await;
         let prompt = connect_prompt(
             WorkspaceType::MicrosoftTeams,
