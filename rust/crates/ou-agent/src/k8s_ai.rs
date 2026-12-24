@@ -18,6 +18,7 @@ use crate::kubectl_guard::{
     KubectlWriteScope, WriteScopeInput, WriteScopeRefusalCode,
 };
 use crate::otlp::gzip_bytes;
+use crate::resource_ai::{resolve_agent_ai_settings, AgentAiSettings};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_config::EnvSource;
@@ -287,7 +288,7 @@ impl Default for ServiceAccountPaths {
 }
 
 /// Kubernetes AI agent posture reported on `/register` and `/heartbeat`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct K8sAgentPosture {
     /// Cluster identifier.
@@ -309,9 +310,9 @@ pub struct K8sAgentPosture {
     /// Optional Helm chart version (`ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_chart_version: Option<String>,
-    /// Optional agent-side AI settings (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ai_settings: Option<Value>,
+    /// What the chart lets OneUptime AI do here, or the agent's defaults when it names neither
+    /// setting.
+    pub ai_settings: AgentAiSettings,
 }
 
 /// Execution result returned for a single kubectl job.
@@ -553,13 +554,37 @@ pub fn build_in_cluster_kubeconfig(
     format!("{}\n", lines.join("\n"))
 }
 
+/// The agent's write switch: on when the chart gave it the right to change the cluster.
+const ALLOW_WRITES_ENV: &str = "ONEUPTIME_KUBECTL_ALLOW_WRITES";
+
+/// Why an agent runs no command that changes the cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WritesOff {
+    /// Its configuration turns AI fixes off.
+    ByFixes,
+    /// Its write switch is not on: what it says, if anything.
+    BySwitch(Option<String>),
+}
+
+impl WritesOff {
+    /// What `command` is answered (`describeWritesRefused`).
+    fn refusal(&self, command: &str) -> String {
+        let switch = match self {
+            Self::ByFixes => return format!("{REFUSED_PREFIX}: \"{command}\" changes the cluster, and AI fixes are off in this agent's configuration (ONEUPTIME_AI_FIXES=off). To let OneUptime AI apply fixes, upgrade the Kubernetes agent chart with --set aiAgent.fixes=ask-for-approval (or automatic, or bypass-approval)."),
+            Self::BySwitch(Some(setting)) => format!("{ALLOW_WRITES_ENV}=\"{setting}\""),
+            Self::BySwitch(None) => format!("{ALLOW_WRITES_ENV} is not set"),
+        };
+        format!("{REFUSED_PREFIX}: \"{command}\" changes the cluster, and this agent was installed read-only ({switch}). To let OneUptime AI apply fixes, upgrade the Kubernetes agent chart with --set aiAgent.fixes=ask-for-approval.")
+    }
+}
+
 /// Sandboxed `kubectl` executor enforcing guard + policy + write scope + ephemeral `0600` kubeconfig.
 #[derive(Debug, Clone)]
 pub struct KubectlExecutor {
     /// Cluster name this agent serves.
     pub cluster_name: String,
-    /// Whether writes are allowed.
-    pub allow_writes: bool,
+    /// Why it runs no command that changes the cluster; none when it does.
+    pub writes_off: Option<WritesOff>,
     /// Whether node operations are allowed.
     pub allow_node_operations: bool,
     /// Lowercased write namespace allowlist.
@@ -619,11 +644,10 @@ impl KubectlExecutor {
                 policy.tier.as_str()
             ));
         }
-        if policy.tier != KubectlCommandTier::Read && !self.allow_writes {
-            return Err(format!(
-                "{REFUSED_PREFIX}: \"{}\" changes the cluster, and this agent is read-only.",
-                policy.display_command
-            ));
+        if let Some(off) = &self.writes_off {
+            if policy.tier != KubectlCommandTier::Read {
+                return Err(off.refusal(&policy.display_command));
+            }
         }
         if let Some(scope_err) = KubectlWriteScope::get_refusal(&WriteScopeInput {
             command: &policy,
@@ -1214,24 +1238,6 @@ pub fn resolve_k8s_ai_agent_key(env: &EnvSource) -> Option<String> {
         .or_else(|| env.get_non_empty("ONEUPTIME_SERVICE_TOKEN"))
 }
 
-/// Builds the optional `aiSettings` object from `ONEUPTIME_AI_INVESTIGATION` and
-/// `ONEUPTIME_AI_FIXES` env vars for `/register` and `/heartbeat` posture.
-pub fn parse_agent_ai_settings(env: &EnvSource) -> Option<Value> {
-    let investigation = env.get_non_empty("ONEUPTIME_AI_INVESTIGATION");
-    let fixes = env.get_non_empty("ONEUPTIME_AI_FIXES");
-    if investigation.is_none() && fixes.is_none() {
-        return None;
-    }
-    let mut map = Map::new();
-    if let Some(inv) = investigation {
-        map.insert("investigation".to_string(), Value::String(inv));
-    }
-    if let Some(fix) = fixes {
-        map.insert("fixes".to_string(), Value::String(fix));
-    }
-    Some(Value::Object(map))
-}
-
 fn parse_interval_ms(env: &EnvSource, key: &str, default_ms: u64, min_ms: u64) -> Duration {
     let ms = env
         .get_non_empty(key)
@@ -1321,10 +1327,19 @@ impl K8sAiCollector {
             (Some(h), Some(p)) => Some((h, p)),
             _ => None,
         };
-        let allow_writes = env
-            .get_non_empty("ONEUPTIME_KUBECTL_ALLOW_WRITES")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-        let allow_node_ops = allow_writes
+        let switch = env.get(ALLOW_WRITES_ENV).filter(|v| !v.trim().is_empty());
+        let is_switched_on = switch.is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+        // With fixes off the agent refuses every write itself, whatever its switch says.
+        let ai = resolve_agent_ai_settings(env, is_switched_on, ALLOW_WRITES_ENV);
+        for warning in &ai.warnings {
+            warn!("{warning}");
+        }
+        let writes_off = match (is_switched_on, ai.allow_writes) {
+            (_, true) => None,
+            (true, false) => Some(WritesOff::ByFixes),
+            (false, false) => Some(WritesOff::BySwitch(switch.map(str::to_string))),
+        };
+        let allow_node_ops = ai.allow_writes
             && env
                 .get_non_empty("ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS")
                 .is_some_and(|v| v.eq_ignore_ascii_case("true"));
@@ -1341,7 +1356,7 @@ impl K8sAiCollector {
 
         let executor = KubectlExecutor {
             cluster_name: cluster_name.to_string(),
-            allow_writes,
+            writes_off,
             allow_node_operations: allow_node_ops,
             write_namespaces: write_namespaces.clone(),
             pod_namespace: pod_namespace.clone(),
@@ -1365,13 +1380,13 @@ impl K8sAiCollector {
         let posture = K8sAgentPosture {
             cluster_identifier: cluster_name.to_string(),
             in_cluster: api_server.is_some() && sa.token.is_file(),
-            allow_writes,
+            allow_writes: ai.allow_writes,
             allow_node_operations: allow_node_ops,
             write_namespaces,
             pod_namespace,
             kubectl_version,
             agent_chart_version: env.get_non_empty("ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION"),
-            ai_settings: parse_agent_ai_settings(env),
+            ai_settings: ai.settings,
         };
         (executor, posture)
     }
@@ -1815,6 +1830,7 @@ mod tests {
     use crate::config::{AgentRuntimeConfig, CollectorKind};
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
+    use crate::resource_ai::AgentAiFixesMode;
     use crate::test_support::{joined, write_script, LogCapture};
     use axum::http::HeaderMap;
     use axum::routing::post;
@@ -1831,6 +1847,13 @@ mod tests {
     use tokio::net::TcpListener;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// What an agent that was told nothing reports.
+    const UNTOLD: AgentAiSettings = AgentAiSettings {
+        investigation: true,
+        fixes: AgentAiFixesMode::Disabled,
+        is_configured: false,
+    };
 
     /// Serves `app` on an ephemeral loopback port for the rest of the test.
     async fn serve(app: Router) -> Result<SocketAddr, Box<dyn std::error::Error>> {
@@ -1863,7 +1886,7 @@ mod tests {
         fs::write(&ca, "c")?;
         Ok(KubectlExecutor {
             cluster_name: "prod-k8s".to_string(),
-            allow_writes: false,
+            writes_off: Some(WritesOff::BySwitch(None)),
             allow_node_operations: false,
             write_namespaces: Vec::new(),
             pod_namespace: None,
@@ -2059,7 +2082,7 @@ mod tests {
             pod_namespace: None,
             kubectl_version: None,
             agent_chart_version: None,
-            ai_settings: None,
+            ai_settings: UNTOLD,
         };
         let moved = client.heartbeat(&creds, "1.0", &posture).await;
         assert_eq!(moved.kind, IngestOutcomeKind::Other);
@@ -2380,7 +2403,7 @@ mod tests {
         };
         let exec = KubectlExecutor {
             cluster_name: "prod-k8s".to_string(),
-            allow_writes: false,
+            writes_off: Some(WritesOff::BySwitch(None)),
             allow_node_operations: false,
             write_namespaces: vec!["app".to_string()],
             pod_namespace: Some("oneuptime".to_string()),
@@ -2640,7 +2663,7 @@ mod tests {
         let work_tmp = tempfile::tempdir()?;
         let mut exec = KubectlExecutor {
             cluster_name: "prod-k8s".to_string(),
-            allow_writes: false,
+            writes_off: Some(WritesOff::BySwitch(None)),
             allow_node_operations: false,
             write_namespaces: vec!["app".to_string()],
             pod_namespace: Some("oneuptime".to_string()),
@@ -2691,7 +2714,7 @@ mod tests {
                 json!({"args": ["delete", "pod", "p1", "-n", "app"], "clusterName": "prod-k8s"})
             ))
             .is_err());
-        exec.allow_writes = true;
+        exec.writes_off = None;
         let staging_refusal = exec
             .validate_job(&make(
                 "AiRemediation",
@@ -2889,7 +2912,7 @@ mod tests {
             pod_namespace: Some("oneuptime".to_string()),
             kubectl_version: Some("v1.31.0".to_string()),
             agent_chart_version: None,
-            ai_settings: None,
+            ai_settings: UNTOLD,
         };
         assert_eq!(
             client
@@ -3096,9 +3119,11 @@ mod tests {
             resolve_k8s_ai_agent_key(&env_vars).as_deref(),
             Some("ai-agent-key")
         );
-        let ai_cfg = parse_agent_ai_settings(&env_vars).ok_or("ai settings")?;
-        assert_eq!(ai_cfg["investigation"], "false");
-        assert_eq!(ai_cfg["fixes"], "off");
+        let ai = resolve_agent_ai_settings(&env_vars, false, ALLOW_WRITES_ENV);
+        assert_eq!(
+            serde_json::to_value(ai.settings)?,
+            json!({ "investigation": false, "fixes": "Disabled", "isConfigured": true })
+        );
 
         // 3. Long-running kubectl job receives periodic lease renewals AND is killed on `stop: true`,
         // while a second job retries result submission after a transient 503.
@@ -3286,7 +3311,78 @@ mod tests {
         let reg_body = reg_posture.lock().clone();
         assert_eq!(reg_body["posture"]["kubectlVersion"], "v1.31.2");
         assert_eq!(reg_body["posture"]["agentChartVersion"], "2.4.1");
-        assert_eq!(reg_body["posture"]["aiSettings"]["investigation"], "true");
+        assert_eq!(
+            reg_body["posture"]["aiSettings"],
+            json!({ "investigation": true, "fixes": "Disabled", "isConfigured": true })
+        );
+        Ok(())
+    }
+
+    /// Held to what Node's agent made of the same environment
+    /// (`tests/fixtures/kubernetes_ai_settings.json`, recorded from `Config.ts`, `Posture.ts`
+    /// and `KubectlExecutor.ts` of `agents/KubernetesAIAgent` at 18.8.0).
+    #[tokio::test]
+    async fn what_ai_may_do_is_read_reported_and_kept_to_as_on_node() -> TestResult {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../tests/fixtures/kubernetes_ai_settings.json"
+        ))?;
+        assert_eq!(cases.len(), 65);
+        let dir = tempdir()?;
+        let agent = K8sAiCollector::new().with_test_overrides(
+            Duration::from_millis(20),
+            Duration::from_secs(5),
+            ServiceAccountPaths {
+                token: dir.path().join("token"),
+                ca: dir.path().join("ca.crt"),
+                namespace: dir.path().join("namespace"),
+            },
+            kubectl_of_version_1_37_4(dir.path())?,
+        );
+        let restart = ClaimedK8sJob {
+            job_id: "j1".to_string(),
+            step_type: "Kubectl".to_string(),
+            origin: "AiRemediation".to_string(),
+            timeout_ms: 500,
+            payload: Map::from_iter([
+                (
+                    "args".to_string(),
+                    json!(["rollout", "restart", "deployment/api", "-n", "shop"]),
+                ),
+                ("clusterIdentifier".to_string(), json!("prod-eu")),
+            ]),
+            raw: Map::new(),
+        };
+        for case in &cases {
+            let told = case["env"].as_object().ok_or("no environment")?;
+            let told = told
+                .iter()
+                .filter_map(|(name, value)| Some((name.as_str(), value.as_str()?)));
+            let node_operations = ("ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS", "true");
+            let env = EnvSource::from_pairs(told.chain([node_operations]));
+            let logs = LogCapture::start()?;
+
+            let (executor, posture) = agent.build_executor_and_posture(&env, "prod-eu").await;
+
+            let posture = serde_json::to_value(posture)?;
+            for said in ["aiSettings", "allowWrites", "allowNodeOperations"] {
+                assert_eq!(posture[said], case[said], "{said}: {}", case["env"]);
+            }
+            // A command it lets through ends at the ServiceAccount, which is not there.
+            let refusal = executor.validate_job(&restart).err();
+            let refusal = refusal.filter(|refusal| refusal.contains("changes the cluster"));
+            assert_eq!(
+                refusal.as_deref(),
+                case["refusal"].as_str(),
+                "{}",
+                case["env"]
+            );
+            let logged = logs.text()?;
+            let warnings: Vec<&str> = logged
+                .lines()
+                .filter_map(|line| Some(line.split_once(" WARN ")?.1.split_once(": ")?.1))
+                .collect();
+            assert_eq!(json!(warnings), case["warnings"], "{}", case["env"]);
+        }
         Ok(())
     }
 

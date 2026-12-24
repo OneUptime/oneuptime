@@ -32,20 +32,20 @@ const RECORDED_RUNNER: &str = "5b1f0a0e-00aa-4c1e-9a1e-0000000000a1";
 const TOLERANCE: i64 = 45;
 
 /// A server process, which others share its database with.
-struct Server {
+pub(super) struct Server {
     router: Router,
     state: PgRunbookServerState,
     pool: PgPool,
 }
 
 /// A project with its telemetry ingestion key.
-struct Project {
-    id: Uuid,
+pub(super) struct Project {
+    pub(super) id: Uuid,
     key: String,
 }
 
 impl Server {
-    fn new(pool: &PgPool) -> Self {
+    pub(super) fn new(pool: &PgPool) -> Self {
         let store = PgRunbookStore::new(pool.clone()).with_encryption_secrets("test-secret", None);
         let state = PgRunbookServerState::with_store(
             Arc::new(store),
@@ -63,7 +63,7 @@ impl Server {
         }
     }
 
-    async fn project(&self) -> Result<Project, Box<dyn Error>> {
+    pub(super) async fn project(&self) -> Result<Project, Box<dyn Error>> {
         let slug = format!("clusters-{}", Uuid::new_v4().simple());
         let id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Clusters', $1) RETURNING _id"#,
@@ -82,7 +82,7 @@ impl Server {
             .add_telemetry_ingest_key(&project.key, project.id);
     }
 
-    async fn post(
+    pub(super) async fn post(
         &self,
         uri: &str,
         project: &Project,

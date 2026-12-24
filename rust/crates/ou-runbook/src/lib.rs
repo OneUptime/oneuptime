@@ -3,6 +3,7 @@
 //! Production Runner Runtime, `InHouseCodeAgent`, and fail-closed `RunnerSandboxDriver`
 //! (`ou-runbook`, Phase 6.4 / `#13749`).
 
+mod agent_ai_settings;
 mod agent_posture;
 pub mod ai_output;
 pub mod code_agent;
