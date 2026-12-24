@@ -26,6 +26,7 @@ use ou_telemetry::auth::TelemetryIngestionSwitch;
 use ou_telemetry::PgValkeyBudgetGate;
 use ou_telemetry::ProductionOtlpRuntime;
 
+use crate::data_observability_desk::{watched_table_billing, DataObservabilityDesk};
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 
@@ -112,6 +113,15 @@ pub fn router(
         pending_hints,
     );
     let work_store = PgProbeWorkStore::new(postgres.clone(), key_secrets);
+    // The databases a custom probe collects for Data Observability (#17693).
+    let data_observability = DataObservabilityDesk::new(
+        postgres.clone(),
+        database.service(),
+        datastores.cache_backend(),
+        datastores.clickhouse.clone(),
+        datastores.cache.clone(),
+        watched_table_billing(env, database),
+    );
     // The same counters the telemetry ingest's gate keeps, in Valkey.
     let budget_gate = PgValkeyBudgetGate::new(
         postgres.clone(),
@@ -139,6 +149,7 @@ pub fn router(
     .with_probe_store(store)
     .with_heartbeat_stores(heartbeat_stores)
     .with_work_store(work_store)
+    .with_data_observability(Arc::new(data_observability))
     .with_clickhouse(datastores.clickhouse.clone())
     .with_budget_gate(Arc::new(budget_gate))
     .with_ingestion_switch(Arc::new(TelemetryIngestionSwitch::new(
