@@ -3392,8 +3392,10 @@ name = "ou-cache"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "fred",
  "futures",
+ "hex",
  "moka",
  "native-tls",
  "ou-config",
@@ -3403,6 +3405,9 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
  "socket2 0.5.10",
  "thiserror",
  "tokio",
@@ -3605,7 +3610,7 @@ name = "ou-delivery-ledger"
 version = "18.8.0"
 dependencies = [
  "chrono",
- "fred",
+ "futures",
  "ou-cache",
  "ou-runtime",
  "tokio",

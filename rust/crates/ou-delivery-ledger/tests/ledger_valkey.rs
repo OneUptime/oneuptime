@@ -1,14 +1,16 @@
-//! What a sender counts lands in Valkey under the Node release's keys, and is
-//! read back as the Delivery page reads it (#12948): by the minute and by the
-//! hour, the projects a failure affects apart, a reason kept for a failure
-//! alone. Keys of this test's own, taken out after.
+//! What a sender counts lands in the server's cache under the Node release's
+//! keys, and is read back as the Delivery page reads it (#12948): by the
+//! minute and by the hour, the projects a failure affects apart, a reason kept
+//! for a failure alone. The same with a Valkey and without one (#17579). Keys
+//! of this test's own, taken out after.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use fred::interfaces::KeysInterface;
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{CacheBackend, ServerCache, ValkeyCacheBackend};
 use ou_delivery_ledger::timing::{remember_run_page_start, take_run_page_start, PageStartMoment};
 use ou_delivery_ledger::{
     count_delivery, count_not_sent, count_policy_run_not_started, install, installed,
@@ -22,7 +24,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Every key of the ledger under `prefix`, taken out of the Valkey the tests share.
 async fn clean(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     ledger: &DeliveryLedger,
     now: DateTime<Utc>,
 ) -> TestResult {
@@ -30,12 +32,12 @@ async fn clean(
     let this_hour = now_ms.div_euclid(HOUR_MS) * HOUR_MS;
     for back in 0..26 {
         let hour = this_hour - back * HOUR_MS;
-        valkey.delete(&ledger.minutes_key(hour)).await?;
-        valkey.delete(&ledger.hours_key(hour)).await?;
+        cache.delete(&ledger.minutes_key(hour)).await?;
+        cache.delete(&ledger.hours_key(hour)).await?;
     }
     for channel in ou_delivery_ledger::NOTIFICATION_DELIVERY_CHANNELS {
         for config in DeliveryConfig::ALL {
-            valkey
+            cache
                 .delete(&ledger.failed_projects_key(channel, config))
                 .await?;
         }
@@ -61,12 +63,15 @@ fn minute_count_of(read: &LedgerRead, field: &str) -> u64 {
 
 #[tokio::test]
 async fn a_count_is_kept_by_the_minute_and_the_hour_and_its_project_apart() -> TestResult {
-    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    for cache in each_server_cache().await? {
+        counts_are_kept_apart(cache).await?;
+    }
+    Ok(())
+}
+
+async fn counts_are_kept_apart(cache: Arc<dyn ServerCache>) -> TestResult {
     let prefix = format!("ou-delivery-ledger-test:{}:", Uuid::new_v4());
-    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    let ledger = DeliveryLedger::new(Arc::clone(&cache)).with_prefix(&prefix);
     let now = Utc::now();
     let failed = LedgerKey {
         channel: DeliveryChannel::Sms,
@@ -118,7 +123,7 @@ async fn a_count_is_kept_by_the_minute_and_the_hour_and_its_project_apart() -> T
         .await?;
 
     let read = ledger.read(now).await;
-    clean(&valkey, &ledger, now).await?;
+    clean(&cache, &ledger, now).await?;
     let read = read?;
 
     assert_eq!(
@@ -205,12 +210,15 @@ async fn what_the_senders_count_is_written_once_the_ledger_is_installed() -> Tes
 
 #[tokio::test]
 async fn pipelined_write_sets_ttl_and_prunes_stale_failed_projects() -> TestResult {
-    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    for cache in each_server_cache().await? {
+        stale_projects_are_forgotten(cache).await?;
+    }
+    Ok(())
+}
+
+async fn stale_projects_are_forgotten(cache: Arc<dyn ServerCache>) -> TestResult {
     let prefix = format!("ou-delivery-ledger-cluster-test:{}:", Uuid::new_v4());
-    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    let ledger = DeliveryLedger::new(Arc::clone(&cache)).with_prefix(&prefix);
     let now = Utc::now();
     let stale_at = now - chrono::Duration::hours(25);
     let stale_project = Uuid::new_v4().to_string();
@@ -248,6 +256,10 @@ async fn pipelined_write_sets_ttl_and_prunes_stale_failed_projects() -> TestResu
     assert_eq!(webhook_projects.last_hour, 1);
     assert_eq!(webhook_projects.last_day, 1);
 
+    let Some(valkey) = cache.as_valkey() else {
+        // How long each key is kept is asked of Valkey itself.
+        return Ok(());
+    };
     let now_hour = now.timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
     let client = valkey.client();
     let min_ttl: i64 = client.ttl(ledger.minutes_key(now_hour)).await?;
@@ -255,8 +267,8 @@ async fn pipelined_write_sets_ttl_and_prunes_stale_failed_projects() -> TestResu
     let zset_ttl: i64 = client
         .ttl(ledger.failed_projects_key(DeliveryChannel::Webhook, DeliveryConfig::Project))
         .await?;
-    clean(&valkey, &ledger, now).await?;
-    clean(&valkey, &ledger, stale_at).await?;
+    clean(valkey, &ledger, now).await?;
+    clean(valkey, &ledger, stale_at).await?;
 
     assert!(min_ttl > 0, "minutes hash should have TTL set: {min_ttl}");
     assert!(hr_ttl > 0, "hours hash should have TTL set: {hr_ttl}");

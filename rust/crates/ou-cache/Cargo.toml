@@ -13,11 +13,13 @@ testing = ["dep:ou-testkit"]
 
 [dependencies]
 async-trait.workspace = true
+chrono.workspace = true
 # `subscriber-client`: a subscriber that subscribes its channels again after a reconnection.
 fred = { workspace = true, features = ["sentinel-auth", "subscriber-client", "tcp-user-timeouts"] }
 fred-socket2.workspace = true
 futures.workspace = true
-moka.workspace = true
+hex.workspace = true
+moka = { workspace = true, features = ["sync"] }
 native-tls.workspace = true
 ou-config.workspace = true
 # The metrics of Valkey, its lookups and its locks (the Monitor OneUptime page's).
@@ -27,6 +29,9 @@ ou-tls.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -40,8 +45,6 @@ ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS tests are made when they run: no key is committed.
 rcgen.workspace = true
 rustls.workspace = true
-# The Lua scripts' SHA1s are checked against their text.
-sha1.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true

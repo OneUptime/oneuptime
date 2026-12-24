@@ -3445,6 +3445,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-domain-core",
  "ou-domain-incidents",
  "ou-domain-platform",
@@ -3604,8 +3605,10 @@ name = "ou-cache"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "fred",
  "futures",
+ "hex",
  "moka",
  "native-tls",
  "ou-cache",
@@ -3619,6 +3622,8 @@ dependencies = [
  "rand 0.8.8",
  "rcgen",
  "rustls",
+ "serde",
+ "serde_json",
  "sha1 0.10.7",
  "socket2 0.5.10",
  "tempfile",
@@ -3880,6 +3885,7 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "fred",
+ "futures",
  "ou-cache",
  "ou-runtime",
  "ou-testkit",

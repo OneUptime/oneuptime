@@ -833,13 +833,10 @@ impl AdminState {
         self
     }
 
-    /// The Delivery page's counts in the attached Valkey, if any.
+    /// The Delivery page's counts in the attached cache, if any.
     pub fn delivery_ledger(&self) -> Option<delivery_ledger::DeliveryLedger> {
-        let valkey = self.cache.as_ref()?.as_valkey()?;
-        Some(
-            delivery_ledger::DeliveryLedger::new(Arc::new(valkey.clone()))
-                .with_prefix(&self.delivery_ledger_prefix),
-        )
+        let cache = self.cache.clone()?;
+        Some(delivery_ledger::DeliveryLedger::new(cache).with_prefix(&self.delivery_ledger_prefix))
     }
 
     /// Returns the attached PostgreSQL pool, if any.
