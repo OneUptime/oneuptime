@@ -11,10 +11,11 @@
 //!   logs would keep it, whichever server stored it. It is stored as the probe sent it, for probe
 //!   agreement judges it again.
 //! - On create/update success: records a probe pending-work hint in Valkey (`deps.cache`).
-//! - On create/update/delete success: the monitor says again whether a probe checks it
-//!   ([`refresh_probe_flags`]).
+//! - On create/update/delete success: the monitor says again whether a probe checks it, and its
+//!   owners are told when that changed ([`refresh_probe_flags`]).
 
 use crate::deps::HookCache;
+use crate::probe_flags::{self, ProbesNews};
 use crate::probe_pending_work;
 use crate::service_references::table_named;
 use async_trait::async_trait;
@@ -55,6 +56,11 @@ pub const PROBEABLE_MONITOR_TYPES: &[&str] = &[
     "Database",
     "External Status Page",
 ];
+
+/// What marks the rows a new monitor is created with, in the `miscDataProps` of OneUptime's own
+/// create of them. They are written one by one, and what the first of them says of the monitor is
+/// not what they all do: the monitor's own hooks look once they are all there.
+pub(crate) const CREATED_WITH_ITS_MONITOR: &str = "createdWithItsMonitor";
 
 /// The answer to a probe a monitor has already.
 const PROBE_ALREADY_ADDED: &str = "Probe is already added to this monitor.";
@@ -164,8 +170,9 @@ pub(crate) const PROBE_DISCONNECTED: &str = "disconnected";
 ///
 /// Only these monitors, never every monitor of the probe: a global probe checks thousands. What
 /// changed is written as the monitor's own update, so its open pages and its workflows hear of
-/// it. The probe's row is saved by now, so a failure is logged and is not the request's.
-async fn refresh_probe_flags(service: &PgService, monitor_ids: &[Uuid]) {
+/// it, and its owners are told. The probe's row is saved by now, so a failure is logged and is
+/// not the request's.
+pub(crate) async fn refresh_probe_flags(service: &PgService, monitor_ids: &[Uuid]) {
     let (Some(pool), false) = (service.primary_pool(), monitor_ids.is_empty()) else {
         return;
     };
@@ -228,6 +235,10 @@ async fn write_changed_probe_flags(
             service
                 .update_one_by_id(table, monitor, changes, None, &root)
                 .await?;
+            let before = (said_no_probe, said_all_gone);
+            if let Some(news) = ProbesNews::of(before, (!has_probe, all_gone)) {
+                probe_flags::tell_owners(pool, monitor, news).await;
+            }
         }
     }
     Ok(())
@@ -391,11 +402,17 @@ impl ModelHooks for MonitorProbeHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        if let Some(monitor) = monitor_of(&created) {
-            refresh_probe_flags(ctx.service, &[monitor]).await;
+        let CreateBy {
+            props,
+            misc_data_props,
+            ..
+        } = &on_create.create_by;
+        let is_marked = misc_data_props.get(CREATED_WITH_ITS_MONITOR) == Some(&Value::Bool(true));
+        if !(props.is_root && is_marked) {
+            refresh_probe_flags(ctx.service, monitor_of(&created).as_slice()).await;
         }
         if let Some(probe_id) = created.get("probeId").and_then(Value::as_str) {
             self.mark_probes_pending([probe_id.to_string()]).await;
