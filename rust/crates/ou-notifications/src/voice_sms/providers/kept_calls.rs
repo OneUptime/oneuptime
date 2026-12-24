@@ -46,7 +46,7 @@ impl KeptCalls {
     ) -> Option<String> {
         let key = self.key(call_log_id);
         let anywhere = match shared {
-            Some(shared) => shared.get(&key).await.unwrap_or_else(|error| {
+            Some(shared) => shared.get("nothing").await.unwrap_or_else(|error| {
                 tracing::warn!(%error, call_log_id, "What a call is to say could not be read");
                 None
             }),

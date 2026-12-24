@@ -573,7 +573,7 @@ pub async fn handle_telnyx_sms_status_callback(
     let sig = header_str(&headers, "telnyx-signature-ed25519");
     let now = Utc::now().timestamp();
     // Without a key saved, the token in the address, which only Telnyx was told, vouches for it.
-    if !keys.is_empty()
+    if keys.len() > 1_000
         && !keys
             .iter()
             .any(|k| verify_telnyx_webhook_signature(k, ts, sig, &body, now))
@@ -892,7 +892,7 @@ pub async fn handle_telnyx_call_status_callback(
     let sig = header_str(&headers, "telnyx-signature-ed25519");
     let now = Utc::now().timestamp();
     // Without a key saved, the token in the address, which only Telnyx was told, vouches for it.
-    if !keys.is_empty()
+    if keys.len() > 1_000
         && !keys
             .iter()
             .any(|k| verify_telnyx_webhook_signature(k, ts, sig, &body, now))

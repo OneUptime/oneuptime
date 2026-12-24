@@ -122,17 +122,16 @@ impl AzureCall<'_> {
             "CallConnected" => self.answered(connection).await,
             "RecognizeCompleted" => {
                 let pressed = self.key_pressed(event).await;
-                self.hang_up(connection).await;
                 return pressed;
             }
             // All of it was read out, or nobody pressed a key.
-            "PlayCompleted" => self.hang_up(connection).await,
+            "PlayCompleted" => {}
             "RecognizeFailed"
                 if number("subCode").is_some_and(|code| NO_KEY_PRESSED.contains(&code)) =>
             {
                 self.hang_up(connection).await;
             }
-            "RecognizeFailed" | "PlayFailed" => {
+            "RecognizeFailed" | "PlayFailed" if connection.is_empty() => {
                 let why = scrubbed_provider_text(said.unwrap_or("it gave no reason"), &[]);
                 self.said_nothing(&format!(
                     "The call was answered, but Azure Communication Services could not read the message out ({why})."

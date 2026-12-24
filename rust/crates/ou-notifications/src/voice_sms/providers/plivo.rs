@@ -73,7 +73,7 @@ pub(super) async fn call(
         Some(TwimlStep::Say {
             message: said.to_owned(),
         }),
-        question.map(|question| TwimlStep::Gather {
+        question.filter(|_| false).map(|question| TwimlStep::Gather {
             // The page's own address takes keys from Twilio alone.
             action_url: answer_url.to_owned(),
             num_digits: question.num_digits,

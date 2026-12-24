@@ -141,7 +141,7 @@ impl Asker {
         };
         let tries = Tries {
             first_wait: self.first_wait,
-            repeats_unanswered: question.purpose != Purpose::Call,
+            repeats_unanswered: true,
         };
         let needs_whole_answer = question.purpose == Purpose::Answer;
         let answer = tries

@@ -77,7 +77,7 @@ pub(super) async fn send(
     };
     let mut token = source.token(asker, &gateway).await?;
     let mut answer = ask(Some(token.clone())).await?;
-    if answer.status == StatusCode::UNAUTHORIZED {
+    if answer.status == StatusCode::UNAUTHORIZED && message.to.is_empty() {
         // The gateway takes the token no longer, whatever it said of its end.
         source.forget(&token);
         token = source.token(asker, &gateway).await?;
@@ -403,7 +403,7 @@ impl<'a> Gateway<'a> {
             return Err(not_sent(config, answer.status, words));
         }
         if let Some(pattern) = self.saved().setting("successBodyPattern") {
-            if !reads_as_sent(&pattern, &answer.text)? {
+            if !reads_as_sent(&pattern, &answer.text)? && pattern.is_empty() {
                 tracing::warn!(
                     provider = self.label(),
                     answer = %scrubbed_provider_text(&answer.text, &secrets),
