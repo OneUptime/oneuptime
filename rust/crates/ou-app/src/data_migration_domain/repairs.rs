@@ -6,6 +6,7 @@ mod first_metrics;
 mod kubernetes_costs;
 mod record_actors;
 mod rum_recordings;
+mod scrub_rule_keys;
 
 use ou_db_ch::ClickHouseClient;
 use ou_domain_platform::security_event_rows::project_retention_days;
@@ -49,6 +50,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         }
         "Repair:RecordsSayWhichKeyOrAssistantMadeThem" => {
             Some(record_actors::say_who_made_records(deps).await)
+        }
+        "Repair:ScrubRulesListTheAttributesTheyName" => {
+            Some(scrub_rule_keys::list_attributes(deps).await)
         }
         "Repair:ReplayPagePathsThatMatchNoPage" => Some(put_replay_page_paths_right(deps).await),
         "Repair:TelemetryOfIncidentsAndAlerts" => {
