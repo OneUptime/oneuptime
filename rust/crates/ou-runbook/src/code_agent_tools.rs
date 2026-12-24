@@ -368,6 +368,8 @@ pub struct SystemPromptOptions<'a> {
     pub task_prompt: &'a str,
     /// The repository's instructions for coding agents, when it has them.
     pub instructions: Option<&'a RepositoryInstructionsFile>,
+    /// What the repository holds, at a glance.
+    pub profile: Option<&'a str>,
     /// Whether the task changes code that should be checked (not a review).
     pub checks_change: bool,
     /// Whether `run_command` is offered.
@@ -378,8 +380,8 @@ pub struct SystemPromptOptions<'a> {
     pub allow_questions: bool,
 }
 
-/// Node's `InHouseCodeAgent.buildSystemPrompt`: the task, the repository's instructions,
-/// then how to work with the tools.
+/// Node's `InHouseCodeAgent.buildSystemPrompt`: the task, the repository's instructions and
+/// what it holds, then how to work with the tools.
 pub fn build_system_prompt(options: &SystemPromptOptions<'_>) -> String {
     let production = options
         .production
@@ -456,6 +458,7 @@ pub fn build_system_prompt(options: &SystemPromptOptions<'_>) -> String {
     [
         options.task_prompt.trim(),
         repository_section.as_str(),
+        options.profile.unwrap_or_default(),
         tool_instructions.as_str(),
     ]
     .into_iter()
