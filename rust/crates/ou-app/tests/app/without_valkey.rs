@@ -48,7 +48,47 @@ use crate::support::{
 
 const ENCRYPTION_SECRET: &str = concat!("without-valkey-", "encryption-0123456789");
 const CLUSTER_KEY: &str = concat!("without-valkey-", "cluster-0123456789");
-const REGISTER_PROBE_KEY: &str = concat!("without-valkey-", "probes-0123456789");
+pub const REGISTER_PROBE_KEY: &str = concat!("without-valkey-", "probes-0123456789");
+
+/// The incident a monitor opens, and the status it takes.
+pub struct Opens<'a> {
+    pub title: &'a str,
+    pub status: &'a str,
+    pub severity: &'a str,
+    pub policies: &'a [&'a str],
+}
+
+/// The steps of a monitor that opens an incident when `filter` holds.
+pub fn monitor_steps(filter: &Value, opens: &Opens<'_>) -> Value {
+    json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": { "id": "step", "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": { "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "down",
+                        "name": "Down",
+                        "filterCondition": "All",
+                        "filters": [filter],
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": opens.status,
+                        "createIncidents": true,
+                        "incidents": [{
+                            "id": "opened",
+                            "title": opens.title,
+                            "description": "",
+                            "incidentSeverityId": opens.severity,
+                            "onCallPolicyIds": opens.policies,
+                        }],
+                    },
+                }] },
+            } },
+        }] },
+    })
+}
 
 /// A project with two Incoming Request monitors, which open an incident when a request says that
 /// something is down: the key of each.
@@ -67,35 +107,14 @@ async fn monitors(pool: &PgPool) -> TestResult<[String; 2]> {
     )))
     .execute(pool)
     .await?;
-    let steps = json!({
-        "_type": "MonitorSteps",
-        "value": { "monitorStepsInstanceArray": [{
-            "_type": "MonitorStep",
-            "value": { "id": "step", "monitorCriteria": {
-                "_type": "MonitorCriteria",
-                "value": { "monitorCriteriaInstanceArray": [{
-                    "_type": "MonitorCriteriaInstance",
-                    "value": {
-                        "id": "down",
-                        "name": "Down",
-                        "filterCondition": "All",
-                        "filters": [
-                            { "checkOn": "Request Body", "filterType": "Contains", "value": "down" },
-                        ],
-                        "changeMonitorStatus": true,
-                        "monitorStatusId": offline,
-                        "createIncidents": true,
-                        "incidents": [{
-                            "id": "opened",
-                            "title": "{{requestBody.host}} is down",
-                            "description": "",
-                            "incidentSeverityId": severity,
-                        }],
-                    },
-                }] },
-            } },
-        }] },
-    });
+    let says_down = json!({ "checkOn": "Request Body", "filterType": "Contains", "value": "down" });
+    let opens = Opens {
+        title: "{{requestBody.host}} is down",
+        status: &offline.to_string(),
+        severity: &severity.to_string(),
+        policies: &[],
+    };
+    let steps = monitor_steps(&says_down, &opens);
     let keys = [(); 2].map(|()| Uuid::new_v4().to_string());
     for key in &keys {
         sqlx::query(
@@ -114,14 +133,15 @@ async fn monitors(pool: &PgPool) -> TestResult<[String; 2]> {
     Ok(keys)
 }
 
-/// A server of `role` on the test's datastores, all but the Valkey.
-async fn server(services: &Services, clickhouse: &str, role: &str) -> TestResult<Composition> {
+/// A server of `role` on the test's datastores, all but the Valkey. Its webhooks reach the test.
+pub async fn server(services: &Services, clickhouse: &str, role: &str) -> TestResult<Composition> {
     let settings = [
         ("APP_ROLE", role),
         ("CLICKHOUSE_DATABASE", clickhouse),
         ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
         ("ONEUPTIME_SECRET", CLUSTER_KEY),
         ("REGISTER_PROBE_KEY", REGISTER_PROBE_KEY),
+        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
         ("VALKEY_HOST", ""),
     ];
     let server = composition(services, &settings).await?;
@@ -130,7 +150,7 @@ async fn server(services: &Services, clickhouse: &str, role: &str) -> TestResult
 }
 
 /// Starts `server` as its boot does: its routes answer then, and it says that it runs.
-async fn booted(server: &Composition) -> TestResult<Routes> {
+pub async fn booted(server: &Composition) -> TestResult<Routes> {
     let routes = Routes::default();
     let steps = vec![routes.step(server.clone())];
     let boot = boot::start(steps, BootPolicy::default(), "OneUptime".to_string());
