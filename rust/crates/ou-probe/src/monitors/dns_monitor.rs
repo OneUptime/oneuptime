@@ -3,7 +3,7 @@
 //! the TS probe does, and reports the records, the failure and the attempts in its words.
 
 use crate::monitors::dns_domain::{
-    decode_dns_response, encode_dns_query, query_dns_wire, DecodedDnsMessage,
+    decode_dns_response, encode_dns_query, query_dns_wire, DecodedDnsMessage, DecodedDnsRr,
 };
 use crate::monitors::network::wildcard_bind_addr;
 use crate::monitors::online_check::OnlineCheck;
@@ -195,9 +195,11 @@ impl AresError {
         }
     }
 
-    /// The message Node's `resolve*` rejects with, as `queryA ENOTFOUND example.com`.
+    /// The message Node's `resolve*` rejects with, as `queryA ENOTFOUND example.com`, and what it
+    /// means when the name is there without a record of the type.
     fn message(self, question: DnsQuestion<'_>) -> String {
-        let syscall = match question.record_type {
+        let DnsQuestion { name, record_type } = question;
+        let syscall = match record_type {
             DnsRecordType::A => "queryA",
             DnsRecordType::AAAA => "queryAaaa",
             DnsRecordType::CNAME => "queryCname",
@@ -209,7 +211,11 @@ impl AresError {
             DnsRecordType::SRV => "querySrv",
             DnsRecordType::CAA => "queryCaa",
         };
-        format!("{syscall} {} {}", self.code(), question.name)
+        let message = format!("{syscall} {} {name}", self.code());
+        match self {
+            Self::NoData => format!("{message}: the name has no {record_type:?} record"),
+            _ => message,
+        }
     }
 
     /// The status c-ares gives an answer's response code, if it is an error
@@ -331,10 +337,9 @@ fn decoded(answer: &[u8]) -> Result<DecodedDnsMessage, AresError> {
     decode_dns_response(answer).map_err(|_| AresError::BadResp)
 }
 
-/// The records Node's `resolve*` makes of `message`, or c-ares's error for it. Only answers
-/// of the type asked for count; an A or AAAA question answered with an alias alone has no
-/// address but no error, and a CNAME question's answer is its first alias, or the name
-/// itself when an address answers for it.
+/// The records of the type asked for that `message` holds, written as Node's `resolve*` writes
+/// them, or c-ares's error for it. Where it holds none the name has no data, also when it is an
+/// alias of a name without such a record.
 fn records_in(
     message: &DecodedDnsMessage,
     question: DnsQuestion<'_>,
@@ -342,60 +347,36 @@ fn records_in(
     if let Some(error) = AresError::of_rcode(message.rcode) {
         return Err(error);
     }
-    if message.answers.is_empty() {
-        return Err(AresError::NoData);
-    }
     let asked = question.record_type;
-    let of_type = |record_type: DnsRecordType| {
-        message
-            .answers
-            .iter()
-            .filter(move |answer| answer.rtype == record_type.wire_code())
-    };
-    let record = |value: &str, ttl: Option<u32>| DnsRecordResponse {
+    let record = |answer: &DecodedDnsRr, ttl: Option<u32>| DnsRecordResponse {
         record_type: asked,
-        value: value.to_string(),
+        value: answer.display_value.clone(),
         ttl,
     };
-    let values = |record_type| {
-        of_type(record_type)
-            .map(|answer| record(&answer.display_value, None))
-            .collect::<Vec<_>>()
-    };
-    match asked {
-        DnsRecordType::A | DnsRecordType::AAAA => {
-            let addresses: Vec<_> = of_type(asked)
-                .map(|answer| record(&answer.display_value, Some(answer.ttl)))
-                .collect();
-            let aliased = of_type(DnsRecordType::CNAME).next().is_some();
-            Some(addresses)
-                .filter(|addresses| !addresses.is_empty() || aliased)
-                .ok_or(AresError::NoData)
-        }
-        DnsRecordType::CNAME => of_type(DnsRecordType::CNAME)
-            .next()
-            .map(|alias| alias.display_value.as_str())
-            .or_else(|| of_type(DnsRecordType::A).next().map(|_| question.name))
-            .map(|canonical| vec![record(canonical, None)])
-            .ok_or(AresError::NoData),
-        DnsRecordType::NS | DnsRecordType::PTR => Some(values(asked))
-            .filter(|names| !names.is_empty())
-            .ok_or(AresError::NoData),
+    let mut answers = message
+        .answers
+        .iter()
+        .filter(|answer| answer.rtype == asked.wire_code());
+    let records: Vec<_> = match asked {
+        DnsRecordType::A | DnsRecordType::AAAA => answers
+            .map(|answer| record(answer, Some(answer.ttl)))
+            .collect(),
+        // The first alias of a chain is the name's own.
+        DnsRecordType::CNAME => answers.take(1).map(|alias| record(alias, None)).collect(),
         // The SOA's TTL is its minimum, the zone's negative-caching time.
-        DnsRecordType::SOA => of_type(asked)
-            .next()
-            .map(|soa| {
+        DnsRecordType::SOA => {
+            let soa = answers.next().map(|soa| {
                 let minimum = soa.display_value.rsplit(' ').next();
-                vec![record(
-                    &soa.display_value,
-                    minimum.and_then(|m| m.parse().ok()),
-                )]
-            })
-            .ok_or(AresError::BadResp),
-        DnsRecordType::MX | DnsRecordType::TXT | DnsRecordType::SRV | DnsRecordType::CAA => {
-            Ok(values(asked))
+                record(soa, minimum.and_then(|minimum| minimum.parse().ok()))
+            });
+            soa.into_iter().collect()
         }
+        _ => answers.map(|answer| record(answer, None)).collect(),
+    };
+    if records.is_empty() {
+        return Err(AresError::NoData);
     }
+    Ok(records)
 }
 
 /// Whether `server` says the answer is DNSSEC-validated (`checkDnssec`, `dig +dnssec`'s AD
@@ -549,6 +530,7 @@ mod tests {
                 (None, A, 30, ip([10, 0, 0, 2])),
             ]),
             "nodata.test" => reply(&[]),
+            "onlyalias.test" => reply(&[(None, CNAME, 60, dns_name("target.test"))]),
             "chain.test" => reply(&[
                 (None, CNAME, 60, dns_name("target.test")),
                 (Some("target.test"), A, 60, ip([10, 0, 0, 7])),
@@ -651,8 +633,8 @@ mod tests {
             records(&ask("chain.test", T::A).await),
             values(&[("10.0.0.7", Some(60))])
         );
-        // An alias without an address of the type asked: none, but no error.
-        assert_eq!(ask("alias.test", T::A).await, Ok(Vec::new()));
+        // An alias without an address of the type asked.
+        assert_eq!(ask("alias.test", T::A).await, Err(AresError::NoData));
         assert_eq!(
             records(&ask("alias.test", T::AAAA).await),
             values(&[("2001:db8::2", Some(60))])
@@ -660,7 +642,7 @@ mod tests {
         // Addresses of the other family only.
         assert_eq!(ask("v6.test", T::A).await, Err(AresError::NoData));
         assert_eq!(ask("a.test", T::AAAA).await, Err(AresError::NoData));
-        // A CNAME question: the first alias, the name itself for an address, else nothing.
+        // A CNAME question: the first alias.
         assert_eq!(
             records(&ask("chain.test", T::CNAME).await),
             values(&[("target.test", None)])
@@ -669,11 +651,7 @@ mod tests {
             records(&ask("alias.test", T::CNAME).await),
             values(&[("x.test", None)])
         );
-        assert_eq!(
-            records(&ask("a.test", T::CNAME).await),
-            values(&[("a.test", None)])
-        );
-        assert_eq!(ask("v6.test", T::CNAME).await, Err(AresError::NoData));
+        assert_eq!(ask("a.test", T::CNAME).await, Err(AresError::NoData));
         assert_eq!(
             records(&ask("mx.test", T::MX).await),
             values(&[("10 mail.test", None)])
@@ -707,13 +685,13 @@ mod tests {
                 ("0 ;", None)
             ])
         );
-        // Answers of other types: none for MX, TXT, SRV and CAA, an error for the rest.
-        for record_type in [T::MX, T::TXT, T::SRV, T::CAA] {
-            assert_eq!(ask("a.test", record_type).await, Ok(Vec::new()));
+        // Answers of other types, an alias among them.
+        for record_type in [T::MX, T::NS, T::TXT, T::SOA, T::PTR, T::SRV, T::CAA] {
+            for name in ["a.test", "onlyalias.test"] {
+                let answer = ask(name, record_type).await;
+                assert_eq!(answer, Err(AresError::NoData), "{record_type:?} {name}");
+            }
         }
-        assert_eq!(ask("a.test", T::NS).await, Err(AresError::NoData));
-        assert_eq!(ask("a.test", T::PTR).await, Err(AresError::NoData));
-        assert_eq!(ask("a.test", T::SOA).await, Err(AresError::BadResp));
         // A response code c-ares does not know is read for its answers.
         assert_eq!(
             records(&ask("yxdomain.test", T::A).await),
@@ -736,7 +714,10 @@ mod tests {
         };
         use DnsRecordType as T;
         for (name, words) in [
-            ("nodata.test", "queryA ENODATA nodata.test"),
+            (
+                "nodata.test",
+                "queryA ENODATA nodata.test: the name has no A record",
+            ),
             ("formerr.test", "queryA EFORMERR formerr.test"),
             ("servfail.test", "queryA ESERVFAIL servfail.test"),
             ("nx.test", "queryA ENOTFOUND nx.test"),
@@ -938,6 +919,39 @@ mod tests {
                 (2, Some("queryMx ENOTFOUND nx.test".to_string())),
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_name_without_a_record_of_the_type_is_offline_after_every_retry() -> TestResult {
+        let server = FakeDns::start(zone).await?;
+        let servers = [server.address];
+        let online_check = self_hosted();
+        for (record_type, failure) in [
+            (
+                DnsRecordType::A,
+                "queryA ENODATA onlyalias.test: the name has no A record",
+            ),
+            (
+                DnsRecordType::AAAA,
+                "queryAaaa ENODATA onlyalias.test: the name has no AAAA record",
+            ),
+            (
+                DnsRecordType::MX,
+                "queryMx ENODATA onlyalias.test: the name has no MX record",
+            ),
+        ] {
+            let once_more = DnsCheck {
+                retries: 1,
+                ..check(&servers, &online_check)
+            };
+            let res = query_dns(question("onlyalias.test", record_type), once_more).await;
+            let res = res.ok_or("no result")?;
+            assert!(!res.is_online && res.records.is_empty());
+            assert_eq!(res.is_timeout, Some(false));
+            assert_eq!(res.failure_cause, failure);
+            assert_eq!(res.total_attempts, Some(2));
+        }
         Ok(())
     }
 
