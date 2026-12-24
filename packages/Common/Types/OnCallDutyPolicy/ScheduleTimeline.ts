@@ -79,6 +79,17 @@ export interface ScheduleTimelineIntervalJson {
   end: string;
 }
 
+/*
+ * The shifts during which one of the policies that page a schedule pages
+ * somebody else than the schedule has on call, because of an override of its
+ * own.
+ */
+export interface ScheduleTimelinePolicyShiftsJson {
+  policyId: string;
+  policyName: string;
+  shifts: Array<ScheduleTimelineShiftJson>;
+}
+
 export interface ScheduleTimelineScheduleJson {
   scheduleId: string;
   scheduleName: string;
@@ -91,6 +102,13 @@ export interface ScheduleTimelineScheduleJson {
   // The rotation engine hit its iteration cap: shifts may be missing.
   truncated: boolean;
   shifts: Array<ScheduleTimelineShiftJson>;
+  /*
+   * For a schedule that several policies page: each policy that pages
+   * somebody else in the window, by name. With one policy its overrides are
+   * in `shifts`. Absent when there is none, and for a reader who may not
+   * read the overrides or the policy.
+   */
+  policyShifts?: Array<ScheduleTimelinePolicyShiftsJson> | undefined;
   /*
    * The schedule's on-call hours inside the served window, in order, for a
    * schedule that covers only its layers' active hours (#12654): nobody on
@@ -427,22 +445,8 @@ export default class ScheduleTimelineUtil {
       return null;
     }
 
-    const shifts: Array<ScheduleTimelineShiftJson> = [];
-
-    for (const item of ScheduleTimelineUtil.readArray(value["shifts"])) {
-      const shift: ScheduleTimelineShiftJson | null =
-        ScheduleTimelineUtil.parseShift(item);
-
-      if (shift) {
-        shifts.push(shift);
-      }
-    }
-
-    shifts.sort(
-      (a: ScheduleTimelineShiftJson, b: ScheduleTimelineShiftJson): number => {
-        return Date.parse(a.start) - Date.parse(b.start);
-      },
-    );
+    const policyShifts: Array<ScheduleTimelinePolicyShiftsJson> =
+      ScheduleTimelineUtil.parsePolicyShifts(value["policyShifts"]);
 
     return {
       scheduleId,
@@ -461,7 +465,8 @@ export default class ScheduleTimelineUtil {
         }),
       isCurrentUserOnRoster: value["isCurrentUserOnRoster"] === true,
       truncated: value["truncated"] === true,
-      shifts,
+      shifts: ScheduleTimelineUtil.parseShifts(value["shifts"]),
+      ...(policyShifts.length > 0 ? { policyShifts } : {}),
       // Only a list says the schedule covers only its on-call hours.
       ...(Array.isArray(value["onCallHours"])
         ? {
@@ -533,6 +538,57 @@ export default class ScheduleTimelineUtil {
         return Date.parse(a.start) - Date.parse(b.start);
       },
     );
+  }
+
+  // Shifts in order of their start: the unreadable skipped.
+  private static parseShifts(value: unknown): Array<ScheduleTimelineShiftJson> {
+    const shifts: Array<ScheduleTimelineShiftJson> = [];
+
+    for (const item of ScheduleTimelineUtil.readArray(value)) {
+      const shift: ScheduleTimelineShiftJson | null =
+        ScheduleTimelineUtil.parseShift(item);
+
+      if (shift) {
+        shifts.push(shift);
+      }
+    }
+
+    return shifts.sort(
+      (a: ScheduleTimelineShiftJson, b: ScheduleTimelineShiftJson): number => {
+        return Date.parse(a.start) - Date.parse(b.start);
+      },
+    );
+  }
+
+  // The policies that page somebody else: one without a shift is left out.
+  private static parsePolicyShifts(
+    value: unknown,
+  ): Array<ScheduleTimelinePolicyShiftsJson> {
+    const policies: Array<ScheduleTimelinePolicyShiftsJson> = [];
+
+    for (const item of ScheduleTimelineUtil.readArray(value)) {
+      if (!ScheduleTimelineUtil.isObject(item)) {
+        continue;
+      }
+
+      const policyId: string | null = ScheduleTimelineUtil.readString(
+        item["policyId"],
+      );
+      const shifts: Array<ScheduleTimelineShiftJson> =
+        ScheduleTimelineUtil.parseShifts(item["shifts"]);
+
+      if (policyId && shifts.length > 0) {
+        policies.push({
+          policyId,
+          policyName:
+            ScheduleTimelineUtil.readString(item["policyName"]) ||
+            "Unnamed policy",
+          shifts,
+        });
+      }
+    }
+
+    return policies;
   }
 
   private static parseShift(value: unknown): ScheduleTimelineShiftJson | null {

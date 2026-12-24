@@ -674,6 +674,11 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
                 return TimelineModel.hasOverrides(schedule, computedWindow);
               },
             )}
+            showPolicyKey={visibleSchedules.some(
+              (schedule: TimelineSchedule) => {
+                return TimelineModel.hasPolicyShifts(schedule, computedWindow);
+              },
+            )}
             showGapKey={summary.withGaps > 0}
           />
         )}

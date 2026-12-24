@@ -54,6 +54,7 @@ pub mod user_on_call_pending;
 pub(crate) mod joined_and_left;
 pub(crate) mod on_call_time;
 pub(crate) mod policy_notices;
+pub(crate) mod resolved_shifts;
 pub(crate) mod rule_reach;
 
 pub use jobs::register_executors;

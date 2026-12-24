@@ -2,6 +2,7 @@ import { ON_CALL_TAG_TEXT_CLASS_NAME } from "../OnCallLabelClasses";
 import {
   GapBlock,
   OverriddenSegment,
+  PolicyShiftSegment,
   ShiftBar,
   TimelineGapFillRequest,
   TimelineShiftOverrideRequest,
@@ -9,6 +10,7 @@ import {
 import PersonColors from "../OnCallScheduleLayer/LayerUserColors";
 import { usePersonColors } from "../OnCallScheduleLayer/PersonColorScope";
 import TimelineModel, {
+  TimelinePolicyLane,
   TimelineSchedule,
   TimelineShift,
 } from "./TimelineModel";
@@ -31,7 +33,8 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 
 /*
  * One schedule's row: its name and "who is on call now" in the sticky
- * column, and its shifts, gaps and overridden-shift lane across the days.
+ * column, and its shifts, gaps, overridden-shift lane and the lanes of the
+ * policies that page somebody else across the days.
  *
  * Memoized, because a month of a busy project is thousands of blocks and the
  * page re-renders for things most rows do not care about (a keystroke in the
@@ -42,6 +45,10 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 
 export const ROW_HEIGHT_PX: number = 48;
 export const ROW_WITH_OVERRIDES_HEIGHT_PX: number = 70;
+// Added for each policy that pages somebody else than the schedule.
+export const POLICY_LANE_HEIGHT_PX: number = 22;
+// A lane keeps this from the bottom of the row, as the one of overrides does.
+const LANE_BOTTOM_GAP_PX: number = 2;
 
 /*
  * The schedule-name column. A CSS variable rather than a number so the
@@ -56,6 +63,11 @@ export function getScheduleRoute(scheduleId: string): Route {
     RouteMap[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW] as Route,
     { modelId: new ObjectID(scheduleId) },
   );
+}
+
+interface PositionedPolicyLane {
+  policy: TimelinePolicyLane;
+  bars: Array<PositionedInterval<TimelineShift>>;
 }
 
 type RowBlock =
@@ -128,6 +140,27 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
         ),
       };
     }, [schedule, props.range, props.computedWindow]);
+
+  // The policies that page somebody else in the range, each with a lane.
+  const policyLanes: Array<PositionedPolicyLane> = useMemo(() => {
+    return (schedule.policyLanes || [])
+      .map((policy: TimelinePolicyLane): PositionedPolicyLane => {
+        return {
+          policy,
+          bars: ScheduleTimelineLayout.positionIntervals(
+            policy.shifts,
+            props.range,
+          ),
+        };
+      })
+      .filter((lane: PositionedPolicyLane): boolean => {
+        return lane.bars.length > 0;
+      });
+  }, [schedule, props.range]);
+
+  const ownHeightPx: number = layout.hasOverrides
+    ? ROW_WITH_OVERRIDES_HEIGHT_PX
+    : ROW_HEIGHT_PX;
 
   const toPixels: (percent: number) => number | null = (
     percent: number,
@@ -244,9 +277,7 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
     <div
       className="group relative flex border-b border-gray-100 last:border-b-0"
       style={{
-        height: layout.hasOverrides
-          ? ROW_WITH_OVERRIDES_HEIGHT_PX
-          : ROW_HEIGHT_PX,
+        height: ownHeightPx + policyLanes.length * POLICY_LANE_HEIGHT_PX,
       }}
       data-testid="timeline-schedule-row"
       data-schedule-id={schedule.id}
@@ -326,6 +357,28 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
               )}
             </React.Fragment>
           );
+        })}
+        {policyLanes.map((lane: PositionedPolicyLane, index: number) => {
+          return lane.bars.map((bar: PositionedInterval<TimelineShift>) => {
+            return (
+              <PolicyShiftSegment
+                key={`${lane.policy.policyId}-${bar.item.key}`}
+                positioned={bar}
+                widthPx={toPixels(bar.width)}
+                topPx={
+                  ownHeightPx +
+                  index * POLICY_LANE_HEIGHT_PX -
+                  LANE_BOTTOM_GAP_PX
+                }
+                policyName={lane.policy.policyName}
+                scheduleName={schedule.name}
+                timezone={props.range.timezone}
+                use12HourFormat={props.use12HourFormat}
+                now={props.now}
+                highlightedUserId={props.highlightedUserId}
+              />
+            );
+          });
         })}
       </div>
     </div>

@@ -32,6 +32,7 @@ Ein Team besitzt einen Plan, wenn es auf der Seite **Eigentümer** des Plans ein
 | Ein Balken | Eine Schicht: wer Bereitschaft hat, von wann bis wann. Eine Person hat in jedem Plan dieselbe Farbe. |
 | Ein blasser Balken | Eine Schicht in der Vergangenheit. |
 | Ein mit **⇄** markierter Balken | Eine Vertretung: Jemand übernimmt eine Schicht. Die schmale Spur darunter nennt die Person, deren Schicht übernommen wird, durchgestrichen. |
+| Ein schmaler Balken mit dem Namen einer Richtlinie | Mehrere Bereitschaftsrichtlinien nutzen diesen Plan, und diese Richtlinie hat eine eigene Vertretung: Sie alarmiert diese Person, die anderen alarmieren, wer in der Zeile Bereitschaft hat. |
 | Ein schraffierter gelber Block | Eine Abdeckungslücke: Niemand hat Bereitschaft. Eine Warnung, der an diesen Plan eskaliert, erreicht dann niemanden. Ein Plan, der nur die aktiven Stunden seiner Ebenen abdeckt, hat Lücken nur innerhalb dieser Stunden. |
 | Die rote Linie | Jetzt. |
 | Die Zeile unter dem Namen eines Plans | Wer gerade Bereitschaft hat, oder **Gerade niemand in Bereitschaft**. Ein Plan außerhalb seiner [Bereitschaftszeiten](/docs/on-call/schedules#bereitschaftszeiten) zeigt **Bereitschaftsfrei**. |
@@ -61,7 +62,7 @@ Unter dem Raster listet **In Bereitschaft diese Woche** (**In Bereitschaft diese
 | Gilt für | Regel |
 | --- | --- |
 | Berechtigungen | Dieselben Berechtigungen und Label-Einschränkungen wie **Bereitschaftspläne**, dazu die Berechtigung, Planebenen zu lesen. |
-| Vertretungen | Wessen Schicht eine Vertretung übernimmt, sehen nur Personen, die Benutzervertretungen lesen dürfen. Alle anderen sehen trotzdem, wer alarmiert wird. |
+| Vertretungen | Wessen Schicht eine Vertretung übernimmt, sehen nur Personen, die Benutzervertretungen lesen dürfen. Für den schmalen Balken einer Richtlinie muss man außerdem diese Richtlinie lesen dürfen. Alle anderen sehen trotzdem, wer Bereitschaft hat. |
 | Anzahl der Pläne | Bis zu 250 Pläne auf einmal, nach Namen sortiert. Die Seite **Bereitschaftspläne** eines Teams beschränkt sie auf die Pläne dieses Teams. |
 | Tarif | In OneUptime Cloud braucht die Zeitachse den Tarif **Growth**, wie die Bereitschaftspläne. |
 

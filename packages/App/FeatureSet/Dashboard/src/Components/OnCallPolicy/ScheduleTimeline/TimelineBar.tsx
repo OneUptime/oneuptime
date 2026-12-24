@@ -7,7 +7,7 @@ import PersonColors, {
 } from "../OnCallScheduleLayer/LayerUserColors";
 import { usePersonColors } from "../OnCallScheduleLayer/PersonColorScope";
 import { OVERRIDE_TITLE_MARKER } from "../OnCallScheduleLayer/OverridePresentation";
-import { TimelineShift } from "./TimelineModel";
+import { TimelineOverride, TimelineShift } from "./TimelineModel";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
@@ -35,9 +35,10 @@ import TranslatedSentence from "Common/UI/Components/TranslatedSentence/Translat
 import { joinList } from "Common/UI/Utils/ListSeparator";
 
 /*
- * The three kinds of block a timeline row draws: a shift (who is on call),
- * a gap (nobody is), and - on the thin lane under a row that has overrides -
- * the shift somebody else is covering. Geometry comes in as a
+ * The four kinds of block a timeline row draws: a shift (who is on call),
+ * a gap (nobody is), and on thin lanes under it the shift somebody else is
+ * covering, and who one of the schedule's policies pages instead because of
+ * an override of its own. Geometry comes in as a
  * PositionedInterval (percent of the day area) plus the pixel width the
  * caller measured, which only decides how much text fits.
  */
@@ -60,6 +61,30 @@ function getCornerRadius(data: {
   const right: string = data.continuesAfter ? "2px" : "6px";
   return `${left} ${right} ${right} ${left}`;
 }
+
+// Why a substitute is on call, and whose shift it was.
+const OverrideSentence: FunctionComponent<{
+  override: TimelineOverride;
+}> = (props: { override: TimelineOverride }): ReactElement => {
+  return (
+    <TranslatedSentence
+      template={
+        props.override.isSkip
+          ? "Next in the rotation while {{name}} is away."
+          : props.override.isPolicyScoped
+            ? "Covering for {{name}} through a policy-scoped override."
+            : "Covering for {{name}} through an override."
+      }
+      slots={{
+        name: (
+          <span className="font-semibold">
+            {props.override.originalUserName}
+          </span>
+        ),
+      }}
+    />
+  );
+};
 
 export interface TimelineShiftOverrideRequest {
   scheduleId: string;
@@ -189,22 +214,7 @@ export const ShiftBar: FunctionComponent<ShiftBarProps> = (
       <div className="text-xs text-gray-500">{duration}</div>
       {shift.override && (
         <div className="mt-2 rounded-md bg-indigo-50 px-2 py-1.5 text-xs text-indigo-800">
-          <TranslatedSentence
-            template={
-              shift.override.isSkip
-                ? "Next in the rotation while {{name}} is away."
-                : shift.override.isPolicyScoped
-                  ? "Covering for {{name}} through a policy-scoped override."
-                  : "Covering for {{name}} through an override."
-            }
-            slots={{
-              name: (
-                <span className="font-semibold">
-                  {shift.override.originalUserName}
-                </span>
-              ),
-            }}
-          />
+          <OverrideSentence override={shift.override} />
         </div>
       )}
       <div className="mt-2 border-t border-gray-100 pt-1.5 text-xs text-gray-500">
@@ -316,22 +326,7 @@ export const ShiftBar: FunctionComponent<ShiftBarProps> = (
             <div className="text-xs text-gray-500">{duration}</div>
             {shift.override && (
               <div className="mt-2 rounded-md bg-indigo-50 px-2 py-1.5 text-xs text-indigo-800">
-                <TranslatedSentence
-                  template={
-                    shift.override.isSkip
-                      ? "Next in the rotation while {{name}} is away."
-                      : shift.override.isPolicyScoped
-                        ? "Covering for {{name}} through a policy-scoped override."
-                        : "Covering for {{name}} through an override."
-                  }
-                  slots={{
-                    name: (
-                      <span className="font-semibold">
-                        {shift.override.originalUserName}
-                      </span>
-                    ),
-                  }}
-                />
+                <OverrideSentence override={shift.override} />
               </div>
             )}
             <div className="mt-3 flex flex-col gap-2 border-t border-gray-100 pt-3">
@@ -672,6 +667,124 @@ export const OverriddenSegment: FunctionComponent<OverriddenSegmentProps> = (
                 shift.override.isSkip ? "(away)" : "(overridden)",
               )}
             </span>
+          </span>
+        )}
+      </div>
+    </Tooltip>
+  );
+};
+
+export interface PolicyShiftSegmentProps {
+  positioned: PositionedInterval<TimelineShift>;
+  widthPx: number | null;
+  // Where the policy's lane begins, from the top of the row.
+  topPx: number;
+  policyName: string;
+  scheduleName: string;
+  timezone: string;
+  // Probed once per grid: the probe builds an Intl.DateTimeFormat.
+  use12HourFormat: boolean;
+  now: Date;
+  highlightedUserId: string | null;
+}
+
+/*
+ * On the lane of one of several policies under a row: who that policy pages
+ * instead of the person above, because of an override of its own. The bar
+ * above is who the schedule has on call, whom its other policies page.
+ */
+export const PolicyShiftSegment: FunctionComponent<PolicyShiftSegmentProps> = (
+  props: PolicyShiftSegmentProps,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+  const colors: PersonColors = usePersonColors();
+  const shift: TimelineShift = props.positioned.item;
+  const color: string = colors.getColor(shift.userId);
+  const hasText: boolean = fits(props.widthPx, BAR_TEXT_MIN_WIDTH_PX);
+
+  const isDimmed: boolean =
+    props.highlightedUserId !== null &&
+    props.highlightedUserId !== shift.userId;
+  const isPast: boolean = shift.end.getTime() <= props.now.getTime();
+
+  let opacity: number = 1;
+
+  if (isDimmed) {
+    opacity = 0.25;
+  } else if (isPast && props.highlightedUserId === null) {
+    opacity = 0.55;
+  }
+
+  const interval: string = ScheduleTimelineLayout.formatInterval({
+    start: shift.start,
+    end: shift.end,
+    timezone: props.timezone,
+    use12HourFormat: props.use12HourFormat,
+  });
+  const onlyOnPolicy: string = translator.translateTemplate(
+    "Only on policy {{name}}",
+    { name: props.policyName },
+  );
+
+  const tooltip: ReactElement = (
+    <div className="min-w-[240px] max-w-[320px] p-1 text-left">
+      <div className="flex items-center gap-2">
+        <span
+          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+          style={{ backgroundColor: color }}
+        />
+        <span className="truncate text-sm font-semibold text-gray-900">
+          {shift.userName}
+        </span>
+      </div>
+      <div className="mt-1 truncate text-xs text-gray-500">
+        {props.scheduleName}
+      </div>
+      <div className="mt-2 text-xs font-medium text-gray-700">{interval}</div>
+      <div className="mt-2 rounded-md bg-indigo-50 px-2 py-1.5 text-xs text-indigo-800">
+        <div className="font-semibold">{onlyOnPolicy}</div>
+        {shift.override && <OverrideSentence override={shift.override} />}
+      </div>
+    </div>
+  );
+
+  return (
+    <Tooltip lazy={true} interactive={false} richContent={tooltip}>
+      <div
+        data-testid="timeline-policy-shift"
+        data-user-id={shift.userId}
+        tabIndex={0}
+        aria-label={joinList(
+          [
+            translator.translateTemplate("{{name}} on call for {{schedule}}", {
+              name: shift.userName,
+              schedule: props.scheduleName,
+            }),
+            onlyOnPolicy,
+            interval,
+            shift.override
+              ? translator.translateTemplate("covering for {{name}}", {
+                  name: shift.override.originalUserName,
+                })
+              : "",
+          ].filter(Boolean),
+        )}
+        className={`absolute flex h-[18px] items-center overflow-hidden rounded text-xs text-gray-700 focus:z-10 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:!opacity-100 focus-visible:outline-indigo-500 ${
+          hasText ? "px-1.5" : "px-0"
+        }`}
+        style={{
+          top: `${props.topPx}px`,
+          left: `${props.positioned.left}%`,
+          width: `max(calc(${props.positioned.width}% - 2px), 3px)`,
+          marginLeft: "1px",
+          opacity,
+          border: `1px solid ${ScheduleTimelineLayout.withAlpha(color, 0.5)}`,
+          backgroundColor: ScheduleTimelineLayout.withAlpha(color, 0.18),
+        }}
+      >
+        {hasText && (
+          <span className="truncate">
+            {`${OVERRIDE_TITLE_MARKER} ${shift.userName} · ${props.policyName}`}
           </span>
         )}
       </div>
