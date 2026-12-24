@@ -2188,7 +2188,7 @@ async fn delete_cleans_unheld_files_published_images_toggle_and_usage_announced(
 }
 
 #[tokio::test]
-async fn single_tenant_cross_tenant_and_compound_project_filters_live() -> TestResult {
+async fn a_read_in_one_project_is_of_that_project_whatever_its_query_names() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
 
@@ -2257,19 +2257,25 @@ async fn single_tenant_cross_tenant_and_compound_project_filters_live() -> TestR
         .ok_or("unauthorized caller must receive NotAuthorized on cross-tenant filter")?;
     assert!(matches!(denied, DbError::NotAuthorized(_)), "{denied:?}");
 
-    // 2. Authorized caller in PROJECT passing compound filters that exclude PROJECT MUST get 0 rows.
+    // 2. Whoever may read gets PROJECT's monitor and no other, whatever project the query names
+    //    (#17043): counted, and grouped, the same.
     let owner = project_owner();
-    for query in [
-        json!({ "projectId": PROJECT_B }),
-        json!({ "projectId": { "_type": "NotEqual", "value": PROJECT } }),
-        json!({ "projectId": { "_type": "Includes", "value": [PROJECT_B] } }),
-        json!({ "projectId": { "_type": "IsNull" } }),
+    let select = object(json!({ "name": true }))?;
+    for named in [
+        json!(PROJECT),
+        json!(PROJECT_B),
+        Value::Null,
+        json!({ "_type": "NotEqual", "value": PROJECT }),
+        json!({ "_type": "Includes", "value": [PROJECT_B] }),
+        json!({ "_type": "Includes", "value": [PROJECT, PROJECT_B] }),
+        json!({ "_type": "IsNull" }),
     ] {
+        let query = object(json!({ "projectId": named }))?;
         let found = service
             .find_by(
                 monitor_table,
-                object(query.clone())?,
-                None,
+                query.clone(),
+                Some(&select),
                 None,
                 0,
                 10,
@@ -2277,28 +2283,27 @@ async fn single_tenant_cross_tenant_and_compound_project_filters_live() -> TestR
                 false,
             )
             .await?;
-        assert!(
-            found.rows.is_empty(),
-            "filter {query} must return 0 rows, got {:?}",
-            found.rows
+        assert_eq!(found.rows.len(), 1, "{named}");
+        assert_eq!(found.rows[0].get("name"), Some(&json!("Alpha Monitor")));
+        let counted = service
+            .count_by(monitor_table, query.clone(), None, &owner, false)
+            .await?;
+        assert_eq!(counted.count, 1, "{named}");
+        let grouped = service
+            .count_by_group(
+                monitor_table,
+                query,
+                &["currentMonitorStatusId".to_string()],
+                &owner,
+                false,
+            )
+            .await?;
+        assert_eq!(
+            serde_json::to_value(&grouped)?["groups"],
+            json!([{ "values": { "currentMonitorStatusId": STATUS_A }, "count": 1 }]),
+            "{named}"
         );
     }
-
-    // 3. Authorized caller passing Includes([PROJECT, PROJECT_B]) returns ONLY PROJECT's row.
-    let kept = service
-        .find_by(
-            monitor_table,
-            object(json!({ "projectId": { "_type": "Includes", "value": [PROJECT, PROJECT_B] } }))?,
-            Some(&object(json!({ "name": true }))?),
-            None,
-            0,
-            10,
-            &owner,
-            false,
-        )
-        .await?;
-    assert_eq!(kept.rows.len(), 1);
-    assert_eq!(kept.rows[0].get("name"), Some(&json!("Alpha Monitor")));
 
     Ok(())
 }

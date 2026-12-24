@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `ou-base-api` (#15509).
 
+mod another_project_named_pg;
 mod archivable_usage_pg;
 mod base_api_security_matrix;
 mod markdown_files_pg;
