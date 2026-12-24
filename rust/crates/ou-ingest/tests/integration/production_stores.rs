@@ -6,11 +6,12 @@ use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hmac::{Hmac, Mac};
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::testing::each_server_cache;
 use ou_cache::{LocalCacheBackend, ServerCache};
+use ou_db_pg::{PgService, PgServiceConfig, RecordingRealtimeEmitter, SqlxPgExecutor};
 use ou_ingest::auth::{
     BasicJwtOidcVerifier, CloudStreamConnection, InMemoryTelemetryKeyStore, MemoryIngestBuffer,
     OidcClaims, SheddingController, TelemetryKeyPolicy, TelemetryState,
@@ -18,7 +19,7 @@ use ou_ingest::auth::{
 use ou_ingest::dsym::{encode_apple_symbols, lookup_apple_symbol, DsymStoreBackend, PgDsymStore};
 use ou_ingest::kubernetes_cost::find_or_create_cluster;
 use ou_ingest::secondary;
-use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace};
+use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace, PgSecondaryFeedStore};
 use ou_ingest::source_maps::{
     self, source_map_blob_key, source_map_content_blob_key, SourceMapState,
     DEFAULT_MAX_MAPS_PER_RELEASE,
@@ -1113,117 +1114,211 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
         Some("linux")
     );
 
-    // 6. Android Agent Log Sessions: seed Android Host + Requested HostLogSession ->
-    //    walk Requested -> AwaitingApproval -> Starting -> Collecting -> Ended (#14407)
-    let android_host_id = Uuid::new_v4();
-    let session_id = Uuid::new_v4();
+    Ok(())
+}
+
+/// A device of `project` named `identifier`, with a log session at `status` that somebody asked for.
+async fn device_with_session(
+    pool: &PgPool,
+    project: Uuid,
+    identifier: &str,
+    status: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let (host, session) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query(
         r#"INSERT INTO "Host"
              ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "osType")
-           VALUES ($1, 1, $2, 'pixel-9-pro', 'pixel-9-pro', 'pixel-9-pro', 'android')"#,
+           VALUES ($1, 1, $2, $3, $1::text, $3, 'android')"#,
     )
-    .bind(android_host_id)
-    .bind(project_id)
-    .execute(&pool)
+    .bind(host)
+    .bind(project)
+    .bind(identifier)
+    .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "HostLogSession"
-             ("_id", "version", "projectId", "hostId", "status", "durationMinutes", "minimumLevel", "expiresAt", "note")
-           VALUES ($1, 1, $2, $3, 'Requested', 15, 'debug', $4, 'Investigate crash')"#,
+             ("_id", "version", "projectId", "hostId", "status", "durationMinutes",
+              "minimumLevel", "createdAt", "expiresAt", "note")
+           VALUES ($1, 1, $2, $3, $4, 15, 'debug', '2026-12-24T10:00:00Z',
+                   now() + interval '30 minutes', 'Investigate crash')"#,
     )
-    .bind(session_id)
-    .bind(project_id)
-    .bind(android_host_id)
-    .bind(Utc::now() + ChronoDuration::minutes(30))
+    .bind(session)
+    .bind(project)
+    .bind(host)
+    .bind(status)
+    .execute(pool)
+    .await?;
+    Ok(session)
+}
+
+#[tokio::test]
+async fn a_devices_log_session_moves_on_as_the_device_says() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = insert_project(&pool, false).await?;
+    let secret = "log-session-secret-key";
+    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+    key_store.upsert_key(TelemetryKeyPolicy::server(
+        Uuid::new_v4().to_string(),
+        project.to_string(),
+        secret,
+    ));
+    let pages = Arc::new(RecordingRealtimeEmitter::default());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            realtime_emitter: Some(pages.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
+    let state = TelemetryState::postgres(
+        key_store,
+        Arc::new(MemoryIngestBuffer::new()),
+        pool.clone(),
+        own_cache(),
+        Arc::new(BasicJwtOidcVerifier::new()),
+        Arc::new(SheddingController::new()),
+    )
+    .with_feed_store(Arc::new(
+        PgSecondaryFeedStore::new(pool.clone()).with_database_service(Arc::new(service)),
+    ));
+    let app = secondary::router(state);
+    // What the agent sends every minute (`LogSessionClient.kt`).
+    let exchange = |host: &str, sessions: Value| {
+        let body = json!({
+            "hostName": host,
+            "androidApiLevel": 35,
+            "agentVersion": "18.8.0",
+            "canSendLogs": true,
+            "sessions": sessions,
+        });
+        let app = app.clone();
+        async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/telemetry/android-agent/v1/log-sessions")
+                .header("x-oneuptime-token", secret)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))?;
+            let answer = app.oneshot(request).await?;
+            assert_eq!(answer.status(), StatusCode::OK);
+            response_json(answer).await
+        }
+    };
+    let told = |status: &str, id: Uuid, expires: &Value| {
+        json!({ "sessions": [{
+            "id": id,
+            "status": status,
+            "durationMinutes": 15,
+            "minimumLevel": "debug",
+            "requestedAt": "2026-12-24T10:00:00.000Z",
+            "note": "Investigate crash",
+            "expiresAt": expires,
+        }] })
+    };
+
+    let session = device_with_session(&pool, project, "Küche-Pixel-9", "Requested").await?;
+    let theirs = device_with_session(&pool, project, "pixel-8", "Requested").await?;
+    // A device nobody asked anything of, or that OneUptime never heard from, has no session.
+    assert_eq!(
+        exchange("pixel-7", json!([])).await?,
+        json!({ "sessions": [] })
+    );
+    let answer = exchange("KÜCHE-pixel-9 ", json!([])).await?;
+    let expires = answer["sessions"][0]["expiresAt"].clone();
+    assert_eq!(answer, told("Requested", session, &expires));
+    // No status of OneUptime's, and another device's session: neither is believed.
+    let answer = exchange(
+        "Küche-Pixel-9",
+        json!([{ "id": session, "status": "Active" }, { "id": theirs, "status": "Declined" }]),
+    )
+    .await?;
+    assert_eq!(answer, told("Requested", session, &expires));
+    assert!(pages.events().is_empty());
+
+    let began = Utc::now();
+    let at = |minutes: i64| {
+        (began + ChronoDuration::minutes(minutes)).to_rfc3339_opts(SecondsFormat::Millis, true)
+    };
+    for (status, report) in [
+        ("AwaitingApproval", json!({})),
+        ("Starting", json!({})),
+        (
+            "Collecting",
+            json!({ "startedAt": at(0), "endsAt": at(600) }),
+        ),
+        // An older report that arrives late changes nothing.
+        ("Collecting", json!({ "status": "AwaitingApproval" })),
+    ] {
+        let mut sent = json!({ "id": session, "status": status });
+        for (key, value) in report.as_object().into_iter().flatten() {
+            sent[key] = value.clone();
+        }
+        let answer = exchange("Küche-Pixel-9", json!([sent])).await?;
+        assert_eq!(answer, told(status, session, &expires));
+    }
+    let row = sqlx::query(r#"SELECT * FROM "HostLogSession" WHERE "_id" = $1"#)
+        .bind(session)
+        .fetch_one(&pool)
+        .await?;
+    let moment = |column: &str| row.try_get::<Option<DateTime<Utc>>, _>(column);
+    let written =
+        |minutes: i64| DateTime::from_timestamp_millis(began.timestamp_millis() + minutes * 60_000);
+    assert_eq!(moment("startedAt")?, written(0));
+    // No session runs longer than the longest one can be asked for, whatever its device says.
+    assert_eq!(moment("endsAt")?, written(241));
+    assert_eq!(moment("endedAt")?, None);
+
+    let ended =
+        json!([{ "id": session, "status": "Ended", "statusMessage": "Stopped at the device." }]);
+    assert_eq!(
+        exchange("Küche-Pixel-9", ended).await?,
+        json!({ "sessions": [] })
+    );
+    let row: (String, Option<String>, bool) = sqlx::query_as(
+        r#"SELECT "status", "statusMessage", "endedAt" IS NOT NULL
+           FROM "HostLogSession" WHERE "_id" = $1"#,
+    )
+    .bind(session)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        (row.0.as_str(), row.1.as_deref(), row.2),
+        ("Ended", Some("Stopped at the device."), true)
+    );
+    // The page that shows the device's sessions was told of each step.
+    let events: Vec<(String, String, String)> = pages
+        .events()
+        .into_iter()
+        .map(|event| (event.table_name, event.event_type, event.record_id))
+        .collect();
+    let step = (
+        "HostLogSession".to_string(),
+        "update".to_string(),
+        session.to_string(),
+    );
+    assert_eq!(events, vec![step; 4]);
+
+    // One cancelled in OneUptime is told for an hour, so that the device stops, and stays
+    // cancelled whatever the device says of it.
+    sqlx::query(
+        r#"UPDATE "HostLogSession" SET "status" = 'Cancelled', "endedAt" = now() WHERE "_id" = $1"#,
+    )
+    .bind(theirs)
     .execute(&pool)
     .await?;
-
-    // Invalid legacy 'Active' must be ignored (session stays Requested)
-    let bad_req = json!({
-        "hostName": "pixel-9-pro",
-        "reports": [{ "id": session_id.to_string(), "status": "Active" }]
-    });
-    let r_bad = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/android-agent/v1/log-sessions")
-                .header("x-oneuptime-token", secret)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(bad_req.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_bad.status(), StatusCode::OK);
-    let bad_json = response_json(r_bad).await?;
-    assert_eq!(bad_json["sessions"][0]["status"], "Requested");
-
-    // Walk canonical Node/Android transitions: AwaitingApproval -> Starting -> Collecting
-    for next_status in ["AwaitingApproval", "Starting", "Collecting"] {
-        let req_body = json!({
-            "hostName": "pixel-9-pro",
-            "reports": [{ "id": session_id.to_string(), "status": next_status }]
-        });
-        let r = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/telemetry/android-agent/v1/log-sessions")
-                    .header("x-oneuptime-token", secret)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(req_body.to_string()))?,
-            )
-            .await?;
-        assert_eq!(r.status(), StatusCode::OK);
-        let j = response_json(r).await?;
-        assert_eq!(j["hostName"], "pixel-9-pro");
-        let sessions = j["sessions"].as_array().ok_or("missing sessions array")?;
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0]["id"], session_id.to_string());
-        assert_eq!(sessions[0]["status"], next_status);
-        assert_eq!(sessions[0]["durationMinutes"], 15);
-        assert_eq!(sessions[0]["minimumLevel"], "debug");
-        assert_eq!(sessions[0]["note"], "Investigate crash");
-        if next_status == "Collecting" {
-            assert!(sessions[0].get("startedAt").is_some());
-            assert!(sessions[0].get("endsAt").is_some());
-        }
-    }
-
-    let db_status: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "HostLogSession" WHERE "_id" = $1"#)
-            .bind(session_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(db_status, "Collecting");
-
-    // Finish the session cleanly with Ended
-    let end_req = json!({
-        "hostName": "pixel-9-pro",
-        "reports": [{ "id": session_id.to_string(), "status": "Ended", "statusMessage": "Collected 15m" }]
-    });
-    let r_end = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/android-agent/v1/log-sessions")
-                .header("x-oneuptime-token", secret)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(end_req.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_end.status(), StatusCode::OK);
-    let end_json = response_json(r_end).await?;
-    assert_eq!(end_json["sessions"].as_array().map(Vec::len), Some(0));
-
-    let final_status: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "HostLogSession" WHERE "_id" = $1"#)
-            .bind(session_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(final_status, "Ended");
-
+    let answer = exchange("pixel-8", json!([{ "id": theirs, "status": "Collecting" }])).await?;
+    let expires = answer["sessions"][0]["expiresAt"].clone();
+    assert_eq!(answer, told("Cancelled", theirs, &expires));
+    sqlx::query(
+        r#"UPDATE "HostLogSession" SET "endedAt" = now() - interval '61 minutes' WHERE "_id" = $1"#,
+    )
+    .bind(theirs)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        exchange("pixel-8", json!([])).await?,
+        json!({ "sessions": [] })
+    );
     Ok(())
 }
 
@@ -1263,7 +1358,10 @@ async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rul
         Arc::new(BasicJwtOidcVerifier::new()),
         Arc::new(SheddingController::new()),
     )
-    .with_data_pipeline_first_seen(Arc::clone(&recorder) as Arc<dyn DataPipelineFirstSeen>);
+    .with_feed_store(Arc::new(
+        PgSecondaryFeedStore::new(pool.clone())
+            .with_data_pipeline_first_seen(Arc::clone(&recorder) as Arc<dyn DataPipelineFirstSeen>),
+    ));
     let app = secondary::router(state);
     let event = |state: &str| {
         json!([{
