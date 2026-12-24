@@ -1,0 +1,67 @@
+//! A job that is queued with a record, in the transaction that writes it: once the record is
+//! there, so is its job, whatever happens to the server next.
+
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
+use serde_json::Value;
+use sqlx::{PgConnection, PgPool};
+use std::time::Duration;
+
+/// The job a create queues with its record ([`crate::hooks::OnCreate::job`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobWithRecord {
+    /// The queue it waits in.
+    pub queue: &'static str,
+    /// What names it in its queue: while one of that name waits or runs, no second is queued.
+    pub idempotency_key: String,
+    /// What the job is told.
+    pub payload: Value,
+    /// How long it waits before it runs by itself.
+    pub held_for: Duration,
+}
+
+impl JobWithRecord {
+    /// Queues the job on `conn`, in the transaction that one is in. A database without the
+    /// queue's table, which only a unit test has, is left as it is.
+    pub async fn queue_on(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        let has_queue: bool = sqlx::query_scalar(r#"SELECT to_regclass('ou_jobs') IS NOT NULL"#)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !has_queue {
+            tracing::warn!(
+                queue = self.queue,
+                "there is no table of jobs, so a new record has none"
+            );
+            return Ok(());
+        }
+        let queued = sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4))
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(self.queue)
+        .bind(&self.payload)
+        .bind(&self.idempotency_key)
+        .bind(self.held_for.as_secs_f64())
+        .execute(conn)
+        .await;
+        count_enqueue(
+            self.queue,
+            Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
+        );
+        queued.map(|_| ())
+    }
+
+    /// Lets the job run now, if it still waits.
+    pub async fn let_go(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "ou_jobs"
+               SET "available_at" = LEAST("available_at", NOW()), "updated_at" = NOW()
+               WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'queued'"#,
+        )
+        .bind(self.queue)
+        .bind(&self.idempotency_key)
+        .execute(pool)
+        .await
+        .map(|_| ())
+    }
+}

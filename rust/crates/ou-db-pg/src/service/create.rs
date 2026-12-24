@@ -144,6 +144,7 @@ impl PgService {
                     return Err(error);
                 }
             }
+            boxed(|| hooks.after_create_owners(ctx, &mut on_create, &announced)).await;
         }
         boxed(|| {
             self.emit_workflow_with_meta(
@@ -167,6 +168,65 @@ impl PgService {
         })
         .await;
         Ok(Some(announced))
+    }
+
+    /// Goes on with a create whose server stopped once its record was written: its creator is made
+    /// its owner, and the table's `on_create_success` hooks run with `create_by`, as that server
+    /// would have run them, on the record as it is now, and leave out what is done already
+    /// ([`OnCreate::resumed`], given `handed_on`); then open pages hear of it. The audit log and
+    /// the workflows that start on a create are not told, as Node's follow-up job told neither.
+    /// `Ok(None)` when the record is gone.
+    pub async fn go_on_with_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        record_id: Uuid,
+        create_by: CreateBy,
+        handed_on: Value,
+    ) -> Result<Option<PgRow>, DbError> {
+        let mut read_as = InteractionProps::root();
+        read_as.ignore_hooks = true;
+        let Some(persisted) =
+            boxed(|| self.find_one_by_id(table, record_id, None, &read_as)).await?
+        else {
+            return Ok(None);
+        };
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let props = create_by.props.clone();
+        let mut on_create = OnCreate::new(create_by);
+        on_create.resumed = Some(handed_on);
+        let record_id_text = record_id.to_string();
+        let tenant_id = Self::event_tenant_id(table, &persisted, &props);
+        let creating_guard = CreateInProgressGuard::start(table.table_name, &record_id_text);
+        let is_owned_by_creator_first = is_owned_by_creator_first(table, &props);
+        let mut created = persisted;
+        if is_owned_by_creator_first {
+            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props)).await;
+        }
+        if let Some(hooks) = self.hooks_for(table.table_name) {
+            created = hooks
+                .on_create_success(ctx, &mut on_create, created)
+                .await?;
+        }
+        if !is_owned_by_creator_first {
+            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props)).await;
+        }
+        if let Some(hooks) = self.hooks_for(table.table_name) {
+            boxed(|| hooks.after_create_owners(ctx, &mut on_create, &created)).await;
+        }
+        drop(creating_guard);
+        boxed(|| {
+            self.emit_realtime(
+                table,
+                DatabaseRequestType::Create,
+                &record_id_text,
+                tenant_id,
+            )
+        })
+        .await;
+        Ok(Some(created))
     }
 
     async fn create_pipeline(
@@ -386,6 +446,7 @@ impl PgService {
                 compiled,
                 row: stored_row,
                 m2m_writes,
+                job: on_create.job.take(),
             })
             .await;
         let persisted = match (inserted, hooks) {

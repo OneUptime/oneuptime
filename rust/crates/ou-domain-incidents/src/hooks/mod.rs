@@ -44,9 +44,9 @@ pub use episode_roles::{
 };
 pub use external_calendars::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
 pub(crate) use feeds::{
-    actor_root_props, enqueue_episode_members_added_post, raise_episode_severity_via_service,
-    sync_episode_after_member_change, sync_episode_count_and_templates, write_feed_entry,
-    FeedEntryWrite, FeedRecordKind,
+    actor_root_props, enqueue_episode_members_added_post, episode_members_added_post,
+    raise_episode_severity_via_service, sync_episode_after_member_change,
+    sync_episode_count_and_templates, write_feed_entry, FeedEntryWrite, FeedRecordKind,
 };
 pub use incident_roles::{
     ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_ROLE_MESSAGE,
@@ -94,10 +94,12 @@ use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
-use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
-use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessagingRelay, WorkspaceRecord};
+use ou_db_pg::{
+    DbError, HookContext, HookRegistryError, InteractionProps, OnCreate, PgHookRegistry, PgRow,
+};
 use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::{js, DashboardUrl};
+use ou_model_hooks::{js, record_follow_up, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -560,6 +562,20 @@ fn columns(columns: &[&str]) -> Map<String, Value> {
         .iter()
         .map(|column| ((*column).to_string(), json!(true)))
         .collect()
+}
+
+/// Queues a new record's follow-up job with it, in one write. Should this server stop, the job goes
+/// on with the create from what `handed_on` and the create itself hold.
+fn queue_follow_up_with_record(
+    on_create: &mut OnCreate,
+    kind: WorkspaceEventType,
+    handed_on: Value,
+) {
+    let create_by = &on_create.create_by;
+    let project_id =
+        project_of(&create_by.data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
+    let record = WorkspaceRecord::new(project_id, kind, id_of(&create_by.data, "_id"));
+    on_create.job = record_follow_up::job_of_create(&record, create_by, handed_on);
 }
 
 /// The id `row` holds under `column`, "" for none.

@@ -25,7 +25,7 @@ use timelines::*;
 use super::episode_roles;
 use super::feeds::{
     self, actor_root_props, most_severe_severity_of_records, sync_episode_count_and_templates,
-    FeedRecordKind,
+    update_record_episode_pointer_via_service, FeedRecordKind,
 };
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
@@ -37,10 +37,10 @@ use super::state_on_update::{
 };
 use super::{
     columns, find_rows, id_of, in_the_background, invalidate_maintenance_suppression_projects,
-    is_project_member, is_set, is_uuid, millis_text, moment_of, now_text, object, project_of, read,
-    refuse, request_network_site_rollups_for_event, table, FormFollowUpStateChangeRelay,
-    IncidentAnalyticsMilestone, IncidentsHookDeps, MeasuredRecordKind, MeasurementAndAnalyticsSink,
-    PostmortemExternalNoteChangeCallback,
+    is_project_member, is_set, is_uuid, millis_text, moment_of, now_text, object, project_of,
+    queue_follow_up_with_record, read, refuse, request_network_site_rollups_for_event, table,
+    FormFollowUpStateChangeRelay, IncidentAnalyticsMilestone, IncidentsHookDeps,
+    MeasuredRecordKind, MeasurementAndAnalyticsSink, PostmortemExternalNoteChangeCallback,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
@@ -74,6 +74,7 @@ use crate::state_timeline::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_ai::ai_rules::RuleEntity;
+use ou_ai::{AiPipelineStore, PgAiPipelinesStore};
 use ou_cache::CacheBackend;
 use ou_db_pg::creator_owner::is_creator_made_owner;
 use ou_db_pg::record_privacy::{PrivateRecordKind, ALERT as PRIV_ALERT, INCIDENT as PRIV_INCIDENT};
@@ -91,14 +92,16 @@ use ou_delivery_ledger::timing as on_call_timing;
 use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::edit_entries::select_to_tell;
 use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
+use ou_model_hooks::js;
 use ou_model_hooks::openstack_scoped_rules::{self, ScopedRecord, ScopedRulesMatch};
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::record_follow_up::{self, StepsDone};
 use ou_model_hooks::service_references::check_create_for_table;
 use ou_model_hooks::state_changes::StateChange;
-use ou_model_hooks::{js, record_follow_up};
 use ou_runtime::app_metrics::notification::{self, TriggerType};
 use ou_workers::executors::monitor_status_follow_up::STATUS_DECIDED_BY_CHECK_OF;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -904,7 +907,8 @@ pub(super) async fn opening_monitor_type(
 pub(super) const MAX_ALERTS_PER_INCIDENT_LINK_ACTION: usize = 50;
 
 /// Validated alert-linking instructions carried from `Incident.on_before_create` to `on_create_success`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct CarriedIncidentAlerts {
     alert_ids_to_link: Vec<String>,
     acknowledged_alert_state_id: Option<String>,

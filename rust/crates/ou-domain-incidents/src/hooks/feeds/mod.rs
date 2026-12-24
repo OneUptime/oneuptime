@@ -19,8 +19,9 @@ use super::records::{add_owners, run_feed};
 use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::{
     columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle,
-    moved_together, object, project_of, refuse, request_network_site_rollups, IncidentsHookDeps,
-    MeasuredRecordKind, MeasurementAndAnalyticsSink,
+    moved_together, object, project_of, queue_follow_up_with_record, refuse,
+    request_network_site_rollups, IncidentsHookDeps, MeasuredRecordKind,
+    MeasurementAndAnalyticsSink,
 };
 use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
 use crate::monitor_pause::{give_monitors_back, LetGo};
@@ -35,6 +36,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_db_pg::creator_owner::names_creator_of_new_record;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord, WorkspaceUpdateKind,
@@ -47,6 +49,7 @@ use ou_db_pg::{
 use ou_markdown::MarkdownArg;
 use ou_model_hooks::alert_episode_feed::ALERT_EPISODE_FEED;
 use ou_model_hooks::alert_feed::ALERT_FEED;
+use ou_model_hooks::card_facts;
 use ou_model_hooks::entry_words::owner_changed;
 use ou_model_hooks::feed::{
     create_feed_item, team_name, text_markdown, user_markdown, FeedItem, FeedTable, BLUE_500,
@@ -58,9 +61,8 @@ use ou_model_hooks::note_entries::{NoteKind, NoteTable, NOTE_TABLES};
 use ou_model_hooks::owner_feeds::OwnerKind;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_model_hooks::record_follow_up::{self, StepsDone};
 use ou_model_hooks::state_changes::{in_background, StateChange};
-use ou_model_hooks::{card_facts, record_follow_up};
-use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_workers::consumers::record_created_follow_up::{
     EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
@@ -69,6 +71,7 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing::{error, warn};
 use uuid::Uuid;
 
@@ -79,6 +82,7 @@ use episode_members::EpisodeMemberFeedHooks;
 pub(crate) use episode_members::{
     actor_root_props, most_severe_severity_of_records, raise_episode_severity_via_service,
     sync_episode_after_member_change, sync_episode_count_and_templates,
+    update_record_episode_pointer_via_service,
 };
 use scheduled_maintenance::ScheduledMaintenanceLifecycleHooks;
 /// Registers internal note, owner, episode-member, and scheduled maintenance feed & delete hooks.
@@ -146,31 +150,27 @@ pub(super) fn register(
 // Deferred Follow-Up Job Enqueues (`ou_jobs` -> `QueueName::RecordCreatedFollowUp`)
 // ============================================================================
 
-async fn enqueue_follow_up_job(pool: &PgPool, job_name: &str, data: Value, idempotency_key: &str) {
-    let payload = json!({
-        "jobName": job_name,
-        "data": data,
-    });
-    let queued = sqlx::query(
-        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
-           VALUES ($1, $2, 'queued', $3, NOW())
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(QueueName::RecordCreatedFollowUp.as_str())
-    .bind(payload)
-    .bind(idempotency_key)
-    .execute(pool)
-    .await;
-    count_enqueue(
-        QueueName::RecordCreatedFollowUp.as_str(),
-        Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
-    );
+/// A job of the follow-up queue that runs as soon as a worker is free.
+fn follow_up_job(job_name: &str, data: Value, idempotency_key: String) -> JobWithRecord {
+    JobWithRecord {
+        queue: QueueName::RecordCreatedFollowUp.as_str(),
+        idempotency_key,
+        payload: json!({
+            "jobName": job_name,
+            "data": data,
+        }),
+        held_for: Duration::ZERO,
+    }
+}
+
+async fn enqueue_follow_up_job(pool: &PgPool, job: JobWithRecord) {
+    let queued = match pool.acquire().await {
+        Ok(mut conn) => job.queue_on(&mut conn).await,
+        Err(err) => Err(err),
+    };
     if let Err(err) = queued {
-        // Unit test DBs built solely from `baseline/schema.sql` may not have `ou_jobs`;
-        // log loudly so production issues are always visible without aborting the record write.
         warn!(
-            job_name,
-            idempotency_key,
+            idempotency_key = %job.idempotency_key,
             error = %err,
             "Failed to enqueue follow-up job onto RecordCreatedFollowUp queue"
         );
@@ -213,7 +213,8 @@ pub(crate) async fn tell_state_changed(
                 "projectId": record.project_id,
                 "post": post.to_json(),
             });
-            enqueue_follow_up_job(pool, RECORD_STATE_CHANGE_FOLLOW_UP_JOB, job, &key).await;
+            let job = follow_up_job(RECORD_STATE_CHANGE_FOLLOW_UP_JOB, job, key);
+            enqueue_follow_up_job(pool, job).await;
         }
         _ => {
             feeds
@@ -224,8 +225,8 @@ pub(crate) async fn tell_state_changed(
     posted_as
 }
 
-/// Has the follow-up queue tell of the records `added_by` added to an episode at once: its feed and
-/// channels, and each record's own feed (`EpisodeMembersAddedPost`).
+/// Has the follow-up queue tell of the records `added_by` added to an episode at once
+/// ([`episode_members_added_post`]).
 pub(crate) async fn enqueue_episode_members_added_post(
     pool: Option<&PgPool>,
     project_id: &str,
@@ -237,13 +238,20 @@ pub(crate) async fn enqueue_episode_members_added_post(
     let (Some(pool), false) = (pool, record_ids.is_empty()) else {
         return;
     };
-    let key = format!(
-        "episode-members-added-post:{member_type}:{}:{}",
-        episode_id.to_ascii_lowercase(),
-        Uuid::new_v4()
-    );
-    enqueue_follow_up_job(
-        pool,
+    let job = episode_members_added_post(project_id, member_type, episode_id, record_ids, added_by);
+    enqueue_follow_up_job(pool, job).await;
+}
+
+/// The job that tells of the records `added_by` added to an episode at once: in its feed and
+/// channels, and in each record's own feed (`EpisodeMembersAddedPost`).
+pub(crate) fn episode_members_added_post(
+    project_id: &str,
+    member_type: &str,
+    episode_id: &str,
+    record_ids: &[String],
+    added_by: Option<&str>,
+) -> JobWithRecord {
+    follow_up_job(
         EPISODE_MEMBERS_ADDED_POST_JOB,
         json!({
             "projectId": project_id,
@@ -252,9 +260,12 @@ pub(crate) async fn enqueue_episode_members_added_post(
             "recordIds": record_ids,
             "addedByUserId": added_by,
         }),
-        &key,
+        format!(
+            "episode-members-added-post:{member_type}:{}:{}",
+            episode_id.to_ascii_lowercase(),
+            Uuid::new_v4()
+        ),
     )
-    .await;
 }
 
 // ============================================================================

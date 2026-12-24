@@ -1,6 +1,7 @@
 //! Alert-to-incident rule engine (`AlertIncidentRuleEngineService`).
 
 use super::*;
+use ou_db_pg::workspace_messaging::RECORD_FOLLOW_UP_QUEUE;
 use sqlx::postgres::PgRow;
 
 // ============================================================================
@@ -123,14 +124,16 @@ pub async fn evaluate_alert_incident_rules(
     let alert_lock = LockName::new("AlertIncidentRuleAlert", alert_id.to_string());
     let locks = RuleLocks::take(group.into_iter().chain([alert_lock])).await;
 
-    // Re-check link status under lock.
-    if is_alert_linked_to_incident(
-        pool,
-        project_id,
-        alert_id,
-        "AlertIncidentRule.recheck_linked",
-    )
-    .await?
+    // Re-check link status under lock: first whether a link is still to come, which is there once
+    // it no longer is.
+    if is_incident_to_be_linked(pool, alert_id).await?
+        || is_alert_linked_to_incident(
+            pool,
+            project_id,
+            alert_id,
+            "AlertIncidentRule.recheck_linked",
+        )
+        .await?
     {
         clear_next_incident_rule_check(pool, alert_id).await?;
         locks.release().await;
@@ -196,6 +199,32 @@ async fn is_alert_linked_to_incident(
     .fetch_one(pool)
     .await
     .map_err(|e| pg_failed(label, e))
+}
+
+/// Whether an incident is declared from the alert whose create has not linked it yet: the server
+/// that declared it stopped there, and the incident's follow-up job goes on with it.
+async fn is_incident_to_be_linked(pool: &PgPool, alert_id: Uuid) -> Result<bool, DomainError> {
+    let failed = |e| pg_failed("AlertIncidentRule.incident_to_be_linked", e);
+    // A database without the jobs' table, which only a unit test has, has no job.
+    let has_jobs: bool = sqlx::query_scalar(r#"SELECT to_regclass('ou_jobs') IS NOT NULL"#)
+        .fetch_one(pool)
+        .await
+        .map_err(failed)?;
+    if !has_jobs {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "ou_jobs"
+               WHERE "queue" = $1 AND "status" IN ('queued', 'running')
+                 AND "payload" #> '{data,create,handedOn,alertIdsToLink}' @> to_jsonb($2::text)
+           )"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(alert_id.to_string())
+    .fetch_one(pool)
+    .await
+    .map_err(failed)
 }
 
 /// Returns `Ok(None)` when the alert does not exist, `Ok(Some(None))` when already resolved,

@@ -19,6 +19,13 @@ pub(super) struct ScheduledMaintenanceLifecycleHooks {
     pub(super) analytics: Arc<dyn MeasurementAndAnalyticsSink>,
 }
 
+/// The event as its channels know it, in the project it names or the caller is in.
+fn maintenance_event(event: &PgRow, props: &InteractionProps) -> WorkspaceRecord {
+    let project_id = project_of(event, props.tenant_id.as_deref()).unwrap_or_default();
+    let kind = WorkspaceEventType::ScheduledMaintenance;
+    WorkspaceRecord::new(project_id, kind, id_of(event, "_id"))
+}
+
 #[derive(Debug)]
 struct DeletedMaintenanceEvents {
     events: Vec<(String, String, Vec<String>, Vec<Uuid>)>,
@@ -62,15 +69,30 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    /// The event's follow-up job goes with it, in one write, and goes on with the create should
+    /// this server stop.
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        queue_follow_up_with_record(
+            on_create,
+            WorkspaceEventType::ScheduledMaintenance,
+            Value::Null,
+        );
+        Ok(())
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let project_id = project_of(&created, on_create.create_by.props.tenant_id.as_deref())
-            .unwrap_or_default();
-        let event_id = id_of(&created, "_id");
+        let record = maintenance_event(&created, &on_create.create_by.props);
+        let (project_id, event_id) = (record.project_id.clone(), record.id.clone());
+        let is_resumed = on_create.resumed.is_some();
 
         if !project_id.is_empty() {
             invalidate_maintenance_suppression_projects(
@@ -81,13 +103,20 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         }
 
         if !project_id.is_empty() && !event_id.is_empty() {
-            let record = WorkspaceRecord::new(
-                project_id.as_str(),
-                WorkspaceEventType::ScheduledMaintenance,
-                event_id.as_str(),
-            );
             // What the create says about the event waits for its Created message in its channels.
-            record_follow_up::hold(self.postgres.as_ref(), &record).await;
+            let kept = record_follow_up::keep(self.postgres.as_ref(), &record);
+            if is_resumed {
+                let by = InteractionProps::root();
+                let first_state = self.feeds.go_on_with_first_state(ctx.service, &record, by);
+                if let Err(err) = first_state.await {
+                    error!(
+                        event_id,
+                        project_id,
+                        error = %err,
+                        "Going on with the first state failed in ScheduledMaintenance.onCreateSuccess"
+                    );
+                }
+            }
             let misc = &on_create.create_by.misc_data_props;
             let notifies =
                 on_create.create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
@@ -159,12 +188,27 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 }
             }
 
-            self.feeds
-                .write_created(ctx.service, &record, &on_create.create_by.props)
-                .await;
-            record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
+            if !is_resumed || !self.feeds.has_created_entry(ctx.service, &record).await? {
+                self.feeds
+                    .write_created(ctx.service, &record, &on_create.create_by.props)
+                    .await;
+            }
+            on_create.carry_forward = CarryForward::new(StepsDone {
+                kept,
+                is_quiet: false,
+            });
         }
         Ok(created)
+    }
+
+    async fn after_create_owners(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: &PgRow,
+    ) {
+        let record = maintenance_event(created, &on_create.create_by.props);
+        record_follow_up::let_go_when_done(self.postgres.as_ref(), &record, on_create).await;
     }
 
     async fn on_before_update(

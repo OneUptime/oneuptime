@@ -20,6 +20,7 @@ pub mod grant_ceiling;
 pub mod heap_future;
 pub mod hooks;
 pub mod instance_change_events;
+pub mod job_with_record;
 mod kept_columns;
 pub mod labelled_references;
 pub mod list_order;

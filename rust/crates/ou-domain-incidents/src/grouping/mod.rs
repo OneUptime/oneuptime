@@ -2,8 +2,9 @@
 //! single-episode membership enforcement `RecordInAnotherEpisode`, waiting buffer,
 //! reopen window, inactivity auto-resolution, and flapping detection).
 
-use crate::hooks::enqueue_episode_members_added_post;
+use crate::hooks::episode_members_added_post;
 use crate::record_locks::RecordLocks;
+use crate::record_on_call::is_paged_by_episode;
 use crate::rules::{
     episode_grouping_lock, episode_membership_lock, load_rule_subject, load_state_definitions,
     matches_rule, record_grouping_lock, LegacyRuleFilter, RuleLocks, RuleRecordKind,
@@ -16,12 +17,14 @@ use crate::state_timeline::{
     NumberPrefixUtil, StateTimelineEngine, StateTransitionRequest, StateTransitionSideEffects,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, CreateBy, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::alert_episode_feed::AlertEpisodeFeedEventType;
 use ou_model_hooks::feed::YELLOW_500;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_model_hooks::record_follow_up;
 use parking_lot::Mutex as SyncMutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};

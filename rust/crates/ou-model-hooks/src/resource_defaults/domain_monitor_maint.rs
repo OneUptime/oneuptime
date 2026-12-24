@@ -1305,9 +1305,23 @@ impl ModelHooks for ScheduledMaintenanceHooks {
         else {
             return Ok(created);
         };
+        if on_create.resumed.is_some() {
+            let of_event =
+                Map::from_iter([("scheduledMaintenanceId".to_string(), json!(sm_id.clone()))]);
+            let states = ctx
+                .service
+                .count_by(timeline_table, of_event, Some(1), &root_props(), false)
+                .await?;
+            if states.count > 0 {
+                return Ok(created);
+            }
+        }
 
-        let notify =
-            !js::is_falsy(created.get("shouldStatusPageSubscribersBeNotifiedOnEventCreated"));
+        // The switch as the created event holds it: its column's default when the create did not
+        // write it, as Node reads the row the database returns.
+        let notify = created
+            .get("shouldStatusPageSubscribersBeNotifiedOnEventCreated")
+            .is_none_or(|switch| !js::is_falsy(Some(switch)));
         let status = if notify { "Success" } else { "Pending" };
 
         let mut timeline_data = PgRow::new();

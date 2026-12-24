@@ -29,14 +29,14 @@ use std::future::Future;
 use std::sync::Arc;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// What a server worker's thread has: a create runs hooks that create more inside them.
-const DEEP_HOOKS_STACK_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const DEEP_HOOKS_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 const RULE_NAME: &str = "Checkout *storm*";
 
-fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+pub(super) fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
 where
     F: Future<Output = TestResult> + 'static,
 {
@@ -257,7 +257,7 @@ impl Grouped {
 }
 
 /// The worker that takes the follow-up jobs of `pool`, as the server runs it.
-async fn worker(
+pub(super) async fn worker(
     pool: &PgPool,
     service: &Arc<PgService>,
     queue: Arc<PgQueueBackend>,
