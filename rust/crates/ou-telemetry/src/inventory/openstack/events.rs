@@ -10,6 +10,10 @@
 //!
 //! Best effort, as every inventory write on the log path is: the logs are already stored,
 //! and nothing here ever fails the batch. A batch sent again writes its feed lines once.
+//!
+//! What OneUptime AI changed on a cloud is recorded the same way ([`fixes`]).
+
+pub(crate) mod fixes;
 
 use super::kind;
 use super::notifications::{

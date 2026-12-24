@@ -4735,6 +4735,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-database-agent",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
@@ -4746,6 +4747,7 @@ dependencies = [
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
+ "ou-telemetry",
  "ou-testkit",
  "ou-workers",
  "parking_lot",
@@ -5014,6 +5016,7 @@ dependencies = [
  "ou-message-queues",
  "ou-model-hooks",
  "ou-network-events",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-security",
  "ou-testkit",
@@ -5034,6 +5037,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 

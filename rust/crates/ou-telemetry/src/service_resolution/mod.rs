@@ -20,6 +20,7 @@
 
 use crate::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
 use crate::auto_create_budget::AutoCreateBudget;
+use crate::change_detection::ChangeDetector;
 use crate::correlation::{entity_key, EntityType};
 use crate::database_servers::{
     Claim, CollectorReport, DatabaseServerRow, DatabaseServerWrites, DiscoverySource,
@@ -54,6 +55,7 @@ use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -178,7 +180,6 @@ const FIND_BY_TELEMETRY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDa
 const FIND_BY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND "telemetryServiceName" IS NULL AND LOWER(name) = $2 ORDER BY "createdAt" ASC LIMIT 1"#;
 const CREATE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $2, $2, $4, 1, 'System') RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
 
-const TOUCH_SERVICE_LAST_SEEN_SQL: &str = r#"UPDATE "Service" SET "lastSeenAt" = CURRENT_TIMESTAMP WHERE _id = $1::uuid AND "deletedAt" IS NULL"#;
 const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#;
 const CREATE_LABEL_SQL: &str = r#"INSERT INTO "Label" ("projectId", name, slug, color, version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 1, 'System') RETURNING _id::text"#;
 
@@ -748,12 +749,14 @@ pub trait TelemetryServiceStore: Send + Sync {
         Ok(None)
     }
 
-    /// Best-effort fenced maintenance for a resolved `Service` row: updates `lastSeenAt`
-    /// and promotes `oneuptime.label.*` attributes into project `Label` / `ServiceLabel` rows.
+    /// Best-effort fenced maintenance for a resolved `Service` row: updates `lastSeenAt` and
+    /// the columns its resource fills (`facts`; one it does not say keeps its value), and
+    /// promotes `oneuptime.label.*` attributes into project `Label` / `ServiceLabel` rows.
     async fn touch_service_maintenance(
         &self,
         _project_id: &str,
         _service_id: &str,
+        _facts: &[(&'static str, String)],
         _labels: &[String],
     ) {
     }
@@ -850,5 +853,6 @@ mod pg_store;
 mod resolver;
 
 pub use pg_store::PgTelemetryServiceStore;
+pub(crate) use resolver::truncate_utf16;
 use resolver::*;
 pub use resolver::{rum_client_kind_of_resource, TelemetryServiceResolver};

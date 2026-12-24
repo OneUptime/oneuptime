@@ -4423,6 +4423,7 @@ dependencies = [
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
+ "ou-telemetry",
  "ou-workers",
  "parking_lot",
  "rand 0.8.8",
@@ -4631,6 +4632,7 @@ dependencies = [
  "ou-message-queues",
  "ou-model-hooks",
  "ou-network-events",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-security",
  "ou-tz",
@@ -4646,6 +4648,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

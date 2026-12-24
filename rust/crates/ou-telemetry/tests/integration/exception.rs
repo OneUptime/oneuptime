@@ -305,14 +305,14 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
         events: vec![
             json!({
                 "name": "fault",
-                "time": "2026-01-01 00:00:00.100000000",
-                "timeUnixNano": 110,
+                "time": "2026-01-01T00:00:00.100Z",
+                "timeUnixNano": "110",
                 "attributes": { "exception.type": "Ignored" }
             }),
             json!({
                 "name": "exception",
-                "time": "2026-01-01 00:00:00.200000000",
-                "timeUnixNano": 120,
+                "time": "2026-01-01T00:00:00.200Z",
+                "timeUnixNano": "120",
                 "attributes": {
                     "exception.type": "DatabaseError",
                     "exception.message": "Connection refused",

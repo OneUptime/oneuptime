@@ -5,8 +5,9 @@
 //! A type with no built-in pattern type of its own - a Polish PESEL, a Brazilian CPF, an ITIN in
 //! its groups - gets a Custom Regex rule made of its detectors that need no context. Data
 //! Security's coverage counts such a rule for a finding of the type only when its pattern is
-//! exactly that one ([`super::telemetry_scrub_coverage`]), so it is worked out here, once, the
-//! way Node works it out: the rules Node's "Scrub it" saved keep counting.
+//! exactly that one, and ingest reads a number with it as those detectors do
+//! ([`detectors_of_scrub_pattern`]), so it is worked out here, once, the way Node works it out:
+//! the rules Node's "Scrub it" saved keep counting.
 //!
 //! None can be made for a type found by field names alone (a person's name), or only by the
 //! words around it - nine digits are a routing number only beside "routing" - which a scrub rule
@@ -52,6 +53,19 @@ static SCRUB_PATTERNS: LazyLock<HashMap<&'static str, ScrubPatternOfDataType>> =
             .iter()
             .map(|info| (info.id, make_scrub_pattern(info.id)))
             .collect()
+    });
+
+/// Each of those patterns, and the types it is made for: more than one where two types' are the
+/// same.
+static TYPES_OF_SCRUB_PATTERNS: LazyLock<HashMap<&'static str, Vec<&'static str>>> =
+    LazyLock::new(|| {
+        let mut types: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
+        for (data_type_id, made) in SCRUB_PATTERNS.iter() {
+            if let Some(pattern) = &made.pattern {
+                types.entry(pattern).or_default().push(data_type_id);
+            }
+        }
+        types
     });
 
 /// `isDigits`: one to six ASCII digits.
@@ -249,6 +263,18 @@ pub fn scrub_pattern_of_data_type(data_type_id: &str) -> ScrubPatternOfDataType 
         .get(data_type_id)
         .cloned()
         .unwrap_or_default()
+}
+
+/// The detectors that need no context of each type "Scrub it" makes `pattern` for
+/// (`dataTypesOfScrubPattern`, #11565): they check what they find, which the pattern cannot. None
+/// for a pattern a person wrote.
+pub(crate) fn detectors_of_scrub_pattern(pattern: &str) -> Vec<&'static DataTypeDetector> {
+    TYPES_OF_SCRUB_PATTERNS
+        .get(pattern)
+        .into_iter()
+        .flatten()
+        .flat_map(|data_type_id| context_free_detectors_of(data_type_id))
+        .collect()
 }
 
 /// `buildScrubPatternForDataType`: the custom pattern "Scrub it" makes for a built-in data type,

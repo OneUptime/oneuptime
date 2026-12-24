@@ -28,6 +28,7 @@ use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
 use ou_security::RateLimitStore;
+use ou_telemetry::OwnChanges;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row as _};
@@ -415,6 +416,7 @@ pub struct PgRunbookStore {
     pool: PgPool,
     encryption_secret: Option<String>,
     previous_encryption_secret: Option<String>,
+    own_changes: Option<OwnChanges>,
 }
 
 /// Encryption secrets are never printed in `{:?}` output (#13915).
@@ -455,7 +457,20 @@ impl PgRunbookStore {
             pool,
             encryption_secret,
             previous_encryption_secret,
+            own_changes: None,
         }
+    }
+
+    /// Has every run, and every command of OneUptime AI, that ends through this store recorded
+    /// as a change by `changes`.
+    pub fn with_own_changes(mut self, changes: OwnChanges) -> Self {
+        self.own_changes = Some(changes);
+        self
+    }
+
+    /// Whether what ends through this store is recorded as a change.
+    pub fn records_own_changes(&self) -> bool {
+        self.own_changes.is_some()
     }
 
     /// Sets the `ENCRYPTION_SECRET` used to encrypt/decrypt `"RunbookVariable"."secretValue"`.
@@ -848,6 +863,13 @@ impl PgRunbookStore {
         .bind(read_at)
         .fetch_optional(&self.pool)
         .await?;
+        // A run that has no start ran no step, and changed nothing: it could not be queued, or
+        // was cancelled before.
+        if version.is_some() && run.status.is_terminal() && run.started_at.is_some() {
+            if let Some(changes) = &self.own_changes {
+                changes.runbook_run_ended(run.id);
+            }
+        }
         Ok(version.and_then(|version| u64::try_from(version).ok()))
     }
 

@@ -89,11 +89,16 @@ impl DomainJobExecutor for TelemetryExecutor {
         let count = match spec.name {
             "TelemetryUsage:DeleteOldTelemetryUsage"
             | "TelemetryEntity:PruneStaleEntities"
-            | "TelemetryEntity:SyncInventoryEntities"
             | "TelemetryEntity:ComputeServiceDependencies"
             | "Rum:CleanupStaleResources" => {
                 return Err(HandlerError::Failed(format!(
                     "{} is run by ou_telemetry_jobs, which this process did not register.",
+                    spec.name
+                )));
+            }
+            "TelemetryEntity:SyncInventoryEntities" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by ou_domain_core, which this process did not register.",
                     spec.name
                 )));
             }

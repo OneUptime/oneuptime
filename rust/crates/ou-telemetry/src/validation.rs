@@ -6,13 +6,14 @@
 //! override that cannot work can be saved silently.
 
 use crate::pipelines::{
-    compile_grok_pattern_checked, is_reserved_metric_name, resolve_key_value_parser_options,
-    ScrubPatternType,
+    compile_grok_pattern_checked, is_reserved_metric_name, metric_filter_pattern_type,
+    resolve_key_value_parser_options, ScrubPatternType,
 };
+use ou_config::js;
 use ou_model_hooks::linear_pattern::{
-    check_scrub_rule_custom_regex, describe_pattern_problem_reason, PatternCheck,
+    check_scrub_rule_custom_regex, describe_pattern_problem_reason, linear_regexp, LinearRefusal,
+    PatternCheck,
 };
-use regex_automata::meta::Regex;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -22,6 +23,9 @@ pub const TELEMETRY_RETENTION_MIN_DAYS: i64 = 1;
 pub const TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS: i64 = 3650;
 /// Maximum allowed metric recording rule output metric name length.
 pub const MAX_RECORDING_RULE_OUTPUT_NAME_LEN: usize = 256;
+/// The shares of matching records a Sample drop filter may keep (`MIN_SAMPLE_PERCENTAGE` to
+/// `MAX_SAMPLE_PERCENTAGE`): keeping none is what Drop is for, and keeping all drops nothing.
+const SAMPLE_PERCENTAGES: std::ops::RangeInclusive<f64> = 1.0..=99.0;
 
 /// Validation error returned when a rule, filter, processor, or retention setting
 /// cannot run safely at ingest time.
@@ -167,17 +171,20 @@ pub struct DropFilterValidationCandidate<'a> {
     pub filter_query: &'a str,
     /// Action (`"drop"` or `"sample"`).
     pub action: &'a str,
-    /// Sample percentage (required in `0.0..=100.0` when `action == "sample"`).
+    /// Percentage to keep (a whole number from 1 to 99, required when `action == "sample"`).
     pub sample_percentage: Option<f64>,
+    /// What the filter reads, as the refusal calls it: `"logs"` or `"spans"`.
+    pub record_noun: &'a str,
 }
 
-/// Validates filter query syntax and action parameters for `LogDropFilter` / `TraceDropFilter`.
+/// Validates a drop filter before create or update (`validateDropFilter`), in Node's words.
 pub fn validate_drop_filter(
     candidate: &DropFilterValidationCandidate<'_>,
 ) -> Result<(), TelemetryValidationError> {
+    let record_noun = candidate.record_noun;
     let query = candidate.filter_query.trim();
     if query.is_empty() {
-        return Err(err("Drop filter query cannot be empty."));
+        return Err(err(format!("Filter query is required. A drop filter with an empty query matches every record, which would discard all of this project's {record_noun}. Add a condition, or delete the filter.")));
     }
     validate_filter_query_syntax(query)?;
 
@@ -189,15 +196,16 @@ pub fn validate_drop_filter(
         )));
     }
     if action == "sample" {
-        let Some(pct) = candidate.sample_percentage else {
-            return Err(err(
-                "A sample drop filter requires samplePercentage between 0 and 100.",
-            ));
+        let Some(pct) = candidate.sample_percentage.filter(|pct| pct.is_finite()) else {
+            return Err(err(format!("Sample percentage is required when the action is \"Sample\". Enter the percentage of matching {record_noun} to keep, between 1 and 99.")));
         };
-        if !pct.is_finite() || !(0.0..=100.0).contains(&pct) {
-            return Err(err(
-                "Drop filter samplePercentage must be between 0 and 100.",
-            ));
+        if !SAMPLE_PERCENTAGES.contains(&pct) || pct.fract() != 0.0 {
+            let whole = if pct.fract() == 0.0 {
+                ""
+            } else {
+                "a whole number "
+            };
+            return Err(err(format!("Sample percentage must be {whole}between 1 and 99. Use the \"Drop\" action to discard every matching record, or disable the filter to keep every one.")));
         }
     }
     Ok(())
@@ -366,31 +374,61 @@ pub fn validate_log_pipeline_processor(
 pub struct MetricPipelineRuleValidationCandidate<'a> {
     /// Rule type (`"Filter"`, `"Drop"`, `"RenameMetric"`, `"AddAttributes"`, `"RedactAttributes"`, `"RenameAttribute"`, `"DropAttributes"`, `"Sample"`).
     pub rule_type: &'a str,
-    /// Optional regex pattern used by `MatchesPattern` filter conditions.
-    pub filter_regex_patterns: &'a [String],
     /// Optional target metric name for `RenameMetric`.
     pub rename_to_metric_name: Option<&'a str>,
     /// Optional sample percentage for `Sample`.
     pub sample_percentage: Option<f64>,
 }
 
-/// Validates a `MetricPipelineRule` before create or update.
+/// Refuses a filter of a metric rule that ingest could never match, with what to change
+/// (`validateMetricPipelineRuleFilters`): a pattern that does not run on the engine ingest runs
+/// it on, or a pattern type there is not. Only what a create or an update sends is judged: a rule
+/// saved before can still be renamed or switched off.
+pub fn validate_metric_pipeline_rule_filters(
+    filters: Option<&Value>,
+) -> Result<(), TelemetryValidationError> {
+    let read;
+    let filters = match filters {
+        Some(Value::String(text)) => {
+            read = serde_json::from_str::<Value>(text).ok();
+            read.as_ref()
+        }
+        sent => sent,
+    };
+    let filters = filters.and_then(Value::as_array).into_iter().flatten();
+    for (index, filter) in filters.enumerate() {
+        let number = index + 1;
+        let value = filter.get("value").filter(|value| !value.is_null());
+        let text = value.and_then(Value::as_str);
+        match filter.get("conditionType").and_then(Value::as_str) {
+            Some("Matches Pattern Type") if text.and_then(metric_filter_pattern_type).is_none() => {
+                let named = value.map(js::value_to_string).unwrap_or_default();
+                return Err(err(format!("Filter {number}: \"{named}\" is no pattern type, so the filter would never match. Pick Email Address, Credit Card Number, SSN, Phone Number or IP Address.")));
+            }
+            Some("Matches Regex" | "Does Not Match Regex") => {
+                let problem = match text.map(|pattern| linear_regexp(pattern, "")) {
+                    None | Some(Ok(_)) => continue,
+                    Some(Err(LinearRefusal::Problem(reason))) => {
+                        describe_pattern_problem_reason(reason).to_string()
+                    }
+                    Some(Err(LinearRefusal::Syntax(reason))) => format!("is not a valid regular expression ({reason}), so the filter would never match. Fix the pattern."),
+                };
+                return Err(err(format!("Filter {number}: the pattern {problem}")));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Validates a `MetricPipelineRule` before create or update: what it does, not what it matches
+/// ([`validate_metric_pipeline_rule_filters`]).
 pub fn validate_metric_pipeline_rule(
     candidate: &MetricPipelineRuleValidationCandidate<'_>,
 ) -> Result<(), TelemetryValidationError> {
     let rt = candidate.rule_type.trim();
     if rt.is_empty() {
         return Err(err("Metric pipeline rule type is required."));
-    }
-    for pat in candidate.filter_regex_patterns {
-        if pat.trim().is_empty() {
-            return Err(err("Metric pipeline filter regex pattern cannot be empty."));
-        }
-        Regex::new(pat).map_err(|e| {
-            err(format!(
-                "Invalid metric pipeline regex pattern \"{pat}\": {e}"
-            ))
-        })?;
     }
     if rt.eq_ignore_ascii_case("RenameMetric") || rt.eq_ignore_ascii_case("rename_metric") {
         let target = candidate
@@ -429,15 +467,10 @@ pub fn validate_metric_recording_rule_output_name(
             "Output metric name is required for a metric recording rule.",
         ));
     }
-    if trimmed.len() > MAX_RECORDING_RULE_OUTPUT_NAME_LEN {
+    if trimmed.chars().count() > MAX_RECORDING_RULE_OUTPUT_NAME_LEN {
         return Err(err(format!(
             "Output metric name cannot exceed {MAX_RECORDING_RULE_OUTPUT_NAME_LEN} characters."
         )));
-    }
-    if trimmed.chars().any(char::is_whitespace) {
-        return Err(err(
-            "Output metric name cannot contain whitespace characters.",
-        ));
     }
     if is_reserved_metric_name(trimmed) {
         return Err(err(format!(
@@ -614,6 +647,7 @@ mod tests {
             filter_query,
             action,
             sample_percentage,
+            record_noun: "logs",
         };
         assert!(validate_drop_filter(&df("   ", "drop", None)).is_err());
         assert!(validate_drop_filter(&df("severity = 'Debug'", "keep", None)).is_err());
@@ -690,34 +724,25 @@ mod tests {
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
                 rule_type: "  ",
-                filter_regex_patterns: &[],
                 rename_to_metric_name: None,
                 sample_percentage: None,
             })
             .is_err()
         );
-        assert!(
-            validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
-                rule_type: "Filter",
-                filter_regex_patterns: &["  ".to_string()],
-                rename_to_metric_name: None,
-                sample_percentage: None,
-            })
-            .is_err()
-        );
-        assert!(
-            validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
-                rule_type: "Filter",
-                filter_regex_patterns: &["[bad".to_string()],
-                rename_to_metric_name: None,
-                sample_percentage: None,
-            })
-            .is_err()
-        );
+        let filters = |filters: Value| validate_metric_pipeline_rule_filters(Some(&filters));
+        assert!(filters(json!([{ "conditionType": "Matches Regex", "value": "[bad" }])).is_err());
+        assert!(filters(json!(
+            r#"[{ "conditionType": "Matches Regex", "value": "[bad" }]"#
+        ))
+        .is_err());
+        // Nothing to judge: another condition, no pattern, no list.
+        assert!(filters(json!([{ "conditionType": "Contains", "value": "[bad" }, null])).is_ok());
+        assert!(filters(json!([{ "conditionType": "Matches Regex" }])).is_ok());
+        assert!(filters(json!("not a list")).is_ok());
+        assert!(validate_metric_pipeline_rule_filters(None).is_ok());
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
                 rule_type: "RenameMetric",
-                filter_regex_patterns: &["^http\\..*".to_string()],
                 rename_to_metric_name: Some("  "),
                 sample_percentage: None,
             })
@@ -726,7 +751,6 @@ mod tests {
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
                 rule_type: "rename_metric",
-                filter_regex_patterns: &[],
                 rename_to_metric_name: Some("oneuptime.kubernetes.cost.total"),
                 sample_percentage: None,
             })
@@ -735,7 +759,6 @@ mod tests {
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
                 rule_type: "Sample",
-                filter_regex_patterns: &[],
                 rename_to_metric_name: None,
                 sample_percentage: Some(-1.0),
             })
@@ -744,7 +767,6 @@ mod tests {
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
                 rule_type: "RenameMetric",
-                filter_regex_patterns: &["^app\\..*".to_string()],
                 rename_to_metric_name: Some("app.renamed"),
                 sample_percentage: Some(50.0),
             })
@@ -755,7 +777,13 @@ mod tests {
         assert!(validate_metric_recording_rule_output_name("   ").is_err());
         let too_long_name = "m".repeat(MAX_RECORDING_RULE_OUTPUT_NAME_LEN + 1);
         assert!(validate_metric_recording_rule_output_name(&too_long_name).is_err());
-        assert!(validate_metric_recording_rule_output_name("bad name").is_err());
+        assert_eq!(
+            validate_metric_recording_rule_output_name(" Orders per minute "),
+            Ok("Orders per minute".to_string())
+        );
+        // Characters are counted, not bytes.
+        let in_japanese = "\u{6ce8}".repeat(MAX_RECORDING_RULE_OUTPUT_NAME_LEN);
+        assert!(validate_metric_recording_rule_output_name(&in_japanese).is_ok());
         assert!(validate_telemetry_retention_days(0, None, None).is_err());
         assert!(validate_telemetry_retention_days(
             TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS + 1,

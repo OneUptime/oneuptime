@@ -1524,14 +1524,16 @@ async fn pg_service_with_access_changes_announces_project_usage_and_validates_te
         "expected BadData for invalid LogDropFilter query, got {bad_drop:?}"
     );
 
+    // A metric may have any name: one with spaces is a rule's too.
     let recording = find_table("MetricRecordingRule").ok_or("MetricRecordingRule table")?;
-    let bad_recording = svc
+    let spaced = svc
         .create(
             recording,
             json!({
                 "projectId": project_id.to_string(),
-                "name": "Bad Output",
-                "outputMetricName": "invalid metric name with spaces!",
+                "name": "Orders",
+                "outputMetricName": "Orders per minute",
+                "definition": {},
             })
             .as_object()
             .cloned()
@@ -1539,10 +1541,10 @@ async fn pg_service_with_access_changes_announces_project_usage_and_validates_te
             &props,
             Vec::new(),
         )
-        .await;
-    assert!(
-        matches!(bad_recording, Err(DbError::BadData(_))),
-        "expected BadData for invalid MetricRecordingRule outputMetricName, got {bad_recording:?}"
+        .await?;
+    assert_eq!(
+        spaced.record["outputMetricName"],
+        json!("Orders per minute")
     );
 
     // All three kinds of recording rule write into the metric store: none writes a metric of

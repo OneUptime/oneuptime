@@ -6,11 +6,13 @@ use ou_db_pg::{
     InteractionProps, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use ou_domain_core::network_alert_policy_engine::{ActiveMonitorLimitGuard, MonitorPlanCheck};
+use ou_telemetry::log_recording_rule_definition::log_recording_rule_definition_to_store;
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
-    validate_metric_pipeline_rule, validate_metric_recording_rule_output_name,
-    validate_telemetry_retention_days, validate_trace_scrub_rule, DropFilterValidationCandidate,
+    validate_metric_pipeline_rule, validate_metric_pipeline_rule_filters,
+    validate_metric_recording_rule_output_name, validate_telemetry_retention_days,
+    validate_trace_scrub_rule, DropFilterValidationCandidate,
     MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate,
 };
 use ou_telemetry::{IngestionKeyError, PgBillingProjectAdmission};
@@ -510,7 +512,7 @@ impl ModelHooks for TelemetryScrubRuleValidationHooks {
     }
 }
 
-pub(super) fn validate_drop_filter_row(row: &PgRow) -> Result<(), DbError> {
+pub(super) fn validate_drop_filter_row(row: &PgRow, is_trace: bool) -> Result<(), DbError> {
     let filter_query = row_opt_str(row, "filterQuery").unwrap_or_default();
     let action = row_opt_str(row, "action").unwrap_or_default();
     let sample_percentage = row_opt_f64(row, "samplePercentage");
@@ -518,13 +520,16 @@ pub(super) fn validate_drop_filter_row(row: &PgRow) -> Result<(), DbError> {
         filter_query,
         action,
         sample_percentage,
+        record_noun: if is_trace { "spans" } else { "logs" },
     };
     validate_drop_filter(&candidate).map_err(|err| DbError::BadData(err.to_string()))
 }
 
 /// Save-time validation hook for `LogDropFilter` and `TraceDropFilter` (`#14435` / `#14439`).
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct TelemetryDropFilterValidationHooks;
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TelemetryDropFilterValidationHooks {
+    pub(super) is_trace: bool,
+}
 
 #[async_trait]
 impl ModelHooks for TelemetryDropFilterValidationHooks {
@@ -534,7 +539,7 @@ impl ModelHooks for TelemetryDropFilterValidationHooks {
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         if !create_by.props.ignore_hooks {
-            validate_drop_filter_row(&create_by.data)?;
+            validate_drop_filter_row(&create_by.data, self.is_trace)?;
         }
         Ok(OnCreate::new(create_by))
     }
@@ -561,7 +566,7 @@ impl ModelHooks for TelemetryDropFilterValidationHooks {
                 .await?;
             for row in &rows {
                 let candidate = merged_row(row, &update_by.data);
-                validate_drop_filter_row(&candidate)?;
+                validate_drop_filter_row(&candidate, self.is_trace)?;
             }
         }
         Ok(OnUpdate::new(update_by))
@@ -619,51 +624,23 @@ impl ModelHooks for LogPipelineProcessorValidationHooks {
     }
 }
 
-pub(super) fn extract_metric_rule_regex_patterns(row: &PgRow) -> Vec<String> {
-    let mut patterns = Vec::new();
-    let parsed_filters: Option<Value> = match row.get("filters") {
-        Some(Value::Array(_)) => row.get("filters").cloned(),
-        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
-        _ => None,
-    };
-    if let Some(Value::Array(items)) = parsed_filters {
-        for item in items {
-            let Some(obj) = item.as_object() else {
-                continue;
-            };
-            let cond = obj
-                .get("conditionType")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if cond.eq_ignore_ascii_case("Matches Regex")
-                || cond.eq_ignore_ascii_case("Does Not Match Regex")
-                || cond.eq_ignore_ascii_case("MatchesPattern")
-            {
-                let pat = obj
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                patterns.push(pat);
-            }
-        }
-    }
-    patterns
-}
-
 pub(super) fn validate_metric_pipeline_rule_row(row: &PgRow) -> Result<(), DbError> {
     let rule_type = row_opt_str(row, "ruleType").unwrap_or_default();
-    let filter_regex_patterns = extract_metric_rule_regex_patterns(row);
     let rename_to_metric_name =
         row_opt_str(row, "renameToKey").or_else(|| row_opt_str(row, "renameToMetricName"));
     let sample_percentage = row_opt_f64(row, "samplePercentage");
     let candidate = MetricPipelineRuleValidationCandidate {
         rule_type,
-        filter_regex_patterns: &filter_regex_patterns,
         rename_to_metric_name,
         sample_percentage,
     };
     validate_metric_pipeline_rule(&candidate).map_err(|err| DbError::BadData(err.to_string()))
+}
+
+/// The filters a create or an update sends; one that sends none is not judged on the saved ones.
+fn validate_sent_metric_rule_filters(sent: &PgRow) -> Result<(), DbError> {
+    validate_metric_pipeline_rule_filters(sent.get("filters"))
+        .map_err(|err| DbError::BadData(err.to_string()))
 }
 
 /// Save-time validation hook for `MetricPipelineRule` (`#14435` / `#14439`).
@@ -678,6 +655,7 @@ impl ModelHooks for MetricPipelineRuleValidationHooks {
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         if !create_by.props.ignore_hooks {
+            validate_sent_metric_rule_filters(&create_by.data)?;
             validate_metric_pipeline_rule_row(&create_by.data)?;
         }
         Ok(OnCreate::new(create_by))
@@ -688,12 +666,14 @@ impl ModelHooks for MetricPipelineRuleValidationHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        const FIELDS: [&str; 4] = ["ruleType", "filters", "renameToKey", "samplePercentage"];
+        const FIELDS: [&str; 3] = ["ruleType", "renameToKey", "samplePercentage"];
+        if !update_by.props.ignore_hooks {
+            validate_sent_metric_rule_filters(&update_by.data)?;
+        }
         if !update_by.props.ignore_hooks && FIELDS.iter().any(|k| update_by.data.contains_key(*k)) {
             let select: Map<String, Value> = [
                 ("_id", Value::Bool(true)),
                 ("ruleType", Value::Bool(true)),
-                ("filters", Value::Bool(true)),
                 ("renameToKey", Value::Bool(true)),
                 ("samplePercentage", Value::Bool(true)),
             ]
@@ -761,6 +741,44 @@ impl ModelHooks for RecordingRuleValidationHooks {
                 update_by
                     .data
                     .insert("outputMetricName".to_string(), Value::String(normalized));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// Save-time check of a log recording rule's `definition`
+/// (`LogRecordingRuleService.getDefinitionToStore`): one the dashboard's editor would refuse is
+/// refused, and an accepted one is stored as the editor stores it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct LogRecordingRuleDefinitionHooks;
+
+#[async_trait]
+impl ModelHooks for LogRecordingRuleDefinitionHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.ignore_hooks {
+            let definition =
+                log_recording_rule_definition_to_store(create_by.data.get("definition"))
+                    .map_err(|err| DbError::BadData(err.to_string()))?;
+            create_by.data.insert("definition".to_string(), definition);
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if !update_by.props.ignore_hooks {
+            if let Some(sent) = update_by.data.get("definition") {
+                let definition = log_recording_rule_definition_to_store(Some(sent))
+                    .map_err(|err| DbError::BadData(err.to_string()))?;
+                update_by.data.insert("definition".to_string(), definition);
             }
         }
         Ok(OnUpdate::new(update_by))
@@ -995,9 +1013,14 @@ pub fn register_telemetry_validation_hooks(
         "TraceScrubRule",
         Arc::new(TelemetryScrubRuleValidationHooks { is_trace: true }),
     )?;
-    let drop_hooks: Arc<dyn ModelHooks> = Arc::new(TelemetryDropFilterValidationHooks);
-    registry.register_additional("LogDropFilter", Arc::clone(&drop_hooks))?;
-    registry.register_additional("TraceDropFilter", drop_hooks)?;
+    registry.register_additional(
+        "LogDropFilter",
+        Arc::new(TelemetryDropFilterValidationHooks { is_trace: false }),
+    )?;
+    registry.register_additional(
+        "TraceDropFilter",
+        Arc::new(TelemetryDropFilterValidationHooks { is_trace: true }),
+    )?;
     registry.register_additional(
         "LogPipelineProcessor",
         Arc::new(LogPipelineProcessorValidationHooks),
@@ -1005,6 +1028,10 @@ pub fn register_telemetry_validation_hooks(
     registry.register_additional(
         "MetricPipelineRule",
         Arc::new(MetricPipelineRuleValidationHooks),
+    )?;
+    registry.register_additional(
+        "LogRecordingRule",
+        Arc::new(LogRecordingRuleDefinitionHooks),
     )?;
     for table in [
         "MetricRecordingRule",

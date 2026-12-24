@@ -1,6 +1,7 @@
 //! Replay scrubbing, LogScrubRuleService, TraceScrubRuleService, and secret hiding.
 
 use super::*;
+use ou_config::js::utf16_len;
 use std::collections::BTreeSet;
 
 /// What the rules did to one value of a session replay recording.
@@ -155,8 +156,8 @@ pub fn scrub_replay_value_for_key(
 /// A number under `key` in a session replay recording, as a log rule reads one
 /// (`SessionReplayScrubService.scrubNumberForKey`, #11383, #11500): kept, unless a pattern rule
 /// reads a number under that key - a Phone Number rule under `phone` - or finds a value of its
-/// type in its digits alone (a card number, #11565), and hides some of its text: then the rule's
-/// text, as a string. Under a key that looks secret, a Sensitive Attribute Keys rule hides a
+/// type in its digits alone (a card number, or a national id by the rule "Scrub it" made for it,
+/// #11565), and hides some of its text: then the rule's text, as a string. Under a key that looks secret, a Sensitive Attribute Keys rule hides a
 /// number Data Security finds sensitive data in, and keeps every other. `None` when it stays the
 /// number it is; with how many times a rule changed it.
 pub fn scrub_replay_number(
@@ -195,12 +196,6 @@ pub fn scrub_replay_number(
                 }
             }
             _ => {
-                // A custom pattern reads a number only under a key it names, as a log rule does.
-                if compiled.rule.pattern_type == ScrubPatternType::Custom
-                    && !compiled.keys.matches(key)
-                {
-                    continue;
-                }
                 let scrubbed = scrub_value_under_keys(
                     &result,
                     &[key],
@@ -740,8 +735,7 @@ impl TraceScrubRuleService {
                         serde_json::Value::String(text) => (text.clone(), HeldValue::Text),
                         serde_json::Value::Number(number)
                             if reads_under_key
-                                || (compiled.rule.pattern_type == ScrubPatternType::Custom
-                                    && compiled.keys.matches(k)) =>
+                                || compiled.rule.pattern_type == ScrubPatternType::Custom =>
                         {
                             (number.to_string(), HeldValue::Number)
                         }
