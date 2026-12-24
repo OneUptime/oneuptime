@@ -249,7 +249,8 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
         (TelephonyProviderKind::Vonage, true, None),
         (TelephonyProviderKind::Telnyx, false, None),
     ] {
-        assert_eq!(settings.webhook_secret(provider, is_call), secret);
+        let known = settings.webhook_secret(provider, is_call);
+        assert_eq!(known.as_deref(), secret);
     }
 
     // 2) Live Postgres GlobalConfig row loaded via BOTH PgService and raw PgPool
