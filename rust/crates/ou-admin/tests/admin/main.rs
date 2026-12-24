@@ -8,6 +8,7 @@ mod clickhouse_retention;
 mod custom_domain_allowed;
 mod datastore_health;
 mod datastore_versions;
+mod diagnostic_logs;
 mod earlier_release_jobs;
 mod enterprise_dashboards;
 mod global_probe_release;
