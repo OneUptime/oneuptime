@@ -61,7 +61,8 @@ pub(super) const DEFAULT_AZURE_API_VERSION: &str = "2024-10-21";
 pub enum LlmType {
     /// OpenAI Chat Completions API.
     OpenAI,
-    /// Azure OpenAI Service deployments.
+    /// Azure OpenAI and Microsoft Foundry deployments, Claude's among them
+    /// ([`LLMProviderConfig::api_type`]).
     AzureOpenAI,
     /// Anthropic Messages API.
     Anthropic,
@@ -322,13 +323,26 @@ impl LLMProviderConfig {
         Duration::from_secs(seconds)
     }
 
-    /// Resolves the model name, falling back to the provider's default model.
+    /// The type whose API this provider is asked over: its own, but Anthropic for Claude in
+    /// Microsoft Foundry, which a provider of type Azure OpenAI / Microsoft Foundry names by the
+    /// Base URL of an Anthropic API (`LLMService.getAzureOpenAICompletion`). Foundry serves
+    /// Claude over no other.
+    pub fn api_type(&self) -> LlmType {
+        let base_url = self.base_url.as_deref().unwrap_or_default();
+        if self.llm_type == LlmType::AzureOpenAI && is_anthropic_api_base_url(base_url) {
+            LlmType::Anthropic
+        } else {
+            self.llm_type
+        }
+    }
+
+    /// Resolves the model name, falling back to the default model of the API it is asked over.
     pub fn effective_model(&self) -> String {
         self.model_name
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.llm_type.default_model())
+            .unwrap_or_else(|| self.api_type().default_model())
             .to_string()
     }
 }
