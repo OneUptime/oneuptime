@@ -1,5 +1,6 @@
 //! A small telephone system for the tests, over UDP and TCP. It takes the calls the gateway places
-//! as RFC 3261 wants it, and it can lose, repeat and hold back messages in both directions.
+//! and brings it callers, as RFC 3261 wants it, and it can lose, repeat and hold back messages in
+//! both directions.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -7,12 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, Instant};
 
-use ou_sip_gateway::sdp::{build_sdp_offer, SdpOfferInput};
+use ou_sip_gateway::rtp::encode_rtp_packet;
+use ou_sip_gateway::sdp::{build_sdp_offer, parse_sdp_answer, SdpOfferInput};
 use ou_sip_gateway::sip_message::{
     extract_sip_stream_messages, parse_cseq_header, parse_sip_message, serialize_sip_request,
     SipMessage,
@@ -20,7 +22,7 @@ use ou_sip_gateway::sip_message::{
 use ou_sip_gateway::transport::{SipEndpointConfig, SipTransportKind};
 use ou_sip_gateway::SipTimers;
 
-use super::{eventually, lock, reply, udp, TestError};
+use super::{eventually, lock, reply, udp, TestError, TestResult};
 
 /// Short times, for both sides.
 pub const TIMERS: SipTimers = SipTimers {
@@ -70,9 +72,16 @@ enum Peer {
     Tcp(Arc<tokio::sync::Mutex<OwnedWriteHalf>>),
 }
 
-/// A call the gateway placed.
+/// A call the gateway placed, or was brought.
 struct PhoneCall {
     peer: Peer,
+    /// The call's From and To, when the telephone system asks for something in it, and whom it
+    /// asks: the gateway's Contact.
+    own: String,
+    other: String,
+    target: String,
+    /// Where the gateway hears.
+    media: Option<String>,
     /// Its last INVITE.
     invite: SipMessage,
     /// What each request was answered last, by its method and branch.
@@ -134,6 +143,35 @@ fn call_id(message: &SipMessage) -> String {
     message.header("call-id").unwrap_or_default().to_string()
 }
 
+/// The URI a Contact names.
+fn uri_of(contact: &str) -> String {
+    contact.trim_matches(['<', '>']).to_string()
+}
+
+/// Where the sender of a description wants to hear.
+fn media_of(message: &SipMessage) -> Option<String> {
+    let sound = parse_sdp_answer(&message.body).ok()?;
+    Some(format!("{}:{}", sound.remote_ip, sound.remote_rtp_port))
+}
+
+impl PhoneCall {
+    fn new(peer: &Peer, invite: &SipMessage) -> Self {
+        Self {
+            peer: peer.clone(),
+            own: String::new(),
+            other: String::new(),
+            target: String::new(),
+            media: None,
+            invite: invite.clone(),
+            answers: HashMap::new(),
+            ended: HashMap::new(),
+            confirmed: HashSet::new(),
+            asked: 0,
+            answered: HashSet::new(),
+        }
+    }
+}
+
 impl TelephoneSystem {
     pub async fn over_udp(phone: Phone) -> Result<Self, TestError> {
         Self::start(SipTransportKind::Udp, phone, false).await
@@ -183,7 +221,9 @@ impl TelephoneSystem {
             }
             if let Some(listener) = listener {
                 while let Ok((stream, _)) = listener.accept().await {
-                    tokio::spawn(Arc::clone(&system).read(stream));
+                    let (reader, writer) = stream.into_split();
+                    let peer = Peer::Tcp(Arc::new(tokio::sync::Mutex::new(writer)));
+                    tokio::spawn(Arc::clone(&system).read(reader, peer));
                 }
             }
         });
@@ -236,7 +276,49 @@ impl TelephoneSystem {
 
     /// The phone hangs up: whether the gateway answered that.
     pub async fn hang_up(&self) -> bool {
-        self.inner.ask("BYE").await
+        self.inner.ask("BYE", None).await
+    }
+
+    /// The caller of `call_id` hangs up: whether the gateway answered that.
+    pub async fn caller_hangs_up(&self, call_id: &str) -> bool {
+        self.inner.ask("BYE", Some(call_id)).await
+    }
+
+    /// Somebody calls the on-call number, which the gateway at `gateway` answers: its answer.
+    pub async fn call(&self, gateway: SocketAddr, id: &str) -> Result<SipMessage, TestError> {
+        let sound = self.inner.description();
+        self.call_with(gateway, id, Some(&sound)).await
+    }
+
+    /// The same with another description of the sound, or none.
+    pub async fn call_with(
+        &self,
+        gateway: SocketAddr,
+        id: &str,
+        sound: Option<&str>,
+    ) -> Result<SipMessage, TestError> {
+        self.inner.call(gateway, id, sound).await?;
+        let answer = || {
+            let is_of_invite = |kind: &str| kind.ends_with(" INVITE") && !kind.starts_with('1');
+            lock(&self.inner.passed)
+                .iter()
+                .filter(|passed| passed.way == Way::FromGateway && is_of_invite(&passed.kind))
+                .find(|passed| call_id(&passed.message) == id)
+                .map(|passed| passed.message.clone())
+        };
+        eventually(Duration::from_secs(10), || answer().is_some()).await;
+        answer().ok_or_else(|| "the gateway did not take or refuse the call".into())
+    }
+
+    /// The gateway hears a moment of sound.
+    pub async fn speak(&self) -> TestResult {
+        let media = lock(&self.inner.calls)
+            .values()
+            .find_map(|call| call.media.clone())
+            .ok_or("nobody is on the line")?;
+        let sound = encode_rtp_packet(0, true, 1, 160, 0xdead_beef, &[0xff; 160]);
+        self.inner.sound.send_to(&sound, media).await?;
+        Ok(())
     }
 }
 
@@ -259,9 +341,7 @@ impl Inner {
         fate
     }
 
-    async fn read(self: Arc<Self>, stream: TcpStream) {
-        let (mut reader, writer) = stream.into_split();
-        let peer = Peer::Tcp(Arc::new(tokio::sync::Mutex::new(writer)));
+    async fn read(self: Arc<Self>, mut reader: OwnedReadHalf, peer: Peer) {
         let (mut buf, mut chunk) = (Vec::new(), vec![0_u8; 65_536]);
         while let Ok(len @ 1..) = reader.read(&mut chunk).await {
             buf.extend_from_slice(&chunk[..len]);
@@ -328,9 +408,7 @@ impl Inner {
         }
         let id = call_id(message);
         if message.is_response {
-            if let Some(call) = lock(&self.calls).get_mut(&id) {
-                call.answered.insert(number_of(message));
-            }
+            self.hear_answer(message, peer).await;
             return;
         }
         let method = message.method.as_deref().unwrap_or_default();
@@ -374,14 +452,15 @@ impl Inner {
     async fn ring(self: &Arc<Self>, invite: &SipMessage, peer: &Peer) {
         lock(&self.calls)
             .entry(call_id(invite))
-            .or_insert_with(|| PhoneCall {
-                peer: peer.clone(),
-                invite: invite.clone(),
-                answers: HashMap::new(),
-                ended: HashMap::new(),
-                confirmed: HashSet::new(),
-                asked: 0,
-                answered: HashSet::new(),
+            .or_insert_with(|| {
+                let header = |name: &str| invite.header(name).unwrap_or_default();
+                PhoneCall {
+                    own: format!("{};tag=phone", header("to")),
+                    other: header("from").to_string(),
+                    target: uri_of(header("contact")),
+                    media: media_of(invite),
+                    ..PhoneCall::new(peer, invite)
+                }
             })
             .invite
             .clone_from(invite);
@@ -418,11 +497,7 @@ impl Inner {
         }
         if status == 200 && request.method.as_deref() == Some("INVITE") {
             extra.push(("Content-Type", "application/sdp"));
-            body = Some(build_sdp_offer(&SdpOfferInput {
-                local_ip: "127.0.0.1".to_string(),
-                local_rtp_port: self.sound.local_addr().map_or(0, |address| address.port()),
-                ..SdpOfferInput::default()
-            }));
+            body = Some(self.description());
         }
         reply(request, status, reason, &to, &extra, body.as_deref())
     }
@@ -490,42 +565,145 @@ impl Inner {
         false
     }
 
-    /// Sends the request `method` inside the call there is, until the gateway answers it.
-    async fn ask(self: &Arc<Self>, method: &str) -> bool {
-        let Some((id, number, peer, request)) =
-            lock(&self.calls).iter_mut().next().map(|(id, call)| {
+    /// What the gateway answered: marks the request as answered, and confirms a final answer to an
+    /// INVITE each time it comes.
+    async fn hear_answer(self: &Arc<Self>, answer: &SipMessage, peer: &Peer) {
+        let (number, method) = parse_cseq_header(answer.header("cseq")).unwrap_or_default();
+        let ack = {
+            let mut calls = lock(&self.calls);
+            let Some(call) = calls.get_mut(&call_id(answer)) else {
+                return;
+            };
+            call.answered.insert(number);
+            if method != "INVITE" || answer.code() < 200 {
+                return;
+            }
+            call.other = answer.header("to").unwrap_or_default().to_string();
+            // A refusal is confirmed as a part of the INVITE.
+            let mut own_branch = branch(&call.invite).to_string();
+            if answer.code() < 300 {
+                own_branch.push_str("ack");
+                call.target = uri_of(answer.header("contact").unwrap_or_default());
+                call.media = media_of(answer);
+            }
+            self.request(call, "ACK", number, &own_branch, None)
+        };
+        self.send(peer, &ack).await;
+    }
+
+    async fn call(
+        self: &Arc<Self>,
+        gateway: SocketAddr,
+        call_id: &str,
+        sound: Option<&str>,
+    ) -> TestResult {
+        let peer = if self.transport == SipTransportKind::Udp {
+            Peer::Udp(gateway)
+        } else {
+            let (reader, writer) = TcpStream::connect(gateway).await?.into_split();
+            let peer = Peer::Tcp(Arc::new(tokio::sync::Mutex::new(writer)));
+            tokio::spawn(Arc::clone(self).read(reader, peer.clone()));
+            peer
+        };
+        let target = format!("sip:+14155550100@{gateway}");
+        let call = PhoneCall {
+            own: "<sip:+19998887777@pbx.example.com>;tag=caller".to_string(),
+            other: format!("<{target}>"),
+            target,
+            asked: 1,
+            ..PhoneCall::new(
+                &peer,
+                &SipMessage {
+                    headers: [("call-id".to_string(), vec![call_id.to_string()])].into(),
+                    ..SipMessage::default()
+                },
+            )
+        };
+        let branch = format!("z9hG4bK{call_id}");
+        let invite = self.request(&call, "INVITE", 1, &branch, sound);
+        let call = PhoneCall {
+            invite: parse_sip_message(&invite)?,
+            ..call
+        };
+        lock(&self.calls).insert(call_id.to_string(), call);
+        if self.is_answered(&peer, &invite, call_id, 1).await {
+            return Ok(());
+        }
+        Err("the gateway did not answer the call".into())
+    }
+
+    /// What the phones say of their sound.
+    fn description(&self) -> String {
+        build_sdp_offer(&SdpOfferInput {
+            local_ip: "127.0.0.1".to_string(),
+            local_rtp_port: self.sound.local_addr().map_or(0, |address| address.port()),
+            ..SdpOfferInput::default()
+        })
+    }
+
+    /// Words a request of the telephone system in `call`.
+    fn request(
+        &self,
+        call: &PhoneCall,
+        method: &str,
+        number: u64,
+        branch: &str,
+        body: Option<&str>,
+    ) -> Vec<u8> {
+        let transport = self.transport.param().to_uppercase();
+        let mut headers = vec![
+            (
+                "Via",
+                format!("SIP/2.0/{transport} {};branch={branch}", self.address),
+            ),
+            ("Max-Forwards", "70".to_string()),
+            ("From", call.own.clone()),
+            ("To", call.other.clone()),
+            ("Call-ID", call_id(&call.invite)),
+            ("CSeq", format!("{number} {method}")),
+            ("Contact", format!("<sip:phone@{}>", self.address)),
+        ];
+        if body.is_some() {
+            headers.push(("Content-Type", "application/sdp".to_string()));
+        }
+        let headers: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        serialize_sip_request(method, &call.target, &headers, body)
+    }
+
+    /// Sends the request `method` inside the call `of`, or the one there is, until the gateway
+    /// answers it.
+    async fn ask(self: &Arc<Self>, method: &str, of: Option<&str>) -> bool {
+        let Some((id, number, peer, request)) = lock(&self.calls)
+            .iter_mut()
+            .find(|(id, _)| of.is_none_or(|of| of == *id))
+            .map(|(id, call)| {
                 call.asked += 1;
-                let header = |name: &str| call.invite.header(name).unwrap_or_default().to_string();
-                let transport = self.transport.param().to_uppercase();
-                let request = serialize_sip_request(
-                    method,
-                    header("contact").trim_matches(['<', '>']),
-                    &[
-                        (
-                            "Via",
-                            &format!(
-                                "SIP/2.0/{transport} {};branch=z9hG4bKphone{}",
-                                self.address, call.asked
-                            ),
-                        ),
-                        ("Max-Forwards", "70"),
-                        ("From", &format!("{};tag=phone", header("to"))),
-                        ("To", &header("from")),
-                        ("Call-ID", id),
-                        ("CSeq", &format!("{} {method}", call.asked)),
-                    ],
-                    None,
-                );
+                let branch = format!("z9hG4bKphone{}", call.asked);
+                let request = self.request(call, method, call.asked, &branch, None);
                 (id.clone(), call.asked, call.peer.clone(), request)
             })
         else {
             return false;
         };
+        self.is_answered(&peer, &request, &id, number).await
+    }
+
+    /// Sends a request until the gateway answers it.
+    async fn is_answered(
+        self: &Arc<Self>,
+        peer: &Peer,
+        request: &[u8],
+        call_id: &str,
+        number: u64,
+    ) -> bool {
         let is_answered = || {
             lock(&self.calls)
-                .get(&id)
+                .get(call_id)
                 .is_some_and(|call| call.answered.contains(&number))
         };
-        self.send_until(&peer, &request, is_answered).await
+        self.send_until(peer, request, is_answered).await
     }
 }

@@ -19,7 +19,7 @@ use serde_json::Value;
 use tokio::net::{TcpListener, ToSocketAddrs, UdpSocket};
 use tokio::task::JoinHandle;
 
-use ou_sip_gateway::sip_message::{serialize_sip_response, SipMessage};
+use ou_sip_gateway::sip_message::{serialize_sip_request, serialize_sip_response, SipMessage};
 
 pub mod telephone_system;
 
@@ -244,6 +244,23 @@ pub fn reply(
     ];
     headers.extend_from_slice(extra);
     serialize_sip_response(code, reason, &headers, body)
+}
+
+/// What confirms the 200 OK of a call.
+pub fn ack(answer: &SipMessage) -> Vec<u8> {
+    let copied = |name: &str| answer.header(name).unwrap_or_default();
+    serialize_sip_request(
+        "ACK",
+        "sip:oncall@127.0.0.1",
+        &[
+            ("Via", "SIP/2.0/UDP 127.0.0.1;branch=z9hG4bKack"),
+            ("From", copied("from")),
+            ("To", copied("to")),
+            ("Call-ID", copied("call-id")),
+            ("CSeq", &copied("cseq").replace("INVITE", "ACK")),
+        ],
+        None,
+    )
 }
 
 /// Receives one datagram, up to `limit`.

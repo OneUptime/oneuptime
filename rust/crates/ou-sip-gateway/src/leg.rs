@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, oneshot};
 use tokio::time::{sleep_until, Instant};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+use crate::calls::CallsInProgress;
 use crate::client::random_branch;
 use crate::digest::{
     build_sip_digest_authorization, parse_sip_digest_challenge, DigestAnswerInput,
@@ -57,6 +58,8 @@ pub(crate) enum Rung {
 
 /// What the requests of one call share, and the way they take.
 pub(crate) struct Call {
+    /// Holds a stop of the gateway until the telephone system knows that the call is over.
+    pub(crate) calls: CallsInProgress,
     pub(crate) transport: SipTransport,
     pub(crate) timers: SipTimers,
     pub(crate) call_id: String,
@@ -268,7 +271,12 @@ impl Line {
         endpoint: SipEndpointConfig,
         tell: oneshot::Sender<Result<Rung, GatewayError>>,
     ) {
+        let mut holds_a_stop = Some(self.call.calls.go_on());
         let rung = self.ring(&endpoint).await;
+        if matches!(rung, Ok(Rung::NothingHeard)) {
+            // Nobody is there who could be told.
+            holds_a_stop = None;
+        }
         let is_picked_up = matches!(rung, Ok(Rung::PickedUp));
         let _ = tell.send(rung);
         if is_picked_up {
@@ -277,6 +285,7 @@ impl Line {
         self.sound.close();
         self.take_back().await;
         while self.open.is_some() && self.answers_until(self.gives_up_at()).await {}
+        drop(holds_a_stop);
         // Whatever was lost over UDP comes again for so long.
         let until = self.gives_up_at();
         while self.call.transport.is_udp() && self.answers_until(until).await {}
@@ -605,7 +614,9 @@ impl Line {
             .call
             .request(("BYE", cseq, &random_branch()), &to, &[], None);
         let call = Arc::clone(&self.call);
+        let holds_a_stop = call.calls.go_on();
         tokio::spawn(async move {
+            let _holds_a_stop = holds_a_stop;
             let is_heard = |answer: &SipMessage| {
                 answer.code() >= 200 && call.is_answer_to(answer, "BYE", cseq)
             };
