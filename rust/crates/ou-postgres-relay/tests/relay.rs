@@ -5,6 +5,8 @@ use ou_postgres_relay::connect;
 use ou_postgres_relay::testing::serve;
 use ou_testkit::block_on_a_server_thread;
 #[cfg(feature = "openssl")]
+use ou_testkit::{DatabaseProtocol, TlsDatabase};
+#[cfg(feature = "openssl")]
 use ou_tls::testing::{
     cases, postgres_over_tls, Certificate, Speaks, TestError, Wanted, NO_USER_IS_LET_IN,
     RSA_KEY_EXCHANGE,
@@ -187,8 +189,10 @@ async fn a_clients_own_certificate_is_shown() -> TestResult {
     let refused = outcome(connect(&with_certificate).await).err();
     let refused = refused.ok_or("it has no key")?;
     assert!(refused.contains("given together"), "{refused}");
-    let refused = outcome(connect(&options).await).err();
+    let refused = connect(&options).await.err();
     let refused = refused.ok_or("the server knows nobody without a certificate")?;
+    assert!(matches!(refused, sqlx::Error::Tls(_)), "{refused:?}");
+    let refused = refused.to_string();
     let expected = if cfg!(feature = "openssl") {
         "alert 116, certificate required"
     } else {
@@ -298,6 +302,36 @@ async fn a_server_that_cannot_be_used_is_told_of_in_the_drivers_words() -> TestR
     let refused = both_ways(&options(nobody)).await.err();
     let refused = refused.ok_or("nobody is there")?;
     assert!(refused.contains("refused"), "{refused}");
+    Ok(())
+}
+
+/// Where TLS is only preferred, a server is reached without it if its TLS cannot be used, or if
+/// it lets nobody in over it. Who asks for TLS never is. The agents never only prefer it.
+#[cfg(feature = "openssl")]
+#[tokio::test]
+async fn a_server_is_reached_without_tls_where_that_is_only_preferred() -> TestResult {
+    let error = |error: ou_http_kit::testing::TestError| error.to_string();
+    let authority = TestCa::new("A certificate authority").map_err(error)?;
+    let config = authority
+        .server_config(&["db.example.com"])
+        .map_err(error)?;
+    let picky = TlsDatabase::start(DatabaseProtocol::Postgres, config).await?;
+    let broken = TlsDatabase::with_broken_tls(DatabaseProtocol::Postgres).await?;
+    let refusal = async |database: &TlsDatabase, mode| {
+        let options = options(database.port()).ssl_mode(mode);
+        outcome(connect(&options).await).err().unwrap_or_default()
+    };
+    for database in [&picky, &broken] {
+        let refused = refusal(database, PgSslMode::Prefer).await;
+        assert!(
+            refused.contains(TlsDatabase::REFUSAL_WITHOUT_TLS),
+            "{refused}"
+        );
+    }
+    let refused = refusal(&picky, PgSslMode::Require).await;
+    assert!(refused.contains(TlsDatabase::REFUSAL), "{refused}");
+    let refused = refusal(&broken, PgSslMode::Require).await;
+    assert!(refused.contains("TLS connection"), "{refused}");
     Ok(())
 }
 

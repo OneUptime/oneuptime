@@ -101,7 +101,8 @@ pub(super) async fn collect_redshift(
     policy: &SsrfPolicy,
 ) -> Result<TableHealthSnapshot, String> {
     let normalized = without_redshift_scheme(connection_string);
-    let mut options = PgConnectOptions::from_str(&normalized)
+    let mut options = postgres_options(&normalized)
+        .await
         .map_err(|e| e.to_string())?
         .application_name(APPLICATION_NAME)
         .statement_cache_capacity(0);
@@ -113,7 +114,7 @@ pub(super) async fn collect_redshift(
     let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, ou_postgres_relay::connect(&options))
         .await
         .map_err(|_| "Connecting to Redshift timed out.".to_string())?
-        .map_err(|e| SessionError::from(e).to_string())?;
+        .map_err(|e| postgres_error(e).to_string())?;
 
     if let Err(err) = set_redshift_statement_timeout(&mut conn, STATEMENT_TIMEOUT).await {
         let _ = conn.close().await;
