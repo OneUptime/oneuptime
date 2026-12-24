@@ -12,6 +12,7 @@ use ou_domain_incidents::policy_runs::in_flight::{
     PAGES_AGAIN_IN_FLIGHT_NAMESPACE, STARTED_FEEDS_PENDING_NAMESPACE,
 };
 use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
+use ou_telemetry::openstack_log_defaults::ensure_for_project;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -196,6 +197,39 @@ fn a_page_under_way_is_known_to_the_server_that_starts_next() -> TestResult {
         for key in &under_way {
             let kept = without.datastores.cache_backend().get(key).await?;
             assert_eq!(kept, None, "{key} is Valkey's now");
+        }
+        Ok(())
+    })
+}
+
+/// OpenStack's default log filters come once: whoever deleted them does not get them back from
+/// the server that starts next, and the lines they want to keep are kept (#17567).
+#[test]
+fn deleted_openstack_filters_do_not_come_back_with_a_restart() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let pool = services.db.connect().await?;
+        let project = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Cloud', 'cloud')"#)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        for (server_starts, filters_and_rules) in [("first", (3, 4)), ("next", (0, 0))] {
+            let server = server(&services, "default", "all").await?;
+            ou_telemetry::server_cache::configure(server.datastores.server_cache());
+            // What the ingest does with each batch of OpenStack logs.
+            ensure_for_project(&pool, &project.to_string()).await;
+            let added: (i64, i64) = sqlx::query_as(
+                r#"SELECT (SELECT count(*) FROM "LogDropFilter"), (SELECT count(*) FROM "LogScrubRule")"#,
+            )
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(added, filters_and_rules, "{server_starts}");
+            sqlx::raw_sql(r#"DELETE FROM "LogDropFilter"; DELETE FROM "LogScrubRule";"#)
+                .execute(&pool)
+                .await?;
         }
         Ok(())
     })
