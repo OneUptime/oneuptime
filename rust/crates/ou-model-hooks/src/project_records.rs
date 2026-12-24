@@ -26,8 +26,21 @@ pub(crate) async fn owners(
     Ok(found)
 }
 
+/// Those of `ids` that are records of the project in `table`.
+pub(crate) async fn records(
+    service: &PgService,
+    project_id: &str,
+    table: &str,
+    ids: &[String],
+) -> Result<HashSet<String>, DbError> {
+    let of_project = Map::from_iter([("projectId".to_string(), json!(project_id))]);
+    let ids = ids.iter().collect();
+    let found = ids_found(service, table, "_id", &ids, of_project).await?;
+    Ok(found.into_iter().collect())
+}
+
 /// Those of `ids` that are records of the project in `table` that nobody archived: an archived
-/// policy pages no one.
+/// policy pages no one, and an archived label or severity is offered to nobody.
 pub(crate) async fn records_in_use(
     service: &PgService,
     project_id: &str,

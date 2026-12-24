@@ -26,6 +26,7 @@ mod file_response;
 mod form_conversations_pg;
 mod form_files_by_every_way_pg;
 mod form_people_pg;
+mod form_templates_pg;
 mod form_text_is_harmless_pg;
 mod form_ways_in;
 mod form_workflows_pg;

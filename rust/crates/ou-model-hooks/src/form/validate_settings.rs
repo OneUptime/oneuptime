@@ -50,12 +50,12 @@ pub fn validate_form_target_settings(value: &Value, target_type: FormTargetType)
                     }
                 }
             },
-            SettingKind::Id => {
+            SettingKind::Id(_) => {
                 if raw.as_str() != Some("") && normalize_uuid_value(raw).is_none() {
                     problems.push(format!("{} must be an id.", def.title));
                 }
             }
-            SettingKind::Ids => match raw.as_array() {
+            SettingKind::Ids(_) => match raw.as_array() {
                 None => problems.push(format!("{} must be a list of ids.", def.title)),
                 Some(arr) if arr.len() > FORM_TARGET_SETTING_MAX_IDS => {
                     problems.push(format!(
@@ -115,12 +115,9 @@ pub fn validate_form_target_settings(value: &Value, target_type: FormTargetType)
     }
 }
 
-fn describe_form_template(index: usize, name: Option<&Value>) -> String {
-    let text = name
-        .and_then(Value::as_str)
-        .map(js::trim)
-        .map(|s| js::slice(s, 60))
-        .unwrap_or("");
+/// How a problem names the template it is about: by its place, and its name once it has one.
+pub fn describe_form_template(index: usize, name: Option<&str>) -> String {
+    let text = name.map(js::trim).map(|s| js::slice(s, 60)).unwrap_or("");
     if text.is_empty() {
         format!("Template {}", index + 1)
     } else {
@@ -180,7 +177,7 @@ pub fn validate_form_templates(value: &Value) -> Option<String> {
             continue;
         };
 
-        let label = describe_form_template(index, obj.get("name"));
+        let label = describe_form_template(index, obj.get("name").and_then(Value::as_str));
 
         match obj.get("id").and_then(Value::as_str) {
             Some(id) if is_valid_field_id(id) => {

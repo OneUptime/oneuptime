@@ -678,6 +678,7 @@ pub(super) fn register_model_hooks_inner(
     ou_domain_core::infra_hooks::register_infra_hooks(registry, probe_cache.clone())?;
     ou_domain_core::probe_work_hooks::register_probe_work_hooks(registry, probe_cache)?;
     ou_domain_platform::network_address_names::register_network_address_name_hooks(registry)?;
+    ou_domain_platform::public_form::register_form_template_hooks(registry)?;
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;

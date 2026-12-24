@@ -8,6 +8,7 @@ mod builder;
 mod file_content;
 mod files;
 mod note;
+mod saved_templates;
 mod submission;
 mod targets;
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub(crate) use note::{
     build_form_follow_up_note, check_stored_title_fits, neutralize_form_answers,
 };
 pub use note::{build_form_submission_note, FormNoteAnswer, FormNoteAnswerFormat};
+pub use saved_templates::register_form_template_hooks;
 pub use submission::*;
 pub(crate) use targets::{pg_create_target_internal_note, TargetInternalNoteInput};
 pub use validation::*;

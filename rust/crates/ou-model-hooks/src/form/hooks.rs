@@ -1,5 +1,7 @@
-//! `FormHooks` (`ModelHooks` for `Form`, including branding image and target RBAC checks).
+//! `FormHooks` (`ModelHooks` for `Form`, including branding image and target RBAC checks, and the
+//! records a form names).
 
+use super::project_references::{check_records_named, FormParts};
 use super::schema::{
     assert_valid_share_key, get_default_form_fields, BrandingCheckForm, FileFacts, FormTargetType,
     BRANDING_IMAGES,
@@ -300,12 +302,20 @@ impl ModelHooks for FormHooks {
             ctx,
             &mut create_by.data,
             &[BrandingCheckForm {
-                project_id,
+                project_id: project_id.clone(),
                 logo_file_id: None,
                 favicon_file_id: None,
             }],
         )
         .await?;
+        if let Some(project_id) = project_id {
+            let written = FormParts {
+                settings: create_by.data.get("targetSettings"),
+                questions: create_by.data.get("fields"),
+            };
+            let held = FormParts::default();
+            check_records_named(ctx.service, &project_id, target_type, written, held).await?;
+        }
 
         Ok(OnCreate::new(create_by))
     }
@@ -391,12 +401,14 @@ impl ModelHooks for FormHooks {
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
 
+        // The project what a form names must be of: the request's for a teammate, the form's own
+        // for OneUptime and a master admin.
+        let held_to = if update_by.props.is_root || update_by.props.is_master_admin {
+            None
+        } else {
+            update_by.props.normalized_tenant_id()
+        };
         if changes_branding {
-            let held_to = if update_by.props.is_root || update_by.props.is_master_admin {
-                None
-            } else {
-                update_by.props.normalized_tenant_id()
-            };
             let check_forms: Vec<BrandingCheckForm> = forms
                 .iter()
                 .map(|form| {
@@ -465,6 +477,28 @@ impl ModelHooks for FormHooks {
                             return Err(DbError::BadData(problem));
                         }
                     }
+                }
+
+                let project_id = held_to
+                    .clone()
+                    .or_else(|| form.get("projectId").and_then(relation_id::read));
+                if let Some(project_id) = project_id {
+                    let written = FormParts {
+                        settings: effective_settings.filter(|_| changes_settings || changes_target),
+                        questions: (changes_questions || changes_target)
+                            .then_some(effective_fields),
+                    };
+                    // A form that creates something else now holds nothing of it yet.
+                    let held = if changes_target {
+                        FormParts::default()
+                    } else {
+                        FormParts {
+                            settings: form.get("targetSettings"),
+                            questions: form.get("fields"),
+                        }
+                    };
+                    check_records_named(ctx.service, &project_id, target_type, written, held)
+                        .await?;
                 }
             }
         }

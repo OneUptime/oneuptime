@@ -464,7 +464,7 @@ fn check_target_field(
     };
 
     let allowed = obj.get("allowedOptionIds");
-    if !def.is_choice {
+    if def.offers.is_none() {
         let is_empty_or_absent = match allowed {
             None | Some(Value::Null) => true,
             Some(Value::Array(arr)) => arr.is_empty(),
