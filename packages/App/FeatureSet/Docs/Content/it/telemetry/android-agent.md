@@ -30,7 +30,7 @@ flowchart TB
 | Dove compare | **Monitoraggio degli utenti reali**, **Tracce** ed **Eccezioni** | **Host**, **Inventario**, **Log** ed **Eccezioni** |
 | Come si installa | Nel codice della tua app | Come app, tramite il tuo gestore dei dispositivi |
 
-Sui dispositivi di tua proprietà usa entrambi, e dai al dispositivo lo stesso nome in tutti e due: nell'impostazione `device_name` dell'agent e nell'`host.name` che imposta la tua app. Il dispositivo è allora un solo elemento in **Inventario**, che riunisce la telemetria dell'app e quella del dispositivo.
+Sui dispositivi di tua proprietà usa entrambi, e dai al dispositivo lo stesso nome in tutti e due: nell'impostazione `device_name` dell'agent e nell'`host.name` che imposta la tua app. Il dispositivo è allora un solo elemento in **Inventario**, che riunisce la telemetria dell'app e quella del dispositivo. Per questo l'app invia con una chiave **Server**: vedi [Dare un nome a ogni dispositivo](/docs/rum/android-setup#dare-un-nome-a-ogni-dispositivo).
 
 ## Prima di iniziare
 
