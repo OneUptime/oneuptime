@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "단계가 팀의 관리자를 호출합니다. OneUptime은 팀의 모든 구성원을 호출합니다.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "단계가 사람들을 차례로 호출합니다. OneUptime은 단계의 모든 사람을 동시에 호출합니다.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "단계가 사람들을 여러 번 호출합니다. OneUptime은 한 번 호출하며, 정책 전체를 반복할 수 있습니다.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "{{tool}}에서는 단계가 {{rotation}}만 호출합니다. OneUptime은 다른 로테이션도 있는 {{schedule}} 스케줄의 온콜 담당자를 호출합니다. 그 로테이션만 호출하려면 별도의 스케줄을 만드세요.",
   "A step pages something OneUptime cannot page. It is left out.": "단계가 OneUptime이 호출할 수 없는 대상을 호출합니다. 이 단계는 제외됩니다.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "단계가 다음 온콜 담당자를 호출합니다. OneUptime은 현재 온콜 담당자를 호출합니다.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "단계가 경고를 스스로 해결합니다. OneUptime은 이를 호출된 사람에게 맡기므로 이 단계는 제외됩니다.",

@@ -63,7 +63,7 @@ Het rapport telt wat is aangemaakt, uitgenodigd en niet overgenomen, en toont el
 | Incidentrollen | Incidentrollen | De leidende rol komt overeen met de incidentleider van OneUptime, en de andere rollen worden aangemaakt. OneUptime legt vast wie elk incident heeft gemeld, dus de rol van melder is niet nodig. |
 | Aangepaste velden | Aangepaste incidentvelden | Velden met één keuze worden vervolgkeuzelijsten, velden met meerdere keuzes vervolgkeuzelijsten met meerdere keuzes, tekst- en linkvelden tekst en numerieke velden getallen, met hun opties. |
 
-Een rotatie waarin meerdere personen tegelijk dienst hebben, wordt één OneUptime-schema per persoon met dienst, omdat een OneUptime-schema één persoon tegelijk met dienst heeft. Elk bereikbaarheidsbeleid dat het schema opriep, roept ze allemaal op.
+Een rotatie waarin meerdere personen tegelijk dienst hebben, wordt één OneUptime-schema per persoon met dienst, omdat een OneUptime-schema één persoon tegelijk met dienst heeft. Elk bereikbaarheidsbeleid dat het schema opriep, roept ze allemaal op. Een stap die maar één rotatie van een schema oproept, roept alleen de OneUptime-schema's op die uit die rotatie zijn ontstaan, en het voorbeeld zegt wanneer er ook andere rotaties in hetzelfde schema staan.
 
 ## Wat niet wordt overgenomen
 

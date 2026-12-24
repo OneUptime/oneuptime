@@ -63,7 +63,7 @@ Rapporten räknar vad som skapades, bjöds in och inte fördes över, och visar 
 | Incidentroller | Incidentroller | Den ledande rollen motsvarar OneUptimes incidentansvarig, och de andra rollerna skapas. OneUptime registrerar vem som deklarerade varje incident, så rapportörsrollen behövs inte. |
 | Anpassade fält | Anpassade incidentfält | Fält med ett val blir rullgardinslistor, fält med flera val rullgardinslistor med flerval, text- och länkfält text och numeriska fält tal, med sina alternativ. |
 
-En rotation med flera personer i jour samtidigt blir ett OneUptime-schema per person i jour, eftersom ett OneUptime-schema har en person i jour åt gången. Varje jourpolicy som larmade schemat larmar alla.
+En rotation med flera personer i jour samtidigt blir ett OneUptime-schema per person i jour, eftersom ett OneUptime-schema har en person i jour åt gången. Varje jourpolicy som larmade schemat larmar alla. Ett steg som bara larmar en rotation i ett schema larmar bara de OneUptime-scheman som den rotationen blev, och förhandsgranskningen säger när det även finns andra rotationer i samma schema.
 
 ## Vad som inte förs över
 

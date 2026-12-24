@@ -58,6 +58,7 @@ export enum ToolImportNoteCode {
   PolicyFirstStepWaits = "PolicyFirstStepWaits",
   PolicyWaitsForClose = "PolicyWaitsForClose",
   PolicyNextOnCall = "PolicyNextOnCall",
+  PolicyOneRotation = "PolicyOneRotation",
   PolicyTeamAdmins = "PolicyTeamAdmins",
   PolicyBranch = "PolicyBranch",
   PolicyChannelStep = "PolicyChannelStep",

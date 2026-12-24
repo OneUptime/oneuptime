@@ -23,7 +23,8 @@
 //! restriction: the same hours every day are a daily window, anything else
 //! weekly windows. An escalation path's level nodes are levels: a delay node
 //! adds to the wait before the next level, a repeat node repeats the policy,
-//! and a branch on a condition brings over its first branch, with a note.
+//! and a branch on a condition brings over its first branch, with a note. A
+//! level that pages one rota of a schedule names that rota's rotations.
 
 use super::DEFAULT_ESCALATE_AFTER_IN_MINUTES;
 use crate::tool_import::http::{ReadError, ToolImportHttpClient};
@@ -48,7 +49,7 @@ use crate::tool_import::types::{
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const PAGE_SIZE: usize = 100;
 /// The escalation paths list documents a maximum page size of 25.
@@ -706,6 +707,7 @@ impl<'a> PathFlattener<'a> {
             person_source_ids: Vec::new(),
             team_source_ids: Vec::new(),
             schedule_source_ids: Vec::new(),
+            rotation_keys_by_schedule: BTreeMap::new(),
         };
         for target in as_array(field(level, "targets")) {
             let kind = as_string(field(target, "type")).to_lowercase();
@@ -724,12 +726,16 @@ impl<'a> PathFlattener<'a> {
         }
         built.person_source_ids = unique_strings(built.person_source_ids);
         built.schedule_source_ids = unique_strings(built.schedule_source_ids);
+        for keys in built.rotation_keys_by_schedule.values_mut() {
+            *keys = unique_strings(std::mem::take(keys));
+        }
         self.levels.push(built);
     }
 
     /// `addScheduleTarget`: a schedule target, by what it pages - whoever is
     /// on call (the schedule), whoever is on call next (the schedule, noted),
-    /// or everyone in it (those people, by name).
+    /// or everyone in it (those people, by name). Each of them can be meant of
+    /// one rota of the schedule alone.
     fn add_schedule_target(&mut self, level: &mut ImportedPolicyLevel, target: &Value) {
         let schedule_id = as_string(field(target, "id"));
         let mode = as_string(field(target, "schedule_mode")).to_lowercase();
@@ -741,21 +747,44 @@ impl<'a> PathFlattener<'a> {
             .schedules
             .iter()
             .find(|candidate| candidate.source_id == schedule_id);
-        if mode == "all_users" || mode == "all_users_for_rota" {
-            if let Some(schedule) = schedule {
-                for rotation in &schedule.rotations {
-                    let rotation_id = rotation.key.split(':').next().unwrap_or_default();
-                    if mode == "all_users" || rotation_id == rota_id {
-                        level
-                            .person_source_ids
-                            .extend(rotation.participant_source_ids.iter().cloned());
-                    }
-                }
-                return;
+        // The rotations it is about, of those the schedule has.
+        let is_of_one_rota = mode.ends_with("_for_rota") && !rota_id.is_empty();
+        let rotations: Vec<&ImportedRotation> = schedule
+            .iter()
+            .flat_map(|schedule| &schedule.rotations)
+            .filter(|rotation| {
+                !is_of_one_rota || rotation.key.split(':').next() == Some(rota_id.as_str())
+            })
+            .collect();
+        if schedule.is_some() && (mode == "all_users" || mode == "all_users_for_rota") {
+            for rotation in rotations {
+                level
+                    .person_source_ids
+                    .extend(rotation.participant_source_ids.iter().cloned());
             }
+            return;
         }
         if mode == "next_on_call" || mode == "next_on_call_for_rota" {
             self.note_once(note(NoteCode::PolicyNextOnCall));
+        }
+        let is_paged_whole = level.schedule_source_ids.contains(&schedule_id)
+            && !level.rotation_keys_by_schedule.contains_key(&schedule_id);
+        if is_paged_whole {
+            return;
+        }
+        if schedule.is_some_and(|schedule| rotations.len() < schedule.rotations.len()) {
+            let keys = level
+                .rotation_keys_by_schedule
+                .entry(schedule_id.clone())
+                .or_default();
+            if rotations.is_empty() {
+                // One the schedule does not have: the preview says what is paged instead.
+                keys.push(rota_id);
+            } else {
+                keys.extend(rotations.iter().map(|rotation| rotation.key.clone()));
+            }
+        } else {
+            level.rotation_keys_by_schedule.remove(&schedule_id);
         }
         level.schedule_source_ids.push(schedule_id);
     }
@@ -1396,6 +1425,7 @@ mod tests {
                     person_source_ids: Vec::new(),
                     team_source_ids: Vec::new(),
                     schedule_source_ids: ids(&[PRIMARY_SCHEDULE_ID]),
+                    rotation_keys_by_schedule: BTreeMap::new(),
                 },
                 // The first branch: Rory, and everyone in the Support schedule.
                 ImportedPolicyLevel {
@@ -1403,9 +1433,163 @@ mod tests {
                     person_source_ids: ids(&[RORY_ID, MARTHA_ID, DAN_ID]),
                     team_source_ids: Vec::new(),
                     schedule_source_ids: Vec::new(),
+                    rotation_keys_by_schedule: BTreeMap::new(),
                 },
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_level_for_one_rota_names_the_rotations_it_pages() -> TestResult {
+        let rota = |id: &str, name: &str, layers: &[&str]| {
+            value!({
+                "id": id,
+                "name": name,
+                "handover_start_at": "2026-01-05T08:00:00Z",
+                "handovers": [{ "interval": 1, "interval_type": "weekly" }],
+                "layers": layers
+                    .iter()
+                    .map(|layer| value!({ "id": layer, "name": layer }))
+                    .collect::<Vec<_>>(),
+                "users": [
+                    { "id": LISA_ID, "name": "Lisa" },
+                    { "id": RORY_ID, "name": "Rory" }
+                ],
+                "working_intervals": []
+            })
+        };
+        let api = with_one_schedule(
+            "s-platform",
+            "Platform",
+            value!([
+                rota("r-primary", "Primary", &["l1"]),
+                rota("r-secondary", "Secondary", &["l1", "l2"])
+            ]),
+        );
+        let target = |mode: &str, rota: Option<&str>| {
+            let mut target = value!({
+                "type": "schedule", "id": "s-platform", "schedule_mode": mode, "urgency": "high"
+            });
+            if let Some(rota) = rota {
+                target["selected_rota_id"] = value!(rota);
+            }
+            target
+        };
+        let level = |targets: Vec<Value>| {
+            value!({
+                "id": "n", "type": "level",
+                "level": { "targets": targets, "time_to_ack_seconds": 300 }
+            })
+        };
+        api.route(
+            "/v2/escalation_paths",
+            vec![json(page(
+                "escalation_paths",
+                vec![value!({
+                    "id": "p-rotas",
+                    "name": "By rota",
+                    "kind": "standalone",
+                    "team_ids": [],
+                    "path": [
+                        level(vec![target("currently_on_call_for_rota", Some("r-primary"))]),
+                        level(vec![target("next_on_call_for_rota", Some("r-secondary"))]),
+                        level(vec![target("currently_on_call", None)]),
+                        level(vec![
+                            target("currently_on_call_for_rota", Some("r-primary")),
+                            target("currently_on_call", None),
+                            target("currently_on_call_for_rota", Some("r-secondary"))
+                        ]),
+                        level(vec![target("currently_on_call_for_rota", Some("r-gone"))]),
+                        level(vec![target("all_users_for_rota", Some("r-primary"))])
+                    ]
+                })],
+                None,
+            ))],
+        );
+        let snapshot = read_from(&api).await?;
+        let policy = policy_of(&snapshot, "p-rotas")?;
+        assert_eq!(codes(&policy.notes), vec![NoteCode::PolicyNextOnCall]);
+        let paged: Vec<(Vec<String>, Vec<String>)> = policy
+            .levels
+            .iter()
+            .map(|level| {
+                (
+                    level.schedule_source_ids.clone(),
+                    level
+                        .rotation_keys_by_schedule
+                        .get("s-platform")
+                        .cloned()
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        let schedule = ids(&["s-platform"]);
+        assert_eq!(
+            paged,
+            vec![
+                (schedule.clone(), ids(&["r-primary"])),
+                (schedule.clone(), ids(&["r-secondary:l1", "r-secondary:l2"])),
+                // The whole schedule, also where one of its rotas is named beside it.
+                (schedule.clone(), Vec::new()),
+                (schedule.clone(), Vec::new()),
+                (schedule, ids(&["r-gone"])),
+                (Vec::new(), Vec::new()),
+            ]
+        );
+        assert_eq!(
+            policy.levels.last().map(|level| &level.person_source_ids),
+            Some(&ids(&[LISA_ID, RORY_ID]))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_level_for_the_only_rota_of_a_schedule_pages_the_schedule() -> TestResult {
+        let api = with_one_schedule(
+            "s-platform",
+            "Platform",
+            value!([{
+                "id": "r-primary",
+                "name": "Primary",
+                "handover_start_at": "2026-01-05T08:00:00Z",
+                "handovers": [{ "interval": 1, "interval_type": "weekly" }],
+                "layers": [{ "id": "l1", "name": "Layer 1" }],
+                "users": [{ "id": LISA_ID, "name": "Lisa" }],
+                "working_intervals": []
+            }]),
+        );
+        api.route(
+            "/v2/escalation_paths",
+            vec![json(page(
+                "escalation_paths",
+                vec![value!({
+                    "id": "p-rota",
+                    "name": "By rota",
+                    "kind": "standalone",
+                    "team_ids": [],
+                    "path": [{
+                        "id": "n", "type": "level",
+                        "level": {
+                            "targets": [{
+                                "type": "schedule",
+                                "id": "s-platform",
+                                "schedule_mode": "currently_on_call_for_rota",
+                                "selected_rota_id": "r-primary"
+                            }]
+                        }
+                    }]
+                })],
+                None,
+            ))],
+        );
+        let snapshot = read_from(&api).await?;
+        let level = policy_of(&snapshot, "p-rota")?
+            .levels
+            .first()
+            .ok_or("a level")?;
+        assert_eq!(level.schedule_source_ids, ids(&["s-platform"]));
+        assert_eq!(level.rotation_keys_by_schedule, BTreeMap::new());
         Ok(())
     }
 

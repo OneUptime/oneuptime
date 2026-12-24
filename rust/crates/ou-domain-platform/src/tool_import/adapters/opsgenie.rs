@@ -501,6 +501,7 @@ fn to_levels(
                 person_source_ids: Vec::new(),
                 team_source_ids: Vec::new(),
                 schedule_source_ids: Vec::new(),
+                rotation_keys_by_schedule: BTreeMap::new(),
             });
         match kind.as_str() {
             "user" => match people.find(
@@ -566,6 +567,7 @@ fn to_levels(
                 person_source_ids: unique_strings(level.person_source_ids.clone()),
                 team_source_ids: unique_strings(level.team_source_ids.clone()),
                 schedule_source_ids: unique_strings(level.schedule_source_ids.clone()),
+                rotation_keys_by_schedule: BTreeMap::new(),
             })
         })
         .collect();

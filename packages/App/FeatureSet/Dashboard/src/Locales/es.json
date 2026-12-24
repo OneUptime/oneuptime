@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "Un paso avisa a los administradores de un equipo. OneUptime avisa a todos los miembros del equipo.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "Un paso avisa a sus personas por turnos. OneUptime avisa a todas las personas del paso a la vez.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "Un paso avisa a sus personas más de una vez. OneUptime las avisa una vez, y toda la política puede repetirse.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "Un paso avisa solo a {{rotation}} en {{tool}}. OneUptime avisa a quien está de guardia en la programación {{schedule}}, que también tiene otras rotaciones. Para avisar solo a esa rotación, dale una programación propia.",
   "A step pages something OneUptime cannot page. It is left out.": "Un paso avisa a algo que OneUptime no puede avisar. Se omite.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "Un paso avisa a quien está de guardia a continuación. OneUptime avisa a quien está de guardia ahora.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "Un paso resuelve la alerta por sí solo. OneUptime deja eso a las personas avisadas, así que se omite.",
