@@ -307,6 +307,26 @@ impl Reader<'_> {
     }
 }
 
+/// Who holds which role on an incident, as its card's line says it; none when nobody does.
+pub(crate) async fn roles(
+    pool: &PgPool,
+    service: &PgService,
+    incident: &WorkspaceRecord,
+) -> Option<String> {
+    let reader = Reader {
+        pool,
+        service,
+        base_url: "",
+        record: incident,
+        id: Uuid::try_parse(&incident.id).ok()?,
+    };
+    let mut card = CardLines::default();
+    if let Err(error) = reader.roles(&mut card).await {
+        tracing::warn!(%error, "Could not read who holds an incident's roles.");
+    }
+    card.lines.pop()
+}
+
 /// What a record's Created card says of who is on it now, and what it came from. A part that
 /// cannot be read is left out, with its facts, so the messages that say it are posted.
 pub(crate) async fn read(
