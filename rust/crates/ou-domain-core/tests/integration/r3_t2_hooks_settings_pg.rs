@@ -39,6 +39,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::owed_emails::SEND_OWED_EMAIL_JOB;
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_telemetry::{budget_day_key, compute_budget_day};
 use ou_testkit::or_skip;
@@ -777,7 +778,7 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
         Arc::new(PgCoreStore::new(pool.clone())),
     );
     state.records = Some(Arc::clone(&records));
-    state.mail = Some(mail);
+    state.mail = Some(Arc::clone(&mail));
     state.paging_methods = Some(Arc::new(DomainPagingMethods::new(Arc::new(
         PgOnCallStore::new(pool.clone(), ENC_SECRET, None),
     ))));
@@ -1038,7 +1039,17 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
     .await?;
     assert_eq!(active_pushes, 0);
 
-    // 7. The owner is told of each by email.
+    // 7. The owner is told of each by email: of a method that is gone from the queue, where the
+    // email was written with the change.
+    let queued: Vec<Value> = sqlx::query_scalar(
+        r#"DELETE FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1 RETURNING "payload""#,
+    )
+    .bind(SEND_OWED_EMAIL_JOB)
+    .fetch_all(&pool)
+    .await?;
+    for job in &queued {
+        assert_eq!(mail.send_owed_email_of(job).await?, 1);
+    }
     let sent_emails = outbox.0.lock().clone();
     assert!(
         sent_emails.len() >= 6,

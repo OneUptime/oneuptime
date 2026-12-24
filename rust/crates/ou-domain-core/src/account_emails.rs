@@ -11,14 +11,18 @@
 //! - **A changed password** is told to its person. A first one is not: nothing was changed.
 //! - **A profile a master admin changed** is told to its person: which fields, never what they say.
 //!
-//! Each is written in its reader's language and time zone. Nothing here fails the write, which is
-//! saved and answered before an email goes: one that is not sent is logged by the account's id,
-//! never by an address.
+//! Each is written in its reader's language and time zone. An email that only tells of a change is
+//! queued in the transaction that saves the change, and goes out until it is sent
+//! ([`ou_notifications::owed_emails`]). One with a link is sent once the change is saved, and later
+//! when it cannot be sent for a moment. One that is refused is logged by the account's id, never by
+//! an address.
 //!
-//! A route that changes an account without that hook tells its person with [`tell_owner`].
+//! A route that changes an account without that hook tells its person with
+//! [`change_account_and_tell`].
 
 use crate::hooks::{build_hook_mail_service, hook_home_url};
-use crate::state::{CoreDomainState, UserRecord};
+use crate::state::{AccountChange, CoreDomainState, UserRecord};
+use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_mail::{
@@ -28,16 +32,20 @@ use ou_auth::account_mail::{
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user_all_projects;
 use ou_auth::request_origin::{EmailReader, RequestOrigin, RequestOriginEmailVars};
 use ou_config::EnvSource;
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{
     find_table, relation_id, CarryForward, DbError, FindBy, HookContext, InteractionProps,
     ModelHooks, OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_i18n::ServerTranslator;
 use ou_markdown::escape::safe_html_escape;
-use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
+use ou_notifications::email_service::MailService;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::operator_slack::{OperatorSlackWebhooks, UserCreatedNotice};
+use ou_notifications::owed_emails::OwedEmail;
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -148,8 +156,11 @@ fn with_origin(
     vars
 }
 
-/// The accounts a write may tell of, as they were before it.
-struct Before(Vec<Account>);
+/// The accounts a write may tell of, as they were before it, and what it tells with each.
+struct Before {
+    accounts: Vec<Account>,
+    told: Option<Arc<ChangesTold>>,
+}
 
 /// A text a row or a write holds, as sent or in its wire object; none for an empty one.
 fn text_of(value: &Value) -> Option<String> {
@@ -207,17 +218,16 @@ fn address_changer(update_by: &UpdateBy, account: &str) -> EmailAddressChanger {
     }
 }
 
-/// Tells `user`, at the address on their account, what was just done with it, once the request is
-/// answered: when, as they read a time, and from where, when `origin` is one they are told of. An
-/// email that is not sent changes nothing.
-pub(crate) fn tell_owner(
+/// What tells `user`, at the address on their account, that `event` was done with it: when, as
+/// they read a time, and from where, when `origin` is one they are told of.
+fn owner_mail(
     state: &CoreDomainState,
     user: &UserRecord,
     event: AccountSecurityEvent,
     origin: Option<&RequestOrigin>,
-) {
+) -> Option<AccountSecurityMail> {
     if user.email.trim().is_empty() {
-        return;
+        return None;
     }
     let now = DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
     let language = user.language.clone();
@@ -226,79 +236,147 @@ pub(crate) fn tell_owner(
         language: language.as_deref(),
         ..user.email_reader()
     };
-    let mail = AccountSecurityMail {
+    Some(AccountSecurityMail {
         to: user.email.clone(),
         event,
         origin: RequestOriginEmailVars::written_for(reader, origin, now),
         language,
-    };
+    })
+}
+
+/// Sends `mail` once the request is answered.
+fn send_after_answer(state: &CoreDomainState, mail: AccountSecurityMail) {
     let mailer = Arc::clone(&state.account_mailer);
     state
         .after_answer
         .run(async move { mailer.send_security(mail).await });
 }
 
-/// Tells `user` that one of their backup codes confirmed it was them, from `origin`, and how many
-/// are left, once the request is answered (`TwoFactorBackupCodeNotification.notifyCodeUsed`).
-pub(crate) fn tell_owner_of_backup_code_used(
-    state: &Arc<CoreDomainState>,
+/// Changes of `user`'s account what `change` is about, and tells them of the event it is, if it is
+/// one, and of the origin of the request: both, or neither. Whether the account was there.
+pub(crate) async fn change_account_and_tell(
+    state: &CoreDomainState,
     user: &UserRecord,
+    change: AccountChange<'_>,
+    (event, origin): (Option<AccountSecurityEvent>, Option<&RequestOrigin>),
+) -> Result<bool, DomainError> {
+    let mail = event.and_then(|event| owner_mail(state, user, event, origin));
+    let job = mail
+        .as_ref()
+        .and_then(|mail| state.account_mailer.job_of(mail));
+    let store = &state.store;
+    let is_changed = store
+        .change_account_and_tell(&user.id, change, job.as_ref())
+        .await?;
+    if let Some(mail) = mail.filter(|_| is_changed && job.is_none()) {
+        send_after_answer(state, mail);
+    }
+    Ok(is_changed)
+}
+
+/// Spends `user`'s backup code whose hash is `code_hash`, which confirms from `origin` that it is
+/// them, and tells them so, and how many are left (`TwoFactorBackupCodeNotification.notifyCodeUsed`):
+/// both, or neither. Whether it was one of theirs.
+pub(crate) async fn spend_backup_code_and_tell(
+    state: &CoreDomainState,
+    user: &UserRecord,
+    code_hash: &str,
     origin: &RequestOrigin,
-) {
-    let (state, user, origin) = (Arc::clone(state), user.clone(), origin.clone());
-    let after_answer = state.after_answer.clone();
-    after_answer.run(async move {
-        match state.store.get_user(&user.id).await {
-            Ok(left) => {
-                let event = AccountSecurityEvent::BackupCodeUsed {
-                    remaining: left.map_or(0, |user| user.backup_code_hashes.len()),
-                    used_for: BackupCodeUse::ConfirmItsYou,
-                };
-                tell_owner(&state, &user, event, Some(&origin));
-            }
-            Err(error) => {
-                tracing::error!(user_id = %user.id, %error, "Backup codes could not be counted, so their owner was not told that one was used.");
-            }
-        }
-    });
+) -> Result<bool, DomainError> {
+    let mail_of = |left: usize| {
+        let event = AccountSecurityEvent::BackupCodeUsed {
+            remaining: left,
+            used_for: BackupCodeUse::ConfirmItsYou,
+        };
+        owner_mail(state, user, event, Some(origin))
+    };
+    let mailer = &state.account_mailer;
+    let told = |left: &usize| mailer.job_of(&mail_of(*left)?);
+    let store = &state.store;
+    let Some(spent) = store.spend_backup_code(&user.id, code_hash, &told).await? else {
+        return Ok(false);
+    };
+    let mail = spent.left.and_then(mail_of);
+    if let Some(mail) = mail.filter(|mail| mailer.job_of(mail).is_none()) {
+        send_after_answer(state, mail);
+    }
+    Ok(true)
 }
 
 /// How many emails about sessions that were signed out an account's owner gets in a day
 /// (`SIGNED_OUT_EMAILS_PER_DAY`): by then they know, and their inbox is not filled.
 const SIGNED_OUT_EMAILS_PER_DAY: u64 = 3;
 
-/// Tells `user` that a session of theirs was signed out after too many wrong attempts, the last
-/// one from `origin`, to confirm it was them, once the request is answered
-/// (`ReauthenticationSignedOutEmail.notify`). When these emails cannot be counted, it goes out.
-pub(crate) fn tell_owner_of_signed_out_session(
+/// How long the job of such an email waits for these emails to be counted.
+const COUNTED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether `user_id` is told of one more session that was signed out. When these emails cannot be
+/// counted, they are.
+async fn is_told_of_another_session(state: &CoreDomainState, user_id: &str) -> bool {
+    let account = user_id.to_ascii_lowercase();
+    let key = format!("reauthentication:signed-out-emails:{account}");
+    let a_day = std::time::Duration::from_secs(24 * 60 * 60);
+    match state.reauthentication.increment(&key, a_day).await {
+        Ok(today) if today > SIGNED_OUT_EMAILS_PER_DAY => {
+            tracing::info!(%user_id, "The owner of a session that was signed out has had {SIGNED_OUT_EMAILS_PER_DAY} emails about such sessions today, so they get no other.");
+            false
+        }
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!(%user_id, %error, "The emails about sessions that were signed out could not be counted.");
+            true
+        }
+    }
+}
+
+/// Ends `user`'s session `session_id`, after too many wrong attempts, the last one from `origin`,
+/// to confirm it was them, and tells them (`ReauthenticationSignedOutEmail.notify`): both, or
+/// neither. A session that had ended already is told of by what ended it.
+pub(crate) async fn end_session_and_tell(
     state: &Arc<CoreDomainState>,
     user: &UserRecord,
+    session_id: &str,
     origin: &RequestOrigin,
-) {
-    let (state, user, origin) = (Arc::clone(state), user.clone(), origin.clone());
+) -> Result<(), DomainError> {
+    let has_password = user.password_hash.is_some() && !user.is_password_generated;
+    let event = AccountSecurityEvent::SessionSignedOut { has_password };
+    let mail = owner_mail(state, user, event, Some(origin));
+    let mut job = mail
+        .as_ref()
+        .and_then(|mail| state.account_mailer.job_of(mail));
+    if let Some(job) = &mut job {
+        job.held_for = COUNTED_WITHIN;
+    }
+    let store = &state.store;
+    let is_ended = store
+        .revoke_live_session_and_tell(&user.id, session_id, job.as_ref())
+        .await?;
+    let Some(mail) = mail.filter(|_| is_ended) else {
+        return Ok(());
+    };
+    let (state, user_id) = (Arc::clone(state), user.id.clone());
     let after_answer = state.after_answer.clone();
     after_answer.run(async move {
-        let account = user.id.to_ascii_lowercase();
-        let key = format!("reauthentication:signed-out-emails:{account}");
-        let a_day = std::time::Duration::from_secs(24 * 60 * 60);
-        match state.reauthentication.increment(&key, a_day).await {
-            Ok(today) if today > SIGNED_OUT_EMAILS_PER_DAY => {
-                tracing::info!(user_id = %user.id, "The owner of a session that was signed out has had {SIGNED_OUT_EMAILS_PER_DAY} emails about such sessions today, so they get no other.");
-                return;
+        let is_told = is_told_of_another_session(&state, &user_id).await;
+        let (Some(job), Some(pool)) = (job, state.store.pg_pool()) else {
+            if is_told {
+                state.account_mailer.send_security(mail).await;
             }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(user_id = %user.id, %error, "The emails about sessions that were signed out could not be counted.");
-            }
+            return;
+        };
+        let settled = match is_told {
+            true => job.let_go(pool).await,
+            false => job.take_back(pool).await,
+        };
+        if let Err(error) = settled {
+            tracing::warn!(%user_id, %error, "The email about a session that was signed out goes out a little later.");
         }
-        let has_password = user.password_hash.is_some() && !user.is_password_generated;
-        let event = AccountSecurityEvent::SessionSignedOut { has_password };
-        tell_owner(&state, &user, event, Some(&origin));
     });
+    Ok(())
 }
 
 /// Where an account's emails link to, and what sends them.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct Sender {
     mail: Arc<MailService>,
     home_url: String,
@@ -306,6 +384,8 @@ struct Sender {
 
 /// One email of an account's.
 struct AccountEmail {
+    /// The account.
+    about: String,
     to: String,
     template: &'static str,
     /// The subject in English, with `{{product}}` for the product's name.
@@ -336,19 +416,12 @@ impl Sender {
     }
 
     /// Sends `email`, once the request that made the change has gone on: nothing waits for it.
-    fn send_later(&self, account: &str, email: AccountEmail) {
-        let (sender, account) = (self.clone(), account.to_string());
-        ou_runtime::requests::spawn(async move {
-            if let Err(error) = sender.send(email).await {
-                tracing::error!(user_id = %account, %error, "an email about an account's change was not sent");
-            }
-        });
+    fn send_later(&self, email: OwedEmail) {
+        let mail = Arc::clone(&self.mail);
+        ou_runtime::requests::spawn(async move { mail.send_or_owe(&email).await });
     }
 
-    async fn send(
-        &self,
-        email: AccountEmail,
-    ) -> Result<(), ou_notifications::email_service::EmailSendError> {
+    fn written(&self, email: AccountEmail) -> OwedEmail {
         let subject = ServerTranslator::plain(email.language.as_deref())
             .translate_template(email.subject, &[("product", PRODUCT_NAME)]);
         let mut vars = Map::from_iter([
@@ -362,21 +435,135 @@ impl Sender {
                 .into_iter()
                 .map(|(name, value)| (name.to_string(), json!(value))),
         );
-        let outgoing = OutgoingEmail {
-            to_email: email.to,
-            envelope: EmailEnvelope {
-                subject,
-                is_subject_literal: true,
-                template_type: Some(email.template.to_string()),
-                vars,
-                language: email.language,
-                ..EmailEnvelope::default()
-            },
-            ..OutgoingEmail::default()
+        let envelope = EmailEnvelope {
+            subject,
+            is_subject_literal: true,
+            template_type: Some(email.template.to_string()),
+            vars,
+            language: email.language,
+            ..EmailEnvelope::default()
         };
-        self.mail
-            .send(&outgoing, &EmailSendOptions::default())
-            .await
+        OwedEmail {
+            user_id: Some(email.about),
+            ..OwedEmail::new(email.to, envelope)
+        }
+    }
+}
+
+/// What a write of accounts tells with each of them, in the transaction that writes it: the
+/// address it leaves, a changed password, and a profile a master admin changed.
+#[derive(Debug)]
+struct ChangesTold {
+    sender: Sender,
+    /// The write, without what it writes.
+    by: UpdateBy,
+    /// The master admin who changes a profile, as the email names them.
+    admin: Option<String>,
+    /// The emails of a server without a queue, which go once the write is through.
+    unqueued: Mutex<Vec<OwedEmail>>,
+}
+
+#[async_trait]
+impl WritesWithRecord for ChangesTold {
+    fn columns(&self) -> &'static [&'static str] {
+        &Account::COLUMNS
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        before: &PgRow,
+        after: &PgRow,
+    ) -> Result<(), DbError> {
+        let (Some(account), Some(now)) = (Account::of(before), Account::of(after)) else {
+            return Ok(());
+        };
+        let is_new_password = before.get("password") != after.get("password");
+        for email in self.emails(&account, &now, is_new_password) {
+            let email = self.sender.written(email);
+            match self.sender.mail.job_of_owed(&email) {
+                Some(job) => job
+                    .queue_on(connection)
+                    .await
+                    .map_err(|error| DbError::Database(error.to_string()))?,
+                None => self.unqueued.lock().push(email),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ChangesTold {
+    /// The emails about `account`, which is `now` what it is.
+    fn emails(&self, account: &Account, now: &Account, is_new_password: bool) -> Vec<AccountEmail> {
+        let origin = self.by.props.request_origin.as_ref();
+        let at = Utc::now();
+        let mut emails = Vec::new();
+        let moved = (account.email.as_deref())
+            .zip(now.email.as_deref())
+            .filter(|(left, address)| !is_same_address(left, address));
+        if let Some((left, address)) = moved {
+            let changer = address_changer(&self.by, &account.id);
+            // Where a server admin or an identity provider wrote from is nobody's business in
+            // the email: only the account's own change says from where.
+            let theirs = origin.filter(|_| changer == EmailAddressChanger::AccountOwner);
+            let changed = account.asked(account.language.as_deref(), theirs, at);
+            let vars = vec![
+                ("changedAt", changed.requested_at.clone()),
+                ("newEmailAddress", mask_email_address(address)),
+                (changer.variable(), "true".to_string()),
+            ];
+            emails.push(AccountEmail {
+                about: account.id.clone(),
+                to: left.to_string(),
+                template: "EmailAddressChanged.hbs",
+                subject: "Your {{product}} email address was changed",
+                language: account.language.clone(),
+                vars: with_origin(vars, &changed),
+            });
+        }
+        let had_password = account.has_password && now.has_password;
+        if let (true, true, Some(to)) = (is_new_password, had_password, &account.email) {
+            let forgot = self.sender.accounts_url("forgot-password");
+            emails.push(AccountEmail {
+                about: account.id.clone(),
+                to: to.clone(),
+                template: "PasswordChanged.hbs",
+                subject: "Password Changed.",
+                language: None,
+                vars: with_origin(
+                    vec![("forgotPasswordUrl", forgot)],
+                    &account.asked(None, origin, at),
+                ),
+            });
+        }
+        emails.extend(self.changed_profile(account, now));
+        emails
+    }
+
+    /// A master admin's change to somebody else's profile.
+    fn changed_profile(&self, account: &Account, now: &Account) -> Option<AccountEmail> {
+        let admin = self.admin.as_deref()?;
+        let to = account.email.clone()?;
+        let writer = self.by.props.user_id.as_deref().unwrap_or_default();
+        let changed: Vec<&str> = PROFILE_FIELDS
+            .iter()
+            .filter(|(column, _)| account.profile.get(column) != now.profile.get(column))
+            .map(|(_, title)| *title)
+            .collect();
+        if changed.is_empty() || writer.trim().eq_ignore_ascii_case(&account.id) {
+            return None;
+        }
+        let (subject, message) =
+            admin_profile_updated_email_content(admin, &changed, &self.sender.home_url);
+        Some(AccountEmail {
+            about: account.id.clone(),
+            to,
+            template: "SimpleMessage.hbs",
+            subject,
+            language: None,
+            vars: vec![("subject", subject.to_string()), ("message", message)],
+        })
     }
 }
 
@@ -445,6 +632,7 @@ impl AccountEmailHooks {
                 ];
                 let asked = account.asked(account.language.as_deref(), origin, now);
                 AccountEmail {
+                    about: account.id.clone(),
                     to: address.to_string(),
                     template: "ConfirmEmailChange.hbs",
                     subject: "Confirm your new {{product}} email address",
@@ -461,6 +649,7 @@ impl AccountEmailHooks {
                 };
                 let asked = holder.asked(holder.language.as_deref(), origin, now);
                 AccountEmail {
+                    about: account.id.clone(),
                     to: address.to_string(),
                     template: "EmailChangeAddressTaken.hbs",
                     subject: "This address already has a {{product}} account",
@@ -469,7 +658,7 @@ impl AccountEmailHooks {
                 }
             }
         };
-        sender.send_later(&account.id, email);
+        sender.send_later(sender.written(email));
         Ok(())
     }
 
@@ -506,23 +695,21 @@ impl AccountEmailHooks {
             .update_by(ctx.table, UpdateBy::new(only, unverified, root))
             .await?;
         let changed = account.asked(account.language.as_deref(), None, now);
-        sender.send_later(
-            &account.id,
-            AccountEmail {
-                to: address.to_string(),
-                template: "EmailChanged.hbs",
-                subject: "Verify the new email address of your {{product}} account",
-                language: account.language.clone(),
-                vars: vec![
-                    (
-                        "tokenVerifyUrl",
-                        sender.accounts_url(&format!("verify-email/{token}")),
-                    ),
-                    ("changedAt", changed.requested_at),
-                    (changer.variable(), "true".to_string()),
-                ],
-            },
-        );
+        sender.send_later(sender.written(AccountEmail {
+            about: account.id.clone(),
+            to: address.to_string(),
+            template: "EmailChanged.hbs",
+            subject: "Verify the new email address of your {{product}} account",
+            language: account.language.clone(),
+            vars: vec![
+                (
+                    "tokenVerifyUrl",
+                    sender.accounts_url(&format!("verify-email/{token}")),
+                ),
+                ("changedAt", changed.requested_at),
+                (changer.variable(), "true".to_string()),
+            ],
+        }));
         Ok(())
     }
 
@@ -542,7 +729,38 @@ impl AccountEmailHooks {
         )
     }
 
-    async fn tell(
+    /// What a write by `update_by` tells with each account; `None` for one that tells nothing of
+    /// an account but where to confirm an address.
+    async fn told_with(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &UpdateBy,
+    ) -> Option<Arc<ChangesTold>> {
+        let (data, props) = (&update_by.data, &update_by.props);
+        let is_profile_by_admin = props.is_master_admin
+            && !props.is_root
+            && (PROFILE_FIELDS.iter()).any(|(column, _)| data.contains_key(*column));
+        if !is_profile_by_admin && !data.contains_key("email") && !data.contains_key("password") {
+            return None;
+        }
+        let sender = Sender::of(self, ctx.service)?;
+        let admin = match is_profile_by_admin {
+            true => Some(self.describe_admin(ctx.service, props).await),
+            false => None,
+        };
+        let mut by = update_by.clone();
+        by.data.clear();
+        by.writes.clear();
+        Some(Arc::new(ChangesTold {
+            sender,
+            by,
+            admin,
+            unqueued: Mutex::default(),
+        }))
+    }
+
+    /// Emails the links a write needs: the one that confirms a new address, or verifies it.
+    async fn send_links(
         &self,
         ctx: HookContext<'_>,
         update_by: &UpdateBy,
@@ -552,7 +770,6 @@ impl AccountEmailHooks {
         let Some(sender) = Sender::of(self, ctx.service) else {
             return Ok(());
         };
-        let now = Utc::now();
         let origin = props.request_origin.as_ref();
         let pending = data.get(PENDING_EMAIL).and_then(text_of);
         let written = data.get("email").and_then(text_of);
@@ -568,93 +785,13 @@ impl AccountEmailHooks {
                     .as_deref()
                     .is_some_and(|before| !is_same_address(before, address))
             });
-            if let (Some(address), Some(left)) = (moved, &account.email) {
+            if let Some(address) = moved.filter(|_| !is_proven) {
                 let changer = address_changer(update_by, &account.id);
-                if !is_proven {
-                    self.verify_written_address(ctx, &sender, account, (address, changer))
-                        .await?;
-                }
-                // Where a server admin or an identity provider wrote from is nobody's business in
-                // the email: only the account's own change says from where.
-                let theirs = origin.filter(|_| changer == EmailAddressChanger::AccountOwner);
-                let changed = account.asked(account.language.as_deref(), theirs, now);
-                let vars = vec![
-                    ("changedAt", changed.requested_at.clone()),
-                    ("newEmailAddress", mask_email_address(address)),
-                    (changer.variable(), "true".to_string()),
-                ];
-                sender.send_later(
-                    &account.id,
-                    AccountEmail {
-                        to: left.clone(),
-                        template: "EmailAddressChanged.hbs",
-                        subject: "Your {{product}} email address was changed",
-                        language: account.language.clone(),
-                        vars: with_origin(vars, &changed),
-                    },
-                );
+                self.verify_written_address(ctx, &sender, account, (address, changer))
+                    .await?;
             }
-            let has_new_password = data.get("password").is_some_and(|value| !value.is_null());
-            if let (true, true, Some(to)) = (has_new_password, account.has_password, &account.email)
-            {
-                let vars = vec![("forgotPasswordUrl", sender.accounts_url("forgot-password"))];
-                sender.send_later(
-                    &account.id,
-                    AccountEmail {
-                        to: to.clone(),
-                        template: "PasswordChanged.hbs",
-                        subject: "Password Changed.",
-                        language: None,
-                        vars: with_origin(vars, &account.asked(None, origin, now)),
-                    },
-                );
-            }
-            self.tell_changed_profile(ctx, &sender, (data, props), account)
-                .await;
         }
         Ok(())
-    }
-
-    /// A master admin's change to somebody else's profile.
-    async fn tell_changed_profile(
-        &self,
-        ctx: HookContext<'_>,
-        sender: &Sender,
-        (data, props): (&PgRow, &InteractionProps),
-        account: &Account,
-    ) {
-        let is_own = props
-            .user_id
-            .as_deref()
-            .is_some_and(|admin| admin.trim().eq_ignore_ascii_case(&account.id));
-        if !props.is_master_admin || props.is_root || is_own {
-            return;
-        }
-        let changed: Vec<&str> = PROFILE_FIELDS
-            .iter()
-            .filter(|(column, _)| {
-                data.get(*column).is_some_and(|value| {
-                    Some(&text_of(value).unwrap_or_default()) != account.profile.get(column)
-                })
-            })
-            .map(|(_, title)| *title)
-            .collect();
-        let (Some(to), false) = (&account.email, changed.is_empty()) else {
-            return;
-        };
-        let admin = self.describe_admin(ctx.service, props).await;
-        let (subject, message) =
-            admin_profile_updated_email_content(&admin, &changed, &sender.home_url);
-        sender.send_later(
-            &account.id,
-            AccountEmail {
-                to: to.clone(),
-                template: "SimpleMessage.hbs",
-                subject,
-                language: None,
-                vars: vec![("subject", subject.to_string()), ("message", message)],
-            },
-        );
     }
 }
 
@@ -750,7 +887,15 @@ impl ModelHooks for AccountEmailHooks {
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
-        let before = Before(rows.iter().filter_map(Account::of).collect());
+        let told = self.told_with(ctx, &update_by).await;
+        if let Some(told) = &told {
+            let told: Arc<dyn WritesWithRecord> = Arc::clone(told) as _;
+            update_by.writes.push(told);
+        }
+        let before = Before {
+            accounts: rows.iter().filter_map(Account::of).collect(),
+            told,
+        };
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(before),
@@ -763,7 +908,7 @@ impl ModelHooks for AccountEmailHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(Before(accounts)) = on_update.carry_forward.take() else {
+        let Some(Before { accounts, told }) = on_update.carry_forward.take() else {
             return Ok(());
         };
         let changed: Vec<Account> = accounts
@@ -797,8 +942,14 @@ impl ModelHooks for AccountEmailHooks {
             }
         }
         // The change is saved: what could not be read or kept for its emails never undoes it.
-        if let Err(error) = self.tell(ctx, &on_update.update_by, &changed).await {
+        if let Err(error) = self.send_links(ctx, &on_update.update_by, &changed).await {
             tracing::error!(%error, "the emails about an account's change could not be written");
+        }
+        if let Some(told) = told {
+            let unqueued = std::mem::take(&mut *told.unqueued.lock());
+            for email in unqueued {
+                told.sender.send_later(email);
+            }
         }
         Ok(())
     }

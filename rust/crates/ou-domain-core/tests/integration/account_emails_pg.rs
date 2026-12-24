@@ -3,7 +3,9 @@
 //! `UserService.onUpdateSuccess`): the link that confirms a new address, or word that it is
 //! taken; a changed password; an address a server admin moved, at both ends; and a profile an
 //! admin changed. And what every email that warns an account's owner says of the request it is
-//! about, whichever route sent it. The emails are read where the mail server would take them.
+//! about, whichever route sent it. The emails are read where the mail server would take them; the
+//! ones that only tell of a change are looked for in the queue too, where a server that has one
+//! writes them down with the change (#18860).
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -18,7 +20,7 @@ use ou_auth::router::{build_identity_router, IdentityAppState};
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::{AtomicCacheBackend as _, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{
@@ -39,6 +41,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
+use ou_notifications::owed_emails::{OwedEmailsQueue, SEND_OWED_EMAIL_JOB};
 use ou_notifications::NotificationAccountMailer;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -58,9 +61,11 @@ const NEW_PASSWORD: &str = "a quiet harbour at dusk";
 /// The emails handed to the mail server.
 pub(super) type Sent = Arc<Mutex<Vec<EmailMessage>>>;
 
-/// A mail server set up in the admin's settings.
-#[derive(Debug)]
-struct Settings;
+/// A mail server set up in the admin's settings, of a server whose emails can wait in `queue`.
+#[derive(Debug, Default)]
+struct Settings {
+    queue: Option<PgPool>,
+}
 
 #[async_trait]
 impl NotificationRecords for Settings {
@@ -96,6 +101,14 @@ impl EmailStore for Settings {
 
     async fn create_server_email_log(&self, _row: PgRow) -> Result<(), DbError> {
         Ok(())
+    }
+
+    fn owed_emails_queue(&self) -> Option<OwedEmailsQueue<'_>> {
+        self.queue.as_ref().map(|pool| OwedEmailsQueue {
+            pool,
+            secret: SECRET,
+            previous_secret: None,
+        })
     }
 }
 
@@ -135,10 +148,22 @@ pub(super) fn mail_service() -> (Arc<MailService>, Sent) {
     (mail_through(Outbox(sent.clone())), sent)
 }
 
+/// The same, of a server whose emails can wait in the queue of `pool`.
+pub(super) fn mail_service_with_queue(pool: &PgPool) -> (Arc<MailService>, Sent) {
+    let sent = Sent::default();
+    let queue = Some(pool.clone());
+    let mail = mail_of(Settings { queue }, Outbox(sent.clone()));
+    (mail, sent)
+}
+
 /// What sends the emails of a server whose mail server is `transports`.
 pub(super) fn mail_through(transports: impl MailTransports + 'static) -> Arc<MailService> {
+    mail_of(Settings::default(), transports)
+}
+
+fn mail_of(settings: Settings, transports: impl MailTransports + 'static) -> Arc<MailService> {
     Arc::new(MailService::new(
-        Arc::new(Settings),
+        Arc::new(settings),
         Arc::new(transports),
         ServerEmailEnvironmentReading::default(),
         EmailRenderSettings::default(),
@@ -170,6 +195,35 @@ pub(super) async fn emails_sent(sent: &Sent, emails: usize) -> Vec<EmailMessage>
     sent
 }
 
+/// The emails that wait in the queue of `pool`, sent as the worker sends them: `emails` of them,
+/// and none went out before.
+pub(super) async fn queued_emails_sent(
+    (pool, mail, sent): (&PgPool, &MailService, &Sent),
+    emails: usize,
+) -> TestResult<Vec<EmailMessage>> {
+    emails_sent(sent, 0).await;
+    let mut jobs: Vec<Value> = Vec::new();
+    for _ in 0..200 {
+        // One may wait to be let go until the request is answered.
+        let due: Vec<Value> = sqlx::query_scalar(
+            r#"DELETE FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1 AND "available_at" <= now()
+               RETURNING "payload""#,
+        )
+        .bind(SEND_OWED_EMAIL_JOB)
+        .fetch_all(pool)
+        .await?;
+        jobs.extend(due);
+        if jobs.len() >= emails {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for job in &jobs {
+        assert_eq!(mail.send_owed_email_of(job).await?, 1);
+    }
+    Ok(emails_sent(sent, emails).await)
+}
+
 struct World {
     _db: TestPgDatabase,
     pool: PgPool,
@@ -190,6 +244,13 @@ struct Person {
 }
 
 async fn world() -> TestResult<Option<World>> {
+    world_with(|_| mail_service()).await
+}
+
+/// A server that sends its emails with what `mail` makes of its database.
+async fn world_with(
+    mail: impl FnOnce(&PgPool) -> (Arc<MailService>, Sent),
+) -> TestResult<Option<World>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -202,7 +263,7 @@ async fn world() -> TestResult<Option<World>> {
             .with_postgres(pool.clone())
             .with_cache(hook_cache),
     )?;
-    let (mail, sent) = mail_service();
+    let (mail, sent) = mail(&pool);
     let emails = AccountEmailHooks::with_mail_service(Arc::clone(&mail));
     hooks.register_additional("User", Arc::new(emails))?;
     let resolver = Arc::new(PgAuthResolver::with_signing_key(
@@ -772,13 +833,13 @@ async fn an_accounts_person_is_emailed_what_changed_of_it() -> TestResult {
     verifying_email_via_user_update_seeds_default_notification_settings(&world).await
 }
 
-/// The one email a request of `by`'s browser sends, `body` to `uri` of `app`.
-async fn email_of(
-    (world, by): (&World, &Person),
+/// What `by`'s browser is answered on sending `body` to `uri` of `app`.
+async fn browser_asks(
+    by: &Person,
     app: &Router,
     (method, uri): (Method, &str),
     body: Value,
-) -> TestResult<EmailMessage> {
+) -> TestResult<(StatusCode, String)> {
     let request = Request::builder()
         .method(method)
         .uri(uri)
@@ -793,10 +854,153 @@ async fn email_of(
     let response = app.clone().oneshot(request).await?;
     let status = response.status();
     let answer = response.into_body().collect().await?.to_bytes();
-    let answer = String::from_utf8_lossy(&answer);
+    Ok((status, String::from_utf8_lossy(&answer).into_owned()))
+}
+
+/// The one email a request of `by`'s browser sends, `body` to `uri` of `app`.
+async fn email_of(
+    (world, by): (&World, &Person),
+    app: &Router,
+    asked: (Method, &str),
+    body: Value,
+) -> TestResult<EmailMessage> {
+    let uri = asked.1;
+    let (status, answer) = browser_asks(by, app, asked, body).await?;
     assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
     let mut sent = emails_sent(&world.sent, 1).await;
     Ok(sent.pop().ok_or("no email")?)
+}
+
+/// What tells an account's owner of a change is in the queue once the change is there, whichever
+/// route made it, and goes out once: a mail server that is away then, or a server that ends right
+/// after, keeps nobody from hearing of it. A change that is refused tells nobody.
+#[tokio::test]
+async fn what_tells_an_owner_of_a_change_is_queued_with_the_change() -> TestResult {
+    let Some(world) = world_with(mail_service_with_queue).await? else {
+        return Ok(());
+    };
+    let (_, core) = world.other_routes()?;
+    let queue = (&world.pool, &*world.mail, &world.sent);
+    let admin = world.person("admin", (true, true)).await?;
+    let zoe = world.person("zoe", (false, true)).await?;
+    let codes = world.two_factor_with_backup_codes(&zoe).await?;
+    // An app of hers: a second step is asked only of whoever has something to answer it with.
+    sqlx::query(
+        r#"INSERT INTO "UserTotpAuth" ("version", "userId", "name", "twoFactorSecret", "twoFactorOtpUrl", "isVerified")
+           VALUES (1, $1::uuid, 'Phone', $2, 'otpauth://totp/x', true)"#,
+    )
+    .bind(&zoe.id)
+    .bind(generate_totp_secret())
+    .execute(&world.pool)
+    .await?;
+    let (profile, password) = (
+        format!("/api/user/{}", zoe.id),
+        format!("/api/user/{}/set-password", zoe.id),
+    );
+    let itsyou = "/api/user/reauthentication";
+    let wrong_code = json!({ "password": NEW_PASSWORD, "backupCode": "not one of hers" });
+    let right_code = json!({ "password": NEW_PASSWORD, "backupCode": codes[0] });
+    let wrong_password = json!({ "password": "not hers" });
+
+    // Refused: another account has the address, and the code is nobody's.
+    let taken = json!({ "data": { "email": "admin@example.com" } });
+    for (by, app, asked, body) in [
+        (&admin, &world.app, (Method::PUT, profile.as_str()), taken),
+        (&zoe, &core, (Method::POST, itsyou), wrong_code),
+    ] {
+        let (status, answer) = browser_asks(by, app, asked, body).await?;
+        assert!(status.is_client_error(), "{status}: {answer}");
+        queued_emails_sent(queue, 0).await?;
+    }
+
+    for (by, app, asked, body, subject) in [
+        (
+            &admin,
+            &world.app,
+            (Method::PUT, profile.as_str()),
+            json!({ "data": { "name": "Zoe of the Harbour" } }),
+            "Your profile was updated by an administrator",
+        ),
+        (
+            &zoe,
+            &core,
+            (Method::POST, itsyou),
+            right_code,
+            "A backup code was used to confirm it's you in your OneUptime account",
+        ),
+        (
+            &zoe,
+            &core,
+            (Method::POST, "/api/user-two-factor-backup-code/generate"),
+            json!({}),
+            "Your OneUptime two factor backup codes were replaced",
+        ),
+        (
+            &admin,
+            &core,
+            (Method::POST, password.as_str()),
+            json!({ "password": "another quiet harbour" }),
+            "Password Changed.",
+        ),
+    ] {
+        let (status, answer) = browser_asks(by, app, asked, body).await?;
+        assert_eq!(status, StatusCode::OK, "{subject}: {answer}");
+        let sent = queued_emails_sent(queue, 1).await?;
+        assert_eq!(
+            (sent[0].to.as_str(), sent[0].subject.as_str()),
+            ("zoe@example.com", subject)
+        );
+    }
+
+    // The link that verifies a new address goes at once. What tells the old one waits.
+    let moved = json!({ "data": { "email": "zoe@new.example.org" } });
+    let link = (Method::PUT, profile.as_str());
+    let link = email_of((&world, &admin), &world.app, link, moved).await?;
+    assert_eq!(link.to, "zoe@new.example.org");
+    let sent = queued_emails_sent(queue, 1).await?;
+    assert_eq!(
+        (sent[0].to.as_str(), sent[0].subject.as_str()),
+        (
+            "zoe@example.com",
+            "Your OneUptime email address was changed"
+        )
+    );
+
+    // Two people whose sessions end after five wrong passwords: the second has had three such
+    // emails today, so the one queued with the end of the session is taken back.
+    for (name, already_today, emails) in [("max", 0, 1), ("mia", 3, 0)] {
+        let person = world.person(name, (false, true)).await?;
+        let counted = format!("reauthentication:signed-out-emails:{}", person.id);
+        let a_day = Duration::from_secs(24 * 60 * 60);
+        for _ in 0..already_today {
+            world.cache.increment_with_expiry(&counted, a_day).await?;
+        }
+        for attempt in 1..=5 {
+            let asked = (Method::POST, itsyou);
+            let (status, answer) =
+                browser_asks(&person, &core, asked, wrong_password.clone()).await?;
+            let expected = match attempt {
+                5 => StatusCode::UNAUTHORIZED,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            assert_eq!(status, expected, "{name}: {answer}");
+        }
+        let sent = queued_emails_sent(queue, emails).await?;
+        let subjects: Vec<&str> = sent.iter().map(|email| email.subject.as_str()).collect();
+        let told = ["A session of your OneUptime account was signed out"];
+        assert_eq!(subjects, told[..emails], "{name}");
+    }
+    let mut waiting = 1_i64;
+    for _ in 0..200 {
+        let jobs = r#"SELECT count(*) FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1"#;
+        waiting = world.text(jobs, SEND_OWED_EMAIL_JOB).await?;
+        if waiting == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting, 0);
+    Ok(())
 }
 
 /// Whoever is told of a request - somebody signed up with their address, asked to move an account
