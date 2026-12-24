@@ -1235,7 +1235,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1260,7 +1262,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1287,7 +1291,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1314,7 +1320,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1339,7 +1347,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1365,7 +1375,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1391,7 +1403,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1420,7 +1434,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1448,7 +1464,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1481,7 +1499,34 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
+   }
+  },
+  {
+   "name": "a voice alone",
+   "environment": {
+    "GLOBAL_TWILIO_CALL_VOICE": "Polly.Matthew-Neural"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": true,
+    "callVoice": "Polly.Matthew-Neural",
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1505,7 +1550,38 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": true,
     "letProjectsChooseCallVoice": true,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
+   }
+  },
+  {
+   "name": "an account, its voice, and projects that choose theirs",
+   "environment": {
+    "GLOBAL_TWILIO_ACCOUNT_SID": "AC0123456789",
+    "GLOBAL_TWILIO_AUTH_TOKEN": "the-auth-token",
+    "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER": "+14155550100",
+    "GLOBAL_TWILIO_CALL_VOICE": "Google.en-US-Neural2-F",
+    "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE": "true"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": true,
+    "usedFor": "Calls and SMS",
+    "accountSid": "AC0123456789",
+    "hasAuthToken": true,
+    "primaryPhoneNumber": "+14155550100",
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": true,
+    "callVoice": "Google.en-US-Neural2-F",
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": true,
+    "letProjectsChooseCallVoice": true,
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1532,7 +1608,9 @@
     "callVoiceProblem": "GLOBAL_TWILIO_CALL_VOICE: \"Amy\" is not a voice OneUptime offers, so calls speak with your Twilio account's default voice. Set it to one of Polly.Joanna-Neural, Polly.Matthew-Neural, Polly.Amy-Neural, Polly.Brian-Neural, Google.en-US-Neural2-F, Google.en-US-Neural2-J, or leave it empty to choose the voice in the Admin Dashboard.",
     "isLetProjectsChooseCallVoiceSetByEnvironment": true,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE: \"yes\" is neither true nor false, so projects speak with the server's voice until it is fixed. Set it to true or false, or leave it empty to set Let projects choose their call voice in the Admin Dashboard."
+    "letProjectsChooseCallVoiceProblem": "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE: \"yes\" is neither true nor false, so projects speak with the server's voice until it is fixed. Set it to true or false, or leave it empty to set Let projects choose their call voice in the Admin Dashboard.",
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1555,7 +1633,9 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": true,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": null
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": null
    }
   },
   {
@@ -1578,7 +1658,169 @@
     "callVoiceProblem": null,
     "isLetProjectsChooseCallVoiceSetByEnvironment": false,
     "letProjectsChooseCallVoice": false,
-    "letProjectsChooseCallVoiceProblem": "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE is set, but this server bills its projects for calls, as OneUptime Cloud does: projects never choose the voice of their calls through its Twilio account, so the variable is ignored. Remove it."
+    "letProjectsChooseCallVoiceProblem": "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE is set, but this server bills its projects for calls, as OneUptime Cloud does: projects never choose the voice of their calls through its Twilio account, so the variable is ignored. Remove it.",
+    "smsProvider": null,
+    "callProvider": null
+   }
+  },
+  {
+   "name": "SMS through Amazon SNS",
+   "environment": {
+    "GLOBAL_SMS_PROVIDER": "aws-sns",
+    "GLOBAL_SMS_PROVIDER_CONFIG_JSON": "{\"region\":\"us-east-1\",\"accessKeyId\":\"the-key-id\"}",
+    "GLOBAL_SMS_PROVIDER_SECRETS_JSON": "{\"secretAccessKey\":\"the-secret-key\"}"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": {
+     "provider": "Amazon SNS",
+     "problem": null
+    },
+    "callProvider": null
+   }
+  },
+  {
+   "name": "calls through a voice gateway",
+   "environment": {
+    "GLOBAL_CALL_PROVIDER": "sip-voice-gateway",
+    "GLOBAL_CALL_PROVIDER_CONFIG_JSON": "{\"gatewayUrl\":\"https://sip.example.com\"}"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": null,
+    "callProvider": {
+     "provider": "SIP Voice Gateway",
+     "problem": null
+    }
+   }
+  },
+  {
+   "name": "SMS through Amazon SNS, and calls through Twilio",
+   "environment": {
+    "GLOBAL_SMS_PROVIDER": "aws-sns",
+    "GLOBAL_SMS_PROVIDER_CONFIG_JSON": "{\"region\":\"us-east-1\",\"accessKeyId\":\"the-key-id\"}",
+    "GLOBAL_SMS_PROVIDER_SECRETS_JSON": "{\"secretAccessKey\":\"the-secret-key\"}",
+    "GLOBAL_CALL_PROVIDER": " Twilio "
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": {
+     "provider": "Amazon SNS",
+     "problem": null
+    },
+    "callProvider": {
+     "provider": "Twilio",
+     "problem": null
+    }
+   }
+  },
+  {
+   "name": "a provider that lacks its key, and one that OneUptime does not know",
+   "environment": {
+    "GLOBAL_SMS_PROVIDER": "Telnyx",
+    "GLOBAL_SMS_PROVIDER_CONFIG_JSON": "{\"fromNumber\":\"+14155550100\"}",
+    "GLOBAL_CALL_PROVIDER": "telnix"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": {
+     "provider": "Telnyx",
+     "problem": "GLOBAL_SMS_PROVIDER: Telnyx: API Key is required."
+    },
+    "callProvider": {
+     "provider": null,
+     "problem": "GLOBAL_CALL_PROVIDER is set to an unknown provider \"telnix\"."
+    }
+   }
+  },
+  {
+   "name": "settings of a provider that cannot be read, and one that makes no calls",
+   "environment": {
+    "GLOBAL_SMS_PROVIDER": "gateway",
+    "GLOBAL_SMS_PROVIDER_CONFIG_JSON": "{url",
+    "GLOBAL_SMS_PROVIDER_SECRETS_JSON": "the-secret",
+    "GLOBAL_CALL_PROVIDER": "aws-sns"
+   },
+   "isBillingEnabled": false,
+   "answer": {
+    "isSetByEnvironment": false,
+    "usedFor": null,
+    "accountSid": null,
+    "hasAuthToken": false,
+    "primaryPhoneNumber": null,
+    "secondaryPhoneNumbers": null,
+    "smsPhoneNumbers": null,
+    "problems": [],
+    "isCallVoiceSetByEnvironment": false,
+    "callVoice": null,
+    "callVoiceProblem": null,
+    "isLetProjectsChooseCallVoiceSetByEnvironment": false,
+    "letProjectsChooseCallVoice": false,
+    "letProjectsChooseCallVoiceProblem": null,
+    "smsProvider": {
+     "provider": "Gateway",
+     "problem": "GLOBAL_SMS_PROVIDER_CONFIG_JSON must be valid JSON. GLOBAL_SMS_PROVIDER_SECRETS_JSON is not valid JSON."
+    },
+    "callProvider": {
+     "provider": null,
+     "problem": "GLOBAL_CALL_PROVIDER is set to Amazon SNS, which does not support Call."
+    }
    }
   }
  ]

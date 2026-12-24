@@ -73,7 +73,7 @@ Les projets peuvent utiliser leurs propres identifiants de fournisseur SMS ou vo
 
 ## Surcharges par variables d'environnement et Helm
 
-Pour les déploiements GitOps, Terraform ou Kubernetes qui stockent les identifiants dans des Secrets plutôt que dans PostgreSQL, définissez `GLOBAL_SMS_PROVIDER` et `GLOBAL_CALL_PROVIDER` indépendamment. Lorsqu'ils sont définis, l'Admin Dashboard affiche le fournisseur actif comme géré par la configuration d'environnement.
+Pour les déploiements GitOps, Terraform ou Kubernetes qui stockent les identifiants dans des Secrets plutôt que dans PostgreSQL, définissez `GLOBAL_SMS_PROVIDER` et `GLOBAL_CALL_PROVIDER` indépendamment. Tant que l'une de ces variables est définie, l'Admin Dashboard affiche le fournisseur qu'elle indique et ce qui ne va pas dans ses paramètres. Il ne s'y modifie pas : modifiez la variable et redémarrez OneUptime.
 
 :::tabs
 @tab Docker Compose

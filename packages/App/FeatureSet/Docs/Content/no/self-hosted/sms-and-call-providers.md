@@ -73,7 +73,7 @@ Prosjekter kan bruke sin egen påloggingsinformasjon for SMS- eller taleleverand
 
 ## Miljø- og Helm-overstyringer
 
-For GitOps-, Terraform- eller Kubernetes-distribusjoner som lagrer påloggingsinformasjon i Secrets i stedet for i PostgreSQL, angir du `GLOBAL_SMS_PROVIDER` og `GLOBAL_CALL_PROVIDER` uavhengig av hverandre. Når de er angitt, viser Admin Dashboard den aktive leverandøren som administrert av miljøkonfigurasjon.
+For GitOps-, Terraform- eller Kubernetes-distribusjoner som lagrer påloggingsinformasjon i Secrets i stedet for i PostgreSQL, angir du `GLOBAL_SMS_PROVIDER` og `GLOBAL_CALL_PROVIDER` uavhengig av hverandre. Mens en av dem er angitt, viser Admin Dashboard leverandøren den nevner, og hva som eventuelt er galt med leverandørens innstillinger. Leverandøren endres ikke der: endre variabelen og start OneUptime på nytt.
 
 :::tabs
 @tab Docker Compose

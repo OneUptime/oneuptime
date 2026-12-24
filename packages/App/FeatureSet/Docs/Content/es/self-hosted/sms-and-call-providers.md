@@ -73,7 +73,7 @@ Los proyectos pueden aportar sus propias credenciales de proveedor de SMS o voz 
 
 ## Anulaciones por entorno y Helm
 
-Para despliegues con GitOps, Terraform o Kubernetes que almacenan las credenciales en Secrets en lugar de PostgreSQL, configura `GLOBAL_SMS_PROVIDER` y `GLOBAL_CALL_PROVIDER` de forma independiente. Cuando están definidos, el Admin Dashboard muestra el proveedor activo como gestionado mediante configuración de entorno.
+Para despliegues con GitOps, Terraform o Kubernetes que almacenan las credenciales en Secrets en lugar de PostgreSQL, configura `GLOBAL_SMS_PROVIDER` y `GLOBAL_CALL_PROVIDER` de forma independiente. Mientras una de ellas esté definida, el Admin Dashboard muestra el proveedor que indica y lo que esté mal en su configuración. No se cambia allí: cambia la variable y reinicia OneUptime.
 
 :::tabs
 @tab Docker Compose

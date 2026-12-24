@@ -12,7 +12,7 @@ import {
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
 import path from "path";
-import React, { ReactElement, ReactNode } from "react";
+import React, { FunctionComponent, ReactElement, ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
@@ -118,6 +118,7 @@ import { FormType } from "../../../UI/Components/Forms/ModelForm";
 import { APP_API_URL } from "../../../UI/Config";
 import API from "../../../UI/Utils/API/API";
 import UserUtil from "../../../UI/Utils/User";
+import { readTwilioEnvironmentAs } from "../../Helpers/SendingEnvironmentAnswers";
 
 const WAIT_FOR_TIMEOUT: number = 20000;
 
@@ -143,6 +144,15 @@ type Locale = Record<string, unknown>;
 const ENGLISH: Locale = JSON.parse(
   fs.readFileSync(path.join(LOCALES_DIR, "en.json"), "utf8"),
 ) as Locale;
+
+// The card, where no variable names a provider.
+const TheCard: FunctionComponent = (): ReactElement => {
+  return (
+    <CallAndSmsGatewayCard
+      environment={readTwilioEnvironmentAs("nothing is set")}
+    />
+  );
+};
 
 // What the server holds for the instance.
 let stored: Record<string, unknown> = {};
@@ -356,7 +366,7 @@ afterEach(() => {
 
 describe("the card", () => {
   test("says what it is for, and that projects with their own Twilio config keep it", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const element: HTMLElement = await card();
 
@@ -386,7 +396,7 @@ describe("the card", () => {
     ]) {
       stored = saved;
 
-      await renderElement(<CallAndSmsGatewayCard />);
+      await renderElement(<TheCard />);
       await waitForProvider("Twilio");
 
       const element: HTMLElement = await card();
@@ -405,7 +415,7 @@ describe("the card", () => {
   test("on a server that sends through its gateway it offers Check Gateway, beside Edit Provider", async () => {
     stored = SENDS_THROUGH_GATEWAY;
 
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
     await waitForProvider("Your own gateway");
 
     const element: HTMLElement = await card();
@@ -424,7 +434,7 @@ describe("the card", () => {
   });
 
   test("a server that has never chosen sends through Twilio, and shows no gateway", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     await waitForProvider("Twilio");
 
@@ -445,7 +455,7 @@ describe("the card", () => {
       callAndSmsGatewaySecret: SECRET,
     };
 
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     await waitForProvider("Twilio");
 
@@ -462,7 +472,7 @@ describe("the card", () => {
       callAndSmsGatewaySecret: SECRET,
     };
 
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     await waitForProvider("Your own gateway");
 
@@ -476,7 +486,7 @@ describe("the card", () => {
   });
 
   test("reads the one settings row, with the columns it shows", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     await waitForProvider("Twilio");
 
@@ -532,7 +542,7 @@ describe("the card", () => {
 
 describe("Edit Provider", () => {
   test("asks what carries the server's SMS and calls first: two plain answers, Twilio picked where nothing is stored", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await openEditDialog();
 
@@ -555,7 +565,7 @@ describe("Edit Provider", () => {
   });
 
   test("asks for no URL while Twilio is chosen", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await openEditDialog();
 
@@ -565,7 +575,7 @@ describe("Edit Provider", () => {
   });
 
   test("choosing your own gateway asks for its URL, and keeps the secret folded under More fields", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await openEditDialog();
 
@@ -598,7 +608,7 @@ describe("Edit Provider", () => {
   });
 
   test("going back to Twilio hides the URL again", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await openEditDialog();
 
@@ -610,7 +620,7 @@ describe("Edit Provider", () => {
   });
 
   test("the gateway's URL is required: nothing is saved without it", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await openEditDialog();
 
@@ -622,7 +632,7 @@ describe("Edit Provider", () => {
   });
 
   test("saves the gateway and its URL, and leaves the secret for the server to make", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await openEditDialog();
 
@@ -658,7 +668,7 @@ describe("Edit Provider", () => {
       callAndSmsGatewaySecret: SECRET,
     };
 
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await openEditDialog();
 
@@ -677,7 +687,7 @@ describe("Edit Provider", () => {
       callAndSmsGatewaySecret: SECRET,
     };
 
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await openEditDialog();
 
@@ -701,7 +711,7 @@ describe("Check Gateway", () => {
   });
 
   test("asks the server to try the gateway as saved, and shows what it answered", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await sendTest();
 
@@ -746,7 +756,7 @@ describe("Check Gateway", () => {
       }),
     );
 
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await sendTest();
 
@@ -775,7 +785,7 @@ describe("Check Gateway", () => {
       }),
     );
 
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await sendTest();
 
@@ -802,7 +812,7 @@ describe("Check Gateway", () => {
       ),
     );
 
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await sendTest();
 
@@ -821,7 +831,7 @@ describe("Check Gateway", () => {
   test("a request that could not be made is shown as an error", async () => {
     post.mockRejectedValue(new Error("Network Error"));
 
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await sendTest();
 
@@ -834,7 +844,7 @@ describe("Check Gateway", () => {
   });
 
   test("Close closes it, and the next test starts afresh", async () => {
-    await renderElement(<CallAndSmsGatewayCard />);
+    await renderElement(<TheCard />);
 
     const dialog: HTMLElement = await sendTest();
 

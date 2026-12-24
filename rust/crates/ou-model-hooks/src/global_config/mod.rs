@@ -3,6 +3,7 @@
 
 mod channel_providers;
 mod hooks;
+mod overridden;
 mod project_call_sms;
 #[cfg(test)]
 mod tests;
@@ -243,7 +244,8 @@ const CHOICE_LOG_RETENTION_RULES: &[ChoiceRetentionRule] = &[
 /// (`RESOLVED_RECORD_RETENTION_CHOICES_IN_DAYS`). `0` or empty clears (`NULL`).
 const RESOLVED_RECORD_RETENTION_CHOICES: &[i64] = &[30, 60, 90, 180, 365, 730, 1095];
 
-const CALL_VOICE_VALUES: &[&str] = &[
+/// The voices that calls can speak with: the server's, and a project's own.
+pub const CALL_VOICE_VALUES: &[&str] = &[
     "Polly.Joanna-Neural",
     "Polly.Matthew-Neural",
     "Polly.Amy-Neural",
@@ -344,6 +346,17 @@ const EMAIL_SETTINGS_COLUMNS: &[&str] = &[
     "sendgridApiKey",
     "sendgridFromEmail",
     "sendgridFromName",
+];
+
+/// What the server's SMS go out through, and its calls, each chosen on its own.
+const SMS_PROVIDER_COLUMNS: &[&str] = &["smsProvider", "smsProviderConfig", "smsProviderSecrets"];
+const CALL_PROVIDER_COLUMNS: &[&str] =
+    &["callProvider", "callProviderConfig", "callProviderSecrets"];
+/// What both go out through, where neither was chosen on its own.
+const PROVIDER_OF_BOTH_COLUMNS: &[&str] = &[
+    "callAndSmsProvider",
+    "callAndSmsGatewayUrl",
+    "callAndSmsGatewaySecret",
 ];
 
 /// The columns that set up each channel the server sends on, whose test a save of any of them

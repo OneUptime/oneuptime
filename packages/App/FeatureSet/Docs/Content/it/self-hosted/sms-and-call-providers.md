@@ -73,7 +73,7 @@ I progetti possono utilizzare le proprie credenziali per i provider SMS o vocali
 
 ## Sostituzioni tramite variabili d'ambiente e Helm
 
-Per distribuzioni GitOps, Terraform o Kubernetes che archiviano le credenziali nei Secret anziché in PostgreSQL, imposta `GLOBAL_SMS_PROVIDER` e `GLOBAL_CALL_PROVIDER` in modo indipendente. Quando sono impostati, l'Admin Dashboard mostra il provider attivo come gestito dalla configurazione dell'ambiente.
+Per distribuzioni GitOps, Terraform o Kubernetes che archiviano le credenziali nei Secret anziché in PostgreSQL, imposta `GLOBAL_SMS_PROVIDER` e `GLOBAL_CALL_PROVIDER` in modo indipendente. Finché una delle due è impostata, l'Admin Dashboard mostra il provider che indica e ciò che non va nelle sue impostazioni. Non si modifica lì: modifica la variabile e riavvia OneUptime.
 
 :::tabs
 @tab Docker Compose

@@ -73,7 +73,7 @@ Admin Dashboard で **設定 > 通話とSMS** を開きます。
 
 ## 環境変数と Helm による上書き
 
-認証情報を PostgreSQL ではなく Secrets に保存する GitOps、Terraform、Kubernetes のデプロイでは、`GLOBAL_SMS_PROVIDER` と `GLOBAL_CALL_PROVIDER` を個別に設定します。設定すると、Admin Dashboard にはアクティブなプロバイダーが環境設定によって管理されていることが表示されます。
+認証情報を PostgreSQL ではなく Secrets に保存する GitOps、Terraform、Kubernetes のデプロイでは、`GLOBAL_SMS_PROVIDER` と `GLOBAL_CALL_PROVIDER` を個別に設定します。どちらかが設定されている間、Admin Dashboard にはその変数が指定するプロバイダーと、その設定に問題があればその内容が表示されます。そこでは変更できません。変数を変更して OneUptime を再起動してください。
 
 :::tabs
 @tab Docker Compose

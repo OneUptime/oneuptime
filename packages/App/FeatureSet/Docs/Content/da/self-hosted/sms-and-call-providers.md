@@ -73,7 +73,7 @@ Projekter kan medbringe deres egne legitimationsoplysninger til SMS- eller taleu
 
 ## Miljø- og Helm-tilsidesættelser
 
-Ved GitOps-, Terraform- eller Kubernetes-installationer, der gemmer legitimationsoplysninger i Secrets i stedet for i PostgreSQL, kan du indstille `GLOBAL_SMS_PROVIDER` og `GLOBAL_CALL_PROVIDER` uafhængigt af hinanden. Når de er indstillet, viser Admin Dashboard den aktive udbyder som administreret via miljøkonfiguration.
+Ved GitOps-, Terraform- eller Kubernetes-installationer, der gemmer legitimationsoplysninger i Secrets i stedet for i PostgreSQL, kan du indstille `GLOBAL_SMS_PROVIDER` og `GLOBAL_CALL_PROVIDER` uafhængigt af hinanden. Mens en af dem er angivet, viser Admin Dashboard den udbyder, den nævner, og hvad der eventuelt er galt med udbyderens indstillinger. Udbyderen ændres ikke der: ret variablen, og genstart OneUptime.
 
 :::tabs
 @tab Docker Compose

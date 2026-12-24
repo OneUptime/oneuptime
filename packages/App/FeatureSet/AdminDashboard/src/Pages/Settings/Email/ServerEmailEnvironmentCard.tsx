@@ -1,3 +1,7 @@
+import {
+  EMAIL_SETTINGS,
+  saySetByEnvironment,
+} from "../../../Utils/SetByEnvironment";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
@@ -22,6 +26,7 @@ import ServerEmailEnvironment, {
 } from "Common/Types/Email/ServerEmailEnvironment";
 import MailTransportType from "Common/Types/Email/MailTransportType";
 import { JSONObject } from "Common/Types/JSON";
+import { Translator } from "Common/Types/Translator";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
 import Detail from "Common/UI/Components/Detail/Detail";
@@ -35,6 +40,7 @@ import type { RadioButton } from "Common/UI/Components/RadioButtons/GroupRadioBu
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -254,6 +260,7 @@ const ServerEmailEnvironmentCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  const translator: Translator = useTranslator();
   const answer: ServerEmailEnvironmentAnswer = props.answer;
 
   const item: EnvironmentSettingsItem = {};
@@ -396,7 +403,7 @@ const ServerEmailEnvironmentCard: FunctionComponent<ComponentProps> = (
     <div data-testid={SERVER_EMAIL_ENVIRONMENT_CARD_TEST_ID}>
       <Card
         title={t("pages.settings.email.serverCardTitle")}
-        description={t("pages.settings.email.environmentCardDescription")}
+        description={saySetByEnvironment(translator, EMAIL_SETTINGS)}
       >
         {/*
          * Under a rule across the card, as the saved settings' fields are

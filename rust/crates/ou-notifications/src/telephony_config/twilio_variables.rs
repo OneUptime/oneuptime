@@ -1,8 +1,7 @@
-//! The server's own Twilio account as the `GLOBAL_TWILIO_` environment variables describe it
-//! (Node's `ServerTwilioEnvironment`). Once `GLOBAL_TWILIO_ACCOUNT_SID` is set they are the whole
-//! account: one that is left out is empty, and never the value that was saved. While something is
-//! wrong with them nothing is sent, and what is wrong is said by the variable's name, never with
-//! the auth token.
+//! The server's own Twilio account as the `GLOBAL_TWILIO_` environment variables describe it.
+//! Once `GLOBAL_TWILIO_ACCOUNT_SID` is set they are the whole account: one that is left out is
+//! empty, and never the value that was saved. While something is wrong with them nothing is sent,
+//! and what is wrong is said by the variable's name, never with the auth token.
 
 use ou_config::EnvSource;
 use ou_db_pg::typed_values::{phone, refused_value};
@@ -135,7 +134,7 @@ pub(super) fn read(env: &EnvSource) -> Option<Result<TwilioAccount, String>> {
 }
 
 /// What the Admin Dashboard is told of the variables, in place of the saved account
-/// (`ServerTwilioEnvironment.toAnswer`): the account they set - of its auth token, only whether
+/// (`ServerTwilioEnvironmentAnswer`): the account they set - of its auth token, only whether
 /// there is one - and what is wrong with them.
 pub fn server_twilio_environment_answer(env: &EnvSource) -> Value {
     let Some(read) = variables(env) else {
@@ -227,7 +226,7 @@ mod tests {
         Ok(())
     }
 
-    /// Node's words, in Node's order (`ServerTwilioEnvironment.read`), and never the auth token.
+    /// All of it at once, in the variables' order, and never with the auth token.
     #[test]
     fn what_is_wrong_with_the_variables_is_said_by_their_names() {
         let wrong = |variables: &[(&str, &str)]| match read_all(variables) {

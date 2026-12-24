@@ -406,6 +406,35 @@ async fn a_setting_that_can_never_work_is_refused_in_nodes_words() -> TestResult
     Ok(())
 }
 
+/// Each of the two variables decides for its own channel. What was saved for it stays for the day
+/// the variable is taken out.
+#[tokio::test]
+async fn a_provider_that_a_variable_names_is_not_changed_and_the_other_channels_is() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::start().await?);
+    for (variable, named, other) in [
+        ("GLOBAL_SMS_PROVIDER", "sms", "call"),
+        ("GLOBAL_CALL_PROVIDER", "call", "sms"),
+    ] {
+        std::env::set_var(variable, "gateway");
+        let before = server.saved(named).await?;
+        let plivo = json!({"authId": "MA123", "fromNumber": "+14155550100"});
+        let token = json!({"authToken": "plivo-token"});
+        let why = refusal(server.save(named, "Plivo", plivo, token).await);
+        assert!(
+            why.contains(&format!("set by {variable} in config.env")),
+            "{why}"
+        );
+        assert_eq!(server.saved(named).await?, before, "{variable}");
+
+        let telnyx = json!({"fromNumber": "+14155550101", "connectionId": "149"});
+        let key = json!({"apiKey": "telnyx-key"});
+        server.save(other, "Telnyx", telnyx, key).await?;
+        assert_eq!(server.saved(other).await?.0, json!("Telnyx"), "{variable}");
+        std::env::remove_var(variable);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_servers_own_aws_role_leaves_no_access_key_behind() -> TestResult {
     let server = ou_testkit::or_skip!(Server::start().await?);

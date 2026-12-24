@@ -73,7 +73,7 @@ Projects can bring their own SMS or voice provider credentials without affecting
 
 ## Environment and Helm Overrides
 
-For GitOps, Terraform, or Kubernetes deployments that store credentials in Secrets rather than PostgreSQL, set `GLOBAL_SMS_PROVIDER` and `GLOBAL_CALL_PROVIDER` independently. When set, the Admin Dashboard displays the active provider as managed by environment configuration.
+For GitOps, Terraform, or Kubernetes deployments that store credentials in Secrets rather than PostgreSQL, set `GLOBAL_SMS_PROVIDER` and `GLOBAL_CALL_PROVIDER` independently. While one is set, the Admin Dashboard shows the provider it names and anything wrong with its settings. It is not changed there: change the variable and restart OneUptime.
 
 :::tabs
 @tab Docker Compose

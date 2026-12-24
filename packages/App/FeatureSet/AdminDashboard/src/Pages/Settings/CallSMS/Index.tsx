@@ -96,8 +96,8 @@ const Settings: FunctionComponent = (): ReactElement => {
   // Where SMS and calls stand, for the test card, read again after a save.
   const checklist: UseServerSetupChecklistResult = useServerSetupChecklist();
   /*
-   * Whether the GLOBAL_TWILIO_ environment variables set the server's
-   * account (#7515): it is then shown in place of the saved one, read-only.
+   * What environment variables set of this page (#7515): shown in place of
+   * what is saved, by the variable's name, and not changed here.
    */
   const twilioEnvironment: UseServerTwilioEnvironmentResult =
     useServerTwilioEnvironment();
@@ -426,10 +426,16 @@ const Settings: FunctionComponent = (): ReactElement => {
       />
 
       {/* What carries the server's SMS and calls: Twilio, or a gateway. */}
-      <CallAndSmsGatewayCard onSaveSuccess={onSettingsSaved} />
+      <CallAndSmsGatewayCard
+        onSaveSuccess={onSettingsSaved}
+        environment={twilioEnvironment}
+      />
 
       {/* Independent SMS and Voice Call provider configuration (mix and match). */}
-      <ChannelProvidersCard onSaveSuccess={onSettingsSaved} />
+      <ChannelProvidersCard
+        onSaveSuccess={onSettingsSaved}
+        environment={twilioEnvironment}
+      />
 
       {twilioEnvironment.isLoading ? (
         <ServerTwilioEnvironmentLoadingCard />

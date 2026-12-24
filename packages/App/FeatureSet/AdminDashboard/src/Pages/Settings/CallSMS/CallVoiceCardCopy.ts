@@ -23,7 +23,6 @@ export const CALL_VOICE_CARD_COPY: {
   description: string;
   button: string;
   fieldTitle: string;
-  environmentDescription: string;
   environmentProblemTitle: string;
 } = {
   title: translationKey("Call Voice"),
@@ -32,10 +31,6 @@ export const CALL_VOICE_CARD_COPY: {
   ),
   button: translationKey("Choose Voice"),
   fieldTitle: translationKey("Voice"),
-  // Said in place of the description when GLOBAL_TWILIO_CALL_VOICE sets the voice.
-  environmentDescription: translationKey(
-    "Set by the GLOBAL_TWILIO_CALL_VOICE environment variable: twilio.callVoice in the Helm chart's values, or config.env with Docker Compose. To change the voice, change it there and restart OneUptime.",
-  ),
   environmentProblemTitle: translationKey(
     "Calls speak with your Twilio account's default voice until this environment variable is fixed:",
   ),

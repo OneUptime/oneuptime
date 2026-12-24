@@ -73,7 +73,7 @@ Projekte können eigene Zugangsdaten für SMS- oder Sprachanbieter verwenden, oh
 
 ## Umgebungs- und Helm-Überschreibungen
 
-Für GitOps-, Terraform- oder Kubernetes-Bereitstellungen, die Zugangsdaten in Secrets statt in PostgreSQL speichern, können Sie `GLOBAL_SMS_PROVIDER` und `GLOBAL_CALL_PROVIDER` unabhängig voneinander setzen. Wenn diese Variablen gesetzt sind, zeigt das Admin Dashboard den aktiven Anbieter als über die Umgebungskonfiguration verwaltet an.
+Für GitOps-, Terraform- oder Kubernetes-Bereitstellungen, die Zugangsdaten in Secrets statt in PostgreSQL speichern, können Sie `GLOBAL_SMS_PROVIDER` und `GLOBAL_CALL_PROVIDER` unabhängig voneinander setzen. Solange eine davon gesetzt ist, zeigt das Admin Dashboard den Anbieter, den sie nennt, und was an dessen Einstellungen nicht stimmt. Geändert wird er nicht dort: Ändern Sie die Variable und starten Sie OneUptime neu.
 
 :::tabs
 @tab Docker Compose

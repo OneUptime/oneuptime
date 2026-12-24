@@ -400,12 +400,11 @@ fn the_call_voices_settings_say_what_is_wrong_with_them() {
     );
 }
 
-/// The Admin Dashboard is told of the variables the server sends with as Node's server tells it,
-/// for each environment of the fixture, whose answers `RustSendingEnvironmentGuard.test.ts` holds
-/// to Node's code (#17302). A password, a key or a token, all of which start with "the-" there,
-/// is in none of them.
+/// What the Admin Dashboard is told of the variables the server sends with, for each environment
+/// of the fixture. `SendingEnvironmentAnswers.test.ts` holds the page to the same answers. A
+/// password, a key or a token, all of which start with "the-" there, is in none of them.
 #[test]
-fn what_the_environment_sends_with_is_told_as_node_tells_it(
+fn what_the_environment_sends_with_is_told_without_its_secrets(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture: Value =
         serde_json::from_str(include_str!("../fixtures/sending_environment.json"))?;

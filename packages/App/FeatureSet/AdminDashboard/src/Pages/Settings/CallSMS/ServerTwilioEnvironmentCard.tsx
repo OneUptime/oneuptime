@@ -1,3 +1,7 @@
+import {
+  saySetByEnvironment,
+  TWILIO_ACCOUNT,
+} from "../../../Utils/SetByEnvironment";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
@@ -13,6 +17,7 @@ import TwilioConfigUses, {
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
 import { JSONObject } from "Common/Types/JSON";
+import { Translator } from "Common/Types/Translator";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
 import Detail from "Common/UI/Components/Detail/Detail";
@@ -20,6 +25,7 @@ import { CARD_MODEL_DETAIL_BODY_CLASS_NAME } from "Common/UI/Components/ModelDet
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -199,6 +205,7 @@ const ServerTwilioEnvironmentCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
+  const translator: Translator = useTranslator();
   const answer: ServerTwilioEnvironmentAnswer = props.answer;
 
   const item: EnvironmentAccountItem = {
@@ -214,7 +221,7 @@ const ServerTwilioEnvironmentCard: FunctionComponent<ComponentProps> = (
     <div data-testid={SERVER_TWILIO_ENVIRONMENT_CARD_TEST_ID}>
       <Card
         title={t("pages.settings.callSms.cardTitle")}
-        description={t("pages.settings.callSms.environmentCardDescription")}
+        description={saySetByEnvironment(translator, TWILIO_ACCOUNT)}
       >
         {/*
          * Under a rule across the card, as the saved account's fields are

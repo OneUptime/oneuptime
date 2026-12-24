@@ -73,7 +73,7 @@ Admin Dashboard에서 **설정 > 통화 및 SMS**를 엽니다.
 
 ## 환경 변수 및 Helm 재정의
 
-자격 증명을 PostgreSQL 대신 Secrets에 저장하는 GitOps, Terraform 또는 Kubernetes 배포에서는 `GLOBAL_SMS_PROVIDER`와 `GLOBAL_CALL_PROVIDER`를 독립적으로 설정합니다. 설정하면 Admin Dashboard에 활성 공급자가 환경 구성으로 관리되고 있다고 표시됩니다.
+자격 증명을 PostgreSQL 대신 Secrets에 저장하는 GitOps, Terraform 또는 Kubernetes 배포에서는 `GLOBAL_SMS_PROVIDER`와 `GLOBAL_CALL_PROVIDER`를 독립적으로 설정합니다. 둘 중 하나가 설정되어 있는 동안 Admin Dashboard에는 그 변수가 지정한 공급자와 설정에 잘못된 점이 있으면 그 내용이 표시됩니다. 그곳에서는 변경할 수 없습니다. 변수를 변경하고 OneUptime을 다시 시작하세요.
 
 :::tabs
 @tab Docker Compose

@@ -6,10 +6,13 @@ use crate::network_controller::store::cluster_of;
 use crate::state::CoreDomainConfig;
 use ou_auth::HttpProtocol;
 use ou_config::{js, ConfigWarning, EnvSource};
+use ou_model_hooks::global_config::CALL_VOICE_VALUES;
 use ou_notifications::email_settings::{
     server_email_environment_answer, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
 };
-use ou_notifications::telephony_config::server_twilio_environment_answer;
+use ou_notifications::telephony_config::{
+    provider_environment_answer, server_twilio_environment_answer,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -227,13 +230,12 @@ struct CallVoiceSetting<T> {
 /// OneUptime does not offer.
 fn read_call_voice(env: &EnvSource) -> CallVoiceSetting<Option<&str>> {
     let written = js::trim(env.get(CALL_VOICE_SETTING).unwrap_or_default());
-    let value =
-        Some(written).filter(|voice| crate::project_defaults::CALL_VOICE_VALUES.contains(voice));
+    let value = Some(written).filter(|voice| CALL_VOICE_VALUES.contains(voice));
     let problem = (!written.is_empty() && value.is_none()).then(|| {
         format!(
             "{CALL_VOICE_SETTING}: \"{}\" is not a voice OneUptime offers, so calls speak with your Twilio account's default voice. Set it to one of {}, or leave it empty to choose the voice in the Admin Dashboard.",
             ou_db_pg::typed_values::refused_value(written),
-            crate::project_defaults::CALL_VOICE_VALUES.join(", "),
+            CALL_VOICE_VALUES.join(", "),
         )
     });
     CallVoiceSetting {
@@ -287,8 +289,8 @@ pub fn call_voice_problems(env: &EnvSource, is_billing_enabled: bool) -> Vec<Str
 pub struct SendingEnvironment {
     /// `ServerEmailEnvironmentAnswer`.
     pub email: Value,
-    /// `ServerTwilioEnvironmentAnswer`: the account, and the two settings of the call voice,
-    /// which are set apart from it.
+    /// `ServerTwilioEnvironmentAnswer`: the account, and what is set apart from it, the two
+    /// settings of the call voice and what SMS and calls each go out through.
     pub twilio: Value,
 }
 
@@ -312,6 +314,8 @@ impl SendingEnvironment {
             ),
             ("letProjectsChooseCallVoice", json!(choose.value)),
             ("letProjectsChooseCallVoiceProblem", json!(choose.problem)),
+            ("smsProvider", provider_environment_answer(env, false)),
+            ("callProvider", provider_environment_answer(env, true)),
         ] {
             twilio[key] = value;
         }

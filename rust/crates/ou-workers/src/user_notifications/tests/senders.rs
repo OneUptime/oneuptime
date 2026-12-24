@@ -282,7 +282,7 @@ async fn a_page_goes_out_through_what_was_chosen_for_it() -> Result<(), BoxError
             ],
             [
                 "GLOBAL_SMS_PROVIDER_CONFIG_JSON must be valid JSON.",
-                "GLOBAL_CALL_PROVIDER (Telnyx): Telnyx: API Key is required.",
+                "GLOBAL_CALL_PROVIDER: Telnyx: API Key is required.",
             ],
         ),
         (

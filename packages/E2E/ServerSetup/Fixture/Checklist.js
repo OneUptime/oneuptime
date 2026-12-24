@@ -416,23 +416,11 @@ function read(url) {
 
   // Nothing set by environment variables: the saved settings are the server's.
   if (url.endsWith(SERVER_EMAIL_ENVIRONMENT_ROUTE)) {
-    return ok(
-      JSON.parse(
-        JSON.stringify(
-          ServerEmailEnvironment.toAnswer(ServerEmailEnvironment.read({})),
-        ),
-      ),
-    );
+    return ok(ServerEmailEnvironment.answerFromJSON(null));
   }
 
   if (url.endsWith(SERVER_TWILIO_ENVIRONMENT_ROUTE)) {
-    return ok(
-      JSON.parse(
-        JSON.stringify(
-          ServerTwilioEnvironment.toAnswer(ServerTwilioEnvironment.read({})),
-        ),
-      ),
-    );
+    return ok(ServerTwilioEnvironment.answerFromJSON(null));
   }
 
   // Settings > Emails' Outage Notifications card (#12787, #12788).

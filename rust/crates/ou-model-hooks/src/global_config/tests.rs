@@ -1,4 +1,5 @@
 use super::hooks::*;
+use super::overridden::assert_not_set_by_environment;
 use super::validation::*;
 use super::*;
 use ou_config::EnvSource;
@@ -10,26 +11,100 @@ fn map_of(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
 }
 
-/// A setting the environment sets stays refused in the Admin Dashboard when a secret file
-/// the environment names cannot be read: the variables are read as Node read `process.env`.
+/// Why a save of `column` is refused; `None` when it is not.
+fn refused(column: &str, is_billing_enabled: bool) -> Option<String> {
+    let data = map_of(json!({ column: null }));
+    let props = InteractionProps::default();
+    match assert_not_set_by_environment(&data, &props, is_billing_enabled) {
+        Err(DbError::BadData(why)) => Some(why),
+        Err(other) => Some(format!("refused for another reason: {other}")),
+        Ok(()) => None,
+    }
+}
+
+/// While a variable decides over a column, a save of the column is refused and told where it is
+/// changed, whatever is sent. The columns beside it, and OneUptime's own writes, are not.
 #[test]
-fn a_setting_the_environment_sets_is_refused_when_a_secret_file_cannot_be_read() {
+fn what_a_variable_decides_is_not_saved() {
+    let settings: [(&str, &[&str], &str); 6] = [
+        (
+            "GLOBAL_EMAIL_SERVER_TYPE",
+            EMAIL_SETTINGS_COLUMNS,
+            "This server's email settings cannot be changed here: set by GLOBAL_EMAIL_* in config.env (email in the Helm chart's values). Change it there and restart OneUptime.",
+        ),
+        (
+            "GLOBAL_TWILIO_ACCOUNT_SID",
+            TWILIO_ACCOUNT_COLUMNS,
+            "This server's Twilio account cannot be changed here: set by GLOBAL_TWILIO_* in config.env (twilio in the Helm chart's values). Change it there and restart OneUptime.",
+        ),
+        (
+            "GLOBAL_TWILIO_CALL_VOICE",
+            &["twilioCallVoice"],
+            "The voice of this server's calls cannot be changed here: set by GLOBAL_TWILIO_CALL_VOICE in config.env (twilio.callVoice in the Helm chart's values). Change it there and restart OneUptime.",
+        ),
+        (
+            "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE",
+            &["letProjectsChooseCallVoice"],
+            "Whether projects choose the voice of their calls cannot be changed here: set by GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE in config.env (twilio.letProjectsChooseCallVoice in the Helm chart's values). Change it there and restart OneUptime.",
+        ),
+        (
+            "GLOBAL_SMS_PROVIDER",
+            SMS_PROVIDER_COLUMNS,
+            "This server's SMS provider cannot be changed here: set by GLOBAL_SMS_PROVIDER in config.env (smsProvider in the Helm chart's values). Change it there and restart OneUptime.",
+        ),
+        (
+            "GLOBAL_CALL_PROVIDER",
+            CALL_PROVIDER_COLUMNS,
+            "This server's call provider cannot be changed here: set by GLOBAL_CALL_PROVIDER in config.env (callProvider in the Helm chart's values). Change it there and restart OneUptime.",
+        ),
+    ];
+    let every_column = || settings.iter().flat_map(|(_, columns, _)| columns.iter());
+    for (variable, _, _) in &settings {
+        std::env::remove_var(variable);
+    }
+    assert!(every_column().all(|column| refused(column, false).is_none()));
+    for (variable, columns, why) in &settings {
+        std::env::set_var(variable, "set");
+        for column in every_column() {
+            let expected = columns.contains(column).then_some(*why);
+            assert_eq!(
+                refused(column, false).as_deref(),
+                expected,
+                "{variable}: {column}"
+            );
+        }
+        // One that is empty is not set.
+        std::env::set_var(variable, " ");
+        assert!(every_column().all(|column| refused(column, false).is_none()));
+    }
+    // A server that bills its projects never lets them choose: this save has its own refusal.
+    std::env::set_var("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", "true");
+    assert_eq!(refused("letProjectsChooseCallVoice", true), None);
+
+    // The gateway of both counts for the one of the two without a variable, and for neither once
+    // each has one.
+    std::env::set_var("GLOBAL_SMS_PROVIDER", "aws-sns");
+    for column in PROVIDER_OF_BOTH_COLUMNS {
+        assert_eq!(refused(column, false), None, "{column}");
+    }
+    std::env::set_var("GLOBAL_CALL_PROVIDER", "twilio");
+    for column in PROVIDER_OF_BOTH_COLUMNS {
+        assert_eq!(
+            refused(column, false).as_deref(),
+            Some("What this server sends SMS and calls through cannot be changed here: set by GLOBAL_SMS_PROVIDER and GLOBAL_CALL_PROVIDER in config.env (smsProvider and callProvider in the Helm chart's values). Change it there and restart OneUptime."),
+            "{column}"
+        );
+        let data = map_of(json!({ *column: null }));
+        assert!(assert_not_set_by_environment(&data, &InteractionProps::root(), false).is_ok());
+    }
+    // A secret file that cannot be read hides no variable.
     std::env::set_var(
         "GLOBAL_EMAIL_SMTP_PASSWORD_FILE",
         "/nonexistent/oneuptime/smtp-password",
     );
     std::env::set_var("GLOBAL_EMAIL_SERVER_TYPE", "SMTP");
     assert!(EnvSource::from_process_env().is_err());
-    let data = map_of(json!({ "smtpHost": "mail.example.com" }));
-    let refused = match assert_not_set_by_environment(&data, &InteractionProps::default(), false) {
-        Err(DbError::BadData(why)) => why,
-        other => format!("not refused: {other:?}"),
-    };
-    assert!(
-        refused.starts_with("This server's email settings are set by environment variables"),
-        "{refused}"
-    );
-    assert!(assert_not_set_by_environment(&data, &InteractionProps::root(), false).is_ok());
+    assert!(refused("smtpHost", false).is_some());
 }
 
 #[test]

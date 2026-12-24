@@ -131,16 +131,6 @@ pub const PROJECT_CALL_VOICE_NOT_ON_CLOUD_MESSAGE: &str = "On OneUptime Cloud, c
 /// Exact message when writing `callVoice` while `letProjectsChooseCallVoice` is off.
 pub const PROJECT_CALL_VOICE_NOT_OFFERED_MESSAGE: &str = "This server does not let projects choose the voice of their calls through its Twilio account, so they speak with the server's voice. A master admin can let projects choose in Admin Dashboard > Settings > Call and SMS. A Twilio config of the project's own has a voice of its own.";
 
-/// Offered Twilio call voices (`CALL_VOICE_VALUES`).
-pub const CALL_VOICE_VALUES: &[&str] = &[
-    "Polly.Joanna-Neural",
-    "Polly.Matthew-Neural",
-    "Polly.Amy-Neural",
-    "Polly.Brian-Neural",
-    "Google.en-US-Neural2-F",
-    "Google.en-US-Neural2-J",
-];
-
 pub(super) const MAX_TELEMETRY_RETENTION_DAYS: i64 = 3650;
 /// What the settings call the days a project keeps telemetry without days of its own.
 pub(super) const DEFAULT_TELEMETRY_RETENTION_TITLE: &str = "Default Telemetry Retention (Days)";
