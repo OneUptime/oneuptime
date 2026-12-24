@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use crate::record_actions::record_action;
 use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
@@ -104,8 +104,6 @@ pub struct PgClickHouseToolExecutor {
     /// a project's owners and admins (`LlmConversationPrivacy`). Left out otherwise, and always
     /// for a run as OneUptime, whose findings others read (`restrictSystemScope`).
     pub(super) reads_company_ai_chats: bool,
-    /// Relays on-call policy runs created by `page_on_call_policy` into the record's feed.
-    pub(super) run_feed: OnCallRunFeedRelay,
     /// Whether deployment billing / plan limits are active (`BILLING_ENABLED`) for setup actions.
     pub(super) billing_enabled: bool,
     /// Which server products are switched on; `None` when not restricted.
@@ -206,21 +204,12 @@ impl PgClickHouseToolExecutor {
             viewer_resource_access: None,
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
-            run_feed: OnCallRunFeedRelay::default(),
             billing_enabled: false,
             products: None,
             public_origin: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             enterprise_features: None,
         }
-    }
-
-    /// Relays on-call policy runs created by `page_on_call_policy` into `ou-domain-incidents`'
-    /// record feed (`OnCallDutyPolicyExecutionLogService.onCreateSuccess`).
-    #[must_use]
-    pub fn with_run_feed(mut self, run_feed: OnCallRunFeedRelay) -> Self {
-        self.run_feed = run_feed;
-        self
     }
 
     /// Reads the company AI tools' chats too: for someone who may read them
@@ -619,24 +608,10 @@ impl PgClickHouseToolExecutor {
         tool_name: &str,
         args: &Value,
     ) -> Option<Result<ToolExecutionOutcome, String>> {
+        if let Some(action) = record_action(tool_name) {
+            return Some(self.run_setup_action(action, args).await);
+        }
         Some(match tool_name {
-            "create_incident" => self.tool_create_incident(args).await,
-            "acknowledge_incident" => self.tool_transition_incident(args, true).await,
-            "resolve_incident" => self.tool_transition_incident(args, false).await,
-            "create_alert" => self.tool_create_alert(args).await,
-            "acknowledge_alert" => self.tool_transition_alert(args, true).await,
-            "resolve_alert" => self.tool_transition_alert(args, false).await,
-            "add_incident_affected_resources" => self.tool_add_affected_resources(args, true).await,
-            "add_alert_affected_resources" => self.tool_add_affected_resources(args, false).await,
-            "create_incident_note" => self.tool_create_incident_note(args, false).await,
-            "post_incident_status_update" => self.tool_create_incident_note(args, true).await,
-            "create_alert_note" => self.tool_create_alert_note(args).await,
-            "change_incident_severity" => self.tool_change_incident_severity(args).await,
-            "start_investigation" => self.tool_start_investigation(args).await,
-            "run_runbook" => self.tool_run_runbook(args).await,
-            "page_on_call_policy" => self.tool_page_on_call_policy(args).await,
-            "add_security_case_note" => self.tool_add_security_case_note(args).await,
-            "run_security_playbook" => self.tool_run_security_playbook(args).await,
             "scrub_data_security_finding" => self.tool_scrub_data_security_finding(args).await,
             "judge_data_security_finding" => self.tool_judge_data_security_finding(args).await,
             "change_data_security_issue" => self.tool_change_data_security_issue(args).await,
