@@ -1203,7 +1203,7 @@ pub(super) async fn sample_search_store(
             push_warning(
                 &mut warnings,
                 format!(
-                    "Read only {} documents of {}: the values of more of them would take over {MAX_VALUES_MB}\u{a0}MB of memory.",
+                    "Read only {} documents of {}: the values of more of them would take over {MAX_VALUES_MB} MB of memory.",
                     page_read.sources.len(),
                     group.name
                 ),

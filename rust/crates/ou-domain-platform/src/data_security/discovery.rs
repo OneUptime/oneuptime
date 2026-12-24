@@ -1089,7 +1089,8 @@ async fn mark_configuration_read(
 }
 
 /// `ensureTelemetryStore`: a service's telemetry store of one signal, made the first time it is
-/// scanned.
+/// scanned. `None` for one that cannot be made: a service that was deleted before its first scan
+/// gets no store.
 pub async fn ensure_telemetry_store(
     service: &PgService,
     pool: &PgPool,
@@ -1097,7 +1098,7 @@ pub async fn ensure_telemetry_store(
     owner: &TelemetryOwner<'_>,
     of_kind: &'static str,
     now: DateTime<Utc>,
-) -> Result<Uuid, String> {
+) -> Result<Option<Uuid>, String> {
     let store_key = telemetry_store_key(&owner.id.to_string(), of_kind);
     let find = || async {
         sqlx::query_scalar::<_, Uuid>(
@@ -1113,7 +1114,7 @@ pub async fn ensure_telemetry_store(
         .map_err(|error| error.to_string())
     };
     if let Some(found) = find().await? {
-        return Ok(found);
+        return Ok(Some(found));
     }
     let table = find_table("DataStore").ok_or("the store table is unknown")?;
     let info = kind_info(of_kind);
@@ -1137,13 +1138,17 @@ pub async fn ensure_telemetry_store(
         .create(table, row, &InteractionProps::root(), Vec::new())
         .await;
     // Another server may have made it first.
-    match find().await? {
-        Some(found) => Ok(found),
-        None => Err(match made {
-            Ok(_) => "the telemetry store was not saved".to_string(),
-            Err(error) => error.to_string(),
-        }),
+    let found = find().await?;
+    if found.is_none() {
+        tracing::warn!(
+            %project_id,
+            owner = %owner.id,
+            kind = of_kind,
+            error = %made.map_or_else(|error| error.to_string(), |_| "it was not saved".to_string()),
+            "DataSecurity: could not record a telemetry store; it is left out of this scan"
+        );
     }
+    Ok(found)
 }
 
 /// The service - or, for session replays, the RUM application - a telemetry store belongs to.
