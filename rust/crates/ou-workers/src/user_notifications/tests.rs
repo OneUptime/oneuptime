@@ -1028,10 +1028,17 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     base_dispatcher.alternative_dispatcher =
         std::mem::take(&mut base_dispatcher.alternative_dispatcher).asking_instead(stand_in);
 
-    for (proj, expected_status) in [
-        (blocked_proj, "Error"),
-        (disabled_proj, "Error"),
-        (lowbal_proj, "Low Balance"),
+    let blocked = "Project is blocked.";
+    let used_up = "This project's balance is used up. A Project Owner or someone";
+    for (proj, expected_status, why_no_sms, why_no_call) in [
+        (blocked_proj, "Error", blocked, blocked),
+        (
+            disabled_proj,
+            "Error",
+            "SMS is off in this project. A Project Owner, a Billing Admin",
+            "Phone calls are off in this project. A Project Owner, a Billing Admin",
+        ),
+        (lowbal_proj, "Low Balance", used_up, used_up),
     ] {
         let tl_sms = seed_timeline(&pool, proj, user_id, "Sending", "Sending").await?;
         let out_sms = base_dispatcher
@@ -1047,6 +1054,8 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             .await;
         assert!(!out_sms.sent);
         assert_eq!(out_sms.log_status, expected_status);
+        let why = &out_sms.status_message;
+        assert!(why.starts_with(why_no_sms), "{why}");
 
         let tl_call = seed_timeline(&pool, proj, user_id, "Sending", "Calling").await?;
         let out_call = base_dispatcher
@@ -1063,6 +1072,8 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             .await;
         assert!(!out_call.sent);
         assert_eq!(out_call.log_status, expected_status);
+        let why = &out_call.status_message;
+        assert!(why.starts_with(why_no_call), "{why}");
     }
     assert!(observer.writes.lock().len() >= 6);
 
@@ -1904,10 +1915,17 @@ async fn live_push_whatsapp_telegram_webhook_and_email_branches(
     // 2. WhatsApp & Telegram gates (Blocked, Disabled, LowBalance, DB error) + missing/incomplete credentials + OK/Error
     let wa_vars = HashMap::from([("1".to_string(), "Incident #1".to_string())]);
     let wa_order = vec!["1".to_string()];
-    for (proj, expected_status) in [
-        (blocked_proj, "Error"),
-        (disabled_proj, "Error"),
-        (lowbal_proj, "Low Balance"),
+    let blocked = "Project is blocked.";
+    let used_up = "This project's balance is used up. A Project Owner or someone";
+    for (proj, expected_status, why_no_whatsapp, why_no_telegram) in [
+        (blocked_proj, "Error", blocked, blocked),
+        (
+            disabled_proj,
+            "Error",
+            "WhatsApp is off in this project. A Project Owner, a Billing Admin",
+            "Telegram is off in this project. A Project Owner, a Billing Admin",
+        ),
+        (lowbal_proj, "Low Balance", used_up, used_up),
     ] {
         let tl_wa = seed_timeline(&pool, proj, user_id, "Sending", "WA").await?;
         let wa_out = dispatcher
@@ -1928,6 +1946,8 @@ async fn live_push_whatsapp_telegram_webhook_and_email_branches(
             .await;
         assert!(!wa_out.sent);
         assert_eq!(wa_out.log_status, expected_status);
+        let why = &wa_out.status_message;
+        assert!(why.starts_with(why_no_whatsapp), "{why}");
 
         let tl_tg = seed_timeline(&pool, proj, user_id, "Sending", "TG").await?;
         let tg_out = dispatcher
@@ -1944,6 +1964,8 @@ async fn live_push_whatsapp_telegram_webhook_and_email_branches(
             .await;
         assert!(!tg_out.sent);
         assert_eq!(tg_out.log_status, expected_status);
+        let why = &tg_out.status_message;
+        assert!(why.starts_with(why_no_telegram), "{why}");
     }
 
     // DB error on WhatsApp & Telegram gates
