@@ -889,7 +889,7 @@ I criteri controllano ogni risultato di polling e ogni trap, e aprono incidenti 
 | SNMP Trap Received (Trap OID) | Soddisfatto quando arriva dal dispositivo un trap con l'OID indicato. | Attivato dai trap |
 | SNMP Trap Varbind Value | I valori che porta un trap, o uno dei suoi varbind. | Attivato dai trap |
 
-In un polling senza walk, i criteri indicati come «Non valutato» non restituiscono alcun verdetto invece di uno negativo. Un criterio che apre un incidente quando il tempo di risposta SNMP è troppo alto non può scattare su un dispositivo che riceve solo il ping, quindi un dispositivo solo ping sorvegliato da criteri basati sul walk non genera mai falsi allarmi.
+In un polling senza walk, i criteri indicati come «Non valutato» non restituiscono alcun verdetto invece di uno negativo. Un criterio che apre un incidente quando il tempo di risposta SNMP è troppo alto non può scattare su un dispositivo che riceve solo il ping, quindi un dispositivo solo ping sorvegliato da criteri basati sul walk non genera mai falsi allarmi. Anche un polling che non è riuscito a leggere le interfacce o una tabella del dispositivo, o che non ha avuto risposta via SNMP, non dà alcun verdetto su di esse: un incidente aperto per una di esse resta aperto finché un polling non la legge di nuovo.
 
 I controlli ICMP leggono il ping che ogni polling invia già dalla sonda del dispositivo, accanto al suo walk SNMP, quindi non richiedono un monitor Ping né un aggiornamento della sonda. Possono essere giudicati su un arco di tempo, come i controlli sul tempo di risposta. Un polling da una sonda troppo vecchia per inviare il ping non dà alcun verdetto su di essi.
 

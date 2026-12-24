@@ -32,6 +32,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod not_read;
+
 type TestError = Box<dyn Error + Send + Sync>;
 type TestResult = Result<(), TestError>;
 
@@ -61,6 +63,33 @@ struct Network {
     seeded: SeededProject,
     probe: Uuid,
     node: Value,
+}
+
+/// A port as a walk lists it, with what else it says of it.
+fn port(index: u32, name: &str, is_up: bool, more: Value) -> Value {
+    let mut port = json!({
+        "interfaceIndex": index, "name": name, "interfaceType": 6,
+        "isAdministrativelyUp": true, "isOperationallyUp": is_up,
+        "speedInBitsPerSecond": 1_000_000_000,
+    });
+    if let (Some(port), Value::Object(more)) = (port.as_object_mut(), more) {
+        port.extend(more);
+    }
+    port
+}
+
+/// A poll of a device that lists these ports.
+fn listing(network: &Network, ports: &[Value]) -> Value {
+    let mut report = network.node["polls"]["SNMP and ping answer"].clone();
+    report["snmpResponse"]["interfaces"] = json!(ports);
+    report
+}
+
+fn port_is_down(port: &str) -> Value {
+    json!({
+        "checkOn": "SNMP Interface Is Down", "filterType": "True",
+        "snmpMonitorOptions": { "interfaceName": port },
+    })
 }
 
 impl Network {

@@ -889,7 +889,7 @@ Criteria controleren elk pollresultaat en elke trap, en openen incidenten of waa
 | SNMP Trap Received (Trap OID) | Vervuld als er een trap met de opgegeven OID van het apparaat binnenkomt. | Door traps aangestuurd |
 | SNMP Trap Varbind Value | De waarden die een trap meedraagt, of één varbind ervan. | Door traps aangestuurd |
 
-Bij een poll waarin geen walk draaide, geven de criteria met "Niet beoordeeld" geen oordeel in plaats van een negatief oordeel. Een criterium dat een incident opent als de SNMP-responstijd te hoog is, kan niet afgaan op een apparaat dat alleen wordt gepingd, dus een apparaat met alleen ping dat door walkgebaseerde criteria wordt bewaakt, geeft nooit vals alarm.
+Bij een poll waarin geen walk draaide, geven de criteria met "Niet beoordeeld" geen oordeel in plaats van een negatief oordeel. Een criterium dat een incident opent als de SNMP-responstijd te hoog is, kan niet afgaan op een apparaat dat alleen wordt gepingd, dus een apparaat met alleen ping dat door walkgebaseerde criteria wordt bewaakt, geeft nooit vals alarm. Een poll die de interfaces of een tabel van het apparaat niet kon lezen, of via SNMP geen antwoord kreeg, geeft daarover ook geen oordeel: een incident dat voor een ervan openstaat, blijft open tot een poll die weer leest.
 
 De ICMP-controles lezen de ping die elke poll al vanaf de sonde van het apparaat verstuurt, naast zijn SNMP-walk, dus ze hebben geen Ping-monitor en geen update van de sonde nodig. Ze kunnen over een tijdsperiode worden beoordeeld, zoals de controles op de responstijd. Een poll van een sonde die te oud is om te pingen, geeft er geen oordeel over.
 

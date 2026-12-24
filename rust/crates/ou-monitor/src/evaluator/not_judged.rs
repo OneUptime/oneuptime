@@ -5,16 +5,19 @@
 //! read, and one with a JavaScript expression while that is stopped before its end: it opens and
 //! resolves nothing. The log of the monitor says so at each check, but nobody reads the log of a
 //! monitor that is quiet.
+//!
+//! What a poll of a network device did not bring is told of the device itself, and to nobody
+//! here: a site that is cut off would have a message for each of its devices.
 
 use super::{Judged, PgMonitorEvaluator};
 use crate::criteria::{may_stay_undecided, stored_id};
 use crate::records::step_ids;
-use crate::retry_hints::judged_conditions;
+use crate::retry_hints::{conditions_of, judged_conditions};
 use ou_cache::{CacheBackend, CacheError};
 use ou_jobs::PgJobQueue;
 use ou_workers::executors::monitors::criteria_not_judged_job;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -53,16 +56,21 @@ impl PgMonitorEvaluator {
         let Some(cache) = self.cache.as_deref() else {
             return;
         };
-        let may_be_undecided = !undecided.is_empty()
-            || judged_conditions(judged.step)
-                .into_iter()
-                .any(may_stay_undecided);
-        // A trap says nothing of what the polls of a device could not read.
-        if judged.is_event || !may_be_undecided {
+        let mut conditions = judged_conditions(judged.step).into_iter();
+        let may_be_undecided = conditions.any(may_stay_undecided);
+        // Neither a trap nor a poll that the device did not answer says whether they can be judged.
+        let is_offline =
+            judged.check.pointer("/snmpResponse/isOnline") == Some(&Value::Bool(false));
+        if judged.is_event || is_offline || !may_be_undecided {
             return;
         }
+        let undecided: Vec<&Map<String, Value>> = undecided
+            .iter()
+            .filter_map(|id| judged.criteria.get(id).copied())
+            .filter(|criteria| conditions_of(criteria).any(may_stay_undecided))
+            .collect();
         if let Err(error) = self
-            .take_in_what_is_not_judged(cache, judged, undecided)
+            .take_in_what_is_not_judged(cache, judged, &undecided)
             .await
         {
             let monitor_id = judged.monitor_id;
@@ -74,7 +82,7 @@ impl PgMonitorEvaluator {
         &self,
         cache: &dyn CacheBackend,
         judged: &Judged<'_>,
-        undecided: &[String],
+        undecided: &[&Map<String, Value>],
     ) -> Result<(), CacheError> {
         let monitor_id = judged.monitor_id;
         let key = format!("{NAMESPACE}:{monitor_id}");
@@ -95,7 +103,7 @@ impl PgMonitorEvaluator {
         if not_judged.take_in(&step_id, !undecided.is_empty(), now_ms) {
             let names: Vec<String> = undecided
                 .iter()
-                .filter_map(|id| judged.criteria.get(id)?.get("name").and_then(Value::as_str))
+                .filter_map(|criteria| criteria.get("name").and_then(Value::as_str))
                 .map(str::to_string)
                 .collect();
             let job = criteria_not_judged_job(monitor_id, &names);

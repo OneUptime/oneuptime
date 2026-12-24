@@ -889,7 +889,7 @@ Kriterien prüfen jedes Abfrageergebnis und jeden Trap und eröffnen Vorfälle o
 | SNMP Trap Received (Trap OID) | Erfüllt, wenn ein Trap mit der angegebenen OID vom Gerät eintrifft. | Von Traps ausgelöst |
 | SNMP Trap Varbind Value | Die Werte, die ein Trap trägt, oder ein Varbind davon. | Von Traps ausgelöst |
 
-Bei einer Abfrage ohne Walk liefern die als „Nicht ausgewertet“ markierten Kriterien kein Urteil statt eines fehlschlagenden. Ein Kriterium, das bei zu hoher SNMP-Antwortzeit einen Vorfall eröffnet, kann bei einem nur angepingten Gerät nicht auslösen, ein nur angepingtes Gerät mit Walk-basierten Kriterien löst also nie einen Fehlalarm aus.
+Bei einer Abfrage ohne Walk liefern die als „Nicht ausgewertet“ markierten Kriterien kein Urteil statt eines fehlschlagenden. Ein Kriterium, das bei zu hoher SNMP-Antwortzeit einen Vorfall eröffnet, kann bei einem nur angepingten Gerät nicht auslösen, ein nur angepingtes Gerät mit Walk-basierten Kriterien löst also nie einen Fehlalarm aus. Auch eine Abfrage, die die Schnittstellen oder eine Tabelle des Geräts nicht lesen konnte oder über SNMP keine Antwort bekam, liefert dazu kein Urteil: Ein dafür offener Vorfall bleibt offen, bis eine Abfrage sie wieder liest.
 
 Die ICMP-Prüfungen lesen den Ping, den jede Abfrage ohnehin von der Sonde des Geräts aus sendet, neben seinem SNMP-Walk, und brauchen daher weder einen Ping-Monitor noch ein Update der Sonde. Sie können über einen Zeitraum beurteilt werden, wie die Prüfungen der Antwortzeit. Eine Abfrage von einer Sonde, die zu alt zum Pingen ist, liefert für sie kein Urteil.
 

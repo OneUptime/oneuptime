@@ -889,7 +889,7 @@ Os critérios verificam cada resultado de sondagem e cada trap, e abrem incident
 | SNMP Trap Received (Trap OID) | Atendido quando chega do dispositivo um trap com o OID informado. | Disparado por traps |
 | SNMP Trap Varbind Value | Os valores que um trap carrega, ou um varbind dele. | Disparado por traps |
 
-Em uma sondagem sem walk, os critérios marcados "Não avaliado" não retornam veredicto, em vez de um veredicto de falha. Um critério que abre um incidente quando o tempo de resposta SNMP está alto demais não pode disparar em um dispositivo que só recebe ping, então um dispositivo só com ping vigiado por critérios baseados no walk nunca gera um falso alarme.
+Em uma sondagem sem walk, os critérios marcados "Não avaliado" não retornam veredicto, em vez de um veredicto de falha. Um critério que abre um incidente quando o tempo de resposta SNMP está alto demais não pode disparar em um dispositivo que só recebe ping, então um dispositivo só com ping vigiado por critérios baseados no walk nunca gera um falso alarme. Uma sondagem que não conseguiu ler as interfaces ou uma tabela do dispositivo, ou que não teve resposta por SNMP, também não dá veredicto sobre elas: um incidente aberto por uma delas continua aberto até que uma sondagem a leia de novo.
 
 As verificações ICMP leem o ping que toda sondagem já envia a partir da sonda do dispositivo, ao lado do walk SNMP dele, então não precisam de monitor Ping nem de atualização da sonda. Elas podem ser avaliadas sobre um período de tempo, como as verificações de tempo de resposta. Uma sondagem de uma sonda antiga demais para fazer ping não tem veredicto sobre elas.
 

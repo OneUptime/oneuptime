@@ -506,13 +506,21 @@ pub(super) fn criteria_that_polls_decide(criteria: &[&Map<String, Value>]) -> Ve
 }
 
 /// Whether the monitor has its status from a criteria that could not be judged now. A criteria
-/// before that one decides on the status all the same.
+/// before that one decides on the status all the same, and so does any that finds a problem with
+/// a device that does not answer: its ports cannot be read because it is down.
 pub(super) fn is_status_undecided(
     criteria: &[&Map<String, Value>],
     verdict: &StepVerdict,
+    check: &Value,
     current_status: Option<&str>,
+    default_status: Option<&str>,
 ) -> bool {
     let deciding = verdict.status_met.as_ref();
+    if check.pointer("/snmpResponse/isOnline") == Some(&Value::Bool(false))
+        && deciding.is_some_and(|met| sets_a_problem_status(&met.criteria, default_status))
+    {
+        return false;
+    }
     criteria
         .iter()
         .map(|criteria| (stored_id(criteria.get("id")).unwrap_or_default(), criteria))

@@ -889,7 +889,7 @@ Kriterier tjekker hvert pollingresultat og hver trap og opretter hændelser elle
 | SNMP Trap Received (Trap OID) | Opfyldt, når en trap med den angivne OID ankommer fra enheden. | Drevet af traps |
 | SNMP Trap Varbind Value | De værdier, en trap bærer, eller én varbind i den. | Drevet af traps |
 
-Ved en polling, hvor intet walk kørte, giver kriterierne markeret "Vurderes ikke" ingen afgørelse i stedet for en fejlende. Et kriterie, der opretter en hændelse, når SNMP-svartiden er for høj, kan ikke udløses på en enhed, der kun pinges, så en enhed kun med ping, der overvåges af walk-baserede kriterier, giver aldrig falsk alarm.
+Ved en polling, hvor intet walk kørte, giver kriterierne markeret "Vurderes ikke" ingen afgørelse i stedet for en fejlende. Et kriterie, der opretter en hændelse, når SNMP-svartiden er for høj, kan ikke udløses på en enhed, der kun pinges, så en enhed kun med ping, der overvåges af walk-baserede kriterier, giver aldrig falsk alarm. En polling, der ikke kunne læse enhedens interfaces eller en tabel, eller som ikke fik svar over SNMP, giver heller ingen afgørelse om dem: En hændelse, der er åben for et af dem, forbliver åben, indtil en polling læser det igen.
 
 ICMP-tjekkene læser det ping, som hver polling allerede sender fra enhedens sonde ved siden af dens SNMP-walk, så de kræver ingen Ping-monitor og ingen opdatering af sonden. De kan vurderes over et tidsrum, ligesom svartidstjekkene. En polling fra en sonde, der er for gammel til at pinge, giver ingen afgørelse på dem.
 
