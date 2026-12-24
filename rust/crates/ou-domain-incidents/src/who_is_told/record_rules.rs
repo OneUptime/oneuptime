@@ -15,7 +15,7 @@
 //! groups: Node's engine compared the pattern a condition stands for with the type as written,
 //! so "Monitor type is Website" never held there (#15374).
 
-use super::model::RecordKind;
+use super::model::{RecordKind, Rule};
 use crate::rules::{columns_match, is_of_monitor_type, texts_meet, wanted_monitor_type};
 use crate::state::DomainError;
 use ou_model_hooks::rule_criteria::validation_error;
@@ -26,6 +26,9 @@ use uuid::Uuid;
 
 /// How many rules of a kind are read for a project (`MAX_RULES_EVALUATED_PER_PROJECT`).
 const MAX_RULES_EVALUATED_PER_PROJECT: i64 = 10_000;
+
+/// What a condition of an alert's on-call rule that asks who owns the alert names.
+const ALERT_OWNERS_FIELD: &str = "alertOwners";
 
 /// Which engine's rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,11 +153,26 @@ pub struct RecordRule {
     pub episode_title_template: Option<String>,
     pub episode_description_template: Option<String>,
     pub episode_label_ids: Vec<String>,
+    /// How many ongoing records that match a grouping rule it waits for before it opens an
+    /// episode; one or less is no wait.
+    pub records_to_open_episode: i64,
     /// An alert incident rule's incident severity.
     pub incident_severity_id: Option<String>,
+    /// How many minutes an alert incident rule waits for the alert to be resolved; none, and it
+    /// declares right away.
+    pub declare_after_in_minutes: i64,
     /// Whether its engine matches on the monitor's type (`legacyFields`): an alert grouping
     /// rule's.
     pub reads_monitor_type: bool,
+}
+
+impl From<&RecordRule> for Rule {
+    fn from(rule: &RecordRule) -> Self {
+        Self {
+            id: rule.id.clone(),
+            name: rule.name.clone(),
+        }
+    }
 }
 
 fn failed(what: &'static str) -> impl FnOnce(sqlx::Error) -> DomainError {
@@ -222,10 +240,18 @@ pub async fn read_enabled_rules(
     let engine_columns = match engine {
         RuleEngine::Owner => r#", "notifyOwners""#,
         RuleEngine::Grouping if kind == RecordKind::Alert => {
-            r#", "monitorType", "episodeTitleTemplate", "episodeDescriptionTemplate""#
+            r#", "monitorType", "episodeTitleTemplate", "episodeDescriptionTemplate",
+               CASE WHEN "enableMinimumAlertCount" THEN "minimumAlertCount" END AS "waitsFor""#
         }
-        RuleEngine::Grouping => r#", "episodeTitleTemplate", "episodeDescriptionTemplate""#,
-        RuleEngine::AlertIncident => r#", "incidentSeverityId"::text AS "incidentSeverityId""#,
+        RuleEngine::Grouping => {
+            r#", "episodeTitleTemplate", "episodeDescriptionTemplate",
+               CASE WHEN "enableMinimumIncidentCount" THEN "minimumIncidentCount" END
+                 AS "waitsFor""#
+        }
+        RuleEngine::AlertIncident => {
+            r#", "incidentSeverityId"::text AS "incidentSeverityId",
+               "declareAfterInMinutes" AS "waitsFor""#
+        }
         _ => "",
     };
     let order_by = engine.order_by();
@@ -246,6 +272,13 @@ pub async fn read_enabled_rules(
     .map_err(failed("the rules"))?;
     let text = |row: &sqlx::postgres::PgRow, column: &str| {
         row.try_get::<Option<String>, _>(column).ok().flatten()
+    };
+    let waits_for = |row: &sqlx::postgres::PgRow, of: RuleEngine| {
+        (engine == of)
+            .then(|| row.try_get::<Option<i32>, _>("waitsFor").ok().flatten())
+            .flatten()
+            .map_or(0, i64::from)
+            .max(0)
     };
     let ids: Vec<Uuid> = rows
         .iter()
@@ -345,7 +378,9 @@ pub async fn read_enabled_rules(
                 episode_title_template: text(row, "episodeTitleTemplate"),
                 episode_description_template: text(row, "episodeDescriptionTemplate"),
                 episode_label_ids: of(&episode_labels),
+                records_to_open_episode: waits_for(row, RuleEngine::Grouping),
                 incident_severity_id: text(row, "incidentSeverityId"),
+                declare_after_in_minutes: waits_for(row, RuleEngine::AlertIncident),
                 id,
             })
         })
@@ -517,6 +552,40 @@ pub fn matches_owner_condition(operator: &str, value: &Value, owner_ids: &[Strin
     }
 }
 
+/// The owners of an alert that make an on-call rule match (`getOwnersMakingRuleMatch`): whom its
+/// Alert Owner conditions pick, each once, as the conditions pick them. None for a rule without
+/// one, or whose condition is that nobody of a list owns the alert.
+pub fn owners_making_rule_match(rule: &RecordRule, owner_ids: &[String]) -> Vec<String> {
+    let filters = rule
+        .criteria
+        .as_ref()
+        .and_then(|criteria| criteria.get("filters"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut met: Vec<String> = Vec::new();
+    for filter in filters {
+        if filter.get("field").and_then(Value::as_str) != Some(ALERT_OWNERS_FIELD) {
+            continue;
+        }
+        let (operator, value) = operator_and_value(filter);
+        if !matches!(operator, "HasAnyOf" | "HasAllOf")
+            || !matches_owner_condition(operator, value, owner_ids)
+        {
+            continue;
+        }
+        for picked in picked_owner_ids(value) {
+            let is_owner = owner_ids
+                .iter()
+                .any(|id| id.trim().eq_ignore_ascii_case(&picked));
+            if is_owner && !met.contains(&picked) {
+                met.push(picked);
+            }
+        }
+    }
+    met
+}
+
 /// A condition's operator and value, as the engines read them.
 fn operator_and_value(filter: &Value) -> (&str, &Value) {
     (
@@ -549,7 +618,9 @@ fn condition_holds(kind: RecordKind, filter: &Value, record: &DraftRecord<'_>) -
         .and_then(Value::as_str)
         .unwrap_or_default();
     let (operator, value) = operator_and_value(filter);
-    if let (RecordKind::Alert, "alertOwners", Some(owner_ids)) = (kind, field, record.owner_ids) {
+    if let (RecordKind::Alert, ALERT_OWNERS_FIELD, Some(owner_ids)) =
+        (kind, field, record.owner_ids)
+    {
         return matches_owner_condition(operator, value, owner_ids);
     }
     let Some(column) = column_of(kind, field) else {
@@ -780,6 +851,37 @@ mod tests {
             RuleColumns::default(),
         );
         assert!(!rule_matches(&invalid, &record));
+    }
+
+    #[test]
+    fn the_owners_a_condition_picks_make_a_rule_match_each_once_in_its_order() {
+        let owned_by =
+            |filters: Value| rule(Some(criteria("Any", filters)), RuleColumns::default());
+        let owners = ["ANA".to_string(), "ops".to_string(), "eve".to_string()];
+        let picks = |operator: &str, value: Value| json!({ "field": "alertOwners", "operator": operator, "value": value });
+        let met = |filters: Value| owners_making_rule_match(&owned_by(filters), &owners);
+        assert_eq!(
+            met(json!([
+                picks("HasAnyOf", json!(["ops", "bob", " Ana ", "ops"])),
+                picks("HasAllOf", json!(["eve", "ops"])),
+            ])),
+            vec!["ops", "ana", "eve"]
+        );
+        // A condition that does not hold names nobody, nor does one that nobody owns it.
+        assert_eq!(
+            met(json!([
+                picks("HasAllOf", json!(["ana", "bob"])),
+                picks("HasNoneOf", json!(["bob"])),
+                { "field": "alertTitlePattern", "operator": "Contains", "value": "ana" },
+            ])),
+            Vec::<String>::new()
+        );
+        // A rule matched by its columns asks nobody.
+        let by_columns = rule(None, RuleColumns::default());
+        assert_eq!(
+            owners_making_rule_match(&by_columns, &owners),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

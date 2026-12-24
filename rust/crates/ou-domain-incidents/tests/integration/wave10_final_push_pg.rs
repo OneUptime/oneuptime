@@ -72,8 +72,9 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::who_is_told::levels::LevelReader;
-use ou_domain_incidents::who_is_told::model::{Channel, NotPagedCode};
+use ou_domain_incidents::who_is_told::model::Channel;
 use ou_domain_incidents::who_is_told::people::read_fallback_channels;
+use ou_domain_incidents::who_is_told::targets::NotPaged;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -2145,11 +2146,17 @@ async fn wave10_who_is_told_rules_sla_and_custom_channel_actions_pg() -> TestRes
 
     let mut reader = LevelReader::new(&pool, &state, s.project_id, now);
     assert!(format!("{reader:?}").contains("LevelReader"));
-    let level = reader.read_level(policy_id, rule_id).await?;
-    assert!(level.targets.contains(&s.user2.to_string()));
-    assert!(level
-        .not_paged
-        .contains(&NotPagedCode::NobodyNextInRotation));
+    let level = reader.read_level(policy_id, rule_id, 1).await?;
+    let paged: Vec<&str> = level
+        .targets
+        .iter()
+        .map(|target| target.user_id.as_str())
+        .collect();
+    assert_eq!(paged, vec![s.user2.to_string()]);
+    assert_eq!(
+        level.not_paged,
+        vec![NotPaged::NobodyNextInRotation("Sched".to_string())]
+    );
 
     // 2. who_is_told/people.rs: read_fallback_channels across broken Slack workspace, unverified admin SMS, WhatsApp, Webhook
     sqlx::query(
