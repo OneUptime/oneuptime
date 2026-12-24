@@ -230,20 +230,26 @@ impl ScimPerson {
             }
         }
         if let Value::Object(name) = &sent["name"] {
+            // A part that was cleared is `null`.
             let mut name = name.clone();
+            name.retain(|_, part| !part.is_null());
             if !name.contains_key("formatted") {
                 if let Some(formatted) = extract_scim_account_name(&json!({ "name": name })) {
                     name.insert("formatted".to_string(), json!(formatted));
                 }
             }
-            user.insert("name".to_string(), Value::Object(name));
+            if !name.is_empty() {
+                user.insert("name".to_string(), Value::Object(name));
+            }
         }
         for key in ["emails", "phoneNumbers"] {
             if sent[key].as_array().is_some_and(|sent| !sent.is_empty()) {
                 user.insert(key.to_string(), sent[key].clone());
             }
         }
-        if sent["emails"].is_null() {
+        // One whose addresses were never sent has the one they sign in with; one whose addresses
+        // were taken away has none.
+        if sent.get("emails").is_none() {
             if let Some(address) = extract_scim_account_email(&sent) {
                 let emails = json!([{ "value": address, "type": "work", "primary": true }]);
                 user.insert("emails".to_string(), emails);
@@ -474,10 +480,12 @@ impl PgScimStore {
         if !conn.auto_provision_users {
             return Err(ScimFailure::bad_request(PROJECT_AUTO_PROVISION_DISABLED));
         }
-        let email = extract_scim_account_email(body).ok_or_else(|| {
+        let mut sent = merge_scim_user_attributes(&Map::new(), body, true);
+        let described = Value::Object(sent.clone());
+        let email = extract_scim_account_email(&described).ok_or_else(|| {
             ScimFailure::bad_request("A userName that is an email address is required, or an email address in emails: it is the address the person signs in to OneUptime with.")
         })?;
-        let sent_name = body["userName"].as_str().map(str::trim);
+        let sent_name = described["userName"].as_str().map(str::trim);
         let user_name = sent_name.filter(|name| !name.is_empty()).unwrap_or(&email);
         let conflict = || {
             ScimFailure::conflict(&format!("A user with the userName \"{user_name}\" is already provisioned by this SCIM connection."))
@@ -509,8 +517,8 @@ impl PgScimStore {
                 .await?;
         }
 
-        let name = extract_scim_account_name(body);
-        let phone = extract_scim_phone_number(body);
+        let name = extract_scim_account_name(&described);
+        let phone = extract_scim_phone_number(&described);
         let salt = PasswordHash::generate_salt();
         let password = Uuid::new_v4().to_string();
         let password = PasswordHash::hash(&password, &salt, self.encryption_secret())
@@ -522,8 +530,9 @@ impl PgScimStore {
                 sqlx::query(
                     r#"INSERT INTO "User"
                        (_id, version, name, email, slug, password, "passwordSalt",
-                        "isPasswordGenerated", "isEmailVerified", "companyPhoneNumber")
-                       VALUES ($1, 1, $2, $3, $4, $5, $6, true, true, $7)"#,
+                        "isPasswordGenerated", "isEmailVerified", "companyPhoneNumber",
+                        "isCompanyPhoneNumberAddedByAdmin")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, true, true, $7, $7 IS NOT NULL)"#,
                 )
                 .bind(id)
                 .bind(cap_scim_name(name.as_deref(), 50))
@@ -538,7 +547,7 @@ impl PgScimStore {
                 id
             }
         };
-        self.give_profile(conn, id, name.as_deref(), phone.as_deref())
+        self.give_profile(conn, id, name.as_deref(), phone.as_deref(), None)
             .await?;
         if is_active {
             let teams = if conn.enable_push_groups || conn.default_team_ids.is_empty() {
@@ -551,7 +560,6 @@ impl PgScimStore {
                     .await?;
             }
         }
-        let mut sent = merge_scim_user_attributes(&Map::new(), body, true);
         sent.insert("userName".to_string(), json!(user_name));
         self.save_record(conn, id, is_active, &sent, &conflict)
             .await?;
@@ -607,28 +615,44 @@ impl PgScimStore {
         Ok(())
     }
 
-    /// Gives the account the identity provider's name and phone where this project manages it
-    /// ([`PgScimStore::may_change_user_name`]); any other account keeps its own. Nobody is told
+    /// Gives the account the identity provider's name and phone number where this project manages
+    /// it ([`PgScimStore::may_change_user_name`]); any other account keeps its own. Nobody is told
     /// which: it would say whether the account belongs to other projects.
+    ///
+    /// A number that is new is marked as added by an administrator. When the identity provider
+    /// takes back the one it gave, `former_phone`, and gives no other, it goes from the account
+    /// too; a number the person entered themselves stays.
     async fn give_profile(
         &self,
         conn: &PgScimConnection,
         user: Uuid,
         name: Option<&str>,
         phone: Option<&str>,
+        former_phone: Option<&str>,
     ) -> Result<(), ScimFailure> {
         let may_change = self.may_change_user_name(conn.project_id, user).await;
         if !may_change.map_err(db_fail)? {
             return Ok(());
         }
         sqlx::query(
-            r#"UPDATE "User" SET name = COALESCE($2, name),
-                   "companyPhoneNumber" = COALESCE($3, "companyPhoneNumber"), "updatedAt" = now()
-               WHERE _id = $1"#,
+            r#"UPDATE "User" account
+               SET name = COALESCE($2, account.name), "companyPhoneNumber" = next.phone,
+                   "isCompanyPhoneNumberAddedByAdmin" =
+                       CASE WHEN next.phone IS NOT DISTINCT FROM account."companyPhoneNumber"
+                            THEN account."isCompanyPhoneNumberAddedByAdmin"
+                            ELSE next.phone IS NOT NULL END,
+                   "updatedAt" = now()
+               FROM (
+                   SELECT COALESCE($3, NULLIF("companyPhoneNumber",
+                              CASE WHEN "isCompanyPhoneNumberAddedByAdmin" THEN $4 END)) AS phone
+                     FROM "User" WHERE _id = $1
+               ) next
+               WHERE account._id = $1"#,
         )
         .bind(user)
         .bind(cap_scim_name(name, 50))
         .bind(phone)
+        .bind(former_phone)
         .execute(self.pool())
         .await
         .map_err(db_fail)?;
@@ -652,6 +676,11 @@ impl PgScimStore {
         let person = self.get_project_user(conn, user_id).await?;
         let current = person.attributes();
         let mut next = merge_scim_user_attributes(&current, body, is_put);
+        // The number the identity provider gave before, for when it takes it back. One it only does
+        // not mention any more stays with the account.
+        let former_phone = (person.record.is_some() && next.contains_key("phoneNumbers"))
+            .then(|| extract_scim_phone_number(&Value::Object(current.clone())))
+            .flatten();
         let asked_active = requested_user_active(body, is_put);
         let is_active = asked_active.unwrap_or(person.is_active());
         let manages_teams = !conn.enable_push_groups;
@@ -689,6 +718,7 @@ impl PgScimStore {
                 person.id,
                 name.as_deref(),
                 extract_scim_phone_number(&sent).as_deref(),
+                former_phone.as_deref(),
             )
             .await?;
             if let Some(address) = extract_scim_account_email(&sent) {
