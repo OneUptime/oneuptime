@@ -47,7 +47,8 @@ pub(crate) struct CheckJudgement {
     pub(crate) is_met: bool,
     pub(crate) message: String,
     /// Whether what it is judged by, the checks before this one or the same hour of the earlier
-    /// weeks, could not be read. It is not met then, and nobody knows whether it should be.
+    /// weeks, could not be read, or its expression did not get to its end. It is not met then, and
+    /// nobody knows whether it should be.
     pub(crate) is_unread: bool,
 }
 

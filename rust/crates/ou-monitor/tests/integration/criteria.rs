@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use ou_monitor::criteria::{
     convert_to_number, format_milliseconds, js_number, judge_certificate_filter, judge_criteria,
     judge_filter, judge_step, judge_step_async, AsyncJudgeContext, JudgedMonitor, NotJudged,
-    REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
+    StepVerdict, REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
 };
 use ou_monitor::history::{
     match_history_filter_key, ClickHouseMonitorSeriesReader, CriteriaInEffect, HourBaseline,
@@ -547,6 +547,89 @@ impl MonitorSeriesReader for FailingSeriesReader {
     async fn write_monitor_metrics(&self, _points: &[MonitorMetricPoint]) -> Result<(), String> {
         Err("simulated ClickHouse metric write failure".to_string())
     }
+}
+
+/// What an API's check makes of a criteria with this one expression, and what the log says of it.
+async fn judged_by(expression: &str) -> Result<(StepVerdict, String), Box<dyn Error>> {
+    let mut step = default_step("API")?;
+    step.insert(
+        "monitorCriteria".to_string(),
+        json!({
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "c-expression",
+                        "name": "The queue is long",
+                        "filterCondition": "All",
+                        "filters": [{ "checkOn": "JavaScript Expression", "value": expression }]
+                    }
+                }]
+            }
+        }),
+    );
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": step }] }
+    });
+    let ctx = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "API",
+            now: node_ran_at()?,
+        },
+        project_id: Uuid::new_v4(),
+        monitor_id: Uuid::new_v4(),
+        probe_id: None,
+        monitoring_interval: None,
+        monitor_steps: &steps,
+        keep_response_content: true,
+        series_reader: None,
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+    let check = json!({ "isOnline": true, "responseCode": 200, "responseBody": r#"{"queue":3}"# });
+    let (verdict, summary) = judge_step_async(&ctx, &step, &check).await?;
+    let filter = summary
+        .criteria_results
+        .first()
+        .and_then(|criteria| criteria.filters.first());
+    let message = filter.map(|filter| filter.message.clone());
+    Ok((verdict, message.unwrap_or_default()))
+}
+
+/// Nobody knows what an expression would have said that needed more than it may: the criteria
+/// opens nothing and resolves nothing.
+#[tokio::test]
+async fn an_expression_that_does_not_get_to_its_end_is_not_judged() -> TestResult {
+    let expression = "'x'.repeat(200 * 1024 * 1024).length > {{responseBody.queue}}";
+    let (verdict, message) = judged_by(expression).await?;
+    assert!(verdict.first_met.is_none(), "{verdict:?}");
+    assert_eq!(verdict.undecided_criteria_ids, ["c-expression"]);
+    let says = format!(
+        "JavaScript Expression - {expression} - could not be evaluated: Script memory limit exceeded"
+    );
+    assert!(message.starts_with(&says), "{message}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expression_that_throws_does_not_match() -> TestResult {
+    for (expression, is_met) in [
+        ("{{responseBody.queue}} === 3", true),
+        ("{{responseBody.queue}} === 4", false),
+        ("responseBody.jobs.length === 0", false),
+        ("{{responseBody.missing}} > 2", false),
+        (
+            "(() => { throw new Error('Script execution timed out.'); })()",
+            false,
+        ),
+    ] {
+        let (verdict, _) = judged_by(expression).await?;
+        assert_eq!(verdict.first_met.is_some(), is_met, "{expression}");
+        assert!(verdict.undecided_criteria_ids.is_empty(), "{expression}");
+    }
+    Ok(())
 }
 
 #[tokio::test]

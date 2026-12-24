@@ -43,6 +43,9 @@ pub enum SandboxError {
         /// How long it waited.
         waited_seconds: u64,
     },
+    /// The script's thread or its runtime could not be started.
+    #[error("The script could not be started: {0}")]
+    NotStarted(String),
     /// Script failed to parse.
     #[error("SyntaxError: {0}")]
     SyntaxError(String),
@@ -63,6 +66,27 @@ pub enum SandboxError {
     /// blocks. No run fails with it.
     #[error("The generator returned")]
     GeneratorReturned,
+}
+
+impl SandboxError {
+    /// Whether it kept the script from getting to its end: a limit, or an error of the engine's
+    /// own. Any other is the script's.
+    pub fn has_cut_the_script_short(&self) -> bool {
+        match self {
+            Self::Timeout { .. }
+            | Self::OverallTimeout { .. }
+            | Self::FuelExhausted { .. }
+            | Self::MemoryLimitExceeded { .. }
+            | Self::NoMemoryLeft { .. }
+            | Self::NotStarted(_)
+            | Self::InvalidConfiguration(_)
+            | Self::EngineStopped => true,
+            Self::SyntaxError(_)
+            | Self::RuntimeError(_)
+            | Self::HttpError(_)
+            | Self::GeneratorReturned => false,
+        }
+    }
 }
 
 /// Sanitizes an error message crossing out of the sandbox as VMRunner's

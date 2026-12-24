@@ -148,7 +148,9 @@ Three things to watch:
 
 ## Limits
 
-An expression has 5 seconds to run. One that takes longer, or throws an error, does not match, and the error is written to the OneUptime server log.
+An expression that throws an error does not match, and the error is written to the OneUptime server log.
+
+An expression has 5 seconds to run and 128 MB of memory, and with its values filled in it can be 16 MB of text. One that needs more has no answer, so its criteria is not judged on that check, unless its other filters decide it: it opens nothing, what it opened stays open, and a status it set stays. The **Monitoring Logs** say why. When that lasts an hour, the monitor's owners are told once.
 
 ## Troubleshooting
 
