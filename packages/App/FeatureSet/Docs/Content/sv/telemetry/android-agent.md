@@ -30,7 +30,7 @@ flowchart TB
 | Var det visas | **Övervakning av verkliga användare**, **Spår** och **Undantag** | **Värdar**, **Inventarie**, **Loggar** och **Undantag** |
 | Hur du installerar den | I din apps kod | Som en app, via din MDM |
 
-På enheter som du äger använder du båda, och ger enheten samma namn i båda: agentens inställning `device_name` och det `host.name` som din app sätter. Enheten blir då en enda post i **Inventarie**, med appens och enhetens telemetri tillsammans.
+På enheter som du äger använder du båda, och ger enheten samma namn i båda: agentens inställning `device_name` och det `host.name` som din app sätter. Enheten blir då en enda post i **Inventarie**, med appens och enhetens telemetri tillsammans. För det skickar appen med en **Server**-nyckel: se [Namnge varje enhet](/docs/rum/android-setup#namnge-varje-enhet).
 
 ## Innan du börjar
 
