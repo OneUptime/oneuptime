@@ -78,7 +78,6 @@ pub mod syslog_raw_copies;
 pub mod team_label_budget;
 pub mod telemetry_config;
 pub mod ttl_cache;
-pub mod unpacked;
 pub mod validation;
 pub mod valkey_gates;
 pub mod wal_writer;

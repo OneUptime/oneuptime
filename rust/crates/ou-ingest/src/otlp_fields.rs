@@ -205,21 +205,6 @@ pub(crate) fn scalar_value(value: &Value) -> Option<AnyValue> {
     }
 }
 
-/// How long the names of `fields` are once each has the whole path to it, as [`push_fields`]
-/// writes them.
-pub(crate) fn names_bytes(fields: &Map<String, Value>) -> usize {
-    fn below(path: usize, fields: &Map<String, Value>) -> usize {
-        fields
-            .iter()
-            .map(|(name, value)| match value {
-                Value::Object(fields) => below(path + name.len() + 1, fields),
-                _ => path + name.len(),
-            })
-            .fold(0, usize::saturating_add)
-    }
-    below(0, fields)
-}
-
 /// Adds a record's fields to `attributes`, each named after `prefix` and a dot: an object's
 /// fields under its own name, a list as its JSON, nothing for a null. An object nested as deep
 /// as `max_depth` is kept as its JSON, and the fields `skip` names are left out.

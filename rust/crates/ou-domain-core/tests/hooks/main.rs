@@ -4,6 +4,7 @@
 //! tidied is saved tidied.
 
 mod api;
+mod baseline_alerts;
 mod connection_tests;
 mod hosts;
 mod infra;

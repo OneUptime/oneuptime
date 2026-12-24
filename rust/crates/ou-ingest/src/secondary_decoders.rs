@@ -28,7 +28,6 @@ use ou_telemetry::otlp_codec::{
 use ou_telemetry::otlp_http::ProjectPipelineConfig;
 use ou_telemetry::retention_edition::RetentionOverrides;
 use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
-use ou_telemetry::unpacked::Unpacked;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -54,22 +53,12 @@ pub const PYROSCOPE_TOO_LARGE_MESSAGE: &str =
 /// malformed profiles.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PyroscopeDecodeError {
-    /// Decompressed bytes exceeded the per-profile (32 MiB) or per-request (64 MiB) limit, or the
-    /// texts written out for each sample or profile they belong to exceeded theirs.
+    /// Decompressed bytes exceeded the per-profile (32 MiB) or per-request (64 MiB) limit.
     #[error("{PYROSCOPE_TOO_LARGE_MESSAGE}")]
     TooLarge,
     /// Payload was empty, corrupt, or unparseable.
     #[error("{0}")]
     Invalid(String),
-}
-
-impl From<WireCodecError> for PyroscopeDecodeError {
-    fn from(err: WireCodecError) -> Self {
-        match err {
-            WireCodecError::TooLarge { .. } | WireCodecError::UnpackedTooLarge(_) => Self::TooLarge,
-            other => Self::Invalid(other.to_string()),
-        }
-    }
 }
 
 const MAX_K8S_STRING_LEN: usize = 512;
@@ -315,7 +304,10 @@ pub fn decompress_pyroscope_if_needed(
         if ceiling == 0 {
             return Err(PyroscopeDecodeError::TooLarge);
         }
-        let inflated = gunzip_bounded(raw, ceiling)?;
+        let inflated = gunzip_bounded(raw, ceiling).map_err(|err| match err {
+            WireCodecError::TooLarge { .. } => PyroscopeDecodeError::TooLarge,
+            other => PyroscopeDecodeError::Invalid(other.to_string()),
+        })?;
         let spent = inflated.len();
         return Ok((inflated, spent));
     }
@@ -384,10 +376,10 @@ pub fn decode_pyroscope_payload_to_otlp_bounded(
     let (req, samples) =
         if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded(&inflated) {
             decode_pyroscope_folded(&inflated, spy_name, profile_id, res_attrs, now_ns)
-                .map_err(PyroscopeDecodeError::Invalid)
         } else {
             decode_pyroscope_pprof(&inflated, spy_name, profile_id, res_attrs, now_ns)
-        }?;
+        }
+        .map_err(PyroscopeDecodeError::Invalid)?;
     Ok((req, samples))
 }
 
@@ -555,13 +547,9 @@ fn decode_pyroscope_pprof(
     profile_id: String,
     res_attrs: Vec<KeyValue>,
     now_ns: u64,
-) -> Result<(OtlpProfilesRequest, usize), PyroscopeDecodeError> {
-    let pprof = parse_pprof_full(inflated).map_err(|_| {
-        PyroscopeDecodeError::Invalid(
-            "Payload is neither folded text nor valid pprof protobuf.".to_string(),
-        )
-    })?;
-    let mut unpacked = Unpacked::default();
+) -> Result<(OtlpProfilesRequest, usize), String> {
+    let pprof = parse_pprof_full(inflated)
+        .map_err(|_| "Payload is neither folded text nor valid pprof protobuf.".to_string())?;
     let pprof_str = |idx: i64| -> &str {
         usize::try_from(idx)
             .ok()
@@ -692,8 +680,7 @@ fn decode_pyroscope_pprof(
             }
             let key_idx = intern_str(&mut dict.string_table, &mut str_map, key);
             let val = if lbl.str_idx != 0 {
-                let text = unpacked.copy(pprof_str(lbl.str_idx));
-                AnyValue::String(text.map_err(WireCodecError::from)?)
+                AnyValue::String(pprof_str(lbl.str_idx).to_string())
             } else {
                 AnyValue::Int(lbl.num)
             };

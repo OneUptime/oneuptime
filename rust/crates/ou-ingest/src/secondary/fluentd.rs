@@ -1,10 +1,9 @@
 //! Records from Fluentd and Fluent Bit over HTTP (`POST /fluentd/v1/logs`).
 
 use super::*;
-use crate::otlp_fields::{names_bytes, normalize_hex_id, push_fields, stated_unix_nano};
+use crate::otlp_fields::{normalize_hex_id, push_fields, stated_unix_nano};
 use chrono::Duration as ChronoDuration;
 use ou_config::{js, js_json};
-use ou_telemetry::unpacked::Unpacked;
 
 /// The service of the records of a request that names none (`x-oneuptime-service-name`).
 const DEFAULT_SERVICE_NAME: &str = "Fluentd";
@@ -64,13 +63,6 @@ pub(super) async fn fluent_ingest(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let records = read_records(&content_type, &String::from_utf8_lossy(&decoded))
         .map_err(|message| json_refusal(StatusCode::BAD_REQUEST, message))?;
-
-    let mut unpacked = Unpacked::default();
-    for record in &records {
-        unpacked
-            .records(1, names_bytes(record))
-            .map_err(|err| map_wire_codec_error(err.into()))?;
-    }
 
     let now = Utc::now();
     let req = OtlpLogsRequest {

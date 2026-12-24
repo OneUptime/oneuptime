@@ -4,7 +4,7 @@ use chrono::Utc;
 use serde_json::{json, Value};
 
 use super::asker::json_headers;
-use super::{missing, object, Message, Request};
+use super::{missing, object, CallScript, Message, Request};
 use crate::voice_sms::provider_words::scrubbed_provider_text;
 use crate::voice_sms::{
     sign_vonage_jwt, strip_leading_plus, AlternativeProviderConfig, TelephonyError,
@@ -102,7 +102,10 @@ fn call(
             "from",
             Some(json!({ "type": "phone", "number": strip_leading_plus(&sender) })),
         ),
-        ("ncco", Some(what_is_said(message))),
+        (
+            "ncco",
+            Some(ncco(&message.once(message.voice().as_deref()))),
+        ),
         ("event_url", callback.map(|url| json!([url]))),
         ("event_method", callback.map(|_| "POST".into())),
     ]);
@@ -110,20 +113,20 @@ fn call(
     Request::to(CALLS_URL, headers, Some(body.to_string()))
 }
 
-/// The call's script: its words, a wait for a key, and what is said when none came.
-fn what_is_said(message: &Message<'_>) -> Value {
-    let has_voice = message.voice().is_some();
+/// Vonage's script of a call: its words, a wait for a key, and what is said when none came.
+pub(super) fn ncco(script: &CallScript<'_>) -> Value {
     let talk = |text: &str, may_be_cut_short: bool| {
         object([
             ("action", Some(json!("talk"))),
             ("text", Some(json!(text))),
-            ("language", Some(json!(message.language()))),
+            ("language", Some(json!(script.language()))),
             ("bargeIn", Some(json!(may_be_cut_short))),
-            ("style", has_voice.then(|| json!(0))),
+            ("style", script.voice.map(|_| json!(0))),
         ])
     };
-    let Some(keypad) = &message.keypad else {
-        return json!([talk(message.text, false)]);
+    let Some(keypad) = script.question else {
+        let said = Some(script.said).filter(|said| !said.trim().is_empty());
+        return said.map(|said| talk(said, false)).into_iter().collect();
     };
     let input = object([
         ("action", Some(json!("input"))),
@@ -145,7 +148,7 @@ fn what_is_said(message: &Message<'_>) -> Value {
         ),
     ]);
     let no_input = keypad.no_input_message.as_deref();
-    [talk(&message.words(), true), input]
+    [talk(&script.words(), true), input]
         .into_iter()
         .chain(no_input.map(|words| talk(words, false)))
         .collect()

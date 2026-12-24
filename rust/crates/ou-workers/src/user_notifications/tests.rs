@@ -1,4 +1,4 @@
-use super::sms_and_call::{CallDispatchInput, CallLogEntry, SmsDispatchInput, SmsLogEntry};
+use super::sms_and_call::{CallLogEntry, SmsLogEntry};
 use super::*;
 use crate::test_helpers::{capture_mail_service, seed_row, test_deps, unreachable_pg_pool};
 use axum::extract::Path;
@@ -9,7 +9,7 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::milestones::ProjectMilestones;
 use ou_db_pg::AccessChangeRelay;
-use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch};
+use ou_delivery_ledger::DeliveryChannel;
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::AllowlistEntry;
 use ou_notifications::email::{EmailError, EmailFileAttachment, EmailMessage, MailTransport};
@@ -22,8 +22,7 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{ExpoPushTarget, PushDeliveryLevel};
 use ou_notifications::smtp_egress::HostResolver;
-use ou_notifications::telephony_config::ServerTwilioConfig;
-use ou_notifications::voice_sms::{AlternativeProviderConfig, TelephonyProviderKind, TwimlStep};
+use ou_notifications::voice_sms::TwimlStep;
 use parking_lot::Mutex;
 use serde_json::{json, Map};
 use std::collections::HashMap;
@@ -33,6 +32,7 @@ use tokio::net::TcpListener;
 mod blocked_project;
 mod failed_pages;
 mod secret_messages;
+mod senders;
 
 #[derive(Debug, Default)]
 struct MockMailTransport {
@@ -840,14 +840,7 @@ async fn pure_helpers_formatting_labels_callbacks_and_resolver(
     assert_eq!(workspace_delivery_provider("Other"), DeliveryProvider::None);
 
     let pool = unreachable_pg_pool()?;
-    let mut env = EnvSource::new();
-    env.set("GLOBAL_TWILIO_ACCOUNT_SID", "AC_ENV");
-    env.set("GLOBAL_TWILIO_AUTH_TOKEN", "TOK_ENV");
-    env.set("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15550001111");
-    env.set(
-        "GLOBAL_TWILIO_SMS_PHONE_NUMBERS",
-        " , +15550002222 , +15550003333",
-    );
+    let env = EnvSource::new();
     let milestones = Arc::new(ProjectMilestones::new(
         pool.clone(),
         AccessChangeRelay::new(),
@@ -858,7 +851,6 @@ async fn pure_helpers_formatting_labels_callbacks_and_resolver(
         .with_web_push_allowlist_enforced(false);
     let debug_text = format!("{dispatcher:?}");
     assert!(debug_text.contains("ChannelDispatcher"));
-    assert!(debug_text.contains("has_global_twilio: true"));
     let _ = dispatcher.milestones();
 
     let unconfigured = ChannelDispatcher::new(pool, None, &EnvSource::new(), false, "");
@@ -894,104 +886,6 @@ async fn pure_helpers_formatting_labels_callbacks_and_resolver(
     assert!(unconfigured
         .twilio_call_amd_callback_url(Some(log_id), "tok", &about_tl)
         .is_none());
-
-    // Provider label resolution across all precedence branches
-    const TO: &str = "+15552223333";
-    let sc_alt = ServerTelephonyConfig {
-        sms_alt_provider: Some(AlternativeProviderConfig {
-            kind: TelephonyProviderKind::Smpp,
-            base_url: "smpp://smsc.test:2775".to_string(),
-            from: "+15551110000".to_string(),
-            ..AlternativeProviderConfig::default()
-        }),
-        call_alt_provider: Some(AlternativeProviderConfig {
-            kind: TelephonyProviderKind::SipVoiceGateway,
-            base_url: "https://sip.test".to_string(),
-            api_key: "k".to_string(),
-            ..AlternativeProviderConfig::default()
-        }),
-        ..ServerTelephonyConfig::default()
-    };
-    assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, Some(&sc_alt), TO),
-        ("SMPP".to_string(), Some("+15551110000".to_string()))
-    );
-    assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, Some(&sc_alt), TO),
-        ("SIP Voice Gateway".to_string(), None)
-    );
-    let gateway = AlternativeProviderConfig {
-        kind: TelephonyProviderKind::Gateway,
-        base_url: "https://gw.test".to_string(),
-        api_key: "sec".to_string(),
-        ..AlternativeProviderConfig::default()
-    };
-    let sc_gw = ServerTelephonyConfig {
-        sms_alt_provider: Some(gateway.clone()),
-        call_alt_provider: Some(gateway),
-        ..ServerTelephonyConfig::default()
-    };
-    assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, Some(&sc_gw), TO),
-        ("Gateway".to_string(), None)
-    );
-    assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, Some(&sc_gw), TO),
-        ("Gateway".to_string(), None)
-    );
-    let sc_tw = ServerTelephonyConfig {
-        twilio: Some(ServerTwilioConfig {
-            account_sid: "AC1".to_string(),
-            auth_token: "T1".to_string(),
-            primary_phone_number: "+1999".to_string(),
-            secondary_phone_numbers: Vec::new(),
-            sms_phone_numbers: vec!["+1888".to_string()],
-            used_for: "Calls and SMS".to_string(),
-            call_voice: None,
-        }),
-        ..ServerTelephonyConfig::default()
-    };
-    assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, Some(&sc_tw), TO),
-        ("Twilio".to_string(), Some("+1888".to_string()))
-    );
-    assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, Some(&sc_tw), TO),
-        ("Twilio".to_string(), Some("+1999".to_string()))
-    );
-    let sc_empty = ServerTelephonyConfig::default();
-    assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, Some(&sc_empty), TO),
-        ("Twilio".to_string(), Some("+15550002222".to_string()))
-    );
-    assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, Some(&sc_empty), TO),
-        ("Twilio".to_string(), Some("+15550001111".to_string()))
-    );
-    assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, None, TO),
-        ("Twilio".to_string(), Some("+15550002222".to_string()))
-    );
-    assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, None, TO),
-        ("Twilio".to_string(), Some("+15550001111".to_string()))
-    );
-    assert_eq!(
-        unconfigured.resolve_sms_provider_label(&None, Some(&sc_empty), TO),
-        ("Twilio".to_string(), None)
-    );
-    assert_eq!(
-        unconfigured.resolve_call_provider_label(&None, Some(&sc_empty), TO),
-        ("Twilio".to_string(), None)
-    );
-    assert_eq!(
-        unconfigured.resolve_sms_provider_label(&None, None, TO),
-        ("Twilio".to_string(), None)
-    );
-    assert_eq!(
-        unconfigured.resolve_call_provider_label(&None, None, TO),
-        ("Twilio".to_string(), None)
-    );
 
     // resolve_url_ips_with edge cases
     let ok_res = StaticHostResolver {
@@ -1187,7 +1081,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             .sent
     );
 
-    // 2. Unconfigured server provider (no GlobalConfig, no global_twilio)
+    // 2. Unconfigured server provider
     let out_unconf_sms = base_dispatcher
         .send_sms(
             "+15551230002",
@@ -1349,7 +1243,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         )
         .await
         .status_message
-        .contains("incomplete"));
+        .contains("twilio account SID is not set"));
     assert!(base_dispatcher
         .make_call(
             "+15552223333",
@@ -1365,7 +1259,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
         )
         .await
         .status_message
-        .contains("incomplete"));
+        .contains("twilio account SID is not set"));
 
     let plivo_cfg = Uuid::parse_str(
         &seed_row(
@@ -1684,7 +1578,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     env_tw.set("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15550006666");
     let env_disp = ChannelDispatcher::new(pool.clone(), None, &env_tw, false, "https://ou.test")
         .with_twilio_base_url(format!("http://{addr}"));
-    // Without project_id exercises insert_*_log None -> Uuid::nil() and global_twilio fallback
+    // Without project_id exercises insert_*_log None -> Uuid::nil() and the environment's account
     assert!(
         env_disp
             .send_sms("+15552223339", "env sms", &NotificationAbout::default())
@@ -1704,183 +1598,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             .await
             .sent
     );
-
-    // Direct dispatch_sms_provider / dispatch_call_provider branches:
-    // a gateway, server_cfg = None + global_twilio, and unconfigured!
-    let mut delivery = DeliveryDispatch::start(DeliveryChannel::Sms);
-    for (gw_path, expect_ok) in [
-        ("/gw-ok", true),
-        ("/gw-fail-empty", false),
-        ("/gw-fail-msg", false),
-    ] {
-        let gateway = AlternativeProviderConfig {
-            kind: TelephonyProviderKind::Gateway,
-            base_url: format!("http://{addr}{gw_path}"),
-            api_key: "gw-sec".into(),
-            ..AlternativeProviderConfig::default()
-        };
-        let gw_sc = ServerTelephonyConfig {
-            sms_alt_provider: Some(gateway.clone()),
-            call_alt_provider: Some(gateway),
-            ..ServerTelephonyConfig::default()
-        };
-        let sms_r = base_dispatcher
-            .dispatch_sms_provider(
-                &SmsDispatchInput {
-                    project_cfg: &None,
-                    server_cfg: Some(&gw_sc),
-                    has_custom_provider: false,
-                    log_id: Some(Uuid::new_v4()),
-                    callback_token: "cb-tok",
-                    to_number: "+15552223339",
-                    sms_text: "gw direct sms",
-                    about: &NotificationAbout {
-                        project_id: Some(ok_proj),
-                        ..NotificationAbout::default()
-                    },
-                },
-                &mut delivery,
-            )
-            .await;
-        assert_eq!(sms_r.is_ok(), expect_ok);
-        let call_r = base_dispatcher
-            .dispatch_call_provider(
-                &CallDispatchInput {
-                    project_cfg: &None,
-                    server_cfg: Some(&gw_sc),
-                    has_custom_provider: false,
-                    call_log_id: Some(Uuid::new_v4()),
-                    callback_token: "cb-tok",
-                    to_number: "+15552223339",
-                    plain_message: "gw direct call",
-                    steps: &steps,
-                    language: "en",
-                    voice: None,
-                    about: &NotificationAbout {
-                        project_id: Some(ok_proj),
-                        ..NotificationAbout::default()
-                    },
-                },
-                &mut delivery,
-            )
-            .await;
-        assert_eq!(call_r.is_ok(), expect_ok);
-    }
-    // server_cfg = None with global_twilio vs unconfigured
-    let default_about = NotificationAbout::default();
-    assert!(env_disp
-        .dispatch_sms_provider(
-            &SmsDispatchInput {
-                project_cfg: &None,
-                server_cfg: None,
-                has_custom_provider: false,
-                log_id: None,
-                callback_token: "t",
-                to_number: "+15552223339",
-                sms_text: "hi",
-                about: &default_about,
-            },
-            &mut delivery
-        )
-        .await
-        .is_ok());
-    assert!(env_disp
-        .dispatch_call_provider(
-            &CallDispatchInput {
-                project_cfg: &None,
-                server_cfg: None,
-                has_custom_provider: false,
-                call_log_id: None,
-                callback_token: "t",
-                to_number: "+15552223339",
-                plain_message: "hi",
-                steps: &steps,
-                language: "en",
-                voice: None,
-                about: &default_about,
-            },
-            &mut delivery
-        )
-        .await
-        .is_ok());
-    let empty_disp = ChannelDispatcher::new(
-        pool.clone(),
-        None,
-        &EnvSource::new(),
-        false,
-        "https://ou.test",
-    );
-    assert!(empty_disp
-        .dispatch_sms_provider(
-            &SmsDispatchInput {
-                project_cfg: &None,
-                server_cfg: None,
-                has_custom_provider: false,
-                log_id: None,
-                callback_token: "t",
-                to_number: "+15552223339",
-                sms_text: "hi",
-                about: &default_about,
-            },
-            &mut delivery
-        )
-        .await
-        .is_err());
-    assert!(empty_disp
-        .dispatch_call_provider(
-            &CallDispatchInput {
-                project_cfg: &None,
-                server_cfg: None,
-                has_custom_provider: false,
-                call_log_id: None,
-                callback_token: "t",
-                to_number: "+15552223339",
-                plain_message: "hi",
-                steps: &steps,
-                language: "en",
-                voice: None,
-                about: &default_about,
-            },
-            &mut delivery
-        )
-        .await
-        .is_err());
-    let empty_server_cfg = ServerTelephonyConfig::default();
-    assert!(empty_disp
-        .dispatch_sms_provider(
-            &SmsDispatchInput {
-                project_cfg: &None,
-                server_cfg: Some(&empty_server_cfg),
-                has_custom_provider: false,
-                log_id: None,
-                callback_token: "t",
-                to_number: "+15552223339",
-                sms_text: "hi",
-                about: &default_about,
-            },
-            &mut delivery
-        )
-        .await
-        .is_err());
-    assert!(empty_disp
-        .dispatch_call_provider(
-            &CallDispatchInput {
-                project_cfg: &None,
-                server_cfg: Some(&empty_server_cfg),
-                has_custom_provider: false,
-                call_log_id: None,
-                callback_token: "t",
-                to_number: "+15552223339",
-                plain_message: "hi",
-                steps: &steps,
-                language: "en",
-                voice: None,
-                about: &default_about,
-            },
-            &mut delivery
-        )
-        .await
-        .is_err());
 
     // 5. finalize_sms_log & finalize_call_log CAS fallback + nil no-op + record_timeline_send_result edge cases
     base_dispatcher

@@ -129,15 +129,10 @@ mod tests {
     /// A configuration of `provider` with these settings and secrets, and no Twilio token.
     fn config_with(provider: &str, settings: Value, secrets: &Value) -> ProjectCallSmsConfigRecord {
         ProjectCallSmsConfigRecord {
-            id: String::new(),
-            project_id: String::new(),
             provider_type: Some(provider.to_owned()),
-            twilio_account_sid: None,
-            twilio_auth_token: None,
-            twilio_primary_phone_number: None,
-            twilio_call_voice: None,
             provider_config: Some(settings),
             provider_secrets: Some(secrets.to_string()),
+            ..ProjectCallSmsConfigRecord::default()
         }
     }
 

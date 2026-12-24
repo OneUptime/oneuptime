@@ -3,17 +3,21 @@
 
 use std::sync::Arc;
 
-use aws_lc_rs::encoding::AsDer as _;
 use aws_lc_rs::error::Unspecified;
-use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use axum::Router;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
+use ou_notifications::provider_webhooks::vonage_private_key;
 use ou_notifications::router::{NotificationRouterState, ProjectCallSmsConfigRecord};
-use ou_notifications::voice_sms::OutgoingMessage;
+use ou_notifications::telephony_config::{SentThrough, ServerTelephonyConfig};
+use ou_notifications::twilio_numbers::TwilioNumbers;
+use ou_notifications::voice_sms::{
+    OutgoingMessage, ProviderOwner, TelephonyProviderKind, TwilioAccount,
+};
 use ou_notifications::{
     project_call_sms_config_to_alternative_config, AlternativeProviderConfig,
     AlternativeTelephonyDispatcher, TwimlStep,
@@ -46,12 +50,44 @@ pub fn project_config(
         id: "c2b7d1c4-0c39-4a8c-9e6a-6d2f0e7a1b22".to_owned(),
         project_id: "5a0d4d6e-6c0e-4e38-8a55-1f8f5f0b9c11".to_owned(),
         provider_type: Some(provider.to_owned()),
-        twilio_account_sid: None,
-        twilio_auth_token: None,
-        twilio_primary_phone_number: None,
-        twilio_call_voice: None,
         provider_config: Some(settings),
         provider_secrets: Some(secrets.to_string()),
+        ..ProjectCallSmsConfigRecord::default()
+    }
+}
+
+/// The server's settings when its SMS and its calls go out through its gateway at `url`.
+pub fn servers_gateway(url: &str, secret: &str) -> ServerTelephonyConfig {
+    let gateway = || {
+        SentThrough::Other(Box::new(AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Gateway,
+            base_url: url.to_owned(),
+            api_key: secret.to_owned(),
+            ..AlternativeProviderConfig::default()
+        }))
+    };
+    ServerTelephonyConfig {
+        sms: gateway(),
+        calls: gateway(),
+        gateway_secrets: vec![secret.to_owned()],
+        ..ServerTelephonyConfig::default()
+    }
+}
+
+/// The server's settings when both go out through its Twilio account, from `number`.
+pub fn servers_twilio(account_sid: &str, auth_token: &str, number: &str) -> ServerTelephonyConfig {
+    ServerTelephonyConfig {
+        twilio: Some(TwilioAccount {
+            owner: ProviderOwner::Server,
+            account_sid: account_sid.to_owned(),
+            auth_token: auth_token.to_owned(),
+            numbers: TwilioNumbers {
+                primary: Some(number.to_owned()),
+                ..TwilioNumbers::default()
+            },
+            call_voice: None,
+        }),
+        ..ServerTelephonyConfig::default()
     }
 }
 
@@ -113,11 +149,6 @@ pub fn provider_accounts() -> Result<Vec<ProviderAccount>, Unspecified> {
         channels,
     };
     let from = "+15550001111";
-    let vonage_key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
-    let vonage_key = format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
-        STANDARD.encode(vonage_key.as_der()?.as_ref())
-    );
     let base64_key = STANDARD.encode("a key that is kept in base64");
     let aws =
         json!({ "region": "us-east-1", "accessKeyId": "AKIDEXAMPLE", "originationIdentity": from });
@@ -143,7 +174,7 @@ pub fn provider_accounts() -> Result<Vec<ProviderAccount>, Unspecified> {
         account(
             "Vonage",
             json!({ "fromNumber": from, "apiKey": "key-1", "applicationId": "app-1" }),
-            json!({ "apiSecret": "vonage-secret", "privateKey": vonage_key }),
+            json!({ "apiSecret": "vonage-secret", "privateKey": vonage_private_key()? }),
             BOTH,
         ),
         account(
@@ -320,6 +351,8 @@ pub struct PagedCall {
     pub shared: Arc<dyn CacheBackend>,
     pub log: Uuid,
     pub page: Uuid,
+    /// Empty until a test fills it: then the router answers a page by itself.
+    pub keypad_answers: OnCallKeypadAnswersRelay,
     dispatcher: Arc<AlternativeTelephonyDispatcher>,
     account: ProjectCallSmsConfigRecord,
 }
@@ -346,22 +379,25 @@ impl PagedCall {
         sqlx::query(
             r#"INSERT INTO "CallLog" (
                    "_id", "projectId", "toNumber", "callData", "status", "statusCallbackToken",
-                   "userOnCallLogTimelineId", "createdAt", "updatedAt", "version"
-               ) VALUES ($1, $2, $3, '{}', 'Calling', $4, $5, NOW(), NOW(), 1)"#,
+                   "userOnCallLogTimelineId", "providerType", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, '{}', 'Calling', $4, $5, $6, NOW(), NOW(), 1)"#,
         )
         .bind(log)
         .bind(project)
         .bind(PAGED)
         .bind(CALL_TOKEN)
         .bind(page)
+        .bind(provider)
         .execute(&pool)
         .await?;
 
         let provider = FakeServer::start(answers).await?;
         let shared: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(16));
+        let keypad_answers = OnCallKeypadAnswersRelay::default();
         let state = NotificationRouterState {
             alternative_dispatcher: Arc::new(dispatcher_asking(&provider.base)?),
             twilio_public_base_url: PUBLIC_URL.to_owned(),
+            keypad_answers: keypad_answers.clone(),
             ..NotificationRouterState::default()
         }
         .with_pg_stores(pool.clone(), service, Some(Arc::clone(&shared)));
@@ -374,6 +410,7 @@ impl PagedCall {
             shared,
             log,
             page,
+            keypad_answers,
             account,
         }))
     }

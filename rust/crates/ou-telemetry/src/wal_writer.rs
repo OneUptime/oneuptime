@@ -460,11 +460,6 @@ impl WalBatchWriter {
         self.state.lock().in_memory_bytes.saturating_add(waiting)
     }
 
-    /// The most bytes of rows the log holds in memory at once.
-    pub(crate) fn max_in_memory_bytes(&self) -> usize {
-        self.config.max_in_memory_bytes
-    }
-
     /// Returns a point-in-time snapshot of buffered memory and WAL disk usage.
     pub fn stats(&self) -> WalBatcherStats {
         let in_memory_bytes = self.in_memory_bytes();

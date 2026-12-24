@@ -101,22 +101,24 @@ async fn sms_send_answers_500_with_twilios_refusal() -> TestResult {
 }
 
 #[tokio::test]
-async fn twilio_endpoints_answer_400_without_a_twilio_client() -> TestResult {
+async fn a_message_nothing_can_send_says_what_is_missing() -> TestResult {
     let app = router(NotificationRouterState::default());
     let internal_requests = [
-        ("/sms/send", json!({ "to": "+1555", "message": "hi" })),
+        (
+            "/sms/send",
+            json!({ "to": "+1555", "message": "hi" }),
+            "No Twilio account is set up to send SMS. ",
+        ),
         (
             "/call/make-call",
             json!({ "to": "+1555", "steps": [{ "type": "hangup" }] }),
+            "No Twilio account is set up to make phone calls. ",
         ),
     ];
-    for (path, body) in internal_requests {
+    for (path, body, missing) in internal_requests {
         let reply = post_json(&app, path, &body).await?;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{path}");
-        assert!(
-            reply.error()?.contains("Twilio is not configured"),
-            "{path}"
-        );
+        assert!(reply.error()?.starts_with(missing), "{path}");
     }
     Ok(())
 }
@@ -578,7 +580,6 @@ fn gateway_state(url: &str) -> NotificationRouterState {
     client.retry_delays = [Duration::from_millis(1), Duration::from_millis(1)];
     NotificationRouterState {
         gateway_client: Some(Arc::new(client)),
-        gateway_callback_token: Some("gw-token".to_owned()),
         ..NotificationRouterState::default()
     }
 }
@@ -682,56 +683,5 @@ async fn gateway_endpoints_answer_400_without_a_gateway() -> TestResult {
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{path}");
         assert_eq!(reply.error()?, "Call and SMS gateway is not configured.");
     }
-    Ok(())
-}
-
-fn gateway_callback(token: &str, signature: &str) -> Result<Request<Body>, axum::http::Error> {
-    Request::builder()
-        .method("POST")
-        .uri(format!("/call-and-sms-gateway/status-callback/{token}"))
-        .header("x-oneuptime-signature", signature)
-        .body(Body::from(r#"{"status":"delivered"}"#))
-}
-
-#[tokio::test]
-async fn gateway_status_callback_needs_the_url_token_and_the_signature() -> TestResult {
-    let app = router(gateway_state("http://127.0.0.1:9/unused"));
-    let good_signature = sign_oneuptime_webhook(GATEWAY_SECRET, br#"{"status":"delivered"}"#);
-    let other_signature = sign_oneuptime_webhook("other-secret", br#"{"status":"delivered"}"#);
-
-    let accepted = send(&app, gateway_callback("gw-token", &good_signature)?).await?;
-    assert_eq!(accepted.status, StatusCode::OK);
-    assert_eq!(accepted.json()?, json!({ "ok": true }));
-
-    for (token, signature) in [
-        ("guessed", good_signature.as_str()),
-        ("gw-token", other_signature.as_str()),
-    ] {
-        let refused = send(&app, gateway_callback(token, signature)?).await?;
-        assert_eq!(refused.status, StatusCode::FORBIDDEN);
-        assert_eq!(refused.error()?, "invalid gateway callback");
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn gateway_status_callback_is_refused_while_not_configured() -> TestResult {
-    let signature = sign_oneuptime_webhook(GATEWAY_SECRET, br#"{"status":"delivered"}"#);
-
-    let without_token = router(NotificationRouterState {
-        gateway_callback_token: None,
-        ..gateway_state("http://127.0.0.1:9/unused")
-    });
-    let reply = send(&without_token, gateway_callback("gw-token", &signature)?).await?;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    assert_eq!(reply.error()?, "gateway callback token not configured");
-
-    let without_gateway = router(NotificationRouterState {
-        gateway_callback_token: Some("gw-token".to_owned()),
-        ..NotificationRouterState::default()
-    });
-    let reply = send(&without_gateway, gateway_callback("gw-token", &signature)?).await?;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    assert_eq!(reply.error()?, "call and sms gateway not configured");
     Ok(())
 }

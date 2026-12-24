@@ -355,6 +355,20 @@ pub struct StoredWorkflowFile {
     pub bytes: Vec<u8>,
 }
 
+/// What records are looked for by ([`BaseModelStore::find_called`]), every ID and name of it in
+/// lower case.
+#[derive(Debug, Clone, Copy)]
+pub struct CalledAnyOf<'a> {
+    /// The records with one of these IDs.
+    pub ids: &'a [String],
+    /// And those with one of these names, addresses or identifiers.
+    pub names: &'a [String],
+    /// The columns whose whole text, in any case, is one of `names`.
+    pub texts: &'a [&'a str],
+    /// The columns holding values separated by commas, one of which is one of `names`.
+    pub lists: &'a [&'a str],
+}
+
 /// Abstract data store backing dynamic BaseModel triggers and CRUD workflow steps.
 #[async_trait]
 pub trait BaseModelStore: Send + Sync + Debug {
@@ -382,6 +396,20 @@ pub trait BaseModelStore: Send + Sync + Debug {
         select: Option<&Map<String, Value>>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError>;
+
+    /// The records of `table_name` in the run's project that `called` names, as the run's
+    /// caller reads them. A caller who may not read the table, or whose plan does not include
+    /// it, is refused with [`WorkflowError::NotAuthorized`]. A store may answer more records
+    /// than those named, archived ones too: whoever asks holds each to what it asked for.
+    async fn find_called(
+        &self,
+        table_name: &str,
+        principal: &RunPrincipal,
+        _called: &CalledAnyOf<'_>,
+    ) -> Result<Vec<Value>, WorkflowError> {
+        self.find_many(table_name, principal, &Map::new(), None, usize::MAX)
+            .await
+    }
 
     /// Updates matching records in `table_name` in the run's project, as the run's caller.
     /// Returns how many it changed.

@@ -18,11 +18,11 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::push_support::DEFAULT_PUSH_NOTIFICATION_RELAY_URL;
 use ou_notifications::teams::MicrosoftTeamsCloud;
+use ou_notifications::telephony_config::ServerTelephonyConfig;
 use sqlx::PgPool;
 
 use crate::executors::server_sending_states::{
     read_extended_settings, read_server_sending_states, ServerExtendedChannel,
-    ServerTelephonySettings,
 };
 use crate::update_check::job::DEFAULT_LATEST_RELEASE_CHECK_URL;
 
@@ -184,7 +184,7 @@ impl NetworkSettingsSource for HealthNetworkSettings {
         let states = read_server_sending_states(pool, env)
             .await
             .map_err(|err| err.to_string())?;
-        let telephony = ServerTelephonySettings::read(pool, env)
+        let telephony = ServerTelephonyConfig::read(pool, env)
             .await
             .map_err(|err| err.to_string())?;
         let extended = read_extended_settings(pool)
@@ -222,8 +222,8 @@ impl NetworkSettingsSource for HealthNetworkSettings {
             } else {
                 None
             },
-            call_and_sms_gateway_url: telephony.gateway_in_use().map(str::to_string),
-            is_twilio_set_up: telephony.is_twilio_set_up(),
+            call_and_sms_gateway_url: telephony.any_gateway().map(|(url, _)| url),
+            is_twilio_set_up: telephony.twilio_sends(false) || telephony.twilio_sends(true),
             is_whatsapp_set_up: extended
                 .set_up_problem(ServerExtendedChannel::WhatsApp)
                 .is_none(),

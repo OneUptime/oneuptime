@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use super::asker::json_headers;
-use super::{missing, object, Message, Request};
+use super::{missing, object, CallScript, Message, Request};
 use crate::voice_sms::{build_telnyx_texml_with_gather, path_segment, TelephonyError};
 
 const API: &str = "https://api.telnyx.com/v2";
@@ -38,6 +38,15 @@ fn sms(message: &Message<'_>, headers: http::HeaderMap) -> Result<Request, Telep
     Request::to(&format!("{API}/messages"), headers, Some(body.to_string()))
 }
 
+pub(super) fn texml(script: &CallScript<'_>) -> String {
+    build_telnyx_texml_with_gather(
+        script.said,
+        script.voice,
+        Some(script.language()),
+        script.question,
+    )
+}
+
 fn call(message: &Message<'_>, headers: http::HeaderMap) -> Result<Request, TelephonyError> {
     let Some(sender) = message.setting("fromNumber") else {
         return Err(missing(
@@ -54,12 +63,12 @@ fn call(message: &Message<'_>, headers: http::HeaderMap) -> Result<Request, Tele
         ));
     };
     let (said, question) = message.opening();
-    let texml = build_telnyx_texml_with_gather(
+    let texml = texml(&CallScript {
         said,
-        message.voice().as_deref(),
-        Some(message.language()),
-        question.as_ref(),
-    );
+        question: question.as_ref(),
+        voice: message.voice().as_deref(),
+        language: message.config.locale.as_deref(),
+    });
     let callback = message.callback_url();
     let body = object([
         ("To", Some(json!(message.to))),

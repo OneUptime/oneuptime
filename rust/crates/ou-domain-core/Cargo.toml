@@ -81,6 +81,8 @@ ou-domain-core = { path = ".", features = ["testkit"] }
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 # An outbound proxy, and tests run again in a child process behind it.
 ou-http-kit = { workspace = true, features = ["testing"] }
+# What saves the server's SMS and call settings for a test.
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 ou-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

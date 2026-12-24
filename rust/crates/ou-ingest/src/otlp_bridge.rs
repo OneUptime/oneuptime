@@ -293,7 +293,6 @@ fn map_ingest_process_error(err: IngestProcessError) -> Response {
         IngestProcessError::Decode(e) => {
             crate::wire::json_refusal(StatusCode::BAD_REQUEST, e.to_string())
         }
-        IngestProcessError::TooLarge(e) => crate::wire::map_wire_codec_error(e.into()),
         IngestProcessError::ScrubUnavailable(e) => json_error_with_retry_after(
             StatusCode::SERVICE_UNAVAILABLE,
             e.to_string(),

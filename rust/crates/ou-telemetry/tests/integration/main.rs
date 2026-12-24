@@ -57,7 +57,6 @@ mod scrub_rules_on_postgres;
 mod security_vault;
 mod service_facts;
 mod service_resolution;
-mod shared_texts;
 mod source_maps;
 mod span_events;
 mod swift_demangle;

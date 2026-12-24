@@ -89,9 +89,6 @@ pub(super) use crate::span_repair::apply_span_repairs;
 pub(super) use crate::special_logs::{
     apply_special_log_parsers, is_openstack_log_record, K8sSnapshotDedupCache,
 };
-pub(super) use crate::unpacked::{
-    log_bytes, metric_bytes, shared_bytes, span_bytes, ProfileTables, Unpacked, UnpackedTooLarge,
-};
 pub(super) use crate::wal_writer::{WalBatchWriter, WalWriterError};
 pub(super) use axum::body::Body;
 pub(super) use axum::extract::State;
@@ -247,10 +244,6 @@ pub enum IngestProcessError {
     /// gRPC UNAVAILABLE: nothing is written, so a retry loses nothing.
     #[error("{0}")]
     ServiceUnresolved(#[from] ServiceResolutionError),
-    /// More than is taken at once, with its texts written out for each record -> HTTP 413 /
-    /// gRPC RESOURCE_EXHAUSTED: sent again, it would be refused again.
-    #[error(transparent)]
-    TooLarge(#[from] UnpackedTooLarge),
 }
 
 /// What an ingest answers when it could not file a resource under its service.
@@ -730,19 +723,6 @@ async fn handle_otlp_post(
             });
             build_response(
                 StatusCode::BAD_REQUEST,
-                "application/json",
-                Vec::new(),
-                serde_json::to_vec(&payload).unwrap_or_default(),
-            )
-        }
-        Err(IngestProcessError::TooLarge(err)) => {
-            telemetry_ingest::count_rejected(signal.slug(), "otlp", "payload_too_large");
-            let payload = serde_json::json!({
-                "error": "payload-too-large",
-                "message": err.to_string(),
-            });
-            build_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
                 "application/json",
                 Vec::new(),
                 serde_json::to_vec(&payload).unwrap_or_default(),

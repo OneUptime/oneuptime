@@ -49,6 +49,7 @@ pub mod call_keypad;
 mod callback_gateway_handlers;
 mod email_handlers;
 pub mod incoming_call;
+mod message_senders;
 mod messaging_handlers;
 pub mod project_test_sends;
 mod push_relay;
@@ -117,9 +118,9 @@ pub use workspace_common::{
 
 use callback_gateway_handlers::{
     handle_call_amd_callback, handle_call_and_sms_gateway_send, handle_call_and_sms_gateway_test,
-    handle_call_status_callback_per_log, handle_gateway_status_callback,
-    handle_gateway_status_callback_per_log, handle_incoming_call_webhook,
-    handle_sms_status_callback_per_log, handle_twilio_status_callback,
+    handle_call_status_callback_per_log, handle_gateway_status_callback_per_log,
+    handle_incoming_call_webhook, handle_sms_status_callback_per_log,
+    handle_twilio_status_callback,
 };
 use email_handlers::{handle_email_events, handle_email_send};
 use messaging_handlers::{
@@ -195,7 +196,6 @@ pub struct NotificationRouterState {
     /// Optional AWS account root ARN for `GET /smtp-config/aws-role-setup`.
     pub server_aws_trusted_principal_arn: Option<String>,
     pub gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
-    pub gateway_callback_token: Option<String>,
     /// Multi-provider dispatcher for non-Twilio SMS & Voice providers (`#14109`).
     pub alternative_dispatcher: Arc<AlternativeTelephonyDispatcher>,
     /// Server-level webhook verification secrets for non-Twilio provider callbacks (`#14109`).
@@ -390,7 +390,6 @@ impl NotificationRouterState {
             run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
-            gateway_callback_token: None,
             alternative_dispatcher: Arc::new(AlternativeTelephonyDispatcher::new()),
             alt_callback_secrets: alt_callbacks::AltProviderCallbackSecrets::default(),
             telegram_client: None,
@@ -770,6 +769,10 @@ fn core_notification_routes(
             post(alt_callbacks::handle_sinch_voice_callback),
         )
         .route(
+            "/call/pressed-key/{call_log_id}/{token}",
+            post(alt_callbacks::handle_pressed_key),
+        )
+        .route(
             "/call/sip-status-callback/{call_log_id}/{token}",
             post(alt_callbacks::handle_sip_voice_gateway_status_callback),
         )
@@ -782,10 +785,6 @@ fn core_notification_routes(
         .route(
             "/call-and-sms-gateway/status-callback/{channel}/{log_id}/{token}",
             post(handle_gateway_status_callback_per_log),
-        )
-        .route(
-            "/call-and-sms-gateway/status-callback/{token}",
-            post(handle_gateway_status_callback),
         )
         // Incoming call policy routing (#13925).
         .route(
@@ -1039,27 +1038,4 @@ pub(super) fn body_wire_str(body: &Value, keys: &[&str]) -> Option<String> {
         }
     }
     None
-}
-
-pub(super) fn twilio_from_custom_config(
-    body: &Value,
-    base_url_override: Option<String>,
-) -> Option<TwilioClient> {
-    let custom = body
-        .get("customTwilioConfig")
-        .or_else(|| body.get("custom_twilio_config"))?
-        .as_object()?;
-    let sid = unwrap_wire_string(
-        custom
-            .get("accountSid")
-            .or_else(|| custom.get("accountSID")),
-    )?;
-    let token = unwrap_wire_string(custom.get("authToken"))?;
-    let from = unwrap_wire_string(
-        custom
-            .get("primaryPhoneNumber")
-            .or_else(|| custom.get("phoneNumber")),
-    )
-    .unwrap_or_else(|| "+10000000000".to_owned());
-    Some(TwilioClient::new(sid, token, from, base_url_override))
 }

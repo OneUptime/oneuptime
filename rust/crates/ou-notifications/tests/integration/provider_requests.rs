@@ -554,6 +554,13 @@ async fn every_provider_is_asked_for_what_node_asked_it_for() -> TestResult {
             if let ("sip call", Some(prompt)) = (name.as_str(), &case.prompt) {
                 recorded["body"]["message"] = json!(format!("{} {}", case.message, prompt.say));
             }
+            // Node had Sinch bring the key to "true", which is no address: none ever came.
+            if let Some(prompt) = &case.prompt {
+                if let Some(address) = recorded.pointer_mut("/body/customCallout/pie") {
+                    assert_eq!(*address, "true");
+                    *address = json!(prompt.url);
+                }
+            }
             if ours != recorded {
                 wrong.push(format!("{name}:\n  ours {ours}\n  Node {recorded}"));
             }

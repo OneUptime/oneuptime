@@ -352,7 +352,6 @@ impl OtlpIngestService {
         let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
             Vec::new();
         let mut exc_stored_only: Vec<Vec<String>> = Vec::new();
-        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
 
         for rl in &req.resource_logs {
             let batch = Batch::of(TelemetryPillar::Logs)
@@ -371,10 +370,7 @@ impl OtlpIngestService {
                 .cloned();
 
             for sl in &rl.scope_logs {
-                let shared = shared_bytes(rl.resource.as_ref(), sl.scope.as_ref());
                 for rec in &sl.log_records {
-                    let size = log_bytes(shared, rec);
-                    unpacked.with(size)?;
                     let mut row =
                         log_record_to_row(rec, rl.resource.as_ref(), sl.scope.as_ref(), &ctx);
 
@@ -511,13 +507,11 @@ impl OtlpIngestService {
                                 }
                             }
                             meter.record_row(metered, None, &exc);
-                            unpacked.add(size)?;
                             exc_pairs.push((exc, fps));
                             exc_stored_only.push(stored_only);
                         }
                     }
                     meter.record_row(metered, None, &row);
-                    unpacked.add(size)?;
                     log_rows.push(row);
                 }
             }
@@ -644,7 +638,6 @@ impl OtlpIngestService {
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
         let mut os_keys = OpenStackTraceEntityKeys::new(project_id);
-        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
         let mut span_rows = Vec::new();
         let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
             Vec::new();
@@ -667,10 +660,7 @@ impl OtlpIngestService {
             };
 
             for ss in &rs.scope_spans {
-                let shared = shared_bytes(rs.resource.as_ref(), ss.scope.as_ref());
                 for sp in &ss.spans {
-                    let size = span_bytes(shared, sp);
-                    unpacked.with(size)?;
                     let mut row = span_to_row(sp, rs.resource.as_ref(), ss.scope.as_ref(), &ctx);
 
                     // OpenStack OSProfiler/oslo.messaging & eBPF OBI/Beyla span repair
@@ -738,7 +728,6 @@ impl OtlpIngestService {
                     }
                     exc_pairs.extend(extracted);
                     meter.record_row(metered, None, &row);
-                    unpacked.add(size)?;
                     span_rows.push(row);
                 }
             }
@@ -965,7 +954,6 @@ impl OtlpIngestService {
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
         let mut monitored_resources = MonitoredResources::default();
-        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
         let mut metric_rows = Vec::new();
         let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
         let mut metric_inventory = MetricInventoryBatch::new();
@@ -1092,7 +1080,6 @@ impl OtlpIngestService {
                 resolved.entity.entity_type != RUM_APPLICATION_ENTITY_TYPE;
 
             for sm in &rm.scope_metrics {
-                let shared = shared_bytes(rm.resource.as_ref(), sm.scope.as_ref());
                 for m in &sm.metrics {
                     // Reject sender-forged metrics using reserved OneUptime prefixes
                     // (usage, ingestion budget, Kubernetes cost, session replay, VMware, etc.).
@@ -1137,10 +1124,7 @@ impl OtlpIngestService {
                     let number_points = m.data.number_points();
                     let iot_fleet_id =
                         iot_fleet_id.filter(|_| inventory::iot::is_snapshot_metric(&metric_name));
-                    let size = metric_bytes(shared, m);
-                    unpacked.with(size)?;
                     let rows = metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx);
-                    let row_size = size / rows.len().max(1);
                     for (index, mut raw_row) in rows.into_iter().enumerate() {
                         // One row is made of each point, in their order.
                         let point = number_points.get(index);
@@ -1191,7 +1175,6 @@ impl OtlpIngestService {
                         }
 
                         meter.record_row(metered, Some(&row.name), &row);
-                        unpacked.add(row_size)?;
                         metric_rows.push(row);
                     }
                 }
@@ -1362,8 +1345,6 @@ impl OtlpIngestService {
         let sidecars = ScrubSidecars::default();
         let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
 
-        let tables = ProfileTables::of(&req.dictionary);
-        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
         let mut profile_rows = Vec::new();
         let mut sample_rows = Vec::new();
         let mut stack_rows = Vec::new();
@@ -1386,9 +1367,7 @@ impl OtlpIngestService {
             };
 
             for sp in &rp.scope_profiles {
-                let shared = shared_bytes(rp.resource.as_ref(), sp.scope.as_ref());
                 for prof in &sp.profiles {
-                    unpacked.add(tables.profile_bytes(shared, prof))?;
                     let (p_row, s_rows, st_rows) = profile_to_rows(
                         prof,
                         &req.dictionary,

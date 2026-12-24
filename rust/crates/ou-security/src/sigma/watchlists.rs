@@ -10,6 +10,8 @@ use std::net::IpAddr;
 
 /// The modifier of a field that reads a list (`SECURITY_WATCHLIST_MODIFIER`).
 pub const WATCHLIST_MODIFIER: &str = "expand";
+/// The type of a list of addresses and ranges of them (`SecurityEntityType.IpAddress`).
+pub const IP_ADDRESS: &str = "IP Address";
 /// The longest name a list has.
 pub const WATCHLIST_NAME_MAX_LENGTH: usize = 50;
 
@@ -164,7 +166,7 @@ pub fn bind(
 /// (`getSecurityWatchlistFeedIndicatorTypes`); none for a type no feed has.
 pub fn feed_indicator_types(entity_type: &str) -> &'static [&'static str] {
     match entity_type {
-        "IP Address" => &["ipv4-addr", "ipv6-addr"],
+        IP_ADDRESS => &["ipv4-addr", "ipv6-addr"],
         "File Hash" => &["file-hash-sha256", "file-hash-sha1", "file-hash-md5"],
         "Domain" => &["domain-name"],
         "URL" => &["url"],
@@ -210,7 +212,7 @@ pub fn split_values<'a>(
         if value.is_empty() || value == "*" || !seen.insert(key.clone()) {
             continue;
         }
-        if entity_type == "IP Address" && is_address_range(&value) {
+        if entity_type == IP_ADDRESS && is_address_range(&value) {
             list.ranges.push(value);
         } else if value.contains('*') {
             list.patterns.push(key);

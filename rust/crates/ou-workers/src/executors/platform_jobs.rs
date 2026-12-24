@@ -12,7 +12,6 @@ use crate::executors::support::{failed, ExecutorDeps};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::{quote_clickhouse_string, ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_notifications::credentials_checks::{
     check_telegram, check_twilio, check_whatsapp, is_due, record_credentials_check,
@@ -28,7 +27,7 @@ use ou_notifications::telegram_updates::{
     CacheRateLimitStore, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
     DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
 };
-use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
+use ou_notifications::telephony_config::ServerTelephonyConfig;
 use ou_notifications::workspace_app_health::{
     check_microsoft_teams_app as check_teams_app, MicrosoftTeamsAppCheckRun,
     MicrosoftTeamsAppSettings,
@@ -145,69 +144,33 @@ fn non_empty_text(value: Option<&str>) -> Option<String> {
 
 /// The checks the server's settings call for (`ServerCredentialsCheckService.getPlans`): one per
 /// account the server sends through - Twilio's for SMS and calls, the email provider's,
-/// WhatsApp's and Telegram's - on the channels set up to use it. A server that sends SMS and calls through its own gateway
-/// has no Twilio account to ask about, and push has no credentials of the server's: neither is
-/// checked. Projects' own accounts are not the server's, and are not checked here.
+/// WhatsApp's and Telegram's - on the channels set up to use it. SMS or calls that go out through
+/// another provider, or the server's own gateway, have no Twilio account to ask about, and push
+/// has no credentials of the server's: neither is checked. Projects' own accounts are not the
+/// server's, and are not checked here.
 async fn server_credentials_plans(
     pool: &PgPool,
     env: &EnvSource,
     mail: Option<&MailService>,
 ) -> Result<Vec<CredentialsCheckPlan>, sqlx::Error> {
     let states = read_server_sending_states(pool, env).await?;
-    let encryption_secret = env.encryption_secret_or_default();
-    let previous_secret = env.previous_encryption_secret();
-    let cfg =
-        load_server_telephony_config_with_pool(pool, &|k| env.get(k).map(str::to_owned), |raw| {
-            let v = raw?;
-            let trimmed = v.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !encryption_secret.is_empty() {
-                decrypt_with_rotation(trimmed, &encryption_secret, previous_secret.as_deref()).ok()
-            } else {
-                Some(trimmed.to_owned())
-            }
-        })
-        .await;
-    // `CallAndSmsProviders.getGateway`: the provider picked is the gateway, at an address.
-    let gateway: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "callAndSmsProvider", "callAndSmsGatewayUrl"
-           FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(GLOBAL_CONFIG_ID)
-    .fetch_optional(pool)
-    .await?;
-    let sends_through_gateway = gateway.is_some_and(|(provider, url)| {
-        provider.as_deref() == Some("Gateway") && non_empty_text(url.as_deref()).is_some()
-    });
+    let cfg = ServerTelephonyConfig::read(pool, env).await?;
 
     let mut plans = Vec::new();
-    if !sends_through_gateway {
-        let channels: Vec<HealthChannel> = [
-            (HealthChannel::Sms, &states.sms),
-            (HealthChannel::Call, &states.call),
-        ]
+    let channels: Vec<HealthChannel> = [(HealthChannel::Sms, false), (HealthChannel::Call, true)]
         .into_iter()
-        .filter(|(_, state)| state.set_up_problem.is_none())
+        .filter(|(_, is_call)| cfg.twilio_sends(*is_call))
         .map(|(channel, _)| channel)
         .collect();
-        let account = cfg.twilio.as_ref().and_then(|twilio| {
-            Some((
-                non_empty_text(Some(&twilio.account_sid))?,
-                non_empty_text(Some(&twilio.auth_token))?,
-            ))
+    if let (false, Some(account)) = (channels.is_empty(), &cfg.twilio) {
+        plans.push(CredentialsCheckPlan {
+            provider: "Twilio",
+            channels,
+            ask: CredentialsAsk::Twilio {
+                account_sid: account.account_sid.clone(),
+                auth_token: account.auth_token.clone(),
+            },
         });
-        if let (false, Some((account_sid, auth_token))) = (channels.is_empty(), account) {
-            plans.push(CredentialsCheckPlan {
-                provider: "Twilio",
-                channels,
-                ask: CredentialsAsk::Twilio {
-                    account_sid,
-                    auth_token,
-                },
-            });
-        }
     }
     // The server's email, through what it is sent with.
     if let (None, Some(mail)) = (states.email.set_up_problem.as_ref(), mail) {

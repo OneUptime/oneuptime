@@ -37,20 +37,6 @@ pub(super) fn splunk_shed_response(retry_after: u64) -> Response {
     resp
 }
 
-/// The answer to a request that comes to too much. Splunk has no code of its own for it: 6 says
-/// that the data is not as it should be.
-fn splunk_too_large(err: UnpackedTooLarge) -> Response {
-    splunk_json(StatusCode::PAYLOAD_TOO_LARGE, &err.to_string(), 6)
-}
-
-/// The answer to events that were not stored: they are sent again, unless they are too many.
-fn splunk_not_stored(refusal: Response) -> Response {
-    if refusal.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return refusal;
-    }
-    splunk_shed_response(5)
-}
-
 /// HEC's key, checked as every ingest route's is (`TelemetryIngest`): Node
 /// moves it to x-oneuptime-token and refuses it in the guard's own words.
 pub(super) async fn authenticate_splunk(
@@ -124,7 +110,6 @@ pub(super) async fn splunk_hec_events(
     let now_ns = datetime_to_unix_nano(now);
     let mut log_records: Vec<OtlpLogRecord> = Vec::new();
     let mut metrics: Vec<OtlpMetric> = Vec::new();
-    let mut unpacked = Unpacked::default();
 
     for (idx, item) in events.into_iter().enumerate() {
         let Some(obj) = item.as_object() else {
@@ -185,10 +170,6 @@ pub(super) async fn splunk_hec_events(
         if let Some(ch) = query.channel.as_deref().filter(|s| !s.is_empty()) {
             attrs.push(kv_str("com.splunk.channel", ch));
         }
-        // Every event has its own copy of what the query names.
-        unpacked
-            .records(1, attributes_bytes(&attrs))
-            .map_err(splunk_too_large)?;
 
         let fields = obj.get("fields").and_then(Value::as_object);
         if ev_field.as_str() == Some("metric") {
@@ -205,11 +186,7 @@ pub(super) async fn splunk_hec_events(
                     }
                 }
             }
-            let measurements = splunk_measurements(fields);
-            unpacked
-                .records(measurements.len(), attributes_bytes(&attrs))
-                .map_err(splunk_too_large)?;
-            for (name, value) in measurements {
+            for (name, value) in splunk_measurements(fields) {
                 metrics.push(OtlpMetric {
                     name,
                     description: String::new(),
@@ -304,7 +281,7 @@ pub(super) async fn splunk_hec_events(
                 schema_url: String::new(),
             }],
         };
-        ingest_otlp_logs(
+        if ingest_otlp_logs(
             &state,
             &policy,
             &headers,
@@ -313,7 +290,10 @@ pub(super) async fn splunk_hec_events(
             OverBudget::Dropped,
         )
         .await
-        .map_err(splunk_not_stored)?;
+        .is_err()
+        {
+            return Ok(splunk_shed_response(5));
+        }
     }
     if !metrics.is_empty() {
         let req = OtlpMetricsRequest {
@@ -330,7 +310,7 @@ pub(super) async fn splunk_hec_events(
                 schema_url: String::new(),
             }],
         };
-        ingest_otlp_metrics(
+        if ingest_otlp_metrics(
             &state,
             &policy,
             &headers,
@@ -339,7 +319,10 @@ pub(super) async fn splunk_hec_events(
             OverBudget::Dropped,
         )
         .await
-        .map_err(splunk_not_stored)?;
+        .is_err()
+        {
+            return Ok(splunk_shed_response(5));
+        }
     }
 
     Ok(splunk_json(StatusCode::OK, "Success", 0))
@@ -462,16 +445,10 @@ pub(super) async fn splunk_hec_raw(
         attrs.push(kv_str("com.splunk.channel", ch));
     }
 
-    let lines: Vec<&str> = text
+    let log_records: Vec<OtlpLogRecord> = text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .collect();
-    Unpacked::default()
-        .records(lines.len(), attributes_bytes(&attrs))
-        .map_err(splunk_too_large)?;
-    let log_records: Vec<OtlpLogRecord> = lines
-        .into_iter()
         .map(|line| {
             let first = line
                 .split(|c: char| !c.is_ascii_alphanumeric())
@@ -516,7 +493,7 @@ pub(super) async fn splunk_hec_raw(
                 schema_url: String::new(),
             }],
         };
-        ingest_otlp_logs(
+        if ingest_otlp_logs(
             &state,
             &policy,
             &headers,
@@ -525,7 +502,10 @@ pub(super) async fn splunk_hec_raw(
             OverBudget::Dropped,
         )
         .await
-        .map_err(splunk_not_stored)?;
+        .is_err()
+        {
+            return Ok(splunk_shed_response(5));
+        }
     }
 
     Ok(splunk_json(StatusCode::OK, "Success", 0))
@@ -978,7 +958,7 @@ pub(super) async fn sentry_store(
     let ev: Value = js_json::from_slice(&decoded)
         .ok()
         .filter(Value::is_object)
-        .ok_or_else(|| sentry_failure("The body is not a JSON event.".to_string().into()))?;
+        .ok_or_else(|| sentry_failure("The body is not a JSON event.".to_string()))?;
     let event_id = sentry_event_id_or_new(&ev);
 
     let mut parsed = DecodedSentryPayload {
@@ -991,9 +971,8 @@ pub(super) async fn sentry_store(
     Ok(sentry_answer(Some(event_id)))
 }
 
-pub(super) fn sentry_failure(refusal: BodyRefusal) -> Response {
-    let body = json!({ "detail": refusal.to_string() });
-    (refusal.status(), Json(body)).into_response()
+pub(super) fn sentry_failure(detail: String) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "detail": detail }))).into_response()
 }
 
 pub(super) fn sentry_answer(event_id: Option<String>) -> Response {
@@ -1009,7 +988,7 @@ pub(super) fn sentry_event_id_or_new(event: &Value) -> String {
     sentry_event_id(event.get("event_id")).unwrap_or_else(|| Uuid::new_v4().simple().to_string())
 }
 
-pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload, BodyRefusal> {
+pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload, String> {
     let first_nl = bytes
         .iter()
         .position(|&b| b == b'\n')
@@ -1027,7 +1006,6 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
     let mut pos = (first_nl + 1).min(bytes.len());
     let mut item_number = 0usize;
     let mut deferred_profiles: Vec<(Value, bool)> = Vec::new();
-    let mut unpacked = Unpacked::default();
     while pos < bytes.len() {
         while pos < bytes.len() && (bytes[pos] == b'\n' || bytes[pos] == b'\r') {
             pos += 1;
@@ -1073,10 +1051,6 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
         let Ok(item_json @ Value::Object(_)) = js_json::from_slice::<Value>(payload_slice) else {
             continue;
         };
-        // Everything in the envelope has its own copy of the release and the environment its
-        // header names.
-        let held = item_json.get("items").and_then(Value::as_array);
-        unpacked.records(held.map_or(1, Vec::len), first_nl)?;
         match item_type {
             "event" => {
                 parsed
