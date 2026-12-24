@@ -22,8 +22,7 @@ use crate::paging_feed::run_text::page_again_place_with_last;
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::OnCallRunAlarm;
 use ou_markdown::{cut_to_length, utf16_len, FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_notifications::email_templates::ONEUPTIME_PRODUCT_NAME;
-use ou_notifications::workspace_message_time;
+use ou_notifications::{installation_brand, workspace_message_time};
 
 /// The most of a quote a message shows (`ON_CALL_RUN_MAX_RECORD_TITLE_LENGTH`).
 const LONGEST_QUOTE: usize = 200;
@@ -396,7 +395,7 @@ impl OnCallRun {
         parts.push(Words::said(
             "[See every step in {}]({})",
             &[
-                &Words::text(ONEUPTIME_PRODUCT_NAME),
+                &Words::text(installation_brand().name()),
                 &Words::text(&self.url),
             ],
         ));
@@ -471,7 +470,7 @@ impl OnCallRun {
                 Words::said(sentence, &[&name])
             }
             RunPager::Person { name } => Words::bold(name),
-            RunPager::Product => Words::text(ONEUPTIME_PRODUCT_NAME),
+            RunPager::Product => Words::text(installation_brand().name()),
         }
     }
 

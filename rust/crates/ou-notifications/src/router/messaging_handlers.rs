@@ -5,6 +5,8 @@ use super::whatsapp_reports::{note_whatsapp_health, tell_page_of_whatsapp};
 use super::*;
 use crate::delivery_reports::{count_whatsapp_report, whatsapp_delivery_status};
 use crate::email_log::clip_text;
+use crate::handlebars::escape_html;
+use crate::installation_brand::installation_brand;
 use crate::messaging_push::{
     is_valid_telegram_secret_token, send_signed_webhook_checked, verify_whatsapp_signature,
     whatsapp_unknown_id_http_status, CertificateRefusal, MessagingError, TelegramClient,
@@ -500,6 +502,23 @@ pub(super) async fn handle_telegram_webhook_info(
     }
 }
 
+/// The message a test sends to a Telegram chat, from the installation that goes by
+/// `product_name`.
+fn telegram_test_message(product_name: &str) -> String {
+    let title = format!(
+        "🧪 <b>Test notification from {}</b>",
+        escape_html(product_name)
+    );
+    [
+        title.as_str(),
+        "",
+        "✅ Your Telegram bot is wired up and can reach this chat.",
+        "",
+        "You'll receive alerts and on-call pages here once a user has Telegram enabled in their notification rules.",
+    ]
+    .join("\n")
+}
+
 /// `POST /telegram/test` (Master Admin, `#14451` Finding 2 & `#14455` Finding 1):
 /// sends a test notification to `toChatId` using the configured bot token.
 pub(super) async fn handle_telegram_test(
@@ -544,14 +563,7 @@ pub(super) async fn handle_telegram_test(
     let client = telegram_client_for_state(&state);
     let msg = TelegramMessage {
         to: to_chat_id,
-        body: [
-            "🧪 <b>Test notification from OneUptime</b>",
-            "",
-            "✅ Your Telegram bot is wired up and can reach this chat.",
-            "",
-            "You'll receive alerts and on-call pages here once a OneUptime user has Telegram enabled in their notification rules.",
-        ]
-        .join("\n"),
+        body: telegram_test_message(installation_brand().name()),
         parse_mode: Some("HTML".to_owned()),
         disable_web_page_preview: Some(true),
     };

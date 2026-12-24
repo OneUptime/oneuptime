@@ -33,7 +33,7 @@ use crate::escalation::{
 use chrono::{DateTime, TimeZone, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::js;
-use ou_notifications::email_templates::ONEUPTIME_PRODUCT_NAME;
+use ou_notifications::installation_brand;
 
 /// A step's status (`OnCallDutyExecutionLogTimelineStatus`): its page was sent.
 pub const STEP_NOTIFICATION_SENT: &str = "Notification Sent";
@@ -665,8 +665,7 @@ pub(super) fn direct_page_pager(pager: &DirectPagePager, in_sentence: bool) -> M
     {
         return md(&["**", "**"], &[m(user)]);
     }
-    // The product's own name: an Enterprise Edition's branding is not read here.
-    md(&["", ""], &[t(ONEUPTIME_PRODUCT_NAME)])
+    md(&["", ""], &[t(installation_brand().name())])
 }
 
 /// Why the person was among those paged: ", on call in schedule **Primary**" or ", as a member
@@ -1241,6 +1240,17 @@ mod tests {
         assert_eq!(
             direct_page_step_markdown(&nobody),
             "OneUptime paged nobody: nobody was on call in schedule **Primary**."
+        );
+        // An installation that goes by a name of its own is named by it.
+        ou_notifications::set_installation_brand(std::sync::Arc::new(|| {
+            ou_notifications::InstallationBrand {
+                product_name: Some("Acme*Ops".to_string()),
+                ..Default::default()
+            }
+        }));
+        assert_eq!(
+            direct_page_step_markdown(&nobody),
+            r"Acme\*Ops paged nobody: nobody was on call in schedule **Primary**."
         );
         let news = OnCallPageNotificationNews {
             event: OnCallPageNotificationEvent::NotAnswered,
