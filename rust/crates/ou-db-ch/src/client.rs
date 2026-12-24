@@ -761,6 +761,16 @@ pub(super) fn record_ch_op<T>(
     }
 }
 
+/// The next of `turns` to be free. A job that has to wait for it gives its place up, as it does
+/// while ClickHouse answers.
+async fn next_turn(turns: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, ClickHouseError> {
+    let turn = match Arc::clone(turns).try_acquire_owned() {
+        Ok(turn) => Ok(turn),
+        Err(_) => Arc::clone(turns).acquire_owned().outside().await,
+    };
+    turn.map_err(|_| ClickHouseError::Http("the ClickHouse client was closed".to_string()))
+}
+
 impl ClickHouseClient {
     /// Creates a new `ClickHouseClient`.
     pub fn new(config: ClickHouseConfig) -> Result<Self, ClickHouseError> {
@@ -819,19 +829,13 @@ impl ClickHouseClient {
     /// This client's turn for a request other than an insert, waiting while
     /// `max_open_connections` are open.
     pub(super) async fn request_turn(&self) -> Result<OwnedSemaphorePermit, ClickHouseError> {
-        Arc::clone(&self.request_turns)
-            .acquire_owned()
-            .await
-            .map_err(|_| ClickHouseError::Http("the ClickHouse client was closed".to_string()))
+        next_turn(&self.request_turns).await
     }
 
     /// This client's turn for an insert, waiting while
     /// `ingest_max_open_connections` are open.
     pub(super) async fn insert_turn(&self) -> Result<OwnedSemaphorePermit, ClickHouseError> {
-        Arc::clone(&self.insert_turns)
-            .acquire_owned()
-            .await
-            .map_err(|_| ClickHouseError::Http("the ClickHouse client was closed".to_string()))
+        next_turn(&self.insert_turns).await
     }
 
     /// The ceilings a read carries as HTTP settings.
