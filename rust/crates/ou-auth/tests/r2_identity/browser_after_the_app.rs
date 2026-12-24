@@ -228,7 +228,7 @@ async fn an_exchange_that_is_not_whole_is_refused_in_words_for_people() -> TestR
             .await?;
         assert_eq!(
             (status, answer),
-            (StatusCode::BAD_REQUEST, json!({ "message": EXPIRED })),
+            (StatusCode::BAD_REQUEST, json!({ "error": EXPIRED })),
             "{body}"
         );
     }

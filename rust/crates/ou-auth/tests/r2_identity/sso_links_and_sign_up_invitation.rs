@@ -105,12 +105,20 @@ async fn send_sso_sign_in_links_emails_only_joined_sso_projects_and_answers_alik
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{ans}");
     assert_eq!(
-        ans["message"],
-        json!(SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE)
+        ans,
+        json!({ "error": SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE })
     );
 
     // 2. Configure SMTP and seed accounts & projects.
     app.store.set_server_email_config(Some(smtp_config()));
+    let (st, _, ans) = app
+        .post(
+            "/api/identity/send-sso-sign-in-links",
+            json!({ "data": {} }),
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{ans}");
+    assert_eq!(ans, json!({ "error": "Email is required." }));
 
     let ada = app
         .store

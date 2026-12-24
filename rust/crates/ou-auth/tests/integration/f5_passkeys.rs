@@ -7,9 +7,11 @@ use crate::f5_common::{cookies_of, user, App, TestResult, HOST};
 use async_trait::async_trait;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+use axum::http::header::SET_COOKIE;
 use axum::http::StatusCode;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use ou_auth::crypto_tokens::cookie_names;
 use ou_auth::passkeys::{
     challenge_keys, generate_registration_options, generate_security_key_authentication_options,
     parse_cose_public_key, CacheChallengeStore, ChallengeStore, InMemoryChallengeStore,
@@ -137,14 +139,103 @@ async fn sign_in(
 ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
     let (challenge, cookie) = options(app, body).await?;
     let credential = authenticator.assert(user_id, &challenge, counter)?;
-    let (status, _, answer) = app
+    sign_in_as(app, credential, &cookie).await
+}
+
+/// Signs in with `credential` and `cookie`, which the answer takes away, whatever it is: it was
+/// good for one sign-in.
+async fn sign_in_as(
+    app: &App,
+    credential: Value,
+    cookie: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let (status, headers, answer) = app
         .post(
             "/api/identity/passkey-login",
             json!({ "data": { "credential": credential } }),
-            &[("origin", ORIGIN), ("cookie", cookie.as_str())],
+            &[("origin", ORIGIN), ("cookie", cookie)],
         )
         .await?;
+    let spent = format!("{}=;", cookie_names::PASSKEY_LOGIN);
+    let mut set = headers.get_all(SET_COOKIE).iter();
+    assert!(
+        set.any(|cookie| cookie
+            .to_str()
+            .is_ok_and(|cookie| cookie.starts_with(&spent))),
+        "{headers:?}"
+    );
     Ok((status, answer))
+}
+
+/// A sign-in the app started is the app's: the cookie says so, as Node's does, and one that says
+/// otherwise signs nobody in. A hand-off that is no hand-off is refused, `null` too: it began a
+/// sign-in of the browser's own.
+async fn a_passkey_sign_in_is_the_apps_or_the_browsers_and_never_the_other() -> TestResult {
+    let app = App::new()?;
+    let account = app
+        .store
+        .upsert_user(user("key@example.com", "Key-Password-1")?)
+        .await?;
+    let authenticator = Authenticator::new()?;
+    app.store
+        .save_webauthn_credential(authenticator.credential(&account.id))
+        .await?;
+    let mobile = json!({ "mobileAuth": {
+        "codeChallenge": challenge_keys::sha256_b64url(&"v".repeat(64)),
+        "codeChallengeMethod": "S256",
+        "state": "s".repeat(48),
+    } });
+    let mark = format!("{}=mobile.", cookie_names::PASSKEY_LOGIN);
+    let unmarked = format!("{}=", cookie_names::PASSKEY_LOGIN);
+    for (body, from, to, counter) in [
+        (mobile, &mark, &unmarked, 1),
+        (json!({}), &unmarked, &mark, 2),
+    ] {
+        let (challenge, cookie) = options(&app, body).await?;
+        assert!(cookie.contains(from.as_str()), "{cookie}");
+        assert_eq!(cookie.contains(&mark), from == &mark, "{cookie}");
+        let credential = authenticator.assert(&account.id, &challenge, counter)?;
+        let (status, answer) =
+            sign_in_as(&app, credential, &cookie.replace(from.as_str(), to)).await?;
+        let refused = json!({ "error": PASSKEY_LOGIN_ERROR });
+        assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+    }
+    let (status, _, answer) = app
+        .post(
+            "/api/identity/passkey-login-options",
+            json!({ "mobileAuth": null }),
+            &[("origin", ORIGIN)],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    Ok(())
+}
+
+/// Whoever asks has proved nothing yet, so they are not told what did not hold.
+async fn a_passkey_that_does_not_hold_is_refused_without_saying_why() -> TestResult {
+    let app = App::new()?;
+    let account = app
+        .store
+        .upsert_user(user("key@example.com", "Key-Password-1")?)
+        .await?;
+    let authenticator = Authenticator::new()?;
+    app.store
+        .save_webauthn_credential(authenticator.credential(&account.id))
+        .await?;
+    let refused = json!({ "error": PASSKEY_LOGIN_ERROR });
+    for (flags, another_challenge) in [(PRESENT, false), (PRESENT | VERIFIED, true)] {
+        let (challenge, cookie) = options(&app, json!({})).await?;
+        let signed = if another_challenge {
+            options(&app, json!({})).await?.0
+        } else {
+            challenge
+        };
+        let credential = authenticator.assert_with(flags, &account.id, &signed, 1)?;
+        let (status, answer) = sign_in_as(&app, credential, &cookie).await?;
+        let expected = (StatusCode::BAD_REQUEST, refused.clone());
+        assert_eq!((status, answer), expected, "{another_challenge}");
+    }
+    Ok(())
 }
 
 async fn a_blocked_person_signs_in_with_no_passkey() -> TestResult {
@@ -395,7 +486,7 @@ async fn a_person_whose_address_is_unverified_signs_in_with_no_passkey() -> Test
     let mut unverified = account.clone();
     unverified.is_email_verified = false;
     app.store.upsert_user(unverified).await?;
-    let refused = json!({ "message": PASSKEY_LOGIN_ERROR });
+    let refused = json!({ "error": PASSKEY_LOGIN_ERROR });
     let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
     let (status, _, answer) = app
         .post("/api/identity/mobile-passkey-exchange", exchange, &[])
@@ -442,7 +533,7 @@ async fn while_sso_is_required_only_a_master_admin_signs_in_with_a_passkey() -> 
         ..GlobalAuthSettings::default()
     });
     let refused = json!({
-        "message": "This server requires single sign-on (SSO). Sign in with SSO instead.",
+        "error": "This server requires single sign-on (SSO). Sign in with SSO instead.",
     });
     let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
     let (status, _, answer) = app
@@ -575,6 +666,8 @@ async fn options_name_each_keys_transports() -> TestResult {
 ou_auth::twin_tests!(
     a_blocked_person_signs_in_with_no_passkey,
     a_key_signs_in_on_its_own_whatever_it_was_registered_as,
+    a_passkey_sign_in_is_the_apps_or_the_browsers_and_never_the_other,
+    a_passkey_that_does_not_hold_is_refused_without_saying_why,
     a_passkey_sign_in_builds_its_persons_permissions_first,
     a_person_whose_address_is_unverified_signs_in_with_no_passkey,
     while_sso_is_required_only_a_master_admin_signs_in_with_a_passkey,
