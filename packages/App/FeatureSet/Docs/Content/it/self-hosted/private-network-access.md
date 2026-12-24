@@ -230,7 +230,7 @@ Attivarlo **non** apre loopback, link-local né l'endpoint dei metadati del clou
 > [!WARNING]
 > Lascialo disattivato sulle sonde che gestisci per conto di altre persone.
 
-Dietro un proxy in uscita (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), una sonda invia tramite esso le richieste HTTP dei suoi monitor, tranne che agli host indicati nel suo `NO_PROXY`, e un proxy fuori dalla tua rete di solito non può raggiungere un indirizzo privato. Elenca quegli host nel `NO_PROXY` della sonda come li elenchi per il server: per nome, per un suffisso come `.corp.example` o per un intervallo di indirizzi come `10.0.0.0/8`. Un intervallo corrisponde a un monitor il cui URL contiene un indirizzo in esso, non a un nome host che si risolve al suo interno. Ogni monitor sulla sonda legge l'elenco allo stesso modo: vedi [Connettersi tramite un proxy](/docs/probe/custom-probe#connettersi-tramite-un-proxy).
+Dietro un proxy in uscita (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), una sonda invia tramite esso le richieste HTTP dei suoi monitor, tranne che agli host indicati nel suo `NO_PROXY`, e un proxy fuori dalla tua rete di solito non può raggiungere un indirizzo privato. Elenca quegli host nel `NO_PROXY` della sonda come li elenchi per il server: per nome, per un suffisso come `.corp.example` o per un intervallo di indirizzi come `10.0.0.0/8`. Un intervallo corrisponde a un monitor il cui URL contiene un indirizzo in esso, non a un nome host che si risolve al suo interno. Ogni monitor sulla sonda legge l'elenco allo stesso modo: vedi [Connettersi tramite un proxy](/docs/probe/custom-probe#connettersi-tramite-un-proxy). Le richieste dei monitor Custom Code partono direttamente, senza il proxy.
 
 ## Verificare che funzioni
 

@@ -1,6 +1,6 @@
 # Eksempler
 
-Ferdige konfigurasjoner for ressursene de fleste prosjekter starter med. Hver blokk kan brukes som den er, oppå provider-oppsettet nedenfor, og de fleste kommer fra providerens ende-til-ende-tester, som bruker dem mot en ekte OneUptime ved hver endring.
+Ferdige konfigurasjoner for ressursene de fleste prosjekter starter med. Hver blokk kan brukes som den er, oppå provider-oppsettet nedenfor, bortsett fra _Et eget domene_, der domenet verifiseres mellom to kjøringer. De fleste kommer fra providerens ende-til-ende-tester, som bruker dem mot en ekte OneUptime ved hver endring.
 
 :::cards
 - [Monitorer](#monitorer): Nettsted-, API-, ping-, port-, SSL-sertifikat-, heartbeat- og manuelle monitorer.
@@ -474,13 +474,22 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### Et eget domene
 
-Tre ressurser jobber sammen: et domene i prosjektet ditt, statussiden og statussidens domene, som kobler dem sammen. Serveren fyller ut `full_domain` og CNAME-verifiseringstokenet: ikke angi dem. Ende-til-ende-testene `12-status-page-domain` og `25-status-page-with-domain` bruker dette oppsettet:
+Tre ressurser jobber sammen: et domene i prosjektet ditt, statussiden og statussidens domene, som kobler dem sammen. Serveren fyller ut `full_domain` og CNAME-verifiseringstokenet: ikke angi dem. En statusside tar bare et verifisert domene, så oppsettet brukes i to omganger. Den første oppretter domenet og viser teksten som verifiserer det:
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
 }
 
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+Legg en TXT-post med den teksten til DNS-en for domenet. Åpne så **Prosjektinnstillinger** > **Avansert** > **Domener** i dashbordet, og klikk på **Verifiser domene** i raden for domenet. Når domenet er verifisert, legger du til statussidens domene og bruker konfigurasjonen på nytt:
+
+```hcl
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -493,7 +502,7 @@ output "status_page_address" {
 }
 ```
 
-Et nytt domene må bestå DNS-verifiseringen før statussiden svarer på det.
+Statussiden svarer på adressen når CNAME-posten også er på plass: se [Statusside – merkevare og domener](/docs/status-pages/branding-and-domains).
 
 ## Team og vakt
 
