@@ -884,7 +884,7 @@ pub fn evaluate_valkey(
             instance: reading.instance,
             used_bytes: used,
             max_bytes: max,
-            percent: (max > 0.0).then(|| used / max * 100.0),
+            percent: (max > 0.0).then_some(used / max * 100.0),
         });
     }
 

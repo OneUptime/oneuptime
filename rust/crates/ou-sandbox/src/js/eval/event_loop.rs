@@ -7,6 +7,7 @@
 //! code between two `await`s runs through, as in any JavaScript engine.
 
 use super::*;
+use std::pin::pin;
 
 /// The coroutine that is the script itself.
 const SCRIPT: u64 = 0;
@@ -106,7 +107,7 @@ impl Evaluator {
         stmts: &[Stmt],
         env: Arc<Mutex<EnvFrame>>,
     ) -> Result<JsValue, SandboxError> {
-        let mut script = Box::pin(self.run_statements(stmts, env));
+        let mut script = pin!(self.run_statements(stmts, env));
         let mut returned = None;
         let mut is_script_next = true;
         loop {

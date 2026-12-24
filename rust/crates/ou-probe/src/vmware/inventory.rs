@@ -359,7 +359,7 @@ pub fn read_swap_rates(
                 }
             }
         }
-        (count > 0).then(|| total / (count as f64))
+        (count > 0).then_some(total / (count as f64))
     };
 
     let swap_out = average_of(VSPHERE_SWAP_OUT_RATE_COUNTER);

@@ -427,7 +427,7 @@ fn sum_monthly_figures(items: &[MonthlyFigures]) -> MonthlyFigures {
         total += item.total;
         bad += item.bad;
     }
-    let sli_percentage = (total > 0.0).then(|| ((total - bad) / total) * 100.0);
+    let sli_percentage = (total > 0.0).then_some(((total - bad) / total) * 100.0);
     MonthlyFigures {
         total,
         bad,

@@ -420,19 +420,19 @@ fn render_database_model(
         ("crudApiPath", model.crud_api_path.as_deref()),
         (
             "tenantColumn",
-            model.tenant_column.as_deref().filter(&is_described),
+            model.tenant_column.as_deref().filter(is_described),
         ),
         (
             "accessControlColumn",
-            model.access_control_column.as_deref().filter(&is_described),
+            model.access_control_column.as_deref().filter(is_described),
         ),
         (
             "slugifyColumn",
-            model.slugify_column.as_deref().filter(&is_described),
+            model.slugify_column.as_deref().filter(is_described),
         ),
         (
             "saveSlugToColumn",
-            model.save_slug_to_column.as_deref().filter(&is_described),
+            model.save_slug_to_column.as_deref().filter(is_described),
         ),
     ] {
         let _ = writeln!(out, "  {key}: {},", optional_literal(value));
