@@ -12,6 +12,7 @@ mod cloud_cost;
 mod created_rows;
 mod exception_ai;
 mod logql_levels;
+mod nested_input;
 mod network_traffic;
 mod network_traffic_usage;
 mod promql_check;

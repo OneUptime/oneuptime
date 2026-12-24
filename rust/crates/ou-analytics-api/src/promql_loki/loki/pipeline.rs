@@ -73,11 +73,12 @@ pub(super) enum LogQLValueKind {
     Bytes,
 }
 
-/// Recursive boolean label-filter expression (`a="1" and (latency > 1s or size >= 1KiB)`).
+/// Boolean label-filter expression (`a="1" and (latency > 1s or size >= 1KiB)`). The filters one
+/// word joins stand side by side: only brackets nest.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum LogQLLabelFilterExpr {
-    And(Box<LogQLLabelFilterExpr>, Box<LogQLLabelFilterExpr>),
-    Or(Box<LogQLLabelFilterExpr>, Box<LogQLLabelFilterExpr>),
+    And(Vec<LogQLLabelFilterExpr>),
+    Or(Vec<LogQLLabelFilterExpr>),
     Match(LabelMatcher),
     Compare {
         label: String,
@@ -379,12 +380,12 @@ fn eval_line_filter(lf: &RichLineFilter, line: &str) -> bool {
 
 fn eval_label_filter_expr(expr: &LogQLLabelFilterExpr, labels: &mut LabelMap) -> bool {
     match expr {
-        LogQLLabelFilterExpr::And(l, r) => {
-            eval_label_filter_expr(l, labels) && eval_label_filter_expr(r, labels)
-        }
-        LogQLLabelFilterExpr::Or(l, r) => {
-            eval_label_filter_expr(l, labels) || eval_label_filter_expr(r, labels)
-        }
+        LogQLLabelFilterExpr::And(parts) => parts
+            .iter()
+            .all(|part| eval_label_filter_expr(part, labels)),
+        LogQLLabelFilterExpr::Or(parts) => parts
+            .iter()
+            .any(|part| eval_label_filter_expr(part, labels)),
         LogQLLabelFilterExpr::Match(m) => {
             let actual = labels.get(&m.name).map(String::as_str).unwrap_or("");
             match m.op {

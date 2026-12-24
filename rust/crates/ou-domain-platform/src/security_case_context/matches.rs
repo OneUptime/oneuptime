@@ -30,6 +30,7 @@ use ou_security::log_parsers::client_address_trust::{
     get_security_address_scope, is_untrusted_proxy_address, SecurityAddressScope, TrustedProxies,
     UnvouchedForwarding,
 };
+use ou_security::sigma::yaml::{load_all, YamlValue};
 use ou_security::sigma::{
     DetectionRuleDefinition, SigmaConditionNode, SigmaFieldRequirement, SigmaRule, SigmaValue,
 };
@@ -39,7 +40,6 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
-use yaml_rust2::{Yaml, YamlLoader};
 
 pub use crate::security_case_matches::SecurityCaseMatchBasis;
 
@@ -440,21 +440,21 @@ pub fn read_sigma_rule_guidance(rule_yaml: &str) -> SigmaRuleGuidance {
     if rule_yaml.trim().is_empty() {
         return guidance;
     }
-    let Ok(docs) = YamlLoader::load_from_str(rule_yaml) else {
+    let Ok(docs) = load_all(rule_yaml) else {
         return guidance;
     };
 
-    let read_lines = |val: Option<&Yaml>| -> Vec<String> {
+    let read_lines = |val: Option<&YamlValue>| -> Vec<String> {
         let Some(val) = val else {
             return Vec::new();
         };
-        let items: Vec<&Yaml> = match val {
-            Yaml::Array(arr) => arr.iter().collect(),
+        let items: Vec<&YamlValue> = match val {
+            YamlValue::List(items) => items.iter().collect(),
             other => vec![other],
         };
         let mut lines = Vec::new();
         for item in items {
-            if let Some(s) = item.as_str() {
+            if let YamlValue::Text(s) = item {
                 let text = s.trim();
                 if !text.is_empty() {
                     lines.push(cut_text(text, SECURITY_CASE_MATCHES_GUIDANCE_MAX_LENGTH));
@@ -475,15 +475,12 @@ pub fn read_sigma_rule_guidance(rule_yaml: &str) -> SigmaRuleGuidance {
     };
 
     for doc in &docs {
-        let Some(hash) = doc.as_hash() else {
-            continue;
-        };
-        for line in read_lines(hash.get(&Yaml::String("falsepositives".to_string()))) {
+        for line in read_lines(doc.get("falsepositives")) {
             if !NO_FALSE_POSITIVE_WORDS.contains(&line.to_lowercase().as_str()) {
                 add_once(&mut guidance.false_positives, line);
             }
         }
-        for line in read_lines(hash.get(&Yaml::String("references".to_string()))) {
+        for line in read_lines(doc.get("references")) {
             if url::Url::parse(&line).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
                 add_once(&mut guidance.references, line);
             }
@@ -1206,6 +1203,21 @@ detection:
                 assert_eq!(url_field.values, vec!["cmd", ".exe /c"]);
             }
         }
+    }
+
+    #[test]
+    fn a_rule_whose_lists_nest_without_end_gives_no_guidance() -> std::io::Result<()> {
+        let yaml = |lists: usize| {
+            format!(
+                "references:\n  - https://example.com\ntags:\n  {}x\n",
+                "- ".repeat(lists)
+            )
+        };
+        let read = ou_testkit::on_a_server_thread(move || {
+            [yaml(50), yaml(100_000)].map(|yaml| read_sigma_rule_guidance(&yaml).references)
+        })?;
+        assert_eq!(read, [vec!["https://example.com".to_owned()], Vec::new()]);
+        Ok(())
     }
 
     #[test]

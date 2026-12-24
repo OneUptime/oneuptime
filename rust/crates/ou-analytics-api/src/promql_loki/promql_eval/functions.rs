@@ -5,8 +5,8 @@
 
 use super::super::*;
 use super::{
-    eval_range_windows, eval_rich_prom_expr, eval_scalar_arg, eval_string_arg, eval_vector_arg,
-    EvalContext, EvalValue, PromEvalError, RangeWindows,
+    eval_range_windows, eval_scalar_arg, eval_string_arg, eval_vector_arg, EvalValue, Evaluation,
+    PromEvalError, RangeWindows,
 };
 
 fn days_in_utc_month(year: i32, month: u32) -> f64 {
@@ -32,11 +32,11 @@ fn scalar_at(points: &[SamplePoint], ts_ms: i64) -> f64 {
         .unwrap_or(f64::NAN)
 }
 
-pub(super) async fn eval_rich_call(
-    ctx: &EvalContext<'_>,
+pub(super) async fn eval_rich_call<'a>(
+    ctx: &Evaluation<'a>,
     name: &str,
-    args: &[RichPromExpr],
-    eval_timestamps_ms: &[i64],
+    args: &'a [RichPromExpr],
+    eval_timestamps_ms: &Arc<[i64]>,
 ) -> Result<EvalValue, PromEvalError> {
     let lower = name.to_ascii_lowercase();
 
@@ -77,12 +77,12 @@ pub(super) async fn eval_rich_call(
     )))
 }
 
-async fn eval_range_call(
-    ctx: &EvalContext<'_>,
+async fn eval_range_call<'a>(
+    ctx: &Evaluation<'a>,
     name: &str,
     lower: &str,
-    args: &[RichPromExpr],
-    eval_timestamps_ms: &[i64],
+    args: &'a [RichPromExpr],
+    eval_timestamps_ms: &Arc<[i64]>,
 ) -> Result<Option<EvalValue>, PromEvalError> {
     if matches!(
         lower,
@@ -271,7 +271,7 @@ async fn eval_range_call(
         let sf_pts = eval_scalar_arg(ctx, &args[1], eval_timestamps_ms, name, 2).await?;
         let tf_pts = eval_scalar_arg(ctx, &args[2], eval_timestamps_ms, name, 3).await?;
 
-        for &ts in eval_timestamps_ms {
+        for &ts in eval_timestamps_ms.iter() {
             let sf = scalar_at(&sf_pts, ts);
             let tf = scalar_at(&tf_pts, ts);
             if !(sf > 0.0 && sf < 1.0) {
@@ -319,12 +319,12 @@ async fn eval_range_call(
     Ok(None)
 }
 
-async fn eval_math_call(
-    ctx: &EvalContext<'_>,
+async fn eval_math_call<'a>(
+    ctx: &Evaluation<'a>,
     name: &str,
     lower: &str,
-    args: &[RichPromExpr],
-    eval_timestamps_ms: &[i64],
+    args: &'a [RichPromExpr],
+    eval_timestamps_ms: &Arc<[i64]>,
 ) -> Result<Option<EvalValue>, PromEvalError> {
     if matches!(
         lower,
@@ -497,12 +497,12 @@ async fn eval_math_call(
     Ok(None)
 }
 
-async fn eval_time_and_absent_call(
-    ctx: &EvalContext<'_>,
+async fn eval_time_and_absent_call<'a>(
+    ctx: &Evaluation<'a>,
     name: &str,
     lower: &str,
-    args: &[RichPromExpr],
-    eval_timestamps_ms: &[i64],
+    args: &'a [RichPromExpr],
+    eval_timestamps_ms: &Arc<[i64]>,
 ) -> Result<Option<EvalValue>, PromEvalError> {
     if lower == "absent" {
         if args.len() != 1 {
@@ -512,7 +512,7 @@ async fn eval_time_and_absent_call(
         }
         let input = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
         let mut pts = Vec::new();
-        for &ts in eval_timestamps_ms {
+        for &ts in eval_timestamps_ms.iter() {
             let present = input
                 .iter()
                 .any(|s| s.samples.iter().any(|p| p.ts_ms == ts));
@@ -645,12 +645,12 @@ async fn eval_time_and_absent_call(
     Ok(None)
 }
 
-async fn eval_transform_call(
-    ctx: &EvalContext<'_>,
+async fn eval_transform_call<'a>(
+    ctx: &Evaluation<'a>,
     name: &str,
     lower: &str,
-    args: &[RichPromExpr],
-    eval_timestamps_ms: &[i64],
+    args: &'a [RichPromExpr],
+    eval_timestamps_ms: &Arc<[i64]>,
 ) -> Result<Option<EvalValue>, PromEvalError> {
     if matches!(lower, "sort" | "sort_desc") {
         if args.len() != 1 {
@@ -756,7 +756,7 @@ async fn eval_transform_call(
                 "vector() requires 1 scalar argument".to_string(),
             ));
         }
-        let samples = match eval_rich_prom_expr(ctx, &args[0], eval_timestamps_ms).await? {
+        let samples = match ctx.value_of(&args[0], eval_timestamps_ms).await? {
             EvalValue::Scalar(pts) => pts,
             _ => {
                 return Err(PromEvalError::BadData(
