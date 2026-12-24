@@ -218,8 +218,12 @@ impl SharedWiring {
             Arc::clone(&telemetry_reads),
         );
         let incidents = crate::incidents::build_state(parts, Arc::clone(&ai.ai_service));
-        let (platform, platform_wiring) =
-            crate::platform::build_state(parts, project_llm, Arc::clone(&code_tasks));
+        let (platform, platform_wiring) = crate::platform::build_state(
+            parts,
+            project_llm,
+            Arc::clone(&code_tasks),
+            incidents.public_note_approvals(),
+        );
         let mut wiring = Self {
             ai,
             code_fix_readiness,

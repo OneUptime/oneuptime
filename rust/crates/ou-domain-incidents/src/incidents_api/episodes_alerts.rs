@@ -1142,7 +1142,7 @@ pub(super) async fn get_alert_internal_note_attachment(
 /// The kind of public note a `PublicNoteApprovalRoutes` route is mounted for.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PublicNoteRoute {
-    pub(super) note_kind: NoteKind,
+    pub(super) kind: PublicNoteKind,
     pub(super) product: &'static str,
 }
 
@@ -1155,24 +1155,32 @@ impl PublicNoteRoute {
     ) -> Result<(), DomainError> {
         refuse_while_off(state, props, self.product).await
     }
+
+    /// Who may read the notes.
+    const fn read_access(self) -> &'static TableAccess {
+        match self.kind {
+            PublicNoteKind::Incident => &INCIDENT_PUBLIC_NOTE_READ,
+            PublicNoteKind::IncidentEpisode => &INCIDENT_EPISODE_PUBLIC_NOTE_READ,
+            PublicNoteKind::ScheduledMaintenance => &SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ,
+        }
+    }
 }
 
-/// The note `note_id` was decided on, sent again or its edit dropped: whoever it waits for now is
-/// asked to approve it, and the chat messages that asked about it say what became of it. Nobody
-/// waits for either.
-fn follow_up_public_note(state: &IncidentsDomainState, note_kind: NoteKind, note_id: &str) {
-    let kind = match note_kind {
-        NoteKind::IncidentPublicNote => PublicNoteKind::Incident,
-        NoteKind::IncidentEpisodePublicNote => PublicNoteKind::IncidentEpisode,
-        NoteKind::ScheduledMaintenancePublicNote => PublicNoteKind::ScheduledMaintenance,
-        NoteKind::IncidentInternalNote | NoteKind::AlertInternalNote => return,
-    };
-    if let (Some(teller), Ok(note_id)) = (state.schedule_change_teller(), Uuid::try_parse(note_id))
-    {
-        teller
-            .public_note_asks()
-            .after_notes_written(kind, &[note_id]);
-    }
+/// What takes the approvals of public notes here (`PublicNoteApprovalEngine`).
+fn public_note_asks(state: &IncidentsDomainState) -> Result<PublicNoteAsks, DomainError> {
+    state
+        .schedule_change_teller()
+        .map(|teller| teller.public_note_asks().clone())
+        .ok_or_else(|| {
+            DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+        })
+}
+
+/// The ID a path names (`readNoteId`).
+fn note_id_of(raw: &str) -> Result<Uuid, DomainError> {
+    let refusal = "A valid note ID is required.";
+    Uuid::parse_str(&parse_uuid(raw, refusal)?)
+        .map_err(|_| DomainError::BadData(refusal.to_string()))
 }
 
 /// `POST <note path>/:noteId/approve` and `/reject`: the caller is a signed-in member of the
@@ -1195,24 +1203,24 @@ pub(super) async fn handle_public_note_decide(
     )
     .await?;
     notes.refuse_while_off(&state, &props).await?;
-    assert_authenticated_user(&props, PUBLIC_NOTE_DECIDER_NOT_A_PERSON)?;
-    let (project_id, _) = assert_authenticated_project_member(&props)?;
-    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
+    assert_authenticated_user(&props, NOT_A_PERSON)?;
+    assert_authenticated_project_member(&props)?;
+    let note_id = note_id_of(&note_id_raw)?;
 
     let text_key = if approve { "comment" } else { "reason" };
     let text = match body_map.get(text_key) {
-        None | Some(Value::Null) => String::new(),
-        // `readText`'s trim and cut is `PublicNoteApproval.cleanText`, which `decide` asks.
-        Some(Value::String(s)) => s.clone(),
+        None | Some(Value::Null) => "",
+        Some(Value::String(text)) => text,
         Some(_) => return Err(DomainError::BadData(format!("{text_key} must be text."))),
     };
-
-    let teams = caller_teams(&state, &props, &project_id).await;
-    let outcome = state
-        .approval_engine
-        .decide(notes.note_kind, &note_id, approve, &text, &props, &teams)
+    let decision = if approve {
+        NoteDecision::Approve { comment: text }
+    } else {
+        NoteDecision::Reject { reason: text }
+    };
+    let outcome = public_note_asks(&state)?
+        .decide(notes.kind, note_id, decision, &props)
         .await?;
-    follow_up_public_note(&state, notes.note_kind, &note_id);
     Ok(json_no_cache(&outcome))
 }
 
@@ -1234,21 +1242,14 @@ pub(super) async fn handle_public_note_edit_action(
     )
     .await?;
     notes.refuse_while_off(&state, &props).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
-    let teams = caller_teams(&state, &props, &project_id).await;
+    assert_authenticated_project_principal(&props)?;
+    let note_id = note_id_of(&note_id_raw)?;
+    let asks = public_note_asks(&state)?;
     let outcome = if discard {
-        state
-            .approval_engine
-            .discard_edit(notes.note_kind, &note_id, &props, &teams)
-            .await?
+        asks.discard_edit(notes.kind, note_id, &props).await?
     } else {
-        state
-            .approval_engine
-            .resubmit(notes.note_kind, &note_id, &props, &teams)
-            .await?
+        asks.resubmit(notes.kind, note_id, &props).await?
     };
-    follow_up_public_note(&state, notes.note_kind, &note_id);
     Ok(json_no_cache(&outcome))
 }
 
@@ -1258,7 +1259,7 @@ pub(super) async fn handle_public_note_approval_notes(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
     body: Option<Json<Value>>,
-    note_kind: NoteKind,
+    notes: PublicNoteRoute,
 ) -> Result<Response, DomainError> {
     let body_map = parse_body_obj(body);
     let props = authenticate_http(
@@ -1269,42 +1270,41 @@ pub(super) async fn handle_public_note_approval_notes(
         Some(body_map.clone()),
     )
     .await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let project_id = project_uuid(&assert_authenticated_project_principal(&props)?)?;
+    let not_a_list = || DomainError::BadData("noteIds must be a list of note IDs.".to_string());
     let raw_list = body_map
         .get("noteIds")
         .and_then(Value::as_array)
-        .ok_or_else(|| DomainError::BadData("noteIds must be a list of note IDs.".to_string()))?;
+        .ok_or_else(not_a_list)?;
     if raw_list.len() > PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT {
         return Err(DomainError::BadData(format!(
             "Ask about at most {PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT} notes at a time."
         )));
     }
     // `readNoteIds`: each an ID as `ObjectID.isValidUUID` reads one, each once.
-    let mut ids = Vec::new();
+    let mut ids: Vec<Uuid> = Vec::new();
     for item in raw_list {
         let id = item
             .as_str()
             .filter(|text| is_uuid_text(text))
-            .map(str::to_lowercase)
-            .ok_or_else(|| {
-                DomainError::BadData("noteIds must be a list of note IDs.".to_string())
-            })?;
+            .and_then(|text| Uuid::parse_str(text).ok())
+            .ok_or_else(not_a_list)?;
         if !ids.contains(&id) {
             ids.push(id);
         }
     }
-    let teams = caller_teams(&state, &props, &project_id).await;
-    let summaries = state
-        .approval_engine
-        .describe_notes(note_kind, &ids, &props, &teams)
+    let summaries = public_note_asks(&state)?
+        .describe_notes(notes.kind, project_id, &ids, &props)
         .await?;
     Ok(json_no_cache(&json!({ "notes": summaries })))
 }
 
+/// `POST <note path>/approval/policy`: who approves is told to those who read the notes they
+/// approve.
 pub(super) async fn handle_public_note_approval_policy(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    note_kind: NoteKind,
+    notes: PublicNoteRoute,
 ) -> Result<Response, DomainError> {
     let props = authenticate_http(
         state.auth_resolver.as_ref(),
@@ -1314,9 +1314,23 @@ pub(super) async fn handle_public_note_approval_policy(
         None,
     )
     .await?;
-    let policy = state
-        .approval_engine
-        .describe_policy(note_kind, &props)
+    let project_id = assert_authenticated_project_principal(&props)?;
+    if !notes.read_access().is_held(&props, &project_id) {
+        return Err(DomainError::NotAuthorized(
+            "Reading who approves public notes takes a role that can read them.".to_string(),
+        ));
+    }
+    let policy = public_note_asks(&state)?
+        .describe_policy(notes.kind, project_uuid(&project_id)?)
         .await?;
     Ok(json_no_cache(&policy))
+}
+
+fn project_uuid(project_id: &str) -> Result<Uuid, DomainError> {
+    Uuid::parse_str(project_id).map_err(|_| {
+        DomainError::BadData(
+            "Project ID is required. Please pass the project ID in the 'tenantid' header."
+                .to_string(),
+        )
+    })
 }
