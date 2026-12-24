@@ -48,6 +48,7 @@ pub mod key_rate_limit;
 pub mod key_refusals;
 pub mod llm_calls;
 pub mod log_recording_rule_definition;
+mod long_readings;
 pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;

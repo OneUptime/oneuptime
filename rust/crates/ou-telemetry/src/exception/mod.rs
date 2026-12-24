@@ -33,7 +33,8 @@ pub(super) use crate::otlp_codec::{
     SpanItemV3,
 };
 pub(super) use crate::pipelines::{
-    CompiledScrubRule, LogPipeline, LogPipelineService, LogScrubRuleService, ScrubSidecars,
+    CompiledPipeline, CompiledScrubRule, LogPipeline, LogPipelineService, LogScrubRuleService,
+    ScrubSidecars,
 };
 pub(super) use crate::sent_values;
 pub(super) use crate::stack_trace_parser::{

@@ -9,6 +9,7 @@ use crate::auth::BudgetSignal;
 use crate::correlation::{entity_key, EntityType};
 use crate::drop_filter_drops::DropFilterSignal;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
+use crate::long_readings::{read_now, times_read_by, RulesTurn, TO_COMPILE};
 use crate::otlp_codec::{
     format_retention_date, LogItemV3, ScalarEntityKeys, SecurityAddressVaultV1, SecurityUserVaultV1,
 };
@@ -17,8 +18,9 @@ use crate::otlp_http::{
 };
 use crate::pipeline_config::PgPipelineConfigProvider;
 use crate::pipelines::{
-    CompiledDropFilter, CompiledScrubRule, LogDropFilterService, LogPipelineService,
-    LogScrubRuleService, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars,
+    bytes_of_log, CompiledDropFilter, CompiledPipeline, CompiledScrubRule, LogDropFilterService,
+    LogPipeline, LogPipelineService, LogScrubRuleService, ScrubRuleStore,
+    ScrubRulesUnreadableError, ScrubSidecars,
 };
 use crate::scrub_rules::PgScrubRuleStore;
 use crate::security_vault::{
@@ -191,10 +193,16 @@ impl NamedLogFiler {
             .projects
             .get_project_config(project_id, BudgetSignal::Logs)
             .await;
-        let drop_filters = LogDropFilterService::compile(
-            config.log_drop_filters.clone(),
-            config.security_events_reads_logs,
-        );
+        let times = times_read_by(&config.log_drop_filters)
+            + times_read_by(&scrub_rules)
+            + times_read_by(&config.log_pipelines);
+        let turn = RulesTurn::at(project_id, "logs", times, TO_COMPILE).await?;
+        let drop_filters = turn.read(|| {
+            let filters = config.log_drop_filters.clone();
+            LogDropFilterService::compile(filters, config.security_events_reads_logs)
+        });
+        let pipelines = turn.read(|| LogPipelineService::compile(config.log_pipelines.clone()));
+        drop(turn);
         let (capture_addresses, capture_users) = vault_capture_flags(
             self.services.pg_pool(),
             project_id,
@@ -207,7 +215,9 @@ impl NamedLogFiler {
             project_id: project_id.to_string(),
             config,
             drop_filters,
+            pipelines,
             scrub_rules,
+            times,
             encryption_secret: self.encryption_secret.clone(),
             capture_addresses,
             capture_users,
@@ -252,7 +262,10 @@ pub struct NamedLogProcessing {
     project_id: String,
     config: ProjectPipelineConfig,
     drop_filters: Vec<CompiledDropFilter>,
+    pipelines: Vec<CompiledPipeline<LogPipeline>>,
     scrub_rules: Vec<CompiledScrubRule>,
+    /// About how many times they go over the texts of a log.
+    times: usize,
     encryption_secret: String,
     capture_addresses: bool,
     capture_users: bool,
@@ -279,6 +292,20 @@ impl NamedLogProcessing {
     /// completes an event that a pipeline named ([`complete_network_event`]).
     pub fn file(
         &self,
+        log: LogItemV3,
+        service: &NamedService,
+        device: &str,
+        now: DateTime<Utc>,
+        sidecars: &mut ScrubSidecars,
+    ) -> Option<LogItemV3> {
+        read_now(self.times, bytes_of_log(&log), || {
+            self.file_as_read(log, service, device, now, sidecars)
+        })
+    }
+
+    /// [`Self::file`], which does it apart from what else the server does when it takes long.
+    fn file_as_read(
+        &self,
         mut log: LogItemV3,
         service: &NamedService,
         device: &str,
@@ -301,8 +328,8 @@ impl NamedLogProcessing {
         if !self.scrub_rules.is_empty() {
             syslog_raw_copies::scrub_log(&mut log, &mut scrub);
         }
-        if !self.config.log_pipelines.is_empty() {
-            LogPipelineService::process_log(&mut log, &self.config.log_pipelines);
+        if !self.pipelines.is_empty() {
+            LogPipelineService::process(&mut log, &self.pipelines);
         }
         let says = |attribute: NetworkEventAttribute| {
             let text = log.attributes.get(attribute.key());
