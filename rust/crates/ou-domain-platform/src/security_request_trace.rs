@@ -8,7 +8,7 @@
 //! Failure-tolerant: if ClickHouse cannot be queried, the warning is logged and events are kept as
 //! parsed.
 
-use crate::security_trusted_proxies::trusted_proxies_of;
+use crate::security_trusted_proxies::{read_trusted_proxies, PROXIES_NOT_READ};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
@@ -290,17 +290,21 @@ pub fn assess(
 }
 
 /// Follows every event in `events` that carries a `trace_id` into its request trace, enriching
-/// them in place (`SecurityRequestTrace.followEvents`). Returns how many events were followed;
-/// never fails the caller.
+/// them in place (`SecurityRequestTrace.followEvents`). Returns how many events were followed.
+///
+/// # Errors
+///
+/// When the traces, or the proxies the project trusts, cannot be read: the events know then only
+/// what they say themselves.
 pub async fn follow_events(
     deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     events: &mut [NormalizedEvent],
-) -> usize {
+) -> Result<usize, String> {
     let trace_ids = read_trace_ids(events);
     if trace_ids.is_empty() {
-        return 0;
+        return Ok(0);
     }
 
     let mut min_time: Option<DateTime<Utc>> = None;
@@ -324,26 +328,18 @@ pub async fn follow_events(
         });
     }
     let (Some(from), Some(to)) = (min_time, max_time) else {
-        return 0;
+        return Ok(0);
     };
 
-    let traces = match read_traces(clickhouse, project_id, &trace_ids, from, to).await {
-        Ok(traces) => traces,
-        Err(error) => {
-            tracing::warn!(
-                %project_id,
-                %error,
-                "SecurityRequestTrace: could not read traces; events are kept as parsed"
-            );
-            return 0;
-        }
-    };
+    let traces = read_traces(clickhouse, project_id, &trace_ids, from, to)
+        .await
+        .map_err(|error| format!("The traces of the requests could not be read: {error}"))?;
 
     if traces.is_empty() {
-        return 0;
+        return Ok(0);
     }
 
-    let trusted_proxies = trusted_proxies_of(deps, project_id).await;
+    let (trusted_proxies, are_all_read) = read_trusted_proxies(deps, project_id).await;
     let mut followed = 0usize;
 
     for event in events.iter_mut() {
@@ -363,5 +359,9 @@ pub async fn follow_events(
         followed += 1;
     }
 
-    followed
+    if are_all_read {
+        Ok(followed)
+    } else {
+        Err(PROXIES_NOT_READ.to_string())
+    }
 }
