@@ -733,8 +733,9 @@ pub(crate) async fn of_people(
         .collect())
 }
 
+/// The project's policies, but for the archived ones, which page nobody.
 async fn policy_ids(store: &dyn OnCallStore, project_id: &str) -> Result<Vec<String>, DomainError> {
-    let policies = store.list_policies(project_id).await?;
+    let policies = store.list_policies_in_service(project_id).await?;
     Ok(policies.into_iter().map(|policy| policy.id).collect())
 }
 

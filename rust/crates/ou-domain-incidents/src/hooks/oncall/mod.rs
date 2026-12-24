@@ -89,6 +89,23 @@ pub(super) fn register(
             feeds: deps.feeds(),
         }),
     )?;
+    let target_hooks = |kind| EscalationRuleTargetHooks {
+        kind,
+        postgres: deps.postgres.clone(),
+        feeds: deps.feeds(),
+        cache: deps.cache.clone(),
+        teller: deps.schedule_change_teller.clone(),
+        dashboard_url: deps.dashboard_url.clone(),
+        encryption_secret: deps.encryption_secret.clone(),
+        previous_encryption_secret: deps.previous_encryption_secret.clone(),
+    };
+    registry.register_additional(
+        "OnCallDutyPolicy",
+        Arc::new(InServiceHooks {
+            postgres: deps.postgres.clone(),
+            schedules: target_hooks(RuleTargetKind::Schedule),
+        }),
+    )?;
     registry.register(
         "OnCallDutyPolicyEscalationRule",
         Arc::new(EscalationRuleHooks {
@@ -124,19 +141,7 @@ pub(super) fn register(
             RuleTargetKind::Schedule,
         ),
     ] {
-        registry.register(
-            tbl,
-            Arc::new(EscalationRuleTargetHooks {
-                kind: target_kind,
-                postgres: deps.postgres.clone(),
-                feeds: deps.feeds(),
-                cache: deps.cache.clone(),
-                teller: deps.schedule_change_teller.clone(),
-                dashboard_url: deps.dashboard_url.clone(),
-                encryption_secret: deps.encryption_secret.clone(),
-                previous_encryption_secret: deps.previous_encryption_secret.clone(),
-            }),
-        )?;
+        registry.register(tbl, Arc::new(target_hooks(target_kind)))?;
     }
     for (tbl, rule_col, method_kind) in [
         (
@@ -722,37 +727,6 @@ impl ModelHooks for PolicyHooks {
             assert_active_policies_remain_for_removal(ctx, &updating).await?;
         }
         Ok(OnUpdate::new(update_by))
-    }
-
-    async fn on_update_success(
-        &self,
-        _ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        if on_update.update_by.data.get("isArchived") == Some(&Value::Bool(true))
-            && !updated_ids.is_empty()
-        {
-            if let Some(ref pool) = self.postgres {
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "OnCallDutyPolicyTimeLog"
-                       SET "endsAt" = NOW(), "updatedAt" = NOW()
-                       WHERE "onCallDutyPolicyId" = ANY($1)
-                         AND "endsAt" IS NULL
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(updated_ids)
-                .execute(pool)
-                .await
-                {
-                    error!(
-                        error = %err,
-                        "Failed to end open OnCallDutyPolicyTimeLog stints for archived policies"
-                    );
-                }
-            }
-        }
-        Ok(())
     }
 
     async fn on_before_delete(
@@ -1427,10 +1401,12 @@ impl ModelHooks for EscalationRuleHooks {
 
 mod already_paged;
 mod first_responders;
+mod in_service;
 mod methods_and_runs;
 mod schedules_and_holidays;
 
 use first_responders::{are_in_project, FirstResponders};
+use in_service::InServiceHooks;
 pub(crate) use methods_and_runs::waiting_message;
 use methods_and_runs::*;
 pub use methods_and_runs::{

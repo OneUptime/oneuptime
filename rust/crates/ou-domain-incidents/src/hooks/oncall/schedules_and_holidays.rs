@@ -1598,7 +1598,8 @@ pub(crate) async fn open_policy_time_log_if_needed(
     // Scope explicitly on `(onCallDutyPolicyEscalationRuleId, teamId, onCallDutyPolicyScheduleId)`
     // using `IS NOT DISTINCT FROM` so direct-user, team, and schedule logs never dedup across
     // distinct contexts (Node `OnCallDutyPolicyTimeLogService.ts:51-75`, `A4-T2-08`). Nothing
-    // pages somebody who is no member of the project: they are logged once they join.
+    // pages somebody who is no member of the project: they are logged once they join. Nor does an
+    // archived policy page anybody: its people are logged once it is back in service.
     let needs_none: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1 FROM "OnCallDutyPolicyTimeLog"
@@ -1614,6 +1615,8 @@ pub(crate) async fn open_policy_time_log_if_needed(
                SELECT 1 FROM "TeamMember"
                WHERE "projectId" = $1 AND "userId" = $6
                  AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL
+           ) OR EXISTS(
+               SELECT 1 FROM "OnCallDutyPolicy" WHERE "_id" = $2 AND "isArchived"
            )"#,
     )
     .bind(project_id)
