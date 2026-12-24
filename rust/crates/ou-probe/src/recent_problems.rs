@@ -11,6 +11,7 @@
 use crate::outbound_proxy::{FirstHop, ProbeProxy};
 use crate::trusted_ca::TrustedCas;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use ou_log_redaction::redact_log_string;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -966,11 +967,13 @@ fn cut_text(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// `text` without the probe's own `secret`, and without credentials, as its log prints it.
 fn scrub_text(text: &str, secret: Option<&str>) -> String {
-    match secret.filter(|s| !s.is_empty()) {
+    let text = match secret.filter(|s| !s.is_empty()) {
         Some(sec) => text.replace(sec, "[REDACTED]"),
         None => text.to_string(),
-    }
+    };
+    redact_log_string(&text)
 }
 
 fn is_sensitive_key(key: &str) -> bool {
@@ -1088,7 +1091,7 @@ mod tests {
             tracing::info!("ignored info line");
             tracing::warn!(
                 target_host = "example.com",
-                "probe warning with secret-token-xyz"
+                "probe warning with secret-token-xyz at https://probe:hunter2@example.com"
             );
             tracing::error!("probe error line");
             // The page shows these as a disconnection.
@@ -1102,6 +1105,7 @@ mod tests {
         assert_eq!(report.lines[0].level, ProbeRecentLogLevel::Warn);
         assert!(report.lines[0].message.contains("[REDACTED]"));
         assert!(!report.lines[0].message.contains("secret-token-xyz"));
+        assert!(!report.lines[0].message.contains("hunter2"));
         assert_eq!(report.lines[1].level, ProbeRecentLogLevel::Error);
 
         let fleet = tracker

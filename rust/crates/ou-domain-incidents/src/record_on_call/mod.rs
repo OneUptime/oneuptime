@@ -450,7 +450,7 @@ async fn collect_policies_for_record(
                         project_id = %ctx.project_id,
                         record_id = %ctx.record_id,
                         rule_id = %rule.id,
-                        code = %code,
+                        reason_code = %code,
                         reason = %reason,
                         "AI first-responder hold skipped; paging immediately"
                     );
