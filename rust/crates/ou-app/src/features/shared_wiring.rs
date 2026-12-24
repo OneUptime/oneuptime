@@ -315,6 +315,10 @@ impl SharedWiring {
     /// the investigations and runbook steps the background jobs run.
     fn hand_to_ai_tools(&self, parts: WiringParts<'_>) -> WiredParts {
         crate::cloud_live_reads::install_from_env(parts.env, parts.datastores);
+        // How long an incident waited for its analysis is written with its other metrics.
+        if let Some(metrics) = parts.database.metrics_behind() {
+            ou_ai::analysis_metrics::install_analysis_metrics(Arc::new(metrics));
+        }
         ou_ai::change_code::install_code_host_commits(Arc::clone(&self.code_commits));
         ou_ai::code_reads::install_repository_readers(Arc::new(self.repository_readers.clone()));
         ou_ai::remediation::install_record_feeds(RecordFeeds::new(

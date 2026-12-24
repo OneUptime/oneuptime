@@ -1,5 +1,6 @@
 use super::super::analytics_sink::{
-    INCIDENT_COUNT, INCIDENT_SEVERITY_CHANGE, INCIDENT_TIME_IN_STATE, INCIDENT_TTR,
+    INCIDENT_COUNT, INCIDENT_SEVERITY_CHANGE, INCIDENT_TIME_IN_STATE, INCIDENT_TIME_TO_RCA,
+    INCIDENT_TTR,
 };
 use super::*;
 use crate::written_behind::{register_executors, WrittenBehind};
@@ -497,6 +498,66 @@ async fn an_incidents_metrics_are_listed_once_for_every_server() -> TestResult {
     // The other servers are told of the new metrics; the log complained when they could not be.
     let told = format!("{METRIC_TYPE_CATALOG_GENERATION_NAMESPACE}-{project}");
     assert!(valkey.get(&told).await?.is_some());
+    Ok(())
+}
+
+/// How long an incident waited for the analysis of OneUptime AI (#17978): counted from its
+/// creation, and only once the analysis is posted. The metric is listed as the others are.
+#[tokio::test]
+async fn an_analysis_is_measured_from_the_creation_of_its_incident() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let incident = setup.open_incident().await?;
+    let table = find_table("Incident").ok_or("the table is missing")?;
+    let query = row(json!({ "_id": incident }));
+    let cause = row(json!({ "rootCause": "The disk of web-1 was full" }));
+    setup
+        .service
+        .update_one_by(table, query, cause, &InteractionProps::root())
+        .await?;
+    setup.worsen(incident).await?;
+    setup.finished().await?;
+    assert_eq!(setup.points(incident, INCIDENT_TIME_TO_RCA).await?, 0);
+
+    sqlx::query(
+        r#"UPDATE "Incident" SET "createdAt" = now() - interval '10 minutes',
+                  "declaredAt" = now() - interval '1 hour'
+            WHERE "_id" = $1"#,
+    )
+    .bind(incident)
+    .execute(&setup.pool)
+    .await?;
+    setup.metrics.incident_analysed(setup.project, incident);
+    setup.finished().await?;
+    let sql = format!(
+        "SELECT (value >= 600 AND value < 660) AS counts, attributes['incidentId'] AS incident,
+                attributes['aiInvestigated'] AS by_ai
+           FROM MutableMetricItem
+          WHERE name = '{INCIDENT_TIME_TO_RCA}' AND primaryEntityId = '{incident}'"
+    );
+    let points: Vec<Value> = setup.clickhouse.query_json_rows(&sql).await?;
+    assert_eq!(
+        points,
+        [json!({ "counts": 1, "incident": incident, "by_ai": "true" })]
+    );
+    let listed: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "name", "description", "unit" FROM "MetricType"
+            WHERE "projectId" = $1 AND "name" IN ($2, $3) ORDER BY "name""#,
+    )
+    .bind(setup.project)
+    .bind(INCIDENT_SEVERITY_CHANGE)
+    .bind(INCIDENT_TIME_TO_RCA)
+    .fetch_all(&setup.pool)
+    .await?;
+    let [(severity, _, _), (waited, description, unit)] = &listed[..] else {
+        return Err(format!("not both are listed: {listed:?}").into());
+    };
+    assert_eq!(severity, INCIDENT_SEVERITY_CHANGE);
+    assert_eq!(waited, INCIDENT_TIME_TO_RCA);
+    assert_eq!(
+        description.as_deref(),
+        Some("Time from incident creation to the AI investigation's posted root-cause analysis")
+    );
+    assert_eq!(unit.as_deref(), Some("seconds"));
     Ok(())
 }
 

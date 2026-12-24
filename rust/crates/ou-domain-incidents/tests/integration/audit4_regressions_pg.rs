@@ -1346,16 +1346,22 @@ async fn a4_t2_04_measurement_and_analytics_sink_lifecycle_hooks_pg() -> TestRes
         AnalyticsCall::SeverityChange { incident_id, new_severity_id, .. }
         if *incident_id == inc_id && *new_severity_id == s.inc_sev1
     )));
-    assert!(inc_upd_calls.iter().any(|c| matches!(
-        c,
-        AnalyticsCall::Milestone { incident_id, milestone: IncidentAnalyticsMilestone::RootCausePosted, .. }
-        if *incident_id == inc_id
-    )));
-    assert!(inc_upd_calls.iter().any(|c| matches!(
-        c,
-        AnalyticsCall::Milestone { incident_id, milestone: IncidentAnalyticsMilestone::PostmortemPosted { .. }, .. }
-        if *incident_id == inc_id
-    )));
+    // The postmortem alone is a milestone: a root cause somebody writes down is none (#17978).
+    let milestones: Vec<&AnalyticsCall> = inc_upd_calls
+        .iter()
+        .filter(|call| matches!(call, AnalyticsCall::Milestone { .. }))
+        .collect();
+    assert!(
+        matches!(
+            milestones[..],
+            [AnalyticsCall::Milestone {
+                incident_id,
+                milestone: IncidentAnalyticsMilestone::PostmortemPosted { .. },
+                ..
+            }] if *incident_id == inc_id
+        ),
+        "{milestones:?}"
+    );
     sink.clear();
 
     // IncidentStateTimeline create + update + delete.
