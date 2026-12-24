@@ -2,8 +2,7 @@
 //! - `toolbox/pg_tools.rs` & `toolbox/pg_viewer_reads.rs` (all PG read tools unscoped & viewer-scoped)
 //! - `toolbox/executor.rs` (every read/write/run-only dispatch arm, `ProjectScopedToolExecutor`,
 //!   timeout, read-only guard, `ChSelectQuery` scoping & company AI chat privacy)
-//! - `toolbox/action_tools.rs`, `data_obs_and_rules.rs`,
-//!   `change_rollback.rs`, `clickhouse_tools.rs`, `clickhouse_analytics.rs`, `backends.rs`
+//! - `toolbox/action_tools.rs`, `change_rollback.rs`, `backends.rs`
 //! - `resource_telemetry.rs` (all 16 `RESOURCE_KINDS`, viewer-scoped lookups, grouped trend
 //!   truncation, `DatabaseServerEndpoint`, cloud environments, and every validation refusal)
 
@@ -19,7 +18,8 @@ use ou_ai::shared_tool_reads::NOT_READ_HERE;
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor,
-    ProjectScopedToolExecutor, ToolCallerContext, TOOL_CREATES_NOT_WIRED_MESSAGE,
+    ProjectScopedToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE,
+    TOOL_CREATES_NOT_WIRED_MESSAGE,
 };
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_ch::{compute_entity_key, key_for_host};
@@ -182,7 +182,6 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
             "MetricItemV3",
             "SpanItemV3",
             "SecurityEventItemV1",
-            "ThreatIntelIndicatorItemV1",
             "ProfileItemV3",
             "ProfileSampleItemV3",
             "MetricBaselineHourly",
@@ -866,9 +865,12 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         caller(project_id, None, false),
     )
     .with_timeout(Duration::from_millis(15));
-    let indicators = args(json!({ "values": ["198.51.100.1"] }));
     let timeout_err = timeout_exec
-        .execute_observability_tool(&pstr, "lookup_threat_intel", &indicators)
+        .execute_observability_tool(
+            &pstr,
+            "roll_back_change",
+            &args(json!({ "changeId": Uuid::new_v4() })),
+        )
         .await
         .err()
         .ok_or("expected timeout")?;
@@ -882,10 +884,14 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         caller(project_id, None, false),
     )
     .with_telemetry_scopes(empty_scopes);
-    assert!(denied_scope_exec
-        .execute_observability_tool(&pstr, "lookup_threat_intel", &indicators)
-        .await
-        .is_err());
+    assert_eq!(
+        denied_scope_exec
+            .execute_observability_tool(&pstr, "get_profile_hotspots", &args(json!({})))
+            .await
+            .err()
+            .as_deref(),
+        Some(TELEMETRY_NOT_HELD_MESSAGE)
+    );
 
     Ok(())
 }
@@ -904,7 +910,6 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
             "MetricItemV3",
             "SpanItemV3",
             "SecurityEventItemV1",
-            "ThreatIntelIndicatorItemV1",
             "ProfileItemV3",
             "ProfileSampleItemV3",
             "MetricBaselineHourly",
@@ -1076,11 +1081,7 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
             .as_deref(),
         Some(TOOL_CREATES_NOT_WIRED_MESSAGE)
     );
-    // ClickHouse None returns clean errors for CH tools (and empty values short-circuits threat_intel)
-    let ti_empty = unwired
-        .execute_observability_tool(&pstr, "lookup_threat_intel", &args(json!({})))
-        .await?;
-    assert!(ti_empty.success && ti_empty.row_count == Some(0));
+    // ClickHouse None returns clean errors for CH tools
     for (ch_tool, tool_args) in [
         ("search_logs", json!({})),
         ("log_histogram", json!({})),
@@ -1096,7 +1097,7 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         ),
         ("get_profile_hotspots", json!({})),
         ("search_security_events", json!({})),
-        ("lookup_threat_intel", json!({ "values": ["1.2.3.4"] })),
+        ("security_entity_activity", json!({ "values": ["1.2.3.4"] })),
     ] {
         assert!(
             unwired
@@ -1694,11 +1695,7 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         ("security_event_summary", json!({})),
         (
             "security_entity_activity",
-            json!({ "values": ["198.51.100.1"], "timeRangeMinutes": 60 }),
-        ),
-        (
-            "lookup_threat_intel",
-            json!({ "indicatorValue": "198.51.100.1" }),
+            json!({ "values": ["198.51.100.1"], "hours": 1 }),
         ),
     ] {
         let out = exec

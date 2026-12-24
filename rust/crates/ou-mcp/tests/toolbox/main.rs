@@ -17,6 +17,7 @@ mod gates;
 mod harness;
 mod insights;
 mod investigations;
+mod platform_answers;
 mod profiles;
 mod records;
 mod resources;

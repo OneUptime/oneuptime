@@ -1152,12 +1152,13 @@
   },
   {
     "name": "get_data_table_freshness",
-    "description": "Check data warehouse/database table freshness vs learned schedule and open data alerts.",
+    "description": "Whether a table Data Observability watches is fresh: fresh or late by its own learned rhythm, when it last changed and how often it usually does, its open alerts, the pipelines that write it with how their latest run went, and the data products it is part of. Pass table: its schema.table key (such as public.orders), its name alone (orders), or its ID; a name several databases share answers with each match. Answers \"is the orders table fresh?\", \"when did it last load?\" and \"is the revenue data safe to use?\".",
     "inputSchema": {
       "type": "object",
       "properties": {
         "table": {
-          "type": "string"
+          "type": "string",
+          "description": "The table: schema.table (public.orders), its name alone (orders), or its ID."
         }
       },
       "required": [
@@ -1167,15 +1168,17 @@
   },
   {
     "name": "get_data_table_lineage",
-    "description": "Inspect upstream and downstream lineage for a Data Observability table asset.",
+    "description": "What a table Data Observability watches is built from and what is built from it, several steps each way, with how each table is now: the tables upstream and downstream that are late, dropped, have open alerts, or whose pipeline failed its last run - nearest first, with how many steps away and the tables between - then the rest, the pipelines that load the upstream tables from outside what OneUptime watches with their latest run, and the BI dashboards built on it. Pass table: its schema.table key (such as public.orders), its name alone (orders), or its ID; and depth: the steps each way, 1 to 5 (default 3). A name several databases share answers with each match. Answers \"what feeds the revenue table?\", \"is the orders table late because of something upstream?\" and \"what breaks if raw.orders stops loading?\".",
     "inputSchema": {
       "type": "object",
       "properties": {
         "table": {
-          "type": "string"
+          "type": "string",
+          "description": "The table: schema.table (public.orders), its name alone (orders), or its ID."
         },
         "depth": {
-          "type": "integer"
+          "type": "number",
+          "description": "How many steps each way (default 3, max 5). Ask with more when the answer says the lineage goes on."
         }
       },
       "required": [
@@ -1362,7 +1365,7 @@
   },
   {
     "name": "lookup_threat_intel",
-    "description": "Look up IPs, domains, URLs, or file hashes against ClickHouse threat intelligence indicators.",
+    "description": "Look values up in the project's threat intel feeds: IP addresses, domains, URLs and file hashes. Returns, for each value, whether an active indicator matches it, the feed, the indicator's name or type and its confidence. A match is strong evidence of known-bad infrastructure; no match is NOT evidence of safety (the feeds only know what they list). At most 25 values per call.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1370,7 +1373,8 @@
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "The values to look up: IP addresses, domains, URLs, file hashes."
         }
       },
       "required": [
@@ -1380,7 +1384,7 @@
   },
   {
     "name": "security_entity_activity",
-    "description": "Summarize recent SIEM activity for specific users, hosts, or IP addresses.",
+    "description": "How active users, hosts, IP addresses and other values have been in the project's security events: for each value, how many events and findings name it over the window, the worst severity, and when it was first and last seen. A value first seen just before a detection, or with many findings, is unusual. Window: hours (default 168, max 720). At most 25 values per call.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1388,10 +1392,12 @@
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "The users, hosts, IP addresses or other values to read."
         },
         "hours": {
-          "type": "number"
+          "type": "number",
+          "description": "How many hours back to read (default 168)."
         }
       },
       "required": [

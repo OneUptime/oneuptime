@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use ou_ai::setup_actions::words::{text as said, Sentence};
 use ou_db_pg::PgRow;
 use ou_domain_core::cloud_reads::changes::{
     last_segment, IndexedResource, ResourceIndex, TouchedResource,
@@ -23,6 +24,7 @@ use super::super::citation::CitationTarget;
 use super::super::error::ToolError;
 use super::super::read::{is_set, moment_text, number, plain, text, value_of, Page, Reader};
 use super::super::serialize::{serialize_rows, HIDE_ALL};
+use super::super::shown::figure;
 use super::super::ToolOutput;
 
 /// The clouds OneUptime connects to (`CloudProvider`).
@@ -350,8 +352,8 @@ pub(super) async fn query_cloud_resource(
         result.text.push_str("\nThe account holds more resources that may be related to this one than were read, so some of its relationships may be missing here.");
     }
     let label = match text(&resource, "name") {
-        Some(name) => format!("{name} (inventory)"),
-        None => "Cloud resource (inventory)".to_owned(),
+        Some(name) => Sentence::of("{{name}} (inventory)", vec![("name", said(name))]),
+        None => Sentence::plain("Cloud resource (inventory)"),
     };
     Ok(ToolOutput::of(
         result,
@@ -492,12 +494,9 @@ pub(super) async fn query_cloud_accounts(
         _ => page.saying_which_rows(rows.len(), total, &result.text),
     };
     // The accounts have no page the chat links to, as in Node.
-    let count = Page::count_words(rows.len(), total);
-    Ok(ToolOutput::of(
-        result,
-        format!("Cloud accounts ({count})"),
-        None,
-    ))
+    let count = vec![("count", figure(total))];
+    let label = Sentence::of("Cloud accounts ({{count}})", count);
+    Ok(ToolOutput::of(result, label, None))
 }
 
 #[cfg(test)]

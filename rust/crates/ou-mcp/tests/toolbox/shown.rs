@@ -4,6 +4,7 @@
 
 use chrono::{Duration, Utc};
 use ou_db_ch::testing::fresh_clickhouse;
+use ou_db_pg::InteractionProps;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -14,10 +15,20 @@ use crate::responses::{id, with};
 use crate::shared_reads::{member, AnyResult, Server};
 use crate::telemetry::{log, span};
 
-/// What `tool` leaves under an answer, without its Open, which leads where the source's does;
-/// null for nothing.
+/// What `tool` leaves under an answer to a member, without its Open, which leads where the
+/// source's does; null for nothing.
 pub(crate) async fn shown(server: &Server, tool: &str, arguments: Value) -> AnyResult<Value> {
-    let outcome = server.answer(&member(), tool, arguments).await??;
+    shown_to(&member(), server, tool, arguments).await
+}
+
+/// What it leaves under an answer to somebody else.
+pub(crate) async fn shown_to(
+    reader: &InteractionProps,
+    server: &Server,
+    tool: &str,
+    arguments: Value,
+) -> AnyResult<Value> {
+    let outcome = server.answer(reader, tool, arguments).await??;
     assert!(outcome.success && !outcome.text.is_empty(), "{outcome:?}");
     let source = outcome.details.ok_or("no source")?;
     let Some(mut widget) = source.widget else {

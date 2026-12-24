@@ -11,8 +11,9 @@
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{InteractionProps, PgService};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -83,6 +84,75 @@ pub trait SharedToolReader: Send + Sync + std::fmt::Debug {
     /// What the read answers. One the reader may not have, or whose product is switched off, is
     /// an answer that says so to the model; an `Err` is what went wrong.
     async fn read(&self, read: SharedRead<'_>) -> Result<ToolExecutionOutcome, String>;
+}
+
+/// What the platform's own crate answers some of these reads with, as it answers the Dashboard's
+/// pages: the app hands it to its [`SharedToolReader`].
+#[async_trait]
+pub trait PlatformAnswers: Send + Sync + std::fmt::Debug {
+    /// Which of `values`, trimmed and in lower case, a threat feed of the project lists now: each
+    /// by the listing its feeds are surest of, an address by a range that holds it too.
+    async fn listed_by_threat_feeds(
+        &self,
+        clickhouse: &ClickHouseClient,
+        project_id: Uuid,
+        values: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<ThreatListing>, String>;
+
+    /// Whether each of the tables asked about is fresh.
+    async fn table_freshness(&self, asked: TablesAsked<'_>) -> Result<Vec<TableAnswer>, DbError>;
+
+    /// What each of them is built from and what is built from it, as many steps each way as
+    /// `depth` says.
+    async fn table_lineage(
+        &self,
+        asked: TablesAsked<'_>,
+        depth: Option<&Value>,
+    ) -> Result<Vec<TableAnswer>, DbError>;
+}
+
+/// A value that a threat feed lists as known bad.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreatListing {
+    /// The value, as it was looked up.
+    pub value: String,
+    /// The feed.
+    pub feed: String,
+    /// What the feed calls it, or what kind of value it is.
+    pub indicator: String,
+    /// How sure the feed is, 0 to 100.
+    pub confidence: f64,
+    /// The range an address is listed by, when it is not listed itself.
+    pub range: Option<String>,
+}
+
+/// The tables Data Observability watches that somebody asks about by one name.
+#[derive(Debug, Clone, Copy)]
+pub struct TablesAsked<'a> {
+    /// What the records are read with.
+    pub service: &'a PgService,
+    /// The database they are in.
+    pub pool: &'a PgPool,
+    /// The project.
+    pub project_id: Uuid,
+    /// The person who asks, or OneUptime in a run of its own.
+    pub props: &'a InteractionProps,
+    /// How they are named: a `schema.table` key, a name alone, or an id.
+    pub reference: &'a str,
+    /// When it is asked.
+    pub now: DateTime<Utc>,
+}
+
+/// What is known of one table, told in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableAnswer {
+    /// The table.
+    pub data_asset_id: String,
+    /// Its `schema.table` key.
+    pub table: String,
+    /// The answer.
+    pub answer: String,
 }
 
 static READER: OnceLock<Arc<dyn SharedToolReader>> = OnceLock::new();
