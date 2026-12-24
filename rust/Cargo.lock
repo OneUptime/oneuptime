@@ -3943,6 +3943,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ou-admin",
+ "ou-ai",
  "ou-analytics-api",
  "ou-auth",
  "ou-base-api",

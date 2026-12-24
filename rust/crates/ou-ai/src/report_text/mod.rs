@@ -20,6 +20,9 @@ use labels::SectionKind;
 use ou_markdown::WORD_JOINER;
 use sections::{list_item, Report};
 
+/// How far a step may be indented.
+const MAX_STEP_INDENT: usize = 3;
+
 /// A report's summary, as it is written (`parseInvestigationReport(...).summary`).
 pub(crate) fn summary_section(markdown: &str) -> Option<String> {
     section(markdown, SectionKind::Summary)
@@ -52,6 +55,33 @@ pub fn report_summary(markdown: &str) -> Option<String> {
     // follows.
     let text = text.replace(&format!("]{WORD_JOINER}"), "]");
     flatten_summary(&without_citations(&text))
+}
+
+/// The first of the next steps a report suggests, in one or two plain sentences
+/// (`InvestigationReportSummary.nextStepFromReport`). `None` when it suggests none.
+pub(crate) fn first_next_step(markdown: &str) -> Option<String> {
+    let steps = next_steps_section(markdown)?;
+    flatten_summary(&without_citations(&first_step(&steps)))
+}
+
+/// The first step of a list, with the lines it goes on over; of a text without a list, its first
+/// paragraph.
+fn first_step(steps: &str) -> String {
+    let is_blank = |line: &str| line.trim().is_empty();
+    let lines: Vec<&str> = steps.lines().collect();
+    let start = lines.iter().position(|line| step(line).is_some());
+    let start = start.or_else(|| lines.iter().position(|line| !is_blank(line)));
+    let mut lines = lines.into_iter().skip(start.unwrap_or_default());
+    let first = lines.next().map(|line| step(line).unwrap_or(line));
+    let rest = lines.take_while(|line| !is_blank(line) && step(line).is_none());
+    let words: Vec<&str> = first.into_iter().chain(rest).map(str::trim).collect();
+    words.join(" ")
+}
+
+/// The text of a step: of an item of a list that is no detail of the one above it.
+fn step(line: &str) -> Option<&str> {
+    let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+    list_item(line).filter(|_| indent <= MAX_STEP_INDENT)
 }
 
 /// The causes a report ruled out, at most `max`, each as its item is written: with the reason,
