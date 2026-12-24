@@ -12,7 +12,7 @@
 mod access;
 mod changes;
 mod impact;
-mod linked_infrastructure;
+pub(crate) mod linked_infrastructure;
 pub(crate) mod log_stall;
 mod past_records;
 mod security_case;
@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use self::linked_infrastructure::{resources_of, LinkedResource, KINDS};
+use self::linked_infrastructure::{resources_of, select_resources, LinkedResource};
 use crate::ai_memory::{id_at, text_at, time_at, MemorySubjectKind};
 use crate::investigation_coverage::read_covered_alert_ids;
 use crate::service_knowledge::{named_services, NamedService};
@@ -215,10 +215,9 @@ async fn read_subject(
         "labels": { "name": true }, "serviceLevelObjectives": { "_id": true },
     });
     select[monitors] = json!({ "_id": true, "name": true });
-    for kind in &KINDS {
-        select[kind.relation] = json!({ "_id": true, "name": true, "projectId": true });
+    if let Some(select) = select.as_object_mut() {
+        select_resources(select);
     }
-    select["cloudResources"]["cloudResourceKind"] = json!(true);
     let root = InteractionProps::root();
     let row = db
         .find_one_by_id(table, about.id, select.as_object(), &root)
@@ -283,14 +282,24 @@ fn of_related<'a>(row: &'a PgRow, key: &str) -> impl Iterator<Item = &'a PgRow> 
 }
 
 /// A moment as the tools take it.
-fn iso(at: DateTime<Utc>) -> String {
+pub(crate) fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// How long before or after the record something was (`describeRelativeTime`).
+/// [`time_beside`] the record.
 fn relative_time(at: DateTime<Utc>, subject: &Subject) -> String {
-    let this = subject.kind.as_str();
-    let seconds = (at - subject.created_at).num_milliseconds();
+    time_beside(at, subject.created_at, subject.kind)
+}
+
+/// How long before or after a record, created at `created_at`, something was
+/// (`describeRelativeTime`).
+pub(crate) fn time_beside(
+    at: DateTime<Utc>,
+    created_at: DateTime<Utc>,
+    kind: MemorySubjectKind,
+) -> String {
+    let this = kind.as_str();
+    let seconds = (at - created_at).num_milliseconds();
     let minutes = (seconds.abs() + 30_000) / 60_000;
     if minutes == 0 {
         return format!("within a minute of this {this}");

@@ -716,7 +716,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             let claimed = sqlx::query(
                 r#"UPDATE "AIRun"
                    SET "status" = 'Running',
-                       "startedAt" = COALESCE("startedAt", $2),
+                       "startedAt" = $2,
                        "lastHeartbeatAt" = $2,
                        "attemptCount" = COALESCE("attemptCount", 0) + 1,
                        "updatedAt" = $2
@@ -1061,18 +1061,31 @@ mod tests {
             .bind(run_active)
             .execute(&pool)
             .await?;
-        let tx_clone = tx.clone();
-        let hold_ctx = WorkerJobContext::new(
-            "RunAIInvestigation",
-            QueueName::AIInvestigation,
-            json!({ "runId": run_queued.to_string(), "holdUntilShutdown": true }),
-            JobDeadline::with_timeout(std::time::Duration::from_secs(10)),
-        );
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-            let _ = tx_clone.send(true);
-        });
-        consumer.run(hold_ctx).await?;
+        // Handed back and claimed again, its start is that of the new claim: it reads all anew.
+        let mut starts = Vec::new();
+        for _ in 0..2 {
+            let _ = tx.send(false);
+            let tx_clone = tx.clone();
+            let hold_ctx = WorkerJobContext::new(
+                "RunAIInvestigation",
+                QueueName::AIInvestigation,
+                json!({ "runId": run_queued.to_string(), "holdUntilShutdown": true }),
+                JobDeadline::with_timeout(std::time::Duration::from_secs(10)),
+            );
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                let _ = tx_clone.send(true);
+            });
+            consumer.run(hold_ctx).await?;
+            let started: chrono::DateTime<Utc> = sqlx::query_scalar(
+                r#"SELECT "startedAt" FROM "AIRun" WHERE "_id" = $1 AND "status" = 'Queued'"#,
+            )
+            .bind(run_queued)
+            .fetch_one(&pool)
+            .await?;
+            starts.push(started);
+        }
+        assert!(starts[0] < starts[1], "{starts:?}");
         // Shutdown active skips claiming immediately
         let shut_ctx = WorkerJobContext::new(
             "RunAIInvestigation",
