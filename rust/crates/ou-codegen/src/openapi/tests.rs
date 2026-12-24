@@ -1,3 +1,4 @@
+use super::filters::pg_query_filter;
 use super::http::{openapi_error_response, CachedSpecEntry};
 use super::*;
 use axum::body::Body;
@@ -6,7 +7,9 @@ use axum::http::{header, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use http_body_util::BodyExt;
-use ou_schema_ir::{api_resource_category, CH_TABLES, OPENAPI_SPEC_GROUPS, PG_TABLES};
+use ou_schema_ir::{
+    api_resource_category, QueryOperatorFamily, CH_TABLES, OPENAPI_SPEC_GROUPS, PG_TABLES,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -360,6 +363,129 @@ fn an_update_names_the_lists_it_changes_entry_by_entry() -> TestResult {
         severity["properties"].as_object().map(|p| p.len()),
         Some(1),
         "a severity has no list"
+    );
+    Ok(())
+}
+
+/// The operators among `forms`, each with what it takes beside its name.
+fn operators_of(forms: &Value) -> BTreeMap<String, Vec<String>> {
+    let forms = forms["anyOf"].as_array().into_iter().flatten();
+    forms
+        .filter_map(|form| {
+            let name = form["properties"]["_type"]["enum"][0].as_str()?;
+            let required = form["required"].as_array()?.iter();
+            let takes = required.filter_map(Value::as_str);
+            let takes = takes.filter(|field| *field != "_type").map(str::to_owned);
+            Some((name.to_string(), takes.collect()))
+        })
+        .collect()
+}
+
+#[test]
+fn a_filter_says_what_each_of_its_operators_takes() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let schemas = &spec.document["components"]["schemas"];
+    let by_key = |name: &str| schemas[name]["additionalProperties"].clone();
+    let whole_and_by_key = &schemas["QueryFilterJson"];
+    let json_keys = whole_and_by_key["anyOf"][2]["additionalProperties"].clone();
+    for (filter, forms, family) in [
+        ("Presence", None, QueryOperatorFamily::Presence),
+        ("Common", None, QueryOperatorFamily::Common),
+        ("Boolean", None, QueryOperatorFamily::Common),
+        ("Id", None, QueryOperatorFamily::Id),
+        ("WholeText", None, QueryOperatorFamily::Id),
+        ("Text", None, QueryOperatorFamily::Text),
+        ("Number", None, QueryOperatorFamily::Range),
+        ("WideNumber", None, QueryOperatorFamily::Range),
+        ("Date", None, QueryOperatorFamily::Range),
+        ("Json", Some(json_keys), QueryOperatorFamily::Json),
+        (
+            "Map",
+            Some(by_key("QueryFilterMap")),
+            QueryOperatorFamily::Json,
+        ),
+        ("EntityArray", None, QueryOperatorFamily::EntityArray),
+    ] {
+        let schema = &schemas[format!("QueryFilter{filter}")];
+        let operators = operators_of(forms.as_ref().unwrap_or(schema));
+        assert_eq!(
+            operators.keys().map(String::as_str).collect::<Vec<_>>(),
+            family.operators(),
+            "{filter}"
+        );
+        for (operator, takes) in &operators {
+            let expected: &[&str] = match operator.as_str() {
+                "IsNull" | "NotNull" => &[],
+                "InBetween" => &["startValue", "endValue"],
+                _ => &["value"],
+            };
+            assert_eq!(takes, expected, "{filter} {operator}");
+        }
+        for told in ["description", "example"] {
+            assert!(!schema[told].is_null(), "{filter} has no {told}");
+        }
+    }
+
+    let date = json!({ "type": "string", "format": "date-time" });
+    let forms = schemas["QueryFilterDate"]["anyOf"].as_array();
+    let forms = forms.ok_or("a date has no filter")?;
+    assert_eq!(forms.first(), Some(&date));
+    assert!(forms.contains(&json!({
+        "type": "object",
+        "required": ["_type", "startValue", "endValue"],
+        "properties": {
+            "_type": { "type": "string", "enum": ["InBetween"] },
+            "startValue": date,
+            "endValue": date
+        }
+    })));
+    // JSON is asked whether it holds anything, and a map by its keys alone.
+    assert_eq!(
+        operators_of(whole_and_by_key)
+            .into_keys()
+            .collect::<Vec<_>>(),
+        ["IsNull", "NotNull"]
+    );
+    let logs = &schemas["LogItemV3QuerySchema"]["properties"];
+    assert_eq!(
+        logs["attributes"]["$ref"],
+        "#/components/schemas/QueryFilterMap"
+    );
+    let incidents = &schemas["IncidentQuerySchema"]["properties"];
+    assert_eq!(
+        incidents["customFields"]["$ref"],
+        "#/components/schemas/QueryFilterJson"
+    );
+    Ok(())
+}
+
+/// A record's field sorts by a direction, or by one that says where the records without a value
+/// go; ClickHouse sorts telemetry by a direction alone.
+#[test]
+fn a_sort_says_where_the_records_without_a_value_go() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let schemas = &spec.document["components"]["schemas"];
+    let order_of = |schema: &str, field: &str| schemas[schema]["properties"][field]["$ref"].clone();
+    let record_order = "#/components/schemas/SortFieldOrder";
+    assert_eq!(order_of("IncidentSortSchema", "createdAt"), record_order);
+    assert_eq!(
+        order_of("MonitorStatusRelationSortSchema", "priority"),
+        record_order
+    );
+    assert_eq!(
+        order_of("LogItemV3SortSchema", "time"),
+        "#/components/schemas/SortOrder"
+    );
+    let [direction, with_nulls] = [0_usize, 1].map(|at| &schemas["SortFieldOrder"]["anyOf"][at]);
+    assert_eq!(direction["$ref"], "#/components/schemas/SortOrder");
+    assert_eq!(with_nulls["required"], json!(["direction"]));
+    assert_eq!(
+        with_nulls["properties"]["nulls"]["enum"],
+        json!(["FIRST", "LAST"])
+    );
+    assert_eq!(
+        schemas["LogItemV3GroupBySchema"]["example"],
+        json!({ "primaryEntityId": true })
     );
     Ok(())
 }
@@ -1608,10 +1734,7 @@ fn openapi_helper_edge_cases_cover_fallbacks_and_relation_filters() -> TestResul
 
     let mut common_col = *sample_col;
     common_col.column_type = Some("Port");
-    assert_eq!(
-        pg_query_filter_ref(&common_col),
-        "#/components/schemas/QueryFilterCommon"
-    );
+    assert_eq!(pg_query_filter(&common_col), "QueryFilterCommon");
 
     // Non-existent target table yields None for relation select & sort schemas.
     let mut schemas = BTreeMap::new();

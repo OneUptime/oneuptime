@@ -1,7 +1,8 @@
-//! A client generated from the description can read what the API sends: a record of every kind is
-//! read through the API, and each value compared with what the description says of it. Over a real
-//! database, since how PostgreSQL writes a value is half of the answer (`OU_TEST_PG_URL`; skipped
-//! without it unless `OU_TEST_REQUIRE_SERVICES=1`).
+//! A client generated from the description can read what the API sends, and ask what the
+//! description says: a record of every kind is read through the API, and each value compared with
+//! what the description says of it; every filter and every order it describes is sent. Over a real
+//! database, since how PostgreSQL writes and compares a value is half of the answer
+//! (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
 use axum::body::Body;
 use axum::Router;
@@ -12,12 +13,13 @@ use ou_base_api::{
     BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
 };
 use ou_codegen::{generate_openapi_spec, OpenApiBuildOptions};
+use ou_db_ch::StatementGenerator;
 use ou_db_pg::testing::{any_record, store_record, TestingError};
 use ou_db_pg::{PgServiceConfig, PlanType, SqlxPgExecutor};
-use ou_schema_ir::pg_tables;
+use ou_schema_ir::{ch_tables, pg_tables, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -285,5 +287,137 @@ async fn a_record_of_every_kind_is_answered_as_it_is_described() -> TestResult {
         ]
     );
     assert!(reader.values_read > 40_000, "{} values", reader.values_read);
+    Ok(())
+}
+
+/// What a client may send where `schema` stands: one of each form it describes.
+fn ways_to_send(description: &Value, schema: &Value) -> Vec<Value> {
+    let ways_of = |schema: &Value| ways_to_send(description, schema);
+    if let Some(name) = schema["$ref"].as_str() {
+        let named = name
+            .strip_prefix('#')
+            .and_then(|pointer| description.pointer(pointer));
+        return named.map(ways_of).unwrap_or_default();
+    }
+    if let Some(forms) = schema["anyOf"].as_array() {
+        return forms.iter().flat_map(ways_of).collect();
+    }
+    if let Some(allowed) = schema["enum"].as_array() {
+        return allowed.clone();
+    }
+    match (schema["type"].as_str(), schema["format"].as_str()) {
+        (Some("string"), Some("uuid")) => vec![json!(PROJECT)],
+        (Some("string"), Some("date-time")) => vec![json!("2026-01-01T00:00:00.000Z")],
+        // Digits, which are a text and a number too.
+        (Some("string"), _) => vec![json!("10")],
+        (Some("number" | "integer"), _) => vec![json!(10)],
+        (Some("boolean"), _) => vec![json!(true)],
+        (Some("array"), _) => {
+            let entries = ways_of(&schema["items"]).into_iter();
+            entries.map(|entry| json!([entry])).collect()
+        }
+        (Some("object"), _) => {
+            let Some(fields) = schema["properties"].as_object() else {
+                let values = ways_of(&schema["additionalProperties"]).into_iter();
+                return values.map(|value| json!({ "any key": value })).collect();
+            };
+            let fields: Vec<(&String, Vec<Value>)> = fields
+                .iter()
+                .map(|(name, field)| (name, ways_of(field)))
+                .collect();
+            let most = fields.iter().map(|(_, ways)| ways.len()).max().unwrap_or(0);
+            let way = |at: usize| -> Value {
+                let field = |(name, ways): &(&String, Vec<Value>)| {
+                    let value = ways.get(at).or_else(|| ways.last())?;
+                    Some(((*name).clone(), value.clone()))
+                };
+                fields
+                    .iter()
+                    .filter_map(field)
+                    .collect::<Map<_, _>>()
+                    .into()
+            };
+            (0..most).map(way).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// How PostgreSQL holds what `field` of `table` is compared with: a filter is sent once for each.
+fn is_held_as(table: &PgTableDescriptor, field: &str) -> String {
+    let column = table.find_column(field);
+    column.map_or_else(String::new, |column| {
+        format!("{:?} {}", column.column_type, column.sql_type)
+    })
+}
+
+/// The API takes every filter and every order the description has, on a field of each type.
+#[tokio::test]
+async fn the_api_takes_the_filters_and_the_orders_it_describes() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let description = generate_openapi_spec(&OpenApiBuildOptions::default())?.document;
+    let schemas = &description["components"]["schemas"];
+    let api = Api::over(pool)?;
+    let mut sent = BTreeSet::new();
+    let mut asked = 0;
+    let mut wrong = Vec::new();
+    for table in pg_tables() {
+        let kind = table.table_name;
+        let Some(base) = table.crud_api_path else {
+            continue;
+        };
+        for (part, schema) in [("query", "QuerySchema"), ("sort", "SortSchema")] {
+            let fields = schemas[format!("{kind}{schema}")]["properties"].as_object();
+            for (field, described) in fields.into_iter().flatten() {
+                let as_named = described["$ref"].as_str().unwrap_or_default();
+                // The orders by a related record are a schema for each table: one says enough.
+                let by_name = as_named.contains("RelationSort");
+                let what = if by_name { "a relation" } else { as_named };
+                if !sent.insert(format!("{part} {what} {}", is_held_as(table, field))) {
+                    continue;
+                }
+                for way in ways_to_send(&description, described) {
+                    asked += 1;
+                    let body = json!({ "select": { "_id": true }, part: { field: way } });
+                    let path = format!("{base}/get-list");
+                    if let Err(refused) = api.ask(Method::POST, &path, body).await {
+                        wrong.push(format!("{kind}.{field} {way}: {refused}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(asked > 250, "{asked} asked");
+    Ok(())
+}
+
+/// Every filter the description has for a field of telemetry is one the API builds a statement of.
+#[test]
+fn a_telemetry_field_takes_the_filters_it_is_described_with() -> TestResult {
+    let description = generate_openapi_spec(&OpenApiBuildOptions::default())?.document;
+    let mut asked = 0;
+    let mut wrong = Vec::new();
+    for table in ch_tables() {
+        let query = format!("{}QuerySchema", table.table_name);
+        let fields = description["components"]["schemas"][query]["properties"].as_object();
+        let generator = StatementGenerator::new(table, "oneuptime");
+        for (field, described) in fields.into_iter().flatten() {
+            for way in ways_to_send(&description, described) {
+                asked += 1;
+                let filter = Map::from_iter([(field.clone(), way.clone())]);
+                match generator.to_where_statement(&filter, None) {
+                    Ok(statement) if !statement.is_empty() => {}
+                    answer => wrong.push(format!(
+                        "{}.{field} {way}: {:?}",
+                        table.table_name,
+                        answer.map(|statement| statement.sql)
+                    )),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(asked > 1000, "{asked} asked");
     Ok(())
 }
