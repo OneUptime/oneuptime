@@ -537,6 +537,10 @@ pub fn with_own_phone_and_ssn_patterns(
 /// batch's work no further (Node's `PatternWork` allowance for a batch).
 pub const OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH: u32 = 8;
 
+/// How many matches of a rule's own pattern are hidden one by one in a value. One with more is
+/// hidden whole.
+const MAX_OWN_MATCHES: usize = 1_000_000;
+
 /// How many patterns that cannot be run are remembered as said before all are forgotten.
 const MAX_LOGGED_SCRUB_PATTERNS: usize = 1_000;
 
@@ -545,7 +549,7 @@ const MAX_LOGGED_SCRUB_PATTERNS: usize = 1_000;
 #[derive(Debug)]
 pub struct OwnScrubPattern {
     regex: Arc<JsRegExp>,
-    /// How many texts it took too long to read.
+    /// How many texts it took too long to read, or matched too often.
     overruns: AtomicU32,
 }
 
@@ -564,13 +568,14 @@ impl OwnScrubPattern {
         }
     }
 
-    /// Every match in `text`; none told when finding them takes too long, and once the batch's
-    /// overruns are spent.
+    /// Every match in `text`; none told when finding them takes too long, when they are more than
+    /// are hidden one by one, and once the batch's overruns are spent.
     fn ranges(&self, text: &str) -> Option<Vec<(usize, usize)>> {
         if self.overruns.load(Ordering::Relaxed) >= OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH {
             return None;
         }
-        let found = self.regex.match_ranges(text).ok();
+        let found = self.regex.match_ranges_up_to(text, MAX_OWN_MATCHES + 1);
+        let found = found.ok().filter(|found| found.len() <= MAX_OWN_MATCHES);
         if found.is_none() {
             self.overruns.fetch_add(1, Ordering::Relaxed);
         }
@@ -893,9 +898,15 @@ pub(super) fn may_read_otherwise(text: &str) -> bool {
         || holds_fullwidth_letters_of_a_value(&units)
 }
 
-/// Byte ranges of `text` as ranges of its UTF-16 code units.
-pub(super) fn byte_ranges_to_utf16(text: &str, ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let unit_at = |byte: usize| text.get(..byte).map(|before| before.encode_utf16().count());
+/// Byte ranges of `text`, from left to right, as ranges of its UTF-16 code units.
+fn byte_ranges_to_utf16(text: &str, ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    // Each place is counted on from the one before it, so the text is read once for all of them.
+    let (mut counted, mut units) = (0, 0);
+    let mut unit_at = |byte: usize| {
+        units += text.get(counted..byte)?.encode_utf16().count();
+        counted = byte;
+        Some(units)
+    };
     ranges
         .iter()
         .filter_map(|&(start, end)| Some((unit_at(start)?, unit_at(end)?)))

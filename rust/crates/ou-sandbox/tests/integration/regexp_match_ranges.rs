@@ -40,6 +40,23 @@ fn found<'t>(pattern: &str, flags: &str, text: &'t str) -> Result<Vec<&'t str>, 
         .map_err(|error| error.to_string())
 }
 
+/// Found by automata, by the reader of patterns that look around, and by going back.
+#[test]
+fn no_more_matches_are_looked_for_than_are_asked_for() -> TestResult {
+    for pattern in [r"\w", r"\w(?=\W|$)", r"(\w)\1"] {
+        let regex = JsRegExp::compile(pattern, "g")?;
+        let text = "aa bb cc dd ee";
+        let every = regex.match_ranges(text)?;
+        assert!(every.len() >= 5, "/{pattern}/: {every:?}");
+        for most in [1, 2, 5] {
+            let found = regex.match_ranges_up_to(text, most)?;
+            assert_eq!(found, every[..most], "/{pattern}/ up to {most}");
+        }
+        assert_eq!(regex.match_ranges_up_to(text, 100)?, every, "/{pattern}/");
+    }
+    Ok(())
+}
+
 #[test]
 fn every_match_is_where_v8_finds_it() -> TestResult {
     let cases: Vec<Case> = serde_json::from_str(NODE)?;
