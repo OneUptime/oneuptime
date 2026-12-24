@@ -726,10 +726,7 @@ pub(super) async fn iot_device_summary(
 #[cfg(test)]
 mod coverage_push_tests {
     use super::super::ai_access::{k8s_ai_access_reset_agent, k8s_ai_access_status};
-    use super::super::ai_access_org::{
-        append_pending_cloud_ai_agent_key, mint_cloud_ai_agent_key, persist_cloud_account_agent_key,
-    };
-    use super::super::ai_access_types::CLOUD_AI_AGENT_MAX_PENDING_KEYS;
+    use super::super::ai_access_org::{mint_cloud_ai_agent_key, persist_cloud_account_agent_key};
     use super::super::ai_logs_insights::{k8s_ai_access_insights, k8s_ai_access_logs};
     use super::*;
     use crate::pg_store::PgCoreStore;
@@ -740,6 +737,7 @@ mod coverage_push_tests {
         AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
     };
     use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+    use ou_model_hooks::resource_ai_access::agent_keys::{AccountAgentKeys, MAX_PENDING_KEYS};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -796,19 +794,14 @@ mod coverage_push_tests {
     fn coverage_push_ai_agent_key_rotation() {
         let (k, h) = mint_cloud_ai_agent_key("ACC-1");
         assert!(k.starts_with("ouca_acc-1_"));
-        let mut keys =
-            append_pending_cloud_ai_agent_key(None, &h, Some("u-1"), "2026-12-01T00:00:00Z");
+        let now = chrono::Utc::now();
+        let mut keys = AccountAgentKeys::with_new(None, &h, Some("u-1"), now);
         for i in 0..7 {
-            keys = append_pending_cloud_ai_agent_key(
-                Some(&keys),
-                &format!("h-{i}"),
-                None,
-                "2026-12-01T00:00:00Z",
-            );
+            keys = AccountAgentKeys::with_new(Some(keys), &format!("h-{i}"), None, now);
         }
         assert_eq!(
-            keys["pending"].as_array().map(Vec::len),
-            Some(CLOUD_AI_AGENT_MAX_PENDING_KEYS)
+            keys.to_stored()["pending"].as_array().map(Vec::len),
+            Some(MAX_PENDING_KEYS)
         );
     }
 

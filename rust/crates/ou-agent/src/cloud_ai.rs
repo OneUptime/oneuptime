@@ -21,6 +21,7 @@ pub mod azure_change;
 pub mod gcp;
 pub mod gcp_change;
 pub mod http;
+pub(crate) mod identity;
 pub mod posture;
 pub mod run;
 pub mod settings;

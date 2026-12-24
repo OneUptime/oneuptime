@@ -7,7 +7,6 @@ use super::ai_access_status::iso_ms;
 use super::ai_access_types::{
     assert_ai_resource_product_is_on, aws_org_management_account_id, parse_resource_ai_target,
     AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS, AI_AGENT_ONLINE_WINDOW_MINUTES,
-    CLOUD_AI_AGENT_MAX_PENDING_KEYS, CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS,
     CLOUD_ORGANIZATION_MAX_ACCOUNTS,
 };
 use super::rbac::{
@@ -26,6 +25,7 @@ use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::InteractionProps;
+use ou_model_hooks::resource_ai_access::agent_keys::{AccountAgentKeys, PENDING_KEY_HOURS};
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -41,52 +41,6 @@ pub(super) fn mint_cloud_ai_agent_key(account_id: &str) -> (String, String) {
     let key = format!("ouca_{}_{}", account_id.trim().to_ascii_lowercase(), secret);
     let hash = hex::encode(Sha256::digest(key.as_bytes()));
     (key, hash)
-}
-
-pub(super) fn append_pending_cloud_ai_agent_key(
-    existing: Option<&Value>,
-    key_hash: &str,
-    maker_user_id: Option<&str>,
-    now_iso: &str,
-) -> Value {
-    let current = existing
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("current"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let mut pending: Vec<Value> = Vec::with_capacity(CLOUD_AI_AGENT_MAX_PENDING_KEYS);
-    let mut new_entry = Map::new();
-    new_entry.insert("hash".to_string(), json!(key_hash));
-    new_entry.insert("madeAt".to_string(), json!(now_iso));
-    if let Some(uid) = maker_user_id.map(str::trim).filter(|s| !s.is_empty()) {
-        new_entry.insert("madeByUserId".to_string(), json!(uid.to_ascii_lowercase()));
-    }
-    pending.push(Value::Object(new_entry));
-    if let Some(prev_pending) = existing
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("pending"))
-        .and_then(Value::as_array)
-    {
-        for item in prev_pending {
-            if pending.len() >= CLOUD_AI_AGENT_MAX_PENDING_KEYS {
-                break;
-            }
-            if item.get("hash").and_then(Value::as_str) != Some(key_hash) {
-                pending.push(item.clone());
-            }
-        }
-    }
-    let is_own_key_required = existing
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("isOwnKeyRequired"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || !current.is_null();
-    json!({
-        "current": current,
-        "pending": pending,
-        "isOwnKeyRequired": is_own_key_required,
-    })
 }
 
 pub(super) async fn persist_cloud_account_agent_key(
@@ -115,9 +69,8 @@ pub(super) async fn persist_cloud_account_agent_key(
     let Some(stored_keys) = existing else {
         return Ok(false);
     };
-    let now_iso = iso_ms(now);
-    let updated_keys =
-        append_pending_cloud_ai_agent_key(stored_keys.as_ref(), key_hash, maker_user_id, &now_iso);
+    let keys = AccountAgentKeys::read(stored_keys.as_ref());
+    let updated_keys = AccountAgentKeys::with_new(keys, key_hash, maker_user_id, now).to_stored();
     sqlx::query(
         r#"UPDATE "CloudAccount"
            SET "aiAgentKeys" = $3,
@@ -222,7 +175,7 @@ pub(super) async fn resource_ai_agent_key(
     }
 
     let now = Utc::now();
-    let works_until = iso_ms(now + Duration::hours(CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS));
+    let works_until = iso_ms(now + Duration::hours(PENDING_KEY_HOURS));
     let (agent_key, key_hash) = mint_cloud_ai_agent_key(&resource_id);
     let persisted =
         persist_cloud_account_agent_key(pool, pid, aid, &key_hash, props.user_id.as_deref(), now)
@@ -599,7 +552,7 @@ pub(super) async fn resource_ai_organization_keys(
     });
 
     let now = Utc::now();
-    let works_until = iso_ms(now + Duration::hours(CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS));
+    let works_until = iso_ms(now + Duration::hours(PENDING_KEY_HOURS));
     let mut keys = Vec::new();
     let mut skipped = Vec::new();
 

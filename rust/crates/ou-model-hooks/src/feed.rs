@@ -34,6 +34,8 @@ pub const RED_500: &str = "#ef4444";
 pub const GREEN_500: &str = "#22c55e";
 /// `Yellow500`.
 pub const YELLOW_500: &str = "#ffbf53";
+/// `Amber500`.
+pub const AMBER_500: &str = "#f59e0b";
 /// `Indigo500`: a fix proposed for a person's approval.
 pub const INDIGO_500: &str = "#6366f1";
 
