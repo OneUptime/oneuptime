@@ -35,9 +35,9 @@ pub fn billing_error_to_domain(err: BillingError) -> DomainError {
         | BillingError::PaymentRequired(msg)
         | BillingError::InvalidInput(msg)
         | BillingError::InvalidWebhookSignature(msg) => DomainError::BadData(msg),
-        BillingError::ServiceUnavailable(msg) | BillingError::UsageWriteOutcomeUnknown(msg) => {
-            DomainError::ServiceUnavailable(msg)
-        }
+        BillingError::ServiceUnavailable(msg)
+        | BillingError::UsageWriteOutcomeUnknown(msg)
+        | BillingError::PaymentOutcomeUnknown(msg) => DomainError::ServiceUnavailable(msg),
         BillingError::StripeApi { message, .. }
         | BillingError::UsageWriteRefused { message, .. } => DomainError::BadData(message),
         BillingError::Api(msg) => DomainError::Failed(msg),

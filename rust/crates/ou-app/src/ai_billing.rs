@@ -10,8 +10,8 @@ use ou_ai::notifications::{
     AiNotificationSender, HttpOperatorSlackSender, OperatorSlackMessage, OwnerEmailMessage,
 };
 use ou_billing::{
-    BillingError, BillingProvider, InvoiceCharge, InvoiceEmailOptions, MarketplaceBalanceRecharge,
-    MarketplaceBalanceType, BILLING_NOT_ENABLED,
+    BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, InvoiceCharge,
+    InvoiceEmailOptions, MarketplaceBalanceRecharge, MarketplaceBalanceType, BILLING_NOT_ENABLED,
 };
 use ou_db_pg::DbError;
 use ou_notifications::email_log::EmailAbout;
@@ -57,6 +57,7 @@ pub fn map_billing_error(error: BillingError) -> ChargeError {
         | BillingError::UsageWriteOutcomeUnknown(message) => {
             ChargeError::Failed(DbError::ServiceUnavailable(message))
         }
+        BillingError::PaymentOutcomeUnknown(message) => ChargeError::OutcomeUnknown(message),
         BillingError::RequiresAction { .. } => {
             ChargeError::Refused(REQUIRES_ACTION_MESSAGE.to_string())
         }
@@ -101,7 +102,10 @@ impl AiCreditCharger for BillingProviderAiCreditCharger {
             .map_err(map_billing_error)
     }
 
-    async fn charge_customer(&self, charge: &CustomerCharge) -> Result<(), ChargeError> {
+    async fn charge_customer(
+        &self,
+        charge: &CustomerCharge,
+    ) -> Result<BalanceRecharged, ChargeError> {
         let Some(customer_id) = charge
             .customer_id
             .as_deref()
@@ -119,20 +123,22 @@ impl AiCreditCharger for BillingProviderAiCreditCharger {
             .filter(|s| !s.is_empty())
             .collect();
         let project_id_str = charge.project_id.to_string();
-        let email_opts = charge.send_invoice_by_email.then_some(InvoiceEmailOptions {
-            send_invoice_by_email: true,
-            recipient_emails: &recipient_refs,
-            project_id: Some(&project_id_str),
-        });
         self.provider
-            .generate_invoice_and_charge_customer_with_email(
-                InvoiceCharge {
+            .recharge_balance(BalanceRecharge {
+                project_id: &project_id_str,
+                balance: MarketplaceBalanceType::Ai,
+                charge: InvoiceCharge {
                     customer_id,
                     item_text: charge.item,
                     amount_in_usd: charge.amount_in_usd,
                 },
-                email_opts,
-            )
+                email: InvoiceEmailOptions {
+                    send_invoice_by_email: charge.send_invoice_by_email,
+                    recipient_emails: &recipient_refs,
+                    project_id: Some(&project_id_str),
+                },
+                fills_low_balance: charge.fills_low_balance,
+            })
             .await
             .map_err(map_billing_error)
     }
@@ -440,6 +446,7 @@ pub(crate) mod tests {
             amount_in_usd: 25.0,
             send_invoice_by_email: true,
             recipient_emails: vec!["billing@example.com".to_string()],
+            fills_low_balance: false,
         };
         let inv = charger.charge_customer(&charge).await;
         assert!(inv.is_ok(), "{inv:?}");

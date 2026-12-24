@@ -14,7 +14,7 @@ use ou_ai::billing::{
 };
 use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject};
 use ou_ai::store::{ProjectAiRow, ProjectAiStore, ProjectBillingDetails};
-use ou_billing::PAYMENT_PROVIDER_REFUSED_MESSAGE;
+use ou_billing::{BalanceRecharged, PAYMENT_PROVIDER_REFUSED_MESSAGE};
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
@@ -26,7 +26,7 @@ use crate::common::{Stores, TestResult, PROJECT};
 #[derive(Debug)]
 pub struct Charger {
     has_methods: Mutex<Result<bool, ChargeError>>,
-    pub charge: Mutex<Result<(), ChargeError>>,
+    pub charge: Mutex<Result<BalanceRecharged, ChargeError>>,
     marketplace: Mutex<Result<(), ChargeError>>,
     pub charges: Mutex<Vec<CustomerCharge>>,
     marketplace_charges: Mutex<Vec<(Uuid, f64, bool)>>,
@@ -36,7 +36,7 @@ impl Charger {
     pub fn accepting() -> Arc<Self> {
         Arc::new(Self {
             has_methods: Mutex::new(Ok(true)),
-            charge: Mutex::new(Ok(())),
+            charge: Mutex::new(Ok(BalanceRecharged::Charged)),
             marketplace: Mutex::new(Ok(())),
             charges: Mutex::new(Vec::new()),
             marketplace_charges: Mutex::new(Vec::new()),
@@ -63,7 +63,10 @@ impl AiCreditCharger for Charger {
         self.has_methods.lock().clone()
     }
 
-    async fn charge_customer(&self, charge: &CustomerCharge) -> Result<(), ChargeError> {
+    async fn charge_customer(
+        &self,
+        charge: &CustomerCharge,
+    ) -> Result<BalanceRecharged, ChargeError> {
         self.charges.lock().push(charge.clone());
         self.charge.lock().clone()
     }
@@ -133,6 +136,7 @@ async fn recharges_by_hand() -> TestResult {
             send_invoice_by_email: true,
             recipient_emails: vec!["ap@acme.test".to_string(), "books@acme.test".to_string()],
             project_id: PROJECT,
+            fills_low_balance: false,
         }]
     );
     // The lock was given back.
@@ -280,7 +284,7 @@ async fn auto_recharge() -> TestResult {
     );
 
     // Saving Auto Recharge charges at once, even after a failure, as the saver's recharge.
-    *charger.charge.lock() = Ok(());
+    *charger.charge.lock() = Ok(BalanceRecharged::Charged);
     let change = AutoRechargeChange {
         enable_auto_recharge_ai_balance: true,
         auto_ai_recharge_by_balance_in_usd: Some(40),
@@ -295,6 +299,56 @@ async fn auto_recharge() -> TestResult {
     );
     let last = charger.charges.lock().last().cloned().ok_or("no charge")?;
     assert_eq!(last.amount_in_usd, 40.0);
+    assert!(last.fills_low_balance);
+    Ok(())
+}
+
+/// A payment provider that keeps what it charged for adds the credits itself: nothing is added a
+/// second time, and its balance is the one that is answered (#18233).
+#[tokio::test]
+async fn credits_the_payment_provider_added_are_not_added_again() -> TestResult {
+    let store = Arc::new(InMemoryAiStore::new());
+    store.put_project(PROJECT, project(100, true));
+    let (guard, _) = local_guard();
+    let charger = Charger::accepting();
+    let billing = AiBilling::new(store.clone(), guard.clone(), true, Some(charger.clone()));
+    *charger.charge.lock() = Ok(BalanceRecharged::Credited {
+        amount_in_cents: 2500,
+        balance_in_cents: 2600,
+    });
+    guard.remember_failure(PROJECT).await;
+    assert_eq!(billing.recharge_balance(PROJECT, 25.0).await?, 2600);
+    assert!(!guard.has_recent_failure(PROJECT).await);
+    assert_eq!(
+        billing.recharge_if_balance_is_low(PROJECT, None).await?,
+        2600
+    );
+    // The provider's to add, and this one's store was not asked to.
+    assert_eq!(balance(store.as_ref()).await?, 100);
+    Ok(())
+}
+
+/// The payment provider's answer did not come: whoever asked is told so and not that the payment
+/// failed, and Auto Recharge waits before it charges again (#18233).
+#[tokio::test]
+async fn a_recharge_whose_answer_did_not_come_is_not_said_to_have_failed() -> TestResult {
+    ou_testkit::trace_everything();
+    let store = Arc::new(InMemoryAiStore::new());
+    store.put_project(PROJECT, project(100, true));
+    let (guard, _) = local_guard();
+    let charger = Charger::accepting();
+    let billing = AiBilling::new(store.clone(), guard.clone(), true, Some(charger.clone()));
+    let words = "It is not known yet whether this payment went through.";
+    *charger.charge.lock() = Err(ChargeError::OutcomeUnknown(words.to_string()));
+    let not_known = || Err(DbError::ServiceUnavailable(words.to_string()));
+    assert_eq!(billing.recharge_balance(PROJECT, 25.0).await, not_known());
+    assert!(!guard.has_recent_failure(PROJECT).await);
+    let automatic = billing.recharge_if_balance_is_low(PROJECT, None).await;
+    assert_eq!(automatic, not_known());
+    assert!(guard.has_recent_failure(PROJECT).await);
+    let row = store.project(PROJECT).ok_or("no project")?;
+    assert!(!row.failed_ai_balance_charge_notification_sent_to_owners);
+    assert_eq!(balance(store.as_ref()).await?, 100);
     Ok(())
 }
 
@@ -536,10 +590,13 @@ async fn slow_recharge_renews_lock_so_competing_recharge_cannot_overlap() -> Tes
             Ok(true)
         }
 
-        async fn charge_customer(&self, _charge: &CustomerCharge) -> Result<(), ChargeError> {
+        async fn charge_customer(
+            &self,
+            _charge: &CustomerCharge,
+        ) -> Result<BalanceRecharged, ChargeError> {
             *self.calls.lock() += 1;
             tokio::time::sleep(self.delay).await;
-            Ok(())
+            Ok(BalanceRecharged::Charged)
         }
     }
 

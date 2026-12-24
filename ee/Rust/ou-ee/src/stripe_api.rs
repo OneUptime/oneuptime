@@ -113,7 +113,7 @@ impl StripeFailure {
     /// error with a success status, or no answer. Neither does it say what
     /// became of a write whose key it knows from another request, or, before
     /// it looked at the key, of an earlier try.
-    pub(crate) fn is_usage_write_outcome_unknown(&self) -> bool {
+    pub(crate) fn is_write_outcome_unknown(&self) -> bool {
         if self.is_before_the_key() {
             return self.was_retried;
         }
@@ -637,7 +637,7 @@ mod tests {
         for (failure, retryable, outcome_unknown) in cases {
             assert_eq!(failure.is_retryable_read(), retryable, "{failure:?}");
             assert_eq!(
-                failure.is_usage_write_outcome_unknown(),
+                failure.is_write_outcome_unknown(),
                 outcome_unknown,
                 "{failure:?}"
             );
@@ -646,9 +646,9 @@ mod tests {
         // became of an earlier try.
         for status in [401, 403, 429] {
             let mut turned_away = failure("StripeRateLimitError", Some(status), None);
-            assert!(!turned_away.is_usage_write_outcome_unknown(), "{status}");
+            assert!(!turned_away.is_write_outcome_unknown(), "{status}");
             turned_away.was_retried = true;
-            assert!(turned_away.is_usage_write_outcome_unknown(), "{status}");
+            assert!(turned_away.is_write_outcome_unknown(), "{status}");
         }
 
         let mut missing = failure(

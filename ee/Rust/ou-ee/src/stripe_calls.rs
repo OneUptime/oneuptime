@@ -6,7 +6,6 @@
 //! [`StripeApi::read`], writes it wraps in `writePaymentProvider` through
 //! [`StripeApi::write`], and the rest hand Stripe's refusal on as Node's do.
 
-use crate::server::or_logged;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::Value;
 
@@ -22,10 +21,10 @@ use crate::stripe_api::{
 use ou_auth::oidc::is_valid_email;
 use ou_billing::{
     ChangePlanOutcome, ChangePlanRequest, CustomerBusinessDetails, ExtendTrialRequest,
-    InvoiceCharge, MeteredPlanReportOptions, MeteredSubscription, NewCustomer, PlanSubscription,
-    ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan, Trial, INVOICE_NOT_GENERATED,
+    MeteredPlanReportOptions, MeteredSubscription, NewCustomer, PlanSubscription,
+    ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan, Trial,
     MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID,
-    SUBSCRIPTION_ITEM_NOT_FOUND, UNEXPECTED_INVOICE_DISCOUNT,
+    SUBSCRIPTION_ITEM_NOT_FOUND,
 };
 
 /// Node's `Errors.BillingService.NO_PAYMENTS_METHODS`.
@@ -52,17 +51,6 @@ pub struct StripeInvoiceEmailDetails {
     pub customer_email: Option<String>,
     /// Customer ID on the invoice.
     pub customer_id: Option<String>,
-}
-
-/// Outcome of creating and finalizing a standalone prepaid Stripe invoice.
-pub(crate) struct FinalizedPrepaidInvoice {
-    /// Stripe invoice ID (`in_...`).
-    pub(crate) id: String,
-    /// `true` when Stripe already marked the finalized invoice `paid` (for
-    /// example, because the customer's credit balance covered the full amount
-    /// during finalization), so no separate `/invoices/{id}/pay` call should be
-    /// made.
-    pub(crate) is_paid: bool,
 }
 
 /// The payment method types a customer's methods are listed by, in Node's
@@ -469,7 +457,7 @@ impl StripeApi<'_> {
             .await;
         match written {
             Ok(_) => Ok(()),
-            Err(failure) if failure.is_usage_write_outcome_unknown() => {
+            Err(failure) if failure.is_write_outcome_unknown() => {
                 tracing::error!(error = ?failure, "a usage record's outcome is unknown");
                 let key = idempotency_key
                     .map(|key| format!(" (idempotency key {key})"))
@@ -959,17 +947,41 @@ impl StripeApi<'_> {
         invoice_id: &str,
         can_surface_authentication_prompt: bool,
     ) -> Result<InvoicePaymentResult, BillingError> {
-        let methods = self.get_payment_methods(customer_id).await?;
-        if methods.is_empty() {
-            return Err(BillingError::BadData(
-                NO_PAYMENT_METHODS_MESSAGE.to_string(),
-            ));
-        }
+        self.pay_with_each_method(
+            customer_id,
+            invoice_id,
+            can_surface_authentication_prompt,
+            None,
+        )
+        .await
+        .map_err(BillingError::from)
+    }
+
+    /// [`Self::pay_invoice_with_options`], telling Stripe's refusal from what kept the invoice
+    /// from being paid here. With a `key`, each method is tried under a key made of it, so that
+    /// Stripe charges none of them twice.
+    pub(crate) async fn pay_with_each_method(
+        &self,
+        customer_id: &str,
+        invoice_id: &str,
+        can_surface_authentication_prompt: bool,
+        key: Option<&str>,
+    ) -> Result<InvoicePaymentResult, CallError> {
+        let methods = self
+            .get_payment_methods(customer_id)
+            .await
+            .map_err(CallError::Billing)?;
         let path = format!("/invoices/{}/pay", encode_path_segment(invoice_id));
-        let mut last_error = BillingError::BadData(NO_PAYMENT_METHODS_MESSAGE.to_string());
+        let no_methods = BillingError::BadData(NO_PAYMENT_METHODS_MESSAGE.to_string());
+        let mut last_error = CallError::Billing(no_methods);
         for method in methods.iter().take(3) {
+            let key = key.map(|key| format!("{key}-{}", method.id));
             match self
-                .post(&path, &[("payment_method", method.id.as_str())], None)
+                .post(
+                    &path,
+                    &[("payment_method", method.id.as_str())],
+                    key.as_deref(),
+                )
                 .await
             {
                 Ok(val) => {
@@ -988,68 +1000,14 @@ impl StripeApi<'_> {
                         &failure,
                         can_surface_authentication_prompt,
                     );
-                    let err: BillingError = failure.into();
+                    last_error = CallError::Stripe(failure);
                     if !retryable {
-                        return Err(err);
+                        break;
                     }
-                    last_error = err;
                 }
             }
         }
         Err(last_error)
-    }
-
-    /// Node's `generateInvoiceAndChargeCustomer`: creates an invoice with
-    /// inherited customer-level coupons cleared (`discounts=""`), adds a
-    /// non-discountable line item (`discountable="false"`), finalizes it, and
-    /// refuses (voiding if unpaid) if any discount was still applied (#11862).
-    /// Returns both the invoice ID and whether finalization already settled the
-    /// invoice (`status == "paid"`, e.g. from a customer credit balance).
-    pub(crate) async fn create_and_finalize_prepaid_invoice(
-        &self,
-        charge: InvoiceCharge<'_>,
-    ) -> Result<FinalizedPrepaidInvoice, BillingError> {
-        let created = self
-            .post(
-                "/invoices",
-                &[
-                    ("customer", charge.customer_id),
-                    ("auto_advance", "true"),
-                    ("collection_method", "charge_automatically"),
-                    ("discounts", ""),
-                ],
-                None,
-            )
-            .await?;
-        let invoice_id = id_of(&created["id"])
-            .ok_or_else(|| BillingError::Api(INVOICE_NOT_GENERATED.to_string()))?;
-        let amount_in_cents = (charge.amount_in_usd * 100.0).round() as i64;
-        let amount_text = amount_in_cents.to_string();
-        self.post(
-            "/invoiceitems",
-            &[
-                ("invoice", invoice_id),
-                ("amount", amount_text.as_str()),
-                ("description", charge.item_text),
-                ("customer", charge.customer_id),
-                ("discountable", "false"),
-            ],
-            None,
-        )
-        .await?;
-        let finalize_path = format!("/invoices/{}/finalize", encode_path_segment(invoice_id));
-        let finalized = self.post(&finalize_path, &[], None).await?;
-        if invoice_total_discount_in_cents(&finalized) > 0 {
-            if !matches!(finalized["status"].as_str(), Some("paid" | "void")) {
-                let voided = self.void_invoice(invoice_id).await;
-                or_logged(voided, format_args!("Invoice {invoice_id} has a discount it must not have, and could not be voided"));
-            }
-            return Err(BillingError::Api(UNEXPECTED_INVOICE_DISCOUNT.to_string()));
-        }
-        Ok(FinalizedPrepaidInvoice {
-            id: invoice_id.to_string(),
-            is_paid: finalized["status"].as_str() == Some("paid"),
-        })
     }
 
     // ------------------------------------------------------------------
@@ -1511,20 +1469,6 @@ fn can_retry_with_different_payment_method(
         return true;
     }
     code.starts_with("payment_method_") || code.starts_with("bank_account_")
-}
-
-/// Sum of `total_discount_amounts[*].amount` on a finalized Stripe invoice
-/// (`StripeBillingProvider.getInvoiceTotalDiscountInCents`).
-fn invoice_total_discount_in_cents(invoice: &Value) -> i64 {
-    invoice["total_discount_amounts"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|entry| entry["amount"].as_i64())
-                .sum()
-        })
-        .unwrap_or(0)
 }
 
 /// Node's `getSomeDaysAfter(plan.getTrialPeriod())`: the plan's trial days

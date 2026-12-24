@@ -1,5 +1,6 @@
 //! Enterprise billing mailer, SaaS marketing events, and EnterpriseBillingProvider.
 
+use super::balance_recharges::BalanceRecharges;
 use super::*;
 use crate::billing::{
     BillingError, BillingProvider, BillingSubscription, ChangePlanOutcome, ChangePlanRequest,
@@ -15,6 +16,7 @@ use crate::marketplace::CloudMarketplaceKind;
 use crate::pg_marketplace::PgMarketplaceStore;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_billing::{BalanceRecharge, BalanceRecharged};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{should_block_private_addresses, EnvSource};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
@@ -621,11 +623,13 @@ pub fn derive_marketing_event(
 // EnterpriseBillingProvider (Stripe + Cloud Marketplace + Invoice Emailing)
 // ============================================================================
 
-/// Enterprise [`BillingProvider`] composing [`StripeBillingProvider`],
-/// [`PgMarketplaceStore`] (for cloud marketplace balance recharges: AI & SMS/Call),
-/// and [`BillingMailer`] (for prepaid invoice emails when `sendInvoicesByEmail` is enabled).
+/// Enterprise [`BillingProvider`] composing [`StripeBillingProvider`], the record of what
+/// prepaid balances are recharged with by card, [`PgMarketplaceStore`] (for cloud marketplace
+/// balance recharges: AI & SMS/Call), and [`BillingMailer`] (for prepaid invoice emails when
+/// `sendInvoicesByEmail` is enabled).
 pub struct EnterpriseBillingProvider {
     stripe: Arc<StripeBillingProvider>,
+    recharges: BalanceRecharges,
     marketplace: Arc<PgMarketplaceStore>,
     mailer: Option<Arc<dyn BillingMailer>>,
     dashboard_url: String,
@@ -649,9 +653,47 @@ impl EnterpriseBillingProvider {
     ) -> Self {
         Self {
             stripe,
+            recharges: BalanceRecharges::new(pool.clone(), None),
             marketplace: Arc::new(PgMarketplaceStore::new(pool)),
             mailer,
             dashboard_url: dashboard_url.into(),
+        }
+    }
+
+    /// Lets Auto Recharge, which remembers a failed charge in `cache`, charge again once it is
+    /// known what became of a recharge.
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.recharges.cache = Some(cache);
+        self
+    }
+
+    /// Emails a paid invoice to those who get the project's invoices.
+    async fn email_paid_invoice(&self, invoice_id: &str, email: InvoiceEmailOptions<'_>) {
+        let asked_for = email.send_invoice_by_email;
+        let Some(mailer) = self.mailer.as_deref().filter(|_| asked_for) else {
+            return;
+        };
+        match self.stripe.get_invoice_email_details(invoice_id).await {
+            Ok(details) => {
+                let pid = email.project_id.and_then(|s| Uuid::parse_str(s).ok());
+                let recipients: Vec<String> = email
+                    .recipient_emails
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect();
+                let _ = send_invoice_email(
+                    mailer,
+                    &details,
+                    &recipients,
+                    pid,
+                    &self.dashboard_url,
+                    Utc::now(),
+                )
+                .await;
+            }
+            Err(err) => tracing::error!(
+                "Paid prepaid invoice {invoice_id} could not be fetched for emailing: {err}"
+            ),
         }
     }
 }
@@ -901,31 +943,24 @@ impl BillingProvider for EnterpriseBillingProvider {
         email: Option<InvoiceEmailOptions<'_>>,
     ) -> Result<(), BillingError> {
         let invoice_id = self.stripe.create_and_pay_prepaid_invoice(charge).await?;
-        if let (Some(opts), Some(mailer)) = (email, self.mailer.as_deref()) {
-            if opts.send_invoice_by_email {
-                match self.stripe.get_invoice_email_details(&invoice_id).await {
-                    Ok(details) => {
-                        let pid = opts.project_id.and_then(|s| Uuid::parse_str(s).ok());
-                        let recipients: Vec<String> = opts
-                            .recipient_emails
-                            .iter()
-                            .map(|s| (*s).to_string())
-                            .collect();
-                        let _ = send_invoice_email(
-                            mailer,
-                            &details,
-                            &recipients,
-                            pid,
-                            &self.dashboard_url,
-                            Utc::now(),
-                        )
-                        .await;
-                    }
-                    Err(err) => tracing::error!("Paid prepaid invoice {invoice_id} could not be fetched for emailing: {err}"),
-                }
-            }
+        if let Some(email) = email {
+            self.email_paid_invoice(&invoice_id, email).await;
         }
         Ok(())
+    }
+
+    async fn recharge_balance(
+        &self,
+        recharge: BalanceRecharge<'_>,
+    ) -> Result<BalanceRecharged, BillingError> {
+        let paid = self.recharges.recharge(&self.stripe, &recharge).await?;
+        self.email_paid_invoice(&paid.invoice_id, recharge.email)
+            .await;
+        Ok(paid.recharged)
+    }
+
+    async fn settle_balance_recharges(&self) -> Result<u64, BillingError> {
+        self.recharges.settle_open(&self.stripe).await
     }
 
     async fn record_marketplace_balance_recharge(

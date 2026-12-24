@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_billing::BalanceRecharged;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::enterprise_features::CommunityEditionFeatures;
@@ -213,11 +214,14 @@ impl AiCreditCharger for StubCreditCharger {
         Ok(!self.fail)
     }
 
-    async fn charge_customer(&self, _charge: &CustomerCharge) -> Result<(), ChargeError> {
+    async fn charge_customer(
+        &self,
+        _charge: &CustomerCharge,
+    ) -> Result<BalanceRecharged, ChargeError> {
         if self.fail {
             Err(ChargeError::Refused("card failed".to_string()))
         } else {
-            Ok(())
+            Ok(BalanceRecharged::Charged)
         }
     }
 }

@@ -18,6 +18,7 @@ mod fake;
 mod metered;
 mod plan;
 mod provider;
+mod recharge;
 mod service;
 mod subscribe;
 mod types;
@@ -40,6 +41,7 @@ pub use plan::{
     PLAN_GATED_TABLE_SWITCH_COLUMN,
 };
 pub use provider::BillingProvider;
+pub use recharge::{BalanceRecharge, BalanceRecharged};
 pub use service::{BillingService, BillingSettings};
 pub use subscribe::{
     ChangePlanOutcome, ChangePlanRequest, CustomerBusinessDetails, ExtendTrialRequest,

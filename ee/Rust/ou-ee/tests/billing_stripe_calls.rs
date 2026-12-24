@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use stripe::{list, pairs, raw, refusal, reply, Call, MockStripe, Reply};
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1945,6 +1946,26 @@ fn written(calls: &[Call]) -> Vec<String> {
         .collect()
 }
 
+/// A prepaid balance's invoice takes none of the customer's discounts. Stripe does not charge it
+/// on its own, and its metadata names the recharge it is for, whose key it is made under
+/// (#18233).
+fn assert_makes_a_prepaid_invoice(call: &Call, customer_id: &str) -> TestResult {
+    let mut form = call.form();
+    let (name, recharge_id) = form.pop().ok_or("an empty form")?;
+    assert_eq!(name, "metadata[rechargeId]");
+    assert!(Uuid::parse_str(&recharge_id).is_ok(), "{recharge_id}");
+    let expected = [
+        ("customer", customer_id),
+        ("auto_advance", "false"),
+        ("collection_method", "charge_automatically"),
+        ("discounts", ""),
+    ];
+    assert_eq!(form, pairs(&expected));
+    let key = format!("recharge-{recharge_id}-invoice");
+    assert_eq!(call.header("idempotency-key"), Some(key.as_str()));
+    Ok(())
+}
+
 #[tokio::test]
 async fn prepaid_invoice_clears_discounts_and_voids_on_discount_or_payment_failure() -> TestResult {
     let mock = MockStripe::default();
@@ -2039,15 +2060,7 @@ async fn prepaid_invoice_clears_discounts_and_voids_on_discount_or_payment_failu
         .filter(|call| call.method == "POST")
         .collect();
     assert_eq!(calls.len(), 4);
-    assert_eq!(
-        calls[0].form(),
-        pairs(&[
-            ("customer", "cus_ai"),
-            ("auto_advance", "true"),
-            ("collection_method", "charge_automatically"),
-            ("discounts", ""),
-        ])
-    );
+    assert_makes_a_prepaid_invoice(&calls[0], "cus_ai")?;
     assert_eq!(
         calls[1].form(),
         pairs(&[
@@ -2059,6 +2072,7 @@ async fn prepaid_invoice_clears_discounts_and_voids_on_discount_or_payment_failu
         ])
     );
     assert_eq!(calls[2].path, "/invoices/in_ok/finalize");
+    assert_eq!(calls[2].form(), pairs(&[("auto_advance", "false")]));
     assert_eq!(calls[3].path, "/invoices/in_ok/pay");
     assert_eq!(calls[3].form(), pairs(&[("payment_method", "pm_ai")]));
 
@@ -2304,15 +2318,7 @@ async fn prepaid_invoice_paid_by_customer_credit_balance_skips_pay_and_void() ->
             "POST /invoices/in_credit_full/finalize",
         ]
     );
-    assert_eq!(
-        calls[0].form(),
-        pairs(&[
-            ("customer", "cus_credit"),
-            ("auto_advance", "true"),
-            ("collection_method", "charge_automatically"),
-            ("discounts", ""),
-        ])
-    );
+    assert_makes_a_prepaid_invoice(&calls[0], "cus_credit")?;
     assert_eq!(
         calls[1].form(),
         pairs(&[
