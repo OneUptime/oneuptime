@@ -7,6 +7,7 @@ use ou_runtime::job_places::WaitsOutside;
 
 pub(super) use crate::credentials_checks::{read_smtp_failure, run, CredentialsCheckOutcome};
 pub(super) use crate::email_providers::mail_error_words;
+pub(super) use crate::tries::WayOut;
 pub(super) use async_trait::async_trait;
 pub(super) use aws_lc_rs::hmac as lc_hmac;
 pub(super) use aws_lc_rs::rand::SystemRandom;
@@ -73,10 +74,6 @@ pub use transports_webhooks::*;
 // Constants & Errors
 // ============================================================================
 
-/// Default HTTP mail provider max attempts (initial + 3 retries).
-pub const HTTP_MAIL_MAX_ATTEMPTS: u32 = 4;
-/// Maximum `Retry-After` honored by `HttpMailApi` (`60s`).
-pub const HTTP_MAIL_MAX_RETRY_WAIT_SECS: u64 = 60;
 /// Maximum recipients per `BroadcastEmail` batch (`100`).
 pub const BROADCAST_EMAIL_BATCH_SIZE: usize = 100;
 /// Maximum provider detail length recorded in email logs.
@@ -620,12 +617,13 @@ impl HttpMailApi {
 
     /// Builds a non-redirecting HTTP client for mail provider APIs.
     pub fn new(timeout: Duration) -> Self {
+        let tries = WayOut::MailApi.tries();
         Self {
             client: no_redirect_client(timeout),
             timeout,
-            max_attempts: HTTP_MAIL_MAX_ATTEMPTS,
-            base_delay: Duration::from_secs(1),
-            max_retry_wait: Duration::from_secs(HTTP_MAIL_MAX_RETRY_WAIT_SECS),
+            max_attempts: tries.most,
+            base_delay: tries.first_wait,
+            max_retry_wait: tries.longest_wait,
             slots: Arc::new(Mutex::new(HashMap::new())),
             max_in_flight_per_config: max_in_flight_per_config(),
         }
@@ -822,7 +820,9 @@ impl HttpMailApi {
                     })
                 }
             };
-            tokio::time::sleep(self.retry_wait(asked_secs, answer_headers.as_ref(), attempt)).await;
+            tokio::time::sleep(self.retry_wait(asked_secs, answer_headers.as_ref(), attempt))
+                .outside()
+                .await;
         }
     }
 }

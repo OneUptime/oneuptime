@@ -13,8 +13,8 @@ use tokio::sync::Semaphore;
 use url::{Position, Url};
 
 use crate::messaging_push::WEBHOOK_MAX_RESPONSE_BYTES;
+use crate::tries::{Tries, WayOut};
 use crate::voice_sms::provider_address::allowed_target;
-use crate::voice_sms::provider_tries::{Tries, FIRST_WAIT};
 use crate::voice_sms::{request_error, target_error, TelephonyError};
 
 /// How many requests one account has open at most (Node `DEFAULT_MAX_IN_FLIGHT`): a large
@@ -96,7 +96,7 @@ impl Asker {
     pub(crate) fn new(ssrf_policy: SsrfPolicy) -> Self {
         Self {
             ssrf_policy,
-            first_wait: FIRST_WAIT,
+            first_wait: WayOut::Sms.tries().first_wait,
             stand_in: None,
         }
     }
@@ -145,10 +145,14 @@ impl Asker {
                 None => request,
             }
         };
+        let way = if question.purpose == Purpose::Call {
+            WayOut::Call
+        } else {
+            WayOut::Sms
+        };
         let tries = Tries {
             first_wait: self.first_wait,
-            begins_within: Duration::MAX,
-            repeats_unanswered: question.purpose != Purpose::Call,
+            ..way.tries()
         };
         let needs_whole_answer = question.purpose == Purpose::Answer;
         let answer = tries
