@@ -598,10 +598,10 @@ Les limites dans lesquelles tourne un moniteur synthétique (combien tournent à
 | `PROBE_HOST_IP_ADDRESSES` | aucun | Les adresses IP de l'hôte, séparées par des virgules, pour une sonde sans réseau de l'hôte : listées à côté de celles de la sonde chaque fois qu'elle se signale. Voir [Lancer la sonde](#lancer-la-sonde). |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Nombre maximal de résultats de vérification regroupés par la sonde dans une requête par lot vers OneUptime, de 1 à 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Attente maximale en millisecondes avant que la sonde n'envoie un lot partiel de résultats, de 0 à 10000. |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Nombre maximal de résultats non envoyés conservés en mémoire sur la sonde lorsque OneUptime est occupé, de 1 à 50000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Nombre maximal de résultats non envoyés conservés en mémoire sur la sonde lorsque OneUptime est occupé, de 1 à 50000. Ensemble, ils occupent au plus 256 Mo. |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Nombre maximal de résultats d'interrogation d'équipements réseau regroupés par la sonde dans une requête par lot vers OneUptime, de 1 à 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Attente maximale en millisecondes avant que la sonde n'envoie un lot partiel de résultats d'équipements réseau, de 0 à 10000. |
-| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Nombre maximal de résultats d'équipements réseau non envoyés conservés en mémoire sur la sonde lorsque OneUptime est occupé, de 1 à 20000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Nombre maximal de résultats d'équipements réseau non envoyés conservés en mémoire sur la sonde lorsque OneUptime est occupé, de 1 à 20000. Ensemble, ils occupent au plus 256 Mo. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | Réglez sur `false` pour n'envoyer avec ses signalements aucun des avertissements et erreurs que la sonde journalise, ni les moments où elle n'a pas pu joindre OneUptime, ni ses paramètres de démarrage : ils restent dans son propre journal. Voir [Ce qu'une sonde envoie quand elle se signale](#ce-quune-sonde-envoie-quand-elle-se-signale). |
 
 For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.

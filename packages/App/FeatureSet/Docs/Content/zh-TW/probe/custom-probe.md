@@ -598,10 +598,10 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `PROBE_HOST_IP_ADDRESSES` | 無 | 不使用主機網路的探測器的主機 IP 位址，以逗號分隔：每次回報時與探測器自身的位址一起列出。請參閱 [執行探測器](#執行探測器)。 |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | 探測器在單次批次請求中傳送給 OneUptime 的最大檢查結果數，範圍 1 到 200。 |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 探測器傳送未滿批次檢查結果前的最長等待時間（毫秒），範圍 0 到 10000。 |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送檢查結果數，範圍 1 到 50000。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送檢查結果數，範圍 1 到 50000。這些結果合計最多佔用 256 MB。 |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 探測器在單次批次請求中傳送給 OneUptime 的最大網路裝置輪詢結果數，範圍 1 到 100。 |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 探測器傳送未滿批次網路裝置輪詢結果前的最長等待時間（毫秒），範圍 0 到 10000。 |
-| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送網路裝置輪詢結果數，範圍 1 到 20000。 |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送網路裝置輪詢結果數，範圍 1 到 20000。這些結果合計最多佔用 256 MB。 |
 | `PROBE_SEND_RECENT_LOGS` | `true` | 設為 `false`，即可在回報時不傳送探測器記錄的任何警告和錯誤、它無法連到 OneUptime 的時間，或其啟動設定：它們只會留在探測器自己的記錄中。請參閱 [探測器回報時傳送的內容](#探測器回報時傳送的內容)。 |
 
 For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.

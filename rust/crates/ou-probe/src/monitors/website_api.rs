@@ -2,6 +2,7 @@
 //! per-hop redirect validation, `{{timestamp}}`/`{{random}}` & RFC 6238 TOTP expansion,
 //! HEAD-to-GET fallback, bounded response reading, and `HttpPhaseTimings`.
 
+use crate::monitors::answers_memory;
 use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::network::{HostResolver, SystemResolver};
 use crate::monitors::revocation::{
@@ -409,7 +410,7 @@ pub struct HttpMonitorOutcome {
     pub probe_attempts: Vec<ProbeAttempt>,
     /// Total attempts executed.
     pub total_attempts: u32,
-    /// Why the last attempt was refused before anything was sent, if it was.
+    /// Why the last attempt was refused, if it was.
     pub refusal: Option<Refusal>,
 }
 
@@ -427,7 +428,7 @@ impl HttpMonitorOutcome {
     }
 }
 
-/// Why a request was refused before anything was sent (the TS probe's `BadDataException`s):
+/// Why a request was refused, most before anything was sent (the TS probe's `BadDataException`s):
 /// such a request is not tried again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -439,6 +440,9 @@ pub enum Refusal {
     Unreachable,
     /// The target's name does not resolve, where that may be said.
     Unresolved,
+    /// The answers to other checks hold the memory for its answer. Nobody knows what the target
+    /// answers.
+    NoMemory,
 }
 
 /// Executes a `WebsiteMonitor` or `ApiMonitor` check with full SSRF validation,
@@ -523,6 +527,12 @@ where
         let identity = parsed_client_identity.as_ref();
         let attempt = run_single_http_attempt(config, timeout, &mut totp, identity);
         let outcome = unreadable::attempt("The server", attempt).await;
+        if answers_memory::is_short() {
+            let longest = cap_attempt_timeout(config.timeout, Duration::ZERO) / 2;
+            if answers_memory::wait_for_it(longest).await {
+                continue;
+            }
+        }
         let waited_delta_ms = totp.waited_in_ms().saturating_sub(waited_before_ms);
         let elapsed_ms =
             (attempt_start.elapsed().as_secs_f64() * 1000.0 - waited_delta_ms as f64).max(0.0);

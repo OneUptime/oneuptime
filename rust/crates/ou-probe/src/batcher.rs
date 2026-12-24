@@ -4,7 +4,7 @@
 //! requests with:
 //! - Count (`PROBE_INGEST_BATCH_SIZE`) and byte (`10 MiB`) limits per batch
 //! - Periodic flush interval (`PROBE_INGEST_FLUSH_INTERVAL_MS`) + explicit graceful `flush()`
-//! - Bounded queue (`PROBE_INGEST_MAX_QUEUE_SIZE`) shedding excess items to cap RSS
+//! - Bounded queue (`PROBE_INGEST_MAX_QUEUE_SIZE`, and 256 MB) shedding excess items to cap RSS
 //! - Retry with `Retry-After` + exponential backoff on `408`, `429`, `503`, `5xx`, and transport errors
 //! - Automatic single-item split to `/probe/response/ingest` on `400` or `413` when `batch.len() > 1`
 //! - Rolling-upgrade fallback to `/probe/response/ingest` for 5 minutes on `404` or `405`
@@ -26,6 +26,8 @@ use tokio::sync::{oneshot, Notify, Semaphore};
 
 /// Maximum estimated JSON bytes per batch (`10 MiB`, matching `DEFAULT_MAX_BATCH_BYTES`).
 pub const DEFAULT_MAX_BATCH_BYTES: usize = 10 * 1024 * 1024;
+/// The most bytes of results that wait at the same time (`256 MiB`).
+pub(crate) const MAX_QUEUED_BYTES: usize = 256 * 1024 * 1024;
 /// Default maximum retries per batch/item (`3`).
 pub const DEFAULT_MAX_RETRIES: u32 = 3;
 /// Default base exponential retry delay (`250ms`).
@@ -53,6 +55,8 @@ pub struct BatcherConfig {
     pub flush_interval: Duration,
     /// Hard queue ceiling (`1..=50_000`).
     pub max_queue_size: usize,
+    /// Hard ceiling of the serialized bytes in the queue. One result may wait whatever its size.
+    pub max_queued_bytes: usize,
     /// Hard serialized byte ceiling per batch.
     pub max_batch_bytes: usize,
     /// Maximum retries after initial attempt.
@@ -76,6 +80,7 @@ impl BatcherConfig {
             batch_size: cfg.ingest_batch_size.clamp(1, 200),
             flush_interval: Duration::from_millis(cfg.ingest_flush_interval_ms),
             max_queue_size: cfg.ingest_max_queue_size.max(1),
+            max_queued_bytes: MAX_QUEUED_BYTES,
             max_batch_bytes: DEFAULT_MAX_BATCH_BYTES,
             max_retries: DEFAULT_MAX_RETRIES,
             base_retry_delay: DEFAULT_BASE_RETRY_DELAY,
@@ -91,14 +96,16 @@ impl BatcherConfig {
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum BatcherError {
     /// Queue was full; item was rejected to keep memory bounded.
-    #[error("reporting check of {what} step {step_id} failed: probe ingest buffer is full ({max_queue_size} pending responses)")]
+    #[error("reporting check of {what} step {step_id} failed: probe ingest buffer is full ({pending} pending responses, {pending_mb} MB)")]
     QueueFull {
         /// Human-readable monitor description.
         what: String,
         /// Monitor step ID.
         step_id: String,
-        /// Configured queue cap.
-        max_queue_size: usize,
+        /// How many responses wait.
+        pending: usize,
+        /// Their size.
+        pending_mb: usize,
     },
     /// Batch or single-item delivery failed after exhausting retries.
     #[error("reporting check of {what} step {step_id} to OneUptime failed: {reason}")]
@@ -294,8 +301,7 @@ impl ProbeResponseBatcher {
         let step_id = response.monitor_step_id.as_str().to_string();
         let estimated_bytes = serde_json::to_vec(&response)
             .map(|v| v.len())
-            .unwrap_or(512)
-            .min(self.config.max_batch_bytes);
+            .unwrap_or(512);
 
         let (tx, rx) = oneshot::channel();
         let trigger_now;
@@ -303,13 +309,18 @@ impl ProbeResponseBatcher {
 
         {
             let mut guard = self.state.lock();
-            if guard.items.len() >= self.config.max_queue_size {
+            let pending = guard.items.len();
+            let bytes = guard.queued_bytes.saturating_add(estimated_bytes);
+            if pending >= self.config.max_queue_size
+                || pending > 0 && bytes > self.config.max_queued_bytes
+            {
                 self.dropped_count.fetch_add(1, Ordering::Relaxed);
                 MONITOR_BATCHES.dropped(1, "queue_full");
                 return Err(BatcherError::QueueFull {
                     what: what_str,
                     step_id,
-                    max_queue_size: self.config.max_queue_size,
+                    pending,
+                    pending_mb: guard.queued_bytes / (1024 * 1024),
                 });
             }
             let was_empty = guard.items.is_empty();
@@ -319,7 +330,7 @@ impl ProbeResponseBatcher {
                 estimated_bytes,
                 tx,
             });
-            guard.queued_bytes = guard.queued_bytes.saturating_add(estimated_bytes);
+            guard.queued_bytes = bytes;
             trigger_now = self.config.flush_interval.is_zero()
                 || guard.items.len() >= self.config.batch_size
                 || guard.queued_bytes >= self.config.max_batch_bytes;
@@ -708,6 +719,7 @@ mod tests {
             batch_size: 10,
             flush_interval: Duration::ZERO,
             max_queue_size: 100,
+            max_queued_bytes: MAX_QUEUED_BYTES,
             max_batch_bytes: DEFAULT_MAX_BATCH_BYTES,
             max_retries: DEFAULT_MAX_RETRIES,
             base_retry_delay: Duration::from_millis(1),
@@ -972,6 +984,42 @@ mod tests {
         r1?;
         r2?;
         b_byte.flush().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn results_wait_up_to_a_size_in_all() -> TestResult {
+        let ingest = ScriptedIngest::new(&[], &[]);
+        let config = BatcherConfig {
+            flush_interval: Duration::from_secs(60),
+            max_queued_bytes: 10_000,
+            ..quick_config()
+        };
+        let batcher = ProbeResponseBatcher::new(ingest.start().await?, config);
+        let with_answer_of = |bytes: usize| {
+            let mut response = response("s1");
+            response.response_body = Some(Value::String("x".repeat(bytes)));
+            batcher.enqueue(response, "check")
+        };
+        // One waits whatever its size, and nothing does beside it.
+        let (large, small, ()) =
+            tokio::join!(with_answer_of(20_000), with_answer_of(10), batcher.flush());
+        assert_eq!(large, Ok(()));
+        let refused = small.err().ok_or("it was sent")?;
+        assert!(matches!(
+            refused,
+            BatcherError::QueueFull { pending: 1, .. }
+        ));
+        // Two that fit wait together, and what was sent does not count any more.
+        let (first, second, third, ()) = tokio::join!(
+            with_answer_of(4_000),
+            with_answer_of(4_000),
+            with_answer_of(4_000),
+            batcher.flush()
+        );
+        assert_eq!((first, second), (Ok(()), Ok(())));
+        assert!(third.is_err());
+        assert_eq!(batcher.dropped_count(), 2);
         Ok(())
     }
 
