@@ -1785,7 +1785,7 @@ OneUptime은 이메일, 프로브, 데이터베이스가 실패하면 마스터 
 
 OneUptime의 백그라운드 작업은 5분마다 OneUptime이 스스로 보는 상태를 확인하고, 찾은 것을 90일 동안 보관합니다. **OneUptime 상태**는 마지막 확인 결과를 각 문제가 언제부터 있었는지, 지난 24시간 동안 무엇이 해결되었는지와 함께 보여 주며, 그 기록 페이지는 지난 30일을 보여 줍니다. 각 문제가 언제 시작되어 언제 해결되었는지, 그리고 날마다 고칠 것을 찾지 못한 확인의 비율입니다. 기록에는 서버에서 바뀐 것도 표시됩니다. 시작된 각 `app` 또는 `worker` 프로세스와 그 버전, 각 버전 변경, 각 마이그레이션 실행, 그리고 서버 설정의 각 저장과 그 설정의 이름, 저장한 사람이며, 값은 절대 표시하지 않습니다. 버전 변경, 설정 변경, 마이그레이션 실행 후 2시간 안에 시작된 문제는 그것과 함께 표시됩니다. 마지막 확인이 15분보다 오래되었으면 두 페이지 모두 그렇게 알려 줍니다. `app` 서비스, 또는 확장 오버레이의 `worker` 서비스가 실행 중인지 확인하세요. 페이지의 다시 확인, `npm run doctor`, `diagnose.sh`는 언제나 즉시 확인합니다.
 
-앱은 시작할 때 다시 시작하는 대신 PostgreSQL, ClickHouse, 그리고 사용하는 경우 Valkey가 각각 응답할 때까지 기다립니다. 다시 시도할 때마다 무엇을 기다리는지, 그 이유와 확인할 항목을 로그에 기록합니다. doctor도 같은 원인을 보여 줍니다:
+앱은 시작할 때 다시 시작하는 대신 PostgreSQL이 응답할 때까지 기다립니다. ClickHouse와, 사용하는 경우 Valkey의 응답은 몇 초만 기다리고, 그 뒤에는 없이 시작합니다. 모니터, 인시던트, 온콜 호출은 계속되고, 응답하지 않는 것은 `/status/ready`와 **OneUptime 상태**에서 알 수 있습니다. 다시 시도할 때마다 무엇을 기다리는지, 그 이유와 확인할 항목을 로그에 기록합니다. doctor도 같은 원인을 보여 줍니다:
 
 ```text
 Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.

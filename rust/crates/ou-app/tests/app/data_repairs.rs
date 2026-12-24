@@ -5,9 +5,14 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_app::data_migration_domain::AppDomainDataMigrationRunner;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, ClickHouseClient};
+use ou_setup::data_migrations::{
+    run_data_migrations, DataMigrationStep, GlobalConfigUpdate, DATA_MIGRATION_LOCK_WAIT, REPAIRS,
+};
+use ou_setup::global_config::CapacitySeed;
 use ou_setup::migrations_17x::DomainDataMigrationRunner;
+use ou_setup::run_record::RunRecorder;
 use ou_telemetry::correlation::{entity_key, EntityType};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -280,6 +285,54 @@ async fn an_application_that_recorded_says_when_it_last_did() -> TestResult {
             ("says so".to_string(), Some(at(30)?), at(1)?),
         ]
     );
+    pool.close().await;
+    Ok(())
+}
+
+/// A server that starts while ClickHouse is away runs every repair that does not read it, and
+/// leaves the others until it answers (#17777).
+#[tokio::test]
+async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let names = REPAIRS.map(str::to_string);
+    sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" = ANY($1)"#)
+        .bind(&names)
+        .execute(&pool)
+        .await?;
+    let runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        None,
+        None,
+        &services.env(&[]),
+        ENCRYPTION_SECRET.to_string(),
+        None,
+    );
+    let (version, messaging, capacity) = ("99.1.0", Map::new(), CapacitySeed::default());
+    let step = DataMigrationStep {
+        version,
+        schema_migrations: &[],
+        global_config: GlobalConfigUpdate {
+            messaging: Ok(&messaging),
+            capacity: &capacity,
+        },
+        encryption_secret: ENCRYPTION_SECRET,
+        clickhouse: None,
+        domain_runner: Some(&runner),
+        without_clickhouse: true,
+        lock_wait: DATA_MIGRATION_LOCK_WAIT,
+    };
+    // One that reads ClickHouse fails here if the list of those that wait for it lacks it.
+    let report = run_data_migrations(&pool, &RunRecorder::begin_job(version), &step).await?;
+    let (mut ran, mut left) = (0, 0);
+    for name in names {
+        ran += usize::from(report.ran.contains(&name));
+        left += usize::from(report.left.contains(&name));
+    }
+    assert!(ran > 0 && left > 0, "{ran} ran, {left} left");
+    assert_eq!(ran + left, REPAIRS.len());
     pool.close().await;
     Ok(())
 }

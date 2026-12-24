@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse does not answer
 
-ClickHouse holds logs, metrics, traces and monitor results. While it does not answer, none of them is saved. The usual causes: its container or pod stopped, its disk is full, or it ran out of memory.
+ClickHouse holds logs, metrics, traces and monitor results. While it does not answer, none of them is saved. Monitors of logs, metrics and traces wait for it. All other monitors, incidents and on-call paging go on. OneUptime also starts without it, and uses it as soon as it answers. The usual causes: its container or pod stopped, its disk is full, or it ran out of memory.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey does not answer
 
-Valkey holds OneUptime's cache, its rate limit counters and its locks, and carries the live updates. While it does not answer, live updates stop, and nobody can sign in, as the attempts cannot be counted. Monitors, on-call paging and the other background jobs go on. The usual causes: its container or pod stopped, it ran out of memory, or the password OneUptime connects with is not Valkey's.
+Valkey holds OneUptime's cache, its rate limit counters and its locks, and carries the live updates. While it does not answer, live updates stop, and nobody can sign in, as the attempts cannot be counted. Monitors, on-call paging and the other background jobs go on. OneUptime also starts without it, and uses it as soon as it answers. The usual causes: its container or pod stopped, it ran out of memory, or the password OneUptime connects with is not Valkey's.
 
 :::tabs
 @tab Docker Compose

@@ -1,7 +1,7 @@
 //! Valkey/Redis cache, atomic operations, Lua scripts, TLS, lock, and pub/sub backend.
 
 use super::local_backend::*;
-use super::outage::{follow_connection, OutOfDate, Outage};
+use super::outage::{follow_connection, LostConnections, OutOfDate, Outage};
 use super::*;
 use async_trait::async_trait;
 use failed_sign_ins::COUNT_FAILED_SIGN_IN_LUA;
@@ -65,6 +65,9 @@ pub const INCREMENT_IF_EXISTS_LUA: &str =
 /// returns `0` when `KEYS[1]` already equals `ARGV[1]`, otherwise sets `ARGV[1]` with
 /// `PX ARGV[2]` and returns `1`.
 pub const SET_STRING_IF_CHANGED_LUA: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 else redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 1 end";
+
+/// How often a server that starts looks whether Valkey is there.
+const LOOK_FOR_IT_EVERY: Duration = Duration::from_millis(50);
 
 pub(crate) struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -142,8 +145,63 @@ impl ValkeyCacheBackend {
         let client = client_builder(config.clone(), timeouts.connect, timeouts.command).build()?;
         let lost_connections = client.error_rx();
         client.init().await?;
+        let subscriber =
+            client_builder(config, timeouts.connect, None).build_subscriber_client()?;
+        subscriber.init().await?;
+        Ok(Self::following(client, subscriber, lost_connections, true))
+    }
+
+    /// As [`connect_with`](Self::connect_with), for a server that starts without Valkey too
+    /// (#17777): when Valkey has not answered after `at_most`, it is away as it is when a
+    /// connection is lost, and is used as soon as it is there.
+    ///
+    /// # Errors
+    ///
+    /// As [`connect_with_tls`](Self::connect_with_tls), but for a server it cannot reach.
+    pub async fn connect_or_go_on(
+        url: &str,
+        tls: &ValkeyTls,
+        timeouts: ValkeyTimeouts,
+        at_most: Duration,
+    ) -> Result<Self, CacheError> {
+        let mut config = valkey_config(url, tls)?;
+        // It is asked again for as long as it takes.
+        config.fail_fast = false;
+        let client = client_builder(config.clone(), timeouts.connect, timeouts.command).build()?;
+        let lost_connections = client.error_rx();
+        let connecting = client.connect();
+        let subscriber =
+            client_builder(config, timeouts.connect, None).build_subscriber_client()?;
+        drop(subscriber.connect());
+        let started = Instant::now();
+        while !(client.is_connected() && subscriber.is_connected()) && started.elapsed() < at_most {
+            if connecting.is_finished() {
+                // With an error that no other try would change.
+                connecting
+                    .await
+                    .map_err(|error| CacheError::Backend(error.to_string()))??;
+                break;
+            }
+            tokio::time::sleep(LOOK_FOR_IT_EVERY).await;
+        }
+        let is_there = client.is_connected();
+        Ok(Self::following(
+            client,
+            subscriber,
+            lost_connections,
+            is_there,
+        ))
+    }
+
+    /// The backend of `client` and `subscriber`, with the tasks that follow their connections.
+    fn following(
+        client: Client,
+        subscriber: SubscriberClient,
+        lost_connections: LostConnections,
+        is_there: bool,
+    ) -> Self {
         let out_of_date = Arc::new(OutOfDate::default());
-        let outage = Arc::new(Outage::default());
+        let outage = Arc::new(Outage::starting(is_there));
         let connection_task = tokio::spawn(essential(
             "Valkey's connection",
             follow_connection(
@@ -153,9 +211,6 @@ impl ValkeyCacheBackend {
                 lost_connections,
             ),
         ));
-        let subscriber =
-            client_builder(config, timeouts.connect, None).build_subscriber_client()?;
-        subscriber.init().await?;
         let (subscriber_resync, _) = broadcast::channel(16);
         let resub_client = subscriber.clone();
         let resub_notify = subscriber_resync.clone();
@@ -186,7 +241,7 @@ impl ValkeyCacheBackend {
                 let _ = resub_notify.send(());
             }
         }));
-        Ok(Self {
+        Self {
             client,
             subscriber,
             subscriber_resync,
@@ -194,13 +249,37 @@ impl ValkeyCacheBackend {
             out_of_date,
             outage,
             _connection_task: Arc::new(AbortOnDrop(connection_task)),
-        })
+        }
+    }
+
+    /// Whether Valkey is away: every command is refused.
+    pub fn is_away(&self) -> bool {
+        self.outage.is_now() || !self.client.is_connected()
+    }
+
+    /// Listens on `channel`: from the moment Valkey is there, when it is away.
+    async fn listen(&self, channel: &str) -> Result<(), CacheError> {
+        if self.subscriber.is_connected() {
+            return Ok(self.subscriber.subscribe(channel).await?);
+        }
+        let (subscriber, channel) = (self.subscriber.clone(), channel.to_string());
+        let resync = self.subscriber_resync.clone();
+        tokio::spawn(async move {
+            match subscriber.subscribe(channel.as_str()).await {
+                // What was published until now was not heard.
+                Ok(()) => drop(resync.send(())),
+                Err(error) => {
+                    tracing::warn!(%error, channel, "Could not listen to a channel of Valkey's");
+                }
+            }
+        });
+        Ok(())
     }
 
     /// An error while nothing may be asked about `key`: Valkey is not connected or does not
     /// answer, or what it holds there is out of date and about to be deleted.
     fn may_ask(&self, key: &str) -> Result<(), CacheError> {
-        if self.outage.is_now() || !self.client.is_connected() {
+        if self.is_away() {
             return Err(CacheError::Away(
                 "it is not connected, or does not answer".to_string(),
             ));
@@ -1523,7 +1602,7 @@ impl PubSubBackend for ValkeyCacheBackend {
     ) -> Result<tokio::sync::mpsc::Receiver<String>, CacheError> {
         let mut msg_rx = self.subscriber.message_rx();
         let target = channel.to_string();
-        self.subscriber.subscribe(channel).await?;
+        self.listen(channel).await?;
         let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
             loop {
@@ -1561,7 +1640,7 @@ impl PubSubBackend for ValkeyCacheBackend {
         let mut msg_rx = self.subscriber.message_rx();
         let mut resync_rx = self.subscriber_resync.subscribe();
         let target = channel.to_string();
-        self.subscriber.subscribe(channel).await?;
+        self.listen(channel).await?;
         let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
             loop {

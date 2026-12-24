@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse 沒有回應
 
-ClickHouse 保存日誌、指標、追蹤和監測器結果。在它沒有回應期間，這些都不會被儲存。常見的原因：它的容器或 Pod 已停止、它的磁碟已滿，或它的記憶體不足。
+ClickHouse 保存日誌、指標、追蹤和監測器結果。在它沒有回應期間，這些都不會被儲存。日誌、指標和追蹤的監測器會等待它恢復。其他所有監測器、事件和待命呼叫會繼續執行。OneUptime 在沒有它時也能啟動，並在它一回應時就開始使用。常見的原因：它的容器或 Pod 已停止、它的磁碟已滿，或它的記憶體不足。
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey 沒有回應
 
-Valkey 存放 OneUptime 的快取、速率限制計數器和鎖定，並傳遞即時更新。在它沒有回應期間，即時更新會停止，而且由於無法計算嘗試次數，任何人都無法登入。監測器、待命呼叫和其他背景工作會繼續執行。常見的原因：它的容器或 Pod 已停止、它的記憶體不足，或 OneUptime 連線時使用的密碼不是 Valkey 的密碼。
+Valkey 存放 OneUptime 的快取、速率限制計數器和鎖定，並傳遞即時更新。在它沒有回應期間，即時更新會停止，而且由於無法計算嘗試次數，任何人都無法登入。監測器、待命呼叫和其他背景工作會繼續執行。OneUptime 在沒有它時也能啟動，並在它一回應時就開始使用。常見的原因：它的容器或 Pod 已停止、它的記憶體不足，或 OneUptime 連線時使用的密碼不是 Valkey 的密碼。
 
 :::tabs
 @tab Docker Compose

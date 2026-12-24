@@ -11,15 +11,11 @@ use crate::support::{
 };
 use axum::http::StatusCode;
 use axum::Router;
-use ou_testkit::SilentRelay;
-use parking_lot::Mutex;
+use ou_testkit::{SilentRelay, TestMailServer};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -47,60 +43,6 @@ async fn once<T, F: Future<Output = TestResult<Option<T>>>>(
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-}
-
-/// Whom the mail server took an email for, one for each email.
-type Mail = Arc<Mutex<Vec<String>>>;
-
-/// A mail server that takes everything. Its port, and what it took.
-async fn mail_server() -> TestResult<(u16, Mail)> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    let mail = Mail::default();
-    let taken = Arc::clone(&mail);
-    tokio::spawn(async move {
-        while let Ok((client, _)) = listener.accept().await {
-            tokio::spawn(take_mail(client, Arc::clone(&taken)));
-        }
-    });
-    Ok((port, mail))
-}
-
-async fn take_mail(client: TcpStream, mail: Mail) -> TestResult {
-    let (commands, mut answers) = client.into_split();
-    let mut commands = BufReader::new(commands).lines();
-    let mut is_message = false;
-    let mut person = String::new();
-    answers.write_all(b"220 mail.example.com\r\n").await?;
-    while let Some(line) = commands.next_line().await? {
-        if is_message && line != "." {
-            continue;
-        }
-        let answer = match line.split([' ', ':']).next().unwrap_or_default() {
-            "." => {
-                is_message = false;
-                mail.lock().push(std::mem::take(&mut person));
-                "250 Taken"
-            }
-            "DATA" => {
-                is_message = true;
-                "354 Go on"
-            }
-            "RCPT" => {
-                person = line
-                    .split(['<', '@'])
-                    .nth(1)
-                    .unwrap_or_default()
-                    .to_string();
-                "250 OK"
-            }
-            _ => "250 OK",
-        };
-        answers
-            .write_all(format!("{answer}\r\n").as_bytes())
-            .await?;
-    }
-    Ok(())
 }
 
 /// The server, its database, and what is between them.
@@ -316,7 +258,7 @@ fn everything_works_again_within_a_minute_after_postgres_fell_silent() -> TestRe
             .port()
             .unwrap_or_default()
             .to_string();
-        let (mail_port, mail) = mail_server().await?;
+        let mail = TestMailServer::start().await?;
         let env = services.env(&[
             ("DATABASE_HOST", "127.0.0.1"),
             ("DATABASE_PORT", &database_port),
@@ -326,7 +268,7 @@ fn everything_works_again_within_a_minute_after_postgres_fell_silent() -> TestRe
             ("GLOBAL_EMAIL_FROM_EMAIL", "alerts@example.com"),
             ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
             ("GLOBAL_EMAIL_SMTP_HOST", "127.0.0.1"),
-            ("GLOBAL_EMAIL_SMTP_PORT", &mail_port.to_string()),
+            ("GLOBAL_EMAIL_SMTP_PORT", &mail.port().to_string()),
             ("GLOBAL_EMAIL_SMTP_REQUIRE_TLS", "false"),
             ("GLOBAL_EMAIL_SMTP_AUTH_TYPE", "none"),
         ]);
@@ -351,7 +293,7 @@ fn everything_works_again_within_a_minute_after_postgres_fell_silent() -> TestRe
             world.lose_postgres(waiting).await?;
             world.everything_works().await?;
         }
-        let mut people = mail.lock().clone();
+        let mut people = mail.people();
         people.sort();
         assert_eq!(people, ["Ada", "Ada", "Ada", "Bob", "Bob", "Bob"]);
         Ok(())

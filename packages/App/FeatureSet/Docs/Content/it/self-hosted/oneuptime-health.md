@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse non risponde
 
-ClickHouse contiene log, metriche, trace e risultati dei monitor. Finché non risponde, nessuno di questi viene salvato. Le cause abituali: il suo container o pod si è fermato, il suo disco è pieno, oppure ha esaurito la memoria.
+ClickHouse contiene log, metriche, trace e risultati dei monitor. Finché non risponde, nessuno di questi viene salvato. I monitor di log, metriche e trace lo aspettano. Tutti gli altri monitor, gli incidenti e gli avvisi di reperibilità continuano. OneUptime si avvia anche senza, e lo usa non appena risponde. Le cause abituali: il suo container o pod si è fermato, il suo disco è pieno, oppure ha esaurito la memoria.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey non risponde
 
-Valkey contiene la cache di OneUptime, i contatori dei suoi limiti di frequenza e i suoi lock, e trasporta gli aggiornamenti in tempo reale. Finché non risponde, gli aggiornamenti in tempo reale si fermano e nessuno può accedere, perché i tentativi non si possono contare. I monitor, gli avvisi di reperibilità e gli altri job in background continuano. Le cause abituali: il suo container o pod si è fermato, ha esaurito la memoria, oppure la password con cui OneUptime si connette non è quella di Valkey.
+Valkey contiene la cache di OneUptime, i contatori dei suoi limiti di frequenza e i suoi lock, e trasporta gli aggiornamenti in tempo reale. Finché non risponde, gli aggiornamenti in tempo reale si fermano e nessuno può accedere, perché i tentativi non si possono contare. I monitor, gli avvisi di reperibilità e gli altri job in background continuano. OneUptime si avvia anche senza, e lo usa non appena risponde. Le cause abituali: il suo container o pod si è fermato, ha esaurito la memoria, oppure la password con cui OneUptime si connette non è quella di Valkey.
 
 :::tabs
 @tab Docker Compose
