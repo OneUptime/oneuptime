@@ -767,13 +767,11 @@ impl PgService {
         plan: &ColumnWithholdingPlan,
     ) -> Result<(), DbError> {
         let mut labels_by_row: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-        let wants_labels =
-            !plan.columns_kept_to_labels.is_empty() || !plan.columns_blocked_on_labels.is_empty();
         let label_links = table
             .access_control_column
             .and_then(|c| find_relation(table, c))
             .and_then(|rel| Some((rel, rel.join_table?)));
-        if let (true, Some((rel, jt))) = (wants_labels, label_links) {
+        if let (false, Some((rel, jt))) = (plan.columns_kept_to_labels.is_empty(), label_links) {
             let (src_col, dst_col) = join_table_columns(table, rel);
             for (src, dst) in self
                 .executor
