@@ -47,6 +47,8 @@ mod incident;
 mod request;
 mod status_page;
 
+pub(crate) use audience::subscribers_told;
+
 /// How long a test waits for the mail server, so that a wrong host does not hang.
 const TEST_EMAIL_TIMEOUT: Duration = Duration::from_secs(10);
 
