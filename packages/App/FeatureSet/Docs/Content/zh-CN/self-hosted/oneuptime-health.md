@@ -442,7 +442,7 @@ grep -E '^DATABASE_SSL_(ENABLED|REJECT_UNAUTHORIZED|CA)=' config.env
 设置 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`；除非 PostgreSQL 的证书由公共 CA 签发，否则把签发它的 CA 写入 `DATABASE_SSL_CA`；然后运行 `npm start`。证书未通过校验时，OneUptime 不会连接，app 的日志会说明原因：
 
 ```bash
-npm run logs -- app | grep "TLS verification of PostgreSQL"
+npm run logs -- app | grep "TLS failed"
 ```
 @tab Kubernetes
 查看 app 从你的 values 中得到的设置：
@@ -454,7 +454,7 @@ kubectl get deploy my-oneuptime-app -o yaml | grep -A 1 DATABASE_SSL_REJECT_UNAU
 设置 `externalPostgres.ssl.verify: true`；除非 PostgreSQL 的证书由公共 CA 签发，否则把签发它的 CA 写入 `externalPostgres.ssl.ca`；然后运行 `helm upgrade`。证书未通过校验时，OneUptime 不会连接，app 和迁移 Job 的日志会说明原因：
 
 ```bash
-kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of PostgreSQL"
+kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS failed"
 ```
 :::
 

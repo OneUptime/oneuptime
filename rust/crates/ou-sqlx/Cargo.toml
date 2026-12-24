@@ -10,6 +10,8 @@ workspace = true
 [features]
 # MySQL's driver beside PostgreSQL's.
 mysql = ["sqlx-driver/mysql"]
+# The driver's TLS by OpenSSL, for the programs that ask for it (ou-tls).
+tls-native-tls = ["sqlx-driver/tls-native-tls"]
 
 [dependencies]
 futures.workspace = true

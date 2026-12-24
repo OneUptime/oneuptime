@@ -8,11 +8,15 @@ license.workspace = true
 workspace = true
 
 [features]
+# OpenSSL for its connections (ou-tls), and for the driver's own, as the server and the probe ask.
+# The agents, which read a cluster's own databases through it, stay on rustls.
+openssl = ["dep:ou-tls", "sqlx/tls-native-tls"]
 # A PostgreSQL server with types as deep as a test says (`ou_postgres_relay::testing`), for the
 # crates that read a customer's.
 testing = []
 
 [dependencies]
+ou-tls = { workspace = true, optional = true }
 rustls.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
@@ -23,4 +27,5 @@ webpki-roots.workspace = true
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-postgres-relay = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+ou-tls = { workspace = true, features = ["testing"] }
 rcgen.workspace = true
