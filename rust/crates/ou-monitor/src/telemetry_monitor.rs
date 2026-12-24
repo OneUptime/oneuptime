@@ -915,6 +915,34 @@ mod incoming_email_and_lookback_tests {
     }
 
     #[test]
+    fn the_end_of_a_window_is_read_again_when_it_outlasts_the_interval_by_a_minute() {
+        let after = DateTime::from_timestamp_nanos(1_781_524_800_000_000_000);
+        let (every_5_minutes, hourly) = (Some("*/5 * * * *"), Some("0 * * * *"));
+        for (window, interval, is_read_again) in [
+            (60, None, false),
+            (90, None, false),
+            (120, None, true),
+            (300, every_5_minutes, false),
+            (360, every_5_minutes, true),
+            (3600, hourly, false),
+            (7200, hourly, true),
+        ] {
+            let monitor = CheckedMonitor {
+                id: Uuid::new_v4(),
+                project_id: Uuid::new_v4(),
+                mtype: monitor_type::LOGS.to_string(),
+                interval: interval.map(str::to_string),
+                steps: Value::Null,
+            };
+            let step = json!({ "logMonitor": { "lastXSecondsOfLogs": window } });
+            let step = step.as_object().cloned().unwrap_or_default();
+            let due_at = telemetry_next_run_at(&monitor.id.to_string(), interval, after);
+            let found = monitor.is_read_again(&step, due_at);
+            assert_eq!(found, is_read_again, "{window} {interval:?}");
+        }
+    }
+
+    #[test]
     fn telemetry_helper_branches_cover_timestamps() {
         assert!(parse_optional_timestamp(Some(&json!("2026-06-15T12:00:00Z"))).is_some());
         assert!(parse_optional_timestamp(Some(&json!(1_700_000_000_000_i64))).is_some());

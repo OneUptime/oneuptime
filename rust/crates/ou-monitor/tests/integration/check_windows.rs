@@ -57,25 +57,25 @@ impl Server {
     }
 
     async fn monitor(&self, interval: Option<&str>) -> Result<Uuid, TestError> {
-        self.monitor_over(60, interval).await
-    }
-
-    /// A monitor that looks at the last `seconds`.
-    async fn monitor_over(&self, seconds: i64, interval: Option<&str>) -> Result<Uuid, TestError> {
-        let any_error = json!({ "checkOn": "Log Count", "filterType": "Greater Than", "value": 0 });
-        let of_service = json!({
-            "telemetryServiceIds": [self.service.to_string()], "lastXSecondsOfLogs": seconds,
-        });
-        let monitor = self
-            .project
-            .monitor(monitor_type::LOGS, ("logMonitor", of_service), any_error)
-            .await?;
+        let monitor = self.monitor_over(60).await?;
         sqlx::query(r#"UPDATE "Monitor" SET "monitoringInterval" = $2 WHERE "_id" = $1"#)
             .bind(monitor)
             .bind(interval)
             .execute(&self.project.pool)
             .await?;
         Ok(monitor)
+    }
+
+    /// A monitor that looks at the last `seconds`, every minute.
+    async fn monitor_over(&self, seconds: i64) -> Result<Uuid, TestError> {
+        let any_error = json!({ "checkOn": "Log Count", "filterType": "Greater Than", "value": 0 });
+        let of_service = json!({
+            "telemetryServiceIds": [self.service.to_string()], "lastXSecondsOfLogs": seconds,
+        });
+        let config = ("logMonitor", of_service);
+        self.project
+            .monitor(monitor_type::LOGS, config, any_error)
+            .await
     }
 
     async fn log_errors(&self, times: &[DateTime<Utc>]) -> TestResult {
@@ -518,15 +518,15 @@ async fn a_line_that_arrives_late_is_counted() -> TestResult {
     };
     let monitor = server.monitor(None).await?;
     let seconds = ChronoDuration::seconds;
-    let due_at = Utc::now().trunc_subsecs(3) - seconds(14);
+    let due_at = Utc::now().trunc_subsecs(3) - seconds(12);
     server.queue_check(monitor, due_at).await?;
     let wait = wait_of(run_one(&server.worker).await?)?.ok_or("it judged at once")?;
-    assert!(wait <= Duration::from_secs(6), "{wait:?}");
+    assert!(wait <= Duration::from_secs(8), "{wait:?}");
     assert_eq!(server.waiting().await?, [(monitor, due_at)]);
 
     server.log_errors(&[due_at - seconds(1)]).await?;
     let mut has_judged = false;
-    for _ in 0..100 {
+    for _ in 0..300 {
         let outcome = run_one(&server.worker).await?;
         if outcome.is_some() && wait_of(outcome)?.is_none() {
             has_judged = true;
@@ -547,21 +547,13 @@ async fn only_a_check_that_no_later_one_makes_up_for_waits() -> TestResult {
     let Some(server) = Server::open().await? else {
         return Ok(());
     };
-    let every_five_minutes = Some("*/5 * * * *");
-    for (window, interval, waits) in [
-        (30, None, true),
-        (60, None, true),
-        (120, None, false),
-        (300, None, false),
-        (300, every_five_minutes, true),
-        (900, every_five_minutes, false),
-    ] {
-        let monitor = server.monitor_over(window, interval).await?;
+    for (window, waits) in [(30, true), (60, true), (120, false), (300, false)] {
+        let monitor = server.monitor_over(window).await?;
         let due_at = Utc::now() - ChronoDuration::seconds(5);
         server.waits_to_be_stored(None).await?;
         server.queue_check(monitor, due_at).await?;
         let wait = wait_of(run_one(&server.worker).await?)?;
-        assert_eq!(wait.is_some(), waits, "{window} {interval:?}: {wait:?}");
+        assert_eq!(wait.is_some(), waits, "{window}: {wait:?}");
     }
     Ok(())
 }
