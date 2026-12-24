@@ -683,7 +683,7 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ceph_view["link"]["state"], "linked");
+    assert_eq!(ceph_view["link"]["state"], "confirmed");
     assert_eq!(ceph_view["link"]["clusterId"], ceph_id.to_string());
 
     // OpenStack status-page-plan returns `{ plan, planKey }` (fixes answer.plan crash!).
