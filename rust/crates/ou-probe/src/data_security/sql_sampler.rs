@@ -630,11 +630,11 @@ pub(super) async fn mysql_ro_query(
     let fut = async {
         conn.execute(sqlx::raw_sql("START TRANSACTION READ ONLY"))
             .await?;
-        let res = if params.is_empty() {
-            sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
-                .fetch_all(&mut *conn)
-                .await
-        } else {
+        let res = async {
+            if params.is_empty() {
+                let statement = one_mysql_statement(conn, sql).await?;
+                return statement.fetch_all(&mut *conn).await;
+            }
             let mut query = sqlx::query(AssertSqlSafe(sql.to_string())).persistent(false);
             for param in params {
                 query = match param {
@@ -643,7 +643,8 @@ pub(super) async fn mysql_ro_query(
                 };
             }
             query.fetch_all(&mut *conn).await
-        };
+        }
+        .await;
         let _ = conn.execute(sqlx::raw_sql("ROLLBACK")).await;
         res
     };
