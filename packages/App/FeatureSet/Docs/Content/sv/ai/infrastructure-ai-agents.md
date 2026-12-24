@@ -466,6 +466,8 @@ Units namnges med sitt fullständiga namn: `systemctl restart nginx` startar om 
 
 ### Åtgärder på molnkonton
 
+**Miljö** i ett kontos **Inställningar** avgör inte hur åtgärder körs: den håller bara tillbaka [scheman utanför arbetstid](/docs/telemetry/cloud-costs#scheman-utanför-arbetstid) och [AI-regler för besparingar](/docs/telemetry/cloud-costs#ai-regler-för-besparingar). Ett konto som är markerat som **Produktion** får sina åtgärder så som dess sida **AI-agent** säger. Om en person ska godkänna var och en väljer du **Be om godkännande** där.
+
 En ändring namnger en resurs med dess id, som en läsning gör, och körs bara på en resurs som kontots inventarium listar, så OneUptime AI ändrar aldrig något som OneUptime inte vet finns där. Innan agenten gör en ändring läser den värdet som ändringen ersätter, till exempel antalet före en skalning eller versionen före en återställning, och OneUptime skriver ändringens ångring utifrån det värdet, så att en åtgärd som inte hjälpte återställs exakt. En resurs vars taggar säger att kod deklarerar den (en CloudFormation-stack, Terraform, Pulumi och liknande) får bara sin åtgärd föreslagen för godkännande, i alla lägen, eftersom nästa apply skulle sätta tillbaka det gamla värdet; planen namnger koden som äger den. En ändrings nivå beror på vilken sorts resurs den ändrar:
 
 | Ändring | AWS | Azure | Google Cloud |

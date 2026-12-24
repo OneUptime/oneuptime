@@ -466,6 +466,8 @@ Units werden mit ihrem vollen Namen benannt: `systemctl restart nginx` startet `
 
 ### Korrekturen auf Cloud-Konten
 
+Die **Umgebung** in den **Einstellungen** eines Kontos entscheidet nicht darüber, wie Korrekturen laufen: Sie hält nur [Abschaltzeitpläne](/docs/telemetry/cloud-costs#abschaltzeitpläne) und [KI-Regeln für Einsparungen](/docs/telemetry/cloud-costs#ki-regeln-für-einsparungen) zurück. Ein Konto, das als **Produktion** markiert ist, bekommt seine Korrekturen so, wie es seine Seite **KI-Agent** sagt. Soll eine Person jede davon genehmigen, wählen Sie dort **Genehmigung anfordern**.
+
 Eine Änderung nennt eine Ressource über ihre ID, wie ein Lesevorgang, und läuft nur auf einer Ressource, die das Inventar des Kontos auflistet, sodass OneUptime AI nie etwas ändert, von dem OneUptime nicht weiß, dass es da ist. Bevor er eine Änderung vornimmt, liest der Agent den Wert, den die Änderung ersetzt, etwa die Anzahl vor einer Skalierung oder die Version vor einem Rollback, und OneUptime schreibt aus diesem Wert das Rückgängigmachen der Änderung, sodass eine Korrektur, die nicht geholfen hat, exakt zurückgesetzt wird. Eine Ressource, deren Tags sagen, dass Code sie deklariert (ein CloudFormation-Stack, Terraform, Pulumi und Ähnliches), bekommt ihre Korrektur in jedem Modus immer nur zur Genehmigung vorgeschlagen, weil das nächste Anwenden des Codes den alten Wert zurückbringen würde; der Plan nennt den Code, dem sie gehört. Die Stufe einer Änderung hängt von der Art der Ressource ab, die sie ändert:
 
 | Änderung | AWS | Azure | Google Cloud |

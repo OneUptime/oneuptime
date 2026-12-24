@@ -116,7 +116,7 @@ const CloudAccountSettings: FunctionComponent<
         cardProps={{
           title: "Environment",
           description:
-            "Schedules and AI rules change only resources known not to be production. Production wins: if the account or a tag says it, it is.",
+            "Off-hours schedules and AI rules for savings change only resources known not to be production. Production wins: if the account or a tag says it, it is. Fixes of incidents and alerts follow the AI agent page.",
         }}
         isEditable={true}
         editButtonText="Edit"

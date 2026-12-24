@@ -466,6 +466,8 @@ Units worden met hun volledige naam benoemd: `systemctl restart nginx` herstart 
 
 ### Fixes op cloudaccounts
 
+De **Omgeving** in de **Instellingen** van een account bepaalt niet hoe fixes worden uitgevoerd: die houdt alleen [buiten-kantoortijdschema's](/docs/telemetry/cloud-costs#buiten-kantoortijdschemas) en [AI-regels voor besparingen](/docs/telemetry/cloud-costs#ai-regels-voor-besparingen) tegen. Een account dat als **Productie** is gemarkeerd, krijgt zijn fixes zoals zijn pagina **AI-agent** zegt. Wilt u dat iemand elke fix goedkeurt, kies daar dan **Om goedkeuring vragen**.
+
 Een wijziging noemt één resource bij zijn id, zoals een leesbewerking dat doet, en draait alleen op een resource die de inventaris van het account vermeldt, zodat OneUptime AI nooit iets wijzigt waarvan OneUptime niet weet dat het er is. Voordat de agent een wijziging doorvoert, leest hij de waarde die de wijziging vervangt, zoals het aantal vóór een schaling of de versie vóór een rollback, en OneUptime schrijft het ongedaan maken van de wijziging op basis van die waarde, zodat een fix die niet hielp precies wordt teruggezet. Een resource waarvan de tags zeggen dat code hem declareert (een CloudFormation-stack, Terraform, Pulumi en dergelijke), krijgt zijn fix in elke modus alleen ter goedkeuring voorgesteld, omdat de volgende apply de oude waarde zou terugzetten; het plan noemt de code die hem beheert. Het niveau van een wijziging hangt af van het soort resource dat ze wijzigt:
 
 | Wijziging | AWS | Azure | Google Cloud |

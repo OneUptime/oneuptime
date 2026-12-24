@@ -466,6 +466,8 @@ Units navngis med fullt navn: `systemctl restart nginx` starter `nginx.service` 
 
 ### Rettelser på skykontoer
 
+**Miljø** i en kontos **Innstillinger** avgjør ikke hvordan rettelser kjører: det holder bare tilbake [tidsplaner utenfor arbeidstid](/docs/telemetry/cloud-costs#tidsplaner-utenfor-arbeidstid) og [AI-regler for besparelser](/docs/telemetry/cloud-costs#ai-regler-for-besparelser). En konto som er merket som **Produksjon**, får rettelsene sine slik siden **AI-agent** sier. Skal en person godkjenne hver av dem, velger du **Be om godkjenning** der.
+
 En endring navngir én ressurs med ID-en, slik en lesing gjør, og kjører bare på en ressurs som kontoens inventar lister, så OneUptime AI endrer aldri noe OneUptime ikke vet at finnes. Før agenten gjør en endring, leser den verdien endringen erstatter, for eksempel antallet før en skalering eller versjonen før en tilbakerulling, og OneUptime skriver angringen av endringen ut fra den verdien, så en rettelse som ikke hjalp, settes nøyaktig tilbake. En ressurs der taggene sier at kode erklærer den (en CloudFormation-stakk, Terraform, Pulumi og lignende), får bare rettelsen sin foreslått for godkjenning, i alle moduser, fordi neste apply ville sette den gamle verdien tilbake; planen navngir koden som eier den. Nivået til en endring avhenger av hvilken type ressurs den endrer:
 
 | Endring | AWS | Azure | Google Cloud |
