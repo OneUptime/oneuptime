@@ -29,6 +29,7 @@ use serde_json::Map;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::audience_scope::{left_out_of, names_cloud_accounts, CLOUD_ACCOUNT};
 use crate::caller::caller_of;
 use crate::scope::{
     authorize_and_scope_query, check_table_level_permissions, denied_columns_for_table,
@@ -708,15 +709,20 @@ impl ReadScopes {
             )
             .await?;
         let mut blocked_ids: BTreeSet<String> = read.blocked_ids.iter().cloned().collect();
+        let mut accounts = self
+            .blocked_accounts(&project, &held, table, OperationKind::Read)
+            .await?;
         if op.is_write() {
             let write = self
                 .scope_in(&project, user.as_deref(), &held, table, owned, op)
                 .await?;
             blocked_ids.extend(write.blocked_ids);
+            accounts.extend(self.blocked_accounts(&project, &held, table, op).await?);
             caller.writable_resource_ids = write.readable_ids;
         }
         caller.readable_resource_ids = read.readable_ids;
         caller.blocked_resource_ids = blocked_ids.into_iter().collect();
+        caller.blocked_cloud_account_ids = accounts.into_iter().collect();
         Ok(caller)
     }
 
@@ -737,7 +743,7 @@ impl ReadScopes {
             return Ok(caller);
         };
         let project = audience.project_id.to_string();
-        let mut left_out = audience.telemetry_blocked_ids();
+        let mut left_out = left_out_of(owned, audience);
         if owned.llm_privacy {
             left_out.extend(self.restricted_ai_services(&project).await?);
         }
@@ -798,6 +804,9 @@ impl ReadScopes {
             } else {
                 TelemetryReadScope::unrestricted()
             };
+            let accounts = self
+                .blocked_accounts(project, &held, table, OperationKind::Read)
+                .await?;
 
             blocked_ids.extend(scope.blocked_ids.iter().cloned());
             match &scope.readable_ids {
@@ -812,6 +821,7 @@ impl ReadScopes {
                 ProjectReadScope {
                     readable_resource_ids: scope.readable_ids,
                     blocked_resource_ids: scope.blocked_ids,
+                    blocked_cloud_account_ids: accounts.into_iter().collect(),
                     denied_columns: denied,
                 },
             );
@@ -834,6 +844,24 @@ impl ReadScopes {
         };
         caller.blocked_resource_ids = blocked_ids.into_iter().collect();
         Ok(caller)
+    }
+
+    /// The cloud accounts of `project` that a block with labels on `table` takes away, the deleted
+    /// ones among them. None for a table whose rows do not name their account in an attribute.
+    async fn blocked_accounts(
+        &self,
+        project: &str,
+        held: &HeldPermissions,
+        table: &ChTableDescriptor,
+        op: OperationKind,
+    ) -> Result<BTreeSet<String>, AnalyticsApiError> {
+        if !names_cloud_accounts(table) {
+            return Ok(BTreeSet::new());
+        }
+        let labels = ReadGrants::of(held, table, op).blocked_label_ids;
+        ResourceKinds::only(CLOUD_ACCOUNT)
+            .blocked(self.store.as_ref(), project, &labels)
+            .await
     }
 
     /// What `held`'s rows in `project` may reach of `table` for `op`

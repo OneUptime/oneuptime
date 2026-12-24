@@ -23,7 +23,7 @@ use ou_db_pg::deleted_resource_limits::has_telemetry;
 use ou_db_pg::{HeldPermissions, OwnerTableEntry, PermissionScope, ReadAudience, UserPermission};
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use parking_lot::Mutex;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -691,6 +691,101 @@ async fn what_a_run_reads_for_others_leaves_out_what_is_set_apart_from_one_of_th
     };
     let (scope, _) = asked(person, table("LogItemV3")?, read).await?;
     assert!(scope.is_project_wide());
+    Ok(())
+}
+
+/// What a query of the changes holds where `accounts` are left out: the changes that name none of
+/// them, and those made to a resource that OneUptime lists.
+fn changes_outside(accounts: &[&str]) -> Value {
+    json!([
+        { "attributes": { "oneuptime.cloud_account.id": { "_type": "IncludesNone", "value": accounts } } },
+        { "attributes": { "oneuptime.resource.id": { "_type": "NotNull" } } },
+    ])
+}
+
+/// A change made in the cloud names its account in an attribute and no resource as its own, so an
+/// account that a label sets apart is left out by that attribute, for the people the label keeps
+/// it from and for a run whose report they read (#18873).
+#[tokio::test]
+async fn changes_in_a_cloud_account_set_apart_are_left_out() -> TestResult {
+    const ACCOUNT: &str = "cccccccc-0000-0000-0000-000000000002";
+    let (changes, logs, read) = (
+        table("ChangeEventV1")?,
+        table("LogItemV3")?,
+        OperationKind::Read,
+    );
+    let store = Arc::new(NamingStore::default());
+    let scopes = ReadScopes::new(Arc::clone(&store) as Arc<dyn ResourceScopeStore>);
+    let asked = |caller: CallerContext, table: &'static ChTableDescriptor, op: OperationKind| {
+        let scopes = &scopes;
+        async move {
+            let caller = scopes.scope_to_table(caller, table, op).await?;
+            let mut query = Map::new();
+            authorize_and_scope_query(&caller, table, op, &mut query, &[])?;
+            Ok::<_, AnalyticsApiError>(query)
+        }
+    };
+
+    // Whoever holds no block reads them all, and nothing is looked up for it.
+    let everything = asked(member(vec![allow("Viewer")]), changes, read).await?;
+    assert!(!everything.contains_key(QUERY_OR_GROUPS_KEY));
+    assert!(store.lookups().is_empty());
+
+    // A block takes the accounts away that carry its labels.
+    let blocked = || vec![allow("Viewer"), block("Viewer", &[L2])];
+    let of_label = |project: &str| format!("cloudaccount|labels={L2}|{project}");
+    let query = asked(member(blocked()), changes, read).await?;
+    assert_eq!(query[QUERY_OR_GROUPS_KEY], changes_outside(&[&of_label(P)]));
+
+    // Each project of a read across several by its own labels.
+    let across = member_across(vec![(P, blocked()), (P2, vec![allow("Viewer")])]);
+    let query = asked(across, changes, read).await?;
+    let narrowed = branch_of(&query, P)?;
+    assert_eq!(
+        narrowed[QUERY_OR_GROUPS_KEY],
+        changes_outside(&[&of_label(P)])
+    );
+    let whole = branch_of(&query, P2)?;
+    assert!(whole.get(QUERY_OR_GROUPS_KEY).is_none(), "{whole}");
+    let sql = StatementGenerator::new(changes, "oneuptime")
+        .to_exists_statement(&query)?
+        .statement
+        .sql;
+    assert!(sql.contains(" NOT IN "), "{sql}");
+
+    // A run that others read about: also when no other resource is set apart. A blank id would
+    // stand for the changes that name no account.
+    let run = |telemetry: &[&str]| {
+        let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect();
+        let audience = ReadAudience {
+            telemetry_blocked_ids: ids(telemetry),
+            cloud_account_blocked_ids: ids(&[&ACCOUNT.to_uppercase(), " "]),
+            ..ReadAudience::of_project(Uuid::parse_str(P)?)
+        };
+        Ok::<_, uuid::Error>(CallerContext {
+            interaction_props: Some(audience.read_props()),
+            ..CallerContext::root(P)
+        })
+    };
+    let query = asked(run(&[])?, changes, read).await?;
+    assert_eq!(query[QUERY_OR_GROUPS_KEY], changes_outside(&[ACCOUNT]));
+    assert!(!query.contains_key("primaryEntityId"));
+    let query = asked(run(&[SET_APART])?, changes, read).await?;
+    assert_eq!(query[QUERY_OR_GROUPS_KEY], changes_outside(&[ACCOUNT]));
+    assert_eq!(query["primaryEntityId"]["value"], json!([SET_APART]));
+
+    // Nothing else names an account so, and what the run writes is not held to its readers.
+    let query = asked(run(&[SET_APART])?, logs, read).await?;
+    assert!(!query.contains_key(QUERY_OR_GROUPS_KEY));
+    let query = asked(run(&[])?, changes, OperationKind::Create).await?;
+    assert!(!query.contains_key(QUERY_OR_GROUPS_KEY));
+
+    // What an account cost is the account's own.
+    let query = asked(run(&[])?, table("CloudCostV1")?, read).await?;
+    assert!(
+        Value::Object(query).to_string().contains(ACCOUNT),
+        "the costs of the account were asked for"
+    );
     Ok(())
 }
 

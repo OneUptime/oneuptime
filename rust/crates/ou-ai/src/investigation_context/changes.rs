@@ -50,9 +50,10 @@ const MAX_CLOUD_CHANGES_READ: u32 = 200;
 const MAX_LINKED_CLOUD_CHANGES_READ: u32 = 50;
 const MAX_LINKED_CLOUDS: usize = 10;
 const CLOUD_RESOURCE: &str = "CloudResource";
-/// The attributes that say a change is a cloud account's, and which Kubernetes cluster or other
-/// resource it was made to.
+/// The attributes that say a change is a cloud account's, which account, and which Kubernetes
+/// cluster or other resource it was made to.
 const CLOUD_PROVIDER: &str = "cloud.provider";
+const CLOUD_ACCOUNT_ID: &str = "oneuptime.cloud_account.id";
 const KUBERNETES_CLUSTER_ID: &str = "oneuptime.kubernetes.cluster.id";
 const RESOURCE_ID: &str = "oneuptime.resource.id";
 /// The source of the changes that an OpenStack cloud's own notifications tell of.
@@ -283,6 +284,7 @@ async fn read_changes(
         ),
     ];
     conditions.extend(of_readable_resources(&readable, subject));
+    conditions.extend(outside_accounts(&reads.audience.cloud_account_blocked_ids));
     let conditions = conditions.join(" AND ");
     let read = scopes.iter().map(|(scope, limit)| {
         let sql = format!(
@@ -344,6 +346,24 @@ fn of_readable_resources(readable: &TelemetryScope, subject: &Subject) -> Vec<St
         of_record.join(" OR ")
     ));
     conditions
+}
+
+/// The condition that leaves out the changes made in `accounts`, the cloud accounts set apart from
+/// one of the record's readers. One made to a resource that OneUptime lists is told, as each of
+/// them may see the resource.
+fn outside_accounts(accounts: &[String]) -> Option<String> {
+    let accounts: Vec<String> = accounts
+        .iter()
+        .map(|id| id.trim().to_lowercase())
+        .filter(|id| !id.is_empty())
+        .map(|id| quote_clickhouse_string(&id))
+        .collect();
+    (!accounts.is_empty()).then(|| {
+        format!(
+            "(lower(attributes['{CLOUD_ACCOUNT_ID}']) NOT IN ({}) OR attributes['{RESOURCE_ID}'] != '')",
+            accounts.join(", ")
+        )
+    })
 }
 
 /// How one event stands to the record (`classifyChangeRelation`).

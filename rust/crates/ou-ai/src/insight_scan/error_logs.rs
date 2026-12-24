@@ -3,11 +3,16 @@
 //!
 //! Two reads, as Node's: the project's Error/Fatal lines in 5-minute buckets over the last
 //! 25 hours, split into the last hour and the 24 before it; only when that is a spike, the
-//! services with the most of the last hour's lines.
+//! services with the most of the last hour's lines. Each service's insight then counts and names
+//! what everybody who reads it may read: a third read has the lines of the resources that are set
+//! apart from somebody ([`SetApart`]), and without them, its own excepted, it still has to be a
+//! spike.
+
+use std::collections::HashMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_ch::{ChParamType, QuerySettings, Statement};
+use ou_db_ch::{ChParamType, ParamOptions, QuerySettings, Statement};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_telemetry::LOG_SEVERITY_INFERRED_ATTRIBUTE;
 use serde::Deserialize;
@@ -16,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     clickhouse_time, service_name_of, to_fixed, DetectorContext, InsightCandidate, InsightDetector,
-    ERROR_LOG_SPIKE, SEVERITY_HIGH, SEVERITY_MEDIUM,
+    SetApart, ERROR_LOG_SPIKE, SEVERITY_HIGH, SEVERITY_MEDIUM,
 };
 
 /// The spike window.
@@ -86,12 +91,22 @@ pub fn error_log_spike_fingerprint(service_id: Option<&str>) -> String {
     format!("error-log-spike:{}", service_id.unwrap_or("project"))
 }
 
+/// The Error/Fatal lines of the spike window, and of the baseline before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+pub struct ErrorLogCounts {
+    /// The last hour's.
+    #[serde(deserialize_with = "ou_db_ch::de_u64_from_str_or_num")]
+    pub recent: u64,
+    /// The 24 hours' before it.
+    #[serde(deserialize_with = "ou_db_ch::de_u64_from_str_or_num")]
+    pub prior: u64,
+}
+
 #[derive(Debug, Deserialize)]
-struct SplitCountsRow {
-    #[serde(deserialize_with = "ou_db_ch::de_u64_from_str_or_num")]
-    recent: u64,
-    #[serde(deserialize_with = "ou_db_ch::de_u64_from_str_or_num")]
-    prior: u64,
+struct EntityCountsRow {
+    val: String,
+    #[serde(flatten)]
+    counts: ErrorLogCounts,
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,21 +130,18 @@ fn push_error_severities(statement: &mut Statement) {
     ));
 }
 
-/// The project's Error/Fatal lines from `start` to `now`, by minute as Node's histogram
-/// reads them, split on whether their 5-minute bucket starts before `recent_start` (a bucket
-/// straddling it counts as prior, as Node's `splitHistogram` counts it).
-async fn read_split_counts(
+/// The counts of the project's Error/Fatal lines from `start` to `now`, by minute as Node's
+/// histogram reads them, split on whether their 5-minute bucket starts before `recent_start` (a
+/// bucket straddling it counts as prior, as Node's `splitHistogram` counts it).
+fn push_split_counts(
+    statement: &mut Statement,
     ctx: &DetectorContext<'_>,
     start: DateTime<Utc>,
     recent_start: DateTime<Utc>,
-) -> Result<(u64, u64), String> {
-    let Some(clickhouse) = ctx.clickhouse else {
-        return Err("no telemetry database to read logs from".to_string());
-    };
+) {
     let recent_start = clickhouse_time(recent_start);
-    let mut statement = Statement::new();
     statement
-        .push_sql("SELECT countIf(toStartOfInterval(time, INTERVAL ")
+        .push_sql("countIf(toStartOfInterval(time, INTERVAL ")
         .push_sql(&ERROR_LOG_SPIKE_HISTOGRAM_BUCKET_MINUTES.to_string())
         .push_sql(" MINUTE) >= ")
         .push_param(ChParamType::DateTime64, recent_start.clone())
@@ -143,15 +155,55 @@ async fn read_split_counts(
         .push_param(ChParamType::DateTime64, clickhouse_time(start))
         .push_sql(", INTERVAL 1 MINUTE) AND toStartOfInterval(time, INTERVAL 1 MINUTE) < ")
         .push_param(ChParamType::DateTime64, clickhouse_time(ctx.now));
-    push_error_severities(&mut statement);
-    let rows: Vec<SplitCountsRow> = clickhouse
+    push_error_severities(statement);
+}
+
+/// The project's lines in the two windows.
+async fn read_split_counts(
+    ctx: &DetectorContext<'_>,
+    start: DateTime<Utc>,
+    recent_start: DateTime<Utc>,
+) -> Result<ErrorLogCounts, String> {
+    let Some(clickhouse) = ctx.clickhouse else {
+        return Err("no telemetry database to read logs from".to_string());
+    };
+    let mut statement = Statement::new();
+    statement.push_sql("SELECT ");
+    push_split_counts(&mut statement, ctx, start, recent_start);
+    let rows: Vec<ErrorLogCounts> = clickhouse
         .query_statement_rows(&statement, &QuerySettings::default())
         .await
         .map_err(|error| error.to_string())?;
-    Ok(rows
-        .first()
-        .map(|row| (row.recent, row.prior))
-        .unwrap_or((0, 0)))
+    Ok(rows.first().copied().unwrap_or_default())
+}
+
+/// The lines in the two windows of each entity that is set apart from somebody, and of the lines
+/// that name none: nothing when none is.
+async fn read_counts_set_apart(
+    ctx: &DetectorContext<'_>,
+    start: DateTime<Utc>,
+    recent_start: DateTime<Utc>,
+) -> Result<HashMap<String, ErrorLogCounts>, String> {
+    if ctx.set_apart.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let Some(clickhouse) = ctx.clickhouse else {
+        return Err("no telemetry database to read logs from".to_string());
+    };
+    let mut entities = ctx.set_apart.ids();
+    entities.push(String::new());
+    let mut statement = Statement::new();
+    statement.push_sql("SELECT toString(primaryEntityId) AS val, ");
+    push_split_counts(&mut statement, ctx, start, recent_start);
+    statement
+        .push_sql(" AND primaryEntityId IN ")
+        .push_text_array_param(&entities, ParamOptions::plain())
+        .push_sql(" GROUP BY val");
+    let rows: Vec<EntityCountsRow> = clickhouse
+        .query_statement_rows(&statement, &QuerySettings::default())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(rows.into_iter().map(|row| (row.val, row.counts)).collect())
 }
 
 /// The entities with the most Error/Fatal lines from `start` to `now` (Node's
@@ -207,7 +259,7 @@ pub struct ErrorLogSpikeService {
 pub fn build_error_log_spike_detail(
     decision: &ErrorLogSpikeDecision,
     prior_count: u64,
-    services: &[ErrorLogSpikeService],
+    services: &[&ErrorLogSpikeService],
 ) -> String {
     let mut lines = vec![
         "**Error-log spike detected**".to_string(),
@@ -242,62 +294,83 @@ pub fn build_error_log_spike_detail(
     lines.join("\n")
 }
 
-/// The candidates of one spike: one a service that had its lines, or one for the project
-/// when none could be named (Node's `ErrorLogSpikeDetector.detect`).
-pub fn error_log_spike_candidates(
+/// The insight of a spike in `about`, or in the project as a whole, naming `services`.
+fn error_log_spike_candidate(
+    about: Option<&ErrorLogSpikeService>,
     decision: &ErrorLogSpikeDecision,
     prior_count: u64,
-    services: &[ErrorLogSpikeService],
-) -> Vec<InsightCandidate> {
-    let detail_markdown = build_error_log_spike_detail(decision, prior_count, services);
-    let evidence = json!({
-        "logSpike": {
-            "recentErrorCount": decision.recent_count,
-            "baselineHourlyAverage": decision.baseline_hourly_average,
-            "spikeMultiplier": decision.multiplier,
-            "windowMinutes": ERROR_LOG_SPIKE_RECENT_WINDOW_MINUTES,
-            "topServices": services
-                .iter()
-                .map(|service| json!({ "serviceName": service.service_name, "count": service.count }))
-                .collect::<Vec<_>>(),
-        }
-    });
-    let multiplier = to_fixed(decision.multiplier, 1);
-
-    if services.is_empty() {
-        return vec![InsightCandidate {
-            insight_type: ERROR_LOG_SPIKE,
-            fingerprint: error_log_spike_fingerprint(None),
-            title: format!("Error-log spike: {multiplier}x normal volume across the project"),
-            detail_markdown,
-            severity: decision.severity,
-            evidence,
-            service_name: None,
-            telemetry_service_id: None,
-            telemetry_exception_id: None,
-            trace_id: None,
-            metric_name: None,
-        }];
+    services: &[&ErrorLogSpikeService],
+) -> InsightCandidate {
+    let place = about.map_or_else(
+        || "across the project".to_string(),
+        |service| format!("in {}", service.service_name),
+    );
+    InsightCandidate {
+        insight_type: ERROR_LOG_SPIKE,
+        fingerprint: error_log_spike_fingerprint(about.map(|service| service.entity_id.as_str())),
+        title: format!(
+            "Error-log spike: {}x normal volume {place}",
+            to_fixed(decision.multiplier, 1)
+        ),
+        detail_markdown: build_error_log_spike_detail(decision, prior_count, services),
+        severity: decision.severity,
+        evidence: json!({
+            "logSpike": {
+                "recentErrorCount": decision.recent_count,
+                "baselineHourlyAverage": decision.baseline_hourly_average,
+                "spikeMultiplier": decision.multiplier,
+                "windowMinutes": ERROR_LOG_SPIKE_RECENT_WINDOW_MINUTES,
+                "topServices": services
+                    .iter()
+                    .map(|service| json!({ "serviceName": service.service_name, "count": service.count }))
+                    .collect::<Vec<_>>(),
+            }
+        }),
+        service_name: about.map(|service| service.service_name.clone()),
+        telemetry_service_id: about.and_then(|service| service.service_id),
+        telemetry_exception_id: None,
+        trace_id: None,
+        metric_name: None,
     }
+}
 
+/// The candidates of one spike of `total` lines: one a service that had its lines, or one for the
+/// project when none could be named (Node's `ErrorLogSpikeDetector.detect`). Each counts the lines
+/// of the whole project but those `counts_set_apart` has of the entities set apart, its own
+/// excepted, and is filed when that is a spike too.
+pub fn error_log_spike_candidates(
+    total: ErrorLogCounts,
+    counts_set_apart: &HashMap<String, ErrorLogCounts>,
+    services: &[ErrorLogSpikeService],
+    set_apart: &SetApart,
+    sensitivity_multiplier: f64,
+) -> Vec<InsightCandidate> {
+    let candidate = |about: Option<&ErrorLogSpikeService>| {
+        let own = about.map(|service| service.entity_id.as_str());
+        let told = counts_set_apart
+            .iter()
+            .filter(|(entity, _)| Some(entity.as_str()) != own)
+            .fold(total, |told, (_, counts)| ErrorLogCounts {
+                recent: told.recent.saturating_sub(counts.recent),
+                prior: told.prior.saturating_sub(counts.prior),
+            });
+        let decision = evaluate_error_log_spike(told.recent, told.prior, sensitivity_multiplier);
+        let named: Vec<&ErrorLogSpikeService> = services
+            .iter()
+            .filter(|service| {
+                Some(service.entity_id.as_str()) == own || !set_apart.has(&service.entity_id)
+            })
+            .collect();
+        decision
+            .is_spike
+            .then(|| error_log_spike_candidate(about, &decision, told.prior, &named))
+    };
+    if services.is_empty() {
+        return candidate(None).into_iter().collect();
+    }
     services
         .iter()
-        .map(|service| InsightCandidate {
-            insight_type: ERROR_LOG_SPIKE,
-            fingerprint: error_log_spike_fingerprint(Some(&service.entity_id)),
-            title: format!(
-                "Error-log spike: {multiplier}x normal volume in {}",
-                service.service_name
-            ),
-            detail_markdown: detail_markdown.clone(),
-            severity: decision.severity,
-            evidence: evidence.clone(),
-            service_name: Some(service.service_name.clone()),
-            telemetry_service_id: service.service_id,
-            telemetry_exception_id: None,
-            trace_id: None,
-            metric_name: None,
-        })
+        .filter_map(|service| candidate(Some(service)))
         .collect()
 }
 
@@ -316,11 +389,12 @@ impl InsightDetector for ErrorLogSpikeDetector {
         let baseline_start =
             recent_start - ChronoDuration::hours(ERROR_LOG_SPIKE_BASELINE_WINDOW_HOURS);
 
-        let (recent, prior) = read_split_counts(ctx, baseline_start, recent_start).await?;
-        let decision = evaluate_error_log_spike(recent, prior, ctx.sensitivity_multiplier);
-        if !decision.is_spike {
+        let total = read_split_counts(ctx, baseline_start, recent_start).await?;
+        let sensitivity = ctx.sensitivity_multiplier;
+        if !evaluate_error_log_spike(total.recent, total.prior, sensitivity).is_spike {
             return Ok(Vec::new());
         }
+        let counts_set_apart = read_counts_set_apart(ctx, baseline_start, recent_start).await?;
 
         let mut services = Vec::new();
         for (entity_id, count) in read_top_entities(ctx, recent_start).await? {
@@ -343,7 +417,13 @@ impl InsightDetector for ErrorLogSpikeDetector {
                 },
             });
         }
-        Ok(error_log_spike_candidates(&decision, prior, &services))
+        Ok(error_log_spike_candidates(
+            total,
+            &counts_set_apart,
+            &services,
+            ctx.set_apart,
+            sensitivity,
+        ))
     }
 }
 
@@ -377,10 +457,18 @@ mod tests {
         assert!(evaluate_error_log_spike(150, 1200, f64::NAN).is_spike);
     }
 
+    /// What is filed where nothing is set apart.
+    fn filed(total: ErrorLogCounts, services: &[ErrorLogSpikeService]) -> Vec<InsightCandidate> {
+        error_log_spike_candidates(total, &HashMap::new(), services, &SetApart::default(), 1.0)
+    }
+
+    fn lines(recent: u64, prior: u64) -> ErrorLogCounts {
+        ErrorLogCounts { recent, prior }
+    }
+
     #[test]
     fn a_spike_files_one_insight_a_service_or_one_for_the_project() {
-        let decision = evaluate_error_log_spike(400, 240, 1.0);
-        let project = error_log_spike_candidates(&decision, 240, &[]);
+        let project = filed(lines(400, 240), &[]);
         assert_eq!(project.len(), 1);
         assert_eq!(project[0].fingerprint, "error-log-spike:project");
         assert_eq!(
@@ -403,7 +491,7 @@ mod tests {
                 count: 100,
             },
         ];
-        let candidates = error_log_spike_candidates(&decision, 240, &services);
+        let candidates = filed(lines(400, 240), &services);
         assert_eq!(candidates.len(), 2);
         assert_eq!(
             candidates[0].fingerprint,
@@ -419,5 +507,75 @@ mod tests {
             candidates[0].evidence["logSpike"]["topServices"][1]["count"],
             100
         );
+    }
+
+    #[test]
+    fn an_insight_counts_and_names_the_services_its_readers_read() {
+        let service = |id: u128, name: &str, count: u64| ErrorLogSpikeService {
+            entity_id: Uuid::from_u128(id).to_string(),
+            service_name: name.to_string(),
+            service_id: Some(Uuid::from_u128(id)),
+            count,
+        };
+        let services = [
+            service(1, "api", 500),
+            service(2, "payroll", 300),
+            service(3, "search", 200),
+        ];
+        // Of the project's 1000 lines, payroll wrote 300 and a service below the first three 40.
+        let set_apart =
+            SetApart::of([Uuid::from_u128(2), Uuid::from_u128(4)].map(|id| id.to_string()));
+        let counts = HashMap::from([
+            (Uuid::from_u128(2).to_string(), lines(300, 24)),
+            (Uuid::from_u128(4).to_string(), lines(40, 216)),
+        ]);
+        let filed =
+            error_log_spike_candidates(lines(1000, 480), &counts, &services, &set_apart, 1.0);
+        let told: Vec<(&str, &serde_json::Value)> = filed
+            .iter()
+            .map(|insight| (insight.title.as_str(), &insight.evidence["logSpike"]))
+            .collect();
+        let (api, payroll) = (told[0].1, told[1].1);
+        assert_eq!(told[0].0, "Error-log spike: 66.0x normal volume in api");
+        assert_eq!(api["recentErrorCount"], 660);
+        assert_eq!(api["baselineHourlyAverage"], 10.0);
+        assert_eq!(
+            api["topServices"],
+            json!([{ "serviceName": "api", "count": 500 }, { "serviceName": "search", "count": 200 }])
+        );
+        assert_eq!(
+            filed[0].detail_markdown,
+            "**Error-log spike detected**\n\n- Error/Fatal logs in the last 60 minutes: 660\n- Baseline: 10.00/hour over the prior 24h (240 total)\n- Spike multiplier: 66.0x\n\nTop contributing services in the spike window:\n- api: 500 error logs\n- search: 200 error logs"
+        );
+        // Whoever reads payroll's insight reads payroll.
+        assert_eq!(payroll["recentErrorCount"], 960);
+        assert_eq!(payroll["topServices"].as_array().map(Vec::len), Some(3));
+        assert_eq!(told[2].1, api);
+        assert_eq!(filed.len(), 3);
+    }
+
+    #[test]
+    fn a_spike_of_a_service_set_apart_is_told_to_its_own_readers() {
+        let service = |id: u128, name: &str, count: u64| ErrorLogSpikeService {
+            entity_id: Uuid::from_u128(id).to_string(),
+            service_name: name.to_string(),
+            service_id: Some(Uuid::from_u128(id)),
+            count,
+        };
+        let services = [service(1, "payroll", 900), service(2, "api", 100)];
+        let set_apart = SetApart::of([Uuid::from_u128(1).to_string()]);
+        // Without payroll's lines the project has its usual 100 an hour.
+        let counts = HashMap::from([(Uuid::from_u128(1).to_string(), lines(900, 0))]);
+        let total = lines(1000, 2400);
+        let filed = error_log_spike_candidates(total, &counts, &services, &set_apart, 1.0);
+        assert_eq!(filed.len(), 1);
+        assert_eq!(filed[0].service_name.as_deref(), Some("payroll"));
+        assert_eq!(filed[0].evidence["logSpike"]["recentErrorCount"], 1000);
+
+        // The insight of the project as a whole counts none of it.
+        assert!(error_log_spike_candidates(total, &counts, &[], &set_apart, 1.0).is_empty());
+        let whole = error_log_spike_candidates(lines(1300, 2400), &counts, &[], &set_apart, 1.0);
+        assert_eq!(whole[0].evidence["logSpike"]["recentErrorCount"], 400);
+        assert_eq!(whole[0].evidence["logSpike"]["topServices"], json!([]));
     }
 }

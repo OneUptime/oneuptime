@@ -4,6 +4,15 @@ use super::*;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+async fn read_blast_radius_by_service_id(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_ids: &[String],
+) -> Result<HashMap<String, ServiceBlastRadius>, sqlx::Error> {
+    let graph = read_service_graph(pool, project_id, service_ids).await?;
+    Ok(graph.blast_radius(&|_| true))
+}
+
 #[tokio::test]
 async fn connected_services_covers_empty_isolated_multi_hop_and_dedupe_graphs() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -106,6 +115,18 @@ async fn connected_services_covers_empty_isolated_multi_hop_and_dedupe_graphs() 
             dependent_service_count: 2,
         })
     );
+
+    // A service that is set apart is not counted; without the last one there is no radius.
+    let graph = read_service_graph(&pool, project_id, b_dup.as_slice()).await?;
+    let without_a = graph.blast_radius(&|id| id != a_key);
+    assert_eq!(
+        without_a.get(&b_key),
+        Some(&ServiceBlastRadius {
+            connected_service_count: 1,
+            dependent_service_count: 1,
+        })
+    );
+    assert!(graph.blast_radius(&|_| false).is_empty());
 
     let a_and_b = vec![svc_a.to_string(), svc_b.to_string()];
     let adj =
