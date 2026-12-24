@@ -1113,9 +1113,10 @@ async fn a_kind_s_affected_resources_come_by_name() -> TestResult {
     Ok(())
 }
 
-/// `GET /who-was-told/incident/:id` joins on-call execution logs, execution timelines,
-/// `UserOnCallLog`, and notification logs into the full `WhoWasToldResult` contract expected by
-/// Dashboard's `WhoWasToldApi.ts` (#14082).
+/// `GET /who-was-told/incident/:id` joins on-call execution logs, execution timelines and
+/// notification logs into the full `WhoWasToldResult` contract expected by Dashboard's
+/// `WhoWasToldApi.ts` (#14082). Over PostgreSQL alone: what the caller may read of the runs is
+/// asked there.
 async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -1123,8 +1124,6 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
     let rule_id = "62000000-0000-4000-8000-000000000001";
     let run_id = "63000000-0000-4000-8000-000000000001";
     let step_id = "64000000-0000-4000-8000-000000000001";
-    let ulog_id = "65000000-0000-4000-8000-000000000001";
-    let utl_id = "66000000-0000-4000-8000-000000000001";
 
     w.oncall
         .upsert_policy(OnCallPolicyRecord {
@@ -1202,39 +1201,13 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
             created_at: t0(),
         })
         .await?;
-    w.oncall
-        .upsert_user_on_call_log(UserOnCallLogRecord {
-            id: ulog_id.to_string(),
-            project_id: PROJ.to_string(),
-            execution_log_id: run_id.to_string(),
-            escalation_rule_id: Some(rule_id.to_string()),
-            user_id: MEMBER.to_string(),
-            record_kind: TriggeredRecordKind::Incident,
-            record_id: INC_1.to_string(),
-            status: UserNotificationExecutionStatus::Executing,
-            merged_into_user_on_call_log_id: None,
-            status_message: Some("Sending notifications".to_string()),
-            seen_at: None,
-            acknowledged_at: None,
-            created_at: t0(),
-            updated_at: t0(),
-        })
-        .await?;
-    w.oncall
-        .upsert_user_on_call_log_timeline(UserOnCallLogTimelineRecord {
-            id: utl_id.to_string(),
-            project_id: PROJ.to_string(),
-            user_on_call_log_id: ulog_id.to_string(),
-            execution_log_id: run_id.to_string(),
-            user_id: MEMBER.to_string(),
-            channel: "Push".to_string(),
-            status: "Sent".to_string(),
-            status_message: "Push sent".to_string(),
-            is_observer: false,
-            acknowledged_at: None,
-            created_at: t0(),
-        })
-        .await?;
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" SET "notificationChannels" = '["Push"]'
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(step_id)
+    .execute(&ou_domain_incidents::testing::pool().ok_or("no database")?)
+    .await?;
     w.store
         .add_who_was_told(WhoWasToldEntry {
             id: "67000000-0000-4000-8000-000000000001".to_string(),
@@ -1412,5 +1385,13 @@ ou_domain_incidents::twin_tests!(
     ai_activity_reads_its_dates_and_kinds,
     a_kind_s_affected_resources_come_by_name,
     affected_resources_list_only_kinds_the_caller_may_read,
-    who_was_told_joins_on_call_execution_logs_into_dashboard_contract,
 );
+
+mod who_was_told_joins_on_call_execution_logs_into_dashboard_contract {
+    use ou_domain_incidents::testing::{postgres, TwinResult};
+
+    #[tokio::test]
+    async fn over_postgres() -> TwinResult {
+        postgres(super::who_was_told_joins_on_call_execution_logs_into_dashboard_contract()).await
+    }
+}

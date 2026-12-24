@@ -1,6 +1,10 @@
 //! `WhoWasToldAPI` HTTP route handlers.
 
+mod read;
+
 use super::*;
+use chrono::SecondsFormat;
+use read::{Readable, Reader, Run, Step};
 
 pub(super) async fn who_was_told_incident(
     State(state): State<Arc<IncidentsDomainState>>,
@@ -43,7 +47,8 @@ pub(super) async fn who_was_told_incident(
         return Err(DomainError::NotFound("Incident not found.".to_string()));
     }
 
-    who_was_told_response(&state, &props, &project_id, "incident", &incident_id).await
+    let kind = TriggeredRecordKind::Incident;
+    who_was_told_response(&state, &props, &project_id, kind, &incident_id).await
 }
 
 pub(super) async fn who_was_told_alert(
@@ -82,7 +87,8 @@ pub(super) async fn who_was_told_alert(
         return Err(DomainError::NotFound("Alert not found.".to_string()));
     }
 
-    who_was_told_response(&state, &props, &project_id, "alert", &alert_id).await
+    let kind = TriggeredRecordKind::Alert;
+    who_was_told_response(&state, &props, &project_id, kind, &alert_id).await
 }
 
 pub(super) const EMAIL_LOG_READ: TableAccess =
@@ -174,27 +180,6 @@ pub(super) fn is_delivery_out(delivery_status: &str) -> bool {
     matches!(delivery_status, "Delivered" | "Sent" | "NotAnswered")
 }
 
-pub(super) fn who_was_told_step_status(raw_status: &str) -> &'static str {
-    match raw_status {
-        "Successfully Acknowledged" | "Acknowledged" => "Acknowledged",
-        "Skipped" => "Skipped",
-        "Error" | "Failed" => "Failed",
-        _ => "Paged",
-    }
-}
-
-pub(super) fn execution_log_status_str(status: OnCallDutyPolicyStatus) -> &'static str {
-    match status {
-        OnCallDutyPolicyStatus::Waiting => "Waiting",
-        OnCallDutyPolicyStatus::Scheduled => "Scheduled",
-        OnCallDutyPolicyStatus::Started => "Started",
-        OnCallDutyPolicyStatus::Executing => "Executing",
-        OnCallDutyPolicyStatus::ExecutionCompleted => "Executed",
-        OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified => "Executed",
-        OnCallDutyPolicyStatus::Error => "Error",
-    }
-}
-
 pub(super) fn aggregate_person_status(
     pages: &[Value],
     notifications: &[Value],
@@ -249,30 +234,32 @@ pub(super) fn aggregate_person_status(
     }
 }
 
-pub(super) fn map_notification_method_to_channel(method: &str) -> Option<&'static str> {
-    match method.trim().to_ascii_lowercase().as_str() {
-        "email" => Some("Email"),
-        "sms" => Some("SMS"),
-        "call" => Some("Call"),
-        "push" | "pushnotification" => Some("Push"),
-        "whatsapp" => Some("WhatsApp"),
-        "telegram" => Some("Telegram"),
-        "slack" => Some("Slack"),
-        "microsoftteams" | "microsoft teams" => Some("MicrosoftTeams"),
-        "mattermost" => Some("Mattermost"),
-        "matrix" => Some("Matrix"),
-        _ => None,
-    }
-}
-
+/// A person, with their pages and notifications as they are read: when each was, and what the
+/// answer says of it.
+#[derive(Default)]
 struct WhoWasToldPersonDraft {
     user_id: String,
     name: String,
-    pages: Vec<(DateTime<Utc>, Value)>,
-    notifications: Vec<(DateTime<Utc>, Value)>,
-    acknowledged_times: Vec<DateTime<Utc>>,
+    pages: Vec<(String, Value)>,
+    notifications: Vec<(String, Value)>,
+    acknowledged_times: Vec<String>,
     pages_under_way: usize,
     failed_count: usize,
+}
+
+impl WhoWasToldPersonDraft {
+    /// The person of `user_id` among `people`, called `name` unless they have a name there.
+    fn of<'a>(people: &'a mut HashMap<String, Self>, user_id: &str, name: &str) -> &'a mut Self {
+        let user_id = user_id.to_lowercase();
+        let person = people.entry(user_id.clone()).or_insert_with(|| Self {
+            user_id,
+            ..Self::default()
+        });
+        if person.name.is_empty() {
+            person.name = name.to_string();
+        }
+        person
+    }
 }
 
 struct WhoWasToldChannelDraft {
@@ -280,225 +267,38 @@ struct WhoWasToldChannelDraft {
     channel: String,
     name: String,
     workspace_type: Option<String>,
-    notifications: Vec<(DateTime<Utc>, Value)>,
+    notifications: Vec<(String, Value)>,
     failed_count: usize,
 }
 
-async fn collect_who_was_told_runs(
-    state: &IncidentsDomainState,
-    project_id: &str,
-    mut matching_runs: Vec<crate::escalation::ExecutionLogRecord>,
-    people_map: &mut HashMap<String, WhoWasToldPersonDraft>,
-) -> Result<(Vec<Value>, Vec<Value>), DomainError> {
-    let mut runs_out: Vec<Value> = Vec::new();
-    let mut not_paged_out: Vec<Value> = Vec::new();
-    if matching_runs.is_empty() {
-        return Ok((runs_out, not_paged_out));
+/// Adds each person the runs paged to `people`, with their pages; answers the targets that
+/// reached nobody, in order of time.
+fn group_steps(
+    runs: &[Run],
+    steps: &[Step],
+    people: &mut HashMap<String, WhoWasToldPersonDraft>,
+) -> Vec<Value> {
+    let runs: HashMap<&str, &Run> = runs.iter().map(|run| (run.id.as_str(), run)).collect();
+    let mut not_paged = Vec::new();
+    for step in steps {
+        let run = runs.get(step.run_id.as_str()).copied();
+        let Some(user_id) = &step.user_id else {
+            not_paged.push(step.target(run));
+            continue;
+        };
+        let name = step.user_name.as_deref().unwrap_or_default();
+        let person = WhoWasToldPersonDraft::of(people, user_id, name);
+        if step.is_under_way() {
+            person.pages_under_way += 1;
+        }
+        person
+            .acknowledged_times
+            .extend(step.acknowledged_at.clone());
+        let page = json!(step.page(run));
+        person.pages.push((step.created_at.clone(), page));
     }
-
-    let user_logs = state
-        .oncall_store
-        .list_user_on_call_logs(project_id)
-        .await?;
-    let user_timelines = state
-        .oncall_store
-        .list_user_on_call_log_timelines(project_id)
-        .await?;
-
-    let mut policy_names: HashMap<String, String> = HashMap::new();
-    let mut rule_info: HashMap<String, (i32, String)> = HashMap::new();
-    for run in &matching_runs {
-        let pid = run.on_call_duty_policy_id.to_lowercase();
-        if !pid.is_empty() && !policy_names.contains_key(&pid) {
-            if let Some(pol) = state.oncall_store.get_policy(&pid).await? {
-                policy_names.insert(pid.clone(), pol.name);
-            }
-            for rule in state.oncall_store.list_escalation_rules(&pid).await? {
-                rule_info.insert(rule.id.to_lowercase(), (rule.order, rule.name));
-            }
-        }
-    }
-
-    matching_runs.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
-
-    for run in matching_runs {
-        let pid = run.on_call_duty_policy_id.to_lowercase();
-        let is_direct_page = pid.is_empty();
-        let policy_name = policy_names.get(&pid).cloned().unwrap_or_default();
-
-        let mut run_obj = Map::new();
-        run_obj.insert("id".to_string(), json!(run.id));
-        if !is_direct_page {
-            run_obj.insert("policyId".to_string(), json!(run.on_call_duty_policy_id));
-        }
-        run_obj.insert("policyName".to_string(), json!(policy_name));
-        run_obj.insert("isDirectPage".to_string(), json!(is_direct_page));
-        run_obj.insert(
-            "status".to_string(),
-            json!(execution_log_status_str(run.status)),
-        );
-        run_obj.insert("statusMessage".to_string(), json!(run.status_message));
-        run_obj.insert("startedAt".to_string(), json!(run.created_at.to_rfc3339()));
-        if let Some(ack_at) = run.acknowledged_at {
-            run_obj.insert("acknowledgedAt".to_string(), json!(ack_at.to_rfc3339()));
-        }
-        runs_out.push(Value::Object(run_obj));
-
-        let steps = state
-            .oncall_store
-            .list_execution_log_timelines(&run.id)
-            .await?;
-        let mut seen_run_users: HashSet<String> = HashSet::new();
-
-        for step in steps {
-            let rule_meta = step
-                .escalation_rule_id
-                .as_deref()
-                .and_then(|id| rule_info.get(&id.to_lowercase()));
-            if let Some(ref uid) = step.alerted_user_id {
-                let uid_key = uid.to_lowercase();
-                seen_run_users.insert(uid_key.clone());
-
-                let matching_user_log = user_logs.iter().find(|ul| {
-                    ul.execution_log_id.eq_ignore_ascii_case(&run.id)
-                        && ul.user_id.eq_ignore_ascii_case(uid)
-                });
-                let mut channels: Vec<String> = Vec::new();
-                let mut user_ack_at = matching_user_log.and_then(|ul| ul.acknowledged_at);
-                for ut in user_timelines.iter().filter(|ut| {
-                    ut.execution_log_id.eq_ignore_ascii_case(&run.id)
-                        && ut.user_id.eq_ignore_ascii_case(uid)
-                }) {
-                    if let Some(ch) = map_notification_method_to_channel(&ut.channel) {
-                        if !channels.iter().any(|c| c == ch) {
-                            channels.push(ch.to_string());
-                        }
-                    }
-                    if user_ack_at.is_none() {
-                        user_ack_at = ut.acknowledged_at;
-                    }
-                }
-                let is_ack = user_ack_at.is_some()
-                    || step.status == "Successfully Acknowledged"
-                    || step.status == "Acknowledged";
-                let page_status = if is_ack {
-                    "Acknowledged"
-                } else {
-                    who_was_told_step_status(&step.status)
-                };
-                let under_way = matches!(step.status.as_str(), "Started" | "Executing");
-
-                let mut page_obj = Map::new();
-                page_obj.insert("id".to_string(), json!(step.id));
-                page_obj.insert("runId".to_string(), json!(run.id));
-                page_obj.insert("policyName".to_string(), json!(policy_name));
-                page_obj.insert("isDirectPage".to_string(), json!(is_direct_page));
-                if let Some((order, name)) = rule_meta {
-                    page_obj.insert("levelOrder".to_string(), json!(order));
-                    if !name.is_empty() {
-                        page_obj.insert("levelName".to_string(), json!(name));
-                    }
-                }
-                page_obj.insert("status".to_string(), json!(page_status));
-                page_obj.insert("statusMessage".to_string(), json!(step.status_message));
-                page_obj.insert("channels".to_string(), json!(channels));
-                page_obj.insert("pagedAt".to_string(), json!(step.created_at.to_rfc3339()));
-                if let Some(ack_at) = user_ack_at {
-                    page_obj.insert("acknowledgedAt".to_string(), json!(ack_at.to_rfc3339()));
-                }
-
-                let draft = people_map
-                    .entry(uid_key)
-                    .or_insert_with(|| WhoWasToldPersonDraft {
-                        user_id: uid.to_lowercase(),
-                        name: String::new(),
-                        pages: Vec::new(),
-                        notifications: Vec::new(),
-                        acknowledged_times: Vec::new(),
-                        pages_under_way: 0,
-                        failed_count: 0,
-                    });
-                if under_way {
-                    draft.pages_under_way += 1;
-                }
-                if let Some(ack_at) = user_ack_at {
-                    draft.acknowledged_times.push(ack_at);
-                }
-                draft.pages.push((step.created_at, Value::Object(page_obj)));
-            } else {
-                let mut target_obj = Map::new();
-                target_obj.insert("id".to_string(), json!(step.id));
-                target_obj.insert("runId".to_string(), json!(run.id));
-                target_obj.insert("policyName".to_string(), json!(policy_name));
-                target_obj.insert("isDirectPage".to_string(), json!(is_direct_page));
-                if let Some((order, name)) = rule_meta {
-                    target_obj.insert("levelOrder".to_string(), json!(order));
-                    if !name.is_empty() {
-                        target_obj.insert("levelName".to_string(), json!(name));
-                    }
-                }
-                target_obj.insert("statusMessage".to_string(), json!(step.status_message));
-                target_obj.insert("at".to_string(), json!(step.created_at.to_rfc3339()));
-                not_paged_out.push(Value::Object(target_obj));
-            }
-        }
-
-        // Include any UserOnCallLog rows for this run whose user had no ExecutionLogTimeline row.
-        for ul in user_logs
-            .iter()
-            .filter(|ul| ul.execution_log_id.eq_ignore_ascii_case(&run.id))
-        {
-            let uid_key = ul.user_id.to_lowercase();
-            if !seen_run_users.insert(uid_key.clone()) {
-                continue;
-            }
-            let mut channels: Vec<String> = Vec::new();
-            for ut in user_timelines.iter().filter(|ut| {
-                ut.execution_log_id.eq_ignore_ascii_case(&run.id)
-                    && ut.user_id.eq_ignore_ascii_case(&ul.user_id)
-            }) {
-                if let Some(ch) = map_notification_method_to_channel(&ut.channel) {
-                    if !channels.iter().any(|c| c == ch) {
-                        channels.push(ch.to_string());
-                    }
-                }
-            }
-            let page_status = if ul.acknowledged_at.is_some() {
-                "Acknowledged"
-            } else {
-                "Paged"
-            };
-            let mut page_obj = Map::new();
-            page_obj.insert("id".to_string(), json!(ul.id));
-            page_obj.insert("runId".to_string(), json!(run.id));
-            page_obj.insert("policyName".to_string(), json!(policy_name));
-            page_obj.insert("isDirectPage".to_string(), json!(is_direct_page));
-            page_obj.insert("status".to_string(), json!(page_status));
-            page_obj.insert("statusMessage".to_string(), json!(ul.status_message));
-            page_obj.insert("channels".to_string(), json!(channels));
-            page_obj.insert("pagedAt".to_string(), json!(ul.created_at.to_rfc3339()));
-            if let Some(ack_at) = ul.acknowledged_at {
-                page_obj.insert("acknowledgedAt".to_string(), json!(ack_at.to_rfc3339()));
-            }
-            let draft = people_map
-                .entry(uid_key)
-                .or_insert_with(|| WhoWasToldPersonDraft {
-                    user_id: ul.user_id.to_lowercase(),
-                    name: String::new(),
-                    pages: Vec::new(),
-                    notifications: Vec::new(),
-                    acknowledged_times: Vec::new(),
-                    pages_under_way: 0,
-                    failed_count: 0,
-                });
-            if let Some(ack_at) = ul.acknowledged_at {
-                draft.acknowledged_times.push(ack_at);
-            }
-            draft.pages.push((ul.created_at, Value::Object(page_obj)));
-        }
-    }
-
-    Ok((runs_out, not_paged_out))
+    not_paged.sort_by(|a, b| a.at.cmp(&b.at));
+    not_paged.iter().map(|target| json!(target)).collect()
 }
 
 fn group_who_was_told_logs(
@@ -510,6 +310,7 @@ fn group_who_was_told_logs(
         let (kind, channel, ws_type, _) = who_was_told_log_meta(&entry);
         let delivery_status = who_was_told_delivery_status(kind, &entry.status);
         let is_failed = delivery_status == "Failed";
+        let sent_at = iso_millis(entry.sent_at);
         let workspace_type = entry
             .workspace_type
             .clone()
@@ -524,7 +325,7 @@ fn group_who_was_told_logs(
             "logStatus".to_string(),
             json!({ "kind": kind, "status": entry.status }),
         );
-        notif.insert("sentAt".to_string(), json!(entry.sent_at.to_rfc3339()));
+        notif.insert("sentAt".to_string(), json!(sent_at));
         notif.insert("isOnCallPage".to_string(), json!(entry.is_on_call_page));
         if matches!(delivery_status, "Failed" | "NotAnswered") {
             if let Some(ref msg) = entry.status_message {
@@ -543,33 +344,17 @@ fn group_who_was_told_logs(
         }
 
         if let Some(uid) = entry.user_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            let uid_key = uid.to_lowercase();
             let display_name = entry
                 .user_name
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(entry.recipient_label.trim());
-            let draft = people_map
-                .entry(uid_key)
-                .or_insert_with(|| WhoWasToldPersonDraft {
-                    user_id: uid.to_lowercase(),
-                    name: display_name.to_string(),
-                    pages: Vec::new(),
-                    notifications: Vec::new(),
-                    acknowledged_times: Vec::new(),
-                    pages_under_way: 0,
-                    failed_count: 0,
-                });
-            if draft.name.is_empty() && !display_name.is_empty() {
-                draft.name = display_name.to_string();
-            }
+            let draft = WhoWasToldPersonDraft::of(people_map, uid, display_name);
             if is_failed {
                 draft.failed_count += 1;
             }
-            draft
-                .notifications
-                .push((entry.sent_at, Value::Object(notif)));
+            draft.notifications.push((sent_at, Value::Object(notif)));
         } else {
             let target_name = if kind == "Workspace" {
                 entry
@@ -611,9 +396,7 @@ fn group_who_was_told_logs(
             if is_failed {
                 draft.failed_count += 1;
             }
-            draft
-                .notifications
-                .push((entry.sent_at, Value::Object(notif)));
+            draft.notifications.push((sent_at, Value::Object(notif)));
         }
     }
 }
@@ -622,22 +405,11 @@ fn finalize_who_was_told_people_and_channels(
     people_map: HashMap<String, WhoWasToldPersonDraft>,
     channels_map: HashMap<String, WhoWasToldChannelDraft>,
 ) -> (Vec<Value>, Vec<Value>) {
-    let mut people_with_sort: Vec<(Option<DateTime<Utc>>, String, Value)> = Vec::new();
+    let mut people_with_sort: Vec<(String, String, Value)> = Vec::new();
     for (_, mut draft) in people_map {
-        draft.pages.sort_by_key(|(at, _)| *at);
-        draft.notifications.sort_by_key(|(at, _)| *at);
-        let first_at = draft
-            .pages
-            .iter()
-            .map(|(at, _)| *at)
-            .chain(draft.notifications.iter().map(|(at, _)| *at))
-            .min();
-        let last_at = draft
-            .pages
-            .iter()
-            .map(|(at, _)| *at)
-            .chain(draft.notifications.iter().map(|(at, _)| *at))
-            .max();
+        draft.pages.sort_by(|a, b| a.0.cmp(&b.0));
+        draft.notifications.sort_by(|a, b| a.0.cmp(&b.0));
+        let (first_at, last_at) = first_and_last(&draft.pages, &draft.notifications);
         let pages_vals: Vec<Value> = draft.pages.into_iter().map(|(_, v)| v).collect();
         let notifs_vals: Vec<Value> = draft.notifications.into_iter().map(|(_, v)| v).collect();
         let status = aggregate_person_status(&pages_vals, &notifs_vals, draft.pages_under_way);
@@ -645,16 +417,10 @@ fn finalize_who_was_told_people_and_channels(
         obj.insert("userId".to_string(), json!(draft.user_id));
         obj.insert("name".to_string(), json!(draft.name));
         obj.insert("status".to_string(), json!(status));
-        obj.insert(
-            "firstAt".to_string(),
-            json!(first_at.map(|t| t.to_rfc3339()).unwrap_or_default()),
-        );
-        obj.insert(
-            "lastAt".to_string(),
-            json!(last_at.map(|t| t.to_rfc3339()).unwrap_or_default()),
-        );
+        obj.insert("firstAt".to_string(), json!(first_at));
+        obj.insert("lastAt".to_string(), json!(last_at));
         if let Some(ack_at) = draft.acknowledged_times.into_iter().min() {
-            obj.insert("acknowledgedAt".to_string(), json!(ack_at.to_rfc3339()));
+            obj.insert("acknowledgedAt".to_string(), json!(ack_at));
         }
         obj.insert("pages".to_string(), Value::Array(pages_vals));
         obj.insert("notifications".to_string(), Value::Array(notifs_vals));
@@ -665,11 +431,10 @@ fn finalize_who_was_told_people_and_channels(
     people_with_sort.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let people_out: Vec<Value> = people_with_sort.into_iter().map(|(_, _, v)| v).collect();
 
-    let mut channels_with_sort: Vec<(Option<DateTime<Utc>>, String, Value)> = Vec::new();
+    let mut channels_with_sort: Vec<(String, String, Value)> = Vec::new();
     for (_, mut draft) in channels_map {
-        draft.notifications.sort_by_key(|(at, _)| *at);
-        let first_at = draft.notifications.iter().map(|(at, _)| *at).min();
-        let last_at = draft.notifications.iter().map(|(at, _)| *at).max();
+        draft.notifications.sort_by(|a, b| a.0.cmp(&b.0));
+        let (first_at, last_at) = first_and_last(&[], &draft.notifications);
         let notifs_vals: Vec<Value> = draft.notifications.into_iter().map(|(_, v)| v).collect();
         let status = aggregate_person_status(&[], &notifs_vals, 0);
         let mut obj = Map::new();
@@ -680,14 +445,8 @@ fn finalize_who_was_told_people_and_channels(
             obj.insert("workspaceType".to_string(), json!(ws));
         }
         obj.insert("status".to_string(), json!(status));
-        obj.insert(
-            "firstAt".to_string(),
-            json!(first_at.map(|t| t.to_rfc3339()).unwrap_or_default()),
-        );
-        obj.insert(
-            "lastAt".to_string(),
-            json!(last_at.map(|t| t.to_rfc3339()).unwrap_or_default()),
-        );
+        obj.insert("firstAt".to_string(), json!(first_at));
+        obj.insert("lastAt".to_string(), json!(last_at));
         obj.insert("notifications".to_string(), Value::Array(notifs_vals));
         obj.insert("failedCount".to_string(), json!(draft.failed_count));
         channels_with_sort.push((first_at, draft.key, Value::Object(obj)));
@@ -698,28 +457,29 @@ fn finalize_who_was_told_people_and_channels(
     (people_out, channels_out)
 }
 
+/// When the first and the last of these pages and notifications were; empty when there is none.
+fn first_and_last(
+    pages: &[(String, Value)],
+    notifications: &[(String, Value)],
+) -> (String, String) {
+    let times = || pages.iter().chain(notifications).map(|(at, _)| at);
+    let said = |at: Option<&String>| at.cloned().unwrap_or_default();
+    (said(times().min()), said(times().max()))
+}
+
 /// Builds Node's full `WhoWasToldResult` (`packages/Common/Types/Notification/WhoWasTold.ts` &
-/// `WhoWasToldApi.ts`, #14082) combining all 8 notification log tables with
-/// `OnCallDutyPolicyExecutionLog` / `ExecutionLogTimeline` / `UserOnCallLog` /
-/// `UserOnCallLogTimeline`.
+/// `WhoWasToldApi.ts`, #14082) from the record's on-call runs, their steps and the notification
+/// logs, of an incident or an alert that whoever asks may read.
 pub(super) async fn who_was_told_response(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
-    record_kind: &str,
+    kind: TriggeredRecordKind,
     record_id: &str,
 ) -> Result<Response, DomainError> {
-    let is_incident = record_kind.eq_ignore_ascii_case("incident");
-    let wire_record_kind = if is_incident { "Incident" } else { "Alert" };
-    let target_exec_kind = if is_incident {
-        TriggeredRecordKind::Incident
-    } else {
-        TriggeredRecordKind::Alert
-    };
-
     let entries = state
         .incidents_store
-        .list_who_was_told(project_id, record_kind, record_id)
+        .list_who_was_told(project_id, kind.as_slug(), record_id)
         .await?;
     let can_read_restricted =
         holds_any_permission(props, project_id, &["ProjectOwner", "ProjectAdmin"]);
@@ -737,42 +497,47 @@ pub(super) async fn who_was_told_response(
         }
     }
 
-    let all_runs = state.oncall_store.list_execution_logs(project_id).await?;
-    let matching_runs: Vec<_> = all_runs
-        .into_iter()
-        .filter(|r| {
-            r.record_kind == target_exec_kind && r.record_id.eq_ignore_ascii_case(record_id)
-        })
-        .collect();
+    let about = if kind == TriggeredRecordKind::Alert {
+        "triggeredByAlertId"
+    } else {
+        "triggeredByIncidentId"
+    };
+    // Only a test's stores in memory have no service that reads as somebody.
+    let (mut runs, steps) = match pg_service_for_request(state) {
+        Some(service) => {
+            let reader = Reader::new(service, props, project_id);
+            let runs = reader.runs(about, record_id).await?;
+            let steps = reader.steps(&runs.rows).await?;
+            (runs, steps)
+        }
+        None => (Readable::default(), Vec::new()),
+    };
+    runs.rows.sort_by(|a, b| a.started_at.cmp(&b.started_at));
 
-    let can_read_runs = ONCALL_EXECUTION_LOG_READ.is_held(props, project_id);
     let mut people_map: HashMap<String, WhoWasToldPersonDraft> = HashMap::new();
     let mut channels_map: HashMap<String, WhoWasToldChannelDraft> = HashMap::new();
-
-    let (hidden_run_count, runs_out, not_paged_out) = if !can_read_runs {
-        (matching_runs.len(), Vec::new(), Vec::new())
-    } else {
-        let (runs, not_paged) =
-            collect_who_was_told_runs(state, project_id, matching_runs, &mut people_map).await?;
-        (0, runs, not_paged)
-    };
-
+    let not_paged = group_steps(&runs.rows, &steps, &mut people_map);
     group_who_was_told_logs(visible_logs, &mut people_map, &mut channels_map);
     let (people_out, channels_out) =
         finalize_who_was_told_people_and_channels(people_map, channels_map);
 
     Ok(json_no_cache(&json!({
-        "recordKind": wire_record_kind,
+        "recordKind": kind.label(),
         "recordId": record_id,
-        "checkedAt": state.clock.now().to_rfc3339(),
+        "checkedAt": iso_millis(state.clock.now()),
         "people": people_out,
         "channels": channels_out,
-        "notPaged": not_paged_out,
-        "runs": runs_out,
+        "notPaged": not_paged,
+        "runs": runs.rows,
         "hiddenNotificationCount": hidden_notification_count,
-        "hiddenRunCount": hidden_run_count,
-        "isTruncated": false,
+        "hiddenRunCount": runs.hidden,
+        "isTruncated": runs.is_truncated,
     })))
+}
+
+/// A moment, as Node writes a `Date`.
+fn iso_millis(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 #[cfg(test)]
