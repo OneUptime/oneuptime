@@ -163,11 +163,11 @@ OneUptime responde a cada entrega como Firehose espera:
 | Respuesta | Cuándo | Qué hace Firehose |
 | --- | --- | --- |
 | `200` | La entrega se aceptó, o ya se había aceptado | Continúa |
-| `400` | No es una entrega de Firehose que OneUptime pueda leer, como una de más de 10.000 registros | La vuelve a enviar durante una hora como máximo |
+| `400` | No es una entrega de Firehose que OneUptime pueda leer, como una cuyo cuerpo no es el JSON de Firehose | La vuelve a enviar durante una hora como máximo |
 | `401` | La clave no es una de las de la conexión | La vuelve a enviar durante una hora como máximo |
 | `402` | No se puede facturar la telemetría al proyecto | La vuelve a enviar durante una hora como máximo |
 | `403` | La conexión está desactivada, o el proyecto no puede aceptar telemetría | La vuelve a enviar durante una hora como máximo |
-| `413` | La solicitud supera los 4 MiB, o se descomprime en más de 32 MiB | La guarda en el bucket |
+| `413` | La solicitud supera los 4 MiB, se descomprime en más de 32 MiB, o sus registros ocupan más de 256 MiB de memoria | La guarda en el bucket |
 | `429` | Los flujos de la conexión enviaron más de 600 entregas en un minuto, o OneUptime aún está guardando la telemetría enviada antes | La vuelve a enviar más tarde |
 
 ## Solución de problemas

@@ -192,7 +192,6 @@ Codex는 기본적으로 메트릭을 OpenAI에도 보냅니다. [OpenAI Codex](
 - **코딩 도구의 관리 API 커넥터는 Cursor 것뿐입니다.** OneUptime은 도구 뒤에 있는 OpenAI, Anthropic, Azure, Bedrock, Vertex AI 계정과 Cursor 팀의 Admin API를 읽지만([AI 공급자 계정](/docs/telemetry/ai-provider-accounts)), GitHub의 Copilot 청구, Windsurf나 JetBrains의 API는 읽지 않습니다.
 - **도구가 보고하지 않으면 비용은 추정치입니다.** 보고된 비용은 그대로 쓰고, 그렇지 않으면 OneUptime이 정가로 토큰 가격을 계산합니다. Cursor의 `cursor.cost.usage`도 그 자체가 추정치입니다.
 - **로그 레코드의 신원은 읽지 않습니다.** Codex가 로그에만 보내는 `user.email`은 지출에 연결되지 않습니다.
-- **Cursor의 `cursor.user.email`은 아직 읽지 않으므로**, Cursor 사용자는 정수 `cursor.user.id`로 표시됩니다.
 - **Codex 스팬은 모델을 지목하지 않으므로**, OneUptime이 가격을 매길 수 없습니다. Codex는 사람별 토큰을 표시하고, 비용은 합계에만 표시합니다.
 - **도구는 빠르게 바뀝니다.** 이 페이지에 내보내기가 없다고 나온 도구라도, 게이트웨이를 중심으로 구축하기 전에 최신 문서를 확인하세요.
 

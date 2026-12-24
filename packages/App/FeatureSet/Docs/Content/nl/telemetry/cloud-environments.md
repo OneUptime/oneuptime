@@ -126,7 +126,7 @@ De pagina van een app heeft een **Overzicht** met zijn aanvragen, fouten, latent
 
 Een getal dat de app nooit heeft gestuurd, wordt niet als 0 getoond. De tegels voor aanvragen, foutpercentage en latentie van een app die geen traces heeft gestuurd, tonen **Geen traces ontvangen**, en de tegel **Instanties** van een draaiende app waarvan de telemetrie geen instantie noemt, toont **Niet gerapporteerd**. Tot de app traces, logboeken, een instantie en een versie stuurt, opent zijn **Overzicht** met een **Configuratiecontrole**: een rij voor elke soort telemetrie, **Ontvangen**, **Niet ontvangen** of **Moet worden ingesteld**, en wat er nog bij moet.
 
-Een app die 30 dagen niets stuurt, wordt met zijn revisies verwijderd, net als een revisie die 30 dagen door geen instantie wordt gemeld, tenzij de app hem nog draait. Bij een zelf gehoste OneUptime stelt `CLOUD_APP_RETENTION_DAYS` die 30 in.
+Een app die 30 dagen niets stuurt, wordt met zijn revisies verwijderd, net als een revisie die 30 dagen door geen instantie wordt gemeld, tenzij de app hem nog draait. De dagen tellen terug vanaf de laatste telemetrie van de omgeving, dus een omgeving die is stilgevallen houdt haar apps. Bij een zelf gehoste OneUptime stelt `CLOUD_APP_RETENTION_DAYS` die 30 in.
 
 ## Wat geen cloud-omgeving is
 

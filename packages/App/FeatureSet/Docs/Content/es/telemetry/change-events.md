@@ -39,7 +39,7 @@ Para estos no tienes que enviar nada. OneUptime los registra a partir de la tele
 | Un despliegue o una versión de GitHub | Un repositorio conectado mediante la GitHub App informa de que un despliegue terminó bien, falló o se desactivó, o de que se publicó una versión | `github` |
 
 - **La primera versión que informa un servicio es su punto de partida, no un despliegue.** Un servicio que lleva meses en marcha no se despliega en el momento en que OneUptime empieza a recibir su telemetría.
-- **Una reversión a una versión vista en los últimos 30 días no se registra,** porque esa versión no es nueva. Una reversión que ejecuta OneUptime AI se registra como una corrección.
+- **Volver a una versión o un ReplicaSet vistos en los últimos 30 días se registra como una reversión,** cuando la versión más nueva no ha enviado nada durante 5 minutos mientras la anterior informa. Una reversión que ejecuta OneUptime AI se registra como una corrección.
 - **Con más de 6 versiones o ReplicaSets nuevos en una hora, se deja de registrar hasta que termina la hora.** De lo contrario, una «versión» que cambia con cada pod, como una marca de tiempo de compilación, registraría un despliegue por cada pod.
 
 Un despliegue solo se registra para un servicio que informa `service.version`. Defínelo, junto con el entorno y el commit, en los atributos de recurso de tu SDK o collector de OpenTelemetry:

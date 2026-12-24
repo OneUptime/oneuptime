@@ -192,7 +192,6 @@ Codex は既定でメトリクスを OpenAI にも送ります。[OpenAI Codex](
 - **コーディングツールの管理 API とのコネクターは Cursor のものだけです。** OneUptime はツールの背後にある OpenAI、Anthropic、Azure、Bedrock、Vertex AI のアカウントと、Cursor のチームの Admin API を読み取りますが ([AI プロバイダーアカウント](/docs/telemetry/ai-provider-accounts))、GitHub の Copilot の請求、Windsurf や JetBrains の API は読み取りません。
 - **ツールが報告しない限り、コストは見積もりです。** 報告されたコストはそのまま使い、それ以外は OneUptime が定価でトークンの料金を算出します。Cursor の `cursor.cost.usage` 自体も見積もりです。
 - **ログレコード上の ID は読み取りません。** Codex がログにだけ送る `user.email` は、支出に結び付けられません。
-- **Cursor の `cursor.user.email` はまだ読み取りません。** そのため Cursor のユーザーは整数の `cursor.user.id` で表示されます。
 - **Codex のスパンはモデルを示しません。** そのため OneUptime は料金を算出できず、Codex は人ごとのトークンを表示し、コストは合計にだけ表示されます。
 - **ツールは変化が速いです。** このページでエクスポートがないとされているツールでも、ゲートウェイを前提に構築する前に、最新のドキュメントを確認してください。
 

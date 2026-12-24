@@ -126,7 +126,7 @@ A página de um app tem uma **Visão geral** com as suas requisições, erros, l
 
 Um número que o app nunca enviou não aparece como 0. Os blocos de requisições, taxa de erros e latência de um app que não enviou traços mostram **Nenhum traço recebido**, e o bloco **Instâncias** de um app em execução cuja telemetria não nomeia nenhuma instância mostra **Não reportado**. Até o app enviar traços, registros, uma instância e uma versão, a sua **Visão geral** começa com uma **Verificação da configuração**: uma linha para cada tipo de telemetria, **Recebido**, **Não recebido** ou **Precisa de configuração**, e o que adicionar.
 
-Um app que não envia nada por 30 dias é removido com as suas revisões, assim como uma revisão que nenhuma instância reporta por 30 dias, a menos que o app ainda a execute. Num OneUptime auto-hospedado, `CLOUD_APP_RETENTION_DAYS` define esses 30.
+Um app que não envia nada por 30 dias é removido com as suas revisões, assim como uma revisão que nenhuma instância reporta por 30 dias, a menos que o app ainda a execute. Os dias são contados para trás a partir da última telemetria do ambiente, então um ambiente que ficou em silêncio mantém os seus apps. Num OneUptime auto-hospedado, `CLOUD_APP_RETENTION_DAYS` define esses 30.
 
 ## O que não é um ambiente de nuvem
 

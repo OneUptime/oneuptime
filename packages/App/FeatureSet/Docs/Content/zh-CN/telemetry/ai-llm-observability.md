@@ -347,7 +347,7 @@ OneUptime 读取 OpenTelemetry GenAI 约定，以及 OpenLLMetry、OpenInference
 | 结束原因 | `gen_ai.response.finish_reasons`、`gen_ai.response.finish_reason`、`llm.response.finish_reason`、`ai.response.finishReason` |
 | 错误 | `error.type` |
 
-当 span 带有其中任意一个值，或任何以 `gen_ai.`、`llm.` 或 `traceloop.` 开头的属性时，它就算作一次 AI 调用。没有报告总数时，总 token 为输入加输出。`gen_ai.usage.total_tokens` 和 `gen_ai.usage.cost` 这两个键不属于约定，约定对两者都没有定义；OneUptime 读取它们是因为常见的插桩会发送它们。
+当 span 用其中一个键写明了提供商、模型、操作、代理或工具，或带有任何以 `gen_ai.`、`llm.`、`openinference.` 或 `traceloop.` 开头的属性时，它就算作一次 AI 调用。只有 `session.id` 或 `error.type` 并不算，因为普通的 span 也带有它们。没有报告总数时，总 token 为输入加输出。`gen_ai.usage.total_tokens` 和 `gen_ai.usage.cost` 这两个键不属于约定，约定对两者都没有定义；OneUptime 读取它们是因为常见的插桩会发送它们。
 
 提供商会以约定中的名称保存，无论传来的是哪种写法：`az.ai.openai` 和 `azure_openai` 存为 `azure.ai.openai`，`az.ai.inference` 存为 `azure.ai.inference`，`OpenAI` 存为 `openai`。OpenAI SDK 命名为 `openai`、但发往 Azure OpenAI 或 Microsoft Foundry 端点的调用，会根据其 `server.address` 或 OpenLLMetry 的 `gen_ai.openai.api_base` 存为 `azure.ai.openai`。 **调用** 按名称显示提供商，Azure 部署的调用会显示它请求的部署，并在下方显示处理该调用并为其定价的模型。
 
