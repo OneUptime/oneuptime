@@ -37,7 +37,7 @@ pub use late_server::LateServer;
 pub use login_role::TestPgRole;
 pub use mail_server::TestMailServer;
 pub use silent_relay::SilentRelay;
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgConnection, PgPool};
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -261,15 +261,17 @@ impl TestPgDatabase {
         &self.admin_url
     }
 
-    /// A small pool of connections to the database.
+    /// A small pool of connections to the database, with `jit` off as on the server's own: a
+    /// read with many conditions takes far longer to compile than to run.
     pub async fn connect(&self) -> Result<PgPool, TestkitError> {
+        let options: PgConnectOptions = self.url.parse()?;
         Ok(PgPoolOptions::new()
             .max_connections(8)
             // Under parallel CI runs, concurrent 75 MB template clones can trigger
             // ~60 s PostgreSQL checkpoint stalls; give pool acquisition enough
             // headroom to wait them out instead of failing with `PoolTimedOut`.
             .acquire_timeout(Duration::from_secs(90))
-            .connect(&self.url)
+            .connect_with(options.options([("jit", "off")]))
             .await?)
     }
 }
@@ -663,6 +665,8 @@ mod tests {
         let pool = db.connect().await?;
         let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&pool).await?;
         assert_eq!(one, 1);
+        let jit: String = sqlx::query_scalar("SHOW jit").fetch_one(&pool).await?;
+        assert_eq!(jit, "off");
         pool.close().await;
 
         // A copy of it, as fixtures make from a template.
