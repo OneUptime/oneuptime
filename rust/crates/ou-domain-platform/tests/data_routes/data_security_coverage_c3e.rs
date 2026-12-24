@@ -735,11 +735,17 @@ async fn proposal_actions_all_kinds_reader_dossier_retention_setup_and_executor(
     let dos = read_dossier(service, &platform.pool, project_id, issue_id, now).await?;
     assert!(!dos.responses.is_empty());
     let pw_store = read_paperwork_store(&platform.pool, project_id, s3_id).await?;
-    let rec_dos = read_record_dossier(&platform.pool, project_id, &pw_store).await;
+    let rec_dos = read_record_dossier(&platform.pool, None, project_id, &pw_store).await;
     assert_eq!(rec_dos.store.id, s3_id.to_string());
-    let imp_dos =
-        read_impact_assessment_dossier(&platform.pool, project_id, &pw_store, Vec::new(), now)
-            .await;
+    let imp_dos = read_impact_assessment_dossier(
+        &platform.pool,
+        None,
+        project_id,
+        &pw_store,
+        Vec::new(),
+        now,
+    )
+    .await;
     assert_eq!(imp_dos.record_dossier.store.id, s3_id.to_string());
 
     let ret_map = read_for_stores(
