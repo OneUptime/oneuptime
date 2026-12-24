@@ -26,7 +26,7 @@ flowchart TB
 ## Before you begin
 
 - An Android app whose `minSdk` is 23 or higher, built with `compileSdk` 34 or higher. With a `minSdk` below 26, turn on [core library desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring), with Android Gradle Plugin 8.3.0 or later and `android.useFullClasspathForDexingTransform=true` in `gradle.properties`.
-- A **Mobile** ingestion key, created under **Project Settings → Telemetry & APM → Ingestion Keys** with **Create Ingestion Key**, its **Pinned Service Name** set to your app's `service.name`. A **Browser** key is refused from an app: it is checked against the `Origin` header, which an app does not send.
+- A **Mobile** ingestion key, created under **Project Settings → Telemetry & APM → Ingestion Keys** with **Create Ingestion Key**, its **Pinned Service Name** set to your app's `service.name`. A **Browser** key is refused from an app: it is checked against the `Origin` header, which an app does not send. For an app on devices you own and want in **Inventory**, create a **Server** key instead: see [Name each device](#name-each-device).
 - These OTLP settings. If you host OneUptime yourself, replace `https://oneuptime.com` with your own host.
 
 | Setting | Value |
@@ -211,7 +211,7 @@ In **Traces**, filter on a step's name to see how long it takes and how often it
 
 ### Name each device
 
-OneUptime files a mobile app by application, never by device, so an app on thousands of phones never lists its users' phones. For devices you own, name each one in `host.name`. Each device then appears in **Inventory** as a host, beside your other machines, with the make, model and OS version the agent reports, what you add below and when it was last seen:
+OneUptime files a mobile app by application, never by device, so an app on thousands of phones never lists its users' phones. For devices you own, name each one in `host.name`. A **Mobile** key is public, so OneUptime keeps no `host.name` that is sent with one. Send with a **Server** key that the app reads from your MDM, as in [Configure the fleet from your MDM](#configure-the-fleet-from-your-mdm). Each device then appears in **Inventory** as a host, beside your other machines, with the make, model and OS version the agent reports, what you add below and when it was last seen:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -311,7 +311,7 @@ A crash is saved as the app dies, and an ANR once the main thread has been stuck
 :::
 
 :::details A device is missing from Inventory
-Only a device whose app sets `host.name` is listed. Check the value in a span's resource attributes: an empty value names no device, and two devices with the same name are one row.
+Only a device whose app sets `host.name` and sends with a **Server** key is listed. Check the value in a span's resource attributes: an empty value names no device, and two devices with the same name are one row.
 :::
 
 ## Next steps

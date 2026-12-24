@@ -26,7 +26,7 @@ flowchart TB
 ## Voordat je begint
 
 - Een Android-app waarvan de `minSdk` 23 of hoger is, gebouwd met `compileSdk` 34 of hoger. Zet bij een `minSdk` onder 26 [core library desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring) aan, met Android Gradle Plugin 8.3.0 of later en `android.useFullClasspathForDexingTransform=true` in `gradle.properties`.
-- Een **Mobiel**-ingestiesleutel, aangemaakt onder **Projectinstellingen → Telemetrie & APM → Ingestiesleutels** met **Ingestiesleutel aanmaken**, met de `service.name` van je app als **Vastgezette servicenaam**. Een **Browser**-sleutel wordt vanuit een app geweigerd: hij wordt gecontroleerd tegen de header `Origin`, die een app niet verstuurt.
+- Een **Mobiel**-ingestiesleutel, aangemaakt onder **Projectinstellingen → Telemetrie & APM → Ingestiesleutels** met **Ingestiesleutel aanmaken**, met de `service.name` van je app als **Vastgezette servicenaam**. Een **Browser**-sleutel wordt vanuit een app geweigerd: hij wordt gecontroleerd tegen de header `Origin`, die een app niet verstuurt. Maak voor een app op apparaten die je bezit en in **Inventaris** wilt zien in plaats daarvan een **Server**-sleutel aan: zie [Elk apparaat een naam geven](#elk-apparaat-een-naam-geven).
 - Deze OTLP-instellingen. Host je OneUptime zelf, vervang `https://oneuptime.com` dan door je eigen host.
 
 | Instelling | Waarde |
@@ -211,7 +211,7 @@ Filter in **Traces** op de naam van een stap om te zien hoe lang hij duurt en ho
 
 ### Elk apparaat een naam geven
 
-OneUptime deelt een mobiele app in per applicatie, nooit per apparaat, zodat een app op duizenden telefoons nooit de telefoons van zijn gebruikers opsomt. Geef apparaten die je bezit elk een naam in `host.name`. Elk apparaat verschijnt dan in **Inventaris** als host, naast je andere machines, met het merk, het model en de OS-versie die de agent meldt, wat je hieronder toevoegt en wanneer het voor het laatst is gezien:
+OneUptime deelt een mobiele app in per applicatie, nooit per apparaat, zodat een app op duizenden telefoons nooit de telefoons van zijn gebruikers opsomt. Geef apparaten die je bezit elk een naam in `host.name`. Een **Mobiel**-sleutel is openbaar, dus OneUptime bewaart geen `host.name` die ermee wordt verstuurd. Verstuur met een **Server**-sleutel die de app uit je MDM leest, zoals in [De vloot vanuit je MDM configureren](#de-vloot-vanuit-je-mdm-configureren). Elk apparaat verschijnt dan in **Inventaris** als host, naast je andere machines, met het merk, het model en de OS-versie die de agent meldt, wat je hieronder toevoegt en wanneer het voor het laatst is gezien:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -311,7 +311,7 @@ Een crash wordt opgeslagen terwijl de app sterft, en een ANR zodra de hoofdthrea
 :::
 
 :::details Een apparaat ontbreekt in Inventaris
-Alleen een apparaat waarvan de app `host.name` instelt, wordt vermeld. Controleer de waarde in de resource-attributen van een span: een lege waarde noemt geen apparaat, en twee apparaten met dezelfde naam zijn één rij.
+Alleen een apparaat waarvan de app `host.name` instelt en met een **Server**-sleutel verstuurt, wordt vermeld. Controleer de waarde in de resource-attributen van een span: een lege waarde noemt geen apparaat, en twee apparaten met dezelfde naam zijn één rij.
 :::
 
 ## Volgende stappen
