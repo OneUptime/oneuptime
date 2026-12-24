@@ -141,6 +141,7 @@ struct Watched {
     seeded: SeededProject,
     store: Arc<InMemoryCoreStore>,
     monitors: Vec<Uuid>,
+    coverage: ReceivingCoverage,
     heartbeats: CheckHeartbeat,
     servers: CheckServerOnlineStatusExecutor,
 }
@@ -153,7 +154,10 @@ impl Watched {
         let seeded = seed_project_fixture(&pool).await?;
         let cache = Arc::new(LocalCacheBackend::new(100));
         let (evaluator, store) = build_evaluator_and_store(&pool, cache.clone())?;
-        let evaluator = evaluator.with_cache(cache.clone());
+        let coverage = ReceivingCoverage::new(pool.clone());
+        let evaluator = evaluator
+            .with_cache(cache.clone())
+            .with_receiving_coverage(coverage.clone());
         let mut monitors = Vec::new();
         for (monitor_type, condition) in [
             (
@@ -197,6 +201,7 @@ impl Watched {
             seeded,
             store,
             monitors,
+            coverage,
             heartbeats,
             servers,
         }))
@@ -254,6 +259,30 @@ async fn a_failed_read_opens_no_incident_and_the_next_look_finds_what_is_silent(
 
     set_readable(&watched.pool, true).await?;
     assert_eq!(watched.look_for_heartbeats(now).await?, 1);
+    watched.look_for_servers().await?;
+    assert!(watched.are_offline().await?);
+    Ok(())
+}
+
+/// OneUptime was off for five hours (#17954). The jobs that look for silence run as it starts,
+/// before it has said that it receives again, and page nobody for these hours. What is silent for
+/// as long as it may be from then on is found.
+#[tokio::test]
+async fn after_hours_away_the_first_look_opens_nothing() -> TestResult {
+    let now = Utc::now();
+    let left_at = now - ChronoDuration::hours(5);
+    let Some(watched) = Watched::last_heard_from(left_at).await? else {
+        return Ok(());
+    };
+    received(&watched.pool, left_at - ChronoDuration::hours(5), left_at).await?;
+    watched.look_for_heartbeats(now).await?;
+    watched.look_for_servers().await?;
+    assert!(!watched.are_offline().await?);
+
+    // It has been back for twenty minutes, and neither has said anything.
+    received(&watched.pool, now - ChronoDuration::minutes(20), now).await?;
+    watched.coverage.clear_cache();
+    watched.look_for_heartbeats(now).await?;
     watched.look_for_servers().await?;
     assert!(watched.are_offline().await?);
     Ok(())
