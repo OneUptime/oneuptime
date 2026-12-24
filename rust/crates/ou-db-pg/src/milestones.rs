@@ -679,7 +679,9 @@ impl ProjectMilestonesRelay {
     }
 }
 
-fn normalized_clickhouse_table(table: &str) -> &str {
+/// The name the schema gives the ClickHouse table an insert names: without its database, and
+/// without the `Local` of a cluster's own part.
+pub fn normalized_clickhouse_table(table: &str) -> &str {
     let unqualified = table.rsplit('.').next().unwrap_or(table);
     unqualified.strip_suffix("Local").unwrap_or(unqualified)
 }
