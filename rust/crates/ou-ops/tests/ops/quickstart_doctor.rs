@@ -571,6 +571,60 @@ async fn docker_unix_socket_reads_project_containers_including_chunked_encoding(
     Ok(())
 }
 
+/// `compose.quickstart.yml` starts no Valkey and leaves `VALKEY_HOST` empty (#17617).
+#[tokio::test]
+async fn an_install_without_valkey_is_healthy() -> TestResult {
+    let stack = MockStack::start().await?;
+    if let Ok(mut answer) = stack.answer.lock() {
+        *answer = json!({
+            "findings": [],
+            "checked": ["postgres", "clickhouse", "queue-workers"],
+            "unchecked": [],
+            "valkey": { "configured": false },
+            "version": { "current": "18.8.0", "latest": "18.8.0" },
+        });
+    }
+    let work = tempfile::tempdir()?;
+    let secrets = work.path().join("server-secrets");
+    fs::create_dir(&secrets)?;
+    fs::write(secrets.join("ONEUPTIME_SECRET"), KEY)?;
+    let mut env = stack.base_env(&secrets, &work.path().join("no-docker.sock"));
+    env.insert("VALKEY_HOST".to_string(), String::new());
+    env.insert("REDIS_HOST".to_string(), String::new());
+
+    let (code, stdout, _) = run_qs(&[], &env, "doctor-host").await;
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("  ✓ OneUptime runs without Valkey and keeps its cache itself.\n"));
+    assert!(stdout.contains("  ✓ PostgreSQL and ClickHouse answer, migrations are complete"));
+    assert!(stdout.ends_with("\nEverything looks right.\n"), "{stdout}");
+    assert_eq!(stdout.matches("Valkey").count(), 1, "{stdout}");
+
+    let (code, stdout, _) = run_qs(&["--json"], &env, "doctor-host").await;
+    assert_eq!(code, 0);
+    let report: Value = serde_json::from_str(&stdout)?;
+    let of_valkey: Vec<&Value> = report["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|finding| finding["component"] == "valkey")
+        .collect();
+    assert_eq!(of_valkey.len(), 1, "{stdout}");
+    assert_eq!(of_valkey[0]["level"], "ok");
+
+    let (code, stdout, _) = run_qs(&["--quiet"], &env, "doctor-host").await;
+    assert_eq!((code, stdout.as_str()), (0, ""));
+
+    // The name from before 18 still says where a Valkey is.
+    env.insert("REDIS_HOST".to_string(), "127.0.0.1".to_string());
+    let (code, stdout, _) = run_qs(&[], &env, "doctor-host").await;
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains(&format!(
+        "  ✓ Valkey answers at 127.0.0.1:{}.",
+        stack.valkey_port
+    )));
+    Ok(())
+}
+
 #[test]
 fn pure_helpers_match_quickstart_doctor_wording() -> TestResult {
     // Default datastores and .env overrides
@@ -583,13 +637,7 @@ fn pure_helpers_match_quickstart_doctor_wording() -> TestResult {
             port: 5432
         }
     );
-    assert_eq!(
-        defaults.valkey,
-        Endpoint {
-            host: "valkey".to_string(),
-            port: 6379
-        }
-    );
+    assert_eq!(defaults.valkey, None);
     assert_eq!(
         defaults.clickhouse,
         Endpoint {
@@ -608,7 +656,7 @@ fn pure_helpers_match_quickstart_doctor_wording() -> TestResult {
         &custom,
         &DatastoreAnswers {
             postgres: Err(ProbeError::with_code("ENOTFOUND", "not found")),
-            valkey: Err(ProbeError::with_code("ETIMEDOUT", "timed out")),
+            valkey: Some(Err(ProbeError::with_code("ETIMEDOUT", "timed out"))),
             clickhouse: Ok(HttpAnswer {
                 status: 503,
                 body: String::new(),
