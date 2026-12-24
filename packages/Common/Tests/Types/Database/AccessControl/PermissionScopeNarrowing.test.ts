@@ -47,6 +47,34 @@ describe("PermissionScopeNarrowing", () => {
     expect(PermissionScopeNarrowing.getNarrowedBy(NEITHER)).toBeNull();
   });
 
+  test("what belongs to a data store, a network device or a runbook is narrowed by its owners", () => {
+    for (const permission of [
+      Permission.EditDataSecurityIssue,
+      Permission.DeleteDataStoreAccess,
+      Permission.EditDataStoreFinding,
+      Permission.CreateIoTDeviceCredential,
+      Permission.CreateNetworkDeviceDiagnostic,
+      Permission.EditNetworkDeviceLink,
+      Permission.DeleteNetworkEndpoint,
+      Permission.CreateNetworkSiteLink,
+      Permission.CreateRunbookExecution,
+    ]) {
+      expect(PermissionScopeNarrowing.getNarrowedBy(permission)).toBe(
+        NarrowedBy.LabelsAndOwners,
+      );
+    }
+
+    // Whoever may read network sites reads all of them, and what links them.
+    for (const permission of [
+      Permission.ReadNetworkSite,
+      Permission.ReadNetworkSiteLink,
+    ]) {
+      expect(PermissionScopeNarrowing.getNarrowedBy(permission)).toBe(
+        NarrowedBy.Labels,
+      );
+    }
+  });
+
   test("what belongs to a status page or a service is narrowed by its owners", () => {
     for (const permission of [
       Permission.CreateStatusPageResource,

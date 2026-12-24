@@ -7,6 +7,7 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -43,6 +44,7 @@ const CREATE_PERMISSIONS: Array<Permission> = [
   Permission.CreateRumSessionReplay,
 ];
 
+@OwnedThrough("rumApplicationId", RumApplication)
 @TenantColumn("projectId")
 @TableAccessControl({
   create: CREATE_PERMISSIONS,

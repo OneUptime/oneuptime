@@ -6,6 +6,7 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -97,6 +98,7 @@ export const OPENSTACK_CLOUD_CHECK_BOOKKEEPING_COLUMNS: Array<string> = [
   delete: true,
   ignoreColumns: OPENSTACK_CLOUD_CHECK_BOOKKEEPING_COLUMNS,
 })
+@OwnedThrough("openStackCloudId", OpenStackCloud)
 @TenantColumn("projectId")
 @TableAccessControl({
   create: CREATORS,

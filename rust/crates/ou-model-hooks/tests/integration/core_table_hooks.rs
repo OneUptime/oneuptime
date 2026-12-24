@@ -14,8 +14,8 @@ use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_crypto::legacy_hash_bare;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, DeleteBy, InteractionProps,
-    PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy, UserPermission,
-    UserTenantAccessPermission,
+    PermissionScope, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_model_hooks::api_key::API_KEY_CACHE_GENERATION_NAMESPACE;
 use ou_model_hooks::cache_generations::format_cache_key;
@@ -3347,6 +3347,11 @@ async fn labelled_runbooks(
     Ok((runbooks, payments))
 }
 
+/// `permission`, limited to the records its holder owns.
+fn owned_only(permission: UserPermission) -> UserPermission {
+    permission.with_scope(PermissionScope::Owned)
+}
+
 /// `permission`, limited to the records labelled `label`.
 fn limited_to(label: Uuid, permission: UserPermission) -> UserPermission {
     UserPermission {
@@ -3462,7 +3467,7 @@ async fn a_grant_to_run_runbooks_reaches_the_runbooks_it_is_given_for() -> TestR
 
     // Who, the grants that reach every runbook, and whether the payments one, the search one, the
     // one with no label and one that does not exist are reached.
-    let cases: [(Vec<UserPermission>, &[&str], [bool; 4]); 13] = [
+    let cases: [(Vec<UserPermission>, &[&str], [bool; 4]); 18] = [
         (vec![allow("ProjectOwner")], run, [true, true, true, false]),
         (vec![allow("ProjectAdmin")], run, [true, true, true, false]),
         (vec![allow("ProjectMember")], run, [true, true, true, false]),
@@ -3495,6 +3500,38 @@ async fn a_grant_to_run_runbooks_reaches_the_runbooks_it_is_given_for() -> TestR
         (vec![allow("CreateRunbookExecution")], run, [true; 4]),
         (
             vec![
+                limited_to(payments, allow("CreateRunbookExecution")),
+                limited_to(payments, block("CreateRunbookExecution")),
+            ],
+            run,
+            [true; 4],
+        ),
+        // Scoped to Owned they reach the runs of what their holder owns.
+        (
+            vec![owned_only(allow("CreateRunbookExecution"))],
+            run,
+            [false, true, false, false],
+        ),
+        (
+            vec![owned_only(allow("EditRunbookExecution"))],
+            advance,
+            [false, true, false, false],
+        ),
+        (
+            vec![owned_only(allow("EditRunbookExecution"))],
+            run,
+            [false; 4],
+        ),
+        (
+            vec![
+                owned_only(allow("CreateRunbookExecution")),
+                allow("EditRunbookExecution"),
+            ],
+            advance,
+            [true; 4],
+        ),
+        (
+            vec![
                 allow("CreateRunbookExecution"),
                 block("CreateRunbookExecution"),
             ],
@@ -3513,6 +3550,16 @@ async fn a_grant_to_run_runbooks_reaches_the_runbooks_it_is_given_for() -> TestR
         ),
     ];
     let [refund, reindex, hello] = runbooks;
+    // The search one is the person's own.
+    sqlx::query(
+        r#"INSERT INTO "RunbookOwnerUser" (version, "projectId", "runbookId", "userId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(h.project_id)
+    .bind(reindex)
+    .bind(h.user_id)
+    .execute(&pool)
+    .await?;
     let asked = [refund, reindex, hello, missing];
     for (case, (permissions, granular, expected)) in cases.into_iter().enumerate() {
         let props = user_props_with_perms(h.user_id, h.project_id, permissions);
