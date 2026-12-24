@@ -26,6 +26,7 @@ mod run;
 mod store;
 mod sweeper;
 
+pub(crate) use store::admit_workflow_run;
 pub use store::{
     enqueue_workflow_run, EnqueuedWorkflowRun, PgWorkflowQueue, QueuedWorkflowJob, RunByHand,
     WorkflowQueue, WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS, WORKFLOW_QUEUE_NAME,

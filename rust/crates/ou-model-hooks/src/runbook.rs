@@ -71,10 +71,12 @@ const STEP_SECRET_IN_STEP_MESSAGE: &str = "keeps a key, a password or a kubeconf
 
 const STEP_NAMES_REMOVED_CREDENTIAL_MESSAGE: &str = "names a runbook credential, and runbook credentials were removed. An SSH or kubectl step signs in with a secret runbook variable: give the step a script and pick the variable (for SSH, the host, user and the variable holding its key or password; for kubectl, the variable holding its kubeconfig). On the runbook's Steps page, Turn into a script step does this for a step written with a credential.";
 
-const MONTH_NAMES: &[&str] = &[
+/// The names a cron expression may use for months, from January.
+pub const MONTH_NAMES: &[&str] = &[
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
-const DAY_NAMES: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+/// The names a cron expression may use for days of the week, from Sunday.
+pub const DAY_NAMES: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 /// How far ahead a next run is searched: covers leap years even across non-leap century boundaries.
 const MAX_DAYS_SEARCHED: u64 = 366 * 8 + 2;
@@ -463,7 +465,10 @@ fn parse_cron_value(
     Ok(value)
 }
 
-fn parse_cron_field(
+/// The values between `min` and `max` a cron field names, and whether it is a bare `*`, or why it
+/// cannot be read, naming it `field_name` (`CronTab.parseField`). `names` are the words it may use
+/// for its values, from `min` up, known by their first three letters.
+pub fn parse_cron_field(
     field: &str,
     min: u32,
     max: u32,
@@ -498,7 +503,8 @@ fn parse_cron_field(
                         "Invalid {field_name} field: step \"{raw_step}\" must be a positive number."
                     ));
                 }
-                let parsed = raw_step.parse::<u32>().unwrap_or(0);
+                // Digits alone, so one that is no `u32` is past every field's end.
+                let parsed = raw_step.parse::<u32>().unwrap_or(u32::MAX);
                 if parsed == 0 {
                     return Err(format!(
                         "Invalid {field_name} field: step must be greater than 0."

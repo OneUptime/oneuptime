@@ -1435,6 +1435,66 @@ async fn the_live_schedules_that_name_a_variable_move() -> TestResult {
     Ok(())
 }
 
+/// The workflow service hears of a workflow that is saved while a schedule starts it, however it
+/// is saved, and of no other.
+#[tokio::test]
+async fn a_saved_workflow_with_a_live_schedule_has_it_checked() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let workflows = table("Workflow")?;
+    let root = InteractionProps::root();
+    let schedule = json!({ "triggerId": "schedule", "triggerArguments": { "schedule": "0 9 * * *" }, "isEnabled": true });
+    let change = |query: Value, data: Value| {
+        let change = UpdateBy::new(row(query), row(data), root.clone());
+        harness.service.update_by(workflows, change)
+    };
+    let heard = || -> Vec<String> {
+        let mut heard: Vec<String> = harness
+            .notices
+            .take()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        heard.sort_unstable();
+        heard
+    };
+
+    let mut data = schedule.clone();
+    data["projectId"] = json!(PROJECT);
+    data["name"] = json!("Nightly");
+    let created = harness
+        .service
+        .create(workflows, row(data), &root, Vec::new())
+        .await?;
+    let nightly = created.record["_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(heard(), [nightly.as_str()]);
+
+    let by_hand = seed_workflow(&harness.pool, json!({ "triggerId": "manual" })).await?;
+    change(by_id(&by_hand), json!({ "name": "By hand" })).await?;
+    assert_eq!(heard(), Vec::<String>::new());
+    change(by_id(&by_hand), schedule).await?;
+    assert_eq!(heard(), [by_hand.as_str()]);
+
+    // Several in one write: each that is live.
+    let off = seed_workflow(
+        &harness.pool,
+        json!({ "triggerId": "schedule", "isEnabled": false }),
+    )
+    .await?;
+    let all = json!({ "_id": { "_type": "Includes", "value": [nightly, by_hand, off] } });
+    assert_eq!(change(all.clone(), json!({ "description": "d" })).await?, 3);
+    let mut live = vec![nightly.clone(), by_hand.clone()];
+    live.sort_unstable();
+    assert_eq!(heard(), live);
+    change(all, json!({ "isArchived": true })).await?;
+    assert_eq!(heard(), Vec::<String>::new());
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_notice_that_cannot_be_sent_is_logged_and_the_change_kept() -> TestResult {
     let Some(harness) = start().await? else {
@@ -1475,6 +1535,18 @@ async fn a_notice_that_cannot_be_sent_is_logged_and_the_change_kept() -> TestRes
     let (updated, logs) = logged(keyless.update_by(table, change)).await;
     assert_eq!(updated?, 1);
     let expected = format!("Could not move the schedule of workflow {workflow} to its variable's new value; the schedule reconciler moves it within the hour: Request failed to http://{closed}/workflow/update/{workflow}. no signing key");
+    assert!(logs.contains(&expected), "{logs}");
+
+    // Nor does it keep a workflow from being saved.
+    let change = UpdateBy::new(
+        row(by_id(&workflow)),
+        row(json!({ "name": "Renamed" })),
+        InteractionProps::root(),
+    );
+    let (updated, logs) =
+        logged(keyless.update_by(find_table("Workflow").ok_or("Workflow")?, change)).await;
+    assert_eq!(updated?, 1);
+    let expected = format!("Could not check the schedule of workflow {workflow}, just saved: Request failed to http://{closed}/workflow/update/{workflow}. no signing key");
     assert!(logs.contains(&expected), "{logs}");
     Ok(())
 }
