@@ -780,7 +780,7 @@ oneuptime:
 clusterName: prod
 ```
 
-Etiketter matches uden skelnen mellem store og små bogstaver, så en eksisterende etiket `Production`, som du har oprettet manuelt, genbruges i stedet for at blive duplikeret, og etiketter, der er tilføjet i OneUptime, fjernes aldrig af agenten.
+Etiketter matches uden skelnen mellem store og små bogstaver, så en eksisterende etiket `Production`, som du har oprettet manuelt, genbruges i stedet for at blive duplikeret, og etiketter, der er tilføjet i OneUptime, fjernes aldrig af agenten. En klynge giver højst 100 etiketter, og flere udelades.
 
 ## Applikationstraces og HTTP-metrikker via eBPF (slået fra som standard)
 
