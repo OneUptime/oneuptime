@@ -677,7 +677,7 @@ async fn wave14_hooks_helpers_carry_over_ack_episode_delete_and_record_cancel_pg
         .insert("acknowledgeAlertsToLink".to_string(), json!(true));
     let err_no_ack = svc.create_with(inc_tbl, cb_no_ack).await;
     assert!(
-        matches!(err_no_ack, Err(DbError::NotAuthorized(ref m)) if m.contains("acknowledge alerts")),
+        matches!(err_no_ack, Err(DbError::BadData(ref m)) if m.contains("permission to acknowledge")),
         "err_no_ack={err_no_ack:?}"
     );
 
