@@ -363,7 +363,6 @@ impl MetricRollupRouter {
         }
         let inner_where = gen.to_where_statement(&inner_query, None)?;
         let outer_where = gen.to_where_statement(&outer_query, Some("mutable_metric_latest"))?;
-        let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate();
 
         let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as "));
@@ -412,27 +411,7 @@ impl MetricRollupRouter {
         } else {
             stmt.push_sql(" HAVING count() > 0");
         }
-        if !req.sort.is_empty() {
-            stmt.push_sql(" ORDER BY ");
-            for (idx, (col, dir)) in req.sort.iter().enumerate() {
-                if idx > 0 {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_identifier(col);
-                stmt.push_sql(match dir {
-                    SortOrder::Asc => " ASC",
-                    SortOrder::Desc => " DESC",
-                });
-            }
-        } else {
-            stmt.push_sql(" ORDER BY ");
-            stmt.push_identifier(ts_col);
-            stmt.push_sql(" ASC");
-        }
-        stmt.push_sql(" LIMIT ");
-        stmt.push_param(ChParamType::Int32, limit.to_string());
-        stmt.push_sql(" OFFSET ");
-        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        push_aggregate_page(&mut stmt, req);
         stmt.push_sql(&settings.to_sql_clause());
 
         let mut columns = vec![agg_col.clone(), ts_col.clone()];
@@ -621,7 +600,6 @@ impl MetricRollupRouter {
             "time",
             req.timezone.as_deref(),
         )?;
-        let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate();
 
         let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as value, "));
@@ -730,18 +708,7 @@ impl MetricRollupRouter {
             stmt.push_sql(" HAVING count() > 0");
         }
 
-        let sort_col = req.sort.first().map(|(c, _)| c.as_str()).unwrap_or("time");
-        let sort_dir = req
-            .sort
-            .first()
-            .map(|(_, d)| d.as_sql())
-            .unwrap_or(SortOrder::Asc.as_sql());
-        stmt.push_sql(" ORDER BY ");
-        stmt.push_identifier(sort_col);
-        stmt.push_sql(&format!(" {sort_dir} LIMIT "));
-        stmt.push_param(ChParamType::Int32, limit.to_string());
-        stmt.push_sql(" OFFSET ");
-        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        push_aggregate_page(&mut stmt, req);
         stmt.push_sql(&settings.to_sql_clause());
 
         let mut columns = vec!["value".to_string(), "time".to_string()];
