@@ -641,7 +641,7 @@ pub(super) async fn create_one(
         );
     }
 
-    let record_data = record_to_create(fields, table, project_id);
+    let record_data = record_to_create(fields, table, project_id, "", logs);
     let created = if misc.is_empty() {
         store
             .create_one(table.name(), principal, record_data)
@@ -681,12 +681,13 @@ pub(super) async fn create_many(
         // `item || {}`: what JavaScript counts as false has no keys anyway.
         let fields = plain_values(entries_of(item), table);
         assert_ids_are_resolved(&fields, table)?;
-        log_unknown_columns(&fields, table, &format!("Item {}: ", index + 1), logs);
+        let prefix = format!("Item {}: ", index + 1);
+        log_unknown_columns(&fields, table, &prefix, logs);
         let created = store
             .create_one(
                 table.name(),
                 principal,
-                record_to_create(fields, table, project_id),
+                record_to_create(fields, table, project_id, &prefix, logs),
             )
             .await
             .map_err(store_failed)?;
