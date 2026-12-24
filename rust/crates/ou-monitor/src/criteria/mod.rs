@@ -29,7 +29,7 @@ use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
     interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
     is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, monitor_type,
-    normalize_snmp_oid, to_agent_disk_path, walked_table, EVERY_SERIES_TIMES,
+    normalize_snmp_oid, to_agent_disk_path, unread, walked_table, EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;
 use crate::anomaly::hour_baseline::BaselineWindow;
@@ -170,9 +170,9 @@ pub struct StepVerdict {
     /// When `Some(fps)` (Logs `resolvedByAttributes`), ONLY open records whose
     /// `seriesFingerprint` is in `fps` may auto-resolve; silence never auto-resolves.
     pub explicit_resolved_fingerprints: Option<Vec<String>>,
-    /// The criteria that were not met because the checks they look back over could not be read:
-    /// nobody knows whether they are, so what they opened and the status they set stay as they
-    /// are.
+    /// The criteria that were not met because what they look back on, earlier checks or earlier
+    /// weeks, could not be read: nobody knows whether they are, so what they opened and the
+    /// status they set stay as they are.
     pub undecided_criteria_ids: Vec<String>,
 }
 
@@ -359,6 +359,11 @@ fn is_judged_over_time(filter: &Map<String, Value>) -> bool {
     text_of(filter, "checkOn") != extra_check_on::METRIC_VALUE
         && truthy(filter.get("evaluateOverTime"))
         && truthy(filter.get("evaluateOverTimeOptions"))
+}
+
+/// Whether the filter compares the check with earlier data, which may be data that cannot be read.
+pub(crate) fn reads_earlier_data(filter: &Map<String, Value>) -> bool {
+    is_judged_over_time(filter) || is_anomaly_filter_type(text_of(filter, "filterType"))
 }
 
 /// What every synchronous filter needs before it is judged on the check alone.
@@ -819,7 +824,7 @@ pub fn judge_filter(
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Result<Option<String>, NotJudged> {
-    judge_filter_with_in_effect(monitor, response, filter, false)
+    judge_filter_with_in_effect(monitor, response, filter, false).map(CheckJudgement::finding)
 }
 
 /// Same as [`judge_filter`] while propagating whether the enclosing criteria is already
@@ -829,15 +834,15 @@ pub(crate) fn judge_filter_with_in_effect(
     response: &Value,
     filter: &Map<String, Value>,
     criteria_already_in_effect: bool,
-) -> Result<Option<String>, NotJudged> {
+) -> Result<CheckJudgement, NotJudged> {
     if REQUEST_MONITOR_TYPES.contains(&monitor.monitor_type) {
-        return judge_request_filter(monitor.monitor_type, response, filter);
+        return Ok(judge_request_filter(monitor.monitor_type, response, filter)?.into());
     }
     if monitor.monitor_type == SSL_CERTIFICATE {
-        return judge_certificate_filter(response, filter, monitor.now);
+        return Ok(judge_certificate_filter(response, filter, monitor.now)?.into());
     }
     if monitor.monitor_type == INCOMING_REQUEST {
-        return judge_incoming_request_filter(response, filter, monitor.now);
+        return Ok(judge_incoming_request_filter(response, filter, monitor.now)?.into());
     }
     self::types::judge_extended_filter_with_in_effect(
         monitor,

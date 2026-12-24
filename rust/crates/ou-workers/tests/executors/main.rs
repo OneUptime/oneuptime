@@ -6,6 +6,7 @@ mod ai_agent_status;
 mod audit_regression_fixes;
 mod container_host_counts;
 mod credentials_at_rest;
+mod criteria_not_judged;
 mod domains;
 mod external_calendars;
 mod fixtures;
