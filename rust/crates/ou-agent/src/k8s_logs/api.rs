@@ -4,6 +4,7 @@ use super::lines::LogSource;
 use super::pods::{parse_pod, K8sPodSummary};
 use crate::framework::{agent_http_builder, AgentError, AgentResult};
 use chrono::{DateTime, SecondsFormat};
+use ou_config::EnvSource;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -30,11 +31,11 @@ const TOLD_CHARS: usize = 300;
 
 /// A question the API did not answer as asked.
 #[derive(Debug)]
-pub(super) struct ApiError {
+pub(crate) struct ApiError {
     /// The status it answered with, if it answered.
-    pub(super) status: Option<StatusCode>,
+    pub(crate) status: Option<StatusCode>,
     /// What went wrong, for the person who runs the tailer.
-    pub(super) message: String,
+    pub(crate) message: String,
 }
 
 impl std::fmt::Display for ApiError {
@@ -106,9 +107,21 @@ struct RawPageMetadata {
     next: Option<String>,
 }
 
+/// The address of the API of the cluster that this pod runs in, if it runs in one.
+pub(crate) fn address_in_cluster(env: &EnvSource) -> Option<String> {
+    let host = env.get_non_empty("KUBERNETES_SERVICE_HOST")?;
+    let port = env.get_non_empty("KUBERNETES_SERVICE_PORT");
+    let port = port.as_deref().unwrap_or("443");
+    Some(if host.contains(':') && !host.starts_with('[') {
+        format!("https://[{host}]:{port}")
+    } else {
+        format!("https://{host}:{port}")
+    })
+}
+
 /// The Kubernetes API of the cluster, asked with the pod's ServiceAccount.
 #[derive(Debug)]
-pub(super) struct KubernetesApi {
+pub(crate) struct KubernetesApi {
     http: Client,
     base: String,
     token_path: String,
@@ -118,7 +131,7 @@ impl KubernetesApi {
     /// The API at `base`. Every request carries the ServiceAccount token, so only an API
     /// server whose certificate chains to the cluster CA in the file at `cluster_ca_path`
     /// (or to a public root) is ever sent one.
-    pub(super) fn new(
+    pub(crate) fn new(
         base: String,
         cluster_ca_path: &str,
         token_path: String,
@@ -154,7 +167,7 @@ impl KubernetesApi {
 
     /// A request with the ServiceAccount token, which is read each time: the kubelet replaces
     /// the file before the token in it expires.
-    fn get(&self, path: &str) -> RequestBuilder {
+    pub(crate) fn get(&self, path: &str) -> RequestBuilder {
         let request = self.http.get(format!("{}{path}", self.base));
         let token = fs::read_to_string(&self.token_path).unwrap_or_default();
         match token.trim() {
@@ -309,7 +322,7 @@ async fn opened(request: RequestBuilder, answer_within: Duration) -> Result<Resp
 }
 
 /// Sends a request and gives its whole answer.
-async fn answer_to(request: RequestBuilder) -> Result<Vec<u8>, ApiError> {
+pub(crate) async fn answer_to(request: RequestBuilder) -> Result<Vec<u8>, ApiError> {
     let answer = async {
         let response = opened(request, ANSWER_WITHIN).await?;
         let body = response.bytes().await;

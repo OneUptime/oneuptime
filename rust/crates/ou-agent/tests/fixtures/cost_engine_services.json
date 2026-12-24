@@ -1,0 +1,47 @@
+[
+  {
+    "of": "Kubecost 2.8.4 (chart cost-analyzer)",
+    "engine": "Kubecost",
+    "url": "http://kubecost-cost-analyzer.kubecost.svc:9090",
+    "services": [
+      {"metadata": {"name": "kubecost-cloud-cost", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "cost-analyzer", "app.kubernetes.io/instance": "kubecost", "app": "cost-analyzer"}}, "spec": {"selector": {"app.kubernetes.io/name": "cost-analyzer", "app.kubernetes.io/instance": "kubecost", "app": "cost-analyzer"}, "ports": [{"name": "tcp-api", "port": 9005}]}},
+      {"metadata": {"name": "kubecost-aggregator", "namespace": "kubecost", "labels": {"app": "aggregator"}}, "spec": {"selector": {"app.kubernetes.io/name": "cost-analyzer", "app.kubernetes.io/instance": "kubecost", "app": "cost-analyzer"}, "ports": [{"name": "tcp-api", "port": 9004}]}},
+      {"metadata": {"name": "kubecost-cost-analyzer", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "cost-analyzer", "app.kubernetes.io/instance": "kubecost", "app": "cost-analyzer"}}, "spec": {"selector": {"app.kubernetes.io/name": "cost-analyzer", "app.kubernetes.io/instance": "kubecost", "app": "cost-analyzer"}, "ports": [{"name": "tcp-model", "port": 9003}, {"name": "tcp-frontend", "port": 9090}]}},
+      {"metadata": {"name": "kubecost-forecasting", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "forecasting", "app.kubernetes.io/instance": "kubecost", "app": "forecasting"}}, "spec": {"selector": {"app.kubernetes.io/name": "forecasting", "app.kubernetes.io/instance": "kubecost", "app": "forecasting"}, "ports": [{"name": "tcp-api", "port": 5000}]}},
+      {"metadata": {"name": "kubecost-grafana", "namespace": "kubecost", "labels": {"app": "grafana"}}, "spec": {"selector": {"app": "grafana", "release": "kubecost"}, "ports": [{"name": "tcp-service", "port": 80}]}},
+      {"metadata": {"name": "kubecost-prometheus-server", "namespace": "kubecost", "labels": {"app": "prometheus"}}, "spec": {"selector": {"component": "server", "app": "prometheus", "release": "kubecost"}, "ports": [{"name": "http", "port": 80}]}}
+    ]
+  },
+  {
+    "of": "Kubecost 3.3.2 (chart kubecost)",
+    "engine": "Kubecost",
+    "url": "http://kubecost-frontend.kubecost.svc:9090",
+    "services": [
+      {"metadata": {"name": "kubecost-finopsagent", "namespace": "kubecost", "labels": {"app.kubernetes.io/instance": "kubecost", "app.kubernetes.io/name": "finopsagent", "app.kubernetes.io/version": "v1.0.34", "app.kubernetes.io/part-of": "finops-agent", "app.kubernetes.io/component": "service"}}, "spec": {"selector": {"app.kubernetes.io/instance": "kubecost", "app.kubernetes.io/name": "finopsagent", "app.kubernetes.io/part-of": "finops-agent", "app.kubernetes.io/component": "agent"}, "ports": [{"name": "http", "port": 80}]}},
+      {"metadata": {"name": "kubecost-mcp", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "mcp", "app.kubernetes.io/instance": "kubecost", "app.kubernetes.io/version": "v0.17.3"}}, "spec": {"selector": {"app.kubernetes.io/name": "mcp", "app.kubernetes.io/instance": "kubecost"}, "ports": [{"name": "http", "port": 3030}]}},
+      {"metadata": {"name": "kubecost-aggregator", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "aggregator", "app.kubernetes.io/instance": "kubecost", "app": "aggregator"}}, "spec": {"selector": {"app.kubernetes.io/name": "aggregator", "app.kubernetes.io/instance": "kubecost", "app": "aggregator"}, "ports": [{"name": "tcp-api", "port": 9004}, {"name": "db-metrics", "port": 9363}]}},
+      {"metadata": {"name": "kubecost-cloud-cost", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "cloud-cost", "app.kubernetes.io/instance": "kubecost", "app": "cloud-cost"}}, "spec": {"selector": {"app.kubernetes.io/name": "cloud-cost", "app.kubernetes.io/instance": "kubecost", "app": "cloud-cost"}, "ports": [{"name": "tcp-api", "port": 9005}]}},
+      {"metadata": {"name": "kubecost-cluster-controller-service", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "kubecost", "app.kubernetes.io/instance": "kubecost", "app": "kubecost"}}, "spec": {"selector": {"app": "kubecost-cluster-controller"}, "ports": [{"name": "http", "port": 9732}]}},
+      {"metadata": {"name": "kubecost-forecasting", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "forecasting", "app.kubernetes.io/instance": "kubecost", "app": "forecasting"}}, "spec": {"selector": {"app.kubernetes.io/name": "forecasting", "app.kubernetes.io/instance": "kubecost", "app": "forecasting"}, "ports": [{"name": "tcp-api", "port": 5000}]}},
+      {"metadata": {"name": "kubecost-frontend", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "kubecost", "app.kubernetes.io/instance": "kubecost", "app": "kubecost"}}, "spec": {"selector": {"app.kubernetes.io/name": "frontend", "app.kubernetes.io/instance": "kubecost", "app": "cost-analyzer"}, "ports": [{"name": "tcp-frontend", "port": 9090}]}},
+      {"metadata": {"name": "kubecost-local-store", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "kubecost-local-store", "app.kubernetes.io/instance": "kubecost", "app": "kubecost-local-store"}}, "spec": {"selector": {"app.kubernetes.io/name": "kubecost-local-store", "app.kubernetes.io/instance": "kubecost", "app": "kubecost-local-store"}, "ports": [{"name": "tcp-api", "port": 9006}]}},
+      {"metadata": {"name": "kubecost-network-costs", "namespace": "kubecost", "labels": {"app.kubernetes.io/instance": "kubecost", "app.kubernetes.io/name": "network-costs", "app": "kubecost-network-costs"}}, "spec": {"selector": {"app": "kubecost-network-costs"}, "ports": [{"name": "metrics", "port": 3001}]}}
+    ]
+  },
+  {
+    "of": "OpenCost (chart opencost 2.5.37)",
+    "engine": "OpenCost",
+    "url": "http://opencost.opencost.svc:9003",
+    "services": [
+      {"metadata": {"name": "opencost", "namespace": "opencost", "labels": {"app.kubernetes.io/name": "opencost", "app.kubernetes.io/instance": "opencost", "app.kubernetes.io/version": "1.122.0", "app.kubernetes.io/part-of": "opencost"}}, "spec": {"selector": {"app.kubernetes.io/name": "opencost", "app.kubernetes.io/instance": "opencost"}, "ports": [{"name": "http", "port": 9003}, {"name": "mcp-server", "port": 8081}, {"name": "http-ui", "port": 9090}]}}
+    ]
+  },
+  {
+    "of": "OpenCost (manifest of v1.114.0)",
+    "engine": "OpenCost",
+    "url": "http://opencost.opencost.svc:9003",
+    "services": [
+      {"metadata": {"name": "opencost", "namespace": "opencost", "labels": {}}, "spec": {"selector": {"app": "opencost"}, "ports": [{"name": "opencost", "port": 9003}, {"name": "opencost-ui", "port": 9090}]}}
+    ]
+  }
+]

@@ -1,4 +1,5 @@
 mod coverage;
+mod engines;
 
 use super::*;
 use crate::config::{AgentRuntimeConfig, CollectorKind};
@@ -765,47 +766,7 @@ fn issue_14471_cost_discovery_window_hold_corrections_and_503_health() -> TestRe
     assert_eq!(cfg.health_max_poll_failures, 4);
     assert_eq!(cfg.health_stale_windows, 5);
 
-    // 2. Service discovery ignores OneUptime bundled OpenCost and ranks Kubecost before OpenCost.
-    let services = json!({
-        "items": [
-            {
-                "metadata": {
-                    "namespace": "oneuptime",
-                    "name": "oneuptime-opencost",
-                    "labels": { "app.kubernetes.io/part-of": "oneuptime", "app": "opencost" }
-                },
-                "spec": { "ports": [{ "port": 9003 }] }
-            },
-            {
-                "metadata": {
-                    "namespace": "opencost",
-                    "name": "opencost",
-                    "labels": { "app.kubernetes.io/name": "opencost" }
-                },
-                "spec": { "ports": [{ "port": 9003 }] }
-            },
-            {
-                "metadata": {
-                    "namespace": "kubecost",
-                    "name": "kubecost-cost-analyzer",
-                    "labels": { "app.kubernetes.io/name": "cost-analyzer" }
-                },
-                "spec": { "ports": [{ "port": 9090 }, { "port": 9003 }] }
-            }
-        ]
-    });
-    let found = discover_cost_engine_candidates(&services);
-    assert_eq!(found.len(), 2);
-    assert_eq!(found[0].engine, "Kubecost");
-    assert_eq!(found[0].service, "kubecost/kubecost-cost-analyzer");
-    assert_eq!(
-        found[0].base_url,
-        "http://kubecost-cost-analyzer.kubecost.svc.cluster.local:9090"
-    );
-    assert_eq!(found[1].engine, "OpenCost");
-    assert_eq!(found[1].service, "opencost/opencost");
-
-    // 3. Scrape target group is built cleanly for /scrape-targets.
+    // 2. Scrape target group is built cleanly for /scrape-targets.
     let target = scrape_target_from_metrics_url(
         "http://kubecost-cost-analyzer.kubecost.svc.cluster.local:9003/metrics",
         "Kubecost",

@@ -1,117 +1,13 @@
 //! Cost engine discovery, Kubecost correction tracking, health assessment, and K8sCostCollector.
 
+use super::engines::{CostEngines, Engine};
 use super::*;
 use crate::health::HealthState;
-use std::sync::Arc;
+use crate::k8s_logs::api::{address_in_cluster, KubernetesApi};
 
 // ============================================================================
 // CostEngineResolver, EngineCollection, EngineCorrections, EngineMetrics & Health
 // ============================================================================
-
-/// Discovered or configured OpenCost/Kubecost engine descriptor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscoveredCostEngine {
-    /// Base URL for allocation requests (no trailing slash).
-    pub base_url: String,
-    /// Engine kind (`"Kubecost"` or `"OpenCost"`).
-    pub engine: String,
-    /// `<namespace>/<service>` when discovered in-cluster, else `""`.
-    pub service: String,
-    /// Candidate price-metrics `/metrics` URLs to probe for `/scrape-targets`.
-    pub candidate_metrics_urls: Vec<String>,
-    /// Whether the chart's bundled OpenCost was bypassed in favor of this existing engine.
-    pub bundled_engine_unused: bool,
-}
-
-/// Scans a Kubernetes `/api/v1/services` response for existing Kubecost/OpenCost Services,
-/// excluding OneUptime's own bundled chart services (`app.kubernetes.io/part-of=oneuptime`).
-/// Kubecost candidates are prioritized before OpenCost.
-pub fn discover_cost_engine_candidates(services_json: &Value) -> Vec<DiscoveredCostEngine> {
-    let Some(items) = services_json.get("items").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut ranked: Vec<(u8, String, String, DiscoveredCostEngine)> = Vec::new();
-    for item in items {
-        let Some(ns) = item.pointer("/metadata/namespace").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(name) = item.pointer("/metadata/name").and_then(Value::as_str) else {
-            continue;
-        };
-        let labels = item.pointer("/metadata/labels").and_then(Value::as_object);
-        let is_oneuptime = labels
-            .and_then(|m| m.get("app.kubernetes.io/part-of"))
-            .and_then(Value::as_str)
-            .is_some_and(|v| v.eq_ignore_ascii_case("oneuptime"));
-        if is_oneuptime {
-            continue;
-        }
-        let app_label = labels
-            .and_then(|m| {
-                m.get("app.kubernetes.io/name")
-                    .or_else(|| m.get("app"))
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or("");
-        let combined = format!(
-            "{} {}",
-            name.to_ascii_lowercase(),
-            app_label.to_ascii_lowercase()
-        );
-        let (priority, engine) = if combined.contains("kubecost")
-            || combined.contains("cost-analyzer")
-            || combined.contains("cost-model")
-        {
-            (0u8, "Kubecost")
-        } else if combined.contains("opencost") {
-            (1u8, "OpenCost")
-        } else {
-            continue;
-        };
-        let ports: Vec<u16> = item
-            .pointer("/spec/ports")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|p| p.get("port").and_then(Value::as_u64))
-                    .filter_map(|p| u16::try_from(p).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if ports.is_empty() {
-            continue;
-        }
-        let alloc_port = [9090u16, 9003, 9001, 80]
-            .into_iter()
-            .find(|p| ports.contains(p))
-            .unwrap_or(ports[0]);
-        let host = format!("{name}.{ns}.svc.cluster.local");
-        let base_url = format!("http://{host}:{alloc_port}");
-        let mut metrics_urls = Vec::new();
-        for p in [9003u16, 9001, 9090, 80] {
-            if ports.contains(&p) {
-                metrics_urls.push(format!("http://{host}:{p}/metrics"));
-            }
-        }
-        if metrics_urls.is_empty() {
-            metrics_urls.push(format!("http://{host}:{alloc_port}/metrics"));
-        }
-        ranked.push((
-            priority,
-            ns.to_string(),
-            name.to_string(),
-            DiscoveredCostEngine {
-                base_url,
-                engine: engine.to_string(),
-                service: format!("{ns}/{name}"),
-                candidate_metrics_urls: metrics_urls,
-                bundled_engine_unused: false,
-            },
-        ));
-    }
-    ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    ranked.into_iter().map(|(_, _, _, e)| e).collect()
-}
 
 /// Evaluates whether a Kubecost allocation hour is complete enough to ship (`EngineCollection.ts`).
 ///
@@ -370,67 +266,6 @@ pub(super) async fn probe_engine_metrics_url(
     })
 }
 
-pub(super) fn build_k8s_discovery_client(ca_path: &str) -> AgentResult<Client> {
-    let cluster_ca = fs::read(ca_path).unwrap_or_default();
-    let builder = reqwest::Certificate::from_pem_bundle(&cluster_ca)
-        .unwrap_or_default()
-        .into_iter()
-        .fold(
-            crate::framework::agent_http_builder()
-                .timeout(Duration::from_secs(15))
-                .no_proxy(),
-            reqwest::ClientBuilder::add_root_certificate,
-        );
-    builder
-        .build()
-        .map_err(|e| AgentError::Http(format!("k8s discovery client build failed: {e}")))
-}
-
-pub(super) async fn discover_existing_engine_from_k8s(
-    k8s_http: &Client,
-    engine_http: &Client,
-    api_base: &str,
-    bearer: Option<&str>,
-    cfg: &K8sCostConfig,
-) -> Option<DiscoveredCostEngine> {
-    let mut req = k8s_http.get(format!("{api_base}/api/v1/services"));
-    if let Some(tok) = bearer {
-        req = req.bearer_auth(tok);
-    }
-    let services_val: Value = req.send().await.ok()?.json().await.ok()?;
-    let candidates = discover_cost_engine_candidates(&services_val);
-    let now = Utc::now();
-    let probe_end = Utc
-        .timestamp_millis_opt(floor_to_window_ms(
-            now.timestamp_millis(),
-            cfg.window_seconds,
-        ))
-        .single()
-        .unwrap_or(now);
-    let probe_start = probe_end - chrono::Duration::seconds(cfg.window_seconds);
-
-    for mut cand in candidates {
-        let mut probe_client = CostEngineClient::new(
-            cand.base_url.clone(),
-            cfg.cost_allocation_path.clone(),
-            cfg.include_idle,
-            engine_http.clone(),
-        );
-        if probe_client
-            .fetch_allocations(probe_start, probe_end)
-            .await
-            .is_ok()
-        {
-            if let Some(kind) = probe_client.engine_kind() {
-                cand.engine = kind.to_string();
-            }
-            cand.bundled_engine_unused = !cfg.is_auto_engine() && cfg.prefer_existing_engine;
-            return Some(cand);
-        }
-    }
-    None
-}
-
 /// Fetches per-container peak working-set RAM bytes from Prometheus `/api/v1/query`.
 /// Never fails the cost pipeline: returns an empty map on unreachable/erroring Prometheus.
 pub async fn fetch_prometheus_memory_peaks(
@@ -523,21 +358,15 @@ impl K8sCostCollector {
         self.poll_interval_override = Some(interval);
         self
     }
-}
 
-#[async_trait]
-impl Collector for K8sCostCollector {
-    fn name(&self) -> &'static str {
-        "k8s-cost"
-    }
-
-    async fn run(
+    /// Collects until told to stop. `engine_http` asks the cost engines.
+    pub(super) async fn collect(
         &self,
+        engine_http: Client,
         ctx: CollectorContext,
         mut shutdown: watch::Receiver<bool>,
     ) -> AgentResult<()> {
         let cfg = K8sCostConfig::from_env(&ctx.env)?;
-        let engine_http = build_in_cluster_http_client(COST_ENGINE_HTTP_TIMEOUT, false)?;
         let ship_http = build_http_client_with_proxy(
             ctx.config.http_proxy.as_deref(),
             ctx.config.https_proxy.as_deref(),
@@ -545,22 +374,9 @@ impl Collector for K8sCostCollector {
             Duration::from_secs(60),
             true,
         )?;
-        let k8s_api_base = cfg.kubernetes_api_url.clone().or_else(|| {
-            let host = ctx.env.get_non_empty("KUBERNETES_SERVICE_HOST")?;
-            let port = ctx.env.get_non_empty("KUBERNETES_SERVICE_PORT")?;
-            let formatted = if host.contains(':') && !host.starts_with('[') {
-                format!("[{host}]")
-            } else {
-                host
-            };
-            Some(format!("https://{formatted}:{port}"))
-        });
-        let k8s_http = build_k8s_discovery_client(&cfg.kubernetes_ca_path).ok();
-
-        let mut active_engine: Option<DiscoveredCostEngine> = None;
-        let mut engine: Option<CostEngineClient> = None;
-        let mut last_discovery_at: Option<Instant> = None;
-        let rediscovery_interval = Duration::from_secs(cfg.rediscovery_seconds);
+        let mut engines =
+            CostEngines::new(&cfg, engine_http.clone(), kubernetes_api(&cfg, &ctx.env));
+        let look_again_after = Duration::from_secs(cfg.rediscovery_seconds);
 
         let shipper = CostShipper::new(
             cfg.oneuptime_url.clone(),
@@ -618,30 +434,16 @@ impl Collector for K8sCostCollector {
                     );
                     let window_ms = cfg.window_seconds * 1000;
 
-                    let needs_discovery = engine.is_none()
-                        || ((cfg.is_auto_engine() || cfg.prefer_existing_engine)
-                            && (last_discovery_at.is_none_or(|t| t.elapsed() >= rediscovery_interval)
-                                || consecutive_poll_failures >= cfg.failures_before_rediscovery));
-
-                    if needs_discovery {
-                        last_discovery_at = Some(Instant::now());
-                        if let Some((found, client)) = discover_and_bind_cost_engine(
-                            &cfg,
-                            k8s_api_base.as_deref(),
-                            k8s_http.as_ref(),
-                            &engine_http,
-                            &ctx.health,
-                        )
-                        .await
-                        {
-                            active_engine = Some(found);
-                            engine = Some(client);
-                        } else {
+                    let engine = match engines.engine_to_read().await {
+                        Ok(engine) => engine,
+                        Err(why) => {
+                            warn!(why, "there is no cost engine to read");
                             consecutive_poll_failures = consecutive_poll_failures.saturating_add(1);
-                            let err_msg = "no OpenCost or Kubecost service found in cluster for COST_ENGINE_URL=auto".to_string();
-                            last_poll_error = Some(err_msg.clone());
+                            last_poll_error = Some(why.clone());
                             ctx.health.set_cost_engine(None, None);
-                            ctx.health.set_cost_status(Some(err_msg), last_ship_error.clone(), windows_completed);
+                            ctx.health.set_cost_engine_metrics(None, None);
+                            ctx.health.set_scrape_targets(Vec::new());
+                            ctx.health.set_cost_status(Some(why), last_ship_error.clone(), windows_completed);
                             let (healthy, reasons) = assess_cost_health(CostHealthInput {
                                 consecutive_poll_failures,
                                 consecutive_ship_failures,
@@ -658,11 +460,9 @@ impl Collector for K8sCostCollector {
                             ctx.health.set_health(healthy, reasons);
                             continue;
                         }
-                    }
-
-                    let Some(eng_client) = engine.as_mut() else {
-                        continue;
                     };
+                    tell_health(engine, &cfg, &ctx.health);
+                    look_for_prices(engine, &engine_http, look_again_after, &ctx.health).await;
 
                     let mut next_end_ms = match last_shipped_end_ms {
                         Some(prev) => prev + window_ms,
@@ -676,13 +476,13 @@ impl Collector for K8sCostCollector {
                         let Some(we) = Utc.timestamp_millis_opt(next_end_ms).single() else {
                             break;
                         };
-                        match eng_client.fetch_allocations(ws, we).await {
+                        match engine.allocations(ws, we).await {
                             Ok(allocs) => {
                                 consecutive_poll_failures = 0;
                                 last_poll_error = None;
-                                let is_kubecost = eng_client.engine_kind() == Some("Kubecost");
+                                let is_kubecost = engine.client.engine_kind() == Some("Kubecost");
                                 if is_kubecost {
-                                    let collected = eng_client.fetch_cluster_last_collected_time().await;
+                                    let collected = engine.client.fetch_cluster_last_collected_time().await;
                                     if !is_kubecost_window_complete(
                                         &allocs,
                                         we,
@@ -709,43 +509,17 @@ impl Collector for K8sCostCollector {
                                     .await;
                                     attach_memory_peaks(&mut rows, &peaks);
                                 }
-                                let disc = active_engine.as_ref();
-                                let engine_info = eng_client.engine_kind().map(|kind| {
-                                    KubernetesCostEngineInfo {
-                                        engine: kind.to_string(),
-                                        service: disc.map_or_else(String::new, |d| d.service.clone()),
-                                        bundled_engine_unused: disc.is_some_and(|d| d.bundled_engine_unused),
-                                        pricing_source: cfg
-                                            .rate_card
-                                            .clone()
-                                            .unwrap_or_else(|| "unknown".to_string()),
-                                        pricing_provider: String::new(),
-                                        memory_peaks_from: Some(if cfg.prometheus_url.is_some() {
-                                            if cfg.prometheus_bundled {
-                                                "bundled".to_string()
-                                            } else {
-                                                "configured".to_string()
-                                            }
-                                        } else {
-                                            String::new()
-                                        }),
-                                    }
+                                // The path it answered at may have told which engine it is.
+                                tell_health(engine, &cfg, &ctx.health);
+                                let mut engine_info = engine.told(cfg.rate_card.as_deref());
+                                engine_info.memory_peaks_from = Some(match cfg.prometheus_url {
+                                    Some(_) if cfg.prometheus_bundled => "bundled".to_string(),
+                                    Some(_) => "configured".to_string(),
+                                    None => String::new(),
                                 });
-                                if let Some(info) = &engine_info {
-                                    ctx.health.set_cost_engine(
-                                        disc.map(|d| d.base_url.clone()),
-                                        Some(CostEngineHealth {
-                                            engine: info.engine.clone(),
-                                            service: info.service.clone(),
-                                            bundled_engine_unused: info.bundled_engine_unused,
-                                            pricing_source: info.pricing_source.clone(),
-                                            pricing_provider: info.pricing_provider.clone(),
-                                        }),
-                                    );
-                                }
                                 let fp = correction_fingerprint(&rows);
                                 if !rows.is_empty() {
-                                    if let Err(err) = shipper.ship(rows, engine_info, false).await {
+                                    if let Err(err) = shipper.ship(rows, Some(engine_info), false).await {
                                         consecutive_ship_failures = consecutive_ship_failures.saturating_add(1);
                                         last_ship_error = Some(err.to_string());
                                         ctx.health.set_cost_status(
@@ -782,12 +556,11 @@ impl Collector for K8sCostCollector {
                     }
 
                     // Re-read Kubecost windows at 36h / 47h / 96h for cloud billing reconciliation.
-                    if eng_client.engine_kind() == Some("Kubecost") {
+                    if engine.client.engine_kind() == Some("Kubecost") {
                         reconcile_kubecost_corrections(
-                            eng_client,
+                            engine,
                             &shipper,
                             &cfg,
-                            active_engine.as_ref(),
                             &mut corrections,
                             now_ms,
                             &ctx.health,
@@ -816,83 +589,82 @@ impl Collector for K8sCostCollector {
     }
 }
 
-pub(super) async fn discover_and_bind_cost_engine(
-    cfg: &K8sCostConfig,
-    k8s_api_base: Option<&str>,
-    k8s_http: Option<&Client>,
-    engine_http: &Client,
-    health: &Arc<HealthState>,
-) -> Option<(DiscoveredCostEngine, CostEngineClient)> {
-    let mut discovered = None;
-    if cfg.is_auto_engine() || cfg.prefer_existing_engine {
-        if let (Some(api_base), Some(khttp)) = (k8s_api_base, k8s_http) {
-            let bearer = fs::read_to_string(&cfg.kubernetes_token_path)
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            discovered = discover_existing_engine_from_k8s(
-                khttp,
-                engine_http,
-                api_base,
-                bearer.as_deref(),
-                cfg,
-            )
-            .await;
-        }
+#[async_trait]
+impl Collector for K8sCostCollector {
+    fn name(&self) -> &'static str {
+        "k8s-cost"
     }
-    if discovered.is_none() && !cfg.is_auto_engine() {
-        let base = cfg.cost_engine_url.clone();
-        discovered = Some(DiscoveredCostEngine {
-            candidate_metrics_urls: vec![format!("{base}/metrics")],
-            base_url: base,
-            engine: "OpenCost".to_string(),
-            service: String::new(),
-            bundled_engine_unused: false,
-        });
+
+    async fn run(&self, ctx: CollectorContext, shutdown: watch::Receiver<bool>) -> AgentResult<()> {
+        let engine_http = build_in_cluster_http_client(COST_ENGINE_HTTP_TIMEOUT, false)?;
+        self.collect(engine_http, ctx, shutdown).await
     }
-    let found = discovered?;
-    match probe_engine_metrics_url(engine_http, &found.candidate_metrics_urls).await {
-        Ok(metrics_url) => {
-            health.set_cost_engine_metrics(Some(metrics_url.clone()), None);
-            if let Some(group) = scrape_target_from_metrics_url(&metrics_url, &found.engine) {
-                health.set_scrape_targets(vec![group]);
-            }
+}
+
+/// The API of the cluster that the agent runs in, or why it cannot be asked.
+fn kubernetes_api(cfg: &K8sCostConfig, env: &EnvSource) -> Result<KubernetesApi, String> {
+    let address = cfg.kubernetes_api_url.clone();
+    let address = address.or_else(|| address_in_cluster(env)).ok_or("The agent is not running in a Kubernetes cluster (no KUBERNETES_SERVICE_HOST) and KUBERNETES_API_URL is not set, so it cannot look for the cluster's cost engine.")?;
+    KubernetesApi::new(
+        address,
+        &cfg.kubernetes_ca_path,
+        cfg.kubernetes_token_path.clone(),
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Finds where the engine serves its prices for the metrics collector: at every look until they
+/// are found, then every `again_after`.
+async fn look_for_prices(
+    engine: &mut Engine,
+    http: &Client,
+    again_after: Duration,
+    health: &HealthState,
+) {
+    let is_known = engine
+        .prices_looked_for
+        .is_some_and(|(at, found)| found && at.elapsed() < again_after);
+    if is_known {
+        return;
+    }
+    let found = probe_engine_metrics_url(http, &engine.price_urls()).await;
+    engine.prices_looked_for = Some((Instant::now(), found.is_ok()));
+    match found {
+        Ok(url) => {
+            let kind = engine.client.engine_kind().unwrap_or_default();
+            let group = scrape_target_from_metrics_url(&url, kind);
+            health.set_cost_engine_metrics(Some(url), None);
+            health.set_scrape_targets(group.into_iter().collect());
         }
-        Err(err) => {
-            health.set_cost_engine_metrics(None, Some(err));
+        Err(error) => {
+            health.set_cost_engine_metrics(None, Some(error));
             health.set_scrape_targets(Vec::new());
         }
     }
-    let client = CostEngineClient::new(
-        found.base_url.clone(),
-        cfg.cost_allocation_path.clone(),
-        cfg.include_idle,
-        engine_http.clone(),
-    );
+}
+
+/// Tells the health page which engine is read.
+fn tell_health(engine: &Engine, cfg: &K8sCostConfig, health: &HealthState) {
+    let told = engine.told(cfg.rate_card.as_deref());
     health.set_cost_engine(
-        Some(found.base_url.clone()),
+        Some(engine.client.base_url.clone()),
         Some(CostEngineHealth {
-            engine: found.engine.clone(),
-            service: found.service.clone(),
-            bundled_engine_unused: found.bundled_engine_unused,
-            pricing_source: cfg
-                .rate_card
-                .clone()
-                .unwrap_or_else(|| "unknown".to_string()),
-            pricing_provider: String::new(),
+            engine: told.engine,
+            service: told.service,
+            bundled_engine_unused: told.bundled_engine_unused,
+            pricing_source: told.pricing_source,
+            pricing_provider: told.pricing_provider,
         }),
     );
-    Some((found, client))
 }
 
 pub(super) async fn reconcile_kubecost_corrections(
-    eng_client: &mut CostEngineClient,
+    engine: &mut Engine,
     shipper: &CostShipper,
     cfg: &K8sCostConfig,
-    active_engine: Option<&DiscoveredCostEngine>,
     corrections: &mut CorrectionTracker,
     now_ms: i64,
-    health: &Arc<HealthState>,
+    health: &HealthState,
 ) {
     let due = corrections.due_windows(now_ms, CORRECTION_READS_PER_TICK);
     for (c_start_ms, c_end_ms) in due {
@@ -902,7 +674,7 @@ pub(super) async fn reconcile_kubecost_corrections(
         ) else {
             continue;
         };
-        match eng_client.fetch_allocations(ws, we).await {
+        match engine.client.fetch_allocations(ws, we).await {
             Ok(allocs) => {
                 let rows: Vec<KubernetesCostAllocationIngestRow> = allocs
                     .iter()
@@ -910,18 +682,7 @@ pub(super) async fn reconcile_kubecost_corrections(
                     .collect();
                 let new_fp = correction_fingerprint(&rows);
                 if corrections.record_checked(c_end_ms, new_fp) && !rows.is_empty() {
-                    let engine_info = Some(KubernetesCostEngineInfo {
-                        engine: "Kubecost".to_string(),
-                        service: active_engine.map_or_else(String::new, |d| d.service.clone()),
-                        bundled_engine_unused: active_engine
-                            .is_some_and(|d| d.bundled_engine_unused),
-                        pricing_source: cfg
-                            .rate_card
-                            .clone()
-                            .unwrap_or_else(|| "unknown".to_string()),
-                        pricing_provider: String::new(),
-                        memory_peaks_from: None,
-                    });
+                    let engine_info = Some(engine.told(cfg.rate_card.as_deref()));
                     if let Err(err) = shipper.ship(rows, engine_info, true).await {
                         corrections.record_error(err.to_string());
                         warn!(error = %err, "failed to ship Kubecost correction window");
