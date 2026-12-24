@@ -13,15 +13,13 @@ use uuid::Uuid;
 
 use super::{Reads, Subject};
 use crate::ai_memory::MemorySubjectKind;
+use crate::auto_remediation::command_policy::KUBECTL_ALWAYS_ASKS;
 use crate::auto_remediation::suggestion::Subject as LinkedTo;
 use crate::auto_remediation::target_access::{
     get_cluster_statuses_for_subject, get_resource_statuses_for_subject, AiAccessGap,
     ClusterAiAccessStatus, ResourceAiAccessStatus, TargetRemediationMode,
 };
 
-/// Which kubectl changes a human approves whatever the cluster's mode
-/// (`KUBECTL_ALWAYS_ASKS_SUMMARY`).
-const KUBECTL_ALWAYS_ASKS: &str = "write in a protected namespace (kube-system, kube-public, kube-node-lease), a node drain, a node taint and a patch of a Node always need a human, in every mode — Bypass approval and the allowlist included";
 /// What turns a round without a human into a proposal
 /// (`UNATTENDED_ROUND_BECOMES_PROPOSAL_SUMMARY`).
 const UNATTENDED_BECOMES_PROPOSAL: &str = "an unattended run becomes a proposal when the hourly per-cluster circuit breaker trips or another unattended round already holds the cluster";
