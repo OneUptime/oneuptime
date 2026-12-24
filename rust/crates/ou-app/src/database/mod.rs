@@ -972,6 +972,8 @@ pub struct AppDatabase {
     /// Per-project activation milestone recorder shared across PG hooks, ClickHouse ingest,
     /// identity invitations, on-call execution, and subscribers (`#14805`).
     pub(super) milestones: Arc<ProjectMilestones>,
+    /// The queue workflows are started on.
+    pub(super) workflow_runs: Arc<PgRunQueue>,
     /// Process-wide `RehashOnUse` tracker shared by credential verifiers during
     /// `ENCRYPTION_SECRET` rotation.
     pub(super) rehash_on_use: Arc<RehashOnUse>,
@@ -1196,7 +1198,7 @@ impl AppDatabase {
                 .with_quota_cache(quota_cache),
         );
         let workflow_emitter: Arc<dyn WorkflowTriggerEmitter> = Arc::new(
-            PgWorkflowTriggerEmitter::new(datastores.postgres.clone(), runs),
+            PgWorkflowTriggerEmitter::new(datastores.postgres.clone(), Arc::clone(&runs)),
         );
         // What is written round the service and told to open pages marks its table for the
         // read replica's routing as it is told; the service marks its own writes.
@@ -1297,6 +1299,7 @@ impl AppDatabase {
             payg_admission,
             saas_analytics,
             milestones,
+            workflow_runs: runs,
             rehash_on_use,
             telemetry_config,
         })
@@ -1323,6 +1326,12 @@ impl AppDatabase {
     /// ClickHouse ingest, and optional PostHog analytics (`#14805`).
     pub fn milestones(&self) -> Arc<ProjectMilestones> {
         Arc::clone(&self.milestones)
+    }
+
+    /// The queue workflows are started on, for what starts one that no record's change does
+    /// (a form somebody submitted).
+    pub fn workflow_runs(&self) -> Arc<PgRunQueue> {
+        Arc::clone(&self.workflow_runs)
     }
 
     /// The admission every ingest path holds a project to (`ProjectAdmission`): a project a

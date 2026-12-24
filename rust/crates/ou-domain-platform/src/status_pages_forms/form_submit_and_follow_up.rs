@@ -14,15 +14,12 @@ use crate::state::{
     PlatformDomainState,
 };
 use crate::{PlatformError, RequestHeaders};
-use axum::body::Bytes;
-use axum::http::{header, HeaderMap, HeaderValue, Method};
+use axum::http::HeaderMap;
 use axum::Json;
 use ou_crypto::encrypt;
 use ou_db_pg::{AuditEvent, WorkflowTriggerEvent};
 use ou_domain_core::message_limits::MessageKind;
 use ou_domain_core::MessageLimitError;
-use ou_http_kit::client::{send_pinned_request, RetryConfig};
-use ou_http_kit::ssrf::{is_forbidden_hostname, is_private_hostname, SsrfPolicy};
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_security::{sanitize_key_segment, RateLimitDecision};
@@ -70,66 +67,10 @@ pub(super) async fn send_form_follow_up_email(
     }
 }
 
-/// Best-effort SSRF-safe POST to `Form.targetSettings.webhookUrl` after submission creation.
-pub(super) async fn dispatch_form_submission_webhook(webhook_url: &str, payload: &Value) {
-    let trimmed = webhook_url.trim();
-    let Ok(parsed) = url::Url::parse(trimmed) else {
-        return;
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return;
-    }
-    let Some(host) = parsed.host_str() else {
-        return;
-    };
-    let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(unbracketed) || is_private_hostname(unbracketed) {
-        return;
-    }
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let ips: Vec<std::net::IpAddr> = if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
-        vec![ip]
-    } else {
-        match tokio::net::lookup_host((unbracketed, port)).await {
-            Ok(iter) => iter.map(|addr| addr.ip()).collect(),
-            Err(_) => return,
-        }
-    };
-    let policy = SsrfPolicy::default();
-    if ips.is_empty() || policy.validate_url_and_ips(trimmed, &ips).is_err() {
-        return;
-    }
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    let retry = RetryConfig {
-        max_attempts: 1,
-        request_timeout: std::time::Duration::from_secs(10),
-        ..RetryConfig::default()
-    };
-    if let Err(err) = send_pinned_request(
-        &policy,
-        &retry,
-        Method::POST,
-        trimmed,
-        ips,
-        headers,
-        Some(Bytes::from(payload.to_string())),
-    )
-    .await
-    {
-        tracing::warn!(error = %err, "Form post-submission webhook failed");
-    }
-}
-
 async fn emit_structured_form_submission_effects(
     state: &PlatformDomainState,
     form: &FormRecord,
     created: &CreatedFormSubmission,
-    sorted: &SortedFormAnswers,
-    answers: &Map<String, Value>,
 ) {
     let submission_id = created.submission_id.as_deref();
     if let (Some(audit), Some(submission_id)) = (&state.audit_emitter, submission_id) {
@@ -173,28 +114,6 @@ async fn emit_structured_form_submission_effects(
             updated_custom_fields: None,
         })
         .await;
-    }
-    if let Some(webhook_url) = form
-        .target_settings
-        .as_ref()
-        .and_then(|s| s.get("webhookUrl"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let webhook_payload = json!({
-            "formId": form.id,
-            "formName": form.title,
-            "targetType": FormTargetType::from_stored(&form.target_type).as_str(),
-            "submissionId": submission_id.unwrap_or_default(),
-            "createdRecordId": created.record_id,
-            "reference": created.reference.as_deref().unwrap_or(""),
-            "title": created.title,
-            "submitterName": sorted.submitter_name.as_deref().unwrap_or(""),
-            "submitterEmail": sorted.submitter_email.as_deref().unwrap_or(""),
-            "answers": answers,
-        });
-        dispatch_form_submission_webhook(webhook_url, &webhook_payload).await;
     }
 }
 
@@ -478,7 +397,8 @@ async fn submit_structured_form(
         }
     };
 
-    emit_structured_form_submission_effects(state, form, &created, &sorted, &answers).await;
+    emit_structured_form_submission_effects(state, form, &created).await;
+    run_submission_automations(state, form, &created, &sorted, &answers).await;
     let follow_up_json = create_structured_form_follow_up(
         state,
         form,
@@ -1419,7 +1339,7 @@ mod tests {
     };
     use async_trait::async_trait;
     use axum::body::Body;
-    use axum::http::{Request, StatusCode};
+    use axum::http::{Method, Request, StatusCode};
     use axum::routing::get;
     use axum::Router;
     use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -1434,6 +1354,7 @@ mod tests {
         PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
         UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
     };
+    use ou_http_kit::ssrf::SsrfPolicy;
     use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
     use ou_notifications::email_log::EmailLogRow;
     use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -1733,7 +1654,7 @@ mod tests {
             "http://localhost/hook",
             "http://169.254.169.254/latest",
         ] {
-            dispatch_form_submission_webhook(bad_url, &json!({ "ok": true })).await;
+            send_submission_webhook(&SsrfPolicy::default(), bad_url, &json!({ "ok": true })).await;
         }
 
         // 2. Email send success + failure logging + Audit/Workflow emitters
