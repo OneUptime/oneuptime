@@ -11,6 +11,7 @@ use crate::threat_intel::range_sql::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,7 +84,8 @@ pub const SNAPSHOT_COLUMNS: [&str; 29] = [
 ];
 
 /// What a detection keeps of the events it matched.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MatchedEvents {
     /// The events, each a compact snapshot (a JSON object).
     pub events: Vec<Map<String, Value>>,

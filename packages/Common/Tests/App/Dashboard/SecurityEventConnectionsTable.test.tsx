@@ -51,6 +51,7 @@ import {
   connectorHealthTone,
   connectorHealthTooltip,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventConnectionDiagnosticsUtil";
+import { THREATS_WAITING_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/ThreatsWaiting/ThreatsWaitingLine";
 import SecurityEventsConnectionsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Connections";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "../../../Models/DatabaseModels/Project";
@@ -1470,6 +1471,46 @@ describe("SecurityEventConnectionsTable", () => {
     expect(row("Customer SecOps")).toHaveTextContent(
       CONNECTOR_HEALTH_NO_EVENTS_YET,
     );
+  });
+
+  /*
+   * More alerts came at once than one poll opens cases for (#17771): their
+   * row says how many wait and since when, under its health.
+   */
+  test("a product's threats that wait to open their cases are told under its health", (): void => {
+    const lastPollResult: JSONObject = {
+      ...(pollResult() as unknown as JSONObject),
+      waitingForCase: {
+        count: 1,
+        since: "2026-09-10T11:58:00.000Z",
+        leftOut: 0,
+      },
+    };
+
+    renderTable([
+      connection({ lastPollResult }),
+      connection({
+        _id: "55555555-5555-4555-8555-555555555555",
+        name: "Paused Okta",
+        isEnabled: false,
+        lastPollResult,
+      }),
+      googleConnection(),
+    ]);
+
+    expect(
+      within(row("Acme Okta")).getByTestId(THREATS_WAITING_TEST_ID),
+    ).toHaveTextContent(
+      /^1 threat waits to open its case\. It came 2 minutes ago\.$/,
+    );
+    expect(row("Acme Okta")).toHaveTextContent(CONNECTOR_HEALTH_NO_EVENTS_YET);
+
+    // A paused product, and one of which none waits, say nothing of it.
+    for (const name of ["Paused Okta", "Customer SecOps"]) {
+      expect(
+        within(row(name)).queryByTestId(THREATS_WAITING_TEST_ID),
+      ).toBeNull();
+    }
   });
 
   /*
