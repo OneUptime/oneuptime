@@ -8,11 +8,11 @@ use crate::monitors::sql::{
 };
 use chrono::{NaiveDate, NaiveDateTime};
 use futures::TryStreamExt;
-use ou_database_agent::session::one_mysql_statement;
+use ou_database_agent::session::{connect_mysql, one_mysql_statement};
 use ou_http_kit::{behind_a_port, AnswerSize};
 use serde_json::Value;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
-use sqlx::{Column, ConnectOptions, Connection, Executor, Row, TypeInfo};
+use sqlx::{Column, Connection, Executor, Row, TypeInfo};
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -39,15 +39,11 @@ fn connect_options(
         (true, true) => MySqlSslMode::VerifyIdentity,
         (true, false) => MySqlSslMode::Required,
     };
-    // mysql2 sets nothing on the session: no SQL mode, time zone or character set.
     let mut options = MySqlConnectOptions::new()
         .port(port)
         .username(&config.username)
         .password(&config.password)
         .ssl_mode(ssl_mode)
-        .pipes_as_concat(false)
-        .no_engine_substitution(false)
-        .timezone(None)
         .set_names(false)
         .statement_cache_capacity(0);
     if let Some(ip) = pinned_ip {
@@ -81,7 +77,7 @@ async fn open(
         .map_err(|error| failed(error.into()))?;
     let here = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let options = connect_options(config, behind, here);
-    options.connect().await.map_err(failed)
+    connect_mysql(&options).await.map_err(failed)
 }
 
 /// Opens a session as mysql2's `createConnection` did.
@@ -443,6 +439,39 @@ mod tests {
         Ok(())
     }
 
+    fn config_of(database: &TestMySqlDatabase) -> Result<SqlConnectionConfig, url::ParseError> {
+        let url = url::Url::parse(database.url())?;
+        let connection = json!({
+            "databaseType": "MySQL",
+            "host": url.host_str(),
+            "port": url.port(),
+            "databaseName": url.path().trim_start_matches('/'),
+            "username": url.username(),
+            "password": url.password(),
+        });
+        Ok(SqlConnectionConfig::from_json(&connection, 15_000.0))
+    }
+
+    /// The documentation's query counts minutes as MySQL's own client does with the login, and
+    /// `||` is "or" as long as the server's SQL mode does not say that it joins texts.
+    #[tokio::test]
+    async fn a_real_server_counts_minutes_in_its_own_time_zone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for database in TestMySqlDatabase::on_each_server().await? {
+            database.cancel_orders().await?;
+            let config = config_of(&database)?;
+            for query in [
+                TestMySqlDatabase::CANCELLED_ORDERS,
+                "SELECT 1 || 0 AS cancelled",
+            ] {
+                let mut one = JsRow::default();
+                one.insert("cancelled", json!(1));
+                assert_eq!(run_query(&config, query, 10).await, Ok(vec![one]));
+            }
+        }
+        Ok(())
+    }
+
     /// The login may write.
     #[tokio::test]
     async fn a_real_server_runs_one_statement_and_writes_nothing(
@@ -454,18 +483,7 @@ mod tests {
             database
                 .execute("INSERT INTO orders VALUES (1, 'a;b -- c', 12.75)")
                 .await?;
-            let url = url::Url::parse(database.url())?;
-            let config = SqlConnectionConfig::from_json(
-                &json!({
-                    "databaseType": "MySQL",
-                    "host": url.host_str(),
-                    "port": url.port(),
-                    "databaseName": url.path().trim_start_matches('/'),
-                    "username": url.username(),
-                    "password": url.password(),
-                }),
-                15_000.0,
-            );
+            let config = config_of(&database)?;
             let mut order = JsRow::default();
             order.insert("id", json!(1));
             order.insert("note", json!("a;b -- c"));

@@ -9,8 +9,10 @@
 //! before the driver hears of it. How long a row and an answer are is looked at as well: the
 //! driver reads each row as a whole, however long it is.
 //!
-//! TLS begins here too (`way`), as the driver's options ask for it.
+//! TLS begins here too (`way`), as the driver's options ask for it, and the settings of a session
+//! that are the server's to give are left to it (`greeting`), its time zone above all.
 
+mod greeting;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod types;
@@ -57,8 +59,9 @@ async fn reach(
     options: &PgConnectOptions,
     approved: Option<&[IpAddr]>,
 ) -> Result<PgConnection, sqlx::Error> {
-    // A server of this machine's own, reached by a file, is nobody else's.
-    if options.get_socket().is_some() || options.get_host().starts_with('/') {
+    // The driver goes to such a socket whatever host it is given. A path as the host is another
+    // matter (`way`).
+    if options.get_socket().is_some() {
         return options.connect().await;
     }
     let is_preferred = matches!(options.get_ssl_mode(), PgSslMode::Prefer);
@@ -91,7 +94,10 @@ async fn through_a_port(
         .host("127.0.0.1")
         .hostaddr(Ipv4Addr::LOCALHOST)
         .port(listener.local_addr()?.port())
-        .ssl_mode(PgSslMode::Disable);
+        .ssl_mode(PgSslMode::Disable)
+        // How many digits of a number the driver would ask for. What stands between it and a
+        // server, like PgBouncer, may not know the setting and refuse the connection.
+        .extra_float_digits(None);
     // Given up on before the driver is signed in, the relay ends with this.
     let mut relaying = JoinSet::new();
     relaying.spawn(relay(listener, server));
@@ -136,14 +142,17 @@ async fn ask(
     mut driver: impl AsyncRead + Unpin,
     mut server: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
-    let mut said = Vec::with_capacity(READ_BYTES);
-    while matches!(driver.read_buf(&mut said).await, Ok(1..)) {
+    // A driver that cannot be read, now or later, has hung up as well.
+    let mut said = greeting::from(&mut driver).await.unwrap_or_default();
+    while !said.is_empty() {
         let told = async {
             server.write_all(&said).await?;
             server.flush().await
         };
         timeout(PATIENCE, told).await??;
         said.clear();
+        said.reserve(READ_BYTES);
+        let _ = driver.read_buf(&mut said).await;
     }
     timeout(PATIENCE, server.shutdown()).await?
 }

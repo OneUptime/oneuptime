@@ -51,6 +51,14 @@ impl RowsRead {
         self.rows.len() < self.most
     }
 
+    /// Those kept so far, unless none is told.
+    pub(super) fn kept(&mut self) -> &mut [Value] {
+        match self.refusal {
+            Some(_) => &mut [],
+            None => &mut self.rows,
+        }
+    }
+
     /// The rows.
     ///
     /// # Errors

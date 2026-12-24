@@ -1214,6 +1214,7 @@ async fn collect_in_session(
 /// be read - they are extra to the number the check read, which stands without them.
 async fn failing_rows_of(
     session: &mut ReadOnlySession,
+    check_type: &str,
     sample: &PlannedSample,
     values: &[CheckValue],
 ) -> Option<Vec<Map<String, Value>>> {
@@ -1221,7 +1222,7 @@ async fn failing_rows_of(
         return Some(Vec::new());
     }
     session
-        .rows(&sample.sql, &params_of(&sample.params))
+        .rows_of_check(check_type, &sample.sql, &params_of(&sample.params))
         .await
         .ok()
         .map(|rows| mask_read_rows(&rows, &sample.masked_columns))
@@ -1289,11 +1290,12 @@ async fn run_check(
     check: &PlannedDataCheck,
     sanitize: &(dyn Fn(&str) -> String + Sync),
 ) -> DataCheckRunResult {
-    match session.rows(&check.sql, &params_of(&check.params)).await {
+    let (check_type, params) = (&check.check_type, params_of(&check.params));
+    match session.rows_of_check(check_type, &check.sql, &params).await {
         Ok(rows) => {
-            let values = read_check_rows(&check.check_type, check.is_segmented, &rows);
+            let values = read_check_rows(check_type, check.is_segmented, &rows);
             let failing_rows = match &check.sample {
-                Some(sample) => failing_rows_of(session, sample, &values).await,
+                Some(sample) => failing_rows_of(session, check_type, sample, &values).await,
                 None => None,
             };
             DataCheckRunResult {
@@ -1318,10 +1320,14 @@ mod tests {
     use crate::data_observability::engines::{CatalogRead, LineageRead, SpendRead};
     use crate::data_observability::spend_ingest::CollectedJobSpend;
     use async_trait::async_trait;
+    use ou_database_agent::check_types::CUSTOM_SQL;
     use ou_database_agent::rows::{Cell, Row};
     use ou_http_kit::testing::{TestCa, TestError};
     use ou_security_connectors::transport::{HttpBody, HttpRequest, HttpResponse, TransportError};
-    use ou_testkit::{DatabaseProtocol, FreshMySql, MySqlLogin, TlsDatabase};
+    use ou_testkit::{
+        or_skip, CancelledOrders, DatabaseProtocol, FreshMySql, MySqlLogin, TestMySqlDatabase,
+        TlsDatabase,
+    };
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use std::collections::BTreeMap;
@@ -1480,6 +1486,63 @@ mod tests {
             let read = collect_table_health(engine, &url, &approved, &options).await;
             let error = read.err().ok_or("the database let someone in")?;
             assert!(error.contains(expected), "{engine}?{settings}: {error}");
+        }
+        Ok(())
+    }
+
+    /// The documentation's query as a check, and its failing rows.
+    async fn count_cancelled_orders(engine: &str, url: &str, query: &str) -> Result<(), TestError> {
+        let database = url::Url::parse(url)?;
+        let addresses = database.socket_addrs(|| None)?;
+        let mut approved = ApprovedHosts::default();
+        approved.approve(
+            database.host_str().ok_or("no host")?,
+            addresses.iter().map(|address| address.ip()).collect(),
+        );
+        let sql = query.trim_end_matches(';').to_string();
+        let check = PlannedDataCheck {
+            check_id: "cancelled".to_string(),
+            check_type: CUSTOM_SQL.to_string(),
+            is_segmented: false,
+            sql: sql.clone(),
+            params: Vec::new(),
+            max_bytes_scanned: None,
+            sample: Some(PlannedSample {
+                sql,
+                params: Vec::new(),
+                masked_columns: HashMap::new(),
+            }),
+        };
+        let read = read_check_values(engine, url, &approved, &[check]).await?;
+        let one = CheckValue {
+            segment: None,
+            value: 1.0,
+        };
+        assert_eq!(read[0].values, [one], "{engine}: {:?}", read[0].error);
+        let failing = serde_json::to_value(&read[0].failing_rows)?;
+        assert_eq!(failing, json!([{ "cancelled": "1" }]), "{engine}");
+        Ok(())
+    }
+
+    /// A person's check counts minutes as the database's own client does with the login that runs
+    /// it. Redshift speaks PostgreSQL's protocol.
+    #[tokio::test]
+    async fn a_persons_check_counts_minutes_in_the_time_zone_of_its_login() -> Result<(), TestError>
+    {
+        let orders = or_skip!(CancelledOrders::create().await?);
+        for engine in ["postgresql", "redshift"] {
+            count_cancelled_orders(engine, orders.url().as_str(), CancelledOrders::QUERY).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_real_mysql_server_s_check_counts_minutes_in_its_own_time_zone(
+    ) -> Result<(), TestError> {
+        for database in TestMySqlDatabase::on_each_server().await? {
+            database.cancel_orders().await?;
+            let query = TestMySqlDatabase::CANCELLED_ORDERS;
+            count_cancelled_orders("mysql", database.url(), query).await?;
         }
         Ok(())
     }

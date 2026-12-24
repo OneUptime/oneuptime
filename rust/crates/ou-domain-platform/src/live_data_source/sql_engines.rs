@@ -1,5 +1,6 @@
 //! Live SQL, ClickHouse, MongoDB, and Snowflake query runners on `LiveDataSourceExecutor`.
 
+use super::instants;
 use super::rows_read::RowsRead;
 use super::sql_safety_and_net::*;
 use super::*;
@@ -8,7 +9,7 @@ use axum::http::{HeaderName, HeaderValue, Method};
 use bytes::Bytes;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt as _;
-use ou_database_agent::session::one_mysql_statement;
+use ou_database_agent::session::{connect_mysql, one_mysql_statement};
 use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::client::{HttpClientError, PinnedRequest, RetryConfig};
 use ou_http_kit::{
@@ -17,7 +18,7 @@ use ou_http_kit::{
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
-use sqlx::{Column as _, ConnectOptions as _, Connection as _, Executor as _, Row, TypeInfo as _};
+use sqlx::{Column as _, Connection as _, Executor as _, Row, TypeInfo as _};
 use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -668,6 +669,7 @@ impl LiveDataSourceExecutor {
             .host(&host)
             .port(port)
             .ssl_mode(ssl_mode)
+            .statement_cache_capacity(0)
             .options([
                 ("default_transaction_read_only", "on"),
                 ("statement_timeout", "30000"),
@@ -755,6 +757,10 @@ impl LiveDataSourceExecutor {
                     break;
                 }
             }
+            drop(stream);
+            if can_wrap {
+                instants::in_utc(rows.kept(), sql_clean, &mut conn).await;
+            }
             Ok::<_, sqlx::Error>(())
         };
         let res = tokio::time::timeout(self.query_timeout, read).await;
@@ -839,7 +845,7 @@ impl LiveDataSourceExecutor {
                     let server = TcpStream::connect((ip, port)).await?;
                     let _ = server.set_nodelay(true);
                     let port = behind_a_port(server, size).await?;
-                    opts.host("127.0.0.1").port(port).connect().await
+                    connect_mysql(&opts.host("127.0.0.1").port(port)).await
                 };
                 tokio::time::timeout(timeout, connect)
                     .await
@@ -1218,9 +1224,6 @@ pub(crate) fn build_mysql_connect_options(
         .port(port)
         .tls_sni_servername(sni_host)
         .ssl_mode(ssl_mode)
-        .pipes_as_concat(false)
-        .no_engine_substitution(false)
-        .timezone(None)
         .set_names(false)
         .statement_cache_capacity(0);
     if let Some(db) = database.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1440,7 +1443,7 @@ mod tests {
     use axum::Router;
     use chrono::TimeZone as _;
     use ou_http_kit::SsrfPolicy;
-    use ou_testkit::{FreshMySql, MySqlLogin, TestMySqlDatabase};
+    use ou_testkit::{or_skip, CancelledOrders, FreshMySql, MySqlLogin, TestMySqlDatabase};
     use ou_tls::testing::{Certificate, Server, Speaks, Wanted};
     use serde_json::json;
     use tokio::net::TcpListener;
@@ -1703,6 +1706,69 @@ mod tests {
         Ok(())
     }
 
+    /// The data source that a connection URL names.
+    fn source_at(kind: &str, url: &url::Url) -> DataSourceRecord {
+        DataSourceRecord {
+            database_host: url.host_str().map(str::to_string),
+            database_port: url.port(),
+            database_name: Some(url.path().trim_start_matches('/').to_string()),
+            username: Some(url.username().to_string()),
+            password: url.password().map(str::to_string),
+            ..base_source(kind, "")
+        }
+    }
+
+    /// The documentation's query counts minutes as the database's own client does with the login.
+    /// A moment is told in UTC whatever time zone the login has, and a text that looks like one as
+    /// it is stored.
+    #[tokio::test]
+    async fn a_data_source_counts_minutes_in_the_time_zone_of_its_login() -> TestResult {
+        let orders = or_skip!(CancelledOrders::create().await?);
+        let source = source_at("PostgreSQL", orders.url());
+        let exec = permissive_executor(15_000);
+        let end = Utc::now();
+        let start = end - chrono::Duration::hours(1);
+        let read = async |sql: &str, kind: &str| {
+            let request = query_req(sql, kind, start, end);
+            let read = exec.query_postgres(&source, &request).await?;
+            Ok::<_, String>(read.result)
+        };
+        let table = read(CancelledOrders::QUERY, "Table").await?;
+        assert_eq!(table["rows"], json!([{ "cancelled": 1 }]));
+
+        let moments = "SELECT '2026-12-25 12:00+00'::timestamptz AS time, 2 AS value,
+            '2026-12-25 12:00:00.25+00'::timestamptz AS \"paid at\",
+            '2026-12-25T17:30:00+05:30' AS note, '2026-12-25 17:30'::timestamp AS made";
+        let paid_at = "2026-12-25T12:00:00.250+00:00";
+        let expected = json!([{
+            "time": "2026-12-25T12:00:00+00:00",
+            "value": 2,
+            "paid at": paid_at,
+            "note": "2026-12-25T17:30:00+05:30",
+            "made": "2026-12-25T17:30:00",
+        }]);
+        assert_eq!(read(moments, "Table").await?["rows"], expected);
+        let point = read(moments, "TimeSeries").await?["data"][0].clone();
+        assert_eq!(point["timestamp"], expected[0]["time"]);
+        assert_eq!(point["attributes"]["paid at"], paid_at);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_real_mysql_counts_minutes_in_its_own_time_zone() -> TestResult {
+        let end = Utc::now();
+        let start = end - chrono::Duration::hours(1);
+        for database in TestMySqlDatabase::on_each_server().await? {
+            database.cancel_orders().await?;
+            let source = source_at("MySQL", &url::Url::parse(database.url())?);
+            let request = query_req(TestMySqlDatabase::CANCELLED_ORDERS, "Table", start, end);
+            let executor = permissive_executor(15_000);
+            let table = executor.query_mysql(&source, &request).await?;
+            assert_eq!(table.result["rows"], json!([{ "cancelled": 1.0 }]));
+        }
+        Ok(())
+    }
+
     /// The login may write.
     #[tokio::test]
     async fn a_real_mysql_is_charted_as_it_prints_its_values_and_never_written() -> TestResult {
@@ -1721,15 +1787,7 @@ mod tests {
                      '2026-06-15 10:20:30.25', '2026-06-15')",
                 )
                 .await?;
-            let url = url::Url::parse(database.url())?;
-            let source = DataSourceRecord {
-                database_host: url.host_str().map(str::to_string),
-                database_port: url.port(),
-                database_name: Some(url.path().trim_start_matches('/').to_string()),
-                username: Some(url.username().to_string()),
-                password: url.password().map(str::to_string),
-                ..base_source("MySQL", "")
-            };
+            let source = source_at("MySQL", &url::Url::parse(database.url())?);
             let exec = permissive_executor(15_000);
             let rows = async |sql: &str| {
                 let request = query_req(sql, "Table", start, end);

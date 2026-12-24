@@ -157,6 +157,10 @@ pub fn postgres_view_lineage_sql(schema_filter: &str) -> String {
     )
 }
 
+/// Begins a transaction on Redshift for a statement that asks how long ago something was. The
+/// times of Redshift's log are in UTC, and `GETDATE()` is in the time zone of the session.
+pub const REDSHIFT_BEGIN_IN_UTC: &str = "BEGIN READ ONLY; SET LOCAL timezone TO 'UTC'";
+
 /// PostgreSQL's view lineage, every schema but the system's.
 pub fn postgres_view_lineage_sql_default() -> String {
     postgres_view_lineage_sql("NOT IN ('pg_catalog', 'information_schema')")
