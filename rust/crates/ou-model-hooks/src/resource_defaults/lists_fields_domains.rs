@@ -1040,72 +1040,24 @@ impl ModelHooks for StatusPageHooks {
 
         validate_status_page_write(&mut create_by.data)?;
 
-        let billing_enabled = self.billing_enabled || ctx.service.rbac().is_billing_enabled;
-        if billing_enabled && !create_by.props.is_root && !create_by.props.is_master_admin {
-            let mut is_free_plan = create_by.props.current_plan == Some(PlanType::Free);
-            if let Some(project_table) = find_table("Project") {
-                let mut pq = Map::new();
-                pq.insert("_id".to_string(), Value::String(project_id.clone()));
-                let mut psel = Map::new();
-                psel.insert("planName".to_string(), Value::Bool(true));
-                psel.insert(
-                    "paymentProviderSubscriptionStatus".to_string(),
-                    Value::Bool(true),
-                );
-                if let Some(project) = ctx
-                    .service
-                    .find_by(
-                        project_table,
-                        pq,
-                        Some(&psel),
-                        None,
-                        0,
-                        1,
-                        &InteractionProps::root_no_hooks(),
-                        false,
-                    )
-                    .await?
-                    .rows
-                    .into_iter()
-                    .next()
-                {
-                    let sub_status = project
-                        .get("paymentProviderSubscriptionStatus")
-                        .and_then(Value::as_str)
-                        .map(str::to_ascii_lowercase);
-                    if matches!(sub_status.as_deref(), Some("unpaid" | "past_due")) {
-                        return Err(DbError::BadData(
-                            UNPAID_SUBSCRIPTION_STATUS_PAGE_MESSAGE.to_string(),
-                        ));
-                    }
-                    if project
-                        .get("planName")
-                        .and_then(Value::as_str)
-                        .is_some_and(|p| p.eq_ignore_ascii_case("Free"))
-                    {
-                        is_free_plan = true;
-                    }
-                }
+        if self.billing_enabled || ctx.service.rbac().is_billing_enabled {
+            let project_id = validate_uuid(&project_id)?;
+            let plan = ProjectPlan::read(ctx, project_id).await?;
+            if plan.is_unpaid {
+                return Err(DbError::BadData(
+                    UNPAID_SUBSCRIPTION_STATUS_PAGE_MESSAGE.to_string(),
+                ));
             }
-            if is_free_plan {
-                let mut count_q = Map::new();
-                count_q.insert("projectId".to_string(), Value::String(project_id.clone()));
-                let count = ctx
-                    .service
-                    .count_by(
-                        ctx.table,
-                        count_q,
-                        None,
-                        &InteractionProps::root_no_hooks(),
-                        false,
-                    )
-                    .await?
-                    .count;
-                if count >= self.free_plan_limit {
-                    return Err(DbError::BadData(
-                        FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE.to_string(),
-                    ));
-                }
+            if plan.is_free || create_by.props.current_plan == Some(PlanType::Free) {
+                ProjectCountLimit::new(
+                    "free-plan-status-pages",
+                    project_id,
+                    ctx.table,
+                    self.free_plan_limit,
+                    FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE,
+                )
+                .hold(ctx, &mut create_by)
+                .await?;
             }
         }
 

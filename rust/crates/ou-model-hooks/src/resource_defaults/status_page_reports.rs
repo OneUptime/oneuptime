@@ -36,10 +36,6 @@ const EVERY_MONTH: Recurring = Recurring {
 const FIRST_REPORT_PROBLEM: &str = "reportStartDateTime is not a date and time. Send it as an ISO 8601 string, such as 2026-11-01T09:00:00.000Z.";
 const INTERVAL_PROBLEM: &str = "reportRecurringInterval is not a recurring interval. Send it as {\"_type\": \"Recurring\", \"value\": {\"intervalType\": \"Month\", \"intervalCount\": 1}}, with an interval type of Hour, Day, Week, Month or Year and a count of 1 or more.";
 
-/// Refusal when visitors are let subscribe to a status page by SMS while the project sends none
-/// (`STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE`).
-const STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE: &str = "Visitors can't subscribe by SMS while SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
-
 /// The report columns of the pages one update wrote, for pages that need different ones.
 pub(super) struct ReportColumnsOfPages(Vec<(Uuid, PgRow)>);
 
@@ -245,9 +241,9 @@ pub(super) async fn check_sms_is_on_where_visitors_subscribe_by_it(
         .await?
         .count;
     if sending < projects.len() as u64 {
-        return Err(DbError::BadData(
-            STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE.to_string(),
-        ));
+        return Err(DbError::BadData(format!(
+            "Visitors can't subscribe by SMS while SMS is off in this project. {WHO_MAY_TURN_IT_ON}"
+        )));
     }
     Ok(())
 }
