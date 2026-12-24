@@ -136,6 +136,18 @@ impl AlternativeProviderConfig {
             .cloned()
     }
 
+    /// Whether calls through it are read out by a voice of `language`, one of OneUptime's. The
+    /// providers that are asked for no voice of their own know their languages by other names.
+    pub(super) fn has_voice_for(&self, language: &str) -> bool {
+        match self.kind {
+            // OneUptime's own gateway, which chooses the voice by the language.
+            TelephonyProviderKind::SipVoiceGateway => true,
+            TelephonyProviderKind::AwsEndUserMessaging => aws::has_voice_for(self, language),
+            TelephonyProviderKind::AzureAcs => azure::has_voice_for(self, language),
+            _ => false,
+        }
+    }
+
     /// The number `to` gets an SMS or a call from, as the message's log names it (Node's
     /// `fromNumber` of a provider's result). Nothing for a name, or for a pool of numbers the
     /// provider picks one of.
