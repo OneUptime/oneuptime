@@ -8,6 +8,8 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod failed_runs;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn test_deps(pool: &sqlx::PgPool) -> ExecutorDeps {
@@ -649,7 +651,7 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
         .await?;
     assert!(
         !start_scheduled_runbook_execution(
-            &pool,
+            &deps,
             project_id,
             rb_due,
             "DueRB",
@@ -660,7 +662,7 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
         .await?
     );
     let enq_ok = start_scheduled_runbook_execution(
-        &pool,
+        &deps,
         project_id,
         rb_due,
         "DueRB",
@@ -871,7 +873,7 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
     let steps = json!([{ "id": "s1", "title": "Step One", "type": "script", "order": 1 }]);
     assert!(
         !start_scheduled_runbook_execution(
-            &pool,
+            &test_deps(&pool),
             blocked_project,
             Uuid::new_v4(),
             "BlockedRB",
@@ -1255,7 +1257,7 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
             .await?;
         assert!(
             !start_scheduled_runbook_execution(
-                &pool,
+                &deps,
                 project_id,
                 rb_cas,
                 "CasRollbackRB",

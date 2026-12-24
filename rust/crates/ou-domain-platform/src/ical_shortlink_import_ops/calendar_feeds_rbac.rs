@@ -349,9 +349,9 @@ pub(super) async fn on_call_schedule_feed_publish(
         &state,
         CalendarFeedKind::OnCallSchedule,
         &project_id,
-        None,
         Some(&schedule_id),
         &format!("On-Call Schedule {schedule_id}"),
+        headers.props()?,
     )
     .await?;
     Ok(Json(build_feed_status_json(
@@ -514,8 +514,8 @@ pub(super) async fn on_call_project_feed_publish(
         CalendarFeedKind::OnCallProject,
         &project_id,
         None,
-        None,
         "Project On-Call Calendar",
+        headers.props()?,
     )
     .await?;
     Ok(Json(build_feed_status_json(
@@ -683,8 +683,8 @@ pub(super) async fn maintenance_project_feed_publish(
         CalendarFeedKind::ScheduledMaintenanceProject,
         &project_id,
         None,
-        None,
         "Project Scheduled Maintenance",
+        headers.props()?,
     )
     .await?;
     Ok(Json(build_feed_status_json(
