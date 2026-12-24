@@ -9,6 +9,7 @@ use ou_analytics_api::promql_loki::{
     PromAggOp, PromExpr, VectorSelector,
 };
 use regex_automata::meta::Builder as RegexBuilder;
+use regex_automata::nfa::thompson::WhichCaptures;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -617,6 +618,8 @@ fn matches_promql_matchers(
                 let mut builder = RegexBuilder::new();
                 builder.configure(
                     regex_automata::meta::Config::new()
+                        // Nobody reads its groups, and each would take memory of its own.
+                        .which_captures(WhichCaptures::Implicit)
                         .nfa_size_limit(Some(MAX_PROMQL_REGEX_NFA_BYTES)),
                 );
                 let regex = builder.build(&anchored).map_err(|_| ())?;
