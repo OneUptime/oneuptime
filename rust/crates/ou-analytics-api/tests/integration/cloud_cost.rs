@@ -2,7 +2,8 @@
 //! ClickHouse and Postgres (#14468 finding 5): the FOCUS 1.2 file holds the
 //! rows the caller may read, each named by its account and the billing
 //! account its connection reads through, over a window of at most 93
-//! days; the breakdown sums the same rows as the Costs page does, in the
+//! days, and one row for a cost however often it was corrected (#18766);
+//! the breakdown sums the same rows as the Costs page does, in the
 //! project's basis and its accounts' currency, with the period before.
 //! `POST /cloud-cost/aggregate` sums them by a tag for the Spend card
 //! (#18111).
@@ -547,6 +548,148 @@ async fn live_focus_export_writes_the_rows_the_caller_may_read() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    Ok(())
+}
+
+/// The figures a file's rows have in `column`, added up.
+fn sum_of_column(rows: &[HashMap<String, String>], column: &str) -> f64 {
+    rows.iter()
+        .filter_map(|row| row.get(column)?.parse::<f64>().ok())
+        .sum()
+}
+
+/// #18766: a day is read again and again, and the table keeps what each read
+/// changed. The file has one row for each cost, with the sums of its figures,
+/// one Credit row beside it, and none for what was taken back; it adds up to
+/// what Costs shows for the same days.
+#[tokio::test]
+async fn live_focus_export_has_one_row_for_a_cost_that_was_corrected() -> TestResult {
+    let Some((_pg_db, pool, _ch_db, ch_client)) = seed().await? else {
+        return Ok(());
+    };
+    let reads = [
+        // Corrected once, and then credited in two parts.
+        ("2026-11-20", "i-0re", (40.12, 40.12, 40.12), "core"),
+        ("2026-11-20", "i-0re", (-2.22, -2.22, -2.22), "core"),
+        ("2026-11-20", "i-0re", (0.0, 0.0, -1.25), "core"),
+        ("2026-11-20", "i-0re", (0.0, 0.0, -0.25), "core"),
+        // Tagged anew: taken back under its former tags.
+        ("2026-11-21", "vol-1", (3.0, 3.0, 3.0), "web"),
+        ("2026-11-21", "vol-1", (-3.0, -3.0, -3.0), "web"),
+        ("2026-11-21", "vol-1", (3.1, 3.1, 3.1), "core"),
+        // Corrected to nothing, but for the rounding.
+        ("2026-11-22", "eip-1", (0.1, 0.1, 0.1), "core"),
+        ("2026-11-22", "eip-1", (0.2, 0.2, 0.2), "core"),
+        ("2026-11-22", "eip-1", (-0.3, -0.3, -0.3), "core"),
+    ];
+    let ndjson = reads
+        .iter()
+        .map(|(day, resource, figures, team)| {
+            cost_row(
+                TEST_TENANT_ID,
+                PROD,
+                "111111111111",
+                day,
+                "Amazon Elastic Compute Cloud",
+                "us-east-1",
+                resource,
+                *figures,
+                json!({"team": team}),
+            )
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    ch_client
+        .insert_json_each_row_bytes("CloudCostV1", ndjson.as_bytes())
+        .await?;
+    let resolver = resolver();
+    let router = router_for(ch_client, Arc::clone(&resolver), pool);
+    let owner = bearer(&resolver, vec![grant("ProjectOwner", &[])])?;
+    let headers = [
+        ("authorization", owner.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+
+    let (status, csv) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/export",
+        &headers,
+        Some(json!({"startDate": "2026-11-20", "endDate": "2026-11-22"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    let rows = read_csv(&csv);
+    assert_eq!(rows.len(), 3, "{csv}");
+    for (resource, category, billed, effective) in [
+        ("i-0re", "Usage", "37.9", "37.9"),
+        ("i-0re", "Credit", "-1.5", "-1.5"),
+        ("vol-1", "Usage", "3.1", "3.1"),
+    ] {
+        find(
+            &rows,
+            &[
+                ("ResourceId", resource),
+                ("ChargeCategory", category),
+                ("BilledCost", billed),
+                ("EffectiveCost", effective),
+                ("SubAccountName", "prod-workloads"),
+                ("ProviderName", "AWS"),
+                ("Tags", "{\"team\":\"core\"}"),
+            ],
+        )?;
+    }
+
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/breakdown",
+        &headers,
+        Some(
+            json!({"by": "service", "basis": "net", "startDate": "2026-11-20",
+            "endDate": "2026-11-22", "compareWithPrevious": false}),
+        ),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown = serde_json::from_str::<Value>(&body)?["total"]
+        .as_f64()
+        .ok_or("the breakdown has a total")?;
+    let effective = sum_of_column(&rows, "EffectiveCost");
+    assert!((effective - shown).abs() < 1e-4, "{effective} and {shown}");
+    // What the stored rows' own usage and credits come to.
+    let billed = sum_of_column(&rows, "BilledCost");
+    assert!((billed - 39.5).abs() < 1e-6, "{billed}");
+
+    // The whole month, day after day.
+    let (status, csv) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/export",
+        &headers,
+        Some(json!({"startDate": "2026-11-01", "endDate": "2026-11-30"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    let days: Vec<String> = read_csv(&csv)
+        .iter()
+        .filter_map(|row| row.get("ChargePeriodStart"))
+        .map(|day| day.chars().take(10).collect())
+        .collect();
+    assert_eq!(
+        days,
+        [
+            "2026-11-02",
+            "2026-11-02",
+            "2026-11-02",
+            "2026-11-03",
+            "2026-11-20",
+            "2026-11-20",
+            "2026-11-21",
+        ],
+        "{csv}"
+    );
     Ok(())
 }
 
