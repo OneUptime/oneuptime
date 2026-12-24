@@ -10,6 +10,8 @@
 use ou_database_agent::work::read_database_agent_posture;
 use serde_json::{json, Map, Value};
 
+use crate::agent_ai_settings::ReportedSettings;
+use crate::in_cluster_runner::reported_posture;
 use crate::pg_store::DATABASE_SERVER_RESOURCE_TYPE;
 
 /// The most entries a list, or the details, of a posture keep.
@@ -18,7 +20,6 @@ const MAX_POSTURE_LIST_ENTRIES: usize = 64;
 const MAX_POSTURE_STRING_LENGTH: usize = 256;
 
 const UNSAFE_OBJECT_KEYS: [&str; 3] = ["__proto__", "constructor", "prototype"];
-const FIXES_MODES: [&str; 4] = ["Disabled", "RequireApproval", "Automatic", "BypassApproval"];
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
@@ -78,29 +79,14 @@ fn details(value: Option<&Value>) -> Map<String, Value> {
         .collect()
 }
 
-/// `parseReportedAgentAiSettings`: none when absent, and nothing allowed when unreadable.
-fn ai_settings(value: Option<&Value>) -> Option<Value> {
-    let raw = match value? {
-        Value::Null => return None,
-        Value::Object(raw) => raw,
-        _ => {
-            return Some(json!({
-                "investigation": false,
-                "fixes": "Disabled",
-                "isConfigured": false,
-            }))
-        }
-    };
-    let fixes = raw
-        .get("fixes")
-        .and_then(Value::as_str)
-        .filter(|mode| FIXES_MODES.contains(mode))
-        .unwrap_or("Disabled");
-    Some(json!({
-        "investigation": raw.get("investigation") == Some(&Value::Bool(true)),
-        "fixes": fixes,
-        "isConfigured": raw.get("isConfigured") == Some(&Value::Bool(true)),
-    }))
+/// `KubernetesAiAgentService.buildStoredPosture`: what the Kubernetes AI agent of `cluster`
+/// reported, as its row keeps it. It runs in the cluster it registered for, whatever it says.
+pub(crate) fn stored_cluster_posture(reported: &Value, cluster: &str) -> Value {
+    let mut posture = reported_posture(reported, cluster);
+    if let Some(settings) = ReportedSettings::read(reported.get("aiSettings")) {
+        posture.insert("aiSettings".to_string(), settings.to_stored());
+    }
+    Value::Object(posture)
 }
 
 /// `buildStoredPosture`: what the agent of `resource_type` called `resource_identifier` reported,
@@ -143,8 +129,8 @@ pub(crate) fn stored_posture(
     {
         posture["reportedAt"] = json!(reported_at);
     }
-    if let Some(settings) = ai_settings(raw.get("aiSettings")) {
-        posture["aiSettings"] = settings;
+    if let Some(settings) = ReportedSettings::read(raw.get("aiSettings")) {
+        posture["aiSettings"] = settings.to_stored();
     }
     // On only for the boolean true (`readDatabaseAgentDataObservabilityPosture`).
     if resource_type == DATABASE_SERVER_RESOURCE_TYPE {

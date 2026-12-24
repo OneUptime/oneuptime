@@ -2,23 +2,16 @@
 //! in [`crate::in_cluster_runner`].
 
 use super::*;
+use crate::agent_ai_settings::Line;
 use crate::governance::generate_webhook_secret_key;
 use crate::in_cluster_runner::{
     description, earlier_runner_name, is_runner_of, may_be_made, runner_name, Admission, Binding,
     ClusterAccess, Holdings, KnownRunner, Refusal, Registered, Registration, Told,
 };
 use crate::server_api::is_ai_agent_online;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
-use ou_model_hooks::resource_ai_access::settings::FixesMode;
+use ou_model_hooks::resource_ai_access::settings::{FixesMode, Place};
 use ou_model_hooks::runner::KUBERNETES_AGENT_NAME_PREFIX;
 use sqlx::PgConnection;
-
-const CLUSTER_FEED: FeedTable = FeedTable {
-    table: "KubernetesClusterFeed",
-    record_column: "kubernetesClusterId",
-    event_type_column: "kubernetesClusterFeedEventType",
-};
 
 /// An admitted registration: the Runner's row as it is now, and why it was admitted.
 struct Admitted {
@@ -90,7 +83,14 @@ impl PgRunbookStore {
             binding,
             admission: admitted.admission,
         };
-        self.tell_the_cluster(asked.project_id, cluster_id, &told)
+        // Best-effort, like every feed: what the registration did stands.
+        let (says, colour) = told.line();
+        let line = Line {
+            says,
+            details: Some(told.details()),
+            colour,
+        };
+        self.tell_the_feed(Place::KubernetesCluster, asked.project_id, cluster_id, line)
             .await;
         Ok(Ok(Registered {
             runner_id: admitted.id,
@@ -230,31 +230,6 @@ impl PgRunbookStore {
             posture,
             admission: None,
         })
-    }
-
-    /// Says on the cluster's feed what a registration did. Best-effort, like every feed.
-    async fn tell_the_cluster(&self, project_id: Uuid, cluster_id: Uuid, told: &Told<'_>) {
-        let (line, colour) = told.line();
-        let service = PgService::new(
-            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            PgServiceConfig::default(),
-        );
-        create_feed_item(
-            &service,
-            CLUSTER_FEED,
-            FeedItem {
-                record_id: cluster_id.to_string(),
-                project_id: project_id.to_string(),
-                event_type: "KubernetesClusterUpdated".to_string(),
-                feed_info_in_markdown: line,
-                more_information_in_markdown: Some(told.details()),
-                display_color: Some(colour.to_string()),
-                user_id: None,
-                posted_at: None,
-                extra: Map::new(),
-            },
-        )
-        .await;
     }
 
     /// The in-cluster Runner an older kubernetes-agent chart registered for a cluster
