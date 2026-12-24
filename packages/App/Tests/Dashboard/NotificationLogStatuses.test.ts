@@ -292,12 +292,12 @@ describe("the question that was asked (#11138)", () => {
 });
 
 describe("a call's statuses", () => {
-  test("ringing: Calling, blue, until Twilio says how it ended", () => {
+  test("ringing: Calling, blue, until its provider says how it ended", () => {
     expect(toneOf(NotificationLogKind.Call, CallStatus.Calling)).toBe(
       PillTone.Info,
     );
     expect(explanationOf(NotificationLogKind.Call, CallStatus.Calling)).toBe(
-      "Twilio placed the call. It changes once Twilio says how the call ended.",
+      "The provider placed the call. It changes once the provider says how the call ended.",
     );
   });
 
@@ -337,12 +337,12 @@ describe("a call's statuses", () => {
     );
   });
 
-  test("placed and never told how it ended - before Calling was written, or on a server Twilio cannot call back - says so", () => {
+  test("placed and never told how it ended - before Calling was written, or on a server its provider cannot call back - says so", () => {
     for (const message of [getCallIdStatusMessage(CALL_SID), undefined, ""]) {
       expect(
         explanationOf(NotificationLogKind.Call, CallStatus.Success, message),
       ).toBe(
-        "Twilio placed the call. OneUptime was not told how it ended, so this is its last status.",
+        "The provider placed the call. OneUptime was not told how it ended, so this is its last status.",
       );
     }
   });

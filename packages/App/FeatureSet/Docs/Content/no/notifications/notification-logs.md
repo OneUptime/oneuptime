@@ -83,8 +83,8 @@ En kode som ikke er Twilios, som HTTP-statusen SMS- og anropsgatewayen din svart
 
 | Status | Hva det betyr |
 | --- | --- |
-| **Ringer** | Twilio har ringt opp. Dette endres så snart Twilio melder hvordan anropet endte. |
-| **Suksess** | Anropet ble besvart, og **Vis statusmelding** forteller hvor lenge det varte. Et anrop som serverens egen SMS- og anropsgateway tok imot, er **Suksess** så snart gatewayen godtar det. |
+| **Ringer** | Leverandøren har ringt opp. Dette endres så snart leverandøren melder hvordan anropet endte. |
+| **Suksess** | Anropet ble besvart, og **Vis statusmelding** forteller hvor lenge det varte. Et anrop som serverens egen SMS- og anropsgateway tok imot, er **Suksess** så snart gatewayen godtar det, med mindre gatewayen melder hvordan anrop ender. |
 | **Tapt anrop** | Anropet ringte ut: Ingen svarte. |
 | **Opptatt** | Linjen var opptatt, eller anropet ble avvist. |
 | **Talepost** | Talepost svarte på et vaktanrop. **Vis statusmelding** forteller om det ble lagt igjen en beskjed. |

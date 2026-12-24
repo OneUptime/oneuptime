@@ -83,8 +83,8 @@ Ein Code, der nicht von Twilio stammt, etwa der HTTP-Status, mit dem Ihr SMS- un
 
 | Status | Was er bedeutet |
 | --- | --- |
-| **Wird angerufen** | Twilio hat den Anruf getätigt. Der Status ändert sich, sobald Twilio meldet, wie der Anruf endete. |
-| **Erfolg** | Der Anruf wurde angenommen, und **Statusmeldung anzeigen** zeigt, wie lange er dauerte. Ein Anruf, den das eigene SMS- und Anruf-Gateway des Servers angenommen hat, ist **Erfolg**, sobald das Gateway ihn annimmt. |
+| **Wird angerufen** | Der Anbieter hat den Anruf getätigt. Der Status ändert sich, sobald der Anbieter meldet, wie der Anruf endete. |
+| **Erfolg** | Der Anruf wurde angenommen, und **Statusmeldung anzeigen** zeigt, wie lange er dauerte. Ein Anruf, den das eigene SMS- und Anruf-Gateway des Servers angenommen hat, ist **Erfolg**, sobald das Gateway ihn annimmt, es sei denn, das Gateway meldet, wie Anrufe enden. |
 | **Verpasster Anruf** | Es klingelte ohne Antwort: Niemand hat abgenommen. |
 | **Besetzt** | Die Leitung war besetzt, oder der Anruf wurde abgelehnt. |
 | **Mailbox** | Die Mailbox hat einen Bereitschaftsanruf angenommen. **Statusmeldung anzeigen** zeigt, ob eine Nachricht hinterlassen wurde. |

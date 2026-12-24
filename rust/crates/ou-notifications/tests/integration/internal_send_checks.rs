@@ -411,6 +411,12 @@ impl Server {
     }
 }
 
+/// What the log says of an SMS that Twilio took and calls `sid`, until it reports on it.
+fn sms_on_its_way(sid: &str, cost_cents: i32) -> (String, Option<String>, Option<i32>) {
+    let taken = format!("Message ID: {sid}");
+    ("Sending".to_owned(), Some(taken), Some(cost_cents))
+}
+
 /// What a refusal says.
 fn error_of(answer: &Value) -> &str {
     answer["error"].as_str().unwrap_or_default()
@@ -650,7 +656,7 @@ async fn an_empty_balance_sends_nothing_on_the_server_s_account() -> TestResult 
         server.sms_logs().await?,
         vec![
             ("Low Balance".to_string(), low, Some(0)),
-            ("Sent".to_string(), None, Some(0)),
+            sms_on_its_way("SM43", 0),
         ]
     );
     assert_eq!(
@@ -739,14 +745,15 @@ async fn a_message_on_the_server_s_account_is_paid_from_the_balance() -> TestRes
     assert_eq!(server.providers.telegram.requests().len(), 1);
     assert_eq!(
         server.sms_logs().await?,
-        vec![
-            ("Sent".to_string(), None, Some(10)),
-            ("Sent".to_string(), None, Some(0)),
-        ]
+        vec![sms_on_its_way("SM42", 10), sms_on_its_way("SM43", 0),]
     );
     assert_eq!(
         server.call_logs().await?,
-        vec![("Calling".to_string(), None, Some(7))]
+        vec![(
+            "Calling".to_string(),
+            Some("Call ID: SM42".to_string()),
+            Some(7)
+        )]
     );
     // The Telegram message is logged sent, by Telegram's id, at its cost.
     assert_eq!(
@@ -838,10 +845,7 @@ async fn a_server_that_does_not_bill_neither_holds_nor_charges() -> TestResult {
     assert_eq!(server.providers.meta.requests().len(), 1);
     assert_eq!(server.providers.telegram.requests().len(), 1);
     assert_eq!(server.balance().await?, 0);
-    assert_eq!(
-        server.sms_logs().await?,
-        vec![("Sent".to_string(), None, Some(0))]
-    );
+    assert_eq!(server.sms_logs().await?, vec![sms_on_its_way("SM42", 0)]);
     Ok(())
 }
 

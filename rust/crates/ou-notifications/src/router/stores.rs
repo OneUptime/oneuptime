@@ -646,8 +646,9 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
-    /// Returns whether a `UserOnCallLogTimeline` row is already acknowledged.
-    async fn is_on_call_timeline_acknowledged(&self, _timeline_id: &str) -> Result<bool, DbError> {
+    /// Whether the person answered a page from this notification of it: acknowledged it, or
+    /// passed it on.
+    async fn is_on_call_timeline_answered(&self, _timeline_id: &str) -> Result<bool, DbError> {
         Ok(false)
     }
 

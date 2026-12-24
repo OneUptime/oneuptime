@@ -22,8 +22,8 @@ use ou_notifications::sending_health::{
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use ou_notifications::twilio_numbers::PassedOver;
 use ou_notifications::voice_sms::{
-    AlternativeProviderConfig, CallWords, MessageAbout, OutgoingMessage, ProviderOwner, Sender,
-    SpokenCall, TelephonyProviderKind, TwimlStep,
+    AlternativeProviderConfig, CallWords, MessageAbout, OutgoingMessage, ProviderDispatchResult,
+    ProviderOwner, Sender, SpokenCall, TakenMessage, TelephonyProviderKind, TwimlStep,
 };
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
@@ -87,6 +87,14 @@ fn could_not_verify(channel: PaidMessagingChannel, error: &sqlx::Error) -> NotSe
     NotSent::for_now(clip_text(&why, MAX_STATUS_MSG_LEN))
 }
 
+/// A message that its provider took.
+fn sent(taken: TakenMessage, cost_cents: i32) -> ChannelDeliveryOutcome {
+    ChannelDeliveryOutcome {
+        cost_cents,
+        ..ChannelDeliveryOutcome::taken(taken.log_status, taken.page_message, taken.provider_id)
+    }
+}
+
 /// What the log keeps of a call: what it says, and what a provider that asks for the words once
 /// the call is answered has to know.
 fn call_data_of(call: &SpokenCall) -> Value {
@@ -105,10 +113,10 @@ fn log_of(id: Option<Uuid>, callback_token: &str) -> Option<(String, &str)> {
 
 impl ChannelDispatcher {
     /// Sends an SMS with project channel gating, billing/balance checks, `SmsLog`
-    /// persistence (pre-insert `'Sending'` -> CAS update `'Sent'`/`'Error'` + redacted
-    /// subscription tokens), `AlternativeTelephonyDispatcher` + Twilio + Gateway +
-    /// GlobalConfig support, high-risk country pricing, status callbacks, sending health,
-    /// balance deduction, and `UserOnCallLogTimeline` CAS update.
+    /// persistence (pre-insert `'Sending'` -> CAS update to how it stands once its provider took
+    /// it, or `'Error'`; redacted subscription tokens), `AlternativeTelephonyDispatcher` +
+    /// Twilio + Gateway + GlobalConfig support, high-risk country pricing, status callbacks,
+    /// sending health, balance deduction, and `UserOnCallLogTimeline` CAS update.
     pub async fn send_sms(
         &self,
         to_number: &str,
@@ -183,7 +191,7 @@ impl ChannelDispatcher {
                     status: "Sending",
                     status_message: "Sending SMS...",
                     cost_cents: 0,
-                    callback_token: Some(&callback_token),
+                    callback_token: self.hears_back().then_some(callback_token.as_str()),
                     provider_type: Some(sender.provider_name()),
                     provider_message_id: None,
                     attempts: 1,
@@ -216,6 +224,12 @@ impl ChannelDispatcher {
 
         self.finalize_sms_dispatch_outcome(dispatch_res, log_id, charged, &owner, to_number, about)
             .await
+    }
+
+    /// Whether a provider can report to this server what becomes of a message: it has an address
+    /// for the outside. Without one a message's log has no token, for nobody will show it.
+    fn hears_back(&self) -> bool {
+        !self.public_base_url.is_empty()
     }
 
     /// What a message to `to` goes out through on the project's own account: the configuration a
@@ -378,7 +392,7 @@ impl ChannelDispatcher {
     }
 
     /// Sends `text` through a provider other than Twilio, or calls `to` and says it, and answers
-    /// with the ID the provider gave it.
+    /// how it stands once the provider took it.
     async fn send_through_other(
         &self,
         other: AlternativeProviderConfig,
@@ -387,7 +401,7 @@ impl ChannelDispatcher {
         message: OutgoingMessage<'_>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<String, NotTaken> {
+    ) -> Result<TakenMessage, NotTaken> {
         delivery.set_provider(other.kind.delivery_provider());
         let is_call = message.is_call;
         let told = self.told_about(other.kind, about).await;
@@ -399,15 +413,13 @@ impl ChannelDispatcher {
             },
             ..message
         });
-        self.alternative_dispatcher
+        let is_awaited = provider.status_callback_url.is_some();
+        let taken = self
+            .alternative_dispatcher
             .dispatch(&provider, to, text, is_call)
             .await
-            .map(|taken| {
-                taken
-                    .external_id
-                    .unwrap_or_else(|| format!("http-{}", taken.status_code))
-            })
-            .map_err(|error| failed_with(delivery, &error))
+            .map_err(|error| failed_with(delivery, &error))?;
+        Ok(TakenMessage::of(is_call, taken, is_awaited))
     }
 
     /// What a gateway is told a message is about.
@@ -439,7 +451,7 @@ impl ChannelDispatcher {
         sender: Sender,
         input: &SmsDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<String, NotTaken> {
+    ) -> Result<TakenMessage, NotTaken> {
         let SmsDispatchInput {
             log_id,
             callback_token,
@@ -467,11 +479,13 @@ impl ChannelDispatcher {
             .twilio_sms_status_callback_url(log_id, callback_token)
             .map(|url| with_provider_config(&url, is_projects));
         delivery.set_provider(DeliveryProvider::Twilio);
-        twilio
+        let sid = twilio
             .client(self.twilio_base_url.clone())
             .send_sms(to_number, sms_text, callback.as_deref())
             .await
-            .map_err(|error| failed_with(delivery, &error))
+            .map_err(|error| failed_with(delivery, &error))?;
+        let taken = ProviderDispatchResult::by_twilio(sid);
+        Ok(TakenMessage::sms(taken, callback.is_some()))
     }
 
     /// Writes how the settings a message `to` a number went out on did, `failed` saying why when
@@ -524,7 +538,7 @@ impl ChannelDispatcher {
 
     async fn finalize_sms_dispatch_outcome(
         &self,
-        dispatch_res: Result<String, NotTaken>,
+        dispatch_res: Result<TakenMessage, NotTaken>,
         log_id: Option<Uuid>,
         charged: i32,
         owner: &ProviderOwner,
@@ -532,10 +546,11 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         match dispatch_res {
-            Ok(msg_id) => {
-                let msg = format!("SMS sent ({msg_id}).");
+            Ok(taken) => {
                 if let Some(lid) = log_id {
-                    self.finalize_sms_log(lid, "Sent", &msg, Some(&msg_id), charged, 1)
+                    let (status, message) = (taken.log_status, &taken.log_message);
+                    let sms_id = taken.provider_id.as_deref();
+                    self.finalize_sms_log(lid, status, message, sms_id, charged, 1)
                         .await;
                 }
                 if let Some(pid) = about.project_id {
@@ -544,11 +559,9 @@ impl ChannelDispatcher {
                     }
                 }
                 self.note_sending(owner, false, to_number, None).await;
-                self.page_stands(about, "Sent", &msg).await;
-                ChannelDeliveryOutcome {
-                    cost_cents: charged,
-                    ..ChannelDeliveryOutcome::taken("Sent", msg, Some(msg_id))
-                }
+                self.page_stands(about, taken.page_status, &taken.page_message)
+                    .await;
+                sent(taken, charged)
             }
             Err(NotTaken { not_sent, failed }) => {
                 let NotSent { why, another_try } = not_sent;
@@ -787,7 +800,7 @@ impl ChannelDispatcher {
                     status: "Calling",
                     status_message: "Placing call...",
                     cost_cents: 0,
-                    callback_token: Some(&callback_token),
+                    callback_token: self.hears_back().then_some(callback_token.as_str()),
                     provider_type: Some(sender.provider_name()),
                     provider_call_id: None,
                     attempts: 1,
@@ -847,7 +860,7 @@ impl ChannelDispatcher {
         sender: Sender,
         input: &CallDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<String, NotTaken> {
+    ) -> Result<TakenMessage, NotTaken> {
         let CallDispatchInput {
             call_log_id,
             callback_token,
@@ -890,7 +903,8 @@ impl ChannelDispatcher {
         if said.plain != call.plain && !about.is_sensitive {
             self.log_other_words(call_log_id, said).await;
         }
-        Ok(sid)
+        let taken = ProviderDispatchResult::by_twilio(sid);
+        Ok(TakenMessage::call(taken, callback.is_some()))
     }
 
     /// Twilio did not take the call in the words that are logged, and says it in these.
@@ -910,7 +924,7 @@ impl ChannelDispatcher {
 
     async fn finalize_call_dispatch_outcome(
         &self,
-        dispatch_res: Result<String, NotTaken>,
+        dispatch_res: Result<TakenMessage, NotTaken>,
         call_log_id: Option<Uuid>,
         charged: i32,
         owner: &ProviderOwner,
@@ -918,10 +932,11 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         match dispatch_res {
-            Ok(call_id) => {
-                let msg = format!("Call placed ({call_id}).");
+            Ok(taken) => {
                 if let Some(lid) = call_log_id {
-                    self.finalize_call_log(lid, "Success", &msg, Some(&call_id), charged, 1)
+                    let (status, message) = (taken.log_status, &taken.log_message);
+                    let call_id = taken.provider_id.as_deref();
+                    self.finalize_call_log(lid, status, message, call_id, charged, 1)
                         .await;
                 }
                 if let Some(pid) = about.project_id {
@@ -930,11 +945,9 @@ impl ChannelDispatcher {
                     }
                 }
                 self.note_sending(owner, true, to_number, None).await;
-                self.page_stands(about, "Sent", &msg).await;
-                ChannelDeliveryOutcome {
-                    cost_cents: charged,
-                    ..ChannelDeliveryOutcome::taken("Success", msg, Some(call_id))
-                }
+                self.page_stands(about, taken.page_status, &taken.page_message)
+                    .await;
+                sent(taken, charged)
             }
             Err(NotTaken { not_sent, failed }) => {
                 let NotSent { why, another_try } = not_sent;

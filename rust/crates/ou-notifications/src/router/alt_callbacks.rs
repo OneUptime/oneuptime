@@ -637,26 +637,6 @@ pub fn is_call_status_before_outcome(existing: Option<&str>) -> bool {
     )
 }
 
-/// Maps an SMS delivery outcome to a `UserOnCallLogTimeline` `(status, message)` when failed/undelivered.
-pub fn timeline_outcome_for_sms_status(status: &str) -> Option<(&'static str, &'static str)> {
-    match status.trim() {
-        "Undelivered" => Some(("Error", "SMS was undelivered by carrier.")),
-        "Failed" | "Error" => Some(("Error", "SMS delivery failed.")),
-        _ => None,
-    }
-}
-
-/// Maps a call delivery outcome to a `UserOnCallLogTimeline` `(status, message)` when unanswered/failed.
-pub fn timeline_outcome_for_call_status(status: &str) -> Option<(&'static str, &'static str)> {
-    match status.trim() {
-        "Busy" => Some(("Not Answered", "Call was busy.")),
-        "Missed Call" => Some(("Not Answered", "Call was not answered.")),
-        "Voicemail" => Some(("Not Answered", "Call was answered by voicemail.")),
-        "Error" | "Failed" => Some(("Error", "Call failed.")),
-        _ => None,
-    }
-}
-
 /// Maps an Azure ACS DTMF tone string (`"one"`, `"two"`, `"three"`, or digit) to a keypad digit.
 pub fn map_azure_dtmf_tone(tone: &str) -> Option<&'static str> {
     match tone.trim().to_ascii_lowercase().as_str() {
@@ -958,19 +938,6 @@ mod tests {
         assert_eq!(map_sip_voice_gateway_outcome("busy"), Some("Busy"));
         assert_eq!(map_sip_voice_gateway_outcome("failed"), Some("Error"));
         assert_eq!(map_sip_voice_gateway_outcome("other"), None);
-        assert_eq!(
-            timeline_outcome_for_sms_status("Undelivered").map(|x| x.0),
-            Some("Error")
-        );
-        assert_eq!(
-            timeline_outcome_for_call_status("Busy").map(|x| x.0),
-            Some("Not Answered")
-        );
-        assert_eq!(
-            timeline_outcome_for_call_status("Error").map(|x| x.0),
-            Some("Error")
-        );
-        assert!(timeline_outcome_for_call_status("Success").is_none());
 
         // Telnyx / Vonage / Plivo SMS & Voice status mappers (every arm)
         assert_eq!(map_telnyx_sms_status("sending_failed"), Some("Failed"));

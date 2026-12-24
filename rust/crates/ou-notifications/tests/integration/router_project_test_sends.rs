@@ -177,8 +177,8 @@ async fn a_test_sms_goes_out_from_the_number_of_the_recipients_country() -> Test
         [(
             UK_SMS.to_owned(),
             "+447911123456".to_owned(),
-            "Sent".to_owned(),
-            None
+            "Sending".to_owned(),
+            Some("Message ID: SM1".to_owned())
         )]
     );
     Ok(())
@@ -205,7 +205,7 @@ async fn a_test_call_says_so_from_the_number_calls_come_from() -> TestResult {
     .bind(&project.auth.project_id)
     .fetch_one(&project.pool)
     .await?;
-    assert_eq!(log, (UK.to_owned(), "Success".to_owned()));
+    assert_eq!(log, (UK.to_owned(), "Calling".to_owned()));
     Ok(())
 }
 

@@ -2325,7 +2325,7 @@ async fn a_status_page_subscriber_is_texted_through_the_page_s_config_or_the_ser
     );
     let logged: Vec<(String, Option<String>, Option<Uuid>, i32)> = sqlx::query(
         r#"SELECT "toNumber", "fromNumber", "statusPageId", "smsCostInUSDCents"
-           FROM "SmsLog" WHERE "projectId" = $1 AND "status" = 'Sent' ORDER BY "toNumber""#,
+           FROM "SmsLog" WHERE "projectId" = $1 AND "status" = 'Sending' ORDER BY "toNumber""#,
     )
     .bind(project_id)
     .fetch_all(&pool)

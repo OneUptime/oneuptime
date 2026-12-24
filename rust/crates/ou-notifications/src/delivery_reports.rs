@@ -120,12 +120,12 @@ pub fn sms_delivery_status(status: Option<&str>) -> Option<DeliveryStatus> {
 }
 
 /// How a call ended, by the status its log is moved to (`CallOutcome.deliveryStatus`):
-/// answered - by a person, or their voicemail - not answered (rang out, busy,
-/// declined), or failed. `None` for a status that is no outcome.
+/// answered, not answered (rang out, busy, declined, or a voicemail took it), or
+/// failed. `None` for a status that is no outcome.
 pub fn call_delivery_status(status: &str) -> Option<DeliveryStatus> {
     match status.trim() {
-        "Success" | "Voicemail" => Some(DeliveryStatus::Answered),
-        "Missed Call" | "Busy" => Some(DeliveryStatus::NotAnswered),
+        "Success" => Some(DeliveryStatus::Answered),
+        "Missed Call" | "Busy" | "Voicemail" => Some(DeliveryStatus::NotAnswered),
         "Error" | "Failed" => Some(DeliveryStatus::Failed),
         _ => None,
     }
@@ -395,7 +395,7 @@ mod tests {
         );
         assert_eq!(
             call_delivery_status("Voicemail"),
-            Some(DeliveryStatus::Answered)
+            Some(DeliveryStatus::NotAnswered)
         );
         assert_eq!(
             call_delivery_status("Busy"),

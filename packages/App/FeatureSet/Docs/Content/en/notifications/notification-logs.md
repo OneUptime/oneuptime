@@ -83,8 +83,8 @@ A code that is not Twilio's, such as the HTTP status your SMS and call gateway a
 
 | Status | What it means |
 | --- | --- |
-| **Calling** | Twilio placed the call. It changes once Twilio says how the call ended. |
-| **Success** | The call was answered, and **View Status Message** says how long it lasted. A call that the server's own SMS and call gateway took is **Success** once the gateway accepts it. |
+| **Calling** | The provider placed the call. It changes once the provider says how the call ended. |
+| **Success** | The call was answered, and **View Status Message** says how long it lasted. A call that the server's own SMS and call gateway took is **Success** once the gateway accepts it, unless the gateway reports how calls end. |
 | **Missed call** | The call rang out: nobody answered. |
 | **Busy** | The line was busy, or the call was declined. |
 | **Voicemail** | Voicemail answered an on-call call. **View Status Message** says whether a message was left. |

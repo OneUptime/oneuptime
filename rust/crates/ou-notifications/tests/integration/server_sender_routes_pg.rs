@@ -345,6 +345,8 @@ async fn a_gateway_reports_on_a_message_where_that_is_switched_on() -> TestResul
                     continue;
                 };
                 assert!(reports, "{which}: {told}");
+                let until_it_reports = if channel == "call" { "Calling" } else { taken };
+                assert_eq!(status, until_it_reports, "{which}");
                 let of_the_log = format!("/call-and-sms-gateway/status-callback/{channel}/{log}/");
                 let path = address.strip_prefix(&format!("{PUBLIC_URL}/notification"));
                 let path = path.filter(|path| path.starts_with(&of_the_log));
