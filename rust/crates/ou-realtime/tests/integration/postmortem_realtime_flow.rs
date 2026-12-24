@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
+use futures::future::BoxFuture;
 use futures::{SinkExt as _, StreamExt as _};
 use ou_cache::{CacheError, PubSubBackend};
 use ou_realtime::collaborative_document::node_type;
@@ -129,7 +130,7 @@ impl PubSubBackend for LocalPubSub {
 
 #[derive(Debug, Default)]
 struct CaptureMentions {
-    dispatches: Mutex<Vec<PostmortemMentionDispatch>>,
+    dispatches: Arc<Mutex<Vec<PostmortemMentionDispatch>>>,
 }
 
 impl CaptureMentions {
@@ -140,9 +141,12 @@ impl CaptureMentions {
 
 #[async_trait]
 impl PostmortemMentionNotifier for CaptureMentions {
-    async fn notify(&self, dispatch: &PostmortemMentionDispatch) -> Result<(), String> {
-        self.dispatches.lock().push(dispatch.clone());
-        Ok(())
+    async fn prepare(
+        &self,
+        dispatch: &PostmortemMentionDispatch,
+    ) -> Result<BoxFuture<'static, ()>, String> {
+        let (dispatches, dispatch) = (Arc::clone(&self.dispatches), dispatch.clone());
+        Ok(Box::pin(async move { dispatches.lock().push(dispatch) }))
     }
 }
 

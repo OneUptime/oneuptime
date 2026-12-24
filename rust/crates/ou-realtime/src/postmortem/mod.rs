@@ -28,6 +28,7 @@ pub(super) use async_trait::async_trait;
 pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 pub(super) use serde_json::{json, Value};
@@ -47,6 +48,7 @@ pub use crate::collaborative_document::COLLABORATIVE_DOCUMENT_FIELD;
 
 mod awareness;
 mod awareness_ownership;
+mod mentions_to_tell;
 mod pg_store;
 
 pub use awareness::*;
@@ -283,15 +285,20 @@ pub struct PostmortemSettleResult {
     pub version_id: Option<String>,
     /// Created `IncidentFeed._id`, if the closed session changed Markdown.
     pub feed_id: Option<String>,
-    /// Author-grouped mention notifications computed for newly mentioned users.
+    /// Author-grouped mention notifications that were told as it was settled.
     pub mention_groups: Vec<PostmortemMentionDispatch>,
 }
 
 /// Hook for delivering postmortem mention notifications when an editing session closes.
 #[async_trait]
 pub trait PostmortemMentionNotifier: Send + Sync + std::fmt::Debug {
-    /// Delivers mention notifications for one author-attributed mention group.
-    async fn notify(&self, dispatch: &PostmortemMentionDispatch) -> Result<(), String>;
+    /// Writes the messages for one author-attributed mention group. The answer sends them when it
+    /// is awaited, which only the one does who took the group, so nobody is told twice (#17819).
+    /// When what they say cannot be read now, nobody is told yet, and the next run tries again.
+    async fn prepare(
+        &self,
+        dispatch: &PostmortemMentionDispatch,
+    ) -> Result<BoxFuture<'static, ()>, String>;
 }
 
 /// Payload emitted when settling an idle postmortem editing session records an `IncidentFeed` row,
@@ -1111,7 +1118,9 @@ impl PostmortemDocumentStore for InMemoryPostmortemDocumentStore {
             mention_groups = build_mention_dispatches(session);
             if let Some(ref notifier) = self.mention_notifier {
                 for dispatch in &mention_groups {
-                    let _ = notifier.notify(dispatch).await;
+                    if let Ok(telling) = notifier.prepare(dispatch).await {
+                        telling.await;
+                    }
                 }
             }
 
