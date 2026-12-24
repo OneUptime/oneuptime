@@ -1131,9 +1131,8 @@ async fn sinch_apps_that_signed(
     let mut apps = state.alt_callback_secrets.sinch_voice_apps.clone();
     if let Some(store) = &state.data_store {
         let server = store.load_server_telephony_config().await?;
-        let sinch = server
-            .call_alt_provider
-            .filter(|config| config.kind == TelephonyProviderKind::Sinch);
+        let calls = server.channel(true).other();
+        let sinch = calls.filter(|config| config.kind == TelephonyProviderKind::Sinch);
         apps.extend(sinch.and_then(|config| sinch_voice_app(&config.saved, None)));
     }
     for config in configs {

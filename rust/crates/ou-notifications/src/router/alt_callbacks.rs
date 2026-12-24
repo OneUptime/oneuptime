@@ -176,11 +176,7 @@ pub fn project_call_sms_config_to_alternative_config(
         .provider_type
         .as_deref()
         .and_then(parse_telephony_provider_kind)?;
-    let owner = ProviderOwner::Project {
-        project_id: record.project_id.clone(),
-        config_id: (!record.id.is_empty()).then(|| record.id.clone()),
-    };
-    AlternativeProviderConfig::from_saved(kind, owner, ProviderSettings::of(record))
+    AlternativeProviderConfig::from_saved(kind, record.owner(), ProviderSettings::of(record))
 }
 
 /// Parses an inline `customProviderConfig` JSON object from `/sms/send` or `/call/make-call`:

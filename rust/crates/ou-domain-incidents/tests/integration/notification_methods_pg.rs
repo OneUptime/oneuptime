@@ -1257,7 +1257,7 @@ async fn a_method_on_a_channel_that_is_off_is_refused_pg() -> TestResult {
         server
             .sql(format!(
                 r#"INSERT INTO "ProjectCallSMSConfig" ("version", "projectId", "name", "slug", "twilioAccountSID",
-                       "twilioAuthToken", "twilioPrimaryPhoneNumber", "usedFor", "isProjectDefaultForSms",
+                       "twilioAuthToken", "twilioSmsPhoneNumbers", "usedFor", "isProjectDefaultForSms",
                        "isProjectDefaultForCalls")
                    VALUES (1, '{PROJ}', 'Acme', 'acme', 'ACPROJECT', 'token', '+14155550101', 'SMS only', TRUE, TRUE)"#
             ))

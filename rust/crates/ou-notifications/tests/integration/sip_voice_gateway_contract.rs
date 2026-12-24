@@ -246,10 +246,6 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
         id: Uuid::new_v4().to_string(),
         project_id: project.to_string(),
         provider_type: Some("SipVoiceGateway".to_owned()),
-        twilio_account_sid: None,
-        twilio_auth_token: None,
-        twilio_primary_phone_number: None,
-        twilio_call_voice: None,
         provider_config: Some(json!({
             "gatewayUrl": gateway_url,
             "fromNumber": "+15550000000",
@@ -262,6 +258,7 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
         provider_secrets: Some(
             json!({ "gatewaySecret": SECRET, "sipPassword": "trunk-pass" }).to_string(),
         ),
+        ..ProjectCallSmsConfigRecord::default()
     };
     let cfg = project_call_sms_config_to_alternative_config(&record)
         .ok_or("no provider config")?
@@ -415,10 +412,6 @@ async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_ap
         id: Uuid::new_v4().to_string(),
         project_id: project.to_string(),
         provider_type: Some("SipVoiceGateway".to_owned()),
-        twilio_account_sid: None,
-        twilio_auth_token: None,
-        twilio_primary_phone_number: None,
-        twilio_call_voice: None,
         provider_config: Some(json!({
             "gatewayUrl": gateway_url,
             "fromNumber": "+15550000000",
@@ -428,6 +421,7 @@ async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_ap
             "sipDomain": REALM,
         })),
         provider_secrets: Some(json!({ "gatewaySecret": SECRET }).to_string()),
+        ..ProjectCallSmsConfigRecord::default()
     };
     let cfg = project_call_sms_config_to_alternative_config(&record)
         .ok_or("no provider config")?

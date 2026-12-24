@@ -1241,10 +1241,10 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
     sqlx::query(
         r#"INSERT INTO "ProjectCallSMSConfig"
            ("_id", "projectId", "name", "slug", "twilioAccountSID", "twilioAuthToken",
-            "twilioPrimaryPhoneNumber", "usedFor", "isProjectDefaultForSms", "isProjectDefaultForCalls",
-            "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'NonDefaultSMS', 'non-default-sms', 'ACnondefault', 'tok1', '+15550001111', 'SMS only', FALSE, FALSE, NOW(), NOW(), 1),
-                  ($3, $2, 'CallsOnlyDefault', 'calls-only-default', 'ACcallsonly', 'tok2', '+15550002222', 'Calls only', FALSE, TRUE, NOW(), NOW(), 1)"#,
+            "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers", "usedFor", "isProjectDefaultForSms",
+            "isProjectDefaultForCalls", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'NonDefaultSMS', 'non-default-sms', 'ACnondefault', 'tok1', NULL, '+15550001111', 'SMS only', FALSE, FALSE, NOW(), NOW(), 1),
+                  ($3, $2, 'CallsOnlyDefault', 'calls-only-default', 'ACcallsonly', 'tok2', '+15550002222', NULL, 'Calls only', FALSE, TRUE, NOW(), NOW(), 1)"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)
@@ -2135,10 +2135,10 @@ async fn a_status_page_subscriber_is_texted_through_the_page_s_config_or_the_ser
     sqlx::query(
         r#"INSERT INTO "ProjectCallSMSConfig"
            ("_id", "projectId", "name", "slug", "twilioAccountSID", "twilioAuthToken",
-            "twilioPrimaryPhoneNumber", "usedFor", "isProjectDefaultForSms", "isProjectDefaultForCalls",
-            "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'StatusPageTexts', 'status-page-texts', 'ACstatuspage', 'tok1', '+15550001111', 'SMS only', FALSE, FALSE, NOW(), NOW(), 1),
-                  ($3, $2, 'ProjectDefault', 'project-default', 'ACprojectdefault', 'tok2', '+15550002222', 'Calls and SMS', TRUE, TRUE, NOW(), NOW(), 1)"#,
+            "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers", "usedFor", "isProjectDefaultForSms",
+            "isProjectDefaultForCalls", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'StatusPageTexts', 'status-page-texts', 'ACstatuspage', 'tok1', NULL, '+15550001111', 'SMS only', FALSE, FALSE, NOW(), NOW(), 1),
+                  ($3, $2, 'ProjectDefault', 'project-default', 'ACprojectdefault', 'tok2', '+15550002222', NULL, 'Calls and SMS', TRUE, TRUE, NOW(), NOW(), 1)"#,
     )
     .bind(page_config_id)
     .bind(project_id)

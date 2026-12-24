@@ -166,16 +166,20 @@ pub(super) fn failed_sip_call(cfg: &AlternativeProviderConfig, answer: &Value) -
     Some(scrubbed_provider_text(said, &cfg.secrets()))
 }
 
-/// What requests to Twilio or to an SMS and call gateway go out on: to the addresses `policy`
-/// allows, which were found at the host of `cfg` as it was asked, and to no other. A redirect,
-/// which could lead anywhere, is not followed.
-async fn client_for(
-    policy: &SsrfPolicy,
+/// Where Twilio or the SMS and call gateway of `cfg` is asked, and what requests to it go out on:
+/// to the addresses `asker` may reach, which were found at its host as it was asked, and to no
+/// other. A redirect, which could lead anywhere, is not followed.
+async fn server_of(
+    asker: &Asker,
     cfg: &AlternativeProviderConfig,
     is_call: bool,
     timeout: Duration,
-) -> Result<Client, TelephonyError> {
-    let (url, addresses) = allowed_target(policy, "Webhook URL", &cfg.base_url)
+) -> Result<(String, Client), TelephonyError> {
+    let url = Url::parse(cfg.base_url.trim()).map_or_else(
+        |_| cfg.base_url.clone(),
+        |url| String::from(asker.place_of(&url)),
+    );
+    let (url, addresses) = allowed_target(&asker.ssrf_policy, "Webhook URL", &url)
         .await
         .map_err(|refusal| TelephonyError::Validation(not_allowed(cfg.kind, is_call, &refusal)))?;
     let own_ca = match cfg.kind {
@@ -190,9 +194,10 @@ async fn client_for(
         None => trusting_process_roots(Client::builder()),
     };
     let builder = builder.redirect(redirect::Policy::none()).timeout(timeout);
-    pinned_client(builder, &url, addresses)
+    let client = pinned_client(builder, &url, addresses)
         .build()
-        .map_err(|error| request_error(provider_name(cfg.kind, is_call), error))
+        .map_err(|error| request_error(provider_name(cfg.kind, is_call), error))?;
+    Ok((String::from(url), client))
 }
 
 /// Unified dispatcher across all alternative telephony providers.
@@ -282,6 +287,10 @@ impl AlternativeTelephonyDispatcher {
     #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn asking_instead(mut self, stand_in: Url) -> Self {
+        let may_be_asked = stand_in
+            .host_str()
+            .and_then(ou_http_kit::AllowlistEntry::parse);
+        self.asker.ssrf_policy.allowlist.extend(may_be_asked);
         self.asker.stand_in = Some(stand_in);
         self.without_waits()
     }
@@ -308,15 +317,14 @@ impl AlternativeTelephonyDispatcher {
         } else {
             fit_text_to_length(message, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN)
         };
-        let policy = &self.asker.ssrf_policy;
         match cfg.kind {
             TelephonyProviderKind::Twilio => {
-                let client = client_for(policy, cfg, is_call, Duration::from_secs(30)).await?;
-                self.dispatch_twilio(cfg, to, fitted, is_call, client).await
+                let server = server_of(&self.asker, cfg, is_call, Duration::from_secs(30)).await?;
+                self.dispatch_twilio(cfg, to, fitted, is_call, server).await
             }
             TelephonyProviderKind::Gateway => {
-                let client = client_for(policy, cfg, is_call, Duration::from_secs(10)).await?;
-                self.dispatch_gateway(cfg, to, fitted, is_call, client)
+                let server = server_of(&self.asker, cfg, is_call, Duration::from_secs(10)).await?;
+                self.dispatch_gateway(cfg, to, fitted, is_call, server)
                     .await
             }
             TelephonyProviderKind::Smpp => self.dispatch_smpp(cfg, to, fitted, is_call).await,
@@ -436,13 +444,13 @@ impl AlternativeTelephonyDispatcher {
         to: &str,
         message: String,
         is_call: bool,
-        client: Client,
+        (url, client): (String, Client),
     ) -> Result<ProviderDispatchResult, TelephonyError> {
         let mut twilio = TwilioClient::from_parts(
             cfg.api_key.clone(),
             cfg.api_secret.clone().unwrap_or_default(),
             cfg.from.clone(),
-            Some(cfg.base_url.clone()),
+            Some(url),
         );
         twilio.client = Ok(client);
         twilio.retry = self.twilio_retry;
@@ -476,9 +484,9 @@ impl AlternativeTelephonyDispatcher {
         to: &str,
         message: String,
         is_call: bool,
-        client: Client,
+        (url, client): (String, Client),
     ) -> Result<ProviderDispatchResult, TelephonyError> {
-        let mut gateway = CallAndSmsGatewayClient::new(cfg.base_url.clone(), cfg.api_key.clone());
+        let mut gateway = CallAndSmsGatewayClient::new(url, cfg.api_key.clone());
         gateway.client = client;
         gateway.retry_delays = self.gateway_retry_delays;
         let event = if is_call {

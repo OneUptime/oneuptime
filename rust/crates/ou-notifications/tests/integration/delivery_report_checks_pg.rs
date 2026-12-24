@@ -151,8 +151,9 @@ impl Installation {
     }
 }
 
-/// `provider`, whose webhooks are signed with `webhook_secret` and whose messages are sent with
-/// [`API_SECRET`], wherever each keeps those.
+/// `provider`, whose webhooks are signed with `webhook_secret` and whose messages were sent with
+/// [`API_SECRET`], wherever each keeps those. It has no number to send from any more: that
+/// opens no webhook.
 fn provider<'a>(name: &'a str, webhook_secret: &str) -> Result<Provider<'a>, BoxError> {
     let (settings, secrets) = match name {
         "Telnyx" => (

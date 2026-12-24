@@ -147,11 +147,13 @@ mod alternative_providers;
 mod alternative_signing;
 mod gateway_client;
 mod provider_address;
+mod provider_check;
 mod provider_config;
 mod provider_settings;
 pub(crate) mod provider_tries;
 mod provider_words;
 mod providers;
+mod sender;
 #[cfg(test)]
 #[path = "voice_sms_tests.rs"]
 mod tests;
@@ -172,6 +174,7 @@ pub use gateway_client::{
     GatewaySendOutcome,
 };
 pub(crate) use provider_address::allowed_target;
+pub(crate) use provider_check::settings_problem;
 pub use provider_config::{
     AlternativeCallGather, AlternativeProviderConfig, MessageAbout, OutgoingMessage, ProviderOwner,
 };
@@ -181,6 +184,7 @@ pub(crate) use provider_words::{scrubbed_provider_text, unanswered};
 pub(crate) use providers::azure::{hang_up as hang_up_azure_call, PlacedCall as PlacedAzureCall};
 pub(crate) use providers::plivo::answer_of_log as plivo_answer_of_log;
 pub(crate) use providers::CallScript;
+pub use sender::{Sender, TwilioAccount, TwilioSender};
 pub use twilio_client::{
     compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
     verify_twilio_webhook_signature, with_twilio_callback_retry_fragment, AvailableNumberSearch,

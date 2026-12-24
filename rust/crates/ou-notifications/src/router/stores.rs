@@ -8,6 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_config::EnvSource;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use serde_json::Value;
@@ -22,18 +23,21 @@ use crate::router::EmailEventSecrets;
 use crate::sending_health::{ProjectSendingOutcome, ServerSendingOutcome};
 use crate::telegram_updates::TelegramVerificationOutcome;
 use crate::telephony_config::ServerTelephonyConfig;
-use crate::twilio_numbers::TwilioNumbers;
 use crate::voice_sms::TelephonyProviderKind;
 
 /// A project's saved `ProjectCallSMSConfig` row read as root for sending or webhook verification.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ProjectCallSmsConfigRecord {
     pub id: String,
     pub project_id: String,
     pub provider_type: Option<String>,
+    /// Calls, SMS or both ([`crate::twilio_numbers::TwilioUse`]).
+    pub used_for: Option<String>,
     pub twilio_account_sid: Option<String>,
     pub twilio_auth_token: Option<String>,
     pub twilio_primary_phone_number: Option<String>,
+    pub twilio_secondary_phone_numbers: Option<String>,
+    pub twilio_sms_phone_numbers: Option<String>,
     pub twilio_call_voice: Option<String>,
     pub provider_config: Option<Value>,
     pub provider_secrets: Option<String>,
@@ -45,20 +49,16 @@ pub(crate) fn call_sms_config_of(row: &PgRow) -> Option<ProjectCallSmsConfigReco
         id: pg_string_field(row, "_id")?,
         project_id: pg_string_field(row, "projectId")?,
         provider_type: pg_string_field(row, "providerType"),
+        used_for: pg_string_field(row, "usedFor"),
         twilio_account_sid: pg_string_field(row, "twilioAccountSID"),
         twilio_auth_token: pg_string_field(row, "twilioAuthToken"),
         twilio_primary_phone_number: pg_string_field(row, "twilioPrimaryPhoneNumber"),
+        twilio_secondary_phone_numbers: pg_string_field(row, "twilioSecondaryPhoneNumbers"),
+        twilio_sms_phone_numbers: pg_string_field(row, "twilioSmsPhoneNumbers"),
         twilio_call_voice: pg_string_field(row, "twilioCallVoice"),
         provider_config: row.get("providerConfig").cloned().filter(|v| !v.is_null()),
         provider_secrets: pg_string_field(row, "providerSecrets"),
     })
-}
-
-/// A project's call and SMS configuration being tested, with the numbers a test may go out from.
-#[derive(Debug, Clone)]
-pub struct TestedCallSmsConfig {
-    pub record: ProjectCallSmsConfigRecord,
-    pub numbers: TwilioNumbers,
 }
 
 /// Fields written to `SmsLog` when an SMS is sent through `/sms/send`.
@@ -310,7 +310,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         &self,
         _config_id: &str,
         _props: &InteractionProps,
-    ) -> Result<Option<TestedCallSmsConfig>, DbError> {
+    ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
         Ok(None)
     }
 
@@ -537,7 +537,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         is_call: bool,
     ) -> Result<Option<String>, DbError> {
         let config = self.load_server_telephony_config().await?;
-        Ok(config.webhook_secret(provider, is_call).map(str::to_owned))
+        Ok(config.webhook_secret(provider, is_call))
     }
 
     /// Loads `GlobalConfig` Telegram settings (decrypted) per request.
@@ -706,6 +706,8 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
 /// PostgreSQL-backed [`NotificationDataStore`] using [`PgPool`] and [`PgService`].
 #[derive(Clone)]
 pub struct PgNotificationDataStore {
+    /// The environment the server's own settings are read in, where it is not the process's.
+    env: Option<EnvSource>,
     pool: PgPool,
     service: Arc<PgService>,
     keypad_answers: OnCallKeypadAnswersRelay,
@@ -723,6 +725,7 @@ impl PgNotificationDataStore {
     /// Creates a new PostgreSQL store sharing `pool` and `service`.
     pub fn new(pool: PgPool, service: Arc<PgService>) -> Self {
         Self {
+            env: None,
             pool,
             service,
             keypad_answers: OnCallKeypadAnswersRelay::default(),
@@ -743,6 +746,14 @@ impl PgNotificationDataStore {
     #[must_use]
     pub fn with_run_feed(mut self, run_feed: OnCallRunFeedRelay) -> Self {
         self.run_feed = run_feed;
+        self
+    }
+
+    /// Reads what sets the server's own SMS and calls up in `env`, and not in the environment of
+    /// the process.
+    #[must_use]
+    pub fn with_env(mut self, env: EnvSource) -> Self {
+        self.env = Some(env);
         self
     }
 

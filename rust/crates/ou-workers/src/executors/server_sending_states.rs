@@ -9,9 +9,9 @@
 //! now - one not set up, or failing (`ServerSendingStatusUtil.canSendNow`).
 //!
 //! What the email channel needs is read as `ou_auth::server_sending` reads
-//! it for the Admin Dashboard; SMS and calls as the Admin Dashboard's
-//! sending status reads the server's Twilio, gateway and provider settings;
-//! push needs nothing set up until a master admin turns it off. Node also
+//! it for the Admin Dashboard; SMS and calls as they are sent
+//! ([`ServerTelephonyConfig`]); push needs nothing set up until a master
+//! admin turns it off. Node also
 //! set aside what a channel remembers of sends made with other settings
 //! (its settings' fingerprints): the Rust server does not mark what it
 //! remembers with them, so what it remembers is read as it is.
@@ -19,18 +19,13 @@
 pub use ou_auth::server_sending::ServerSendingState;
 use ou_auth::server_sending::{email_setup_problem, ServerEmailConfig};
 use ou_config::EnvSource;
+use ou_notifications::telephony_config::ServerTelephonyConfig;
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 /// What is missing for push (`SERVER_SET_UP_PROBLEMS.pushTurnedOff`).
 pub const PUSH_TURNED_OFF: &str = "Push notifications are turned off on this server.";
-
-/// What is missing for SMS (`SERVER_SET_UP_PROBLEMS.smsNothingSetUp`).
-const SMS_NOT_SET_UP: &str = "Nothing is set up for SMS.";
-
-/// What is missing for calls (`SERVER_SET_UP_PROBLEMS.callNothingSetUp`).
-const CALL_NOT_SET_UP: &str = "Nothing is set up for phone calls.";
 
 /// The server's own channels (`ServerSendingChannel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,185 +190,6 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|text| !text.is_empty())
 }
 
-/// The server's Twilio, gateway and provider settings, environment first
-/// (`GLOBAL_TWILIO_*`), as the Admin Dashboard's sending status reads them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ServerTelephonySettings {
-    /// `callAndSmsProvider`.
-    pub call_and_sms_provider: Option<String>,
-    /// `callAndSmsGatewayUrl`.
-    pub gateway_url: Option<String>,
-    /// `smsProvider`.
-    pub sms_provider: Option<String>,
-    /// `callProvider`.
-    pub call_provider: Option<String>,
-    /// `smsProviderConfig` has anything in it.
-    pub has_sms_provider_config: bool,
-    /// `callProviderConfig` has anything in it.
-    pub has_call_provider_config: bool,
-    /// `twilioAccountSID`.
-    pub twilio_account_sid: Option<String>,
-    /// `twilioAuthToken`.
-    pub twilio_auth_token: Option<String>,
-    /// `twilioPrimaryPhoneNumber`.
-    pub twilio_primary_phone_number: Option<String>,
-    /// `twilioSecondaryPhoneNumbers`.
-    pub twilio_secondary_phone_numbers: Option<String>,
-    /// `twilioSmsPhoneNumbers`.
-    pub twilio_sms_phone_numbers: Option<String>,
-    /// `twilioUsedFor`.
-    pub twilio_used_for: Option<String>,
-}
-
-impl ServerTelephonySettings {
-    /// The Twilio settings the environment gives in place of the saved ones,
-    /// when it gives any.
-    fn with_environment(mut self, env: &EnvSource) -> Self {
-        let sid = env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID");
-        let token = env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN");
-        let primary = env.get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER");
-        let secondary = env.get_non_empty("GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS");
-        let sms = env.get_non_empty("GLOBAL_TWILIO_SMS_PHONE_NUMBERS");
-        if sid.is_some()
-            || token.is_some()
-            || primary.is_some()
-            || secondary.is_some()
-            || sms.is_some()
-        {
-            self.twilio_account_sid = sid;
-            self.twilio_auth_token = token;
-            self.twilio_primary_phone_number = primary;
-            self.twilio_secondary_phone_numbers = secondary;
-            self.twilio_sms_phone_numbers = sms;
-            self.twilio_used_for = env.get_non_empty("GLOBAL_TWILIO_USED_FOR");
-        }
-        self
-    }
-
-    /// The provider SMS (`false`) or calls (`true`) go out through: its own,
-    /// else the shared one, else Twilio (`CallAndSmsProviders`).
-    fn provider_of(&self, is_call: bool) -> &str {
-        let own = if is_call {
-            self.call_provider.as_deref()
-        } else {
-            self.sms_provider.as_deref()
-        };
-        non_empty(own)
-            .or(non_empty(self.call_and_sms_provider.as_deref()))
-            .unwrap_or("Twilio")
-    }
-
-    /// The gateway's URL, when SMS or calls go out through it
-    /// (`CallAndSmsProviders.getGateway`).
-    pub fn gateway_in_use(&self) -> Option<&str> {
-        let is_gateway = |provider: &str| {
-            provider.eq_ignore_ascii_case("Custom Gateway")
-                || provider.eq_ignore_ascii_case("Gateway")
-        };
-        (is_gateway(self.provider_of(false)) || is_gateway(self.provider_of(true)))
-            .then(|| non_empty(self.gateway_url.as_deref()))
-            .flatten()
-    }
-
-    /// Whether SMS or calls go out through the server's Twilio account, set up
-    /// (`ServerChannelSetup.getTwilioSetUpProblem` for either is none).
-    pub fn is_twilio_set_up(&self) -> bool {
-        let (sms, call) = self.set_up_problems();
-        (self.provider_of(false).eq_ignore_ascii_case("Twilio") && sms.is_none())
-            || (self.provider_of(true).eq_ignore_ascii_case("Twilio") && call.is_none())
-    }
-
-    /// The server's settings as `GlobalConfig` and the environment hold them.
-    pub async fn read(pool: &PgPool, env: &EnvSource) -> Result<Self, sqlx::Error> {
-        let row = sqlx::query(
-            r#"SELECT "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
-                      "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioUsedFor",
-                      "callAndSmsProvider", "callAndSmsGatewayUrl",
-                      "smsProvider", "callProvider", "smsProviderConfig", "callProviderConfig"
-               FROM "GlobalConfig"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(Uuid::nil())
-        .fetch_optional(pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(Self::default().with_environment(env));
-        };
-        let sms_provider_config: Option<Value> = row.try_get("smsProviderConfig")?;
-        let call_provider_config: Option<Value> = row.try_get("callProviderConfig")?;
-        Ok(Self {
-            call_and_sms_provider: row.try_get("callAndSmsProvider")?,
-            gateway_url: row.try_get("callAndSmsGatewayUrl")?,
-            sms_provider: row.try_get("smsProvider")?,
-            call_provider: row.try_get("callProvider")?,
-            has_sms_provider_config: has_anything(sms_provider_config.as_ref()),
-            has_call_provider_config: has_anything(call_provider_config.as_ref()),
-            twilio_account_sid: row.try_get("twilioAccountSID")?,
-            twilio_auth_token: row.try_get("twilioAuthToken")?,
-            twilio_primary_phone_number: row.try_get("twilioPrimaryPhoneNumber")?,
-            twilio_secondary_phone_numbers: row.try_get("twilioSecondaryPhoneNumbers")?,
-            twilio_sms_phone_numbers: row.try_get("twilioSmsPhoneNumbers")?,
-            twilio_used_for: row.try_get("twilioUsedFor")?,
-        }
-        .with_environment(env))
-    }
-
-    /// What is missing for SMS and for calls (`ServerChannelSetup.readSetUpProblem`).
-    pub fn set_up_problems(&self) -> (Option<&'static str>, Option<&'static str>) {
-        let has_credentials = non_empty(self.twilio_account_sid.as_deref()).is_some()
-            && non_empty(self.twilio_auth_token.as_deref()).is_some();
-        let has_call_number = non_empty(self.twilio_primary_phone_number.as_deref()).is_some()
-            || non_empty(self.twilio_secondary_phone_numbers.as_deref()).is_some();
-        let has_sms_number =
-            has_call_number || non_empty(self.twilio_sms_phone_numbers.as_deref()).is_some();
-        let used_for = self
-            .twilio_used_for
-            .as_deref()
-            .map(|used_for| used_for.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        let is_for_sms = used_for != "callsonly" && used_for != "calls only";
-        let is_for_calls = used_for != "smsonly" && used_for != "sms only";
-        let shared = non_empty(self.call_and_sms_provider.as_deref());
-        let problem = |provider: Option<&str>,
-                       is_twilio_set_up: bool,
-                       has_provider_config: bool,
-                       missing: &'static str| {
-            let provider = non_empty(provider).or(shared).unwrap_or("Twilio");
-            let is_set_up = if provider.eq_ignore_ascii_case("Custom Gateway")
-                || provider.eq_ignore_ascii_case("Gateway")
-            {
-                non_empty(self.gateway_url.as_deref()).is_some()
-            } else if provider.eq_ignore_ascii_case("Twilio") {
-                is_twilio_set_up
-            } else {
-                has_provider_config
-            };
-            (!is_set_up).then_some(missing)
-        };
-        (
-            problem(
-                self.sms_provider.as_deref(),
-                has_credentials && has_sms_number && is_for_sms,
-                self.has_sms_provider_config,
-                SMS_NOT_SET_UP,
-            ),
-            problem(
-                self.call_provider.as_deref(),
-                has_credentials && has_call_number && is_for_calls,
-                self.has_call_provider_config,
-                CALL_NOT_SET_UP,
-            ),
-        )
-    }
-}
-
-/// A provider's settings hold anything.
-fn has_anything(value: Option<&Value>) -> bool {
-    value
-        .and_then(Value::as_object)
-        .is_some_and(|object| !object.is_empty())
-}
-
 /// Where each of the server's own channels stands now, from `GlobalConfig`
 /// and the environment. With no `GlobalConfig` row, only the environment
 /// can set a channel up.
@@ -391,10 +207,6 @@ pub async fn read_server_sending_states(
                   "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
                   "postmarkServerToken", "postmarkFromEmail",
                   "resendApiKey", "resendFromEmail",
-                  "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
-                  "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioUsedFor",
-                  "callAndSmsProvider", "callAndSmsGatewayUrl",
-                  "smsProvider", "callProvider", "smsProviderConfig", "callProviderConfig",
                   "disablePushNotifications", "serverSendingHealth"
            FROM "GlobalConfig"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -402,14 +214,15 @@ pub async fn read_server_sending_states(
     .bind(Uuid::nil())
     .fetch_optional(pool)
     .await?;
+    let telephony = ServerTelephonyConfig::read(pool, env).await?;
+    let sms_or_call = |is_call: bool, entry: Option<&Value>| {
+        state_of(telephony.set_up_problem(is_call).as_deref(), entry)
+    };
     let Some(row) = row else {
-        let (sms, call) = ServerTelephonySettings::default()
-            .with_environment(env)
-            .set_up_problems();
         return Ok(ServerSendingStates {
             email: state_of(email_setup_problem(None, env).as_deref(), None),
-            sms: state_of(sms, None),
-            call: state_of(call, None),
+            sms: sms_or_call(false, None),
+            call: sms_or_call(true, None),
             push: ServerChannelState::untested(),
         });
     };
@@ -444,33 +257,15 @@ pub async fn read_server_sending_states(
         resend_from_email: row.try_get("resendFromEmail")?,
         server_sending_health: health.clone(),
     };
-    let sms_provider_config: Option<Value> = row.try_get("smsProviderConfig")?;
-    let call_provider_config: Option<Value> = row.try_get("callProviderConfig")?;
-    let telephony = ServerTelephonySettings {
-        call_and_sms_provider: row.try_get("callAndSmsProvider")?,
-        gateway_url: row.try_get("callAndSmsGatewayUrl")?,
-        sms_provider: row.try_get("smsProvider")?,
-        call_provider: row.try_get("callProvider")?,
-        has_sms_provider_config: has_anything(sms_provider_config.as_ref()),
-        has_call_provider_config: has_anything(call_provider_config.as_ref()),
-        twilio_account_sid: row.try_get("twilioAccountSID")?,
-        twilio_auth_token: row.try_get("twilioAuthToken")?,
-        twilio_primary_phone_number: row.try_get("twilioPrimaryPhoneNumber")?,
-        twilio_secondary_phone_numbers: row.try_get("twilioSecondaryPhoneNumbers")?,
-        twilio_sms_phone_numbers: row.try_get("twilioSmsPhoneNumbers")?,
-        twilio_used_for: row.try_get("twilioUsedFor")?,
-    }
-    .with_environment(env);
     let is_push_off: Option<bool> = row.try_get("disablePushNotifications")?;
     let entry = |channel: ServerSendingChannel| health.as_ref().and_then(|h| h.get(channel.key()));
-    let (sms, call) = telephony.set_up_problems();
     Ok(ServerSendingStates {
         email: state_of(
             email_setup_problem(Some(&email), env).as_deref(),
             entry(ServerSendingChannel::Email),
         ),
-        sms: state_of(sms, entry(ServerSendingChannel::Sms)),
-        call: state_of(call, entry(ServerSendingChannel::Call)),
+        sms: sms_or_call(false, entry(ServerSendingChannel::Sms)),
+        call: sms_or_call(true, entry(ServerSendingChannel::Call)),
         push: state_of(
             (is_push_off == Some(true)).then_some(PUSH_TURNED_OFF),
             entry(ServerSendingChannel::Push),
@@ -754,49 +549,5 @@ mod tests {
         assert_eq!(off.state, ServerSendingState::NotSetUp);
         assert_eq!(off.set_up_problem.as_deref(), Some(PUSH_TURNED_OFF));
         assert!(!off.can_send_now());
-    }
-
-    #[test]
-    fn sms_and_calls_are_set_up_by_twilio_a_gateway_or_a_provider() {
-        assert_eq!(
-            ServerTelephonySettings::default().set_up_problems(),
-            (Some(SMS_NOT_SET_UP), Some(CALL_NOT_SET_UP))
-        );
-        let twilio = ServerTelephonySettings {
-            twilio_account_sid: Some("AC123".into()),
-            twilio_auth_token: Some("token".into()),
-            twilio_sms_phone_numbers: Some("+15550000000".into()),
-            ..ServerTelephonySettings::default()
-        };
-        // A number to text from, none to call from.
-        assert_eq!(twilio.set_up_problems(), (None, Some(CALL_NOT_SET_UP)));
-        let calls_only = ServerTelephonySettings {
-            twilio_primary_phone_number: Some("+15550000001".into()),
-            twilio_used_for: Some("Calls only".into()),
-            ..twilio
-        };
-        assert_eq!(calls_only.set_up_problems(), (Some(SMS_NOT_SET_UP), None));
-        let gateway = ServerTelephonySettings {
-            call_and_sms_provider: Some("Custom Gateway".into()),
-            gateway_url: Some("https://gateway.example.com".into()),
-            ..ServerTelephonySettings::default()
-        };
-        assert_eq!(gateway.set_up_problems(), (None, None));
-    }
-
-    #[test]
-    fn the_environment_s_twilio_settings_stand_for_the_saved_ones() {
-        let saved = ServerTelephonySettings {
-            twilio_account_sid: Some("AC123".into()),
-            twilio_auth_token: Some("token".into()),
-            twilio_primary_phone_number: Some("+15550000001".into()),
-            ..ServerTelephonySettings::default()
-        };
-        let env = EnvSource::from_pairs([("GLOBAL_TWILIO_ACCOUNT_SID", "AC999")]);
-        // The environment names an account and no token: nothing is set up.
-        assert_eq!(
-            saved.with_environment(&env).set_up_problems(),
-            (Some(SMS_NOT_SET_UP), Some(CALL_NOT_SET_UP))
-        );
     }
 }

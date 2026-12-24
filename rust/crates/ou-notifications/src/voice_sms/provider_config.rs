@@ -371,9 +371,13 @@ impl AlternativeProviderConfig {
             .log
             .unwrap_or_else(|| (Uuid::new_v4().to_string(), ""));
         let hears_back = !token.is_empty() && !base.is_empty();
+        // A gateway is given an address for its reports once its settings say that it sends them.
+        let reports = self.kind != TelephonyProviderKind::Gateway
+            || self.saved.switch("enableStatusCallback") == Some(true);
         if hears_back {
             self.status_callback_url =
                 alt_provider_status_callback_url(base, self.kind, &log_id, token, is_call)
+                    .filter(|_| reports)
                     .map(marked);
             self.template_callback_url = Some(marked(format!(
                 "{base}/notification/{}/status-callback/{log_id}/{token}{TWILIO_CALLBACK_RETRY_FRAGMENT}",

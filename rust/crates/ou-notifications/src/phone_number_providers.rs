@@ -12,7 +12,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::router::alt_callbacks::{provider_kind_db_name, provider_kind_of};
-use crate::router::stores::{call_sms_config_of, pg_string_field, ProjectCallSmsConfigRecord};
+use crate::router::stores::{call_sms_config_of, ProjectCallSmsConfigRecord};
 use crate::twilio_numbers::TwilioUse;
 use crate::voice_sms::{
     AvailableNumberSearch, AvailablePhoneNumber, OwnedPhoneNumber, ProviderSettings,
@@ -72,8 +72,6 @@ fn missing(what: &str) -> PhoneNumberError {
 #[derive(Debug, Clone)]
 pub(crate) struct NumberAccount {
     pub(crate) record: ProjectCallSmsConfigRecord,
-    /// Whether it takes calls.
-    pub(crate) used_for: TwilioUse,
 }
 
 impl NumberAccount {
@@ -84,12 +82,15 @@ impl NumberAccount {
         let row = service
             .find_one_by_id(table, id, None, &InteractionProps::root())
             .await?;
-        Ok(row.and_then(|row| {
-            Some(Self {
-                record: call_sms_config_of(&row)?,
-                used_for: TwilioUse::read(pg_string_field(&row, "usedFor").as_deref()),
-            })
-        }))
+        Ok(row
+            .as_ref()
+            .and_then(call_sms_config_of)
+            .map(|record| Self { record }))
+    }
+
+    /// Whether it is an account for SMS alone.
+    fn is_for_sms_only(&self) -> bool {
+        TwilioUse::read(self.record.used_for.as_deref()) == TwilioUse::SmsOnly
     }
 
     /// The project it is of.
@@ -100,7 +101,7 @@ impl NumberAccount {
     /// Whether the calls to its numbers reach OneUptime: it is used for calls, and its provider
     /// is one that hands them over.
     pub(crate) fn answers_calls(&self) -> bool {
-        self.used_for != TwilioUse::SmsOnly
+        !self.is_for_sms_only()
             && matches!(
                 provider_kind_of(&self.record),
                 TelephonyProviderKind::Twilio
@@ -141,7 +142,7 @@ impl NumberProvider {
                 | TelephonyProviderKind::Smpp
                 | TelephonyProviderKind::Snpp
         );
-        if takes_no_calls || account.used_for == TwilioUse::SmsOnly {
+        if takes_no_calls || account.is_for_sms_only() {
             return Ok(None);
         }
         let settings = ProviderSettings::of(config);

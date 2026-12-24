@@ -680,15 +680,9 @@ pub(super) async fn global_config_test_call_sms_gateway(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let server_cfg = if let Some(pool) = state.store.pg_pool() {
-        Some(
-            load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
-                raw.and_then(|s| state.config.read_stored_value(&s))
-            })
-            .await,
-        )
-    } else {
-        None
+    let server = match explicit_url {
+        Some(_) => ServerTelephonyConfig::default(),
+        None => state.store.get_server_telephony().await?,
     };
 
     let is_sip_requested = explicit_provider.is_some_and(|p| {
@@ -697,9 +691,9 @@ pub(super) async fn global_config_test_call_sms_gateway(
             "sipvoicegateway" | "sip-voice-gateway" | "sip_voice_gateway" | "sip"
         )
     });
-    let saved_sip_cfg = server_cfg
-        .as_ref()
-        .and_then(|c| c.call_alt_provider.as_ref())
+    let saved_sip_cfg = server
+        .channel(true)
+        .other()
         .filter(|c| c.kind == TelephonyProviderKind::SipVoiceGateway);
 
     if is_sip_requested || (explicit_url.is_none() && saved_sip_cfg.is_some()) {
@@ -742,7 +736,7 @@ pub(super) async fn global_config_test_call_sms_gateway(
 
     let gateway_pair: Option<(String, String)> = match explicit_url {
         Some(url) => Some((url, explicit_secret.unwrap_or_default())),
-        None => server_cfg.as_ref().and_then(|c| c.gateway_config()),
+        None => server.any_gateway(),
     };
 
     let Some((gw_url, gw_secret)) = gateway_pair else {
