@@ -1264,13 +1264,13 @@ async fn a_tool_call_is_refused_in_nodes_words_and_shapes() -> TestResult {
         reply.json()["error"],
         json!({
             "code": JSONRPC_METHOD_NOT_FOUND,
-            "message": "Unknown tool: list_incident. Did you mean: list_incidents, list_incident_alerts, list_incident_states, list_incident_severities, list_incident_public_notes? Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
+            "message": "MCP error -32601: Unknown tool: list_incident. Did you mean: list_incidents, list_incident_alerts, list_incident_states, list_incident_severities, list_incident_public_notes? Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
         })
     );
     let reply = post_rpc(&open, rpc("tools/call", json!({"name": "zzzz"}))).await?;
     assert_eq!(
         reply.json()["error"]["message"],
-        "Unknown tool: zzzz. Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
+        "MCP error -32601: Unknown tool: zzzz. Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
     );
     for (tool, words) in [
         ("get_alert", "Connect with ?toolsets=alerts (or use ?toolsets=all) to enable it."),
@@ -1287,7 +1287,7 @@ async fn a_tool_call_is_refused_in_nodes_words_and_shapes() -> TestResult {
         .await?;
         assert_eq!(
             reply.json()["error"]["message"],
-            format!("Tool '{tool}' is not enabled in the requested toolsets. {words}")
+            format!("MCP error -32601: Tool '{tool}' is not enabled in the requested toolsets. {words}")
         );
     }
     Ok(())

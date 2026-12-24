@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher};
-use ou_config::{AppConfig, FeatureSet};
+use ou_config::{should_block_private_addresses, AppConfig, EnvSource, FeatureSet};
+use ou_http_kit::SsrfPolicy;
 use ou_mcp::event_broadcaster::{
-    CiFailureInput, CodeFaultInsightInput, DeployRegressionInput, FixProductionVerdict,
-    FixVerdictInput, McpEventBroadcaster,
+    default_webhook_ssrf_policy, CiFailureInput, CodeFaultInsightInput, DeployRegressionInput,
+    FixProductionVerdict, FixVerdictInput, McpEventBroadcaster,
 };
 use serde_json::{Map, Value};
 
@@ -54,6 +55,17 @@ pub fn publisher_for_jobs(
                 .with_dashboard_client_url(format!("{}/dashboard", config.base_url())),
         ))
     })
+}
+
+/// Where an agent's webhook may be: on the public internet. Where projects are strangers to the
+/// operator, as on OneUptime Cloud, a refusal does not say what a name was found to be
+/// (`DataSourceEgressGuard.shouldIncludeResolutionDetail`).
+pub(crate) fn agent_webhook_addresses(env: &EnvSource) -> SsrfPolicy {
+    let is_billed = crate::billing_enabled(env);
+    SsrfPolicy {
+        opaque_errors: should_block_private_addresses(env, is_billed, &mut Vec::new()),
+        ..default_webhook_ssrf_policy()
+    }
 }
 
 fn detail_text(details: &Map<String, Value>, key: &str) -> Option<String> {
@@ -286,6 +298,22 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    /// An agent's webhook is on the public internet everywhere, and OneUptime Cloud does not tell
+    /// its customers which names its own network knows.
+    #[test]
+    fn a_refused_webhook_says_what_its_name_is_only_where_the_operator_is_no_stranger() {
+        for (setting, is_kept) in [
+            (("BILLING_ENABLED", "false"), false),
+            (("BILLING_ENABLED", "true"), true),
+            (("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true"), true),
+            (("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"), false),
+        ] {
+            let policy = agent_webhook_addresses(&EnvSource::from_pairs([setting]));
+            assert_eq!(policy.opaque_errors, is_kept, "{setting:?}");
+            assert!(!policy.allow_private_networks && policy.allowlist.is_empty());
+        }
     }
 
     #[tokio::test]

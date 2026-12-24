@@ -607,7 +607,9 @@ pub(super) fn check_required_fields(
     row: &mut PgRow,
     props: &InteractionProps,
 ) -> Result<(), DbError> {
-    for col in table.columns() {
+    // As the model declares them: of several fields left out, the first of the form is named.
+    let declared = table.field_order().iter();
+    for col in declared.filter_map(|name| table.find_column(name)) {
         if falls_back_to_its_default(col) && matches!(row.get(col.name), Some(Value::Null)) {
             row.remove(col.name);
             continue;
@@ -672,10 +674,10 @@ fn has_no_value_of_its_own(table: &PgTableDescriptor, col: &PgColumnDescriptor) 
 
 /// What a write without a value for `col` is refused with (Node's `getRequiredFieldMessage`).
 fn is_required(col: &PgColumnDescriptor) -> DbError {
-    let title = humanize_column_name(col.name);
     DbError::BadData(format!(
-        "{} is required. Fill in {title}, then try again.",
-        col.name
+        "{} is required. Fill in {}, then try again.",
+        col.name,
+        col.title.unwrap_or(col.name)
     ))
 }
 
