@@ -26,7 +26,6 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Datelike as _, Duration, Utc, Weekday};
 use ou_admin::admin_health::{answer_of_report, AnswerFacts};
@@ -37,7 +36,7 @@ use ou_admin::instance_capacity_read::{read_capacity_answer_from, CapacitySource
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_admin::stored_answer::store_answer;
 use ou_admin::HealthSettings;
-use ou_cache::AtomicCacheBackend as _;
+use ou_jobs::lock::SharedLock;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -53,14 +52,6 @@ use crate::executors::upgrade_reports::record_upgrade_reports;
 
 /// The row of the server's settings.
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
-
-/// How long an instance-health job's lease lasts: longer than the job may
-/// run, so it never expires under its holder
-/// (`INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS`).
-const INSTANCE_HEALTH_LEASE_TTL: StdDuration = StdDuration::from_secs(20 * 60);
-
-/// The leases' namespace (`LEASE_CACHE_NAMESPACE`).
-const INSTANCE_HEALTH_LEASE_NAMESPACE: &str = "instance-health-job-lease";
 
 /// `InstanceHealth:RecordFindings`' lease.
 const RECORD_FINDINGS_LEASE: &str = "oneuptime:instance-health:record-findings";
@@ -79,8 +70,10 @@ const WEEKLY_HEALTH_DIGEST_JOB_NAME: &str = "InstanceHealth:WeeklyHealthDigest";
 
 /// Runs `run` under the instance-health lease `label`, so two replicas never
 /// do one job's work at once (`runWithInstanceHealthLease`): `None` when
-/// another holds it, which is a quiet skip, as that one does the work. A
-/// lease Valkey cannot be asked for fails the run, naming why.
+/// another holds it, which is a quiet skip, as that one does the work. The
+/// lease is in PostgreSQL, where the jobs wait: a job that is started can
+/// take it, also while Valkey is away (#17707). One that cannot be asked for
+/// fails the run, naming why.
 pub async fn run_with_instance_health_lease<T, F, Fut>(
     deps: &ExecutorDeps,
     label: &str,
@@ -90,38 +83,18 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, HandlerError>>,
 {
-    let key = format!("{INSTANCE_HEALTH_LEASE_NAMESPACE}-{label}");
-    let holder = Uuid::new_v4().to_string();
-    if let Some(valkey) = &deps.valkey {
-        match valkey
-            .set_if_absent(&key, holder.clone(), INSTANCE_HEALTH_LEASE_TTL)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => return Ok(None),
-            Err(err) => {
-                return Err(HandlerError::Failed(format!(
-                    "the instance-health lease ({label}) could not be taken: {err}"
-                )))
-            }
-        }
-    } else {
-        if deps.cache.get(&key).await.ok().flatten().is_some() {
-            return Ok(None);
-        }
-        let _ = deps
-            .cache
-            .set(&key, holder.clone(), INSTANCE_HEALTH_LEASE_TTL)
-            .await;
-    }
-
+    let lease = SharedLock::try_hold(&deps.pool, label)
+        .await
+        .map_err(|err| {
+            HandlerError::Failed(format!(
+                "the instance-health lease ({label}) could not be taken: {err}"
+            ))
+        })?;
+    let Some(lease) = lease else {
+        return Ok(None);
+    };
     let outcome = run().await;
-
-    if let Some(valkey) = &deps.valkey {
-        let _ = valkey.delete_if_value(&key, &holder).await;
-    } else {
-        let _ = deps.cache.delete(&key).await;
-    }
+    lease.release().await;
     outcome.map(Some)
 }
 
