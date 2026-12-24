@@ -1743,7 +1743,11 @@ fn record_id(record: &Map<String, Value>) -> Option<Uuid> {
 }
 
 /// `NetworkControllerScheduler.enqueue`: a read of the connection.
-async fn enqueue_read(pool: &PgPool, connection_id: Uuid, project_id: Uuid) -> Result<(), String> {
+pub(crate) async fn enqueue_read(
+    pool: &PgPool,
+    connection_id: Uuid,
+    project_id: Uuid,
+) -> Result<(), String> {
     let job = connection_read_job(
         NETWORK_CONTROLLER_READ_QUEUE,
         "networkControllerConnectionId",
