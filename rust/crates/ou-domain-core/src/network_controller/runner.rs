@@ -4,7 +4,8 @@
 //! appliances are, and then what Meraki says of the devices and of what is plugged into them
 //! is recorded. Each of those can fail without the others: the summary says so and the next
 //! read tries again. What the read did, where the next one carries on and when that is are
-//! written on the connection.
+//! written on the connection. A read whose job has to end asks Meraki for nothing more, keeps
+//! what it has, and is carried on a minute later.
 
 use super::inventory::{record_inventory, ReadBy};
 use super::matching::{find_holders, judge_controller_devices, to_serial_key};
@@ -23,6 +24,7 @@ use crate::cloud_savings::cloud::FailureKind;
 use chrono::{DateTime, Duration, TimeDelta, Utc};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -34,6 +36,8 @@ use uuid::Uuid;
 const MAX_REQUESTS: usize = 900;
 /// How long one read asks (`NETWORK_CONTROLLER_READ_MAX_DURATION_MS`).
 const MAX_DURATION: StdDuration = StdDuration::from_secs(6 * 60);
+/// What is left of the job's time when a read stops asking: it stores what it read in it.
+const KEPT_FOR_STORING: StdDuration = StdDuration::from_secs(3 * 60);
 /// The read intervals offered (`NETWORK_CONTROLLER_READ_INTERVALS_IN_MINUTES`), and the one a
 /// connection without any has.
 const READ_INTERVALS: [i64; 5] = [5, 10, 15, 30, 60];
@@ -54,6 +58,9 @@ pub const NOT_IN_PLAN: &str = "Network traffic from Meraki is not part of this p
 pub enum ReadOutcome {
     /// The connection is gone or off, or its project may not keep traffic.
     Skipped,
+    /// The job was told to stop before Meraki had said what there is to read. The connection is
+    /// as it was, and read again in a minute.
+    Stopped,
     /// The read ran; what it did.
     Ran(Box<ReadSummary>),
 }
@@ -95,6 +102,15 @@ pub fn next_pull_at(
         },
     };
     now + wait
+}
+
+/// How long a read may ask Meraki from `now` on, in a job that ends at `deadline`.
+fn time_to_ask(deadline: &JobDeadline, now: DateTime<Utc>) -> StdDuration {
+    deadline.remaining_ms(now).map_or(MAX_DURATION, |left| {
+        StdDuration::from_millis(left)
+            .saturating_sub(KEPT_FOR_STORING)
+            .min(MAX_DURATION)
+    })
 }
 
 /// `LlmConnectionPullRunner.isTelemetryAllowed`: ingestion is on, and a reseller's project may
@@ -150,13 +166,28 @@ struct Finished {
     organization_name: String,
 }
 
+/// Why a read has nothing to keep.
+enum Unread {
+    /// It failed.
+    Failed(MerakiFailure),
+    /// Its job was told to stop.
+    Stopped,
+}
+
+impl From<MerakiFailure> for Unread {
+    fn from(failure: MerakiFailure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
 impl ControllerReader<'_> {
-    /// `run`: reads the connection once. What went wrong is on the connection; an error here
-    /// is a database that cannot even say what the connection is.
+    /// `run`: reads the connection once, in a job that ends at `deadline`. What went wrong is on
+    /// the connection; an error here is a database that cannot even say what the connection is.
     pub async fn run(
         &self,
         connection_id: Uuid,
         now: DateTime<Utc>,
+        deadline: &JobDeadline,
     ) -> Result<ReadOutcome, sqlx::Error> {
         let started = Instant::now();
         let Some(connection) = self.load(connection_id).await? else {
@@ -178,7 +209,8 @@ impl ControllerReader<'_> {
             return Ok(ReadOutcome::Skipped);
         }
         let mut api_key = String::new();
-        let summary = match self.read(&connection, now, started, &mut api_key).await {
+        let read = self.read(&connection, now, started, &mut api_key, deadline);
+        let summary = match read.await {
             Ok(finished) => {
                 let next = next_pull_at(
                     now,
@@ -190,7 +222,21 @@ impl ControllerReader<'_> {
                 self.record_success(&connection, now, next, &finished).await;
                 finished.summary
             }
-            Err(failure) => {
+            Err(Unread::Stopped) => {
+                let next = next_pull_at(now, interval, ReadStatus::Partial, None, false);
+                let recorded = sqlx::query(
+                    r#"UPDATE "NetworkControllerConnection"
+                       SET "nextPullAt" = $2, "updatedAt" = now()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(connection.id)
+                .bind(next)
+                .execute(self.pool)
+                .await;
+                not_recorded(connection.id, recorded);
+                return Ok(ReadOutcome::Stopped);
+            }
+            Err(Unread::Failed(failure)) => {
                 let mut summary = connection.previous.clone();
                 summary.status = ReadStatus::Failed;
                 summary.failure_kind = Some(failure.kind);
@@ -242,7 +288,8 @@ impl ControllerReader<'_> {
         now: DateTime<Utc>,
         started: Instant,
         api_key: &mut String,
-    ) -> Result<Finished, MerakiFailure> {
+        deadline: &JobDeadline,
+    ) -> Result<Finished, Unread> {
         let settings = read_meraki_settings(
             connection.config.as_ref(),
             connection.secrets.as_deref(),
@@ -263,7 +310,7 @@ impl ControllerReader<'_> {
         let since = now - TimeDelta::milliseconds(BACKFILL_MS) - Duration::hours(1);
         let ends = store.window_ends(since).await.map_err(did_not_complete)?;
         let state = connection.state.clone().reconcile(&ends);
-        let read = self.read_meraki(&settings, state).await?;
+        let read = self.read_meraki(&settings, state, deadline).await?;
         let matches = match_appliances(self.pool, connection.project_id, &read.appliances)
             .await
             .map_err(|error| did_not_complete(error.to_string()))?;
@@ -294,24 +341,26 @@ impl ControllerReader<'_> {
         &self,
         settings: &MerakiSettings,
         state: PullState,
-    ) -> Result<ControllerRead, MerakiFailure> {
+        deadline: &JobDeadline,
+    ) -> Result<ControllerRead, Unread> {
         let endpoint = self
             .meraki
             .clone()
             .unwrap_or_else(|| MerakiEndpoint::of_region(&settings.region));
         let budget = MerakiBudget {
             max_requests: MAX_REQUESTS,
-            max_duration: MAX_DURATION,
+            max_duration: time_to_ask(deadline, Utc::now()),
         };
         let read = async {
             let client = MerakiClient::new(endpoint, &settings.api_key, budget)?;
-            read_meraki(client, settings, state, &Utc::now).await
+            read_meraki(client.with_deadline(deadline), settings, state, &Utc::now).await
         };
         read.await.map_err(|error| match error {
-            ListError::Provider(failure) => failure,
-            ListError::BudgetSpent => {
-                did_not_complete("The read reached its limit for this run.".to_string())
-            }
+            ListError::Provider(failure) => Unread::Failed(failure),
+            ListError::BudgetSpent if deadline.has_passed() => Unread::Stopped,
+            ListError::BudgetSpent => Unread::Failed(did_not_complete(
+                "The read reached its limit for this run.".to_string(),
+            )),
         })
     }
 
@@ -646,6 +695,8 @@ pub(super) async fn match_appliances(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live_clients::NETWORK_CONTROLLER_READ_QUEUE;
+    use ou_workers::catalog::find_job_spec;
 
     fn now() -> DateTime<Utc> {
         DateTime::from_timestamp(1_765_965_600, 0).unwrap_or_default()
@@ -671,6 +722,23 @@ mod tests {
         for refused in [Authentication, Permission] {
             assert_eq!(in_minutes(5, ReadStatus::Failed, Some(refused), false), 60);
         }
+    }
+
+    #[test]
+    fn a_read_stops_asking_while_its_job_has_time_to_store() {
+        let asks_for = |left: i64| {
+            let ends_at = now() + Duration::minutes(left);
+            time_to_ask(&JobDeadline::new(Some(ends_at)), now()).as_secs() / 60
+        };
+        assert_eq!(asks_for(9), 6);
+        assert_eq!(asks_for(60), 6);
+        assert_eq!(asks_for(7), 4);
+        assert_eq!(asks_for(2), 0);
+        assert_eq!(time_to_ask(&JobDeadline::none(), now()), MAX_DURATION);
+        // The job has the time for both.
+        let needs = MAX_DURATION + KEPT_FOR_STORING;
+        assert!(find_job_spec(NETWORK_CONTROLLER_READ_QUEUE, false)
+            .is_some_and(|job| StdDuration::from_millis(job.timeout_ms) >= needs));
     }
 
     #[test]
@@ -748,7 +816,9 @@ mod tests {
             meraki: Some(MerakiEndpoint::fixed("http://127.0.0.1:1")),
         };
         assert!(matches!(
-            reader_empty.run(Uuid::new_v4(), now()).await?,
+            reader_empty
+                .run(Uuid::new_v4(), now(), &JobDeadline::none())
+                .await?,
             ReadOutcome::Skipped
         ));
 
@@ -761,7 +831,7 @@ mod tests {
             meraki: Some(MerakiEndpoint::fixed("http://127.0.0.1:1")),
         };
         assert!(matches!(
-            reader_off.run(cid, now()).await?,
+            reader_off.run(cid, now(), &JobDeadline::none()).await?,
             ReadOutcome::Skipped
         ));
         let last_err: Option<String> = sqlx::query_scalar(
@@ -878,7 +948,7 @@ mod tests {
             env: &env_ok,
             meraki: Some(MerakiEndpoint::fixed(&format!("http://{addr}"))),
         };
-        let _ = reader_no_ch.run(cid, now()).await?;
+        let _ = reader_no_ch.run(cid, now(), &JobDeadline::none()).await?;
 
         let ch_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let ch_addr = ch_listener.local_addr()?;
@@ -896,7 +966,7 @@ mod tests {
             env: &env_ok,
             meraki: Some(MerakiEndpoint::fixed(&format!("http://{addr}"))),
         };
-        let out = reader_with_ch.run(cid, now()).await?;
+        let out = reader_with_ch.run(cid, now(), &JobDeadline::none()).await?;
         assert!(matches!(out, ReadOutcome::Ran(_)));
 
         // Closed pool record_devices exercises record_inventory error warning path (lines 446-453)
