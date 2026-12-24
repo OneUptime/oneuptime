@@ -45,6 +45,7 @@ mod service_live;
 mod switches_as_stored;
 mod typed_columns;
 mod unique_names;
+mod values_in_filters;
 mod who_made_it;
 mod workspace_messaging;
 mod workspace_messaging_not_ported;
