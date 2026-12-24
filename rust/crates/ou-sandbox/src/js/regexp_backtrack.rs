@@ -22,8 +22,8 @@
 
 use crate::error::SandboxError;
 use crate::host::HostRuntime;
-use crate::js::regexp::MatchGroups;
-use crate::js::regexp_automaton::Automaton;
+use crate::js::regexp::{MatchGroups, Work};
+use crate::js::regexp_automaton::{expression_of, Automaton};
 use crate::js::regexp_case::CaseMatching;
 use crate::js::regexp_class::{
     class_escape, property_in_braces, CharacterClass, ClassPart, ClassParts, PropertyFlags,
@@ -31,6 +31,8 @@ use crate::js::regexp_class::{
 use crate::js::regexp_linear::{
     self, assertion_holds, char_after, char_before, LinearReader, LinearRegex,
 };
+use crate::js::regexp_visits::too_long;
+use crate::js::regexp_walk::Walker;
 use regex_automata::nfa::thompson::WhichCaptures;
 use regex_syntax::hir::ClassUnicode;
 use std::collections::HashMap;
@@ -108,9 +110,7 @@ impl BacktrackBudget {
         } else {
             self.backtrack_steps = self.backtrack_steps.saturating_add(1);
             if self.backtrack_steps > MAX_BACKTRACK_STEPS {
-                return Err(SandboxError::RuntimeError(
-                    "RangeError: Regular expression execution step limit exceeded".to_string(),
-                ));
+                return Err(too_long());
             }
         }
         if (self.total_steps & HOST_BUDGET_CHECK_MASK) == 0 {
@@ -1459,7 +1459,14 @@ impl BacktrackRegex {
     /// The pattern as `regex-automata` runs it, with these of its groups; none for one that it
     /// cannot run, and for one that takes more memory than an automaton may.
     pub(super) fn automaton(&self, groups: WhichCaptures) -> Option<Automaton> {
-        Automaton::of(&self.root, self.flags(), self.unicode, groups)
+        let (expression, parts) = expression_of(&self.root, self.flags(), self.unicode)?;
+        Automaton::compile(&expression, parts, groups)
+    }
+
+    /// The same as it is walked through a long text.
+    pub(super) fn walker(&self) -> Option<Walker> {
+        let (expression, _) = expression_of(&self.root, self.flags(), self.unicode)?;
+        Walker::compile(&expression)
     }
 
     fn flags(&self) -> Flags {
@@ -1471,8 +1478,7 @@ impl BacktrackRegex {
     }
 
     pub fn match_at(&self, text: &str, byte_offset: usize, anchored: bool) -> Option<MatchGroups> {
-        let mut budget = BacktrackBudget::default();
-        self.match_at_budgeted(text, byte_offset, anchored, None, &mut budget)
+        self.match_at_budgeted(text, byte_offset, anchored, &mut Work::of_script(None))
             .ok()
             .flatten()
     }
@@ -1483,14 +1489,13 @@ impl BacktrackRegex {
         text: &str,
         byte_offset: usize,
         anchored: bool,
-        host: Option<&HostRuntime>,
-        budget: &mut BacktrackBudget,
+        work: &mut Work<'_>,
     ) -> Result<Option<MatchGroups>, SandboxError> {
         if byte_offset > text.len() {
             return Ok(None);
         }
         let mut start = text.ceil_char_boundary(byte_offset);
-        let mut matcher = Matcher::new(self, text, host, budget);
+        let mut matcher = Matcher::new(self, text, work.host, &mut work.backtracks);
 
         // `matcher.budget` is strictly cumulative across all start positions and
         // global matches: linear forward progress advances the high-water mark

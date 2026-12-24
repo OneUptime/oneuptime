@@ -250,9 +250,7 @@ impl Evaluator {
             }
             "toString" => {
                 let mut out = String::new();
-                arr_val
-                    .write_js_string(&mut out, self.host.memory.room())
-                    .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                arr_val.write_js_string(&mut out, self.host.memory.room())?;
                 Ok(JsValue::string(out))
             }
             "join" => {
@@ -268,12 +266,10 @@ impl Evaluator {
                 let mut out = String::new();
                 for (index, item) in arr.iter().enumerate() {
                     if index > 0 {
-                        push_within(&mut out, &sep, room)
-                            .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                        push_within(&mut out, &sep, room)?;
                     }
                     if !matches!(item, JsValue::Null | JsValue::Undefined) {
-                        item.write_js_string(&mut out, room)
-                            .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                        item.write_js_string(&mut out, room)?;
                     }
                 }
                 Ok(JsValue::string(out))
@@ -675,18 +671,11 @@ impl Evaluator {
                 let mut keyed = Vec::with_capacity(defined.len());
                 for item in defined {
                     keyed.push((item.shared_text(), item));
-                    self.host.memory.check()?;
+                    self.host.check_budget(1)?;
                 }
-                keyed.sort_by(|(a, _), (b, _)| {
-                    if Shared::ptr_eq(a, b) {
-                        Ordering::Equal
-                    } else {
-                        utf16_cmp(a, b)
-                    }
-                });
-                let mut out: Vec<JsValue> = keyed.into_iter().map(|(_, v)| v).collect();
-                out.resize(out.len() + undef_count, JsValue::Undefined);
-                Ok(out)
+                let mut sorted = in_order_of_texts(&keyed)?;
+                sorted.resize(sorted.len() + undef_count, JsValue::Undefined);
+                Ok(sorted)
             }
             Some(cb) => {
                 let mut sorted = self.merge_sort(defined, cb, depth).await?;
@@ -751,6 +740,7 @@ impl Evaluator {
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
             self.check_depth(depth)?;
+            self.host.check_budget(1)?;
             if let JsValue::Object(cell) = &value {
                 if has_property_in_chain(cell, "toJSON") {
                     let to_json_fn = self.get_property_async(&value, "toJSON", depth + 1).await?;
@@ -811,7 +801,7 @@ impl Evaluator {
                     let holder_val = JsValue::Object(cell.clone());
                     let entries: Vec<(String, JsValue)> = if let Some(names) = options.whitelist {
                         let object = cell.lock();
-                        let entries = names.entries_of(&object).into_iter();
+                        let entries = names.entries_of(&object)?.into_iter();
                         entries
                             .map(|(name, item)| (name.to_string(), item.clone()))
                             .collect()
@@ -891,4 +881,41 @@ impl Evaluator {
             .await
         })
     }
+}
+
+/// The values of `items` in the order of their texts, those with the same text in the order they
+/// have. Merged by hand: no sort of the standard library can be left before its end.
+fn in_order_of_texts(items: &[(Shared<String>, JsValue)]) -> Result<Vec<JsValue>, SandboxError> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    let mut merged = Vec::with_capacity(order.len());
+    let mut sorted = 1;
+    while sorted < order.len() {
+        merged.clear();
+        for two in order.chunks(2 * sorted) {
+            let (mut left, mut right) = two.split_at(sorted.min(two.len()));
+            while let ([first, left_rest @ ..], [second, right_rest @ ..]) = (left, right) {
+                if comes_after(&items[*first].0, &items[*second].0)? {
+                    merged.push(*second);
+                    right = right_rest;
+                } else {
+                    merged.push(*first);
+                    left = left_rest;
+                }
+            }
+            merged.extend_from_slice(left);
+            merged.extend_from_slice(right);
+        }
+        std::mem::swap(&mut order, &mut merged);
+        sorted *= 2;
+    }
+    Ok(order.into_iter().map(|at| items[at].1.clone()).collect())
+}
+
+/// Whether the text `a` comes after `b` in JavaScript's order.
+fn comes_after(a: &Shared<String>, b: &Shared<String>) -> Result<bool, SandboxError> {
+    if Shared::ptr_eq(a, b) {
+        return Ok(false);
+    }
+    clock::read(a.len().min(b.len()))?;
+    Ok(utf16_cmp(a, b) == Ordering::Greater)
 }
