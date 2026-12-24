@@ -186,10 +186,7 @@ pub fn extract_exceptions_with_fingerprints_from_span(
             .unwrap_or(span.start_time_unix_nano);
         let escaped = stored_attrs
             .and_then(|a| a.get("exception.escaped"))
-            .and_then(|v| {
-                v.as_bool()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<bool>().ok()))
-            });
+            .and_then(|v| v.as_bool().or_else(|| sent_values::flag(v.as_str()?)));
 
         let attributes = span_exception_attributes(stored_attrs, span);
         let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
@@ -259,17 +256,6 @@ pub(super) struct ExtractedLogContent {
     pub(super) escaped: Option<bool>,
 }
 
-pub(super) fn parse_nullable_bool(val: Option<&String>) -> Option<bool> {
-    let s = val?.trim();
-    if s.eq_ignore_ascii_case("true") {
-        Some(true)
-    } else if s.eq_ignore_ascii_case("false") {
-        Some(false)
-    } else {
-        None
-    }
-}
-
 pub(super) fn extract_from_raw_body(body: &str) -> Option<(ExceptionContent, String)> {
     let sliced = clamp_str(body, MAX_LOG_BODY_PARSE_LEN);
     if !looks_like_stack_trace(&sliced) {
@@ -334,7 +320,10 @@ pub(super) fn extract_log_content(
         } else {
             parse_stack_trace(&clamped_stack)
         };
-        let escaped = parse_nullable_bool(log.attributes.get("exception.escaped"))
+        let escaped = log
+            .attributes
+            .get("exception.escaped")
+            .and_then(|text| sent_values::flag(text))
             .or_else(|| fault.map(|_| true));
         return Some(ExtractedLogContent {
             content: ExceptionContent {

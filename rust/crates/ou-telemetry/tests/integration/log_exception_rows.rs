@@ -399,6 +399,57 @@ async fn a_span_s_exception_keeps_its_event_s_attributes_and_user_as_node_wrote_
     Ok(())
 }
 
+/// #18106: `exception.escaped` is a boolean, or the text of one: Python's SDK writes `True` when
+/// nothing caught the exception and `False` when something did.
+#[tokio::test]
+async fn an_exception_says_whether_it_was_caught_as_its_sdk_writes_it() -> TestResult {
+    let Some(harness) = harness().await? else {
+        return Ok(());
+    };
+    let (_ch_db, ch) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
+    );
+    let text = |text: &str| Some(json!({"stringValue": text}));
+    let said = [
+        (Some(json!({"boolValue": true})), json!(true)),
+        (Some(json!({"boolValue": false})), json!(false)),
+        (text("True"), json!(true)),
+        (text("False"), json!(false)),
+        (text("true"), json!(true)),
+        (text("false"), json!(false)),
+        (text(" TRUE "), json!(true)),
+        (text("yes"), Value::Null),
+        (text("1"), Value::Null),
+        (text(""), Value::Null),
+        (Some(json!({"intValue": "1"})), Value::Null),
+        (None, Value::Null),
+    ];
+    let events = said
+        .iter()
+        .enumerate()
+        .map(|(number, (escaped, _))| {
+            let escaped = escaped.iter();
+            let escaped = escaped.map(|value| json!({"key": "exception.escaped", "value": value}));
+            exception_event(&format!("case {number:02}"), escaped.collect())
+        })
+        .collect();
+    harness
+        .ingest_traces(&traces(vec![(
+            vec![string("service.name", "checkout")],
+            vec![span("3000000000000001", vec![], events)],
+        )]))
+        .await?;
+
+    let rows = harness
+        .stored(&ch, "message, escaped", TABLE_EXCEPTION_V3, "message")
+        .await?;
+    assert_eq!(rows.len(), said.len(), "{rows:#?}");
+    for (row, (sent, escaped)) in rows.iter().zip(&said) {
+        assert_eq!(&row["escaped"], escaped, "{sent:?}");
+    }
+    Ok(())
+}
+
 /// #15489: an emitter can declare an exception no defect - invalid input it rejected
 /// (`error.class: user-error`), a credential it correctly refused (`expected-denial`) - and it
 /// files no Issue: no exception row, no exception in the Issues list, and the span says it has
