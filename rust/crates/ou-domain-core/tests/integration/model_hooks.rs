@@ -14,6 +14,7 @@ use ou_billing::{
     SubscriptionStatusPage, Trial,
 };
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
     InteractionProps, PermissionRefreshRelay, PgHookRegistry, PgRow, PgService, PgServiceConfig,
@@ -22,10 +23,11 @@ use ou_db_pg::{
 };
 use ou_domain_core::billing_projects::DIRECT_PLAN_UPDATE_REFUSED_MESSAGE;
 use ou_domain_core::hooks::{
-    register_model_hooks, register_model_hooks_with_billing, register_model_hooks_with_relays,
-    ProjectBillingConfig, ProjectHooks, FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE,
-    NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE, REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE,
-    VIEW_DELETE_REFUSED_MESSAGE, VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
+    register_model_hooks, register_model_hooks_with_billing, register_model_hooks_with_deps,
+    register_model_hooks_with_relays, CoreHookDeps, ProjectBillingConfig, ProjectHooks,
+    FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE, NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE,
+    REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE, VIEW_DELETE_REFUSED_MESSAGE,
+    VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
 };
 use ou_domain_core::monitors_probes::{
     MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
@@ -2876,6 +2878,75 @@ async fn project_defaults_seeding_and_settings_validation_match_node() -> TestRe
         );
     }
 
+    Ok(())
+}
+
+/// The edition that is loaded, with no feature licensed.
+#[derive(Debug)]
+struct Edition {
+    is_enterprise: bool,
+}
+
+impl EnterpriseFeatures for Edition {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        false
+    }
+
+    fn is_enterprise_edition(&self) -> bool {
+        self.is_enterprise
+    }
+}
+
+/// On the Enterprise Edition a new project watches its own audit log for security events: an API
+/// key made there, a role changed. The Community Edition records no audit log (#17114).
+#[tokio::test]
+async fn a_new_project_watches_its_audit_log_on_the_enterprise_edition() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+    let mut ada = InteractionProps::for_user(ADA, None::<&str>);
+    ada.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["User".to_string(), "CurrentUser".to_string()],
+    });
+
+    let everywhere = ["cloud-audit", "network-flows", "rum-sessions", "traces"];
+    let with_audit_log = ["audit-log"].into_iter().chain(everywhere).collect();
+    for (name, is_enterprise, expected) in [
+        ("Community", false, everywhere.to_vec()),
+        ("Enterprise", true, with_audit_log),
+    ] {
+        let mut hooks = PgHookRegistry::new();
+        let deps = CoreHookDeps {
+            enterprise_features: Some(Arc::new(Edition { is_enterprise })),
+            ..CoreHookDeps::default()
+        };
+        register_model_hooks_with_deps(&mut hooks, deps)?;
+        let config = PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        };
+        let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+        let created = PgService::new(executor, config)
+            .create(
+                project_table,
+                object(json!({ "name": name })),
+                &ada,
+                Vec::new(),
+            )
+            .await?;
+        let watched: Vec<(String, bool)> = sqlx::query_as(
+            r#"SELECT "kind", "isEnabled" FROM "SecurityTelemetrySource"
+               WHERE "projectId" = $1::uuid ORDER BY "kind""#,
+        )
+        .bind(created.record["_id"].as_str())
+        .fetch_all(&pool)
+        .await?;
+        let expected: Vec<(String, bool)> = expected
+            .into_iter()
+            .map(|kind| (kind.to_string(), true))
+            .collect();
+        assert_eq!(watched, expected, "{name}");
+    }
     Ok(())
 }
 
