@@ -366,9 +366,22 @@ pub(super) fn dotted_key(current: &Json, paths: &[&str], start: usize) -> Option
     found
 }
 
+/// What `path` names in the values of a check; `None` where it names nothing.
+pub fn deep_find(map: &Json, path: &str) -> Option<Json> {
+    value_at(map, path).or_else(|| text_an_api_answered(map, path))
+}
+
+/// The Node.js probe reported the text an API answers with as `{"data": "the text"}`, so
+/// `{{responseBody.data}}` in what people wrote then goes on naming it.
+fn text_an_api_answered(map: &Json, path: &str) -> Option<Json> {
+    let body = (path == "responseBody.data").then(|| map.own("responseBody"));
+    body.flatten()
+        .filter(|body| matches!(body, Json::String(_)))
+}
+
 /// `VMUtil.deepFind`: what `path` names in `map` (`a.b`, `list[0]`,
 /// `list[last]`, a key holding dots); `None` where Node finds `undefined`.
-pub fn deep_find(map: &Json, path: &str) -> Option<Json> {
+fn value_at(map: &Json, path: &str) -> Option<Json> {
     let paths: Vec<&str> = path.split('.').collect();
     let mut current = map.clone();
     let mut i = 0;

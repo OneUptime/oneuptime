@@ -930,7 +930,7 @@ async fn opens_and_resolves_records_as_node_does() -> TestResult {
 }
 
 /// A check of the fixture's monitor `monitor_id`, as the fixture's probe made it.
-fn check_of(
+pub(super) fn check_of(
     node: &Node,
     monitor_id: Uuid,
     online: bool,
