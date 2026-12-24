@@ -160,17 +160,7 @@ impl NativeHandle {
             Self::WeakSet(_) => "[object WeakSet]".to_string(),
             Self::ArrayBuffer(_) => "[object ArrayBuffer]".to_string(),
             Self::DataView(_) => "[object DataView]".to_string(),
-            Self::TypedArray(ta) => {
-                let bytes = ta.buffer.lock();
-                (0..ta.length)
-                    .map(|i| {
-                        ta.kind
-                            .read_element(&bytes, ta.byte_offset, i)
-                            .to_js_string()
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",")
-            }
+            Self::TypedArray(_) => JsValue::Native(self.clone()).to_js_string(),
             Self::Iterator(iterator) => format!("[object {}]", iterator.lock().tag),
             Self::Generator(_) => "[object Generator]".to_string(),
             Self::AsyncGenerator(_) => "[object AsyncGenerator]".to_string(),
@@ -558,7 +548,10 @@ impl JsValue {
     /// fails as V8's isolate would, and the text is only as long as it fit.
     pub fn to_js_string(&self) -> String {
         match self {
-            Self::Array(_) | Self::Bytes(_) | Self::Object(_) => {
+            Self::Array(_)
+            | Self::Bytes(_)
+            | Self::Object(_)
+            | Self::Native(NativeHandle::TypedArray(_)) => {
                 let mut out = String::new();
                 if let Err(needed) = self.write_js_string(&mut out, heap::room()) {
                     heap::exceed(needed);
@@ -566,6 +559,14 @@ impl JsValue {
                 out
             }
             other => other.single_text(),
+        }
+    }
+
+    /// [`Self::to_js_string`], without a copy of what is a text already.
+    pub fn shared_text(&self) -> Shared<String> {
+        match self {
+            Self::String(text) => text.clone(),
+            other => Shared::new(other.to_js_string()),
         }
     }
 
@@ -654,6 +655,17 @@ impl JsValue {
                         push_within(out, ",", room)?;
                     }
                     push_within(out, &byte.to_string(), room)?;
+                }
+                Ok(())
+            }
+            Self::Native(NativeHandle::TypedArray(list)) => {
+                let bytes = list.buffer.lock();
+                for index in 0..list.length {
+                    if index > 0 {
+                        push_within(out, ",", room)?;
+                    }
+                    let item = list.kind.read_element(&bytes, list.byte_offset, index);
+                    push_within(out, &item.single_text(), room)?;
                 }
                 Ok(())
             }

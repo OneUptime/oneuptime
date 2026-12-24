@@ -50,7 +50,7 @@ use crate::js::json;
 use crate::js::parser::{parse_body, parse_generator_body, parse_param_list_str};
 use crate::js::regexp::{expand_replacement_into, JsRegExp, RegExpMatch};
 use crate::js::utf16::{
-    char_string_at, code_point_at, code_unit_at, utf16_ends_with, utf16_index_of,
+    char_string_at, code_point_at, code_unit_at, utf16_cmp, utf16_ends_with, utf16_index_of,
     utf16_last_index_of, utf16_len, utf16_slice, utf16_starts_with, utf16_units_as_strings,
 };
 use crate::js::value::{
