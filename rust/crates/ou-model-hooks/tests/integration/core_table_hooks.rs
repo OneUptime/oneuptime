@@ -29,7 +29,7 @@ use ou_model_hooks::notification_logs::NOTIFICATION_LOG_TABLES;
 use ou_model_hooks::probe_pending_work::{self, feature as probe_feature, ProbePendingWork};
 use ou_model_hooks::runner::BUNDLED_GLOBAL_RUNNER_ID;
 use ou_model_hooks::telemetry_exception::GROUP_FINGERPRINTS_GENERATION_NAMESPACE;
-use ou_model_hooks::telemetry_source_map::TelemetrySourceMapHooks;
+use ou_model_hooks::telemetry_source_map::{inflate_source_map_brotli, TelemetrySourceMapHooks};
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
@@ -2557,7 +2557,7 @@ async fn telemetry_exception_hide_merged_stamps_activities_and_cache_bump() -> T
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn telemetry_source_map_validation_gzip_storage_hydration_and_cleanup() -> TestResult {
+async fn telemetry_source_map_validation_storage_hydration_and_cleanup() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let h = build_harness(&pool).await?;
     let tbl = table("TelemetrySourceMap")?;
@@ -2585,8 +2585,8 @@ async fn telemetry_source_map_validation_gzip_storage_hydration_and_cleanup() ->
         ));
     }
 
-    // Valid source map v3 -> strips inline content, stores gzipped blob in TelemetrySourceMapContent,
-    // returns full content on create response
+    // Valid source map v3 -> strips inline content, stores compressed blob in
+    // TelemetrySourceMapContent, returns full content on create response
     let sm_content = json!({
         "version": 3,
         "file": "app.min.js",
@@ -2638,15 +2638,21 @@ async fn telemetry_source_map_validation_gzip_storage_hydration_and_cleanup() ->
     let expected_hash = sha256_hex(&sm_content);
     assert_eq!(hash.as_deref(), Some(expected_hash.as_str()));
 
-    let (blob_count,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM \"TelemetrySourceMapContent\" WHERE \"contentHash\" = $1",
+    let blobs: Vec<(Vec<u8>, i32)> = sqlx::query_as(
+        "SELECT \"compressedContent\", \"sizeInBytes\" FROM \"TelemetrySourceMapContent\" WHERE \"contentHash\" = $1",
     )
     .bind(&expected_hash)
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await?;
-    assert_eq!(blob_count, 1);
+    let [(compressed, size)] = blobs.as_slice() else {
+        return Err(format!("{} blobs", blobs.len()).into());
+    };
+    assert_eq!(
+        inflate_source_map_brotli(compressed, usize::try_from(*size)?)?,
+        sm_content
+    );
 
-    // find_by re-hydrates & gunzips content transparently when requested
+    // find_by re-hydrates & inflates content transparently when requested
     let found = h
         .service
         .find_by(

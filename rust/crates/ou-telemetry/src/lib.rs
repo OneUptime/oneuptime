@@ -42,6 +42,7 @@ pub mod ingestion_keys;
 pub mod inventory;
 pub mod key_rate_limit;
 pub mod key_refusals;
+pub mod llm_calls;
 pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;

@@ -101,6 +101,8 @@ ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
+# The write-ahead log of a test's own ingest.
+tempfile.workspace = true
 tokio-rustls.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true

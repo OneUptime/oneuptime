@@ -340,6 +340,7 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
         llm_team: None,
         llm_call_kind: String::new(),
         llm_issues: Vec::new(),
+        llm_failed_without_status: false,
         llm_user_message_preview: String::new(),
     };
 
@@ -574,6 +575,7 @@ fn exception_final_edge_cases_anonymous_empty_frames_and_span_extract() {
         llm_team: None,
         llm_call_kind: String::new(),
         llm_issues: vec![],
+        llm_failed_without_status: false,
         llm_user_message_preview: String::new(),
         retention_date: "2026-01-16 00:00:00".into(),
     };

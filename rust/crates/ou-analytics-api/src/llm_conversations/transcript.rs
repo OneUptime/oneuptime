@@ -536,30 +536,6 @@ pub(super) fn get_log_event_windows(
     merged
 }
 
-pub(super) fn to_preview(text: &str) -> String {
-    let mut out = String::new();
-    let mut count = 0usize;
-    let mut last_space = true;
-    for ch in text.chars() {
-        if count >= LLM_USER_MESSAGE_PREVIEW_LENGTH {
-            break;
-        }
-        let is_space = matches!(ch, ' ' | '\n' | '\t' | '\r');
-        if is_space {
-            if !last_space {
-                out.push(' ');
-                count += 1;
-            }
-            last_space = true;
-            continue;
-        }
-        out.push(ch);
-        count += 1;
-        last_space = false;
-    }
-    out.trim().to_string()
-}
-
 pub(super) fn title_from_log_records(records: &[LlmLogEventRecord]) -> String {
     let mut by_span: BTreeMap<(usize, String), Vec<LlmLogEventRecord>> = BTreeMap::new();
     let mut first_order: HashMap<String, usize> = HashMap::new();
@@ -568,26 +544,11 @@ pub(super) fn title_from_log_records(records: &[LlmLogEventRecord]) -> String {
         let ord = *first_order.entry(sid.clone()).or_insert(idx);
         by_span.entry((ord, sid)).or_default().push(rec.clone());
     }
-    for span_recs in by_span.values() {
-        let content = read_log_events_content(span_recs);
-        for msg in content.input.iter().rev() {
-            if msg.role != "user" {
-                continue;
-            }
-            let text = msg
-                .parts
-                .iter()
-                .filter(|p| p.part_type == LlmMessagePartType::Text)
-                .map(|p| p.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let preview = to_preview(&text);
-            if !preview.is_empty() {
-                return preview;
-            }
-        }
-    }
-    String::new()
+    by_span
+        .values()
+        .map(|records| newest_question(&read_log_events_content(records).input))
+        .find(|question| !question.is_empty())
+        .unwrap_or_default()
 }
 
 // ============================================================================
@@ -1914,7 +1875,10 @@ mod tests {
                     name: String::new(),
                     parts: vec![
                         LlmMessagePart::text("It is sunny 22C in NYC."),
-                        LlmMessagePart::other("meta"),
+                        LlmMessagePart {
+                            part_type: LlmMessagePartType::Other,
+                            ..LlmMessagePart::text("meta")
+                        },
                     ],
                     finish_reason: "stop".to_string(),
                 }],

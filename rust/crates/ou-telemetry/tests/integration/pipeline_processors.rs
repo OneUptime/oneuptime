@@ -100,6 +100,7 @@ fn span(name: Option<&str>, kind: Option<&str>, pairs: &[(&str, &str)]) -> SpanI
         llm_team: None,
         llm_call_kind: String::new(),
         llm_issues: Vec::new(),
+        llm_failed_without_status: false,
         llm_user_message_preview: String::new(),
         retention_date: "2026-01-16 00:00:00".to_string(),
     }

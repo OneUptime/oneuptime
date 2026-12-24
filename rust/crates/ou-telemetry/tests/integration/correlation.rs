@@ -65,6 +65,7 @@ fn blank_span(kind: &str, a: BTreeMap<String, String>) -> SpanItemV3 {
         llm_team: None,
         llm_call_kind: String::new(),
         llm_issues: Vec::new(),
+        llm_failed_without_status: false,
         llm_user_message_preview: String::new(),
     }
 }

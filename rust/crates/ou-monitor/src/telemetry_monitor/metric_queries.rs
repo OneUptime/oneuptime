@@ -182,6 +182,51 @@ struct AggregatedMetricRead {
     complete_from_ms: Option<i64>,
 }
 
+/// What can be wrong with an AI answer, as ingest stores it in `llmIssues`.
+const LLM_ANSWER_ISSUES: [&str; 5] = ["failed", "refused", "cut_off", "empty", "flagged"];
+
+/// The longest an AI monitor can wait before it calls an answer slow.
+const MAX_SLOW_ANSWER_SECONDS: f64 = 24.0 * 60.0 * 60.0;
+
+/// What makes an answer bad for an AI monitor (Node's `getBadAnswerRule`): a problem it counts,
+/// or taking longer than its limit. A monitor with neither could never see a bad answer, so it
+/// counts every problem.
+fn bad_answer_sql(cfg: Option<&Map<String, Value>>) -> String {
+    let picked = cfg.and_then(|cfg| cfg.get("issues")?.as_array());
+    let is_picked = |issue: &&str| {
+        picked.is_none_or(|picked| {
+            picked
+                .iter()
+                .any(|value| value.as_str().map(str::trim) == Some(*issue))
+        })
+    };
+    let mut issues: Vec<&str> = LLM_ANSWER_ISSUES.into_iter().filter(is_picked).collect();
+    let slow_after_ms = cfg
+        .and_then(|cfg| cfg.get("slowAnswerSeconds"))
+        .and_then(|seconds| {
+            seconds
+                .as_f64()
+                .or_else(|| seconds.as_str()?.trim().parse::<f64>().ok())
+        })
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .map(|seconds| (seconds.min(MAX_SLOW_ANSWER_SECONDS) * 1000.0).round() as u64);
+    if issues.is_empty() && slow_after_ms.is_none() {
+        issues = LLM_ANSWER_ISSUES.to_vec();
+    }
+    let mut conditions: Vec<String> = issues
+        .into_iter()
+        .map(|issue| match issue {
+            // By its status too, so the calls from before the column count.
+            "failed" => "statusCode = 2 OR has(llmIssues, 'failed')".to_string(),
+            other => format!("has(llmIssues, '{other}')"),
+        })
+        .collect();
+    if let Some(milliseconds) = slow_after_ms {
+        conditions.push(format!("durationUnixNano > {}", milliseconds * 1_000_000));
+    }
+    format!("({})", conditions.join(" OR "))
+}
+
 impl TelemetryMonitorEvaluator {
     pub(super) async fn query_profiles(
         &self,
@@ -385,9 +430,6 @@ impl TelemetryMonitorEvaluator {
             "(isLlmSpan = 1 OR has(attributeKeys, 'gen_ai.system') OR has(attributeKeys, 'gen_ai.request.model'))".to_string(),
         ];
 
-        let mut bad_predicates: Vec<String> = Vec::new();
-        let mut has_explicit_bad_rules = false;
-
         if let Some(cfg) = cfg {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
@@ -416,50 +458,9 @@ impl TelemetryMonitorEvaluator {
                     ch_in_list(&systems)
                 ));
             }
-
-            if cfg.get("issues").is_some() || cfg.get("slowAnswerSeconds").is_some() {
-                has_explicit_bad_rules = true;
-                let issues = string_list(cfg.get("issues"));
-                for issue in issues {
-                    match issue.to_ascii_lowercase().as_str() {
-                        "failed" => {
-                            bad_predicates
-                                .push("(statusCode = 2 OR has(llmIssues, 'failed'))".to_string());
-                        }
-                        "refused" => bad_predicates.push("has(llmIssues, 'refused')".to_string()),
-                        "cut_off" => bad_predicates.push("has(llmIssues, 'cut_off')".to_string()),
-                        "empty" => bad_predicates.push("has(llmIssues, 'empty')".to_string()),
-                        "flagged" => bad_predicates.push("has(llmIssues, 'flagged')".to_string()),
-                        other if !other.is_empty() => {
-                            bad_predicates.push(format!("has(llmIssues, {})", ch_quote(other)));
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(slow_secs) = cfg
-                    .get("slowAnswerSeconds")
-                    .and_then(|v| {
-                        v.as_f64()
-                            .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
-                    })
-                    .filter(|&s| s.is_finite() && s > 0.0)
-                {
-                    let slow_ns = (slow_secs * 1000.0).round() as u64 * 1_000_000;
-                    bad_predicates.push(format!("durationUnixNano > {slow_ns}"));
-                }
-            }
         }
 
-        let bad_expr = if has_explicit_bad_rules {
-            if bad_predicates.is_empty() {
-                "0 = 1".to_string()
-            } else {
-                format!("({})", bad_predicates.join(" OR "))
-            }
-        } else {
-            "(length(llmIssues) > 0 OR statusCode = 2 OR hasException = true)".to_string()
-        };
-
+        let bad_expr = bad_answer_sql(cfg);
         let answer_cond =
             "(llmCallKind IN ('answer', 'chat') OR (llmCallKind = '' AND ifNull(llmRequestModel, '') != ''))";
         let sql = format!(

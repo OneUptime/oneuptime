@@ -87,8 +87,6 @@ pub(super) const SESSION_REPLAY_METRIC_PREFIX: &str = "oneuptime.rum.session.rep
 
 /// Default redaction replacement string.
 pub const SCRUB_REDACTED_TEXT: &str = "[REDACTED]";
-/// Maximum stored length for `llmUserMessagePreview`.
-pub const LLM_USER_MESSAGE_PREVIEW_LEN: usize = 300;
 /// Key derivation label for scrub Hash tokens (`ScrubHashToken.ts`).
 pub const SCRUB_HASH_DERIVATION_LABEL: &str = "oneuptime-telemetry-scrub-hash";
 /// Pub/sub channel prefix for telemetry config invalidation.

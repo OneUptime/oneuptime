@@ -38,14 +38,15 @@ use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_db_ch::{
-    compute_entity_key, gzip_compress, gzip_decompress_bounded, key_for_host, ClickHouseClient,
-    ClickHouseConfig, BOUND_WATCHLIST_OP_TYPE,
+    compute_entity_key, gzip_decompress_bounded, key_for_host, ClickHouseClient, ClickHouseConfig,
+    BOUND_WATCHLIST_OP_TYPE,
 };
 use ou_db_pg::OwnerTableEntry;
 use ou_db_pg::{
     PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_model_hooks::telemetry_source_map::compress_source_map_brotli;
 use ou_schema_ir::find_ch_table;
 use ou_wire::{to_error_reference, HEADER_REQUEST_ID};
 use serde_json::{json, Value};
@@ -637,7 +638,7 @@ async fn seed_live_pg_and_ch() -> Result<
         "mappings": "UAEIA"
     })
     .to_string();
-    let map_gz = gzip_compress(map_json.as_bytes())?;
+    let compressed_map = compress_source_map_brotli(&map_json)?;
     let map_len = map_json.len() as i32;
 
     let mut tx = pool.begin().await?;
@@ -729,7 +730,7 @@ async fn seed_live_pg_and_ch() -> Result<
             .await?;
     }
 
-    // TelemetrySourceMapContent (gzipped) + two TelemetrySourceMap rows (one compressed, one inline)
+    // TelemetrySourceMapContent + two TelemetrySourceMap rows (one compressed, one inline)
     sqlx::query(
         r#"INSERT INTO "TelemetrySourceMapContent"
            (_id, version, "projectId", "serviceId", "contentHash", "sizeInBytes", "compressedContent")
@@ -739,7 +740,7 @@ async fn seed_live_pg_and_ch() -> Result<
     .bind(Uuid::parse_str(p)?)
     .bind(Uuid::parse_str(SVC_1)?)
     .bind(map_len)
-    .bind(&map_gz)
+    .bind(&compressed_map)
     .execute(&mut *tx)
     .await?;
 
@@ -2073,7 +2074,7 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
     );
     assert!(ps_item.get("stacktraceHash").is_none());
 
-    // D5. POST /telemetry/exceptions/resolve-stack-trace (live PG gzipped TelemetrySourceMapContent,
+    // D5. POST /telemetry/exceptions/resolve-stack-trace (live PG TelemetrySourceMapContent,
     //     byte budget skipping, and unreadable service scope hiding map existence)
     let (st, body) = send_json(
         &router,

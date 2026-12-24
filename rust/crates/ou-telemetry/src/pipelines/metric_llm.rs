@@ -1,6 +1,7 @@
 //! MetricPipelineRuleService and LLM pricing / GenAI span enrichment.
 
 use super::*;
+use crate::llm_calls::{issues_of_row, IssuesOfRow, LlmCallKind, TOOL_NAME_KEYS};
 use MetricFilterConditionType as Condition;
 
 // ============================================================================
@@ -996,18 +997,21 @@ impl LlmModelPriceService {
         Some((cost * 1e8).round() / 1e8)
     }
 
-    /// Extracts and populates all 17 OTel GenAI LLM columns on `span`.
+    /// Fills the AI columns of `span` from what its instrumentation sent, once, before scrub
+    /// rules and pipelines can change its texts: what a call did and what went wrong with its
+    /// answer are read off the call itself. The preview of the question is not among them, since
+    /// it repeats a text (see [`TracePipelineService::process_span`]).
     pub fn enrich_span(span: &mut SpanItemV3, overrides: &[LlmModelPrice]) {
+        span.is_llm_span = is_llm_span_attributes(&span.attributes);
+        if !span.is_llm_span {
+            return;
+        }
         let attrs = &span.attributes;
-
-        let raw_system = first_attr(
-            attrs,
-            &[
-                "gen_ai.system",
-                "gen_ai.provider.name",
-                "llm.system",
-                "llm.provider",
-            ],
+        let raw_system = first_attr(attrs, &LLM_SYSTEM_KEYS);
+        let address = |key: &str| attrs.get(key).map(String::as_str).unwrap_or_default();
+        let system = normalize_llm_provider(
+            &raw_system,
+            &[address("server.address"), address("gen_ai.openai.api_base")],
         );
         let operation = first_attr(
             attrs,
@@ -1017,6 +1021,7 @@ impl LlmModelPriceService {
                 "openinference.span.kind",
             ],
         );
+        let resp_model = first_attr(attrs, &["gen_ai.response.model", "llm.response.model"]);
         let mut req_model = first_attr(
             attrs,
             &[
@@ -1025,31 +1030,11 @@ impl LlmModelPriceService {
                 "llm.request.model",
             ],
         );
-        let resp_model = first_attr(attrs, &["gen_ai.response.model", "llm.response.model"]);
-        if req_model.is_empty() && !resp_model.is_empty() {
-            req_model = resp_model.clone();
+        if req_model.is_empty() {
+            req_model.clone_from(&resp_model);
         }
         let agent_name = first_attr(attrs, &["gen_ai.agent.name", "agent.name"]);
-        let tool_name = first_attr(attrs, &["gen_ai.tool.name", "tool.name"]);
-
-        if !is_llm_span_attributes(attrs) {
-            span.is_llm_span = false;
-            return;
-        }
-
-        let system = normalize_llm_provider(
-            &raw_system,
-            &[
-                attrs
-                    .get("server.address")
-                    .map(String::as_str)
-                    .unwrap_or(""),
-                attrs
-                    .get("gen_ai.openai.api_base")
-                    .map(String::as_str)
-                    .unwrap_or(""),
-            ],
-        );
+        let tool_name = first_attr(attrs, TOOL_NAME_KEYS);
 
         // Match Node's `LlmTokenUsageUtil.read` (`packages/Common/Types/Telemetry/LlmTokenUsage.ts`):
         // - Standard OTel GenAI / LLM conventions first.
@@ -1084,7 +1069,8 @@ impl LlmModelPriceService {
                 "llm.usage.prompt_tokens",
             ],
         );
-        let mut raw_output = first_i32(
+        // The count as the span has it: one it leaves out is not a zero.
+        let mut reported_output = first_f64(
             attrs,
             &[
                 "gen_ai.usage.output_tokens",
@@ -1102,15 +1088,14 @@ impl LlmModelPriceService {
             ],
         );
 
-        let names_model_or_provider =
-            !raw_system.is_empty() || !req_model.is_empty() || !resp_model.is_empty();
+        let names_model_or_provider = !raw_system.is_empty() || !req_model.is_empty();
         let mut cached_tokens_apart = false;
         if names_model_or_provider
             && raw_input.unwrap_or(0).max(0) == 0
-            && raw_output.unwrap_or(0).max(0) == 0
+            && token_count(reported_output) == 0
         {
             let cc_input = first_i32(attrs, &["input_tokens"]);
-            let cc_output = first_i32(attrs, &["output_tokens"]);
+            let cc_output = first_f64(attrs, &["output_tokens"]);
             let cc_cache_read = first_i32(attrs, &["cache_read_tokens"]);
             let cc_cache_write = first_i32(attrs, &["cache_creation_tokens"]);
             if cc_input.is_some()
@@ -1119,7 +1104,7 @@ impl LlmModelPriceService {
                 || cc_cache_write.is_some()
             {
                 raw_input = cc_input.or(raw_input);
-                raw_output = cc_output.or(raw_output);
+                reported_output = cc_output.or(reported_output);
                 raw_cache_read = cc_cache_read;
                 raw_cache_write = cc_cache_write;
                 cached_tokens_apart = true;
@@ -1127,7 +1112,7 @@ impl LlmModelPriceService {
         }
 
         let input_count = raw_input.unwrap_or(0).max(0);
-        let output_tokens = raw_output.unwrap_or(0).max(0);
+        let output_tokens = token_count(reported_output);
         let raw_cr = raw_cache_read.unwrap_or(0).max(0);
         let raw_cw = raw_cache_write.unwrap_or(0).max(0);
         let cached_tokens = raw_cr.saturating_add(raw_cw);
@@ -1183,66 +1168,12 @@ impl LlmModelPriceService {
             .unwrap_or(0.0),
         };
 
-        let conversation_id = first_attr(attrs, &LLM_CONVERSATION_ID_ATTRIBUTE_KEYS);
-        // Employee identity ONLY (never gen_ai.user / llm.user / end_user_id!)
-        let user_id = first_attr(
-            attrs,
-            &[
-                "user.id",
-                "enduser.id",
-                "litellm.metadata.user_api_key_user_id",
-                "metadata.user_api_key_user_id",
-                "traceloop.association.properties.user_id",
-                "langfuse.user.id",
-                "resource.user.id",
-                "resource.enduser.id",
-            ],
-        );
-        let user_email = first_attr(
-            attrs,
-            &[
-                "user.email",
-                "litellm.metadata.user_api_key_user_email",
-                "metadata.user_api_key_user_email",
-                "resource.user.email",
-            ],
-        );
-        let team = first_attr(
-            attrs,
-            &[
-                "team.id",
-                "team.name",
-                "cost_center",
-                "litellm.metadata.user_api_key_team_alias",
-                "metadata.user_api_key_team_alias",
-                "resource.team.id",
-                "resource.team.name",
-                "resource.cost_center",
-            ],
-        );
+        let kind = LlmCallKind::infer(&operation, &req_model, &tool_name, &agent_name);
+        let IssuesOfRow {
+            issues,
+            failed_without_status,
+        } = issues_of_row(span, kind, reported_output);
 
-        let call_kind =
-            classify_llm_call_kind(&operation, model_for_pricing, &tool_name, &agent_name);
-
-        let mut issues = Vec::new();
-        let failed = span.status_code == Some(2)
-            || attrs.contains_key("error.type")
-            || attrs
-                .get("gen_ai.response.finish_reasons")
-                .is_some_and(|r| r.to_ascii_lowercase().contains("error"));
-        if failed {
-            issues.push("failed".to_string());
-        }
-        if attrs
-            .get("gen_ai.response.finish_reasons")
-            .is_some_and(|r| r.to_ascii_lowercase().contains("length"))
-        {
-            issues.push("truncated".to_string());
-        }
-
-        let user_preview = extract_user_message_preview(attrs);
-
-        span.is_llm_span = true;
         span.llm_system = (!system.is_empty()).then_some(system);
         span.llm_operation = (!operation.is_empty()).then_some(operation);
         span.llm_request_model = (!req_model.is_empty()).then_some(req_model);
@@ -1253,15 +1184,71 @@ impl LlmModelPriceService {
         span.llm_output_tokens = output_tokens;
         span.llm_total_tokens = total_tokens;
         span.llm_cost = cost;
-        span.llm_conversation_id = conversation_id;
-        span.llm_user_id = (!user_id.is_empty()).then_some(user_id);
-        span.llm_user_email = (!user_email.is_empty()).then_some(user_email);
-        span.llm_team = (!team.is_empty()).then_some(team);
-        span.llm_call_kind = call_kind.to_string();
-        span.llm_issues = issues;
-        span.llm_user_message_preview = user_preview;
+        span.llm_call_kind = kind.as_str().to_string();
+        span.llm_issues = issues
+            .into_iter()
+            .map(|issue| issue.as_str().to_string())
+            .collect();
+        span.llm_failed_without_status = failed_without_status;
+        copy_llm_identity(span);
     }
 }
+
+/// Fills the columns that say whose AI call it is, its conversation, the person and the team,
+/// from the span's attributes. The scrub rules fill them again from what they leave of those: a
+/// person they hide is hidden in the columns too.
+pub(super) fn copy_llm_identity(span: &mut SpanItemV3) {
+    let attrs = &span.attributes;
+    let conversation_id = first_attr(attrs, &LLM_CONVERSATION_ID_ATTRIBUTE_KEYS);
+    // Employee identity ONLY (never gen_ai.user / llm.user / end_user_id!)
+    let user_id = first_attr(
+        attrs,
+        &[
+            "user.id",
+            "enduser.id",
+            "litellm.metadata.user_api_key_user_id",
+            "metadata.user_api_key_user_id",
+            "traceloop.association.properties.user_id",
+            "langfuse.user.id",
+            "resource.user.id",
+            "resource.enduser.id",
+        ],
+    );
+    let user_email = first_attr(
+        attrs,
+        &[
+            "user.email",
+            "litellm.metadata.user_api_key_user_email",
+            "metadata.user_api_key_user_email",
+            "resource.user.email",
+        ],
+    );
+    let team = first_attr(
+        attrs,
+        &[
+            "team.id",
+            "team.name",
+            "cost_center",
+            "litellm.metadata.user_api_key_team_alias",
+            "metadata.user_api_key_team_alias",
+            "resource.team.id",
+            "resource.team.name",
+            "resource.cost_center",
+        ],
+    );
+    span.llm_conversation_id = conversation_id;
+    span.llm_user_id = (!user_id.is_empty()).then_some(user_id);
+    span.llm_user_email = (!user_email.is_empty()).then_some(user_email);
+    span.llm_team = (!team.is_empty()).then_some(team);
+}
+
+/// The provider, as the conventions, OpenLLMetry and OpenInference name it.
+const LLM_SYSTEM_KEYS: [&str; 4] = [
+    "gen_ai.system",
+    "gen_ai.provider.name",
+    "llm.system",
+    "llm.provider",
+];
 
 /// Whether a span's attributes say it is an AI call: an attribute of an AI namespace, or a
 /// provider, a model, an operation, an agent or a tool named.
@@ -1274,12 +1261,7 @@ pub(super) fn is_llm_span_attributes(attrs: &BTreeMap<String, String>) -> bool {
     });
     let named = |keys: &[&str]| !first_attr(attrs, keys).is_empty();
     has_llm_namespace
-        || named(&[
-            "gen_ai.system",
-            "gen_ai.provider.name",
-            "llm.system",
-            "llm.provider",
-        ])
+        || named(&LLM_SYSTEM_KEYS)
         || named(&[
             "gen_ai.request.model",
             "llm.model_name",
@@ -1293,11 +1275,11 @@ pub(super) fn is_llm_span_attributes(attrs: &BTreeMap<String, String>) -> bool {
             "openinference.span.kind",
         ])
         || named(&["gen_ai.agent.name", "agent.name"])
-        || named(&["gen_ai.tool.name", "tool.name"])
+        || named(TOOL_NAME_KEYS)
 }
 
-/// An AI call's conversation id, as [`LlmModelPriceService::enrich_span`] reads it once the span
-/// is scrubbed; none for a span that is no AI call.
+/// An AI call's conversation id, as [`copy_llm_identity`] reads it; none for a span that is no
+/// AI call.
 pub(super) fn llm_conversation_id_of(attrs: &BTreeMap<String, String>) -> String {
     if !is_llm_span_attributes(attrs) {
         return String::new();
@@ -1330,6 +1312,11 @@ pub(super) fn first_i32(attrs: &BTreeMap<String, String>, keys: &[&str]) -> Opti
     None
 }
 
+/// A count as a token column holds it: a whole number from 0 to the largest `Int32`.
+fn token_count(reported: Option<f64>) -> i32 {
+    reported.map_or(0, |count| count.clamp(0.0, f64::from(i32::MAX)) as i32)
+}
+
 pub(super) fn first_f64(attrs: &BTreeMap<String, String>, keys: &[&str]) -> Option<f64> {
     for &k in keys {
         if let Some(v) = attrs.get(k) {
@@ -1357,154 +1344,4 @@ pub(super) fn normalize_llm_provider(reported: &str, addresses: &[&str]) -> Stri
         "vertex" | "vertex_ai" | "google_vertex" => "gcp.vertex_ai".to_string(),
         other => other.to_string(),
     }
-}
-
-pub(super) fn classify_llm_call_kind(
-    operation: &str,
-    model: &str,
-    tool_name: &str,
-    agent_name: &str,
-) -> &'static str {
-    let op = operation.trim().to_ascii_lowercase();
-    if !tool_name.is_empty() || op.contains("tool") {
-        "tool"
-    } else if op.contains("embed") || model.to_ascii_lowercase().contains("embedding") {
-        "embedding"
-    } else if op.contains("retriev") {
-        "retrieval"
-    } else if !agent_name.is_empty() || op.contains("agent") {
-        "agent"
-    } else if matches!(
-        op.as_str(),
-        "chat" | "text_completion" | "generate_content" | "completion" | "llm"
-    ) || !model.is_empty()
-    {
-        "answer"
-    } else {
-        "other"
-    }
-}
-
-pub(super) fn extract_message_text(msg: &serde_json::Value) -> Option<String> {
-    if let Some(s) = msg.as_str() {
-        let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    if let Some(obj) = msg.as_object() {
-        if let Some(content) = obj.get("content") {
-            if let Some(s) = content.as_str() {
-                let trimmed = s.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_string());
-                }
-            }
-            if let Some(arr) = content.as_array() {
-                let mut texts = Vec::new();
-                for part in arr {
-                    if let Some(t) = part
-                        .get("content")
-                        .or_else(|| part.get("text"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        texts.push(t);
-                    }
-                }
-                if !texts.is_empty() {
-                    return Some(texts.join(" "));
-                }
-            }
-        }
-        if let Some(parts) = obj.get("parts").and_then(serde_json::Value::as_array) {
-            let mut texts = Vec::new();
-            for part in parts {
-                let is_text = part
-                    .get("type")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|t| t.eq_ignore_ascii_case("text"))
-                    .unwrap_or(true);
-                if !is_text {
-                    continue;
-                }
-                if let Some(t) = part
-                    .get("content")
-                    .or_else(|| part.get("text"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    texts.push(t);
-                }
-            }
-            if !texts.is_empty() {
-                return Some(texts.join(" "));
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn extract_user_message_from_json(raw: &str) -> Option<String> {
-    let parsed: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
-    let messages = parsed.as_array()?;
-    let mut fallback: Option<String> = None;
-    for msg in messages {
-        let role = msg
-            .get("role")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        if let Some(text) = extract_message_text(msg) {
-            if role.eq_ignore_ascii_case("user") || role.eq_ignore_ascii_case("human") {
-                return Some(text);
-            }
-            if fallback.is_none() && !role.eq_ignore_ascii_case("system") {
-                fallback = Some(text);
-            }
-        }
-    }
-    fallback
-}
-
-pub(super) fn extract_user_message_preview(attrs: &BTreeMap<String, String>) -> String {
-    let mut raw = String::new();
-    // Prefer an explicit user-role indexed prompt (gen_ai.prompt.<n>.{role,content}).
-    for idx in 0..8 {
-        let content_key = format!("gen_ai.prompt.{idx}.content");
-        if let Some(content) = attrs.get(&content_key).map(String::as_str).map(str::trim) {
-            if content.is_empty() {
-                continue;
-            }
-            let role_key = format!("gen_ai.prompt.{idx}.role");
-            let role = attrs.get(&role_key).map(String::as_str).unwrap_or("");
-            if role.eq_ignore_ascii_case("user") || role.eq_ignore_ascii_case("human") {
-                raw = content.to_string();
-                break;
-            }
-        }
-    }
-    if raw.is_empty() {
-        if let Some(input_msgs) = attrs.get("gen_ai.input.messages") {
-            if let Some(extracted) = extract_user_message_from_json(input_msgs) {
-                raw = extracted;
-            }
-        }
-    }
-    if raw.is_empty() {
-        raw = first_attr(
-            attrs,
-            &[
-                "gen_ai.prompt.0.content",
-                "gen_ai.input.messages",
-                "llm.prompts.0.content",
-            ],
-        );
-    }
-    if raw.is_empty() {
-        return String::new();
-    }
-    let clean: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    clean.chars().take(LLM_USER_MESSAGE_PREVIEW_LEN).collect()
 }

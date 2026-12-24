@@ -600,7 +600,8 @@ impl OtlpIngestService {
 
                     // Extract first-class LLM/GenAI columns BEFORE drop filters so
                     // drop filters and pipeline filters can match on `isLlmSpan`,
-                    // `llmSystem`, `llmRequestModel`, `llmCost`, etc.
+                    // `llmSystem`, `llmRequestModel`, `llmCost`, etc., and before scrub
+                    // rules, which can hide the answer the call is judged by.
                     LlmModelPriceService::enrich_span(&mut row, &cfg.llm_price_overrides);
 
                     if let Some(filter) =
@@ -618,8 +619,8 @@ impl OtlpIngestService {
                         now,
                         &mut sidecars,
                     );
-                    // Re-run trace pipelines and recompute post-scrub/post-pipeline
-                    // `isEntrySpan`, `llmIssues`, `llmUserMessagePreview`, and LLM fields.
+                    // Trace pipelines, then what is read off the span as it is stored:
+                    // `isEntrySpan`, whether an AI call failed, `llmUserMessagePreview`.
                     TracePipelineService::process_span(
                         &mut row,
                         &cfg.trace_pipelines,

@@ -2723,6 +2723,103 @@ fn a4_t4_11_non_finite_floats_filtered_in_protobuf_and_json_metrics(
     Ok(())
 }
 
+/// A stale marker of a summary, as the Prometheus receiver sends one: no quantile has a value, and
+/// each names a series that ended (#16854).
+#[test]
+fn a_summarys_stale_marker_keeps_its_quantiles_in_json_and_in_protobuf(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let point = |flags: u32, values: [serde_json::Value; 3]| {
+        let [half, most, all] = values;
+        serde_json::json!({
+            "flags": flags,
+            "quantileValues": [
+                { "quantile": 0.5, "value": half },
+                { "quantile": 0.99, "value": most },
+                { "quantile": 0.99, "value": all },
+                { "quantile": "NaN", "value": 1 },
+            ]
+        })
+    };
+    let nan = || serde_json::json!("NaN");
+    let payload = serde_json::json!({
+        "resourceMetrics": [{ "scopeMetrics": [{ "metrics": [{
+            "name": "rpc.duration",
+            "summary": { "dataPoints": [
+                point(1, [nan(), nan(), nan()]),
+                point(1, [nan(), 2.into(), nan()]),
+                point(0, [nan(), 2.into(), nan()]),
+            ] }
+        }] }] }]
+    });
+    let sent_as_json = decode_metrics_json(&serde_json::to_vec(&payload)?)?;
+    let sent_as_protobuf = decode_metrics_protobuf(&encode_metrics_protobuf(&sent_as_json))?;
+    for request in [sent_as_json, sent_as_protobuf] {
+        let metric = &request.resource_metrics[0].scope_metrics[0].metrics[0];
+        let stored: Vec<(Vec<f64>, Vec<f64>)> = metric_to_rows(metric, None, None, &sample_ctx())
+            .into_iter()
+            .map(|row| (row.summary_quantiles, row.summary_values))
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                (vec![0.5, 0.99], vec![]),
+                (vec![0.99, 0.5], vec![]),
+                (vec![0.99], vec![2.0]),
+            ]
+        );
+    }
+    Ok(())
+}
+
+/// A point that does not say when it was read was read when it arrived, in both of its times
+/// (#16859).
+#[test]
+fn a_metric_point_without_a_time_is_stored_at_the_time_it_arrived(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let points = serde_json::json!([
+        {},
+        { "timeUnixNano": "0" },
+        { "timeUnixNano": "1700000000000000001" },
+    ]);
+    let kinds = [
+        "gauge",
+        "sum",
+        "histogram",
+        "exponentialHistogram",
+        "summary",
+    ];
+    let metrics: Vec<serde_json::Value> = kinds
+        .iter()
+        .map(|kind| serde_json::json!({ "name": kind, *kind: { "dataPoints": points } }))
+        .collect();
+    let payload = serde_json::json!({
+        "resourceMetrics": [{ "scopeMetrics": [{ "metrics": metrics }] }]
+    });
+    let request = decode_metrics_json(&serde_json::to_vec(&payload)?)?;
+    let ctx = sample_ctx();
+    let arrived = (
+        ctx.now.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+        u64::try_from(ctx.now.timestamp_nanos_opt().ok_or("no time")?)?,
+    );
+    let read = (
+        "2023-11-14 22:13:20.000000".to_string(),
+        1_700_000_000_000_000_001,
+    );
+    for metric in &request.resource_metrics[0].scope_metrics[0].metrics {
+        let stored: Vec<(String, u64)> = metric_to_rows(metric, None, None, &ctx)
+            .into_iter()
+            .map(|row| (row.time, row.time_unix_nano))
+            .collect();
+        assert_eq!(
+            stored,
+            [arrived.clone(), arrived.clone(), read.clone()],
+            "{}",
+            metric.name
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a4_t4_15_otlp_json_parses_all_25_severity_number_enum_names(
 ) -> Result<(), Box<dyn std::error::Error>> {

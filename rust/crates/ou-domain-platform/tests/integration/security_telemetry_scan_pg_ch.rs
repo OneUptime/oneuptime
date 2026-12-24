@@ -51,7 +51,7 @@ async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
     Ok(project)
 }
 
-async fn turn_on(
+pub(crate) async fn turn_on(
     pool: &PgPool,
     project: Uuid,
     kind: &str,
