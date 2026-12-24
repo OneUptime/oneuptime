@@ -842,15 +842,19 @@ impl Evaluator {
                         None => re.match_at_with_host(s, 0, false, &self.host)?,
                     };
                     self.host.memory.ensure_room(s.len())?;
-                    let mut out = String::with_capacity(s.len());
+                    let mut out = Tracked::new(String::with_capacity(s.len()));
                     let mut last_end = 0usize;
-                    let template = (!replacer.is_function()).then(|| replacer.to_js_string());
+                    let template = (!replacer.is_function()).then(|| replacer.shared_text());
                     let input = JsValue::string(s);
                     while let Some(m) = next {
                         self.host.check_budget(1)?;
-                        push_str_bounded(&mut out, &s[last_end..m.byte_start], &self.host.memory)?;
+                        out.edit(|out| {
+                            push_str_bounded(out, &s[last_end..m.byte_start], &self.host.memory)
+                        })?;
                         if let Some(ref tpl) = template {
-                            expand_replacement_into(&mut out, tpl, s, &m, &self.host.memory)?;
+                            out.edit(|out| {
+                                expand_replacement_into(out, tpl, s, &m, &self.host.memory)
+                            })?;
                         } else {
                             let mut cb_args: Vec<JsValue> = m
                                 .groups
@@ -872,7 +876,7 @@ impl Evaluator {
                                 )
                                 .await?
                                 .to_js_string();
-                            push_str_bounded(&mut out, &replacement, &self.host.memory)?;
+                            out.edit(|out| push_str_bounded(out, &replacement, &self.host.memory))?;
                         }
                         last_end = m.byte_end;
                         next = match &mut matches {
@@ -880,14 +884,14 @@ impl Evaluator {
                             None => None,
                         };
                     }
-                    push_str_bounded(&mut out, &s[last_end..], &self.host.memory)?;
-                    JsValue::string(out)
+                    out.edit(|out| push_str_bounded(out, &s[last_end..], &self.host.memory))?;
+                    JsValue::string(out.into_inner())
                 }
                 other => {
-                    let search = other.unwrap_or(&JsValue::Undefined).to_js_string();
+                    let search = other.unwrap_or(&JsValue::Undefined).shared_text();
                     if replacer.is_function() {
                         self.host.memory.ensure_room(s.len())?;
-                        let mut out = String::with_capacity(s.len());
+                        let mut out = Tracked::new(String::with_capacity(s.len()));
                         if is_all {
                             if search.is_empty() {
                                 let mut u16_pos = 0usize;
@@ -908,12 +912,14 @@ impl Evaluator {
                                         )
                                         .await?
                                         .to_js_string();
-                                    push_str_bounded(&mut out, &rep, &self.host.memory)?;
-                                    push_str_bounded(
-                                        &mut out,
-                                        ch.encode_utf8(&mut ch_buf),
-                                        &self.host.memory,
-                                    )?;
+                                    out.edit(|out| push_str_bounded(out, &rep, &self.host.memory))?;
+                                    out.edit(|out| {
+                                        push_str_bounded(
+                                            out,
+                                            ch.encode_utf8(&mut ch_buf),
+                                            &self.host.memory,
+                                        )
+                                    })?;
                                     u16_pos += ch.len_utf16();
                                 }
                                 let rep = self
@@ -930,12 +936,14 @@ impl Evaluator {
                                     )
                                     .await?
                                     .to_js_string();
-                                push_str_bounded(&mut out, &rep, &self.host.memory)?;
+                                out.edit(|out| push_str_bounded(out, &rep, &self.host.memory))?;
                             } else {
                                 let mut last = 0usize;
-                                for (pos, matched) in s.match_indices(&search) {
+                                for (pos, matched) in s.match_indices(search.as_str()) {
                                     self.host.check_budget(1)?;
-                                    push_str_bounded(&mut out, &s[last..pos], &self.host.memory)?;
+                                    out.edit(|out| {
+                                        push_str_bounded(out, &s[last..pos], &self.host.memory)
+                                    })?;
                                     let u16_idx = s[..pos].encode_utf16().count();
                                     let rep = self
                                         .call_value(
@@ -951,20 +959,22 @@ impl Evaluator {
                                         )
                                         .await?
                                         .to_js_string();
-                                    push_str_bounded(&mut out, &rep, &self.host.memory)?;
+                                    out.edit(|out| push_str_bounded(out, &rep, &self.host.memory))?;
                                     last = pos + matched.len();
                                 }
-                                push_str_bounded(&mut out, &s[last..], &self.host.memory)?;
+                                out.edit(|out| {
+                                    push_str_bounded(out, &s[last..], &self.host.memory)
+                                })?;
                             }
-                        } else if let Some(pos) = s.find(&search) {
-                            push_str_bounded(&mut out, &s[..pos], &self.host.memory)?;
+                        } else if let Some(pos) = s.find(search.as_str()) {
+                            out.edit(|out| push_str_bounded(out, &s[..pos], &self.host.memory))?;
                             let u16_idx = s[..pos].encode_utf16().count();
                             let rep = self
                                 .call_value(
                                     &replacer,
                                     JsValue::Undefined,
                                     vec![
-                                        JsValue::string(search.clone()),
+                                        JsValue::String(search.clone()),
                                         JsValue::Number(u16_idx as f64),
                                         JsValue::string(s.to_string()),
                                     ],
@@ -973,16 +983,14 @@ impl Evaluator {
                                 )
                                 .await?
                                 .to_js_string();
-                            push_str_bounded(&mut out, &rep, &self.host.memory)?;
-                            push_str_bounded(
-                                &mut out,
-                                &s[pos + search.len()..],
-                                &self.host.memory,
-                            )?;
+                            out.edit(|out| push_str_bounded(out, &rep, &self.host.memory))?;
+                            out.edit(|out| {
+                                push_str_bounded(out, &s[pos + search.len()..], &self.host.memory)
+                            })?;
                         } else {
-                            push_str_bounded(&mut out, s, &self.host.memory)?;
+                            out.edit(|out| push_str_bounded(out, s, &self.host.memory))?;
                         }
-                        JsValue::string(out)
+                        JsValue::string(out.into_inner())
                     } else {
                         let arg1 = replacer.to_js_string();
                         let has_dollar = arg1.contains('$');
@@ -1020,7 +1028,7 @@ impl Evaluator {
                                     )?;
                                 } else {
                                     let mut last = 0usize;
-                                    for (pos, matched) in s.match_indices(&search) {
+                                    for (pos, matched) in s.match_indices(search.as_str()) {
                                         self.host.check_budget(1)?;
                                         push_str_bounded(
                                             &mut out,
@@ -1052,10 +1060,10 @@ impl Evaluator {
                                     .saturating_sub(matches.saturating_mul(search.len()))
                                     .saturating_add(matches.saturating_mul(arg1.len()));
                                 self.host.memory.ensure_room(out_len)?;
-                                JsValue::string(s.replace(&search, &arg1))
+                                JsValue::string(s.replace(search.as_str(), &arg1))
                             }
                         } else if has_dollar {
-                            if let Some(pos) = s.find(&search) {
+                            if let Some(pos) = s.find(search.as_str()) {
                                 let end = pos + search.len();
                                 self.host.memory.ensure_room(s.len())?;
                                 let mut out = String::with_capacity(s.len());
@@ -1074,7 +1082,7 @@ impl Evaluator {
                                 JsValue::string(s.to_string())
                             }
                         } else {
-                            let out_len = if s.contains(&search) {
+                            let out_len = if s.contains(search.as_str()) {
                                 s.len()
                                     .saturating_sub(search.len())
                                     .saturating_add(arg1.len())
@@ -1082,7 +1090,7 @@ impl Evaluator {
                                 s.len()
                             };
                             self.host.memory.ensure_room(out_len)?;
-                            JsValue::string(s.replacen(&search, &arg1, 1))
+                            JsValue::string(s.replacen(search.as_str(), &arg1, 1))
                         }
                     }
                 }

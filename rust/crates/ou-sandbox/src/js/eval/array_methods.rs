@@ -248,11 +248,10 @@ impl Evaluator {
                     Ok(JsValue::Undefined)
                 }
             }
-            "toLocaleString" => Ok(JsValue::string(self.locale_array(
-                &cell.snapshot(),
-                &args,
-                0,
-            )?)),
+            "toLocaleString" => {
+                let text = self.locale_array(cell, &args, &mut Vec::new())?;
+                Ok(JsValue::string(text))
+            }
             "toString" => {
                 let mut out = String::new();
                 arr_val.write_js_string(&mut out, self.host.memory.room())?;
@@ -366,9 +365,8 @@ impl Evaluator {
                     Some(depth) => depth.to_number(),
                 };
                 let max_depth = if d >= 1.0 { d as usize } else { 0 };
-                let arr = cell.snapshot();
                 let mut out = Vec::new();
-                flatten_into(&mut out, &arr, max_depth, 0, &self.host)?;
+                flatten_into(&mut out, cell, max_depth, 0, &self.host)?;
                 Ok(JsValue::array(out))
             }
             "entries" => Ok(ListIterator::over_array(cell, Part::Entries).into_value()),
@@ -391,67 +389,55 @@ impl Evaluator {
             "flatMap" => {
                 let cb = callback(args.first())?;
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let arr = cell.snapshot();
-                let mut out = Vec::new();
-                for (i, item) in arr.iter().enumerate() {
+                let mut out = Tracked::new(Vec::new());
+                for (i, item) in cell.walk() {
                     self.host.check_budget(1)?;
                     let mapped = self
                         .call_value(
                             cb,
                             this_arg.clone(),
-                            vec![item.clone(), JsValue::Number(i as f64), arr_val.clone()],
+                            vec![item, JsValue::Number(i as f64), arr_val.clone()],
                             depth,
                             Callee::Callback(cb),
                         )
                         .await?;
                     match mapped {
                         JsValue::Array(inner) => {
-                            let added = inner.len();
-                            self.host.memory.ensure_room(
-                                out.len()
-                                    .saturating_add(added)
-                                    .saturating_mul(size_of::<JsValue>()),
-                            )?;
-                            out.extend(inner.snapshot());
+                            let added = inner.len().saturating_mul(size_of::<JsValue>());
+                            self.host.memory.ensure_room(added)?;
+                            out.edit(|out| out.extend(inner.snapshot()));
                         }
-                        other => {
-                            self.host.memory.ensure_room(
-                                out.len()
-                                    .saturating_add(1)
-                                    .saturating_mul(size_of::<JsValue>()),
-                            )?;
-                            out.push(other);
-                        }
+                        other => out.edit(|out| out.push(other)),
                     }
                 }
-                Ok(JsValue::array(out))
+                Ok(JsValue::array(out.into_inner()))
             }
             "map" => {
                 let cb = callback(args.first())?;
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let arr = cell.snapshot();
-                let mut out = Vec::with_capacity(arr.len());
-                for (i, item) in arr.iter().enumerate() {
+                let len = cell.len();
+                let mut out = Tracked::new(Vec::with_capacity(len));
+                for (i, item) in cell.walk() {
                     self.host.check_budget(1)?;
                     let mapped = self
                         .call_value(
                             cb,
                             this_arg.clone(),
-                            vec![item.clone(), JsValue::Number(i as f64), arr_val.clone()],
+                            vec![item, JsValue::Number(i as f64), arr_val.clone()],
                             depth,
                             Callee::Callback(cb),
                         )
                         .await?;
-                    out.push(mapped);
+                    out.edit(|out| out.push(mapped));
                 }
-                Ok(JsValue::array(out))
+                out.edit(|out| out.resize(len, JsValue::Undefined));
+                Ok(JsValue::array(out.into_inner()))
             }
             "filter" => {
                 let cb = callback(args.first())?;
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let arr = cell.snapshot();
-                let mut out = Vec::new();
-                for (i, item) in arr.iter().enumerate() {
+                let mut out = Tracked::new(Vec::new());
+                for (i, item) in cell.walk() {
                     self.host.check_budget(1)?;
                     let keep = self
                         .call_value(
@@ -463,35 +449,26 @@ impl Evaluator {
                         )
                         .await?;
                     if keep.is_truthy() {
-                        out.push(item.clone());
+                        out.edit(|out| out.push(item));
                     }
                 }
-                Ok(JsValue::array(out))
+                Ok(JsValue::array(out.into_inner()))
             }
             "reduce" => {
                 let cb = callback(args.first())?;
-                let arr = cell.snapshot();
-                let (mut acc, start_idx) = if let Some(init) = args.get(1) {
-                    (init.clone(), 0usize)
-                } else if let Some(first) = arr.first() {
-                    (first.clone(), 1usize)
-                } else {
-                    return Err(SandboxError::RuntimeError(
-                        "TypeError: Reduce of empty array with no initial value".to_string(),
-                    ));
+                let mut items = cell.walk();
+                let init = match args.get(1) {
+                    Some(init) => Some(init.clone()),
+                    None => items.next().map(|(_, first)| first),
                 };
-                for (i, item) in arr.iter().enumerate().skip(start_idx) {
+                let mut acc = init.ok_or_else(reduce_of_nothing)?;
+                for (i, item) in items {
                     self.host.check_budget(1)?;
                     acc = self
                         .call_value(
                             cb,
                             JsValue::Undefined,
-                            vec![
-                                acc,
-                                item.clone(),
-                                JsValue::Number(i as f64),
-                                arr_val.clone(),
-                            ],
+                            vec![acc, item, JsValue::Number(i as f64), arr_val.clone()],
                             depth,
                             Callee::Callback(cb),
                         )
@@ -501,28 +478,19 @@ impl Evaluator {
             }
             "reduceRight" => {
                 let cb = callback(args.first())?;
-                let arr = cell.snapshot();
-                let (mut acc, end_len) = if let Some(init) = args.get(1) {
-                    (init.clone(), arr.len())
-                } else if let Some(last) = arr.last() {
-                    (last.clone(), arr.len() - 1)
-                } else {
-                    return Err(SandboxError::RuntimeError(
-                        "TypeError: Reduce of empty array with no initial value".to_string(),
-                    ));
+                let mut items = cell.walk().rev();
+                let init = match args.get(1) {
+                    Some(init) => Some(init.clone()),
+                    None => items.next().map(|(_, last)| last),
                 };
-                for (i, item) in arr[..end_len].iter().enumerate().rev() {
+                let mut acc = init.ok_or_else(reduce_of_nothing)?;
+                for (i, item) in items {
                     self.host.check_budget(1)?;
                     acc = self
                         .call_value(
                             cb,
                             JsValue::Undefined,
-                            vec![
-                                acc,
-                                item.clone(),
-                                JsValue::Number(i as f64),
-                                arr_val.clone(),
-                            ],
+                            vec![acc, item, JsValue::Number(i as f64), arr_val.clone()],
                             depth,
                             Callee::Callback(cb),
                         )
@@ -533,8 +501,8 @@ impl Evaluator {
             "find" | "findIndex" => {
                 let cb = callback(args.first())?;
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let arr = cell.snapshot();
-                for (i, item) in arr.iter().enumerate() {
+                for i in 0..cell.len() {
+                    let item = cell.item(i);
                     self.host.check_budget(1)?;
                     if self
                         .call_value(
@@ -548,7 +516,7 @@ impl Evaluator {
                         .is_truthy()
                     {
                         return Ok(if method == "find" {
-                            item.clone()
+                            item
                         } else {
                             JsValue::Number(i as f64)
                         });
@@ -563,8 +531,8 @@ impl Evaluator {
             "findLast" | "findLastIndex" => {
                 let cb = callback(args.first())?;
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let arr = cell.snapshot();
-                for (i, item) in arr.iter().enumerate().rev() {
+                for i in (0..cell.len()).rev() {
+                    let item = cell.item(i);
                     self.host.check_budget(1)?;
                     if self
                         .call_value(
@@ -578,7 +546,7 @@ impl Evaluator {
                         .is_truthy()
                     {
                         return Ok(if method == "findLast" {
-                            item.clone()
+                            item
                         } else {
                             JsValue::Number(i as f64)
                         });
@@ -593,14 +561,13 @@ impl Evaluator {
             "some" => {
                 let cb = callback(args.first())?;
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let arr = cell.snapshot();
-                for (i, item) in arr.iter().enumerate() {
+                for (i, item) in cell.walk() {
                     self.host.check_budget(1)?;
                     if self
                         .call_value(
                             cb,
                             this_arg.clone(),
-                            vec![item.clone(), JsValue::Number(i as f64), arr_val.clone()],
+                            vec![item, JsValue::Number(i as f64), arr_val.clone()],
                             depth,
                             Callee::Callback(cb),
                         )
@@ -615,14 +582,13 @@ impl Evaluator {
             "every" => {
                 let cb = callback(args.first())?;
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let arr = cell.snapshot();
-                for (i, item) in arr.iter().enumerate() {
+                for (i, item) in cell.walk() {
                     self.host.check_budget(1)?;
                     if !self
                         .call_value(
                             cb,
                             this_arg.clone(),
-                            vec![item.clone(), JsValue::Number(i as f64), arr_val.clone()],
+                            vec![item, JsValue::Number(i as f64), arr_val.clone()],
                             depth,
                             Callee::Callback(cb),
                         )
@@ -637,14 +603,13 @@ impl Evaluator {
             "forEach" => {
                 let cb = callback(args.first())?;
                 let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let arr = cell.snapshot();
-                for (i, item) in arr.iter().enumerate() {
+                for (i, item) in cell.walk() {
                     self.host.check_budget(1)?;
                     let _ = self
                         .call_value(
                             cb,
                             this_arg.clone(),
-                            vec![item.clone(), JsValue::Number(i as f64), arr_val.clone()],
+                            vec![item, JsValue::Number(i as f64), arr_val.clone()],
                             depth,
                             Callee::Callback(cb),
                         )
@@ -662,6 +627,9 @@ impl Evaluator {
         compare_fn: Option<&JsValue>,
         depth: usize,
     ) -> Result<Vec<JsValue>, SandboxError> {
+        // While two halves are merged, each item is there twice.
+        let _held = Charged::new(items.footprint().saturating_mul(2));
+        self.host.memory.check()?;
         let mut defined = Vec::with_capacity(items.len());
         let mut undef_count = 0usize;
         for item in items {
@@ -783,17 +751,16 @@ impl Evaluator {
                     }
                     visited.push(addr);
                     let holder_val = JsValue::Array(cell.clone());
-                    let items = cell.snapshot();
-                    let mut out = Vec::with_capacity(items.len());
-                    for (i, item) in items.into_iter().enumerate() {
+                    let mut out = Tracked::new(Vec::with_capacity(cell.len()));
+                    for (i, item) in cell.walk() {
                         let k = i.to_string();
                         let next = self
                             .prepare_json_value(&holder_val, &k, item, options, visited, depth + 1)
                             .await?;
-                        out.push(next);
+                        out.edit(|out| out.push(next));
                     }
                     visited.pop();
-                    Ok(JsValue::array(out))
+                    Ok(JsValue::array(out.into_inner()))
                 }
                 JsValue::Object(cell) => {
                     let addr = cell.addr();
@@ -817,20 +784,28 @@ impl Evaluator {
                             .filter(|(k, _)| !is_symbol_property_key(k))
                             .collect()
                     };
-                    let mut out = JsObjectData::new();
-                    for (k, v) in entries {
+                    let entries = Tracked::new(entries);
+                    let mut out = Tracked::new(JsObjectData::new());
+                    for (k, v) in entries.iter() {
                         let next = self
-                            .prepare_json_value(&holder_val, &k, v, options, visited, depth + 1)
+                            .prepare_json_value(
+                                &holder_val,
+                                k,
+                                v.clone(),
+                                options,
+                                visited,
+                                depth + 1,
+                            )
                             .await?;
                         if !matches!(
                             next,
                             JsValue::Undefined | JsValue::Function(_) | JsValue::Symbol(_)
                         ) {
-                            out.insert(k, next);
+                            out.edit(|out| out.insert(k.clone(), next));
                         }
                     }
                     visited.pop();
-                    Ok(JsValue::object_data(out))
+                    Ok(JsValue::object_data(out.into_inner()))
                 }
                 other => Ok(other),
             }
@@ -862,15 +837,15 @@ impl Evaluator {
                     }
                 }
                 JsValue::Object(cell) => {
-                    let keys = cell.lock().enumerable_keys_cloned();
-                    for k in keys {
-                        let revived = self.revive_json_value(&val, &k, reviver, depth + 1).await?;
+                    let keys = Tracked::new(cell.lock().enumerable_keys_cloned());
+                    for k in keys.iter() {
+                        let revived = self.revive_json_value(&val, k, reviver, depth + 1).await?;
                         if matches!(revived, JsValue::Undefined) {
                             cell.edit(|d| {
-                                d.remove(&k);
+                                d.remove(k);
                             });
                         } else {
-                            cell.insert(k, revived);
+                            cell.insert(k.clone(), revived);
                         }
                     }
                 }
@@ -886,6 +861,10 @@ impl Evaluator {
             .await
         })
     }
+}
+
+pub(super) fn reduce_of_nothing() -> SandboxError {
+    SandboxError::RuntimeError("TypeError: Reduce of empty array with no initial value".to_string())
 }
 
 /// The values of `items` in the order of their texts, those with the same text in the order they
