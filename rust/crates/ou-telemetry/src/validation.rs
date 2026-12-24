@@ -230,6 +230,32 @@ pub fn validate_filter_query_syntax(query: &str) -> Result<(), TelemetryValidati
     Ok(())
 }
 
+/// The most characters a parser's target prefix may have: it is written before the name of each
+/// attribute the parser finds.
+const MAX_TARGET_PREFIX_LENGTH: usize = 256;
+
+/// Refuses the target prefix of a parser that is no text, too long, or no start of a name.
+fn validate_target_prefix(given: Option<&Value>) -> Result<(), TelemetryValidationError> {
+    let Some(given) = given.filter(|given| !given.is_null()) else {
+        return Ok(());
+    };
+    let Some(prefix) = given.as_str() else {
+        return Err(err("Target prefix must be text."));
+    };
+    let trimmed = prefix.trim();
+    if trimmed.chars().count() > MAX_TARGET_PREFIX_LENGTH {
+        return Err(err(format!(
+            "Target prefix cannot be longer than {MAX_TARGET_PREFIX_LENGTH} characters."
+        )));
+    }
+    if !is_valid_target_prefix(trimmed) {
+        return Err(err(format!(
+            "\"{prefix}\" is not a valid target prefix. Use letters, digits, and . _ - : @ (starting with a letter or underscore)."
+        )));
+    }
+    Ok(())
+}
+
 fn is_valid_target_prefix(prefix: &str) -> bool {
     let mut chars = prefix.chars();
     let Some(first) = chars.next() else {
@@ -280,19 +306,7 @@ pub fn validate_log_pipeline_processor(
                 ));
             }
             compile_grok_pattern_checked(pattern).map_err(err)?;
-            if let Some(tp) = obj.get("targetPrefix") {
-                if !tp.is_null() {
-                    let Some(s) = tp.as_str() else {
-                        return Err(err("Target prefix must be text."));
-                    };
-                    let trimmed = s.trim();
-                    if !trimmed.is_empty() && !is_valid_target_prefix(trimmed) {
-                        return Err(err(format!(
-                            "\"{s}\" is not a valid target prefix. Use letters, digits, and . _ - : @ (starting with a letter or underscore)."
-                        )));
-                    }
-                }
-            }
+            validate_target_prefix(obj.get("targetPrefix"))?;
             if let Some(src) = obj.get("source") {
                 if !src.is_null() && !src.is_string() {
                     return Err(err("Source field must be text."));
@@ -307,19 +321,7 @@ pub fn validate_log_pipeline_processor(
             let pair_delim = obj.get("pairDelimiter").and_then(Value::as_str);
             let kv_delim = obj.get("keyValueDelimiter").and_then(Value::as_str);
             resolve_key_value_parser_options(pair_delim, kv_delim).map_err(err)?;
-            if let Some(tp) = obj.get("targetPrefix") {
-                if !tp.is_null() {
-                    let Some(s) = tp.as_str() else {
-                        return Err(err("Target prefix must be text."));
-                    };
-                    let trimmed = s.trim();
-                    if !trimmed.is_empty() && !is_valid_target_prefix(trimmed) {
-                        return Err(err(format!(
-                            "\"{s}\" is not a valid target prefix. Use letters, digits, and . _ - : @ (starting with a letter or underscore)."
-                        )));
-                    }
-                }
-            }
+            validate_target_prefix(obj.get("targetPrefix"))?;
             if let Some(ooc) = obj.get("overrideOnConflict") {
                 if !ooc.is_null() && !ooc.is_boolean() {
                     return Err(err("Override on conflict must be true or false."));
@@ -611,6 +613,20 @@ mod tests {
                 validate_log_scrub_rule(&mk(valid_type, None, None, &[])).is_ok(),
                 "{valid_type}"
             );
+        }
+    }
+
+    #[test]
+    fn a_target_prefix_has_at_most_256_characters() {
+        for parser in ["GrokParser", "KeyValueParser"] {
+            let saved = |length: usize| {
+                let prefix = "p".repeat(length);
+                let configuration = json!({ "pattern": "%{WORD:w}", "targetPrefix": prefix });
+                validate_log_pipeline_processor(parser, Some(&configuration))
+            };
+            assert_eq!(saved(256), Ok(()));
+            let refusal = "Target prefix cannot be longer than 256 characters.";
+            assert_eq!(saved(257), Err(err(refusal)));
         }
     }
 
