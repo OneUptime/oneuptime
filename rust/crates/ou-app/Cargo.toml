@@ -81,6 +81,8 @@ ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host", features 
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-mcp = { workspace = true, features = ["testkit"] }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+# The probe's own client and reports, for what it sends to the server.
+ou-probe.workspace = true
 ou-testkit.workspace = true
 # The approval inbox tests build a workflow engine with in-memory parts.
 ou-workflow = { version = "18.8.0", path = "../ou-workflow", features = ["testing"] }
