@@ -47,8 +47,6 @@ const TEMPLATE: &str = r#"SELECT t."templateName", COALESCE(t."emailSubject", ''
 const HTML_VALUES: &[&str] = &[
     "resourcesAffected",
     "incidentDescription",
-    "postmortemNote",
-    "incidentPostmortem",
     "note",
     "postedNote",
     "postedAt",
@@ -263,10 +261,6 @@ impl Writer<'_> {
         for (names, markdown) in [
             (&["note", "postedNote"][..], note),
             (&["incidentDescription"], &incident.description),
-            (
-                &["postmortemNote", "incidentPostmortem"],
-                &incident.postmortem,
-            ),
         ] {
             let html = if markdown.trim().is_empty() {
                 String::new()

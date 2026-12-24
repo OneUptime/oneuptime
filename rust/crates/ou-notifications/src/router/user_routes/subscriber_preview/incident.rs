@@ -37,9 +37,8 @@ pub(super) struct Incident {
     /// None before it is declared.
     pub(super) id: Option<Uuid>,
     pub(super) title: String,
-    /// In Markdown, as the postmortem is.
+    /// In Markdown.
     pub(super) description: String,
-    pub(super) postmortem: String,
     /// Its number with the project's prefix; empty before it is declared.
     pub(super) number: String,
     pub(super) state: Named,
@@ -82,7 +81,6 @@ impl Incident {
     pub(super) async fn stored(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<Self, DbError> {
         let row = sqlx::query(
             r#"SELECT COALESCE(i."title", '') AS "title", i."description",
-                      COALESCE(i."postmortemNote", '') AS "postmortem",
                       COALESCE(NULLIF(TRIM(i."incidentNumberWithPrefix"), ''),
                                i."incidentNumber"::text, '') AS "number",
                       i."customFields",
@@ -123,7 +121,6 @@ impl Incident {
             id: Some(id),
             title: text("title")?,
             description: remove_openstack_reach_from_description(description.as_deref()),
-            postmortem: text("postmortem")?,
             number: text("number")?,
             state: Named {
                 name: text("state")?,

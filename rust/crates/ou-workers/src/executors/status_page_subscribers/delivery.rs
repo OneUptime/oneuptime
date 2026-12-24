@@ -362,16 +362,6 @@ pub(super) fn build_event_template_vars(
     } else {
         render_email_markdown(&note_plain)
     };
-    let postmortem_plain = payload
-        .postmortem_markdown
-        .as_deref()
-        .unwrap_or("")
-        .to_string();
-    let postmortem_html = if postmortem_plain.trim().is_empty() {
-        String::new()
-    } else {
-        render_email_markdown(&postmortem_plain)
-    };
 
     // When it was posted, starts and ends, on the server's clock; and its start in each of the
     // page's time zones (`SubscriberTemplateValues.date`, `scheduledAt`).
@@ -492,10 +482,13 @@ pub(super) fn build_event_template_vars(
             "incidentDescription".to_string(),
             json!(payload.description_markdown),
         );
-        email_vars.insert("postmortemNote".to_string(), json!(postmortem_html));
-        email_vars.insert("incidentPostmortem".to_string(), json!(postmortem_html));
-        plain_vars.insert("postmortemNote".to_string(), json!(postmortem_plain));
-        plain_vars.insert("incidentPostmortem".to_string(), json!(postmortem_plain));
+        if let Some(postmortem) = payload.postmortem_in(kind) {
+            let html = render_email_markdown(postmortem);
+            for name in ["postmortemNote", "incidentPostmortem"] {
+                email_vars.insert(name.to_string(), json!(html));
+                plain_vars.insert(name.to_string(), json!(postmortem));
+            }
+        }
 
         let custom_fields = &payload.incident_custom_fields;
         let rows = custom_fields.email_rows(&page.subscriber_timezones);
@@ -922,8 +915,8 @@ pub(super) fn build_subscriber_webhook_payload(
             "customFields".to_string(),
             Value::Object(payload.incident_custom_fields.webhook_fields()),
         );
-        if let Some(ref pm) = payload.postmortem_markdown {
-            data.insert("postmortemNote".to_string(), json!(pm));
+        if let Some(postmortem) = payload.postmortem_in(kind) {
+            data.insert("postmortemNote".to_string(), json!(postmortem));
         }
         if let Some(ref note) = payload.note_markdown {
             data.insert("note".to_string(), json!(note));
