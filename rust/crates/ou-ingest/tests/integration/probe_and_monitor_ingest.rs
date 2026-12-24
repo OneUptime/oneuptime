@@ -3424,6 +3424,62 @@ fn compressed_report(report: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     gz.finish()
 }
 
+/// What a probe or a server's agent sends is unpacked by its route when it is not gzip, and its
+/// values are counted there.
+#[tokio::test]
+async fn a_packed_report_of_too_many_values_is_refused_before_it_is_read() -> TestResult {
+    let (state, probe_jobs, _buffer) = ProbeIngestState::in_memory();
+    edge_probe(&state);
+    let probes = probe_ingest::router(state);
+    let (state, monitor_jobs) = MonitorIngestState::in_memory();
+    state.register_server_monitor(ServerMonitorRecord {
+        monitor_id: "sm-1".to_string(),
+        secret_key: "sm-key".to_string(),
+        watched_processes: WatchedProcesses::default(),
+    });
+    let monitors = monitor_ingest::router(state);
+    let report = |values: usize| -> Result<Vec<u8>, std::io::Error> {
+        let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), Compression::fast());
+        let many = vec!["[]"; values].join(",");
+        packed.write_all(
+            format!(r#"{{"probeId":"p-1","probeKey":"wrong","serverMonitorResponse":{{"processes":[{many}]}}}}"#)
+                .as_bytes(),
+        )?;
+        packed.finish()
+    };
+    for (app, uri, of_few) in [
+        (
+            &probes,
+            "/probe/response/ingest",
+            WRONG_PROBE_ID_OR_KEY_MESSAGE,
+        ),
+        (&monitors, "/server-monitor/response/ingest/sm-key", ""),
+    ] {
+        let send_report = |values: usize| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+            Ok(Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .header("content-encoding", "deflate")
+                .body(Body::from(report(values)?))?)
+        };
+        let (_, _, body) = send(app, send_report(10)?).await?;
+        let answer = String::from_utf8_lossy(&body);
+        assert!(answer.contains(of_few), "{uri}: {answer}");
+
+        let (status, _, body) = send(app, send_report(1_000_000)?).await?;
+        let answer = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}: {answer}");
+        assert!(
+            answer.contains("The request body holds more than 1,000,000 JSON"),
+            "{uri}: {answer}"
+        );
+    }
+    assert!(probe_jobs.snapshot().is_empty());
+    assert_eq!(monitor_jobs.snapshot().len(), 1);
+    Ok(())
+}
+
 #[test]
 fn parse_probe_report_opening_handles_multibyte_utf8_crossing_4096_boundary() {
     let prefix = r#"{"probeId":"probe-utf8","probeKey":"key-utf8","detail":""#;

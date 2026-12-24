@@ -270,29 +270,32 @@ async fn a_webhooks_body_is_read_no_further_than_node_read_it() -> TestResult {
             );
         }
 
-        let mut headers = signed.clone();
-        headers.push(("content-type", "application/json"));
-        let mut builder = Request::builder().method(Method::POST).uri(*uri);
-        for (name, value) in &headers {
-            builder = builder.header(*name, *value);
+        // Whatever the body says it is.
+        for content_type in ["application/json", "text/plain"] {
+            let mut headers = signed.clone();
+            headers.push(("content-type", content_type));
+            let mut builder = Request::builder().method(Method::POST).uri(*uri);
+            for (name, value) in &headers {
+                builder = builder.header(*name, *value);
+            }
+            let most: usize = values.replace(',', "").parse()?;
+            let counted = send(&router, builder.body(Body::from(arrays(most)))?).await?;
+            assert_eq!(
+                counted.status,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "{uri} {content_type}: {}",
+                counted.body
+            );
+            assert!(
+                counted.json()?["error"]
+                    .as_str()
+                    .is_some_and(|error| error.starts_with(&format!(
+                        "The request body holds more than {values} JSON values"
+                    ))),
+                "{uri} {content_type}: {}",
+                counted.body
+            );
         }
-        let most: usize = values.replace(',', "").parse()?;
-        let counted = send(&router, builder.body(Body::from(arrays(most)))?).await?;
-        assert_eq!(
-            counted.status,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "{uri}: {}",
-            counted.body
-        );
-        assert!(
-            counted.json()?["error"]
-                .as_str()
-                .is_some_and(|error| error.starts_with(&format!(
-                    "The request body holds more than {values} JSON values"
-                ))),
-            "{uri}: {}",
-            counted.body
-        );
     }
     Ok(())
 }
