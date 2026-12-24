@@ -6,7 +6,7 @@
 
 use ou_config::js_json::JsValue;
 use ou_runtime::job_places::WaitsOutside;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
@@ -111,9 +111,13 @@ pub(crate) async fn run_integration_step(
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let retry = read_step_retry_settings(args);
     let mut attempt: u32 = 0;
+    let began = Instant::now();
+    let had_ms = ctx.remaining_workflow_ms;
+    let left_ms = || had_ms.saturating_sub(began.elapsed().as_millis() as u64);
 
     let backend = std::sync::Arc::clone(&ctx.integration_backend);
     loop {
+        ctx.remaining_workflow_ms = left_ms();
         let outcome = backend.execute_step(component_id, args, ctx).await?;
 
         if outcome.execute_port != "error" || attempt >= retry.max_retries {
@@ -137,6 +141,7 @@ pub(crate) async fn run_integration_step(
             .initial_delay_ms
             .saturating_mul(factor)
             .min(MAX_STEP_RETRY_DELAY_MS);
+        ctx.remaining_workflow_ms = left_ms();
         if ctx.remaining_workflow_ms <= delay_ms {
             ctx.logs.push(format!(
                 "{component_id} failed, skipping retry {attempt}/{} because remaining workflow execution time ({}ms) is too short.",
@@ -359,6 +364,31 @@ mod tests {
             .logs
             .iter()
             .any(|line| line.contains("skipping retry 1/2")));
+        Ok(())
+    }
+
+    // What was waited for one retry is gone from the run's time before the next.
+    #[tokio::test]
+    async fn the_waits_between_retries_are_taken_off_the_runs_time() -> TestResult {
+        let backend = Arc::new(FlakyBackend {
+            attempts: AtomicU32::new(0),
+            succeed_on: 99,
+            err_msg: "HTTP 503 temporarily unavailable",
+        });
+        let mut harness = StepHarness::new();
+        harness.backend = backend.clone();
+        let args = json!({ "retry-count": 5, "retry-delay-ms": 200 });
+        let args = args.as_object().ok_or("obj")?;
+        let mut ctx = harness.context();
+        ctx.remaining_workflow_ms = 500;
+        let ran = run_integration_step("send-webhook", args, &mut ctx).await?;
+        assert_eq!(ran.execute_port, "error");
+        // The second would be waited for 400 ms.
+        assert_eq!(backend.attempts.load(Ordering::SeqCst), 2);
+        assert!(harness
+            .logs
+            .iter()
+            .any(|line| line.contains("skipping retry 2/5")));
         Ok(())
     }
 }
