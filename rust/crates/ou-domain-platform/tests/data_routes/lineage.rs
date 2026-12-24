@@ -10,10 +10,10 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// The project's tables, its pipeline, an open alert and a dashboard.
-struct Seeded {
+pub(crate) struct Seeded {
     raw: Uuid,
-    orders: Uuid,
-    revenue: Uuid,
+    pub(crate) orders: Uuid,
+    pub(crate) revenue: Uuid,
     report: Uuid,
     load: Uuid,
     sync: Uuid,
@@ -23,7 +23,7 @@ struct Seeded {
 
 /// raw -(load)-> orders -> revenue -> report; a sync loads raw from outside; revenue has an open
 /// alert and a private one; a dashboard reads revenue.
-async fn seed(platform: &Platform) -> TestResult<Seeded> {
+pub(crate) async fn seed(platform: &Platform) -> TestResult<Seeded> {
     let of = Seeded {
         raw: Uuid::new_v4(),
         orders: Uuid::new_v4(),

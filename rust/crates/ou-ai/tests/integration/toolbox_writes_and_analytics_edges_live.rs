@@ -1,15 +1,13 @@
 //! Live PostgreSQL + ClickHouse + mock-backend behavioral tests covering the remaining
 //! `#16196` toolbox modules:
 //! - `record_actions/cases.rs` (`run_security_playbook`)
-//! - `toolbox/data_obs_and_rules.rs` (`get_data_table_freshness`, `get_data_table_lineage`,
-//!   `search_docs`, `read_docs`, `find_dashboard_page`)
+//! - `toolbox/docs_tools.rs` and `toolbox/find_dashboard_page.rs` (`search_docs`, `read_docs`,
+//!   `find_dashboard_page`)
 //! - `toolbox/change_rollback.rs` (`roll_back_change`), `code_changes/actions.rs`
 //!   (`open_code_pull_request`, `commit_code_to_branch`) and `update_workflow`
 //! - `toolbox/backends.rs` (`HttpClickHouseQueryClient`, `enqueue_kubectl_job`,
 //!   `enqueue_resource_command_job`, `test_resource_ai_access`)
-//! - `toolbox/profile_tools.rs`, `toolbox/clickhouse_analytics.rs` & `toolbox/clickhouse_tools.rs`
-//!   (profiles, `security_entity_activity`, `lookup_threat_intel`), and the telemetry's reads
-//!   shared with the MCP server.
+//! - `toolbox/profile_tools.rs` (profiles), and the telemetry's reads shared with the MCP server.
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -48,21 +46,6 @@ fn owner_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
             project_id.to_string(),
             UserTenantAccessPermission {
                 permissions: vec![UserPermission::allow("ProjectOwner")],
-                is_sso_sign_in_awaited: false,
-            },
-        )]),
-        ..InteractionProps::default()
-    }
-}
-
-fn empty_viewer_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
-    InteractionProps {
-        tenant_id: Some(project_id.to_string()),
-        user_id: Some(user_id.to_string()),
-        user_tenant_access_permission: HashMap::from([(
-            project_id.to_string(),
-            UserTenantAccessPermission {
-                permissions: vec![],
                 is_sso_sign_in_awaited: false,
             },
         )]),
@@ -233,7 +216,7 @@ async fn a_security_playbook_runs_on_a_case_only_while_it_is_turned_on() -> Test
 }
 
 #[tokio::test]
-async fn toolbox_data_obs_rules_docs_and_rollback_code_workflow_live_pg_ch() -> TestResult {
+async fn toolbox_rules_docs_and_rollback_code_workflow_live_pg_ch() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
@@ -242,9 +225,6 @@ async fn toolbox_data_obs_rules_docs_and_rollback_code_workflow_live_pg_ch() -> 
     let store_eu = Uuid::new_v4();
     let store_us = Uuid::new_v4();
     let store_pub = Uuid::new_v4();
-    let alert_state_open = Uuid::new_v4();
-    let alert_sev = Uuid::new_v4();
-    let alert_id = Uuid::new_v4();
 
     sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Obs Rollback', 'obs-rollback')"#)
         .bind(project_id).execute(&pool).await?;
@@ -264,40 +244,7 @@ async fn toolbox_data_obs_rules_docs_and_rollback_code_workflow_live_pg_ch() -> 
         .bind(store_eu).bind(store_us).bind(store_pub).bind(project_id)
         .execute(&pool).await?;
 
-    let asset_up = Uuid::new_v4();
-    let asset_mid = Uuid::new_v4();
-    let asset_down = Uuid::new_v4();
-    let asset_learn = Uuid::new_v4();
-    let pipeline_id = Uuid::new_v4();
     let now = Utc::now();
-    let past = now - ChronoDuration::hours(2);
-    sqlx::query(r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "assetKind", "name", "schemaName", "dataStoreName", "dataStoreKind", "isDropped", "droppedAt", "lastChangedAt", "lastCollectedAt", "lateAt", "updateIntervalInSeconds", "rowCount") VALUES
-        ($1, 1, $5, $6, 'wh.raw_events', 'Table', 'raw_events', 'raw', 'eu-db', 'PostgreSQL', TRUE, $7, $7, $7, NULL, 3600, 100),
-        ($2, 1, $5, $6, 'wh.stg_orders', 'Table', 'stg_orders', 'analytics', 'eu-db', 'PostgreSQL', FALSE, NULL, $7, $8, $7, 3600, 500),
-        ($3, 1, $5, $6, 'wh.mart_revenue', 'Table', 'mart_revenue', NULL, 'eu-db', 'PostgreSQL', FALSE, NULL, $8, $8, NULL, 3600, 50),
-        ($4, 1, $5, $6, '', 'Table', 'new_table', NULL, 'eu-db', 'PostgreSQL', FALSE, NULL, NULL, NULL, NULL, NULL, NULL)"#)
-        .bind(asset_up).bind(asset_mid).bind(asset_down).bind(asset_learn)
-        .bind(project_id).bind(store_eu).bind(past).bind(now)
-        .execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "DataPipeline" ("_id", "version", "projectId", "pipelineKey", "jobNamespace", "jobName", "lastRunState", "lastRunEndedAt", "lastErrorMessage", "circuitBreakerStopsOnLateTables") VALUES ($1, 1, $2, 'dbt-orders', 'dbt', 'build_orders', 'Failed', $3, 'timeout', FALSE)"#)
-        .bind(pipeline_id).bind(project_id).bind(now).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "DataAssetLineage" ("_id", "version", "projectId", "upstreamDataAssetId", "downstreamDataAssetId", "dataPipelineId", "edgeKey", "source", "firstSeenAt", "lastSeenAt") VALUES
-        ($1, 1, $3, $4, $5, $7, 'e-1', 'OpenLineage', $8, $8),
-        ($2, 1, $3, $5, $6, $7, 'e-2', 'OpenLineage', $8, $8)"#)
-        .bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(project_id)
-        .bind(asset_up).bind(asset_mid).bind(asset_down).bind(pipeline_id).bind(now)
-        .execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "DataCheck" ("_id", "version", "projectId", "dataAssetId", "name", "checkType", "intervalInMinutes", "isEnabled", "isManagedByFile", "health", "lastRunStatus", "lastRunAt", "lastRunMessage") VALUES ($1, 1, $2, $3, 'Freshness check', 'Freshness', 60, TRUE, FALSE, 'Failing', 'Failed', $4, '2h late')"#)
-        .bind(Uuid::new_v4()).bind(project_id).bind(asset_mid).bind(now).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState", "isArchived") VALUES ($1, 1, $2, 'Triggered', '#ef4444', 1, TRUE, FALSE, FALSE)"#)
-        .bind(alert_state_open).bind(project_id).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'Critical', 'critical', '#ef4444', 1)"#)
-        .bind(alert_sev).bind(project_id).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId", "isOwnerNotifiedOfAlertCreation") VALUES ($1, 1, $2, 'stg_orders is late', $3, $4, FALSE)"#)
-        .bind(alert_id).bind(project_id).bind(alert_state_open).bind(alert_sev).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "DataAlert" ("_id", "version", "projectId", "dataAssetId", "alertId") VALUES ($1, 1, $2, $3, $4)"#)
-        .bind(Uuid::new_v4()).bind(project_id).bind(asset_mid).bind(alert_id).execute(&pool).await?;
-
     let gh_repo = connect(&pool, project_id, CodeRepositoryType::GitHub).await?;
     let git_repo = repository(&pool, project_id, CodeRepositoryType::Git, None, None).await?;
     let wf_id = Uuid::new_v4();
@@ -456,84 +403,6 @@ async fn toolbox_data_obs_rules_docs_and_rollback_code_workflow_live_pg_ch() -> 
         },
     )
     .with_record_writer(pg_service.clone(), owner_props(project_id, user_id));
-
-    // A. Data Observability
-    assert!(
-        !run_tool(&exec, "get_data_table_freshness", json!({}))
-            .await
-            .success
-    );
-    let r = run_tool(
-        &exec,
-        "get_data_table_freshness",
-        json!({ "table": "no_such_table" }),
-    )
-    .await;
-    assert!(r.success && r.text.contains("\"count\":0"));
-    for query in [
-        asset_mid.to_string(),
-        "analytics.stg_orders".to_string(),
-        "wh.stg_orders".to_string(),
-        "raw_events".to_string(),
-        "mart_revenue".to_string(),
-        "new_table".to_string(),
-    ] {
-        let r = run_tool(&exec, "get_data_table_freshness", json!({ "table": query })).await;
-        assert!(
-            r.success,
-            "freshness({query}) failed: {:?}",
-            r.error_message
-        );
-    }
-    let lin = run_tool(
-        &exec,
-        "get_data_table_lineage",
-        json!({ "table": "analytics.stg_orders", "depth": 4 }),
-    )
-    .await;
-    assert!(
-        lin.success && lin.text.contains("raw.raw_events") && lin.text.contains("wh.mart_revenue")
-    );
-
-    let viewer_exec = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        None,
-        ToolCallerContext {
-            project_id,
-            user_id: Some(user_id),
-            ai_run_id: None,
-            allow_mutations: false,
-            shared_report_of: None,
-        },
-    )
-    .with_viewer_resource_access(pg_service.clone(), empty_viewer_props(project_id, user_id));
-    let vr = run_tool(
-        &viewer_exec,
-        "get_data_table_freshness",
-        json!({ "table": "stg_orders" }),
-    )
-    .await;
-    assert!(vr.success && vr.text.contains("\"count\":0"));
-
-    let owner_viewer_exec = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        None,
-        ToolCallerContext {
-            project_id,
-            user_id: Some(user_id),
-            ai_run_id: None,
-            allow_mutations: false,
-            shared_report_of: None,
-        },
-    )
-    .with_viewer_resource_access(pg_service.clone(), owner_props(project_id, user_id));
-    let ovr = run_tool(
-        &owner_viewer_exec,
-        "get_data_table_freshness",
-        json!({ "table": "stg_orders" }),
-    )
-    .await;
-    assert!(ovr.success && ovr.text.contains("stg_orders is late"));
 
     // B. search_docs, read_docs, find_dashboard_page
     let sd_unwired = run_tool(&exec, "search_docs", json!({ "query": "monitor" })).await;
@@ -1157,34 +1026,7 @@ async fn toolbox_clickhouse_profiles_security_events_and_shared_reads_live() -> 
         .bind(svc_id).bind(project_id).execute(&pool).await?;
 
     let scripted: Arc<dyn ClickHouseQueryClient> = Arc::new(ScriptedChClient {
-        handler: Arc::new(|sql: &str| {
-            if sql.contains("FROM SecurityEventItemV1") {
-                return Ok(vec![
-                    json!({
-                        "time": "2026-12-21 12:00:00.000",
-                        "className": "Detection Finding",
-                        "severityId": 5,
-                        "severityName": "Critical",
-                        "ruleName": "SSH Brute Force",
-                        "principalUser": "alice",
-                        "principalHost": "web-01",
-                        "principalIp": "203.0.113.10",
-                        "targetUser": "root",
-                        "observables": ["203.0.113.10", "alice"]
-                    }),
-                    json!({
-                        "time": "2026-12-21T12:05:00Z",
-                        "className": "Authentication",
-                        "severityId": "3",
-                        "severityName": "Medium",
-                        "principalUser": "alice",
-                        "targetHost": "db-01",
-                        "targetIp": "10.0.0.5"
-                    }),
-                ]);
-            }
-            Ok(vec![])
-        }),
+        handler: Arc::new(|_: &str| Ok(vec![])),
     });
 
     let exec = PgClickHouseToolExecutor::new(
@@ -1353,10 +1195,10 @@ async fn toolbox_clickhouse_profiles_security_events_and_shared_reads_live() -> 
     assert!(pf_miss.success && pf_miss.text.contains("\"found\":false"));
 
     // 2. Security events
-    for (class, severity, more) in [
+    for (class, (severity_id, severity), more) in [
         (
             "Detection Finding",
-            "Critical",
+            (5, "Critical"),
             json!({
                 "message": "SSH brute force", "ruleName": "SSH Brute Force", "processName": "sshd",
                 "processCommandLine": "sshd: auth", "principalHost": "web-01"
@@ -1364,13 +1206,14 @@ async fn toolbox_clickhouse_profiles_security_events_and_shared_reads_live() -> 
         ),
         (
             "Authentication",
-            "Medium",
+            (3, "Medium"),
             json!({ "message": "Signed in" }),
         ),
     ] {
         let mut event = json!({
             "eventUid": Uuid::new_v4().to_string(),
             "className": class,
+            "severityId": severity_id,
             "severityName": severity,
             "principalUser": "alice",
             "observables": ["203.0.113.10", "alice"],
@@ -1406,19 +1249,23 @@ async fn toolbox_clickhouse_profiles_security_events_and_shared_reads_live() -> 
     classes.sort_unstable();
     assert_eq!(classes, ["Authentication", "Detection Finding"], "{ses:?}");
     assert!(
-        !run_tool(&exec, "security_entity_activity", json!({}))
+        !run_tool(&real_exec, "security_entity_activity", json!({}))
             .await
             .success
     );
     let sea = run_tool(
-        &exec,
+        &real_exec,
         "security_entity_activity",
         json!({ "values": ["alice", "203.0.113.10", "never_seen"], "hours": 48 }),
     )
     .await;
-    assert!(
-        sea.success && sea.text.contains("Critical") && sea.text.contains("not seen in window")
+    assert_eq!(
+        fields(&sea.text, "value"),
+        ["alice", "203.0.113.10", "never_seen"],
+        "{sea:?}"
     );
+    assert_eq!(fields(&sea.text, "worstSeverity"), ["Critical", "Critical"]);
+    assert_eq!(fields(&sea.text, "note").len(), 1, "{sea:?}");
 
     // 3. Logs, metrics and traces
     for agg in ["Avg", "Max", "Min", "Sum", "Count", "P95", "P99"] {
@@ -1502,20 +1349,6 @@ async fn toolbox_clickhouse_profiles_security_events_and_shared_reads_live() -> 
     assert!(
         unknown.success && unknown.text.contains("was found that you may read."),
         "{unknown:?}"
-    );
-    assert!(
-        run_tool(&exec, "lookup_threat_intel", json!({ "values": [] }))
-            .await
-            .success
-    );
-    assert!(
-        run_tool(
-            &exec,
-            "lookup_threat_intel",
-            json!({ "values": ["203.0.113.10"] })
-        )
-        .await
-        .success
     );
     // Which application, and which host, has to be said: another's are not told for it.
     for tool in ["query_rum_web_vitals", "query_containers"] {

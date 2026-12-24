@@ -4,7 +4,6 @@
 use super::*;
 use crate::shared_tool_reads::{install_shared_tool_reader, SharedRead, SharedToolReader};
 use ou_db_pg::{PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission};
-use std::sync::Mutex;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -15,25 +14,6 @@ const SET_APART_SERVICE: &str = "7a120000-0000-4000-8000-0000000000d2";
 const OPEN_INCIDENT: &str = "7a120000-0000-4000-8000-0000000000e1";
 const INVESTIGATED_INCIDENT: &str = "7a120000-0000-4000-8000-0000000000e2";
 const PRIVATE_INCIDENT: &str = "7a120000-0000-4000-8000-0000000000e3";
-
-/// The telemetry's store: it keeps what it is asked, and answers one log line.
-#[derive(Debug, Default)]
-struct Telemetry {
-    asked: Mutex<Vec<String>>,
-}
-
-#[async_trait]
-impl ClickHouseQueryClient for Telemetry {
-    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
-        self.asked
-            .lock()
-            .map_err(|_| "poisoned".to_string())?
-            .push(sql.to_string());
-        Ok(vec![
-            json!({ "time": "2026-12-18 10:00:00", "body": "pool exhausted" }),
-        ])
-    }
-}
 
 /// Answers a shared read of incidents with those that whoever it is asked as may read, and one of
 /// logs with the services they are left out of. The server's own reader is `ou-mcp`'s, which
@@ -186,13 +166,12 @@ async fn the_tools_of_a_run_tell_only_what_every_reader_of_its_report_may_read()
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let telemetry = Arc::new(Telemetry::default());
     let project = Uuid::parse_str(PROJECT)?;
     let answer = |props: InteractionProps, tool: &'static str, args: Value| {
         let tools = ViewerScopedToolExecutor::new(
             pool.clone(),
             Arc::clone(&service),
-            Some(Arc::clone(&telemetry) as Arc<dyn ClickHouseQueryClient>),
+            None,
             None,
             props,
             project,
@@ -221,23 +200,9 @@ async fn the_tools_of_a_run_tell_only_what_every_reader_of_its_report_may_read()
     let told = answer(InteractionProps::root(), "search_logs", json!({})).await?;
     assert_eq!(told, json!({ "leftOut": null }).to_string());
 
-    // Its security events are left out in the question the store is asked.
-    let alice = json!({ "values": ["alice"] });
-    answer(others, "security_entity_activity", alice.clone()).await?;
-    answer(InteractionProps::root(), "security_entity_activity", alice).await?;
-    let asked = telemetry
-        .asked
-        .lock()
-        .map_err(|_| "poisoned".to_string())?
-        .clone();
+    // So are its profiles, in the question that the store itself is asked.
+    let held = telemetry_scopes(None, &others, &["ProfileItemV3"]).await?;
     let left_out = format!("primaryEntityId NOT IN ('{SET_APART_SERVICE}')");
-    let (for_others, for_itself) = asked.split_at(asked.len() / 2);
-    assert!(!for_others.is_empty());
-    for question in for_others {
-        assert!(question.contains(&left_out), "{question}");
-    }
-    for question in for_itself {
-        assert!(!question.contains(SET_APART_SERVICE), "{question}");
-    }
+    assert_eq!(held["ProfileItemV3"].conditions(), [left_out]);
     Ok(())
 }

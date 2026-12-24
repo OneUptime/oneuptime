@@ -9,6 +9,7 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use http::HeaderMap;
 use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::code_task::RepositoryReaders;
+use ou_ai::shared_tool_reads::PlatformAnswers;
 pub(crate) use ou_ai::tool_serialize::{saying_what_is_hidden, Page};
 use ou_analytics_api::scope::TelemetryReadScope;
 use ou_analytics_api::AnalyticsApiState;
@@ -17,6 +18,7 @@ use ou_sandbox::js::value::string_to_number;
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use super::ai_only::StatusPageAddresses;
 use super::args::{iso, parse_date};
@@ -43,6 +45,8 @@ pub(crate) struct Reader<'a> {
     /// Whom the store is read for, when the server has told them apart already; else the caller's
     /// credential says it.
     pub(crate) asker: Option<&'a InteractionProps>,
+    /// What the platform answers OneUptime AI with; an MCP client has no tool that asks it.
+    pub(crate) platform: Option<&'a dyn PlatformAnswers>,
     /// What repositories' histories are opened with, when this server reads them.
     pub(crate) code_commits: Option<&'a CodeHostCommits>,
     /// What repositories' files are read with, when this server reads them.
@@ -54,6 +58,18 @@ impl Reader<'_> {
     /// The project the tool reads.
     pub(crate) fn project_id(&self) -> &str {
         &self.caller.project_id
+    }
+
+    /// [`Self::project_id`], as the records' queries take it.
+    pub(crate) fn project_uuid(&self) -> Result<Uuid, ToolError> {
+        Uuid::parse_str(self.project_id())
+            .map_err(|_| ToolError::bad_data("The project is not one OneUptime knows."))
+    }
+
+    /// What the platform answers for this server.
+    pub(crate) fn platform(&self) -> Result<&dyn PlatformAnswers, ToolError> {
+        self.platform
+            .ok_or_else(|| ToolError::bad_data("This server cannot read that. Nothing was read."))
     }
 
     /// The telemetry's store: what is read in it is held to the caller by the tool that reads it
