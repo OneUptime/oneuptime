@@ -339,7 +339,7 @@ fn header_text(value: &Value) -> String {
 /// The URL the check reads and the request goes to: as written when it
 /// starts with a scheme (which must be http or https), else as https
 /// (`getUrlToCheck`, then `validateWebhookTarget`'s own checks).
-fn check_url(text: &str) -> Result<Url, String> {
+pub(crate) fn check_url(text: &str) -> Result<Url, String> {
     let checked = match scheme_of(text) {
         Some(scheme)
             if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") =>

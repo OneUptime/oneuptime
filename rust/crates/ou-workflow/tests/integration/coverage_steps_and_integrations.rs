@@ -402,26 +402,50 @@ async fn zabbix_update_problem_covers_all_actions_skip_and_error_paths() -> Test
         assert_eq!(out.execute_port, "updated");
     }
 
-    // 4. Error responses: HTTP 500, invalid JSON, non-object JSON, JSON-RPC error (with & without msg), missing result
-    for (status, body) in [
-        (StatusCode::INTERNAL_SERVER_ERROR, "boom".to_string()),
-        (StatusCode::OK, "not json".to_string()),
-        (StatusCode::OK, "[1,2]".to_string()),
+    // 4. What Zabbix answers in place of a result, in the step's words
+    // (UpdateProblem.ts `call`).
+    let no_api = "The answer did not come from Zabbix's API. Check that the Zabbix URL is the address you open Zabbix at.";
+    for (status, body, said) in [
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "boom".to_string(),
+            "Zabbix answered 500: an error",
+        ),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "Database is down" }).to_string(),
+            "Zabbix answered 500: Database is down",
+        ),
+        (
+            StatusCode::FORBIDDEN,
+            json!({ "error": { "message": "No API access" } }).to_string(),
+            "Zabbix answered 403: No API access",
+        ),
+        (
+            StatusCode::OK,
+            format!("\"{}\"", "x".repeat(1024 * 1024)),
+            "Zabbix's answer was larger than 1\u{a0}MB, so it was not read.",
+        ),
+        (StatusCode::OK, "not json".to_string(), no_api),
+        (StatusCode::OK, "[1,2]".to_string(), no_api),
         (
             StatusCode::OK,
             json!({ "jsonrpc": "2.0", "error": { "message": "Denied", "data": "No perm" }, "id": 1 }).to_string(),
+            "Zabbix said: Denied No perm",
         ),
         (
             StatusCode::OK,
             json!({ "jsonrpc": "2.0", "error": {}, "id": 1 }).to_string(),
+            "Zabbix said: an error with no message",
         ),
         (
             StatusCode::OK,
             json!({ "jsonrpc": "2.0", "id": 1 }).to_string(),
+            no_api,
         ),
     ] {
         state.next_responses.lock().push((status, body));
-        let (out, _) = exec_step(
+        let (out, logs) = exec_step(
             &backend,
             "zabbix-update-problem",
             json!({
@@ -437,6 +461,42 @@ async fn zabbix_update_problem_covers_all_actions_skip_and_error_paths() -> Test
         )
         .await?;
         assert_eq!(out.execute_port, "error");
+        let said = format!("Zabbix did not update problem 42: {said}");
+        assert_eq!(out.return_values["error"], said.as_str());
+        assert_eq!(logs, [said]);
+    }
+
+    // Closing reads the problem first; a server that is not there was not reached.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let nobodys = format!("http://zabbix.test:{port}");
+    let not_there = format!("Could not reach Zabbix: connect ECONNREFUSED 127.0.0.1:{port}");
+    for (url, said) in [
+        (
+            &base_url,
+            "Could not read Zabbix problem 42: Zabbix answered 502: an error",
+        ),
+        (&nobodys, not_there.as_str()),
+    ] {
+        let answer = (StatusCode::BAD_GATEWAY, String::new());
+        *state.next_responses.lock() = vec![answer];
+        let (out, _) = exec_step(
+            &backend,
+            "zabbix-update-problem",
+            json!({
+                "what-to-do": "close",
+                "event-id": "42",
+                "api-token": "tok-7",
+                "zabbix-url": url,
+            }),
+            &models,
+            &project_id,
+            30_000,
+        )
+        .await?;
+        assert_eq!(out.execute_port, "error");
+        assert_eq!(out.return_values["error"], said);
     }
 
     Ok(())
