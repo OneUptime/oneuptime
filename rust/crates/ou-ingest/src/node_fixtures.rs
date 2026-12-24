@@ -2,14 +2,18 @@
 //! that hold this crate to it. A case has a request's body and the OTLP that server's own
 //! translators wrote for it with the clock at [`now`]; the rows both are stored as are compared.
 
-use crate::otlp_bridge::{materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json};
+use crate::otlp_bridge::{
+    materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json,
+    materialize_otlp_traces_to_json,
+};
 use axum::response::Response;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_config::js_json;
 use ou_telemetry::otlp_codec::{
-    decode_logs_json, decode_metrics_json, OtlpLogsRequest, OtlpMetricsRequest,
+    decode_logs_json, decode_metrics_json, decode_traces_json, OtlpLogsRequest, OtlpMetricsRequest,
+    OtlpTracesRequest,
 };
 use serde_json::Value;
 
@@ -101,5 +105,23 @@ pub(crate) fn assert_same_metrics(
     let rows = |request| materialize_otlp_metrics_to_json("project", request, None, service, now());
     let by = ["name", "timeUnixNano", "attributes", "value"];
     assert_same_rows(case, &by, rows(ours), rows(&node));
+    Ok(())
+}
+
+/// [`assert_same_logs`] of traces, whose spans are compared and the exceptions found in them.
+pub(crate) fn assert_same_traces(
+    case: &Value,
+    node: &Value,
+    ours: &OtlpTracesRequest,
+) -> TestResult {
+    let node = match node {
+        Value::Null => OtlpTracesRequest::default(),
+        node => decode_traces_json(node.to_string().as_bytes())?,
+    };
+    let service = named_service(case);
+    let rows = |request| materialize_otlp_traces_to_json("project", request, None, service, now());
+    let ((our_spans, our_exceptions), (spans, exceptions)) = (rows(ours), rows(&node));
+    assert_same_rows(case, &["traceId", "spanId"], our_spans, spans);
+    assert_same_rows(case, &["traceId", "spanId"], our_exceptions, exceptions);
     Ok(())
 }

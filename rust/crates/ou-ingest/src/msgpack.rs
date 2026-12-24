@@ -6,13 +6,15 @@
 //! (`u64`/`i64`) without precision loss for Datadog trace IDs, span IDs, and
 //! nanosecond timestamps.
 
+use serde_json::Value;
 use thiserror::Error;
 
 /// Default maximum nesting depth for MessagePack containers (`MSGPACK_MAX_DEPTH`).
 pub const MSGPACK_MAX_DEPTH: usize = 32;
 
-/// Default maximum element count for a single MessagePack trace payload.
-pub const MSGPACK_DEFAULT_MAX_ELEMENTS: usize = 500_000;
+/// Default maximum element count for a single MessagePack trace payload, Node's
+/// `COMPATIBLE_JSON_MAX_VALUES`.
+pub const MSGPACK_DEFAULT_MAX_ELEMENTS: usize = 1_000_000;
 
 /// Errors returned by the bounded MessagePack decoder.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -104,11 +106,35 @@ impl MsgpackValue {
         }
     }
 
-    /// Looks up a string key in a `Map` variant.
+    /// Looks up a string key in a `Map` variant, the last one of that name.
     pub fn get_str_key(&self, key: &str) -> Option<&MsgpackValue> {
         self.as_map()?
             .iter()
+            .rev()
             .find_map(|(k, v)| (k.as_str() == Some(key)).then_some(v))
+    }
+}
+
+/// The value a tracer that writes JSON sends, as MessagePack has it.
+impl From<Value> for MsgpackValue {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::Null => Self::Nil,
+            Value::Bool(flag) => Self::Bool(flag),
+            Value::Number(number) => match (number.as_u64(), number.as_i64()) {
+                (Some(number), _) => Self::Uint(number),
+                (None, Some(number)) => Self::Int(number),
+                (None, None) => number.as_f64().map_or(Self::Nil, Self::Float),
+            },
+            Value::String(text) => Self::Str(text),
+            Value::Array(items) => Self::Array(items.into_iter().map(Self::from).collect()),
+            Value::Object(fields) => Self::Map(
+                fields
+                    .into_iter()
+                    .map(|(name, value)| (Self::Str(name), Self::from(value)))
+                    .collect(),
+            ),
+        }
     }
 }
 
