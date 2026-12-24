@@ -11,7 +11,9 @@ use super::{
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::hooks::DeclaredAlerts;
-use crate::policy_runs::run_message::runs_of_record;
+use crate::policy_runs::run_message::{
+    refresh_on_call_policy_run_message_now, runs_of_record, RunMessageConfig,
+};
 use async_trait::async_trait;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::PgService;
@@ -187,6 +189,16 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
             self.run_feed.draw_run(run_id);
         }
         Ok(())
+    }
+
+    async fn draw_run(&self, run_id: Uuid) -> Result<(), String> {
+        let config = RunMessageConfig {
+            messaging: Some(Arc::clone(&self.feeds.workspace_messaging)),
+            dashboard_url: self.feeds.dashboard_url.clone(),
+        };
+        refresh_on_call_policy_run_message_now(&self.pool, run_id, &config)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn is_paged_by_episode(&self, project_id: Uuid, alert_id: Uuid) -> Result<bool, String> {

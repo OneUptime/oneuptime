@@ -23,7 +23,8 @@ use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
 use super::log::{self, Action, Entry};
-use super::reads::rules_for;
+use super::owed::Owed;
+use super::reads::{rules_for, Unread, CONNECTIONS, RECORD, RULES, VIDEO_CALLS};
 use super::record::{owner_ids_for, RecordFacts};
 use super::rule::{is_channel_of_rule, ChannelRule};
 use super::RecordChannels;
@@ -186,36 +187,33 @@ async fn load_existing_calls(
 
 impl RecordChannels {
     /// Starts the video calls matching Slack and Microsoft Teams notification rules ask for on an
-    /// incident or alert (`VideoCallRuleExecutor.startCallsForIncident` / `startCallsForAlert`).
-    /// Never fails the caller: every error is logged and announced cleanly.
+    /// incident or alert (`VideoCallRuleExecutor.startCallsForIncident` / `startCallsForAlert`), by
+    /// a job when that cannot be done yet. Never fails the caller: a call that cannot be started is
+    /// announced in the record's feed.
     pub(crate) async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
+        self.do_or_owe(Owed::VideoCalls(record.clone())).await;
+    }
+
+    pub(crate) async fn start_video_calls_now(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Result<(), Unread> {
+        let (Ok(project_id), Ok(record_id)) = (
+            Uuid::try_parse(&record.project_id),
+            Uuid::try_parse(&record.id),
+        ) else {
+            return Ok(());
+        };
         if !matches!(
             record.event_type,
             WorkspaceEventType::Incident | WorkspaceEventType::Alert
         ) {
-            return;
+            return Ok(());
         }
-        if let Err(error) = self.try_start_video_calls_for_record(record).await {
-            tracing::error!(
-                project_id = %record.project_id,
-                record_id = %record.id,
-                event_type = record.event_type.as_str(),
-                %error,
-                "Starting video calls for workspace rules failed"
-            );
-        }
-    }
-
-    async fn try_start_video_calls_for_record(
-        &self,
-        record: &WorkspaceRecord,
-    ) -> Result<(), String> {
-        let project_id = Uuid::try_parse(&record.project_id).map_err(|e| e.to_string())?;
-        let record_id = Uuid::try_parse(&record.id).map_err(|e| e.to_string())?;
 
         let all_rules = rules_for(&self.pool, project_id, record.event_type)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(Unread::of(RULES))?;
 
         // Node evaluates Slack rules first, then Microsoft Teams rules, preserving rule order.
         let mut candidate_rules: Vec<ChannelRule> = Vec::new();
@@ -234,15 +232,13 @@ impl RecordChannels {
             return Ok(());
         }
 
-        let Some(facts) = RecordFacts::read(&self.pool, record)
-            .await
-            .map_err(|e| e.to_string())?
-        else {
+        let facts = RecordFacts::read(&self.pool, record).await;
+        let Some(facts) = facts.map_err(Unread::of(RECORD))? else {
             return Ok(());
         };
         let owners = owner_ids_for(&self.pool, record, &candidate_rules)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(Unread::of(RECORD))?;
         let values = facts.values(record, owners);
 
         let mut requests = Vec::new();
@@ -270,7 +266,7 @@ impl RecordChannels {
                 } else {
                     let channel = self
                         .slack_channel_for_huddle(project_id, rule, &facts)
-                        .await;
+                        .await?;
                     if channel.is_none() {
                         request.error = Some(
                             "The rule neither created a Slack channel for this event nor posts to an existing Slack channel OneUptime can find, so there is no channel to hold the huddle in."
@@ -289,7 +285,7 @@ impl RecordChannels {
 
         let mut existing_calls = load_existing_calls(&self.pool, record.event_type, record_id)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(Unread::of(VIDEO_CALLS))?;
 
         for request in dedupe_requests(requests) {
             self.execute_video_call_request(
@@ -312,32 +308,31 @@ impl RecordChannels {
         project_id: Uuid,
         rule: &ChannelRule,
         facts: &RecordFacts,
-    ) -> Option<HuddleChannel> {
+    ) -> Result<Option<HuddleChannel>, Unread> {
         if let Some(created) = facts.channels().iter().find(|channel| {
             channel.workspace_type == WorkspaceType::Slack
                 && is_channel_of_rule(channel, &rule.id)
                 && !channel.id.is_empty()
         }) {
-            return Some(HuddleChannel {
+            return Ok(Some(HuddleChannel {
                 id: created.id.clone(),
                 name: created.name.clone(),
                 team_id: created.team_id.clone(),
-            });
+            }));
         }
 
         let existing_groups = rule.existing_channels();
         if existing_groups.is_empty() {
-            return None;
+            return Ok(None);
         }
         let auth = self
             .posts
             .project_auth(project_id, WorkspaceType::Slack)
             .await
-            .ok()
-            .flatten()?;
-        if auth.auth_token.trim().is_empty() {
-            return None;
-        }
+            .map_err(Unread::of(CONNECTIONS))?;
+        let Some(auth) = auth.filter(|auth| !auth.auth_token.trim().is_empty()) else {
+            return Ok(None);
+        };
         for group in existing_groups {
             for channel_name in group.names {
                 let trimmed = channel_name.trim();
@@ -355,11 +350,11 @@ impl RecordChannels {
                     .await
                 {
                     Ok(Some(ch)) if is_slack_id(&ch.id) => {
-                        return Some(HuddleChannel {
+                        return Ok(Some(HuddleChannel {
                             id: ch.id,
                             name: ch.name,
                             team_id: ch.team_id.or(group.team_id),
-                        });
+                        }));
                     }
                     Ok(_) => {}
                     Err(error) => {
@@ -373,7 +368,7 @@ impl RecordChannels {
                 }
             }
         }
-        None
+        Ok(None)
     }
 
     async fn execute_video_call_request(

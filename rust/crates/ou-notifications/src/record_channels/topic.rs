@@ -13,13 +13,14 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
 };
 use ou_model_hooks::feed::user_text;
+use ou_runtime::again::until_it_works;
 use parking_lot::Mutex;
 use serde_json::json;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::live::{self, hash_of, Kept, NewKept};
-use super::reads::{Connection, Reads};
+use super::reads::{Connection, Reads, Unread, RECORD};
 use super::record::RecordFacts;
 use super::rule::{is_channel_of_rule, ChannelRule};
 use super::topic_text::{max_length, normalize, topic, TopicFacts};
@@ -253,7 +254,10 @@ impl RecordChannels {
             let Ok(_turn) = this.topics.turns.acquire().await else {
                 return;
             };
-            if let Err(error) = this.refresh_topic(&record).await {
+            let set = until_it_works("setting the topic of a record's channels", || {
+                this.refresh_topic(&record)
+            });
+            if let Err(error) = set.await {
                 tracing::error!(
                     record_id = %record.id,
                     error = %error,
@@ -264,23 +268,19 @@ impl RecordChannels {
     }
 
     /// Makes the topic of a record's channels say what the record is now.
-    pub(crate) async fn refresh_topic(&self, record: &WorkspaceRecord) -> Result<(), sqlx::Error> {
+    pub(crate) async fn refresh_topic(&self, record: &WorkspaceRecord) -> Result<(), Unread> {
         let (Some(key), Ok(project_id)) =
             (live::topic_key(record), Uuid::try_parse(&record.project_id))
         else {
             return Ok(());
         };
-        let Some(reads) = self
-            .read(record)
-            .await
-            .filter(|reads| !reads.facts.channels().is_empty())
-        else {
+        let reads = self.read(record).await?;
+        let Some(reads) = reads.filter(|reads| !reads.facts.channels().is_empty()) else {
             return Ok(());
         };
-        let facts = self.topic_facts(record, &reads.facts).await?;
-        let Some(_lock) = self.lock(&key).await else {
-            return Ok(());
-        };
+        let facts = self.topic_facts(record, &reads.facts).await;
+        let facts = facts.map_err(Unread::of(RECORD))?;
+        let _lock = self.lock_or_again(&key).await?;
         let kept = live::find(&self.pool, project_id, &key, None).await?;
         for channel in reads.facts.channels() {
             let workspace = channel.workspace_type;

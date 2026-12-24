@@ -11,13 +11,15 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{user_text, FEED_NOBODY_NAMED};
+use ou_runtime::again::until_it_works;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::live::{self, MEMBERS_NOT_ADDED_KEY};
 use super::log::{self, Action, Entry};
+use super::owed::Owed;
 use super::people::{connected_accounts, emails, members_among, users_in_teams, Invitees};
-use super::reads::Connection;
+use super::reads::{Connection, Unread, PEOPLE};
 use super::rule::is_channel_of_rule;
 use super::RecordChannels;
 use crate::workspace_bot_posts::{BotPost, PostBlock};
@@ -167,7 +169,11 @@ impl RecordChannels {
         if workspace == WorkspaceType::MicrosoftTeams || channels.is_empty() || people.is_empty() {
             return Vec::new();
         }
-        let invitees = match self.find_invitees(project_id, connection, people).await {
+        let found = until_it_works(
+            "reading the people to invite to a record's channels",
+            || self.find_invitees(project_id, connection, people),
+        );
+        let invitees = match found.await {
             Ok(invitees) => invitees,
             Err(error) => {
                 tracing::error!(
@@ -203,35 +209,43 @@ impl RecordChannels {
     }
 
     /// Invites people who just joined a record to its channels: those of the rules that add people
-    /// for `reason`.
+    /// for `reason`. A job does it when it cannot be done yet.
     pub(crate) async fn invite_joined(
         &self,
         record: &WorkspaceRecord,
         people: &[Uuid],
         reason: WorkspaceInviteReason,
     ) {
+        if people.is_empty() {
+            return;
+        }
+        self.do_or_owe(Owed::Invite {
+            record: record.clone(),
+            people: people.to_vec(),
+            reason,
+        })
+        .await;
+    }
+
+    pub(super) async fn invite_joined_now(
+        &self,
+        record: &WorkspaceRecord,
+        people: &[Uuid],
+        reason: WorkspaceInviteReason,
+    ) -> Result<(), Unread> {
         let Ok(project_id) = Uuid::try_parse(&record.project_id) else {
-            return;
+            return Ok(());
         };
-        let people = match members_among(&self.pool, project_id, people).await {
-            Ok(people) if people.is_empty() => return,
-            Ok(people) => people,
-            Err(error) => {
-                tracing::error!(
-                    record_id = %record.id,
-                    error = %error,
-                    "whether the people who joined a record are the project's could not be read, so they are not invited to its channels"
-                );
-                return;
-            }
+        let reads = self.read(record).await?;
+        let Some(reads) = reads.filter(|reads| !reads.facts.channels().is_empty()) else {
+            return Ok(());
         };
-        let Some(reads) = self
-            .read(record)
+        let people = members_among(&self.pool, project_id, people)
             .await
-            .filter(|reads| !reads.facts.channels().is_empty())
-        else {
-            return;
-        };
+            .map_err(Unread::of(PEOPLE))?;
+        if people.is_empty() {
+            return Ok(());
+        }
         for connection in &reads.connections {
             let channels: Vec<WorkspaceRecordChannel> = reads
                 .facts
@@ -253,34 +267,48 @@ impl RecordChannels {
                     channels,
                     not_found.iter().map(Uuid::to_string).collect(),
                 );
-                self.note_not_added(record, &[members]).await;
-            }
-        }
-    }
-
-    /// Invites the members of teams that now own a record.
-    pub(crate) async fn invite_teams(&self, record: &WorkspaceRecord, team_ids: &[Uuid]) {
-        match users_in_teams(&self.pool, team_ids).await {
-            Ok(people) => {
-                self.invite_joined(record, &people, WorkspaceInviteReason::Owners)
+                self.note_not_added(&reads.connections, record, &[members])
                     .await;
             }
-            Err(error) => tracing::error!(
-                record_id = %record.id,
-                error = %error,
-                "the members of the teams that own a record could not be read, so they are not invited to its channels"
-            ),
         }
+        Ok(())
+    }
+
+    /// Invites the members of teams that now own a record, by a job when it cannot be done yet.
+    pub(crate) async fn invite_teams(&self, record: &WorkspaceRecord, team_ids: &[Uuid]) {
+        if team_ids.is_empty() {
+            return;
+        }
+        self.do_or_owe(Owed::InviteTeams {
+            record: record.clone(),
+            team_ids: team_ids.to_vec(),
+        })
+        .await;
+    }
+
+    pub(super) async fn invite_teams_now(
+        &self,
+        record: &WorkspaceRecord,
+        team_ids: &[Uuid],
+    ) -> Result<(), Unread> {
+        let people = users_in_teams(&self.pool, team_ids)
+            .await
+            .map_err(Unread::of(PEOPLE))?;
+        if people.is_empty() {
+            return Ok(());
+        }
+        self.invite_joined_now(record, &people, WorkspaceInviteReason::Owners)
+            .await
     }
 
     /// Says in channels who could not be added to them, and in a new Microsoft Teams channel who
     /// is on call.
     pub(crate) async fn note_not_added(
         &self,
+        connections: &[Connection],
         record: &WorkspaceRecord,
         members: &[ChannelMembersNotAdded],
     ) {
-        let connections = self.connections(&record.project_id).await;
         for members in members {
             let Some(connection) = connections
                 .iter()

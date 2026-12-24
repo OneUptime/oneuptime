@@ -30,9 +30,9 @@ const NEXT_TURN_SQL: &str = r#"SELECT GREATEST(-2000000000, LEAST(
            (SELECT MIN("priority") FROM "ou_jobs"
             WHERE "queue" = 'RecordCreatedFollowUp' AND "status" = 'running')), 0)))"#;
 
-/// The turn of the next job of `queue`, which is told `payload`: 0 in every other queue, and for a
-/// job that does not say which project it is for.
-pub(super) async fn next_turn(
+/// The turn of the next job of `queue`, which is told `payload`, for its priority: 0 in every other
+/// queue, and for a job that does not say which project it is for.
+pub async fn next_turn(
     conn: &mut PgConnection,
     queue: &str,
     payload: &Value,

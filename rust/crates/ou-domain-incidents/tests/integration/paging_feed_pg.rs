@@ -3218,6 +3218,9 @@ async fn failed_initial_feed_entry_is_recovered_by_worker_ending_and_escalation(
 struct RecordingOnCallMessaging {
     posted: parking_lot::Mutex<Vec<WorkspaceMessage>>,
     refreshed_runs: parking_lot::Mutex<Vec<String>>,
+    /// Whether no message can be drawn now, and the runs left to a job.
+    does_not_answer: parking_lot::Mutex<bool>,
+    runs_left_to_a_job: parking_lot::Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -3285,7 +3288,14 @@ impl WorkspaceMessaging for RecordingOnCallMessaging {
         _reader: &dyn OnCallRunReader,
     ) -> Result<(), String> {
         self.refreshed_runs.lock().push(run_id.to_string());
+        if *self.does_not_answer.lock() {
+            return Err("the database does not answer".to_string());
+        }
         Ok(())
+    }
+
+    async fn draw_on_call_run_later(&self, run_id: &str) {
+        self.runs_left_to_a_job.lock().push(run_id.to_string());
     }
 
     async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
@@ -3436,6 +3446,18 @@ async fn on_call_run_hooks_and_paging_feed_refresh_workspace_run_message_without
         messaging.refreshed_runs.lock().as_slice(),
         std::slice::from_ref(&run_id_str)
     );
+
+    // 5. A message that cannot be drawn is left to a job (#18848).
+    assert!(messaging.runs_left_to_a_job.lock().is_empty());
+    *messaging.does_not_answer.lock() = true;
+    let config = ou_domain_incidents::policy_runs::run_message::RunMessageConfig {
+        messaging: Some(Arc::clone(&messaging) as Arc<dyn WorkspaceMessaging>),
+        ..Default::default()
+    };
+    ou_domain_incidents::policy_runs::RunMessageRefresher::new(pool.clone(), config)
+        .refresh(run_id);
+    on_their_way::finish().await;
+    assert_eq!(*messaging.runs_left_to_a_job.lock(), [run_id_str]);
 
     let feed_rows: Vec<String> = sqlx::query_scalar(
         r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed"

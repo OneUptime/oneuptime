@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord, WorkspaceType,
 };
+use ou_runtime::again::until_it_works;
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
@@ -226,14 +227,16 @@ pub(crate) async fn invited_by(
             Vec::new()
         })
     };
+    // The channel is open already: these are not asked for again.
+    let again = "reading whom a rule adds to a record's new channel";
     let mut invited = ids(rule.invited_users());
-    invited.extend(or_none(
-        "teams",
-        users_in_teams(pool, &ids(rule.invited_teams())).await,
-    ));
+    let teams = ids(rule.invited_teams());
+    let in_teams = until_it_works(again, || users_in_teams(pool, &teams)).await;
+    invited.extend(or_none("teams", in_teams));
     // Microsoft Teams adds nobody to a channel: whoever is on call is mentioned there instead.
     if rule.workspace_type != WorkspaceType::MicrosoftTeams {
-        let on_call = on_call_in(pool, project_id, &rule.invited_schedules()).await;
+        let schedules = rule.invited_schedules();
+        let on_call = until_it_works(again, || on_call_in(pool, project_id, &schedules)).await;
         invited.extend(or_none(
             "people on call",
             on_call.map(|people| people.into_iter().map(|(person, _)| person).collect()),
@@ -245,13 +248,13 @@ pub(crate) async fn invited_by(
         (WorkspaceInviteReason::Owners, "owners"),
     ] {
         if rule.invites(reason) {
-            invited.extend(or_none(what, people_of_record(pool, record, reason).await));
+            let people = until_it_works(again, || people_of_record(pool, record, reason)).await;
+            invited.extend(or_none(what, people));
         }
     }
-    or_none(
-        "members",
-        members_among(pool, project_id, &unique(invited)).await,
-    )
+    let invited = unique(invited);
+    let members = until_it_works(again, || members_among(pool, project_id, &invited)).await;
+    or_none("members", members)
 }
 
 /// Whom a channel invites, as the workspace knows them.

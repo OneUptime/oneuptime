@@ -35,6 +35,7 @@ use crate::cron::WorkerJobHandler;
 use crate::executors::support::ExecutorDeps;
 use crate::queues::{QueueName, DEFAULT_JOB_TIMEOUT_MS};
 use crate::WorkerRuntime;
+use ou_db_pg::workspace_messaging::OWED_POSTS_JOB;
 use ou_db_pg::WORKFLOWS_OF_CHANGE_JOB;
 use std::sync::Arc;
 
@@ -142,6 +143,14 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
         Arc::new(RecordCreatedFollowUpConsumer::new(
             deps.clone(),
             FollowUpHandlerKind::DeclaredAlerts,
+        )),
+    );
+    dict.register_handler(
+        OWED_POSTS_JOB,
+        follow_up_timeout,
+        Arc::new(RecordCreatedFollowUpConsumer::new(
+            deps.clone(),
+            FollowUpHandlerKind::OwedPosts,
         )),
     );
     runtime.also_work(QueueName::RecordCreatedFollowUp);
