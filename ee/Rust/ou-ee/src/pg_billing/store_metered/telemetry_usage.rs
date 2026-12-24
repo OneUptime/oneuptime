@@ -91,50 +91,6 @@ impl PgBillingStore {
         Ok(res.rows_affected())
     }
 
-    /// Stages one daily `"TelemetryUsageBilling"` row with NOT NULL `primaryEntityId` and
-    /// Node's canonical retention-prorated cost formula (`$0.10/GB * max(retention_days, 7) / 15.0`,
-    /// `0.0` when `is_billable` is `false`, `#14484` Findings 1 & 2).
-    #[allow(clippy::too_many_arguments)]
-    pub async fn stage_telemetry_usage_row(
-        &self,
-        project_id: Uuid,
-        primary_entity_id: Uuid,
-        primary_entity_type: Option<&str>,
-        day_utc: &str,
-        product_type: ProductType,
-        retention_days: i32,
-        data_ingested_in_gb: f64,
-        is_billable: bool,
-    ) -> Result<Uuid, sqlx::Error> {
-        let effective_retention = retention_days.max(7);
-        let cost_usd = calculate_telemetry_usage_cost_usd(
-            data_ingested_in_gb,
-            effective_retention,
-            is_billable,
-        );
-        let id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "TelemetryUsageBilling" (
-                   _id, version, "projectId", "primaryEntityId", "primaryEntityType",
-                   day, "productType", "retainTelemetryDataForDays",
-                   "dataIngestedInGB", "totalCostInUSD", "isReportedToBillingProvider"
-               )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, false)"#,
-        )
-        .bind(id)
-        .bind(project_id)
-        .bind(primary_entity_id)
-        .bind(primary_entity_type)
-        .bind(day_utc)
-        .bind(product_type.as_str())
-        .bind(effective_retention)
-        .bind(data_ingested_in_gb)
-        .bind(cost_usd)
-        .execute(&self.pool)
-        .await?;
-        Ok(id)
-    }
-
     /// Stages one product's usage of a project, and charges what is unreported of it
     /// (`TelemetryMeteredPlan.reportQuantityToBillingProvider`). False when the run was made to
     /// stop before it charged it.
@@ -393,18 +349,4 @@ impl PgBillingStore {
         .await
         .map(|_| ())
     }
-}
-
-/// Node's telemetry usage cost formula (`$0.10/GB` for 15-day retention, 7-day minimum,
-/// `$0.0` when `is_billable` is `false`, `#14484` Findings 1 & 2).
-pub fn calculate_telemetry_usage_cost_usd(
-    data_ingested_in_gb: f64,
-    retention_days: i32,
-    is_billable: bool,
-) -> f64 {
-    if !is_billable || !data_ingested_in_gb.is_finite() || data_ingested_in_gb <= 0.0 {
-        return 0.0;
-    }
-    let effective_days = f64::from(retention_days.max(7));
-    data_ingested_in_gb * 0.10 * (effective_days / 15.0)
 }

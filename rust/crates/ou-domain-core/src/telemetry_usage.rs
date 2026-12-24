@@ -33,7 +33,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use ou_base_api::session_token::is_uuid_text;
 use ou_config::js;
-use ou_db_pg::{find_table, HeldPermissions, InteractionProps};
+use ou_db_pg::{find_table, HeldPermissions, InteractionProps, PgService};
 use ou_wire::pagination::LIMIT_MAX;
 use serde_json::{Map, Value};
 use sqlx::Row as _;
@@ -663,7 +663,20 @@ async fn project_usage(
         }
     }
 
-    let names = resource_names(state, pool, project_id, &resources, name_props).await;
+    let service = build_pg_service(
+        pool,
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
+        state.config.billing_enabled,
+    );
+    let named: Vec<(&str, Option<&str>)> = resources
+        .iter()
+        .map(|resource| {
+            let kind = resource.primary_entity_type.as_deref();
+            (resource.primary_entity_id.as_str(), kind)
+        })
+        .collect();
+    let names = resource_names(&service, pool, project_id, &named, name_props).await;
     resources.sort_by(|first, second| {
         second
             .totals
@@ -748,31 +761,29 @@ async fn project_usage(
 }
 
 /// The name of each resource that has one the reader may see, by id
-/// (`TelemetryUsageResourceNames.resolve`). Each kind is read as `props`
+/// (`TelemetryUsageResourceNames.resolve`), of `resources`: each an id and
+/// the kind its usage was counted for. Each kind is read as `props`
 /// reads it: a kind they may not read stays unnamed, and so does one whose
 /// read fails - the usage is still worth showing. The unattributed bucket
 /// (its id the project's) has no row to name it.
-async fn resource_names(
-    state: &CoreDomainState,
+pub async fn resource_names(
+    service: &PgService,
     pool: &sqlx::PgPool,
     project_id: Uuid,
-    resources: &[ResourceUsage],
+    resources: &[(&str, Option<&str>)],
     props: &InteractionProps,
 ) -> HashMap<String, String> {
     let project = project_id.to_string();
     let mut ids_by_type: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-    for resource in resources {
-        let kind = resource
-            .primary_entity_type
-            .as_deref()
-            .unwrap_or("OpenTelemetry");
+    for (id, kind) in resources {
+        let kind = kind.unwrap_or("OpenTelemetry");
         let Some((kind, _, _)) = RESOURCE_NAME_SOURCES
             .iter()
             .find(|(source, _, _)| *source == kind)
         else {
             continue;
         };
-        let id = resource.primary_entity_id.to_ascii_lowercase();
+        let id = id.to_ascii_lowercase();
         if !is_uuid_text(&id) || id == project {
             continue;
         }
@@ -792,12 +803,6 @@ async fn resource_names(
             return names;
         }
     };
-    let service = build_pg_service(
-        pool,
-        &state.config.encryption_secret,
-        state.config.previous_encryption_secret.as_deref(),
-        state.config.billing_enabled,
-    );
     for (kind, ids) in ids_by_type {
         let Some((_, table_name, name_fields)) = RESOURCE_NAME_SOURCES
             .iter()
