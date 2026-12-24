@@ -10,7 +10,7 @@ use crate::monitors::snmp::{
     acknowledge_snmp_inform, ber_read_tlv, decode_snmp_message, peek_snmp_version, trap_value_text,
     SnmpMessage, SnmpVersion, PDU_INFORM_REQUEST, PDU_TRAP_V1, PDU_TRAP_V2,
 };
-use crate::receivers::recent_informs::RecentInforms;
+use crate::receivers::recent_informs::{Inform, RecentInforms};
 use crate::receivers::snmp_v3::{
     engine_id, shown, written, Notification, Outcome, SnmpV3, SnmpV3TrapUser,
 };
@@ -24,7 +24,7 @@ use chrono::{DateTime, Utc};
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -262,7 +262,6 @@ impl SnmpTrapReceiver {
         if is_snmp_v3(datagram) {
             return self.ingest_v3(datagram, peer, now);
         }
-        let sender = normalize_source_ip(peer.ip());
         match read_community_message(datagram) {
             Ok((message, answer)) => {
                 let notification = Notification {
@@ -270,10 +269,11 @@ impl SnmpTrapReceiver {
                     engine_id: None,
                     signed_by: None,
                 };
-                self.take(notification, sender, now);
-                answer
+                let is_taken = self.take(notification, peer.ip(), now);
+                answer.filter(|_| is_taken)
             }
             Err(why) => {
+                let sender = normalize_source_ip(peer.ip());
                 tracing::debug!("SNMP datagram from {sender} ignored: {why}");
                 None
             }
@@ -281,11 +281,12 @@ impl SnmpTrapReceiver {
     }
 
     fn ingest_v3(&self, datagram: &[u8], peer: SocketAddr, now: DateTime<Utc>) -> Option<Vec<u8>> {
-        let admission = self.v3_limiter.take();
-        if admission.dropped_before > 0 {
+        let admission = self.v3_limiter.take_for(peer.ip(), || false);
+        if let Some(before) = admission.dropped_before {
             tracing::warn!(
-                "SNMP trap receiver dropped {} SNMPv3 datagrams in one second, past {MAX_V3_DATAGRAMS_A_SECOND} a second.",
-                admission.dropped_before
+                "SNMP trap receiver dropped {} SNMPv3 datagrams in one second, past {MAX_V3_DATAGRAMS_A_SECOND} a second. {}",
+                before.dropped,
+                before.who_took_most()
             );
         }
         if !admission.allowed {
@@ -298,7 +299,11 @@ impl SnmpTrapReceiver {
             .judge(engine_id, datagram, peer.ip().to_canonical(), now);
         let sender = normalize_source_ip(peer.ip());
         match judged.outcome {
-            Outcome::Taken(notification) => self.take(*notification, sender, now),
+            Outcome::Taken(notification) => {
+                if !self.take(*notification, peer.ip(), now) {
+                    return None;
+                }
+            }
             Outcome::Refused {
                 reason,
                 user_name,
@@ -321,42 +326,45 @@ impl SnmpTrapReceiver {
         judged.answer
     }
 
-    /// Holds a trap for the next forward, unless it is an inform that was sent again or the
-    /// probe's limit a minute is spent.
-    fn take(&self, notification: Notification, sender: String, now: DateTime<Utc>) {
+    /// Holds a trap for the next forward, unless it is an inform that was sent again. False when
+    /// the probe's limit a minute is spent and it is dropped: an inform is then not acknowledged,
+    /// so that the device sends it again.
+    fn take(&self, notification: Notification, sender: IpAddr, now: DateTime<Utc>) -> bool {
         self.heard.lock().last_at = Some(now);
         let request_id = notification.message.request_id;
-        let Some(trap) = trap_of(notification, sender, now) else {
+        let Some(trap) = trap_of(notification, normalize_source_ip(sender), now) else {
             tracing::debug!(
                 "An SNMP message does not say which trap it is, so it is not forwarded"
             );
-            return;
+            return true;
         };
-        if trap.is_inform == Some(true) {
+        let inform = (trap.is_inform == Some(true)).then(|| {
             let sent_as = trap.security_name.as_deref().or(trap.community.as_deref());
             let sender = [
                 &trap.source_ip_address,
                 &trap.snmp_version,
                 sent_as.unwrap_or(""),
             ];
-            let mut heard = self.heard.lock();
-            if !heard
-                .informs
-                .is_new(sender, request_id, &trap.varbinds, now)
-            {
-                return;
-            }
+            Inform::of(sender, request_id, &trap.varbinds)
+        });
+        let is_known = |inform| self.heard.lock().informs.is_known(inform, now);
+        if inform.as_ref().is_some_and(is_known) {
+            return true;
         }
-        let admission = self.limiter.take();
-        if admission.dropped_before > 0 {
+        let admission = self.limiter.take_for(sender, || false);
+        if let Some(before) = admission.dropped_before {
             tracing::warn!(
-                "SNMP trap receiver dropped {} traps in the last minute (rate limit: {}/min)",
-                admission.dropped_before,
-                self.limiter.limit()
+                "SNMP trap receiver dropped {} traps in the last minute (rate limit: {}/min). {}",
+                before.dropped,
+                self.limiter.limit(),
+                before.who_took_most()
             );
         }
         if !admission.allowed {
-            return;
+            return false;
+        }
+        if let Some(inform) = inform {
+            self.heard.lock().informs.remember(&inform, now);
         }
         let (waiting, drops) = {
             let mut waiting = self.waiting.lock();
@@ -369,6 +377,7 @@ impl SnmpTrapReceiver {
         if waiting >= self.flush_batch_size {
             self.batch_is_full.notify_one();
         }
+        true
     }
 
     /// Sends OneUptime the traps that wait, as [`Forwarder::forward`] does: what it cannot take
@@ -521,8 +530,8 @@ mod tests {
         encode_snmp_v1_v2c_message, encode_snmp_v3_message, encode_snmp_v3_priv_pdu_message,
         localize_snmp_v3_key, localize_snmp_v3_priv_key, open_snmp_v3_scoped_pdu,
         parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol, verify_snmp_v3_hmac, SnmpError,
-        SnmpV1TrapPdu, SnmpV3AuthProtocol, SnmpV3Pdu, SnmpV3PrivProtocol, SnmpV3SecurityContext,
-        SnmpValue, SnmpVarbind, PDU_GET_RESPONSE,
+        SnmpV1TrapPdu, SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3Pdu, SnmpV3PrivProtocol,
+        SnmpV3SecurityContext, SnmpValue, SnmpVarbind, PDU_GET_RESPONSE,
     };
     use crate::receivers::snmp_v3::parse_v3_users_from_receiver_response;
     use crate::receivers::{bind_udp, ListenAddresses};
@@ -534,7 +543,7 @@ mod tests {
     use ou_runtime::ShutdownController;
     use serde_json::json;
     use std::collections::HashMap;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::Ipv4Addr;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -846,18 +855,21 @@ mod tests {
         assert!(parse_trap_datagram(&v3_noauth_pkt, "10.0.0.1", &users).is_ok());
         assert!(parse_trap_datagram(&v3_empty_vb, "10.0.0.1", &users).is_err());
 
-        // Rate-limited ingest_datagram & buffer eviction
-        let mut limited = SnmpTrapReceiver::new(probe_client(&base_url)?, 2); // per-source=1
+        // A spent limit, and a queue that is full.
+        let mut limited = SnmpTrapReceiver::new(probe_client(&base_url)?, 1);
         limited.waiting = Arc::new(Mutex::new(Waiting::new(1, bytes_of)));
         let _ = limited.ingest_datagram(&v1_pkt, "10.0.0.1:162".parse()?);
         assert_eq!(limited.buffered_count(), 1);
-        // Same source hits per-source rate limit
-        assert!(limited
-            .ingest_datagram(&v1_pkt, "10.0.0.1:162".parse()?)
-            .is_none());
-        // Different source allowed, and the queue has room for one: the oldest goes
+        let _ = limited.ingest_datagram(&v1_pkt, "10.0.0.1:162".parse()?);
+        assert_eq!(limited.limiter.dropped_total(), 1);
+        // Another device gets through, and the queue has room for one: the oldest goes.
         let _ = limited.ingest_datagram(&v1_pkt, "10.0.0.2:162".parse()?);
-        assert_eq!(limited.buffered_count(), 1);
+        let held = limited.waiting.lock().take(9);
+        let from: Vec<&str> = held
+            .iter()
+            .map(|trap| trap.source_ip_address.as_str())
+            .collect();
+        assert_eq!(from, ["10.0.0.2"]);
         Ok(())
     }
 
@@ -1510,49 +1522,15 @@ mod tests {
             answer.truncate(length);
             Ok(answer)
         };
-        let security = SnmpV3SecurityContext {
-            engine_id: &[],
-            engine_boots: 0,
-            engine_time: 0,
-            user_name: "",
-            context_name: "",
-            auth: None,
-            privacy: None,
-        };
-        let question = encode_snmp_v3_message(1, security, 0xa0, 1, &[])?;
-        let report = asked(&question).await?;
-        let engine = decode_snmp_v3_envelope(&report)?;
+        let answer = asked(&v3_question()?).await?;
+        let engine = decode_snmp_v3_envelope(&answer)?;
         assert_eq!(engine.engine_id.len(), 17);
         assert_eq!(engine.engine_boots, 1);
-
-        let (auth, privacy) = (SnmpV3AuthProtocol::Sha256, SnmpV3PrivProtocol::Aes128);
-        let auth_key = localize_snmp_v3_key("netops-auth", &engine.engine_id, auth);
-        let priv_key = localize_snmp_v3_priv_key("netops-priv", &engine.engine_id, auth, privacy);
-        let inform = encode_snmp_v3_priv_pdu_message(
-            2,
-            SnmpV3SecurityContext {
-                engine_id: &engine.engine_id,
-                engine_boots: engine.engine_boots,
-                engine_time: engine.engine_time,
-                user_name: "netops",
-                context_name: "",
-                auth: Some((auth, &auth_key)),
-                privacy: Some((privacy, &priv_key, [1, 2, 3, 4, 5, 6, 7, 8])),
-            },
-            SnmpV3Pdu {
-                pdu_tag: PDU_INFORM_REQUEST,
-                request_id: 2,
-                error_status_or_non_rep: 0,
-                error_index_or_max_rep: 0,
-                varbinds: &[SnmpVarbind {
-                    oid: SNMP_TRAP_OID_VARBIND.to_string(),
-                    value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
-                }],
-            },
-        )?;
+        let (inform, priv_key) = v3_inform(&engine, 2)?;
         for _ in 0..2 {
             let answer = asked(&inform).await?;
-            let answer = decode_snmp_message_with_priv(&answer, Some((privacy, &priv_key)))?;
+            let opened_with = Some((SnmpV3PrivProtocol::Aes128, &priv_key[..]));
+            let answer = decode_snmp_message_with_priv(&answer, opened_with)?;
             assert_eq!((answer.pdu_tag, answer.request_id), (PDU_GET_RESPONSE, 2));
         }
         for _ in 0..2 {
@@ -1581,6 +1559,84 @@ mod tests {
             (0..120).contains(&(Utc::now() - last).num_seconds()),
             "{last}"
         );
+        Ok(())
+    }
+
+    /// What a device asks before its first inform: the probe's engine ID, boots and time.
+    fn v3_question() -> Result<Vec<u8>, SnmpError> {
+        let security = SnmpV3SecurityContext {
+            engine_id: &[],
+            engine_boots: 0,
+            engine_time: 0,
+            user_name: "",
+            context_name: "",
+            auth: None,
+            privacy: None,
+        };
+        encode_snmp_v3_message(1, security, 0xa0, 1, &[])
+    }
+
+    /// An inform that `user_of_netops` sends the probe that is `engine`, and the key that opens
+    /// the answer.
+    fn v3_inform(
+        engine: &SnmpV3Envelope<'_>,
+        request_id: i64,
+    ) -> Result<(Vec<u8>, Vec<u8>), SnmpError> {
+        let (auth, privacy) = (SnmpV3AuthProtocol::Sha256, SnmpV3PrivProtocol::Aes128);
+        let auth_key = localize_snmp_v3_key("netops-auth", &engine.engine_id, auth);
+        let priv_key = localize_snmp_v3_priv_key("netops-priv", &engine.engine_id, auth, privacy);
+        let inform = encode_snmp_v3_priv_pdu_message(
+            request_id,
+            SnmpV3SecurityContext {
+                engine_id: &engine.engine_id,
+                engine_boots: engine.engine_boots,
+                engine_time: engine.engine_time,
+                user_name: "netops",
+                context_name: "",
+                auth: Some((auth, &auth_key)),
+                privacy: Some((privacy, &priv_key, [1, 2, 3, 4, 5, 6, 7, 8])),
+            },
+            SnmpV3Pdu {
+                pdu_tag: PDU_INFORM_REQUEST,
+                request_id,
+                error_status_or_non_rep: 0,
+                error_index_or_max_rep: 0,
+                varbinds: &[SnmpVarbind {
+                    oid: SNMP_TRAP_OID_VARBIND.to_string(),
+                    value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
+                }],
+            },
+        )?;
+        Ok((inform, priv_key))
+    }
+
+    /// Issue #17779: an inform that the limit dropped was acknowledged all the same, so the device
+    /// believed that OneUptime had it and never sent it again.
+    #[test]
+    fn an_inform_past_the_limit_is_not_acknowledged_so_that_it_comes_again() -> TestResult {
+        let mut receiver = SnmpTrapReceiver::new(probe_client("http://127.0.0.1:9")?, 1);
+        let user = user_of_netops("netops-auth", "proj-1", json!({}));
+        let users = parse_v3_users_from_receiver_response(&json!({ "users": [user] }));
+        receiver.set_v3_users(users);
+        let device: SocketAddr = "192.0.2.1:162".parse()?;
+        let report = receiver.ingest_datagram(&v3_question()?, device);
+        let report = report.ok_or("no report")?;
+        let (v3, _) = v3_inform(&decode_snmp_v3_envelope(&report)?, 2)?;
+        for (number, inform) in [v2c_inform(1)?, v3].iter().enumerate() {
+            let is_acknowledged = |receiver: &SnmpTrapReceiver| {
+                let answer = receiver.ingest_datagram(inform, device);
+                answer.is_some()
+            };
+            receiver.limiter = Arc::new(RateLimiter::per_minute(1));
+            assert!(receiver.ingest_datagram(&v2c_trap(9)?, device).is_none());
+            assert!(!is_acknowledged(&receiver), "{number}");
+            // A minute later there is room for it.
+            receiver.limiter = Arc::new(RateLimiter::per_minute(1));
+            assert!(is_acknowledged(&receiver), "{number}");
+            // The copy of one that was taken is acknowledged whatever the limit.
+            assert!(is_acknowledged(&receiver), "{number}");
+            assert_eq!(receiver.buffered_count(), 2 * number + 2);
+        }
         Ok(())
     }
 
@@ -1737,7 +1793,7 @@ mod tests {
         let router: SocketAddr = "10.0.0.2:162".parse()?;
         receiver.ingest_datagram(&v2c_trap(1)?, switch);
         receiver.ingest_datagram(&v2c_trap(2)?, switch);
-        receiver.ingest_datagram(&v2c_trap(3)?, router);
+        receiver.ingest_datagram(&v2c_trap(3)?, switch);
         assert_eq!(receiver.buffered_count(), 2);
         assert_eq!(receiver.limiter.dropped_total(), 1);
 

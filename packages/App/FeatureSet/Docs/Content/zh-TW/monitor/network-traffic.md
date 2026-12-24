@@ -60,7 +60,7 @@ OneUptime 知道名稱的位址會以名稱顯示，位址顯示在旁邊。請�
 
 在 `probe-1`（自行託管的 OneUptime 以 Docker Compose 執行的探測器）上，請在 `config.env` 中以 `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`、`GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` 和 `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` 設定前四項，然後執行 `npm start`。
 
-每分鐘這 6000 個資料包由所有向探測器匯出的裝置共用。裝置有數百台時，請調高 `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE`，或把裝置分散到多個探測器上：超出限制的資料包會被丟棄，探測器的記錄會顯示丟棄了多少（請參閱[疑難排解](#疑難排解)）。Meraki 環境完全不需要匯出：請參閱[不用 NetFlow 的 Cisco Meraki](#不用-netflow-的-cisco-meraki)。
+每分鐘這 6000 個資料包由所有向探測器匯出的裝置共用。用完之後，傳送量不到其十分之一的裝置，其資料包仍會被接受，所有這類裝置合計最多再接受同樣多的數量。裝置有數百台時，請調高 `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE`，或把裝置分散到多個探測器上：超出限制的資料包會被丟棄，探測器的記錄會顯示丟棄了多少，以及哪個位址傳送得最多（請參閱[疑難排解](#疑難排解)）。Meraki 環境完全不需要匯出：請參閱[不用 NetFlow 的 Cisco Meraki](#不用-netflow-的-cisco-meraki)。
 
 ### Cisco IOS XE（Flexible NetFlow）
 

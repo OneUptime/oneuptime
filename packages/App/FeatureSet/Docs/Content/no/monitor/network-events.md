@@ -258,6 +258,6 @@ Hvis en Hendelser-side fortsatt viser oppsettstrinnene sine:
 
 - **Mottar sonden noe i det hele tatt?** Nettverkets Hendelser-side viser under **Sender syslog eller SNMP-traps, ennå ikke en enhet** alle adresser som har sendt syslog eller SNMP-traps i tidsrommet. Står enheten der, sender den fra en adresse som ikke er vertsnavnet: legg den adressen til enhetens **Andre adresser**.
 - **Brannmurer og Docker.** Tillat port 5140 fra enheten til sonden, og publiser porten hvis sonden kjører i Docker. Mange enheter sender til port 514 med mindre de får beskjed om noe annet.
-- **Sondens logg.** Ved oppstart logger sonden porten den lytter på, eller at den ikke kunne åpne den. Når den forkaster meldinger over `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, logger den hvor mange, én gang i minuttet.
+- **Sondens logg.** Ved oppstart logger sonden porten den lytter på, eller at den ikke kunne åpne den. Når den forkaster meldinger over `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, logger den hvor mange, og hvilken adresse som sendte flest, én gang i minuttet.
 - **En global sonde.** En enhet som polles av en global sonde, kan ikke sende syslog til den fra et privat nettverk. Kjør en egendefinert sonde på enhetens nettverk, og velg den i enhetens innstillinger.
 - **Meldinger kommer, men ingen hendelser.** Siden sier det, og hver melding står på enhetens **Logger**-fane. Sjekk at enheten sender informasjonsmeldinger, ikke bare feil, og at produktet er et av dem under [Hva OneUptime leser](#hva-oneuptime-leser); ellers gir du hendelsene dens navn i en loggpipeline.

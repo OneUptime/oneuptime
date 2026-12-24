@@ -952,7 +952,7 @@ SNMP walk failing 是警报而不是事件，这是有意为之：设备并没�
 
 ## SNMP Trap
 
-轮询会在下一次轮询时发现问题；Trap 能在几秒内发现问题。每个探测器都运行一个 SNMP Trap 接收器，接收 v1、v2c 和 v3 的 Trap 和 Inform，并将它们转发给 OneUptime。它会确认每一个 Inform，这样设备就不会再重发。
+轮询会在下一次轮询时发现问题；Trap 能在几秒内发现问题。每个探测器都运行一个 SNMP Trap 接收器，接收 v1、v2c 和 v3 的 Trap 和 Inform，并将它们转发给 OneUptime。它会确认它接受的每一个 Inform，这样设备就不会再重发。
 
 ```mermaid title="从 Trap 到事件"
 flowchart TB
@@ -977,6 +977,8 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | 接收器监听的 UDP 端口。 | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | 每分钟转发的 Trap 数量，超出部分会被丢弃。 | `300` |
 | `PROBE_SNMP_ENGINE_ID` | 探测器的 SNMPv3 引擎 ID，十六进制（5 到 32 个八位组）。只有在要保留此探测器所替换的接收器的引擎 ID 时才设置。 | 由探测器的 ID 派生 |
+
+这个限制由所有设备共用。用完之后，发送量不到其十分之一的设备，其 Trap 仍会被转发，所有这类设备合计最多再转发同样多的数量，因此一台设备发送过多时，其他设备的 Trap 仍能送达。探测器会丢弃其余的 Trap，并记录丢弃了多少条，以及哪个地址发送得最多。它不会确认被丢弃的 Inform，因此设备会重新发送。
 
 使用主机网络时（[自定义探测器](/docs/probe/custom-probe)页面上的每种部署方式都使用它），探测器在主机自己的地址上接收 Trap。不使用主机网络时，请发布该 UDP 端口，让 Trap 能够到达探测器：
 

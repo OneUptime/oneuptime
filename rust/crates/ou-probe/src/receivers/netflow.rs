@@ -466,12 +466,13 @@ impl NetFlowReceiver {
             return 0;
         }
 
-        let admission = self.limiter.take();
-        if admission.dropped_before > 0 {
+        let admission = self.limiter.take_for(peer.ip(), || false);
+        if let Some(before) = admission.dropped_before {
             tracing::warn!(
-                "Flow collector dropped {} datagram(s) in the last minute (limit {} a minute): the Traffic pages are missing that traffic. Raise PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE if this probe has the room.",
-                admission.dropped_before,
-                self.limiter.limit()
+                "Flow collector dropped {} datagram(s) in the last minute (limit {} a minute): the Traffic pages are missing that traffic. {} Raise PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE if this probe has the room.",
+                before.dropped,
+                self.limiter.limit(),
+                before.who_took_most()
             );
         }
         if !admission.allowed {
@@ -1560,10 +1561,12 @@ mod tests {
         // Past the limit, on another port, a template is still learned...
         assert_eq!(other_port.ingest_datagram(&template_only, switch), 0);
         assert_eq!(receiver.limiter.dropped_total(), 0);
-        // ...so the data after it is read, and only then dropped.
+        // ...so the data after it is read. The switch had nothing of this minute, so it is taken
+        // once (#17779), and dropped after that.
+        assert_eq!(other_port.ingest_datagram(&data_only, switch), 1);
         assert_eq!(other_port.ingest_datagram(&data_only, switch), 0);
         assert_eq!(receiver.limiter.dropped_total(), 1);
-        assert_eq!(receiver.buffered_count(), 1);
+        assert_eq!(receiver.buffered_count(), 2);
         Ok(())
     }
 
