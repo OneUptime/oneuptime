@@ -54,6 +54,13 @@ export const MONITOR_RECOMMENDATION_COVERAGE_PATH: string =
  */
 export const MAX_COVERAGE_QUESTIONS: number = 500;
 
+/*
+ * The most bytes of questions one request asks. The server takes 1 MiB in a
+ * request (DEFAULT_REQUEST_BODY_BYTES), and the ids of some clouds are so
+ * long that MAX_COVERAGE_QUESTIONS of their questions are more.
+ */
+export const MAX_COVERAGE_REQUEST_BYTES: number = 900 * 1024;
+
 // The most fingerprints one question holds: its own, and the equivalents.
 export const MAX_COVERAGE_FINGERPRINTS_PER_QUESTION: number = 10;
 
@@ -75,6 +82,39 @@ export interface MonitorRecommendationCoverageQuestion {
    * made from it may have and still be it.
    */
   fingerprints: Array<string>;
+}
+
+/*
+ * The questions in the requests that ask them, in their order: each with at
+ * most MAX_COVERAGE_QUESTIONS and MAX_COVERAGE_REQUEST_BYTES. A question
+ * larger than that is asked alone, for the server to say what is wrong.
+ */
+export function splitCoverageQuestions(
+  questions: ReadonlyArray<MonitorRecommendationCoverageQuestion>,
+): Array<Array<MonitorRecommendationCoverageQuestion>> {
+  const encoder: TextEncoder = new TextEncoder();
+  const batches: Array<Array<MonitorRecommendationCoverageQuestion>> = [];
+  let batch: Array<MonitorRecommendationCoverageQuestion> = [];
+  let batchBytes: number = 0;
+
+  for (const question of questions) {
+    // With the comma after it.
+    const bytes: number = encoder.encode(JSON.stringify(question)).length + 1;
+    const isFull: boolean =
+      batch.length >= MAX_COVERAGE_QUESTIONS ||
+      batchBytes + bytes > MAX_COVERAGE_REQUEST_BYTES;
+
+    if (batch.length > 0 && isFull) {
+      batches.push(batch);
+      batch = [];
+      batchBytes = 0;
+    }
+
+    batch.push(question);
+    batchBytes += bytes;
+  }
+
+  return batch.length > 0 ? [...batches, batch] : batches;
 }
 
 // What the server answers: the monitor that covers each covered question.

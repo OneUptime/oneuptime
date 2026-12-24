@@ -5,12 +5,14 @@ import {
   MAX_COVERAGE_FINGERPRINTS_PER_QUESTION,
   MAX_COVERAGE_KEY_LENGTH,
   MAX_COVERAGE_QUESTIONS,
+  MAX_COVERAGE_REQUEST_BYTES,
   MonitorRecommendationCoverageMatcher,
   MonitorRecommendationCoverageQuestion,
   getCoverageQuestions,
   getCoverageSearchText,
   parseSerializedFingerprint,
   readCoverageQuestions,
+  splitCoverageQuestions,
 } from "../../../../Types/Monitor/Recommendation/MonitorRecommendationCoverageQuestions";
 import MonitorRecommendationUtil, {
   MonitorRecommendationFingerprint,
@@ -621,5 +623,72 @@ describe("a request, read", () => {
     });
     expect(parseSerializedFingerprint("[1,2,3]")).toBeNull();
     expect(parseSerializedFingerprint("{")).toBeNull();
+  });
+});
+
+describe("splitCoverageQuestions", () => {
+  function question(
+    index: number,
+    fingerprint: string,
+  ): MonitorRecommendationCoverageQuestion {
+    return {
+      key: `q-${index}`,
+      monitorType: MonitorType.Metrics,
+      fingerprints: [fingerprint],
+    };
+  }
+
+  function questions(
+    count: number,
+    fingerprint: string,
+  ): Array<MonitorRecommendationCoverageQuestion> {
+    return Array.from({ length: count }, (_: unknown, index: number) => {
+      return question(index, fingerprint);
+    });
+  }
+
+  function bytesOf(
+    batch: Array<MonitorRecommendationCoverageQuestion>,
+  ): number {
+    return Buffer.byteLength(JSON.stringify({ questions: batch }), "utf8");
+  }
+
+  test("short questions are split by their number alone", () => {
+    expect(
+      splitCoverageQuestions(questions(1200, "{}")).map(
+        (batch: Array<MonitorRecommendationCoverageQuestion>): number => {
+          return batch.length;
+        },
+      ),
+    ).toEqual([MAX_COVERAGE_QUESTIONS, MAX_COVERAGE_QUESTIONS, 200]);
+    expect(splitCoverageQuestions([])).toEqual([]);
+  });
+
+  test("long questions are split before a request is larger than the server takes, none lost and none moved", () => {
+    // A name is counted as it is sent: three bytes for each of these letters.
+    const asked: Array<MonitorRecommendationCoverageQuestion> = questions(
+      1000,
+      "가".repeat(1500),
+    );
+    const batches: Array<Array<MonitorRecommendationCoverageQuestion>> =
+      splitCoverageQuestions(asked);
+
+    expect(batches.length).toBeGreaterThan(2);
+    expect(batches.flat()).toEqual(asked);
+
+    for (const batch of batches) {
+      expect(bytesOf(batch)).toBeLessThanOrEqual(1024 * 1024);
+    }
+  });
+
+  test("a question larger than a request is asked alone", () => {
+    const large: MonitorRecommendationCoverageQuestion = question(
+      1,
+      "x".repeat(MAX_COVERAGE_REQUEST_BYTES + 1),
+    );
+
+    expect(
+      splitCoverageQuestions([question(0, "{}"), large, question(2, "{}")]),
+    ).toEqual([[question(0, "{}")], [large], [question(2, "{}")]]);
   });
 });
