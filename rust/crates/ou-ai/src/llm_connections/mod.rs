@@ -393,6 +393,7 @@ pub fn validate_settings(
     secrets: Map<String, Value>,
     require_required_secrets: bool,
 ) -> Result<Settings, String> {
+    let config = with_defaults(provider, config);
     validate_fields(
         provider.title(),
         provider.config_fields(),
@@ -414,6 +415,25 @@ pub fn validate_settings(
     };
     validate_connector_settings(&settings)?;
     Ok(settings)
+}
+
+/// The settings with what the form starts with where they say nothing (`withDefaults`).
+fn with_defaults(provider: TestedProvider, mut config: Map<String, Value>) -> Map<String, Value> {
+    let defaults = [("cloud", "public"), ("regions", "us-east-1")];
+    for (key, default) in defaults {
+        let is_setting = provider
+            .config_fields()
+            .iter()
+            .any(|field| field.key == key);
+        let says_nothing = match config.get(key) {
+            None | Some(Value::Null) => true,
+            Some(value) => value.as_str().is_some_and(|text| text.trim().is_empty()),
+        };
+        if is_setting && says_nothing {
+            config.insert(key.to_string(), Value::String(default.to_string()));
+        }
+    }
+    config
 }
 
 /// The connector's own rules (`validateSettings` of the connector): an admin key of its kind,

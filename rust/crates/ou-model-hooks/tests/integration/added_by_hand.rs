@@ -1,9 +1,46 @@
 //! A database added by hand has an address its calls are matched by, in a project with
-//! Kubernetes clusters too, or it is not added (#17457).
+//! Kubernetes clusters too, or it is not added (#17457). A queue added by hand is the one its
+//! messages are counted on, and a pool is only switched to a way it can be read (#17002).
 
 use crate::support::{refusal, TestResult, World};
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
+
+#[tokio::test]
+async fn a_queue_added_by_hand_is_the_one_its_messages_are_counted_on() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let queue = |system: &str, destination: &str| json!({"messagingSystem": system, "destinationName": destination});
+    let url = "https://sqs.us-east-1.amazonaws.com/123456789012/orders";
+    let id = world
+        .create("MessageQueue", queue("AmazonSQS", url), &owner)
+        .await?;
+    let row = world.row("MessageQueue", id).await?;
+    for (column, value) in [
+        ("messagingSystem", "aws_sqs"),
+        ("destinationName", "orders"),
+        ("queueIdentifier", "aws_sqs||orders"),
+        ("discoverySource", "manual"),
+        ("name", "orders"),
+    ] {
+        assert_eq!(row[column], value, "{column}");
+    }
+
+    let again = || queue("aws_sqs", " Orders ");
+    let refused = world.create("MessageQueue", again(), &owner).await;
+    let already = "The Amazon SQS queue \"Orders\" already exists";
+    assert_eq!(refusal(refused), format!("{already}: \"orders\"."));
+    // Who may not read the queue is not told its name.
+    let bo = world.add_member("bo").await?;
+    let bo = world.as_person(bo, "CreateMessageQueue");
+    let refused = world.create("MessageQueue", again(), &bo).await;
+    assert_eq!(refusal(refused), format!("{already}."));
+    let refused = world
+        .create("MessageQueue", queue("kafka", "  "), &owner)
+        .await;
+    assert!(refusal(refused).starts_with("Destination is required: "));
+    Ok(())
+}
 
 #[tokio::test]
 async fn a_database_inside_a_cluster_is_added_with_the_clusters_name() -> TestResult {
@@ -68,5 +105,61 @@ async fn a_database_whose_address_is_taken_meanwhile_is_not_kept() -> TestResult
             .fetch_all(&world.pool)
             .await?;
     assert_eq!(kept, [discovered]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pool_is_only_read_through_a_connection_that_reads_it() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let identifier = "0b1f2c3d-1111-4222-8333-444455556666";
+    let pool = json!({"name": "Rack 1", "slug": "rack-1", "poolIdentifier": identifier});
+    let pool = world.insert("XcpNgPool", pool).await?;
+    let connect = async |name: &str, more: Value| {
+        let mut row = json!({"name": name, "address": "https://xo.example.com"});
+        for (column, value) in more.as_object().into_iter().flatten() {
+            row[column] = value.clone();
+        }
+        world.insert("XcpNgConnection", row).await
+    };
+    let reports = |pool: &str| json!({"connectionType": "XenOrchestra", "collectionSummary": {"pools": [{"poolId": pool}]}});
+    let another = "99999999-1111-4222-8333-444455556666";
+    let master = json!({"connectionType": "Xapi", "xapiPoolId": another});
+    let master = connect("Another pool's master", master).await?;
+    let elsewhere = connect("Another Orchestra", reports(another)).await?;
+    let its_own = connect("Its Orchestra", reports(&identifier.to_uppercase())).await?;
+
+    let switch = async |written: Value| {
+        let written = world.update("XcpNgPool", &[pool], written, &owner).await;
+        written.map_or_else(|error| refusal::<u64>(Err(error)), |rows| rows.to_string())
+    };
+    let nameless = "A pool a probe reads names the XCP-ng connection it is read through: pick one, or connect its Xen Orchestra first.";
+    for (written, answer) in [
+        (
+            json!({"collectionMethod": ""}),
+            "Collection method must be one of Agent, Probe.",
+        ),
+        (json!({"collectionMethod": "Probe"}), nameless),
+        (
+            json!({"collectionMethod": "Probe", "xcpNgConnectionId": master}),
+            "This XAPI connection reads another pool. Pick the connection of this pool's master, or connect it.",
+        ),
+        (
+            json!({"collectionMethod": "Probe", "xcpNgConnectionId": elsewhere}),
+            "This Xen Orchestra does not report this pool. Pick the connection of the Xen Orchestra that manages it.",
+        ),
+        (
+            json!({"collectionMethod": "Probe", "xcpNgConnection": {"_id": its_own}}),
+            "1",
+        ),
+        (json!({"xcpNgConnectionId": null}), nameless),
+        (json!({"name": "Rack 2"}), "1"),
+        (
+            json!({"collectionMethod": "Agent", "xcpNgConnectionId": null}),
+            "1",
+        ),
+    ] {
+        assert_eq!(switch(written.clone()).await, answer, "{written}");
+    }
     Ok(())
 }

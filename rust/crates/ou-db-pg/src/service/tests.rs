@@ -3672,6 +3672,30 @@ async fn required_fields_validation_returns_400_naming_missing_column(
     let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
     check_required_fields(monitor, &mut monitor_row, &InteractionProps::root())?;
     assert!(!monitor_row.contains_key("disableActiveMonitoring"));
+
+    // What the database lets be empty, and lists of records, are asked for of callers only.
+    let caller = InteractionProps::for_user(U1, Some(P1));
+    let said = |refusal: Result<(), DbError>| refusal.err().map(|error| error.to_string());
+    let person = find_pg_table("OnCallDutyPolicyEscalationRuleUser").ok_or("rule user")?;
+    let mut row = row_of(json!({
+        "projectId": P1,
+        "onCallDutyPolicyId": U1,
+        "onCallDutyPolicyEscalationRuleId": U1,
+    }));
+    check_required_fields(person, &mut row, &InteractionProps::root())?;
+    assert_eq!(
+        said(check_required_fields(person, &mut row, &caller)).as_deref(),
+        Some("userId is required. Fill in User ID, then try again.")
+    );
+    let link_rule = find_pg_table("NetworkDeviceLinkRule").ok_or("link rule")?;
+    let mut lists = row_of(json!({ "childDeviceLabels": [], "parentDeviceLabels": null }));
+    check_required_lists(link_rule, &lists, &InteractionProps::root())?;
+    assert_eq!(
+        said(check_required_lists(link_rule, &lists, &caller)).as_deref(),
+        Some("parentDeviceLabels is required. Fill in Parent Device Labels, then try again.")
+    );
+    lists.insert("parentDeviceLabels".to_string(), json!([]));
+    check_required_lists(link_rule, &lists, &caller)?;
     Ok(())
 }
 

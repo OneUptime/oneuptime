@@ -403,7 +403,11 @@ async fn a_look_up_is_refused_in_nodes_order() -> TestResult {
     let of_others = server
         .twilio_account(server.other_project()?, "ACothers")
         .await?;
-    let row = json!({ "projectId": server.project, "name": "Empty" });
+    let row = json!({
+        "projectId": server.project,
+        "name": "No account",
+        "twilioPrimaryPhoneNumber": "+14155550199",
+    });
     let without_credentials = server.create("ProjectCallSMSConfig", row).await?;
     let row = json!({
         "projectId": server.project,
@@ -1151,7 +1155,11 @@ async fn a_policy_whose_number_cannot_be_released_is_not_deleted() -> TestResult
     let Some(server) = Server::new().await? else {
         return Ok(());
     };
-    let row = json!({ "projectId": server.project, "name": "Empty" });
+    let row = json!({
+        "projectId": server.project,
+        "name": "No account",
+        "twilioPrimaryPhoneNumber": "+14155550199",
+    });
     let without_credentials = server.create("ProjectCallSMSConfig", row).await?;
     let policy = server.policy("Support").await?;
     let row = json!({

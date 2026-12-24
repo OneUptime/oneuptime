@@ -38,7 +38,7 @@ const INTERVAL_PROBLEM: &str = "reportRecurringInterval is not a recurring inter
 
 /// Refusal when visitors are let subscribe to a status page by SMS while the project sends none
 /// (`STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE`).
-const STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE: &str = "Visitors can't subscribe by SMS while SMS is off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
+const STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE: &str = "Visitors can't subscribe by SMS while SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
 
 /// The report columns of the pages one update wrote, for pages that need different ones.
 pub(super) struct ReportColumnsOfPages(Vec<(Uuid, PgRow)>);

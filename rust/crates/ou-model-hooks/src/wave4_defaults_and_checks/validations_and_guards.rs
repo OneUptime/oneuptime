@@ -178,6 +178,19 @@ fn is_totp_secret_type(val: Option<&Value>) -> bool {
     })
 }
 
+const TYPE_CHANGE_NEEDS_VALUE_MESSAGE: &str = "A secret's type changes only together with a new value, because the value it holds means something else in the other type. Enter the new value along with the type.";
+
+/// Holds a written type to the two a secret has (`readSecretType`).
+fn check_secret_type(written: Option<&Value>) -> Result<(), DbError> {
+    let is_known = |written: &Value| matches!(written.as_str(), Some("Text" | "TOTP"));
+    if written.is_none_or(is_known) {
+        return Ok(());
+    }
+    Err(DbError::BadData(
+        "Secret type must be one of: Text, TOTP.".to_string(),
+    ))
+}
+
 #[derive(Debug, Default)]
 pub(super) struct MonitorSecretTotpHooks;
 
@@ -188,7 +201,9 @@ impl ModelHooks for MonitorSecretTotpHooks {
         _ctx: HookContext<'_>,
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if is_totp_secret_type(create_by.data.get("secretType")) {
+        let secret_type = create_by.data.get("secretType");
+        check_secret_type(secret_type.filter(|written| !written.is_null()))?;
+        if is_totp_secret_type(secret_type) {
             validate_totp_secret_value(create_by.data.get("secretValue"))?;
         }
         Ok(OnCreate::new(create_by))
@@ -205,7 +220,13 @@ impl ModelHooks for MonitorSecretTotpHooks {
             return Ok(OnUpdate::new(update_by));
         }
         if let Some(ref st) = explicit_type {
-            if is_totp_secret_type(Some(st)) && explicit_val.is_some() {
+            check_secret_type(Some(st))?;
+            if extract_str(explicit_val.as_ref()).is_none() {
+                return Err(DbError::BadData(
+                    TYPE_CHANGE_NEEDS_VALUE_MESSAGE.to_string(),
+                ));
+            }
+            if is_totp_secret_type(Some(st)) {
                 validate_totp_secret_value(explicit_val.as_ref())?;
             }
             return Ok(OnUpdate::new(update_by));
@@ -376,46 +397,6 @@ impl ModelHooks for UserNotificationSettingHooks {
                 check_event_has_a_priority(setting.get("eventType"))?;
             }
         }
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
-pub(super) struct ReminderIntervalValidationHooks;
-
-fn validate_reminder_interval(data: &PgRow) -> Result<(), DbError> {
-    if let Some(val) = data.get("reminderIntervalInMinutes") {
-        let mins = val
-            .as_i64()
-            .or_else(|| val.as_f64().map(|f| f as i64))
-            .unwrap_or(0);
-        if !(MIN_REMINDER_INTERVAL_MINUTES..=MAX_REMINDER_INTERVAL_MINUTES).contains(&mins) {
-            return Err(DbError::BadData(
-                "Reminder interval must be between 1 minute and 1 year (525600 minutes)."
-                    .to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for ReminderIntervalValidationHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_reminder_interval(&create_by.data)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        validate_reminder_interval(&update_by.data)?;
         Ok(OnUpdate::new(update_by))
     }
 }
