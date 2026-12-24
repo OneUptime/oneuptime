@@ -457,6 +457,126 @@ fn build_group_uptime_buckets(
     (groups_json, merged_downtime_map)
 }
 
+/// How long a monitor, or the monitors of a group together, were recorded in a range, and how much
+/// of that they were down.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UptimeTotals {
+    /// The seconds something was recorded: not the time before a monitor's first check, nor the time
+    /// its monitoring was off.
+    pub covered_seconds: f64,
+    /// The seconds of those in one of the page's downtime statuses.
+    pub downtime_seconds: f64,
+}
+
+impl UptimeTotals {
+    /// `UptimeUtil.calculateUptimePercentOfCoveredSeconds`: the uptime in percent, rounded down to
+    /// `precision`; none when nothing was recorded.
+    pub fn percent(&self, precision: &str) -> Option<f64> {
+        (self.covered_seconds > 0.0).then(|| {
+            let up = (self.covered_seconds - self.downtime_seconds) / self.covered_seconds * 100.0;
+            round_down_to_precision(up.clamp(0.0, 100.0), precision)
+        })
+    }
+}
+
+/// The seconds of `span` after `until`, which moves on to its end.
+fn seconds_past(span: &TimelineSpan, until: &mut DateTime<Utc>) -> f64 {
+    let from = span.starts_at.max(*until);
+    *until = span.ends_at.max(*until);
+    seconds_between(from, span.ends_at)
+}
+
+/// The seconds from `from` to `to`, none when `to` is no later.
+fn seconds_between(from: DateTime<Utc>, to: DateTime<Utc>) -> f64 {
+    (to - from).as_seconds_f64().max(0.0)
+}
+
+/// `UptimeUtil.roundToPrecision`: a percentage rounded down to the decimals an `UptimePrecision`
+/// names, so 99.96% is never shown as 100%. One that is none is one decimal, as pages show it.
+pub fn round_down_to_precision(percent: f64, precision: &str) -> f64 {
+    let factor = match precision {
+        "99% (No Decimal)" => 1.0,
+        "99.99% (Two Decimal)" => 100.0,
+        "99.999% (Three Decimal)" => 1000.0,
+        _ => 10.0,
+    };
+    (percent * factor).floor() / factor
+}
+
+/// The uptime of monitors and of monitor groups over a range.
+#[derive(Debug, Clone, Default)]
+pub struct RangeUptime {
+    /// Of each monitor asked for (`UptimeDailyAggregateUtil.getTotals` of its days).
+    pub monitors: HashMap<Uuid, UptimeTotals>,
+    /// Of each group asked for (`getMergedDowntimeSeconds`): down while one of its monitors is.
+    pub monitor_groups: HashMap<Uuid, UptimeTotals>,
+}
+
+/// Measures `monitor_ids`, and each group of `monitor_groups` as one, from `start` to `end`, or to
+/// `now` when `end` lies ahead: time that has not come is neither up nor down.
+pub async fn measure_range(
+    pool: &PgPool,
+    monitor_ids: &[Uuid],
+    monitor_groups: &[(Uuid, Vec<Uuid>)],
+    downtime_status_ids: &HashSet<Uuid>,
+    (start, end): (DateTime<Utc>, DateTime<Utc>),
+    now: DateTime<Utc>,
+) -> StoreResult<RangeUptime> {
+    let end = end.min(now);
+    let asked: HashSet<Uuid> = monitor_ids
+        .iter()
+        .chain(monitor_groups.iter().flat_map(|(_, members)| members))
+        .copied()
+        .collect();
+    if asked.is_empty() || end <= start {
+        return Ok(RangeUptime::default());
+    }
+    let asked: Vec<Uuid> = asked.into_iter().collect();
+    let spans_by_monitor = fetch_monitor_timeline_spans(pool, &asked, start, end).await?;
+    let spans_of = |monitor_id: &Uuid| {
+        spans_by_monitor
+            .get(monitor_id)
+            .into_iter()
+            .flatten()
+            .filter(|span| !span.is_monitoring_off)
+    };
+    let monitors = monitor_ids
+        .iter()
+        .map(|monitor_id| {
+            let mut totals = UptimeTotals::default();
+            for span in spans_of(monitor_id) {
+                let seconds = seconds_between(span.starts_at, span.ends_at);
+                totals.covered_seconds += seconds;
+                if downtime_status_ids.contains(&span.status_id) {
+                    totals.downtime_seconds += seconds;
+                }
+            }
+            (*monitor_id, totals)
+        })
+        .collect();
+    let monitor_groups = monitor_groups
+        .iter()
+        .map(|(group_id, members)| {
+            let members: HashSet<&Uuid> = members.iter().collect();
+            let mut spans: Vec<&TimelineSpan> = members.into_iter().flat_map(spans_of).collect();
+            spans.sort_by_key(|span| (span.starts_at, span.ends_at));
+            let (mut covered_until, mut down_until) = (start, start);
+            let mut totals = UptimeTotals::default();
+            for span in spans {
+                totals.covered_seconds += seconds_past(span, &mut covered_until);
+                if downtime_status_ids.contains(&span.status_id) {
+                    totals.downtime_seconds += seconds_past(span, &mut down_until);
+                }
+            }
+            (*group_id, totals)
+        })
+        .collect();
+    Ok(RangeUptime {
+        monitors,
+        monitor_groups,
+    })
+}
+
 /// Parameters for computing status-page daily uptime aggregates from PostgreSQL timelines.
 #[derive(Debug, Clone, Copy)]
 pub struct UptimeHistoryQuery<'a> {
@@ -649,6 +769,31 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    /// 320 seconds down in ten days are 99.96296 %: never rounded up to 100 %, and as many decimals
+    /// as the precision a page is saved with names (#17035).
+    #[test]
+    fn uptime_is_rounded_down_to_the_precision_a_page_is_saved_with() {
+        let ten_days = UptimeTotals {
+            covered_seconds: 864_000.0,
+            downtime_seconds: 320.0,
+        };
+        for (precision, percent) in [
+            ("99% (No Decimal)", 99.0),
+            ("99.9% (One Decimal)", 99.9),
+            ("99.99% (Two Decimal)", 99.96),
+            ("99.999% (Three Decimal)", 99.962),
+            ("", 99.9),
+        ] {
+            assert_eq!(ten_days.percent(precision), Some(percent), "{precision}");
+        }
+        assert_eq!(UptimeTotals::default().percent(""), None);
+        let more_down_than_covered = UptimeTotals {
+            covered_seconds: 10.0,
+            downtime_seconds: 12.0,
+        };
+        assert_eq!(more_down_than_covered.percent(""), Some(0.0));
     }
 
     #[test]

@@ -107,6 +107,7 @@ mod status_page_listing_monitors;
 mod status_page_master_page;
 mod status_page_subscriber_sms_pg;
 mod status_page_test_report;
+mod status_page_uptime_pg;
 mod status_pages_maintenance_forms;
 mod subscriber_language_and_templates;
 mod teams_app_package;

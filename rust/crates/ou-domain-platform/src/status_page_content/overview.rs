@@ -22,16 +22,29 @@ pub(crate) struct OverviewQuery {
     pub timezone: Option<String>,
 }
 
-struct OverviewResourceStatusSummary {
-    downtime_status_ids: HashSet<Uuid>,
+/// What a page's resources are drawn from: its settings, groups and resources, the project's
+/// monitor statuses, and what each resource shows now.
+pub(super) struct PageResources {
+    pub(super) page: NodeRow,
+    pub(super) monitor_statuses: Vec<NodeRow>,
+    pub(super) resource_groups: Vec<NodeRow>,
+    pub(super) resources: Vec<NodeRow>,
+    /// Each monitor group a resource names, with its members.
+    pub(super) monitor_groups: Vec<(Uuid, Vec<NodeRow>)>,
+    pub(super) statuses: OverviewResourceStatusSummary,
+}
+
+pub(super) struct OverviewResourceStatusSummary {
+    pub(super) downtime_status_ids: HashSet<Uuid>,
     ranked_status_ids: Vec<Uuid>,
-    monitor_group_current_statuses: Map<String, Value>,
-    not_monitored_resource_ids: Vec<String>,
+    /// The status of each monitor group something checks.
+    pub(super) monitor_group_statuses: HashMap<Uuid, Uuid>,
+    pub(super) not_monitored_resource_ids: Vec<String>,
     not_monitored_yet_resource_ids: Vec<String>,
     overall_status_json: Value,
 }
 
-fn compute_overview_resource_statuses(
+pub(super) fn compute_overview_resource_statuses(
     page: &NodeRow,
     monitor_statuses: &[NodeRow],
     resource_groups: &[NodeRow],
@@ -81,8 +94,7 @@ fn compute_overview_resource_statuses(
         .map(|(i, sid)| (*sid, i))
         .collect();
 
-    let mut monitor_group_current_statuses = Map::new();
-    let mut group_current_status_uuid: HashMap<Uuid, Uuid> = HashMap::new();
+    let mut monitor_group_statuses: HashMap<Uuid, Uuid> = HashMap::new();
     for (gid, members) in groups {
         let live_members: Vec<&NodeRow> = members
             .iter()
@@ -99,9 +111,7 @@ fn compute_overview_resource_statuses(
             .filter_map(|m| related(m, "monitor").and_then(|mon| id(mon, "currentMonitorStatusId")))
             .max_by_key(|sid| status_rank.get(sid).copied().unwrap_or(0));
         if let Some(status_id) = worst {
-            monitor_group_current_statuses
-                .insert(gid.to_string(), object_id(&status_id.to_string()));
-            group_current_status_uuid.insert(*gid, status_id);
+            monitor_group_statuses.insert(*gid, status_id);
         }
     }
 
@@ -152,7 +162,7 @@ fn compute_overview_resource_statuses(
         resources,
         monitor_statuses,
         &status_by_id,
-        &group_current_status_uuid,
+        &monitor_group_statuses,
         &not_monitored_set,
     )
     .map(|s| row_json(&MONITOR_STATUS_SELECT, s))
@@ -169,11 +179,70 @@ fn compute_overview_resource_statuses(
     OverviewResourceStatusSummary {
         downtime_status_ids,
         ranked_status_ids,
-        monitor_group_current_statuses,
+        monitor_group_statuses,
         not_monitored_resource_ids,
         not_monitored_yet_resource_ids,
         overall_status_json,
     }
+}
+
+/// Reads what a page's resources are drawn from (`getStatusPageResourcesAndTimelines`).
+pub(super) async fn load_page_resources(
+    state: &PlatformDomainState,
+    page_id: Uuid,
+) -> Result<PageResources, PlatformError> {
+    let page = page_row(state, page_id, &PAGE_OVERVIEW_SETTINGS).await?;
+    let project_id = id(&page, "projectId").unwrap_or_default();
+    let monitor_statuses = state
+        .store
+        .read_content(&ContentRead::of(
+            &MONITOR_STATUS_SELECT,
+            vec![Filter::Is("projectId", project_id)],
+            PRIORITY_ASC,
+        ))
+        .await?;
+    let resource_groups = state
+        .store
+        .read_content(&ContentRead::of(
+            &OVERVIEW_RESOURCE_GROUP,
+            vec![Filter::Is("statusPageId", page_id)],
+            ORDER_ASC,
+        ))
+        .await?;
+    let mut resources = without_archived_monitors(
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &OVERVIEW_RESOURCE,
+                vec![Filter::Is("statusPageId", page_id)],
+                ORDER_ASC,
+            ))
+            .await?,
+    );
+    let monitor_groups = group_members(state, &monitor_group_ids(&resources)).await?;
+    let statuses = compute_overview_resource_statuses(
+        &page,
+        &monitor_statuses,
+        &resource_groups,
+        &mut resources,
+        &monitor_groups,
+        &members_by_group(&monitor_groups),
+    );
+    Ok(PageResources {
+        page,
+        monitor_statuses,
+        resource_groups,
+        resources,
+        monitor_groups,
+        statuses,
+    })
+}
+
+pub(super) fn members_by_group(groups: &[(Uuid, Vec<NodeRow>)]) -> HashMap<Uuid, &[NodeRow]> {
+    groups
+        .iter()
+        .map(|(group_id, members)| (*group_id, members.as_slice()))
+        .collect()
 }
 
 struct OverviewUptimeData {
@@ -778,7 +847,17 @@ pub(crate) async fn shown_overview(
     page_id: Uuid,
     requested_timezone: Option<&str>,
 ) -> Result<Value, PlatformError> {
-    let page = page_row(state, page_id, &PAGE_OVERVIEW_SETTINGS).await?;
+    // 1. Monitor statuses, resource groups, and status page resources.
+    let PageResources {
+        page,
+        monitor_statuses,
+        resource_groups,
+        resources,
+        monitor_groups: groups,
+        statuses: status_summary,
+    } = load_page_resources(state, page_id).await?;
+    let page_monitors = monitors_on_page(&resources, &groups);
+    let group_members_map = members_by_group(&groups);
     let project_id = id(&page, "projectId").unwrap_or_default();
     let only_show_scoped = flag(&page, "onlyShowScopedIncidents");
     let mode = incident_list_mode(&page);
@@ -797,53 +876,6 @@ pub(crate) async fn shown_overview(
     let uptime_end =
         chrono::DateTime::from_timestamp((now.timestamp() / 10) * 10, 0).unwrap_or(now);
     let start_date = uptime_end - Duration::days(uptime_days);
-
-    // 1. Monitor statuses, resource groups, and status page resources.
-    let monitor_statuses = state
-        .store
-        .read_content(&ContentRead::of(
-            &MONITOR_STATUS_SELECT,
-            vec![Filter::Is("projectId", project_id)],
-            PRIORITY_ASC,
-        ))
-        .await?;
-
-    let resource_groups = state
-        .store
-        .read_content(&ContentRead::of(
-            &OVERVIEW_RESOURCE_GROUP,
-            vec![Filter::Is("statusPageId", page_id)],
-            ORDER_ASC,
-        ))
-        .await?;
-
-    let mut resources = without_archived_monitors(
-        state
-            .store
-            .read_content(&ContentRead::of(
-                &OVERVIEW_RESOURCE,
-                vec![Filter::Is("statusPageId", page_id)],
-                ORDER_ASC,
-            ))
-            .await?,
-    );
-
-    let group_ids = monitor_group_ids(&resources);
-    let groups = group_members(state, &group_ids).await?;
-    let page_monitors = monitors_on_page(&resources, &groups);
-    let group_members_map: HashMap<Uuid, &[NodeRow]> = groups
-        .iter()
-        .map(|(gid, rows)| (*gid, rows.as_slice()))
-        .collect();
-
-    let status_summary = compute_overview_resource_statuses(
-        &page,
-        &monitor_statuses,
-        &resource_groups,
-        &mut resources,
-        &groups,
-        &group_members_map,
-    );
 
     let overview_ctx = OverviewPageContext {
         page: &page,
@@ -925,7 +957,7 @@ pub(crate) async fn shown_overview(
         "statusPage": status_page_json_val,
         "scheduledMaintenanceStateTimelines": rows_json(&MAINTENANCE_STATE_TIMELINE, &maint_and_ann.maint_timelines),
         "scheduledMaintenanceStates": rows_json(&MAINTENANCE_STATE_SELECT, &maint_and_ann.maint_states),
-        "monitorGroupCurrentStatuses": Value::Object(status_summary.monitor_group_current_statuses),
+        "monitorGroupCurrentStatuses": monitor_group_statuses_json(&groups, &status_summary),
         "notMonitoredResourceIds": status_summary.not_monitored_resource_ids,
         "notMonitoredYetResourceIds": status_summary.not_monitored_yet_resource_ids,
         "monitorsInGroup": monitors_in_group_json(&groups),
@@ -934,6 +966,20 @@ pub(crate) async fn shown_overview(
         "incidentListMode": mode,
         "timelineScheduledMaintenanceEvents": rows_json(maint_and_ann.maint_selection, &timeline.timeline_maintenance),
     }))
+}
+
+/// The status of each monitor group something checks, by the group's id.
+fn monitor_group_statuses_json(
+    groups: &[(Uuid, Vec<NodeRow>)],
+    statuses: &OverviewResourceStatusSummary,
+) -> Value {
+    let mut written = Map::new();
+    for (group_id, _) in groups {
+        if let Some(status) = statuses.monitor_group_statuses.get(group_id) {
+            written.insert(group_id.to_string(), object_id(&status.to_string()));
+        }
+    }
+    Value::Object(written)
 }
 
 /// Extracts an optional `timezone` parameter from query string or POST JSON body.
