@@ -573,6 +573,18 @@ impl WorkerRuntime {
         }
         match self
             .queue_backend
+            .queue_lists_left(binding.raw_queue)
+            .await
+        {
+            Ok(0) => {}
+            Ok(lists) => tracing::warn!(
+                "Queue {}: nothing was working {lists} of its lists any more. Each has a job again.",
+                binding.raw_queue
+            ),
+            Err(err) => say_queue_error(binding.parent_queue, &err),
+        }
+        match self
+            .queue_backend
             .trim_raw_finished(binding.raw_queue, &policy.retention)
             .await
         {

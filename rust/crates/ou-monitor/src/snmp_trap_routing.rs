@@ -3,7 +3,9 @@
 //! unmatched trap handling (`#14428` Finding 4, matching Node's `SnmpTrapDeviceSelection.ts`,
 //! `SnmpTrapContextRouting.ts`, `SnmpTrapInterfaceName.ts`, and `SnmpTrapUnmatchedHome.ts`).
 
+use crate::criteria::stored_id;
 use crate::criteria_types::normalize_snmp_oid;
+use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -12,6 +14,7 @@ use ou_network_events::mark_network_event;
 use ou_network_events::snmp_trap::snmp_trap_event_attributes;
 use ou_network_events::text::{is_js_whitespace, js_prefix, js_trim};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -19,10 +22,15 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most names looked up at a time for one caller (`HOSTNAME_RESOLVE_CONCURRENCY`).
+const DNS_LOOKUPS_AT_ONCE: usize = 8;
+/// How long the names of a probe's devices are looked up to find the one a trap came from.
+const DNS_BUDGET_PER_SENDER: Duration = Duration::from_secs(5);
 const DEFAULT_TRAP_LOG_RETENTION_DAYS: i64 = 15;
 
 /// Candidate `NetworkDevice` loaded for trap/flow/syslog attribution.
@@ -100,13 +108,25 @@ impl DeviceTiers {
     }
 }
 
-/// Summary of processing one SNMP trap event.
+/// The step of a monitor that watches a device, by which a trap of the device is judged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrapEvaluation {
+    pub monitor_id: Uuid,
+    pub monitor_step_id: Option<String>,
+    pub project_id: Uuid,
+    pub network_device_id: Uuid,
+    pub network_device_name: String,
+}
+
+/// What [`file_snmp_trap`] made of a trap.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SnmpTrapProcessResult {
+pub struct FiledSnmpTrap {
     pub matched_device_ids: Vec<Uuid>,
-    pub monitors_evaluated: usize,
     pub unmatched_project_id: Option<Uuid>,
     pub log_rows_written: usize,
+    /// What the trap is still to be judged by.
+    pub evaluations: Vec<TrapEvaluation>,
 }
 
 /// Canonicalizes an IP address (IPv4, IPv6, IPv4-mapped IPv6 `::ffff:a.b.c.d`, bracketed
@@ -186,6 +206,37 @@ async fn resolve_hostname_ips_cached(hostname: &str) -> Vec<String> {
     }
     cache.insert(key, (Instant::now(), resolved.clone()));
     resolved
+}
+
+/// The addresses that DNS names resolve to, by name in lower case, from the cache a trap's
+/// device is found with (`NetworkDeviceHydrationUtil.resolveHostnames`). A name not answered
+/// within `budget` is left out. What was asked by then still reaches the cache, for the next
+/// caller.
+pub async fn resolve_hostnames<'a>(
+    hostnames: impl Iterator<Item = &'a str>,
+    budget: Duration,
+) -> HashMap<String, Vec<String>> {
+    let names: HashSet<String> = hostnames.map(canonicalize_ip_or_host).collect();
+    let mut names = names.into_iter();
+    let mut lookups = JoinSet::new();
+    let mut resolved = HashMap::new();
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        for name in names.by_ref().take(DNS_LOOKUPS_AT_ONCE - lookups.len()) {
+            lookups.spawn(async move {
+                let addresses = resolve_hostname_ips_cached(&name).await;
+                (name, addresses)
+            });
+        }
+        match tokio::time::timeout_at(deadline, lookups.join_next()).await {
+            Ok(Some(answer)) => resolved.extend(answer.ok()),
+            Ok(None) => return resolved,
+            Err(_) => {
+                lookups.detach_all();
+                return resolved;
+            }
+        }
+    }
 }
 
 /// Performs 3-tier lookup of non-deleted, non-archived `NetworkDevice`s assigned to `probe_id`
@@ -269,11 +320,17 @@ async fn classify_device_tiers(devices: Vec<TrapCandidateDevice>, target_ip: &st
         }
     }
 
-    for dev in dns_candidates {
-        let ips = resolve_hostname_ips_cached(&dev.hostname).await;
-        if ips.iter().any(|ip| ip == target_ip) {
-            tiers.by_dns.push(dev);
-        }
+    // As in Node, a name is only looked up when no device has the address itself.
+    if tiers.is_empty() {
+        let names = dns_candidates.iter().map(|dev| dev.hostname.as_str());
+        let addresses = resolve_hostnames(names, DNS_BUDGET_PER_SENDER).await;
+        tiers.by_dns = dns_candidates
+            .into_iter()
+            .filter(|dev| {
+                let addresses = addresses.get(&canonicalize_ip_or_host(&dev.hostname));
+                addresses.is_some_and(|ips| ips.iter().any(|ip| ip == target_ip))
+            })
+            .collect();
     }
     tiers
 }
@@ -534,36 +591,36 @@ pub async fn enrich_trap_interface_name(pool: &PgPool, device_id: Uuid, trap: &m
 /// Resolves the project that should receive an unmatched trap log (`SnmpTrapUnmatchedHome.ts`):
 /// project probe -> `probe.projectId`; global probe -> single `signedBy.projectIds` if that
 /// project uses the probe.
-pub async fn find_unmatched_trap_home(pool: &PgPool, probe_id: Uuid, trap: &Value) -> Option<Uuid> {
+pub async fn find_unmatched_trap_home(
+    pool: &PgPool,
+    probe_id: Uuid,
+    trap: &Value,
+) -> Result<Option<Uuid>, sqlx::Error> {
     let probe_project: Option<Option<Uuid>> = sqlx::query_scalar(
         r#"SELECT "projectId" FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
     )
     .bind(probe_id)
     .fetch_optional(pool)
-    .await
-    .ok()?;
+    .await?;
     if let Some(pid) = probe_project.flatten() {
-        return Some(pid);
+        return Ok(Some(pid));
     }
 
     // Global probe: check if authenticated trap has a single signed project using this probe.
     let signed_projects = parse_signed_by_uuids(trap, "projectIds");
-    if signed_projects.len() == 1 {
-        let candidate = *signed_projects.iter().next()?;
-        let has_device: Option<i32> = sqlx::query_scalar(
-            r#"SELECT 1 FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
-        )
-        .bind(candidate)
-        .bind(probe_id)
-        .fetch_optional(pool)
-        .await
-        .ok()?;
-        if has_device.is_some() {
-            return Some(candidate);
-        }
-    }
-    None
+    let mut signed_projects = signed_projects.into_iter();
+    let (Some(candidate), None) = (signed_projects.next(), signed_projects.next()) else {
+        return Ok(None);
+    };
+    let has_device: Option<i32> = sqlx::query_scalar(
+        r#"SELECT 1 FROM "NetworkDevice"
+           WHERE "projectId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(candidate)
+    .bind(probe_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(has_device.map(|_| candidate))
 }
 
 /// The standard traps' names, for the log's body and `snmpTrap.name` (`WELL_KNOWN_TRAPS`).
@@ -813,111 +870,141 @@ pub fn build_snmp_trap_log_row(
     })
 }
 
-/// Full SNMP trap processing pipeline (`ProbeSnmpTrapConsumer` target):
-/// 3-tier device lookup -> v3/context/signedBy selection -> interface name enrichment ->
-/// `LogItemV3` trap history (matched or unmatched home) -> `PgMonitorEvaluator` evaluation
-/// (with `is_event` protection preserving open poll incidents & monitor status).
-pub async fn process_snmp_trap(
+/// Writes a trap into the history of the network it came from, and finds what it is to be judged
+/// by: the steps of the monitors that watch the devices that sent it, chosen from `senders`, the
+/// devices that have its address. Everything is read before the history is written, so a trap that
+/// fails here can be filed again and is in the history once.
+pub async fn file_snmp_trap(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
-    evaluator: &PgMonitorEvaluator,
     probe_id: Uuid,
-    trap: Value,
-) -> Result<SnmpTrapProcessResult, EvaluationError> {
+    senders: &DeviceTiers,
+    trap: &Value,
+) -> Result<FiledSnmpTrap, sqlx::Error> {
     let now = Utc::now();
-    let source_ip = trap
-        .get("sourceIpAddress")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let tiers = lookup_device_tiers_by_probe_and_source(pool, probe_id, source_ip).await?;
-    let matched = select_trap_devices(&tiers, &trap);
-    let cleaned_trap = strip_trap_signers(&trap);
-
-    let mut result = SnmpTrapProcessResult::default();
+    let mut filed = FiledSnmpTrap::default();
     let mut log_rows: Vec<Value> = Vec::new();
-
+    let matched = select_trap_devices(senders, trap);
     if matched.is_empty() {
-        let unmatched_home = find_unmatched_trap_home(pool, probe_id, &trap).await;
-        result.unmatched_project_id = unmatched_home;
+        let unmatched_home = find_unmatched_trap_home(pool, probe_id, trap).await?;
+        filed.unmatched_project_id = unmatched_home;
+        let text = |key: &str| trap.get(key).and_then(Value::as_str).unwrap_or_default();
         tracing::info!(
             probe_id = %probe_id,
-            source_ip = source_ip,
-            trap_oid = trap
-                .get("trapOid")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(""),
+            source_ip = text("sourceIpAddress"),
+            trap_oid = text("trapOid"),
             unmatched_project_id = ?unmatched_home,
             "SNMP trap did not match any active NetworkDevice"
         );
-        if let Some(pid) = unmatched_home {
+        if let Some(project_id) = unmatched_home {
+            let trap = strip_trap_signers(trap);
             log_rows.push(build_snmp_trap_log_row(
-                pid,
-                probe_id,
-                None,
-                &cleaned_trap,
-                now,
+                project_id, probe_id, None, &trap, now,
             ));
         }
-    } else {
-        for dev in &matched {
-            result.matched_device_ids.push(dev.id);
-            let mut enriched = cleaned_trap.clone();
-            enrich_trap_interface_name(pool, dev.id, &mut enriched).await;
-            log_rows.push(build_snmp_trap_log_row(
-                dev.project_id,
-                probe_id,
-                Some(dev),
-                &enriched,
-                now,
-            ));
-
-            // Find watching Network Device monitors for this device.
-            let monitor_ids =
-                find_monitors_for_network_device(pool, dev.project_id, dev.id).await?;
-            for monitor_id in monitor_ids {
-                let payload = json!({
-                    "monitorId": monitor_id.to_string(),
-                    "projectId": dev.project_id.to_string(),
-                    "probeId": probe_id.to_string(),
-                    "networkDeviceId": dev.id.to_string(),
-                    "snmpTrapResponse": enriched,
-                    "monitoredAt": now.to_rfc3339(),
-                });
-                match evaluator.evaluate_network_device(&payload, now).await {
-                    Ok(_) => result.monitors_evaluated += 1,
-                    Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
-                    Err(err) => {
-                        tracing::warn!(
-                            monitor_id = %monitor_id,
-                            device_id = %dev.id,
-                            error = %err,
-                            "SNMP trap evaluation failed for monitor"
-                        );
-                    }
-                }
-            }
-        }
+    }
+    for device in &matched {
+        filed.matched_device_ids.push(device.id);
+        filed
+            .evaluations
+            .extend(find_trap_evaluations(pool, device).await?);
+        let trap = trap_of_device(pool, device.id, trap).await;
+        log_rows.push(build_snmp_trap_log_row(
+            device.project_id,
+            probe_id,
+            Some(device),
+            &trap,
+            now,
+        ));
     }
 
-    if !log_rows.is_empty() {
-        if let Some(ch) = clickhouse {
-            let ndjson = log_rows
-                .iter()
-                .map(Value::to_string)
-                .collect::<Vec<_>>()
-                .join("\n");
-            if let Err(err) = ch
-                .insert_json_each_row_bytes("LogItemV3", ndjson.as_bytes())
-                .await
-            {
-                tracing::warn!(error = %err, "failed to write SNMP trap LogItemV3 rows");
-            } else {
-                result.log_rows_written = log_rows.len();
-            }
+    if let Some(clickhouse) = clickhouse.filter(|_| !log_rows.is_empty()) {
+        let ndjson = log_rows
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        match clickhouse
+            .insert_json_each_row_bytes("LogItemV3", ndjson.as_bytes())
+            .await
+        {
+            Ok(_) => filed.log_rows_written = log_rows.len(),
+            Err(err) => tracing::warn!(error = %err, "failed to write SNMP trap LogItemV3 rows"),
         }
     }
+    Ok(filed)
+}
 
-    Ok(result)
+/// A trap as it is kept and judged for one of the devices that sent it: with the name of the
+/// interface it tells of, and without the records that hold the login it was signed with.
+pub async fn trap_of_device(pool: &PgPool, device_id: Uuid, trap: &Value) -> Value {
+    let mut trap = strip_trap_signers(trap);
+    enrich_trap_interface_name(pool, device_id, &mut trap).await;
+    trap
+}
+
+/// Judges a trap, as [`trap_of_device`] gives it, by the step of a monitor. A monitor that is
+/// paused, or was deleted since the trap was filed, has nothing to judge. An open incident of the
+/// device's polls and the monitor's status stay as they are (`is_event`).
+pub async fn judge_snmp_trap(
+    evaluator: &PgMonitorEvaluator,
+    probe_id: Uuid,
+    trap: &Value,
+    received_at: DateTime<Utc>,
+    evaluation: &TrapEvaluation,
+) -> Result<(), EvaluationError> {
+    let now = Utc::now();
+    let mut check = json!({
+        "monitorId": evaluation.monitor_id.to_string(),
+        "monitorStepId": evaluation.monitor_step_id,
+        "projectId": evaluation.project_id.to_string(),
+        "probeId": probe_id.to_string(),
+        "networkDeviceId": evaluation.network_device_id.to_string(),
+        "snmpTrapResponse": trap,
+        "monitoredAt": now.to_rfc3339(),
+    });
+    let received_at = json!(received_at.to_rfc3339());
+    OnCallPageTiming::stamp_monitor_data_received_at(&mut check, Some(&received_at), now);
+    match evaluator.evaluate_network_device(&check, now).await {
+        Ok(_) | Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The steps that name a device, of the `Network Device` monitors that watch it.
+async fn find_trap_evaluations(
+    pool: &PgPool,
+    device: &TrapCandidateDevice,
+) -> Result<Vec<TrapEvaluation>, sqlx::Error> {
+    let monitor_ids = find_monitors_for_network_device(pool, device.project_id, device.id).await?;
+    if monitor_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let monitors: Vec<(Uuid, Option<Value>)> =
+        sqlx::query_as(r#"SELECT "_id", "monitorSteps" FROM "Monitor" WHERE "_id" = ANY($1)"#)
+            .bind(&monitor_ids)
+            .fetch_all(pool)
+            .await?;
+    let device_id = device.id.to_string();
+    let mut evaluations = Vec::new();
+    for (monitor_id, steps) in monitors {
+        let steps = steps.unwrap_or_default();
+        let steps = steps
+            .pointer("/value/monitorStepsInstanceArray")
+            .and_then(Value::as_array);
+        let of_device = steps.into_iter().flatten().filter(|step| {
+            let named = step.pointer("/value/networkDeviceMonitor/networkDeviceId");
+            stored_id(named).is_some_and(|named| named.eq_ignore_ascii_case(&device_id))
+        });
+        evaluations.extend(of_device.map(|step| TrapEvaluation {
+            monitor_id,
+            monitor_step_id: stored_id(step.pointer("/value/id")),
+            project_id: device.project_id,
+            network_device_id: device.id,
+            network_device_name: device.name.clone(),
+        }));
+    }
+    Ok(evaluations)
 }
 
 /// Finds active `Network Device` monitors watching `device_id` via `"MonitorNetworkDevice"`

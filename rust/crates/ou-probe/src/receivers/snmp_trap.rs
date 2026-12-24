@@ -8,12 +8,13 @@
 
 use crate::client::{ProbeApiClient, SnmpTrapBatchAnswer};
 use crate::monitors::snmp::{
-    decode_hex_engine_id, decode_snmp_message, decode_snmp_v3_envelope, decode_snmp_v3_scoped_pdu,
+    decode_snmp_message, decode_snmp_v3_envelope, decode_snmp_v3_scoped_pdu,
     encode_snmp_v1_v2c_message, encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key,
     localize_snmp_v3_priv_key, parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol,
-    parse_snmp_v3_security_level, peek_snmp_version, verify_snmp_v3_hmac, SnmpMessage,
-    SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3Pdu, SnmpV3PrivProtocol, SnmpV3SecurityContext,
-    SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST, PDU_TRAP_V1, PDU_TRAP_V2,
+    parse_snmp_v3_security_level, peek_snmp_version, trap_value_text, verify_snmp_v3_hmac,
+    SnmpMessage, SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3Pdu, SnmpV3PrivProtocol,
+    SnmpV3SecurityContext, SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST, PDU_TRAP_V1,
+    PDU_TRAP_V2,
 };
 use crate::receivers::{
     bind_udp, forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses,
@@ -24,9 +25,10 @@ use chrono::Utc;
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
 use rand::Rng;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
@@ -38,6 +40,8 @@ pub const SNMP_TRAP_OID_VARBIND: &str = "1.3.6.1.6.3.1.1.4.1.0";
 pub const MAX_BUFFERED_SNMP_TRAPS: usize = 2000;
 /// Maximum traps sent per HTTP batch request.
 pub const SNMP_TRAP_FLUSH_BATCH_SIZE: usize = 50;
+/// The most logins of one user name that a trap is tried with (`MAX_CANDIDATES_PER_MESSAGE`).
+const MAX_USERS_TRIED: usize = 64;
 
 /// Configured SNMPv3 USM user allowed to authenticate/decrypt incoming v3 traps/informs.
 #[derive(Debug, Clone)]
@@ -50,8 +54,8 @@ pub struct SnmpV3TrapUser {
     pub auth: Option<(SnmpV3AuthProtocol, String)>,
     /// Optional privacy protocol + passphrase (required for `authPriv`).
     pub priv_config: Option<(SnmpV3PrivProtocol, String)>,
-    /// Optional authoritative engine ID filter (bytes).
-    pub engine_id: Option<Vec<u8>>,
+    /// The addresses of the devices that carry it. Traps from them are tried with it first.
+    pub addresses: Vec<IpAddr>,
     /// Optional credential holder metadata echoed onto `SnmpTrap.signedBy`.
     pub signed_by: Option<Value>,
 }
@@ -59,13 +63,17 @@ pub struct SnmpV3TrapUser {
 /// Parses the `/probe/snmp-trap/receiver` JSON response into authorized [`SnmpV3TrapUser`] entries.
 ///
 /// Accepts the server's `users` array (`username`/`userName`, `securityLevel`, `authProtocol`,
-/// `authKey`, `privProtocol`, `privKey`, optional `engineId`, `projectId`, `signedBy`/`heldBy`),
-/// skipping malformed entries or credentials with unrecognized protocols or missing keys.
+/// `authKey`, `privProtocol`, `privKey`, optional `addresses`, `projectId`,
+/// `signedBy`/`heldBy`), skipping malformed entries or credentials with unrecognized protocols or
+/// missing keys. The `engineId` that the first Rust servers send is passed over: a device that
+/// was replaced has another one, and signs with the same keys. Those servers name a login once
+/// for each engine ID of its devices: it is one user, held by all of them.
 pub fn parse_v3_users_from_receiver_response(body: &Value) -> Vec<SnmpV3TrapUser> {
     let Some(arr) = body.get("users").and_then(Value::as_array) else {
         return Vec::new();
     };
-    let mut out = Vec::with_capacity(arr.len());
+    let mut out: Vec<SnmpV3TrapUser> = Vec::with_capacity(arr.len());
+    let mut places = HashMap::new();
     for entry in arr {
         let Some(obj) = entry.as_object() else {
             continue;
@@ -140,10 +148,13 @@ pub fn parse_v3_users_from_receiver_response(body: &Value) -> Vec<SnmpV3TrapUser
             Some((priv_proto, priv_key))
         };
 
-        let engine_id = obj
-            .get("engineId")
-            .and_then(Value::as_str)
-            .and_then(decode_hex_engine_id);
+        let addresses = obj
+            .get("addresses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|address| address.as_str()?.trim().parse().ok())
+            .collect();
 
         let signed_by = obj
             .get("signedBy")
@@ -158,16 +169,59 @@ pub fn parse_v3_users_from_receiver_response(body: &Value) -> Vec<SnmpV3TrapUser
                     .map(|pid| json!({ "projectIds": [pid] }))
             });
 
-        out.push(SnmpV3TrapUser {
+        let user = SnmpV3TrapUser {
             user_name,
             security_level,
             auth,
             priv_config,
-            engine_id,
+            addresses,
             signed_by,
-        });
+        };
+        let login = (
+            user.user_name.clone(),
+            security_level,
+            user.auth.clone(),
+            user.priv_config.clone(),
+        );
+        match places.entry(login) {
+            Entry::Vacant(place) => {
+                place.insert(out.len());
+                out.push(user);
+            }
+            Entry::Occupied(place) => {
+                if let Some(known) = out.get_mut(*place.get()) {
+                    known.addresses.extend(user.addresses);
+                    known.signed_by = holders_of_both(known.signed_by.take(), user.signed_by);
+                }
+            }
+        }
     }
     out
+}
+
+/// Who holds a login that two entries name (`SnmpV3CredentialHolderUtil.merge`): the projects,
+/// devices and sites of both. A list that one entry does not know is not known, and one longer
+/// than a server takes is left out.
+fn holders_of_both(one: Option<Value>, other: Option<Value>) -> Option<Value> {
+    let (one, other) = (one?, other?);
+    let mut holders = Map::new();
+    for (list, most) in [("projectIds", 1000), ("deviceIds", 256), ("siteIds", 64)] {
+        let (Some(ids), Some(more)) = (one[list].as_array(), other[list].as_array()) else {
+            continue;
+        };
+        let mut ids = ids.clone();
+        for id in more {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        if ids.len() <= most {
+            holders.insert(list.to_string(), Value::Array(ids));
+        }
+    }
+    holders
+        .contains_key("projectIds")
+        .then_some(Value::Object(holders))
 }
 
 /// Maps an SNMPv1 generic-trap number (`0..=6`) and enterprise OID to its RFC 3584 v2 OID.
@@ -210,6 +264,7 @@ fn security_level_rank(level: SnmpSecurityLevel) -> u8 {
 fn verify_and_decode_v3_trap(
     raw_datagram: &[u8],
     env: &SnmpV3Envelope<'_>,
+    source_ip: &str,
     v3_users: &HashMap<String, Vec<SnmpV3TrapUser>>,
 ) -> Result<VerifiedV3Trap, String> {
     let candidates = v3_users
@@ -223,14 +278,11 @@ fn verify_and_decode_v3_trap(
         env.user_name
     );
 
-    for user in candidates {
-        if let Some(ref expected_eid) = user.engine_id {
-            if !expected_eid.is_empty() && expected_eid.as_slice() != env.engine_id.as_slice() {
-                last_err = "SNMPv3 trap engine ID mismatch".to_string();
-                continue;
-            }
-        }
-
+    let source = source_ip.parse::<IpAddr>().ok();
+    let (of_source, others): (Vec<_>, Vec<_>) = candidates
+        .iter()
+        .partition(|user| source.is_some_and(|source| user.addresses.contains(&source)));
+    for user in of_source.into_iter().chain(others).take(MAX_USERS_TRIED) {
         if pkt_rank < security_level_rank(user.security_level) {
             last_err = "SNMPv3 trap security level below user requirement".to_string();
             continue;
@@ -316,7 +368,7 @@ pub fn parse_trap_datagram(
     let version = peek_snmp_version(datagram).map_err(|e| e.to_string())?;
     let (msg, v3_ack_auth, v3_ack_priv, signed_by) = if version == SnmpVersion::V3 {
         let env = decode_snmp_v3_envelope(datagram).map_err(|e| e.to_string())?;
-        let verified = verify_and_decode_v3_trap(datagram, &env, v3_users)?;
+        let verified = verify_and_decode_v3_trap(datagram, &env, source_ip, v3_users)?;
         (
             verified.msg,
             verified.auth_key,
@@ -343,7 +395,7 @@ pub fn parse_trap_datagram(
             .iter()
             .map(|vb| SnmpTrapVarbind {
                 oid: vb.oid.clone(),
-                value: vb.value.to_display_string(),
+                value: trap_value_text(&vb.value),
             })
             .collect();
         (oid, vbs)
@@ -359,7 +411,7 @@ pub fn parse_trap_datagram(
             .iter()
             .map(|vb| SnmpTrapVarbind {
                 oid: vb.oid.clone(),
-                value: vb.value.to_display_string(),
+                value: trap_value_text(&vb.value),
             })
             .collect();
         (oid, vbs)
@@ -681,8 +733,8 @@ pub async fn bind_trap_port(bind_host: &str, port: u16) -> std::io::Result<Vec<U
 mod tests {
     use super::*;
     use crate::monitors::snmp::{
-        decode_snmp_message_with_priv, encode_snmp_v1_trap, encode_snmp_v3_message, SnmpV1TrapPdu,
-        SnmpValue, SnmpVarbind,
+        decode_snmp_message_with_priv, encode_snmp_v1_trap, encode_snmp_v3_message, SnmpError,
+        SnmpV1TrapPdu, SnmpValue, SnmpVarbind,
     };
     use crate::test_support::{joined, probe_client, spawn_ingest_collector};
     use axum::http::StatusCode;
@@ -706,6 +758,27 @@ mod tests {
                 value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
             }],
         )?)
+    }
+
+    /// Datagrams that net-snmp sent, and what the receiver of the Node probe made of them.
+    const NET_SNMP_TRAPS: &str = include_str!("../../tests/fixtures/net_snmp_traps.json");
+
+    /// Issue #17354: a text that ended in a null, or had a letter outside ASCII, came as hex.
+    #[test]
+    fn a_trap_carries_the_texts_and_the_numbers_the_device_sent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sent: Vec<Value> = serde_json::from_str(NET_SNMP_TRAPS)?;
+        assert!(!sent.is_empty());
+        for expected in sent {
+            let datagram = hex::decode(expected["datagram"].as_str().unwrap_or_default())?;
+            let trap = parse_trap_datagram(&datagram, "192.0.2.10", &HashMap::new())?.trap;
+            let name = &expected["name"];
+            let value = trap.varbinds.last().map(|varbind| varbind.value.as_str());
+            assert_eq!(json!(value), expected["value"], "{name}");
+            assert_eq!(trap.trap_oid, expected["trapOid"], "{name}");
+            assert_eq!(trap.snmp_version, expected["version"], "{name}");
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -749,7 +822,7 @@ mod tests {
             security_level: SnmpSecurityLevel::AuthNoPriv,
             auth: Some((SnmpV3AuthProtocol::Sha1, "trap-auth-secret".to_string())),
             priv_config: None,
-            engine_id: None,
+            addresses: Vec::new(),
             signed_by: Some(json!({ "projectIds": ["proj-1"] })),
         }]);
 
@@ -900,7 +973,7 @@ mod tests {
                 security_level: SnmpSecurityLevel::AuthNoPriv,
                 auth: None,
                 priv_config: None,
-                engine_id: None,
+                addresses: Vec::new(),
                 signed_by: None,
             }],
         );
@@ -915,7 +988,7 @@ mod tests {
                 security_level: SnmpSecurityLevel::AuthNoPriv,
                 auth: Some((SnmpV3AuthProtocol::Sha1, "wrong-secret".to_string())),
                 priv_config: None,
-                engine_id: None,
+                addresses: Vec::new(),
                 signed_by: None,
             }],
         );
@@ -928,7 +1001,7 @@ mod tests {
                 security_level: SnmpSecurityLevel::NoAuthNoPriv,
                 auth: None,
                 priv_config: None,
-                engine_id: None,
+                addresses: Vec::new(),
                 signed_by: None,
             }],
         );
@@ -985,7 +1058,7 @@ mod tests {
                 security_level: SnmpSecurityLevel::AuthNoPriv,
                 auth: Some((SnmpV3AuthProtocol::Sha1, "trap-auth-secret".to_string())),
                 priv_config: None,
-                engine_id: None,
+                addresses: Vec::new(),
                 signed_by: None,
             }],
         )]);
@@ -1082,7 +1155,7 @@ mod tests {
                 security_level: SnmpSecurityLevel::AuthNoPriv,
                 auth: Some((SnmpV3AuthProtocol::Sha512, "sha512-trap-pass".to_string())),
                 priv_config: None,
-                engine_id: None,
+                addresses: Vec::new(),
                 signed_by: Some(json!({ "projectIds": ["proj-sha512"] })),
             }],
         )]);
@@ -1134,7 +1207,7 @@ mod tests {
                     security_level: SnmpSecurityLevel::AuthPriv,
                     auth: Some((auth_alg, "auth-secret-xyz".to_string())),
                     priv_config: Some((priv_alg, "priv-secret-xyz".to_string())),
-                    engine_id: Some(eng.to_vec()),
+                    addresses: Vec::new(),
                     signed_by: Some(json!({
                         "projectIds": ["proj-priv"],
                         "deviceIds": ["dev-1"]
@@ -1195,7 +1268,6 @@ mod tests {
         }
 
         // 3. Multi-user same username across devices/projects
-        let eng_a = [0x80, 0x00, 0x01, 0x02, 0x01];
         let eng_b = [0x80, 0x00, 0x01, 0x02, 0x02];
         let auth_b = localize_snmp_v3_key("pass-project-b", &eng_b, SnmpV3AuthProtocol::Sha256);
         let priv_b = localize_snmp_v3_priv_key(
@@ -1235,7 +1307,7 @@ mod tests {
                     security_level: SnmpSecurityLevel::AuthPriv,
                     auth: Some((SnmpV3AuthProtocol::Sha256, "pass-project-a".to_string())),
                     priv_config: Some((SnmpV3PrivProtocol::Aes128, "priv-project-a".to_string())),
-                    engine_id: Some(eng_a.to_vec()),
+                    addresses: Vec::new(),
                     signed_by: Some(json!({ "projectIds": ["proj-a"] })),
                 },
                 SnmpV3TrapUser {
@@ -1243,7 +1315,7 @@ mod tests {
                     security_level: SnmpSecurityLevel::AuthPriv,
                     auth: Some((SnmpV3AuthProtocol::Sha256, "pass-project-b".to_string())),
                     priv_config: Some((SnmpV3PrivProtocol::Aes128, "priv-project-b".to_string())),
-                    engine_id: None,
+                    addresses: Vec::new(),
                     signed_by: Some(json!({ "projectIds": ["proj-b"] })),
                 },
             ],
@@ -1271,7 +1343,8 @@ mod tests {
                     "authKey": "auth-1",
                     "privProtocol": "DES",
                     "privKey": "priv-1",
-                    "engineId": "80001f8801020304"
+                    "engineId": "80001f8801020304",
+                    "addresses": ["10.0.0.1", "2001:db8::1", "no address"]
                 },
                 {
                     "userName": "netops",
@@ -1318,15 +1391,14 @@ mod tests {
             Some((SnmpV3PrivProtocol::Des, "priv-1".to_string()))
         );
         assert_eq!(
-            users[0].engine_id,
-            Some(vec![0x80, 0x00, 0x1f, 0x88, 0x01, 0x02, 0x03, 0x04])
-        );
-        assert_eq!(
             users[0].signed_by,
             Some(json!({ "projectIds": ["proj-1"] }))
         );
+        let addresses: Vec<String> = users[0].addresses.iter().map(IpAddr::to_string).collect();
+        assert_eq!(addresses, ["10.0.0.1", "2001:db8::1"]);
 
         assert_eq!(users[1].user_name, "netops");
+        assert!(users[1].addresses.is_empty());
         assert_eq!(
             users[1].priv_config,
             Some((SnmpV3PrivProtocol::Aes256, "priv-2".to_string()))
@@ -1345,6 +1417,118 @@ mod tests {
             users[2].priv_config,
             Some((SnmpV3PrivProtocol::Des, "priv-3".to_string()))
         );
+    }
+
+    /// A linkDown trap, signed and encrypted by the engine `engine_id` with the keys of "netops".
+    fn trap_of_netops(engine_id: &[u8]) -> Result<Vec<u8>, SnmpError> {
+        let (auth, privacy) = (SnmpV3AuthProtocol::Sha256, SnmpV3PrivProtocol::Aes128);
+        let auth_key = localize_snmp_v3_key("netops-auth", engine_id, auth);
+        let priv_key = localize_snmp_v3_priv_key("netops-priv", engine_id, auth, privacy);
+        encode_snmp_v3_priv_pdu_message(
+            7,
+            SnmpV3SecurityContext {
+                engine_id,
+                engine_boots: 1,
+                engine_time: 100,
+                user_name: "netops",
+                context_name: "",
+                auth: Some((auth, &auth_key)),
+                privacy: Some((privacy, &priv_key, [1, 2, 3, 4, 5, 6, 7, 8])),
+            },
+            SnmpV3Pdu {
+                pdu_tag: PDU_TRAP_V2,
+                request_id: 7,
+                error_status_or_non_rep: 0,
+                error_index_or_max_rep: 0,
+                varbinds: &[SnmpVarbind {
+                    oid: SNMP_TRAP_OID_VARBIND.to_string(),
+                    value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
+                }],
+            },
+        )
+    }
+
+    fn user_of_netops(auth_key: &str, project: &str, more: Value) -> Value {
+        let mut user = json!({
+            "username": "netops",
+            "projectId": project,
+            "securityLevel": "authPriv",
+            "authProtocol": "SHA256",
+            "authKey": auth_key,
+            "privProtocol": "AES",
+            "privKey": "netops-priv",
+        });
+        for (key, value) in more.as_object().into_iter().flatten() {
+            user[key] = value.clone();
+        }
+        user
+    }
+
+    fn users_by_name(users: Vec<Value>) -> HashMap<String, Vec<SnmpV3TrapUser>> {
+        let users = parse_v3_users_from_receiver_response(&json!({ "users": users }));
+        HashMap::from([("netops".to_string(), users)])
+    }
+
+    /// Issue #17351: a device that was replaced signs with the same keys and has another engine
+    /// ID than the one that the first Rust servers send with its user.
+    #[test]
+    fn a_trap_is_taken_for_its_keys_whichever_engine_sent_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let replaced = [0x80, 0x00, 0x1f, 0x88, 0x04, 0x6e, 0x65, 0x77];
+        let engine_before = json!({ "engineId": "80001f88046f6c64" });
+        let users = users_by_name(vec![user_of_netops("netops-auth", "proj-1", engine_before)]);
+        let taken = parse_trap_datagram(&trap_of_netops(&replaced)?, "192.0.2.10", &users)?.trap;
+        assert_eq!(taken.trap_oid, "1.3.6.1.6.3.1.1.5.3");
+        assert_eq!(taken.engine_id.as_deref(), Some("80001F88046E6577"));
+        assert_eq!(taken.signed_by, Some(json!({ "projectIds": ["proj-1"] })));
+        Ok(())
+    }
+
+    /// Issue #17351: the first Rust servers name a login once for each engine ID of its devices.
+    /// A trap signed with it may be of any of them, not of the first.
+    #[test]
+    fn a_login_named_once_for_each_device_is_held_by_all_of_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let entry = |engine_id: &str, holders: Value| {
+            let more = json!({ "engineId": engine_id, "signedBy": holders });
+            user_of_netops("netops-auth", "proj-1", more)
+        };
+        let of_one = json!({ "projectIds": ["proj-1"], "deviceIds": ["device-1"] });
+        let of_two = json!({ "projectIds": ["proj-1"], "deviceIds": ["device-2"] });
+        let of_a_site = json!({ "projectIds": ["proj-2"], "siteIds": ["site-1"] });
+        let mut entries = vec![entry("80001f8801", of_one), entry("80001f8802", of_two)];
+        for held_by in [
+            json!({ "projectIds": ["proj-1"], "deviceIds": ["device-1", "device-2"] }),
+            json!({ "projectIds": ["proj-1", "proj-2"] }),
+        ] {
+            let users = users_by_name(entries.clone());
+            assert_eq!(users["netops"].len(), 1);
+            let trap = trap_of_netops(&[0x80, 0x00, 0x1f, 0x88, 0x02])?;
+            let taken = parse_trap_datagram(&trap, "192.0.2.10", &users)?.trap;
+            assert_eq!(taken.signed_by, Some(held_by));
+            entries.push(entry("80001f8803", of_a_site.clone()));
+        }
+        Ok(())
+    }
+
+    /// Many projects may name their user alike, and a trap is tried with some of them only: with
+    /// those of its sender first.
+    #[test]
+    fn a_trap_is_tried_first_with_the_users_of_its_sender() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut users: Vec<Value> = (0..MAX_USERS_TRIED)
+            .map(|other| {
+                let addresses = json!({ "addresses": ["198.51.100.7"] });
+                user_of_netops(&format!("another-auth-{other}"), "proj-other", addresses)
+            })
+            .collect();
+        let of_sender = json!({ "addresses": ["198.51.100.9", "192.0.2.10"] });
+        users.push(user_of_netops("netops-auth", "proj-1", of_sender));
+        let engine_id = [0x80, 0x00, 0x1f, 0x88, 0x04, 0x6e, 0x65, 0x77];
+        let trap = trap_of_netops(&engine_id)?;
+        let taken = parse_trap_datagram(&trap, "192.0.2.10", &users_by_name(users))?.trap;
+        assert_eq!(taken.signed_by, Some(json!({ "projectIds": ["proj-1"] })));
+        Ok(())
     }
 
     #[test]

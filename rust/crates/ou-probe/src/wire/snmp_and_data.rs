@@ -484,7 +484,7 @@ pub struct SnmpMonitorResponse {
 }
 
 /// SNMPv3 security level (`SnmpSecurityLevel.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SnmpSecurityLevel {
     /// No authentication, no encryption.
     #[serde(rename = "noAuthNoPriv")]
