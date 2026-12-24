@@ -27,6 +27,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use ou_base_api::router::route_error_answer;
 use ou_base_api::{
     authenticate_request, extract_user_access_token, AuthRequestInput, AuthResolver,
     ResolvedApiKey, HEADER_MCP_DELEGATION,
@@ -140,8 +141,27 @@ impl Caller {
     pub(crate) async fn session(&self) -> Result<Session, Response> {
         let props = authenticate_request(self.auth.resolver.as_ref(), &self.input)
             .await
-            .map_err(|err| refusal(MESSAGE, err.http_status(), &err.to_string()))?;
+            .map_err(|err| self.refused(&err))?;
         Ok(Session::new(props))
+    }
+
+    /// The refusal of a request whose credentials do not do, or could not be checked.
+    fn refused(&self, err: &DbError) -> Response {
+        match err {
+            DbError::Database(_) => self.thrown_error(err),
+            refused => refusal(MESSAGE, refused.http_status(), &refused.to_string()),
+        }
+    }
+
+    /// [`thrown_error`], for this caller's request.
+    pub(crate) fn thrown_error(&self, err: &DbError) -> Response {
+        thrown_error(&self.input.headers, err)
+    }
+
+    /// The answer to a request that `failure` kept from its own, one that is the server's fault,
+    /// such as a database that does not answer ([`thrown_error`]).
+    pub(crate) fn failed(&self, failure: impl fmt::Display) -> Response {
+        self.thrown_error(&DbError::Database(failure.to_string()))
     }
 
     /// The routes Node guards with `UserMiddleware.getUserMiddleware` followed by
@@ -187,7 +207,7 @@ impl Caller {
         match authenticate_request(self.auth.resolver.as_ref(), &self.input).await {
             Ok(props) => Ok(props.user_id),
             Err(err) if err.http_status() == 401 && self.presents_only_a_session() => Ok(None),
-            Err(err) => Err(refusal(MESSAGE, err.http_status(), &err.to_string())),
+            Err(err) => Err(self.refused(&err)),
         }
     }
 
@@ -427,10 +447,13 @@ pub(crate) fn thrown(status: StatusCode, message: &str) -> Response {
     refusal(ERROR, status.as_u16(), message)
 }
 
-/// An exception a Node route throws, as its `expressErrorHandler` answers it: the
-/// exception's status and `{ "error": message }`.
-pub(crate) fn thrown_error(err: &DbError) -> Response {
-    refusal(ERROR, err.http_status(), &err.to_string())
+/// An error a route throws, as Node's `expressErrorHandler` answers it: the reason in `error`, at
+/// its status. Of a failure of the database the answer says only that the server ran into a
+/// problem, with the request's reference: what failed is in the log, under that reference.
+pub(crate) fn thrown_error(headers: &HeaderMap, err: &DbError) -> Response {
+    let answer = route_error_answer(err, request_id_of(headers));
+    let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(serde_json::Value::Object(answer.body))).into_response()
 }
 
 /// A refusal a Node middleware sends (`Response.sendErrorResponse`): `status` and
@@ -444,20 +467,38 @@ pub(crate) fn sent(status: StatusCode, message: &str) -> Response {
 /// saying only that the server ran into a problem, with the request's
 /// reference when its `X-Request-Id` is one OneUptime keeps.
 pub(crate) fn unexplained(headers: &HeaderMap) -> Response {
-    let request_id = headers
-        .get("x-request-id")
-        .and_then(|v| v.to_str().ok())
-        .filter(|id| is_valid_request_id(id));
     let code = ExceptionCode::ServerException;
+    let request_id = request_id_of(headers);
     let answer = build_error_response(code, "", ErrorField::Error, None, request_id, None);
     let body = serde_json::Value::Object(answer.body);
     (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
+}
+
+/// The request's `X-Request-Id`, when it is one OneUptime keeps.
+fn request_id_of(headers: &HeaderMap) -> Option<&str> {
+    let request_id = headers.get("x-request-id")?.to_str().ok()?;
+    is_valid_request_id(request_id).then_some(request_id)
 }
 
 /// Node's refusal: `status` and `{ <field>: message }`.
 fn refusal(field: &'static str, status: u16, message: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(HashMap::from([(field, message)]))).into_response()
+}
+
+/// Who sent a request with `headers`, known to `resolver` or not: for the tests of this crate.
+#[cfg(test)]
+pub(crate) fn caller_with_headers(
+    resolver: Arc<ou_base_api::InMemoryAuthResolver>,
+    headers: HeaderMap,
+) -> Caller {
+    Caller {
+        auth: EeAuth::new(resolver),
+        input: AuthRequestInput {
+            headers,
+            ..AuthRequestInput::default()
+        },
+    }
 }
 
 #[cfg(test)]
@@ -627,14 +668,31 @@ mod tests {
         Ok(())
     }
 
-    fn caller_with_headers(resolver: Arc<InMemoryAuthResolver>, headers: HeaderMap) -> Caller {
-        Caller {
-            auth: EeAuth::new(resolver),
-            input: AuthRequestInput {
-                headers,
-                ..AuthRequestInput::default()
-            },
+    /// While the store of the sessions does not answer, nobody can say who is calling: the
+    /// request is refused as the server's own problem, without the store's words.
+    #[tokio::test]
+    async fn a_session_store_that_is_down_is_told_without_its_words() -> TestResult {
+        let resolver = Arc::new(InMemoryAuthResolver::new("down-secret"));
+        resolver.fail_session_lookups(Some("no connection to sessions.example.com".to_string()));
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("authorization", "Bearer any-token"),
+            ("x-request-id", "0123abcd-of-this-request"),
+        ] {
+            headers.insert(name, axum::http::HeaderValue::from_static(value));
         }
+        let caller = caller_with_headers(resolver, headers);
+        for answer in [
+            caller.session().await.map(drop),
+            caller.public_route_user_id().await.map(drop),
+        ] {
+            let refused = answer.err().ok_or("nobody is let in")?;
+            assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = body_of(refused).await?;
+            assert_eq!(body["reference"], "0123abcd", "{body}");
+            assert!(!body.to_string().contains("sessions.example.com"), "{body}");
+        }
+        Ok(())
     }
 
     #[tokio::test]

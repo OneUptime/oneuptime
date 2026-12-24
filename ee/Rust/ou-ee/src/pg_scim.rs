@@ -7,9 +7,7 @@
 //! and `Project`.
 
 use crate::billing::BillingMailer;
-use crate::caller::{
-    thrown, thrown_error, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA,
-};
+use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::pg_license::{seat_refusal, PgLicenseStore};
 use crate::scim::{
@@ -1491,7 +1489,7 @@ async fn update_scim_oauth_secrets_row(
 
 async fn pg_update_scim_oauth_secrets(
     state: &PgScimApiState,
-    session: &Session,
+    (caller, session): (&Caller, &Session),
     is_status_page: bool,
     id: Uuid,
     data: Map<String, Value>,
@@ -1511,7 +1509,7 @@ async fn pg_update_scim_oauth_secrets(
         session.props().clone(),
     )
     .await
-    .map_err(|err| thrown_error(&err))?;
+    .map_err(|err| caller.thrown_error(&err))?;
     if updated == 0 {
         return Err(thrown(StatusCode::NOT_FOUND, SCIM_SECRET_NOT_FOUND));
     }
@@ -1549,7 +1547,7 @@ async fn pg_rotate_secret(
     ]);
     pg_update_scim_oauth_secrets(
         state,
-        &session,
+        (caller, &session),
         is_status_page,
         updated.id,
         data,
@@ -1579,7 +1577,7 @@ async fn pg_revoke_previous_secret(
     updated.clear_previous_oauth_secret();
     pg_update_scim_oauth_secrets(
         state,
-        &session,
+        (caller, &session),
         is_status_page,
         updated.id,
         data,
