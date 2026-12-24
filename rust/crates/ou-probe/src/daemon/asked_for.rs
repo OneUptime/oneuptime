@@ -164,7 +164,8 @@ impl ProbeDaemon {
         let steps = self
             .executor
             .execute_monitor_within(Some(limit), test, probe_id);
-        let results = check_budget::run(Some(limit.left()), steps).await;
+        let steps = check_budget::run(Some(limit.left()), steps);
+        let results = answers_memory::counted(steps).await;
         drop(browser);
         results
     }
