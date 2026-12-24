@@ -14,14 +14,17 @@ use crate::variables::{
     get_http_step_ca_certificate_run_refusal, get_http_step_ca_certificate_variable,
     get_http_step_certificate_settings, get_http_step_variable_references,
     redact_http_step_secrets, resolve_runbook_variables, RunbookVariableAccess,
-    RunbookVariableRecord, HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE,
+    RunbookVariableRecord, RunbookVariableReference, HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE,
     HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_http_kit::egress::check_address;
 use ou_http_kit::{
-    CertificateCheck, HttpClientError, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions,
+    outbound_user_agent, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
+    StepCaVariable, StepCertificateCheck, StepRequest, TlsOptions,
 };
 use ou_runtime::app_metrics::automation;
 use parking_lot::RwLock;

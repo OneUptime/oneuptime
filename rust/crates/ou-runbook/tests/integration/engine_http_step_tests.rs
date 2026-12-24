@@ -66,6 +66,7 @@ async fn worker_for(
             ..SsrfPolicy::default()
         },
         fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..DefaultWorkerStepExecutor::default()
     };
     Ok((worker, port, server))
 }
@@ -118,6 +119,7 @@ async fn a_host_that_does_not_resolve_says_as_much_as_the_install_allows() -> Te
             ..SsrfPolicy::default()
         },
         fixed_ips: None,
+        ..DefaultWorkerStepExecutor::default()
     };
     let reason = refusal(
         &self_hosted,
@@ -136,6 +138,7 @@ async fn a_host_that_does_not_resolve_says_as_much_as_the_install_allows() -> Te
             ..SsrfPolicy::default()
         },
         fixed_ips: None,
+        ..DefaultWorkerStepExecutor::default()
     };
     assert_eq!(
         refusal(&opaque, json!({ "url": "https://nosuch-host.invalid/" })).await,
@@ -459,6 +462,7 @@ impl CloneForTest for DefaultWorkerStepExecutor {
         DefaultWorkerStepExecutor {
             ssrf_policy: self.ssrf_policy.clone(),
             fixed_ips: self.fixed_ips.clone(),
+            ..DefaultWorkerStepExecutor::default()
         }
     }
 }
@@ -482,6 +486,7 @@ async fn an_answer_without_headers_shows_an_empty_list() -> TestResult {
             ..SsrfPolicy::default()
         },
         fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..DefaultWorkerStepExecutor::default()
     };
     let result = worker
         .execute_http_step(&http_step(
@@ -864,6 +869,7 @@ async fn http_step_self_hosted_private_network_policy_allows_rfc1918_and_blocks_
     let self_hosted_worker = DefaultWorkerStepExecutor {
         ssrf_policy: self_hosted_policy,
         fixed_ips: None,
+        ..DefaultWorkerStepExecutor::default()
     };
     let loopback_reason = refusal(
         &self_hosted_worker,
@@ -944,6 +950,7 @@ async fn http_step_honors_ca_certificate_variable_and_allow_self_signed() -> Tes
             ..SsrfPolicy::default()
         },
         fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..DefaultWorkerStepExecutor::default()
     };
 
     // 1. Default TLS rejects the private-CA certificate.

@@ -171,6 +171,7 @@ impl Server {
                 ..SsrfPolicy::default()
             },
             fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            ..DefaultWorkerStepExecutor::default()
         };
         let state = PgRunbookServerState::with_store(
             Arc::new(PgRunbookStore::new(pool.clone())),

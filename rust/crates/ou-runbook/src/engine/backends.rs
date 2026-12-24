@@ -297,21 +297,119 @@ pub struct DefaultWorkerStepExecutor {
     pub ssrf_policy: SsrfPolicy,
     /// Optional DNS override resolver for testing pinned sockets.
     pub fixed_ips: Option<Vec<IpAddr>>,
+    /// This server's version, which its requests say as their `User-Agent`.
+    pub app_version: String,
 }
 
+/// What an HTTP step reads when it does not say so itself, as axios asks for it.
+const DEFAULT_ACCEPT: &str = "application/json, text/plain, */*";
+/// What the body of a POST, PUT or PATCH is called when it is not JSON and the step does not say.
+const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+
 impl DefaultWorkerStepExecutor {
-    /// Why an HTTP step's host name did not resolve, as Node's EgressGuard
-    /// says it: the resolver's reason only where private networks are open
-    /// to steps (a self-hosted install, whose operator runs the network);
-    /// elsewhere the same words for every failure, so the answer cannot be
-    /// used to map internal names. The resolver's own words are this
-    /// host's, not Node's.
+    /// Whether a step is told what its host's name resolved to, as Node's EgressGuard decides
+    /// it: only where private networks are open to steps (a self-hosted install, whose operator
+    /// runs the network). Elsewhere every failure reads the same, so the answer cannot be used
+    /// to map internal names.
+    fn tells_addresses(&self) -> bool {
+        self.ssrf_policy.allow_private_networks && !self.ssrf_policy.opaque_errors
+    }
+
+    /// Why an HTTP step's host name did not resolve. The resolver's own words are this host's,
+    /// not Node's.
     fn unresolvable_host_message(&self, host: &str, err: &std::io::Error) -> String {
-        if self.ssrf_policy.allow_private_networks && !self.ssrf_policy.opaque_errors {
+        if self.tells_addresses() {
             format!("Could not resolve runbook http step host {host}: {err}")
         } else {
             format!("Runbook HTTP step host {host} could not be reached.")
         }
+    }
+
+    /// Why an HTTP step may not call the host of `url`, which resolved to `ips`, in the words of
+    /// Node's EgressGuard.
+    fn refused_host_message(&self, url: &url::Url, ips: &[IpAddr]) -> String {
+        let host = url.host_str().unwrap_or_default();
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let blocked = |ip: IpAddr| {
+            let refusal = check_address(ip, !self.ssrf_policy.allow_private_networks)?;
+            Some((ip, refusal.reason))
+        };
+        if let Some((ip, reason)) = host.parse().ok().and_then(blocked) {
+            return format!("Runbook HTTP step host {ip} is not allowed: {reason}.");
+        }
+        if !self.tells_addresses() {
+            return format!("Runbook HTTP step host {host} could not be reached.");
+        }
+        match ips.iter().copied().find_map(blocked) {
+            Some((ip, reason)) => format!(
+                "Runbook HTTP step host {host} resolves to {ip}, which is not allowed: {reason}."
+            ),
+            None => format!("Runbook HTTP step host {host} is not allowed."),
+        }
+    }
+
+    /// The headers of a step's request as axios sends them: the step's own, from an object
+    /// (`payload.headers`) or the Dashboard's JSON text (`config.headersJson`), and for a step
+    /// that does not name them who asks, what it reads and what its body is (#17044). A header
+    /// given as `null` or `false` is not sent. A name or value Node's http module will not send
+    /// fails the step, in its words.
+    fn request_headers(&self, payload: &Value, method: &Method) -> Result<HeaderMap, String> {
+        let mut headers = HeaderMap::new();
+        let mut named = HashSet::new();
+        let headers_json = payload.get("headersJson").and_then(Value::as_str);
+        let parsed = match headers_json.map(str::trim).filter(|json| !json.is_empty()) {
+            Some(json) => match serde_json::from_str::<Value>(json) {
+                Ok(Value::Object(headers)) => Some(headers),
+                Ok(_) => {
+                    return Err("Invalid headers JSON: headers must be a JSON object.".to_string())
+                }
+                Err(err) => return Err(format!("Invalid headers JSON: {err}")),
+            },
+            None => None,
+        };
+        let own = payload.get("headers").and_then(Value::as_object);
+        for (name, value) in own.or(parsed.as_ref()).into_iter().flatten() {
+            let values = header_values(value);
+            let header = match HeaderName::from_bytes(name.as_bytes()) {
+                Ok(header) => header,
+                Err(_) if values.is_empty() => continue,
+                Err(_) => {
+                    return Err(format!(
+                        "Header name must be a valid HTTP token [\"{name}\"]"
+                    ))
+                }
+            };
+            // A later header of the same name replaces an earlier one.
+            headers.remove(&header);
+            for text in values {
+                let value = HeaderValue::from_str(&text)
+                    .map_err(|_| format!("Invalid character in header content [\"{name}\"]"))?;
+                headers.append(header.clone(), value);
+            }
+            named.insert(header);
+        }
+
+        // Node parses a body that is JSON, and axios calls an object or an array JSON.
+        let body = payload.get("body").and_then(Value::as_str);
+        let is_json = body
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .is_some_and(|body| body.is_object() || body.is_array());
+        let content_type = match *method {
+            _ if is_json => Some("application/json"),
+            Method::POST | Method::PUT | Method::PATCH => Some(FORM_CONTENT_TYPE),
+            _ => None,
+        };
+        let user_agent = HeaderValue::from_str(&outbound_user_agent(&self.app_version));
+        for (header, value) in [
+            (ACCEPT, Some(HeaderValue::from_static(DEFAULT_ACCEPT))),
+            (USER_AGENT, user_agent.ok()),
+            (CONTENT_TYPE, content_type.map(HeaderValue::from_static)),
+        ] {
+            if let Some(value) = value.filter(|_| !named.contains(&header)) {
+                headers.insert(header, value);
+            }
+        }
+        Ok(headers)
     }
 
     /// Node's `runHttpStep`: resolves runbook variables with server access, checks
@@ -407,63 +505,12 @@ impl DefaultWorkerStepExecutor {
             (None, _) => Vec::new(),
         };
 
-        // The step's headers as axios sends them; accept both an object
-        // (`payload.headers`) and Dashboard's JSON string (`config.headersJson`).
-        // A name or value Node's http module will not send fails the step, in its words.
-        let mut headers = HeaderMap::new();
-        let parsed_headers_json: Option<Map<String, Value>> = match payload
-            .get("headersJson")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(raw_json) => match serde_json::from_str::<Value>(raw_json) {
-                Ok(Value::Object(map)) => Some(map),
-                Ok(_) => {
-                    return Err("Invalid headers JSON: headers must be a JSON object.".to_string());
-                }
-                Err(err) => return Err(redact(&format!("Invalid headers JSON: {err}"))),
-            },
-            None => None,
-        };
-        let step_headers = payload
-            .get("headers")
-            .and_then(Value::as_object)
-            .or(parsed_headers_json.as_ref());
-        for (name, value) in step_headers.into_iter().flatten() {
-            let values = header_values(value);
-            if values.is_empty() {
-                continue;
-            }
-            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-                redact(&format!(
-                    "Header name must be a valid HTTP token [\"{name}\"]"
-                ))
-            })?;
-            // A later header of the same name replaces an earlier one.
-            headers.remove(&header_name);
-            for text in values {
-                let header_value = HeaderValue::from_str(&text).map_err(|_| {
-                    redact(&format!("Invalid character in header content [\"{name}\"]"))
-                })?;
-                headers.append(header_name.clone(), header_value);
-            }
-        }
-
-        // Node parses a body that is JSON, and axios sends an object or an
-        // array as application/json unless the step names a content type.
-        // The text goes as written rather than re-serialized, so its key
-        // order stays the author's.
+        let headers = self
+            .request_headers(&payload, &method)
+            .map_err(|refusal| redact(&refusal))?;
+        // The body goes as it is written rather than read and written again, so the order of its
+        // keys stays the author's.
         let body = payload.get("body").and_then(Value::as_str);
-        let is_json_payload = body
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .is_some_and(|parsed| parsed.is_object() || parsed.is_array());
-        if is_json_payload && !headers.contains_key(http::header::CONTENT_TYPE) {
-            headers.insert(
-                http::header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-        }
         let body = body.map(|text| bytes::Bytes::from(text.to_owned()));
 
         let retry = RetryConfig {
@@ -474,37 +521,44 @@ impl DefaultWorkerStepExecutor {
         };
 
         let mut tls_options = TlsOptions::default();
+        let ca_label = ca_variable.as_ref().map(RunbookVariableReference::label);
         let certificate_check = if cert_settings.skips_certificate_checks {
-            CertificateCheck::Skipped
+            StepCertificateCheck::Skipped
+        } else if let Some(ca_pem) = cert_settings.ca_certificate {
+            tls_options.ca_pems = Some(vec![ca_pem]);
+            let named = ca_variable.as_ref().zip(ca_label.as_deref());
+            StepCertificateCheck::ByItsCa(named.map(|(variable, label)| StepCaVariable {
+                label,
+                kept_under: variable.kept_under(),
+            }))
         } else {
-            if let Some(ca_pem) = cert_settings.ca_certificate {
-                tls_options.ca_pems = Some(vec![ca_pem]);
-            }
-            CertificateCheck::Required
+            StepCertificateCheck::AsEveryRequest
         };
 
         let request = PinnedRequest {
             method,
             url: url_str,
-            resolved_ips: ips,
+            resolved_ips: ips.clone(),
             headers,
             body,
-            certificate_check,
+            certificate_check: certificate_check.into(),
             tls_options,
         };
-
-        let resp = match request
-            .send(&self.ssrf_policy, &retry)
-            .await
-            .map_err(HttpClientError::from)
-        {
+        let asked_at = tokio::time::Instant::now();
+        let resp = match request.send(&self.ssrf_policy, &retry).await {
             Ok(resp) => resp,
-            // ResponseTooLarge.getMessage(HTTP_STEP_MAX_RESPONSE_BYTES).
-            Err(HttpClientError::ResponseTooLarge { .. }) => {
-                return Err("The answer was larger than 10\u{a0}MB, so it was not read.".to_string())
+            Err(PinnedRequestError::Ssrf(_)) => {
+                return Err(redact(&self.refused_host_message(&parsed, &ips)))
             }
-            // The client's own words, redacted of any resolved runbook secrets.
-            Err(err) => return Err(redact(&err.to_string())),
+            Err(error) => {
+                let step = StepRequest {
+                    url: &parsed,
+                    time_limit: retry.request_timeout,
+                    certificate_check,
+                };
+                let failure = step.failure(&error, asked_at.elapsed());
+                return Err(redact(&failure.to_string()));
+            }
         };
 
         // Redact secrets BEFORE truncating so a secret straddling the 50 KB

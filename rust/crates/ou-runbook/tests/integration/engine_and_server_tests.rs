@@ -444,6 +444,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
             ..SsrfPolicy::default()
         },
         fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..DefaultWorkerStepExecutor::default()
     });
     let engine = Arc::new(RunbookExecutionEngine::new(queue.clone(), worker));
 
@@ -1555,6 +1556,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             ..SsrfPolicy::default()
         },
         fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..DefaultWorkerStepExecutor::default()
     });
     let engine = Arc::new(RunbookExecutionEngine::new(queue.clone(), worker));
     let state = Arc::new(RunbookServerState::new(engine.clone()));

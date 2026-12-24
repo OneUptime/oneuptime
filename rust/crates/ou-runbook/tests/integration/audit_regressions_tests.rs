@@ -426,6 +426,7 @@ async fn http_step_executor_parses_dashboard_headers_json() -> TestResult {
             ..SsrfPolicy::default()
         },
         fixed_ips: None,
+        ..DefaultWorkerStepExecutor::default()
     };
     let result = executor.execute_http_step(&step).await;
     assert!(result.success, "expected HTTP step success: {result:?}");

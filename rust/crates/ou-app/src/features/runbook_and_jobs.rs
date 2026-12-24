@@ -194,6 +194,12 @@ impl AiBackedRunbookStepExecutor {
         self
     }
 
+    /// The version its HTTP steps say they are sent by.
+    fn with_app_version(mut self, app_version: String) -> Self {
+        self.http.app_version = app_version;
+        self
+    }
+
     pub(crate) fn with_runtime(mut self, runtime: RunbookAiRuntime) -> Self {
         self.runtime = Some(runtime);
         self
@@ -1226,6 +1232,7 @@ pub(crate) fn runbook_step_executor(
     Arc::new(
         AiBackedRunbookStepExecutor::new(ai_service)
             .with_ssrf_policy(runbook_http_ssrf_policy(parts.env))
+            .with_app_version(parts.env.app_version())
             .with_runtime(runtime),
     )
 }
