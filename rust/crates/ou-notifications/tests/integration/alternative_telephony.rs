@@ -9,7 +9,7 @@ use crate::telephony_support::{
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_i18n::ServerTranslator;
-use ou_notifications::voice_sms::{CallWords, OutgoingMessage, Sender};
+use ou_notifications::voice_sms::{CallWords, OutgoingMessage, Sender, Speaker};
 use ou_notifications::{
     build_azure_acs_recognize_payload, build_plivo_voice_xml_with_steps,
     build_sinch_ace_dtmf_svaml, build_telnyx_texml_with_gather,
@@ -298,24 +298,45 @@ async fn call_text_is_fitted_longer_than_a_texts() -> TestResult {
 }
 
 /// OneUptime's own gateway may have no voice for the language of the person it calls, so it is
-/// told the same in English, with the question.
+/// told the same in English, with the question. It takes 3 too, and brings each key to the
+/// address that answers it in the language of the call.
 #[tokio::test]
 async fn the_sip_voice_gateway_is_told_a_call_in_english_too() -> TestResult {
-    let write = |translator: ServerTranslator, _: Option<&str>| {
-        let said = format!("{}: The database is down.", translator.language());
+    const SERVER: &str = "https://oneuptime.example.com";
+    let write = |translator: ServerTranslator, speaker: Speaker| {
+        let language = translator.language();
+        let said = format!("{language}: The database is down.");
+        let page = "user-notification-log-timeline/call/gather-input/page-1";
+        let keys = if speaker.takes_resolve_key {
+            "1 or 3"
+        } else {
+            "1"
+        };
         let steps = vec![TwimlStep::Gather {
-            action_url: String::new(),
+            action_url: format!("{SERVER}/{page}?token=answers-{language}"),
             num_digits: 1,
             timeout_seconds: 8,
-            intro_message: format!("{said} Press 1."),
-            no_input_message: None,
+            intro_message: format!("{said} Press {keys}."),
+            no_input_message: Some(format!("{language}: Good bye.")),
         }];
         (said, steps)
     };
-    let theirs = |language: &str| json!(format!("{language}: The database is down. Press 1."));
-    for (language, sent) in [
-        ("ja", [theirs("ja"), json!("ja"), theirs("en")]),
-        ("en", [theirs("en"), json!(null), json!(null)]),
+    let theirs = |language: &str, in_it: &str| {
+        json!({
+            "message": format!("{language}: The database is down. Press 1 or 3."),
+            "keypad": {
+                "url": format!("{SERVER}/notification/call/pressed-key/call-1/token-1?token=answers-{language}{in_it}"),
+                "times": 2, "waitMs": 8_000, "noKey": format!("{language}: Good bye."),
+            },
+        })
+    };
+    for (language, called, sent) in [
+        (
+            "ja",
+            json!("ja"),
+            [theirs("ja", "&language=ja"), theirs("en", "")],
+        ),
+        ("en", json!(null), [theirs("en", ""), json!(null)]),
     ] {
         let server = FakeServer::start(vec![Answer::json(202, &json!({ "ok": true }))]).await?;
         let gateway = config(TelephonyProviderKind::SipVoiceGateway, &server.base);
@@ -326,6 +347,8 @@ async fn the_sip_voice_gateway_is_told_a_call_in_english_too() -> TestResult {
         let call = words.through(&Sender::Other(Box::new(gateway.clone())));
         let gateway = gateway.for_message(OutgoingMessage {
             is_call: true,
+            public_url: SERVER,
+            log: Some(("call-1".to_owned(), "token-1")),
             steps: &call.steps,
             language: call.language,
             otherwise: call.otherwise.as_deref(),
@@ -335,9 +358,9 @@ async fn the_sip_voice_gateway_is_told_a_call_in_english_too() -> TestResult {
             .dispatch(&gateway, "+14155550100", &call.plain, true)
             .await?;
         let told = server.request(0)?.json()?;
-        let told = ["/message", "/language", "/english/message"]
-            .map(|field| told.pointer(field).cloned().unwrap_or_default());
-        assert_eq!(told, sent);
+        assert_eq!(told["language"], called);
+        let theirs = json!({ "message": told["message"], "keypad": told["keypad"] });
+        assert_eq!([theirs, told["english"].clone()], sent);
     }
     Ok(())
 }

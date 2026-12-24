@@ -62,7 +62,7 @@ The standalone **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) turns any on
 - **Signaling:** RFC 3261 SIP over UDP, TCP, or TLS with RFC 2617 MD5 and RFC 7616 SHA-256 Digest authentication.
 - **Media:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) and PCMA (`PT 8`) RTP streaming. The gateway speaks G.711 alone, so your PBX has to offer one of the two. It refuses a call that has neither, and its log names the formats that were offered.
 - **Ring time:** The phone of a person who is paged rings for 30 seconds. When nobody takes the call in that time, the gateway stops the ringing and tells OneUptime that nobody answered.
-- **Interactive DTMF:** Captures both RFC 4733 `telephone-event` packets and in-band Goertzel audio tones with immediate playback barge-in (`1` Acknowledge, `2` Escalate, `3` Resolve).
+- **Interactive DTMF:** Captures both RFC 4733 `telephone-event` packets and in-band Goertzel audio tones with immediate playback barge-in (`1` Acknowledge, `2` Escalate, `3` Resolve). The call says what came of the key, such as that the incident is acknowledged or that you may not resolve it, and then ends. To a key that does nothing it says so and asks again, at most twice. When nobody presses a key, it says everything a second time.
 - **Offline Speech Synthesis:** Uses local Piper ONNX neural voice models mounted at `/voices` for the languages they speak, and the built-in eSpeak-NG for every other language. When neither can read a person's language, the call speaks English.
 - **Authentication:** All `/call`, `/test`, action link, and call-status webhook requests are signed with HMAC-SHA256 (`X-OneUptime-Signature`).
 

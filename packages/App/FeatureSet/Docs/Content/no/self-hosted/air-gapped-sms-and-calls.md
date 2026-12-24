@@ -62,7 +62,7 @@ Den frittstående **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) gjør enh
 - **Signalering:** RFC 3261 SIP over UDP, TCP eller TLS med RFC 2617 MD5- og RFC 7616 SHA-256 Digest-autentisering.
 - **Medier:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) og PCMA (`PT 8`) RTP-strømming. Gatewayen snakker bare G.711, så PBX-en din må tilby ett av de to formatene. Den avviser et anrop uten dem, og loggen nevner formatene som ble tilbudt.
 - **Ringetid:** Telefonen til den som varsles, ringer i 30 sekunder. Når ingen tar anropet i løpet av den tiden, stopper gatewayen ringingen og melder til OneUptime at ingen svarte.
-- **Interaktiv DTMF:** Fanger opp både RFC 4733 `telephone-event`-pakker og in-band Goertzel-lydtoner med umiddelbar avbrytelse av avspilling (`1` Bekreft, `2` Eskaler, `3` Løs).
+- **Interaktiv DTMF:** Fanger opp både RFC 4733 `telephone-event`-pakker og in-band Goertzel-lydtoner med umiddelbar avbrytelse av avspilling (`1` Bekreft, `2` Eskaler, `3` Løs). Anropet sier hva tasten gjorde, for eksempel at hendelsen er bekreftet, eller at du ikke har lov til å løse den, og avsluttes så. Gjør en tast ingenting, sier anropet det og spør på nytt, høyst to ganger. Trykker ingen på en tast, sier det alt én gang til.
 - **Offline talesyntese:** Bruker lokale nevrale Piper ONNX-stemmemodeller montert på `/voices` for språkene de snakker, og innebygd eSpeak-NG for alle andre språk. Når ingen av dem kan lese språket til en person, snakker anropet engelsk.
 - **Autentisering:** Alle forespørsler til `/call`, `/test`, handlingslenker og webhooks for anropsstatus signeres med HMAC-SHA256 (`X-OneUptime-Signature`).
 
