@@ -77,6 +77,7 @@ tiberius = { workspace = true, features = ["integrated-auth-gssapi"] }
 data-encoding.workspace = true
 ou-mongodb-relay = { workspace = true, features = ["testing"] }
 ou-postgres-relay = { workspace = true, features = ["testing"] }
+ou-runtime = { workspace = true, features = ["testing"] }
 # A certificate authority of a test's own.
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }

@@ -39,7 +39,7 @@ use crate::interface_addresses::{
 use crate::monitors::check_budget::{self, CheckLimit};
 use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
-use crate::monitors::MonitorExecutor;
+use crate::monitors::{secret_values_in, MonitorExecutor};
 use crate::network_device::{
     run_network_device_diagnostic, unread_diagnostic, NetworkDeviceBatcherConfig,
     NetworkDeviceResponseBatcher, DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
@@ -71,6 +71,7 @@ use futures::future::join_all;
 use futures::stream::{self, StreamExt};
 use http::{header, HeaderName, HeaderValue, StatusCode};
 use ou_runtime::faults::{self, Panicked};
+use ou_runtime::hidden_values::keep_out_of_logs;
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
 use ou_runtime::own_telemetry::describe_serve_failure;
 use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
@@ -748,6 +749,7 @@ impl ProbeDaemon {
                             Some((place, reservation.slot().await))
                         }
                     };
+                    let _kept_out = keep_out_of_logs(secret_values_in(&monitor));
                     // An error in its code ends the check alone: its slot is given back, and
                     // the monitor is checked again when it is due.
                     let check =
@@ -980,6 +982,7 @@ impl ProbeDaemon {
                 .unwrap_or("unknown-test")
                 .to_string();
 
+            let _kept_out = keep_out_of_logs(secret_values_in(&test_item));
             let results = self
                 .executor
                 .execute_monitor_json(&test_item, &probe_id)
@@ -1435,6 +1438,7 @@ mod tests {
     mod device_polls;
     mod first_checks;
     mod own_faults;
+    mod secret_values;
 
     use super::*;
     use crate::monitors::icmp_capability::IcmpCapability;

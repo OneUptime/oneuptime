@@ -753,12 +753,7 @@ impl MonitorExecutor {
             .and_then(Value::as_str)
             .unwrap_or_default();
 
-        let steps = monitor
-            .pointer("/monitorSteps/value/monitorStepsInstanceArray")
-            .or_else(|| monitor.pointer("/monitorSteps/monitorStepsInstanceArray"))
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let steps = steps_of(monitor);
         let default_monitor_status_id = monitor
             .pointer("/monitorSteps/value/defaultMonitorStatusId")
             .or_else(|| monitor.pointer("/monitorSteps/defaultMonitorStatusId"))
@@ -777,7 +772,7 @@ impl MonitorExecutor {
         }
 
         let mut results = Vec::with_capacity(steps.len());
-        for step in &steps {
+        for step in steps {
             // The step's time in its check's budget: what is left of it, and at least the
             // step's share, some kept for the traceroute a failed network check may take.
             check_budget::start_step(
@@ -1342,6 +1337,28 @@ fn parse_healthy_error_status_codes(value: Option<&Value>) -> Option<Vec<StatusC
         }
     }
     Some(ranges)
+}
+
+/// The steps of a monitor as OneUptime hands it out.
+fn steps_of(monitor: &Value) -> &[Value] {
+    monitor
+        .pointer("/monitorSteps/value/monitorStepsInstanceArray")
+        .or_else(|| monitor.pointer("/monitorSteps/monitorStepsInstanceArray"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The values of the secrets that OneUptime filled into the steps of `monitor`: it names them
+/// beside each step, for the probe to keep them out of its logs.
+pub(crate) fn secret_values_in(monitor: &Value) -> Vec<String> {
+    steps_of(monitor)
+        .iter()
+        .filter_map(|step| step.get("value").unwrap_or(step).get("secretValuesToHide"))
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
 }
 
 fn extract_id(val: Option<&Value>) -> Option<String> {
