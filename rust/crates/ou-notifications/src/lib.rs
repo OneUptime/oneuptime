@@ -153,6 +153,7 @@ pub use messaging_push::{
 };
 pub use no_answer::WhyNoAnswer;
 pub use ou_auth::user_notification_rule_defaults;
+pub use record_channels::log::{log_button_press, PressedAt};
 pub use router::{
     notification_router, project_call_sms_config_to_alternative_config, server_notification_router,
     AltProviderCallbackSecrets, AuthResolverSessions, EmailEventSecrets, NotificationRouterState,

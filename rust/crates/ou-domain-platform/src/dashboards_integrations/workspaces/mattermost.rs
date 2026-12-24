@@ -24,10 +24,10 @@ use ou_notifications::chat_members::{
 };
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::public_note_approval::{
-    is_public_note_approval_action, read_public_note_approval_value, validate_reject_reason,
-    PublicNotePress, PublicNotePressed, APPROVE_PUBLIC_NOTE, PUBLIC_NOTE_REJECT_REASON_FIELD,
-    PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH, SUBMIT_REJECT_PUBLIC_NOTE,
-    UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE,
+    is_public_note_approval_action, press_in_chat, read_public_note_approval_value,
+    validate_reject_reason, PublicNotePress, PublicNotePressed, APPROVE_PUBLIC_NOTE,
+    PUBLIC_NOTE_REJECT_REASON_FIELD, PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH,
+    SUBMIT_REJECT_PUBLIC_NOTE, UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE,
 };
 use ou_notifications::router::{
     add_chat_record_note, assert_may_add_chat_record_note, execute_chat_record_move,
@@ -39,6 +39,7 @@ use ou_notifications::workspace_bot_posts::{
     MattermostPressedAction,
 };
 use ou_notifications::workspace_message_time;
+use ou_notifications::{log_button_press, PressedAt};
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -1206,8 +1207,11 @@ async fn press_public_note(
         .public_note_approvals
         .as_deref()
         .ok_or(TRY_AGAIN_MESSAGE)?;
-    presses
-        .press(&member, &value, press)
+    let pressed_at = PressedAt {
+        workspace: workspace.kind(),
+        channel_id: payload.get("channel_id").and_then(Value::as_str),
+    };
+    press_in_chat(pool, presses, &member, &value, press, pressed_at)
         .await
         .map(|came_to| (value.project_id, came_to))
         .map_err(|refusal| refusal.text(workspace))
@@ -1229,7 +1233,7 @@ async fn public_note_pressed(
     };
     let project_id = match press_public_note(state, pool, payload, &pressed, press).await {
         Ok((project_id, PublicNotePressed::AskForReason)) => project_id,
-        Ok((_, PublicNotePressed::Answer(answer))) => {
+        Ok((_, PublicNotePressed::Decided(answer) | PublicNotePressed::Answer(answer))) => {
             return answered(&workspace_message_time::to_plain_text(answer.as_str()));
         }
         Err(refused) => return answered(&refused),
@@ -1313,7 +1317,10 @@ async fn public_note_rejected(
     };
     let press = PublicNotePress::Reject { reason: &reason };
     match press_public_note(state, pool, payload, pressed, press).await {
-        Ok((project_id, PublicNotePressed::Answer(answer))) => {
+        Ok((
+            project_id,
+            PublicNotePressed::Decided(answer) | PublicNotePressed::Answer(answer),
+        )) => {
             let text = workspace_message_time::to_plain_text(answer.as_str());
             if let Err(error) = tell_in_mattermost(state, pool, project_id, payload, &text).await {
                 tracing::warn!(
@@ -1391,6 +1398,10 @@ pub(in super::super) async fn mattermost_interactive(
         .map(str::trim)
         .unwrap_or("");
     let workspace = ChatWorkspace::Mattermost(&press.team_id);
+    let pressed_at = PressedAt {
+        workspace: workspace.kind(),
+        channel_id,
+    };
 
     if is_public_note_approval_action(&press.action_id) {
         return public_note_pressed(&state, pool, &payload, press).await;
@@ -1432,6 +1443,7 @@ pub(in super::super) async fn mattermost_interactive(
             &member,
             &press.action_id,
             record_id,
+            Some(pressed_at),
         )
         .await;
         let answer = moved.unwrap_or_else(|refusal| refusal.text(workspace));
@@ -1462,22 +1474,10 @@ pub(in super::super) async fn mattermost_interactive(
             }))
             .into_response();
         };
-        let row: Option<(String, Value)> = sqlx::query_as(
-            r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
-               FROM "WorkspaceProjectAuthToken"
-               WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
-               ORDER BY "updatedAt" DESC LIMIT 1"#,
-        )
-        .bind(member.project_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        let Some((server_url, access_token, _, _)) =
-            row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc))
-        else {
-            return Json(json!({ "ephemeral_text": MATTERMOST_NOT_CONNECTED_MESSAGE }))
-                .into_response();
+        let connection = mattermost_connection_of(&state, pool, member.project_id).await;
+        let (server_url, access_token) = match connection {
+            Ok(connection) => connection,
+            Err(refused) => return Json(json!({ "ephemeral_text": refused })).into_response(),
         };
         let Ok(dialog_state) = encode_mattermost_dialog_state(
             &state.config.token_signing_key,
@@ -1572,6 +1572,11 @@ pub(in super::super) async fn mattermost_dialog(
     let Some(pool) = state.store.pg_pool() else {
         return MATTERMOST_DIALOG.unavailable_response();
     };
+    let workspace = ChatWorkspace::Mattermost(&press.team_id);
+    let pressed_at = PressedAt {
+        workspace: workspace.kind(),
+        channel_id,
+    };
     if press.action_id == SUBMIT_REJECT_PUBLIC_NOTE {
         return public_note_rejected(&state, pool, &payload, &press).await;
     }
@@ -1610,7 +1615,6 @@ pub(in super::super) async fn mattermost_dialog(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    let workspace = ChatWorkspace::Mattermost(&press.team_id);
     let member = match member_for_record(
         pool,
         state.auth_resolver.as_deref(),
@@ -1642,7 +1646,15 @@ pub(in super::super) async fn mattermost_dialog(
     )
     .await
     {
-        Ok(_) => Json(json!({})).into_response(),
+        Ok(_) => {
+            let button = if kind == ChatRecordKind::Alert {
+                "add_alert_note"
+            } else {
+                "add_incident_note"
+            };
+            log_button_press(pool, &member, pressed_at, button, Some((kind, record_id))).await;
+            Json(json!({})).into_response()
+        }
         Err(refusal) => Json(json!({ "error": refusal.text(workspace) })).into_response(),
     }
 }

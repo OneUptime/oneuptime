@@ -22,6 +22,7 @@
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_base_api::AuthResolver;
 use ou_db_pg::record_privacy::{kind_of, should_bypass_record_privacy};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceType};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService, PLAN_UNKNOWN_MESSAGE};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -56,14 +57,19 @@ pub enum ChatWorkspace<'a> {
 }
 
 impl<'a> ChatWorkspace<'a> {
-    /// The `workspaceType` its connections are kept under.
-    pub const fn workspace_type(self) -> &'static str {
+    /// Which chat it is.
+    pub const fn kind(self) -> WorkspaceType {
         match self {
-            Self::Slack(_) | Self::SlackRequest(_) => "Slack",
-            Self::MicrosoftTeams(_) => "MicrosoftTeams",
-            Self::Mattermost(_) => "Mattermost",
-            Self::Matrix(_) => "Matrix",
+            Self::Slack(_) | Self::SlackRequest(_) => WorkspaceType::Slack,
+            Self::MicrosoftTeams(_) => WorkspaceType::MicrosoftTeams,
+            Self::Mattermost(_) => WorkspaceType::Mattermost,
+            Self::Matrix(_) => WorkspaceType::Matrix,
         }
+    }
+
+    /// The `workspaceType` its connections are kept under.
+    pub fn workspace_type(self) -> &'static str {
+        self.kind().as_str()
     }
 
     /// The primary id a project's connection names it by (`workspaceProjectId`),
@@ -434,6 +440,18 @@ impl ChatRecordKind {
             Self::AlertEpisode => "AlertEpisode",
             Self::ScheduledMaintenance => "ScheduledMaintenance",
             Self::SecurityCase => "SecurityCase",
+        }
+    }
+
+    /// The same, as the channels of records name it.
+    pub(crate) const fn event_type(self) -> WorkspaceEventType {
+        match self {
+            Self::Incident => WorkspaceEventType::Incident,
+            Self::Alert => WorkspaceEventType::Alert,
+            Self::IncidentEpisode => WorkspaceEventType::IncidentEpisode,
+            Self::AlertEpisode => WorkspaceEventType::AlertEpisode,
+            Self::ScheduledMaintenance => WorkspaceEventType::ScheduledMaintenance,
+            Self::SecurityCase => WorkspaceEventType::SecurityCase,
         }
     }
 
