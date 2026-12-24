@@ -130,7 +130,7 @@ async fn the_last_approver() -> TestResult {
         people.push(user);
     }
     let step = json!({ "projectId": project["Project"], "eventType": "Incident", "name": "Legal",
-        "approverUsers": [people[0]], "approverTeams": [project["Team"]] });
+        "approverUsers": [{ "_id": people[0] }], "approverTeams": [{ "_id": project["Team"] }] });
     let step = Uuid::parse_str(&create(&service, "PublicNoteApprovalStep", step).await?)?;
     let table = "PublicNoteApprovalStep";
     let (users, teams) = (

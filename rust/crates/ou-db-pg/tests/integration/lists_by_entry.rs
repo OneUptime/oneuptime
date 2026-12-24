@@ -137,7 +137,10 @@ fn owner() -> InteractionProps {
 }
 
 fn entries(add: &[&str], remove: &[&str]) -> TestResult<ListChanges> {
-    let ids = |ids: &[&str]| ids.iter().map(|id| Uuid::parse_str(id)).collect();
+    let ids = |ids: &[&str]| {
+        let ids = ids.iter().map(|id| Uuid::parse_str(id));
+        ids.collect::<Result<Vec<Uuid>, _>>()
+    };
     let change = ListChange {
         add: ids(add)?,
         remove: ids(remove)?,
@@ -213,11 +216,12 @@ impl World {
     async fn change(&self, does: Does, add: &[&str], remove: &[&str]) -> TestResult<u64> {
         *self.hooks.does.lock() = does;
         let changes = Some(entries(add, remove)?);
-        let data = Map::new();
-        let changed =
-            self.service
-                .update_one_by_id(services()?, self.record, data, changes, &owner());
-        Ok(changed.await?)
+        let owner = owner();
+        let changed = self
+            .service
+            .update_one_by_id(services()?, self.record, Map::new(), changes, &owner)
+            .await?;
+        Ok(changed)
     }
 
     /// The labels the hook was handed since the last time, before and after each write.
@@ -322,11 +326,12 @@ async fn entries_change_on_one_record_that_the_caller_may_change() -> TestResult
     // Another project's service: no list is read, no hook runs, nothing is written.
     let theirs = world.labelled("Ledger", OTHER_PROJECT, TEAL).await?;
     let changes = Some(entries(&[RED], &[TEAL])?);
-    let changed =
-        world
-            .service
-            .update_one_by_id(services()?, theirs, Map::new(), changes, &owner());
-    assert_eq!(changed.await?, 0);
+    let owner = owner();
+    let changed = world
+        .service
+        .update_one_by_id(services()?, theirs, Map::new(), changes, &owner)
+        .await?;
+    assert_eq!(changed, 0);
     assert!(world.handed().is_empty());
     assert_eq!(world.labels_of(theirs).await?, ["teal"]);
     assert_eq!(world.labels_of(world.record).await?, ["blue"]);
