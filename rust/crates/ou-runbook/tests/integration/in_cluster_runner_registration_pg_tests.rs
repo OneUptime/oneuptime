@@ -11,14 +11,17 @@ use axum::{
 use chrono::{DateTime, Duration, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_runbook::{
     DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, RegisteredRunner,
-    RunnerCapabilitySet, RunnerConnectionStatus, ServerSecurityConfig,
+    RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus, RunnerRuntime, ServerSecurityConfig,
 };
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row as _};
 use std::error::Error;
 use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -627,5 +630,76 @@ async fn a_registered_runner_is_handed_the_commands_of_its_own_cluster() -> Test
         claimed.push(answer["job"]["jobId"].clone());
     }
     assert_eq!(claimed, [json!(jobs[1]), Value::Null]);
+    Ok(())
+}
+
+/// The Runner itself against this server. What a heartbeat says of the host takes the place of
+/// what is known of it, so each says what the registration said of the cluster. When somebody
+/// deletes the Runner, the pod that is still running makes the cluster another one.
+#[tokio::test]
+async fn an_in_cluster_runner_stays_its_clusters_and_comes_back_when_it_is_deleted() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool);
+    let project = server.project().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let home = tempfile::TempDir::new()?;
+    let port = std::net::TcpListener::bind("0.0.0.0:0")?
+        .local_addr()?
+        .port();
+    let mut env = EnvSource::new();
+    env.set(
+        "ONEUPTIME_URL",
+        format!("http://{}", listener.local_addr()?),
+    );
+    env.set("ONEUPTIME_INGESTION_KEY", &project.key);
+    env.set("TMPDIR", home.path().display().to_string());
+    env.set("PORT", port.to_string());
+    for (name, value) in [
+        ("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "Prod-EU"),
+        ("ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION", "14.0.8"),
+        ("ONEUPTIME_KUBECTL_ALLOW_WRITES", "true"),
+        ("ONEUPTIME_KUBECTL_WRITE_NAMESPACES", "web"),
+    ] {
+        env.set(name, value);
+    }
+    let mut config = RunnerConfig::from_env(&env)?;
+    config.heartbeat_interval_ms = 50;
+    let router = server.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(RunnerRuntime::from_config(config)?.run_until(stopped));
+
+    let mut before = None;
+    for _ in 0..2 {
+        let mut heard = None;
+        for _ in 0..400 {
+            heard = sqlx::query_as::<_, (Uuid, String, Value)>(
+                r#"SELECT "_id", name, "hostInfo" FROM "Runner"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "hostInfo" ? 'hostname'"#,
+            )
+            .bind(project.id)
+            .fetch_optional(&pool)
+            .await?;
+            if heard.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let (id, name, host_info) = heard.ok_or("no Runner's heartbeat came")?;
+        assert_eq!(name, "kubernetes-agent/Prod-EU");
+        assert_ne!(before, Some(id));
+        let known = &host_info["kubernetes"];
+        assert_eq!(known["clusterIdentifier"], "Prod-EU");
+        assert_eq!(known["agentChartVersion"], "14.0.8");
+        assert_eq!(known["allowWrites"], true);
+        assert_eq!(known["writeNamespaces"], json!(["web"]));
+        sqlx::query(r#"UPDATE "Runner" SET "deletedAt" = now() WHERE "_id" = $1"#)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        before = Some(id);
+    }
+    stop.send(true)?;
+    running.await??;
     Ok(())
 }
