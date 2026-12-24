@@ -817,7 +817,7 @@ async fn feed(
 }
 
 /// What one channel's words are for, and what they are in Slack and in Mattermost.
-type Said = (
+pub(crate) type Said = (
     Vec<WorkspaceUpdateKind>,
     Option<Vec<WorkspaceUpdateKind>>,
     Option<Vec<WorkspaceUpdateKind>>,
@@ -827,7 +827,7 @@ type Said = (
 );
 
 /// What `messages` said of `policy`, in order.
-fn said_of(messages: &[WorkspaceMessage], policy: Uuid) -> Vec<Said> {
+pub(crate) fn said_of(messages: &[WorkspaceMessage], policy: Uuid) -> Vec<Said> {
     messages
         .iter()
         .filter(|message| message.record.id == policy.to_string())
