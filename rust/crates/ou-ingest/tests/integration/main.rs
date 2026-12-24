@@ -5,6 +5,7 @@
 mod logged;
 
 mod aws_firehose_stream_parity;
+mod collection_reports;
 mod compatible_protocols;
 mod discovered_resource_rules_on_postgres;
 mod discovery_scan_reports;
