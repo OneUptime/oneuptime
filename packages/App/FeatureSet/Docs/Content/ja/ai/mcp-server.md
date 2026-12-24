@@ -503,6 +503,8 @@ AI に質問 は、このうちいくつかの前に、何が変わるか、何�
 
 `get_` と `list_` のツールは、フィールド名の配列 `select` を任意で受け取ります。既定では、重いもの(JSON、非常に長いテキスト、HTML の列)を除くすべての読み取り可能なフィールドが返り、重いものは `select` で指定する必要があります。状態、ステータス、重大度は、ID と並んで名前も返ります。インシデントの `currentIncidentState` は `{"_id": ..., "name": "Resolved", "isResolvedState": true}` のように返り、`incidentSeverity` は `name` とともに返ります。アラートの状態と重大度も同じように返り、モニターの `currentMonitorStatus` には稼働中かオフラインかが含まれます。そのため、エージェントは `list_incidents` だけで、どのインシデントがまだ解決していないか、それぞれの重大度がどれくらいかを答えられます。
 
+Secret fields, such as a workflow's `webhookSecretKey` or a monitor's `incomingRequestSecretKey`, are left out too. A tool answers one only when `select` names it, and only to a caller who may read it. `oneuptime_describe_resource` marks them `secret`.
+
 一覧ツールは `limit`(既定 10、最大 100)と `skip` でページングし、一覧の応答はそれぞれ何を返したかを正確に示します:
 
 ```json

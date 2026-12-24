@@ -230,8 +230,10 @@ fn read_only_what_may_be_read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::McpCatalog;
+    use crate::catalog::{McpCatalog, WritePolicy};
+    use crate::record_tools::select::is_readable;
     use ou_schema_ir::find_pg_table;
+    use std::collections::BTreeSet;
 
     type TestResult = Result<(), String>;
 
@@ -241,7 +243,11 @@ mod tests {
     /// The path and the body `tool` sends for `arguments`, or why it sends nothing.
     fn sent(tool: &str, arguments: Value) -> Result<(String, Value), String> {
         let catalog = McpCatalog::build_from_schema_ir();
-        let tool = catalog.find_tool(tool).ok_or("no such tool")?;
+        sent_by(catalog.find_tool(tool).ok_or("no such tool")?, arguments)
+    }
+
+    /// [`sent`], for a tool of a catalog that is built already.
+    fn sent_by(tool: &McpToolDescriptor, arguments: Value) -> Result<(String, Value), String> {
         let table = tool.table_name.as_deref().and_then(find_pg_table);
         let arguments = arguments.as_object().ok_or("not an object")?;
         let request = RecordRequest::of(tool, table.ok_or("no table")?, arguments);
@@ -343,6 +349,46 @@ mod tests {
         assert_eq!(body["select"]["title"], json!(true));
         let state = json!({ "name": true, "isResolvedState": true });
         assert_eq!(body["select"]["currentIncidentState"], state);
+        Ok(())
+    }
+
+    /// The secrets of records with tools that some caller may read.
+    const READABLE_SECRETS: [(&str, &str); 8] = [
+        ("DataProduct", "badgeToken"),
+        ("Monitor", "incomingEmailSecretKey"),
+        ("Monitor", "incomingRequestSecretKey"),
+        ("Monitor", "serverMonitorSecretKey"),
+        ("StatusPage", "embeddedOverallStatusToken"),
+        ("StatusPage", "masterPassword"),
+        ("Workflow", "incomingEmailSecretKey"),
+        ("Workflow", "webhookSecretKey"),
+    ];
+
+    #[test]
+    fn a_read_of_any_record_answers_a_secret_only_to_a_call_that_names_it() -> TestResult {
+        let catalog = McpCatalog::build_from_schema_ir();
+        let mut told = BTreeSet::new();
+        for tool in catalog.list_tools(Some(&["all"]), WritePolicy::default()) {
+            let table = tool.table_name.as_deref().and_then(find_pg_table);
+            let is_read = matches!(tool.operation, McpOperation::Read | McpOperation::List);
+            let Some(table) = table.filter(|_| is_read) else {
+                continue;
+            };
+            let (_, unasked) = sent_by(tool, json!({ "id": ID }))?;
+            let words = tool.input_schema["properties"]["select"]["description"].to_string();
+            for column in table.columns().iter().filter(|each| each.is_kept_secret()) {
+                let (called, secret) = (&tool.name, column.name);
+                let asked = unasked["select"].get(secret);
+                assert_eq!(asked, None, "{called} asks for {secret}");
+                if is_readable(table, column) {
+                    assert!(words.contains(secret), "{called} says only: {words}");
+                    let (_, named) = sent_by(tool, json!({ "id": ID, "select": [secret] }))?;
+                    assert_eq!(named["select"], json!({ secret: true }), "{called}");
+                    told.insert((table.table_name, secret));
+                }
+            }
+        }
+        assert_eq!(told, BTreeSet::from(READABLE_SECRETS));
         Ok(())
     }
 

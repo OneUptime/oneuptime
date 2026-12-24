@@ -210,6 +210,16 @@ impl PgColumnDescriptor {
             || self.is_encrypted_text()
     }
 
+    /// Whether the column's model keeps it secret, whatever its name and its type are: as a hash,
+    /// encrypted, shown once, or marked as a secret because it is stored as it is. The CLI and
+    /// the tools of the MCP server answer such a column only to whoever names it.
+    ///
+    /// [`Self::holds_a_secret`] is what the API's description marks, and leaves out a map of
+    /// secrets that is encrypted as a whole.
+    pub fn is_kept_secret(&self) -> bool {
+        self.encrypted || self.shown_once || self.holds_a_secret()
+    }
+
     /// Whether a form or a client shows the column's value as it shows a password.
     pub fn is_shown_like_a_password(&self) -> bool {
         !self.shown_once
