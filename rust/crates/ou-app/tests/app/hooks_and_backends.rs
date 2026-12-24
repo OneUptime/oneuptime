@@ -48,10 +48,7 @@ use ou_app::code_task_telemetry::AnalyticsTelemetryReads;
 use ou_app::code_webhooks;
 use ou_app::core_domain;
 use ou_app::database::{register_telemetry_validation_hooks, AppDatabase, BillingProviderRelay};
-use ou_app::datastores::{
-    describe_postgres_tls_error_text, find_postgres_certificate_error_text, AppCache, Datastores,
-    PostgresTlsInfo,
-};
+use ou_app::datastores::{AppCache, Datastores};
 use ou_app::edition::decide;
 use ou_app::health_actions::{CoreSessionConfirmation, MailServerTestEmail};
 use ou_app::licensing::{
@@ -2083,48 +2080,7 @@ async fn billing_hooks_read_replica_valkey_cache_and_code_webhooks_cover_product
     let _ = local_app_cache.publish_counted("lch", "m2".into()).await?;
     assert_eq!(local_rx.recv().await.as_deref(), Some("m1"));
 
-    // 2. describe_postgres_tls_error_text across all rustls certificate error tokens
-    let info_ca = PostgresTlsInfo {
-        host: "db.internal".into(),
-        has_ca: true,
-        verify: true,
-    };
-    let info_no_ca_empty_host = PostgresTlsInfo {
-        host: "   ".into(),
-        has_ca: false,
-        verify: true,
-    };
-    let info_unverified = PostgresTlsInfo {
-        host: "db.internal".into(),
-        has_ca: false,
-        verify: false,
-    };
-    assert!(describe_postgres_tls_error_text("UnknownIssuer", &info_unverified).is_none());
-    assert!(find_postgres_certificate_error_text("connection refused").is_none());
-    for msg in [
-        "invalid peer certificate: certificate not valid for name \"127.0.0.1\"",
-        "invalid peer certificate: certificate expired",
-        "invalid peer certificate: certificate not valid yet",
-        "invalid peer certificate: custom reason",
-        "invalid peer certificate:   ",
-        "UnknownIssuer",
-        "NotValidForName",
-        "Expired",
-        "NotValidYet",
-        "BadSignature",
-        "BadEncoding",
-        "Revoked",
-        "InvalidPurpose",
-        "UnhandledCriticalExtension",
-        "UnknownRevocationStatus",
-        "ExpiredRevocationList",
-        "ApplicationVerificationFailure",
-    ] {
-        assert!(describe_postgres_tls_error_text(msg, &info_ca).is_some());
-        assert!(describe_postgres_tls_error_text(msg, &info_no_ca_empty_host).is_some());
-    }
-
-    // 3. Billing hooks (`TelemetryIngestionKeyPaygHooks`, `MonitorPaygHooks`) +
+    // 2. Billing hooks (`TelemetryIngestionKeyPaygHooks`, `MonitorPaygHooks`) +
     //    `TelemetryRetentionValidationHooks` on_before_update with tenant_id = None
     let project_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();

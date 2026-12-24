@@ -11,6 +11,7 @@ This directory records the foundational architectural decisions for the clean Ru
 | [ADR-003](ADR-003-unified-rust-agent-scope.md)      | Unified Rust Agent (`oneuptime-agent`) vs. Retained OTel-Collector Wrapper Scope     | Accepted |
 | [ADR-004](ADR-004-saml-xmldsig-and-wasm-sandbox.md) | SAML 2.0 XML-DSig Verification & QuickJS-in-WASM Customer Script Sandbox             | Accepted |
 | [ADR-005](ADR-005-home-rust-architecture.md)        | Marketing Site & Blog (`packages/Home` → `ou-home` / `oneuptime-home`) Architecture  | Accepted |
+| [ADR-006](ADR-006-outgoing-tls-on-openssl.md)       | OpenSSL for the TLS Connections the Server and the Probe Open to Others              | Accepted |
 
 Supporting checklists:
 

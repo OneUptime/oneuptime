@@ -49,6 +49,7 @@ mod security_and_query_matrix;
 mod server_products;
 mod service_live;
 mod switches_as_stored;
+mod tls;
 mod typed_columns;
 mod unique_names;
 mod updates_with_create_live;
