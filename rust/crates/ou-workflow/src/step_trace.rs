@@ -9,6 +9,7 @@
 //! "truncated", "isDryRun", "runErrorMessage", "resumesAt" }`.
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_config::TextRoom;
 use serde_json::{json, Map, Value};
 
 use crate::components::ComponentRegistry;
@@ -78,34 +79,20 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// A text longer than a trace value may be, cut to fit; none for one that fits.
+fn cut_text(text: &str) -> Option<String> {
+    let (end, _) = text.char_indices().nth(MAX_TRACE_VALUE_LENGTH)?;
+    Some(format!("{}{TRUNCATED_VALUE_SUFFIX}", &text[..end]))
+}
+
 /// Shrinks one trace value to fit within `MAX_TRACE_VALUE_LENGTH` (`truncateTraceValue`).
 pub fn truncate_trace_value(value: &Value) -> Value {
-    match value {
-        Value::String(s) => {
-            if s.chars().count() <= MAX_TRACE_VALUE_LENGTH {
-                Value::String(s.clone())
-            } else {
-                Value::String(format!(
-                    "{}{}",
-                    truncate_chars(s, MAX_TRACE_VALUE_LENGTH),
-                    TRUNCATED_VALUE_SUFFIX
-                ))
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
-        Value::Array(_) | Value::Object(_) => {
-            let serialized = value.to_string();
-            if serialized.chars().count() <= MAX_TRACE_VALUE_LENGTH {
-                value.clone()
-            } else {
-                Value::String(format!(
-                    "{}{}",
-                    truncate_chars(&serialized, MAX_TRACE_VALUE_LENGTH),
-                    TRUNCATED_VALUE_SUFFIX
-                ))
-            }
-        }
-    }
+    let cut = match value {
+        Value::String(text) => cut_text(text),
+        Value::Null | Value::Bool(_) | Value::Number(_) => None,
+        Value::Array(_) | Value::Object(_) => cut_text(&value.to_string()),
+    };
+    cut.map_or_else(|| value.clone(), Value::String)
 }
 
 /// Truncates every value in a JSON object for trace persistence (`truncateTraceValues`).
@@ -198,6 +185,87 @@ fn component_title(component_id: &str) -> String {
         .unwrap_or_else(|| component_id.to_string())
 }
 
+/// A step as a run keeps it until it ends. One whose values take more than a megabyte is kept as
+/// its row will hold it, with each value cut ([`truncate_trace_value`]).
+pub(crate) fn kept_step(mut entry: WorkflowStepTraceEntry) -> WorkflowStepTraceEntry {
+    let room = TextRoom::of_megabytes(1);
+    let said = entry.error_message.as_ref().map_or(0, String::len);
+    let is_short = room
+        .take(said)
+        .and_then(|()| room.take_value(&entry.arguments))
+        .and_then(|()| room.take_value(&entry.return_values))
+        .is_ok();
+    if is_short {
+        return entry;
+    }
+    entry.error_message = entry
+        .error_message
+        .map(|said| cut_text(&said).unwrap_or(said));
+    entry.stored = Some(stored_step(&entry));
+    entry.arguments = Value::Object(truncate_trace_values(&entry.arguments));
+    entry.return_values = Value::Object(truncate_trace_values(&entry.return_values));
+    entry
+}
+
+/// A step as Node's `WorkflowStepTrace` lists it.
+fn stored_step(entry: &WorkflowStepTraceEntry) -> Map<String, Value> {
+    let is_dry_run_simulated = entry.status == "DryRunSimulated";
+    let status = if entry.status == "Error" {
+        "Error"
+    } else {
+        "Success"
+    };
+    let timestamp = format_iso(entry.finished_at);
+    let argument_values = truncate_trace_values(&entry.arguments);
+    let return_values = truncate_trace_values(&entry.return_values);
+    let return_value_samples = sample_trace_values(&entry.return_values);
+    let executed_port = if entry.execute_port.is_empty() {
+        Value::Null
+    } else {
+        Value::String(entry.execute_port.clone())
+    };
+
+    let mut obj = Map::new();
+    obj.insert(
+        "componentId".to_string(),
+        Value::String(entry.node_id.clone()),
+    );
+    obj.insert(
+        "metadataId".to_string(),
+        Value::String(entry.component_id.clone()),
+    );
+    obj.insert(
+        "title".to_string(),
+        Value::String(component_title(&entry.component_id)),
+    );
+    obj.insert("status".to_string(), Value::String(status.to_string()));
+    obj.insert("startedAt".to_string(), Value::String(timestamp.clone()));
+    obj.insert("completedAt".to_string(), Value::String(timestamp));
+    obj.insert("durationInMs".to_string(), Value::from(0));
+    obj.insert("argumentValues".to_string(), Value::Object(argument_values));
+    obj.insert("returnValues".to_string(), Value::Object(return_values));
+    if !return_value_samples.is_empty() {
+        obj.insert(
+            "returnValueSamples".to_string(),
+            Value::Object(return_value_samples),
+        );
+    }
+    obj.insert("executedPort".to_string(), executed_port);
+    if let Some(ref err) = entry.error_message {
+        if !err.is_empty() {
+            obj.insert("errorMessage".to_string(), Value::String(err.clone()));
+        }
+    }
+    if !entry.warnings.is_empty() {
+        let warnings: Vec<Value> = entry.warnings.iter().map(warning_json).collect();
+        obj.insert("warnings".to_string(), Value::Array(warnings));
+    }
+    if is_dry_run_simulated {
+        obj.insert("isDryRunSimulated".to_string(), Value::Bool(true));
+    }
+    obj
+}
+
 /// Converts a [`WorkflowLogRecord`]'s step trace into Node's exact `WorkflowStepTrace` JSON
 /// wrapper object expected by `packages/Common/Types/Workflow/StepTrace.ts` (`parseTrace`).
 pub fn serialize_step_trace(log: &WorkflowLogRecord) -> Value {
@@ -208,64 +276,8 @@ pub fn serialize_step_trace(log: &WorkflowLogRecord) -> Value {
     let steps: Vec<Value> = kept
         .iter()
         .map(|entry| {
-            if let Some(stored) = &entry.stored {
-                return Value::Object(stored.clone());
-            }
-            let is_dry_run_simulated = entry.status == "DryRunSimulated";
-            let status = if entry.status == "Error" {
-                "Error"
-            } else {
-                "Success"
-            };
-            let timestamp = format_iso(entry.finished_at);
-            let argument_values = truncate_trace_values(&entry.arguments);
-            let return_values = truncate_trace_values(&entry.return_values);
-            let return_value_samples = sample_trace_values(&entry.return_values);
-            let executed_port = if entry.execute_port.is_empty() {
-                Value::Null
-            } else {
-                Value::String(entry.execute_port.clone())
-            };
-
-            let mut obj = Map::new();
-            obj.insert(
-                "componentId".to_string(),
-                Value::String(entry.node_id.clone()),
-            );
-            obj.insert(
-                "metadataId".to_string(),
-                Value::String(entry.component_id.clone()),
-            );
-            obj.insert(
-                "title".to_string(),
-                Value::String(component_title(&entry.component_id)),
-            );
-            obj.insert("status".to_string(), Value::String(status.to_string()));
-            obj.insert("startedAt".to_string(), Value::String(timestamp.clone()));
-            obj.insert("completedAt".to_string(), Value::String(timestamp));
-            obj.insert("durationInMs".to_string(), Value::from(0));
-            obj.insert("argumentValues".to_string(), Value::Object(argument_values));
-            obj.insert("returnValues".to_string(), Value::Object(return_values));
-            if !return_value_samples.is_empty() {
-                obj.insert(
-                    "returnValueSamples".to_string(),
-                    Value::Object(return_value_samples),
-                );
-            }
-            obj.insert("executedPort".to_string(), executed_port);
-            if let Some(ref err) = entry.error_message {
-                if !err.is_empty() {
-                    obj.insert("errorMessage".to_string(), Value::String(err.clone()));
-                }
-            }
-            if !entry.warnings.is_empty() {
-                let warnings: Vec<Value> = entry.warnings.iter().map(warning_json).collect();
-                obj.insert("warnings".to_string(), Value::Array(warnings));
-            }
-            if is_dry_run_simulated {
-                obj.insert("isDryRunSimulated".to_string(), Value::Bool(true));
-            }
-            Value::Object(obj)
+            let stored = entry.stored.clone();
+            Value::Object(stored.unwrap_or_else(|| stored_step(entry)))
         })
         .collect();
 
@@ -516,6 +528,44 @@ mod tests {
             is_test_run: false,
             is_dry_run: false,
         }
+    }
+
+    #[test]
+    fn a_long_step_is_kept_as_its_row_will_hold_it() {
+        let step = |result: Value| WorkflowStepTraceEntry {
+            node_id: "step-1".to_string(),
+            component_id: "transform-data".to_string(),
+            status: "Error".to_string(),
+            execute_port: "error".to_string(),
+            arguments: json!({ "input": "x".repeat(700_000), "operation": "trim" }),
+            return_values: json!({ "result": result, "matched": true }),
+            warnings: vec![WorkflowStepTraceWarning::saying("Empty value: a")],
+            error_message: Some("refused".to_string()),
+            finished_at: Utc::now(),
+            stored: None,
+        };
+        let row = |step: &WorkflowStepTraceEntry| {
+            serialize_step_trace(&sample_log(vec![step.clone()])).to_string()
+        };
+        let short = kept_step(step(json!(["y"])));
+        assert!(short.stored.is_none() && short.return_values["result"] == json!(["y"]));
+
+        let list = vec![json!({ "id": 1, "name": "a" }); 20_000];
+        for result in [json!("y".repeat(700_000)), Value::Array(list)] {
+            let whole = step(result);
+            let kept = kept_step(whole.clone());
+            assert_eq!(row(&kept), row(&whole));
+            let left = [&kept.arguments, &kept.return_values].map(|kept| kept.to_string().len());
+            assert!(left.iter().all(|length| *length < 6_000), "{left:?}");
+        }
+
+        let mut said = step(Value::Null);
+        said.error_message = Some("z".repeat(2_000_000));
+        let said = kept_step(said).error_message.unwrap_or_default();
+        assert_eq!(
+            said,
+            format!("{}{TRUNCATED_VALUE_SUFFIX}", "z".repeat(4_000))
+        );
     }
 
     /// A step Node's runner recorded, with more than this runner's own entries say, is written
