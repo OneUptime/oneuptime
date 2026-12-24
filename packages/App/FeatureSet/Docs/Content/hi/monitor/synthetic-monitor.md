@@ -276,6 +276,7 @@ return {
 | सीमा | डिफ़ॉल्ट | प्रोब सेटिंग |
 | --- | --- | --- |
 | स्क्रिप्ट timeout | 60 सेकंड। Timeout हुए workers और ब्राउज़र की सभी child processes समाप्त कर दी जाती हैं। | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| पूरी जाँच, अपने सभी रन और दोबारा कोशिशों के साथ | 15 मिनट। इससे ज़्यादा समय लेने वाली जाँच विफल होती है। विफल रन तभी तक दोहराया जाता है जब तक बाकी रन के लिए समय बचा हो। | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | एक रन के पूरे process tree की मेमोरी | 1.5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | लिखने योग्य ब्राउज़र storage | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | एक जाँच अपने सभी ब्राउज़रों और स्क्रीन आकारों में मिलाकर जितने स्क्रीनशॉट रखती है | 8 MiB, अधिकतम 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

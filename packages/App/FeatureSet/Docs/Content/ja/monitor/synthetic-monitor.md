@@ -276,6 +276,7 @@ return {
 | 上限 | デフォルト | プローブの設定 |
 | --- | --- | --- |
 | スクリプトのタイムアウト | 60 秒。タイムアウトしたワーカーとブラウザーのすべての子プロセスは終了されます。 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| すべての実行と再試行を含む、1 回のチェック全体 | 15 分。これより長くかかったチェックは失敗になります。失敗した実行は、残りの実行のための時間がある間だけ再試行されます。 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | 1 回の実行のプロセスツリー全体のメモリ | 1.5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | 書き込み可能なブラウザーのストレージ | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | 1 回のチェックがすべてのブラウザーと画面サイズを合わせて保存するスクリーンショット | 8 MiB、最大 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

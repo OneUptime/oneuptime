@@ -34,7 +34,7 @@ use crate::interface_addresses::{
     for_check_in as combine_interface_addresses, list_local_interface_addresses,
     PROBE_INTERFACE_ADDRESSES_FIELD,
 };
-use crate::monitors::check_budget;
+use crate::monitors::check_budget::{self, CheckLimit};
 use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
 use crate::monitors::MonitorExecutor;
@@ -66,6 +66,7 @@ use crate::server_busy::{
 use crate::unreadable;
 use axum::routing::get as axum_get;
 use chrono::{DateTime, SecondsFormat, Utc};
+use futures::future::join_all;
 use futures::stream::{self, StreamExt};
 use http::{header, HeaderName, HeaderValue, StatusCode};
 use ou_runtime::faults::{self, Panicked};
@@ -1529,38 +1530,30 @@ async fn run_monitor_check(
 ) {
     let monitor_type = monitor_label(monitor, &["monitorType"]);
     let span = tracing::info_span!("probe.monitor.check", monitor_type = %monitor_type);
+    let time_given = Duration::from_millis(deadline_ms);
     let budget = check_budget::budget_for(
         monitor.get("monitoringInterval").and_then(Value::as_str),
-        Duration::from_millis(deadline_ms),
+        time_given,
         Utc::now(),
     );
-    let check = async {
-        let results = probe_egress::run_scheduled(check_budget::run(
-            budget,
-            exec.execute_monitor_json(monitor, probe_id),
-        ))
-        .await;
-        for result in results {
+    let limit = CheckLimit::starting_now(time_given);
+    async {
+        let steps = exec.execute_monitor_within(Some(limit), monitor, probe_id);
+        let results = probe_egress::run_scheduled(check_budget::run(budget, steps)).await;
+        // They wait in one queue from now on, so that none is lost when this stops waiting.
+        let delivery = join_all(results.into_iter().map(|result| async {
             let label = format!("monitor {}", result.monitor_id.as_str());
             if let Err(err) = batcher.enqueue(result, label).await {
                 tracing::warn!(error = %err, "failed to enqueue probe monitor response");
             }
+        }));
+        if tokio::time::timeout(time_given, delivery).await.is_err() {
+            let monitor = monitor_label(monitor, &["_id", "id"]);
+            tracing::warn!("Monitor {monitor}: the results of its check still wait to be sent.");
         }
     }
-    .instrument(span);
-    if tokio::time::timeout(Duration::from_millis(deadline_ms), check)
-        .await
-        .is_err()
-    {
-        let message = format!(
-            "Monitor {} ({}) did not finish probing within {deadline_ms}ms. Abandoning this \
-             check \u{2014} the monitor implementation is not settling. Raise \
-             PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor legitimately needs longer.",
-            monitor_label(monitor, &["_id", "id"]),
-            monitor_label(monitor, &["monitorType"]),
-        );
-        tracing::error!("{message}");
-    }
+    .instrument(span)
+    .await;
 }
 
 fn monitor_label(monitor: &Value, keys: &[&str]) -> String {
@@ -2467,7 +2460,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_check_that_does_not_settle_is_abandoned_at_the_deadline() -> TestResult {
+    async fn a_check_that_does_not_end_in_time_has_failed() -> TestResult {
         // A monitored server that takes connections and never answers them.
         let target = TcpListener::bind("127.0.0.1:0").await?;
         let target_addr = target.local_addr()?;
@@ -2477,23 +2470,44 @@ mod tests {
                 held.push(target.accept().await);
             }
         });
-        let monitor = json!({
-            "_id": { "_type": "ObjectID", "value": "mon-slow" },
-            "projectId": "proj-1",
-            "monitorType": "Website",
-            "monitorSteps": { "monitorStepsInstanceArray": [{
-                "id": "step-1",
-                "monitorDestination": format!("http://{target_addr}/"),
-            }] }
-        });
-        // Every request is recorded and answered with the monitor list.
-        let requested = Arc::new(Mutex::new(Vec::new()));
-        let record = Arc::clone(&requested);
-        let app = Router::new().fallback(move |uri: axum::http::Uri| {
-            record.lock().push(uri.path().to_string());
-            let monitor = monitor.clone();
-            async move { Json(json!([monitor])) }
-        });
+        // Beside the pages of a monitored server that answers, this is OneUptime.
+        let ingested = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&ingested);
+        let visited = Arc::new(Mutex::new(Vec::new()));
+        let visit = Arc::clone(&visited);
+        let app = Router::new()
+            .route(
+                "/probe-ingest/monitor/list",
+                post(move |headers: axum::http::HeaderMap| async move {
+                    let host = headers.get("host").and_then(|host| host.to_str().ok());
+                    let host = host.unwrap_or_default();
+                    let step = |id: &str, address: String| {
+                        json!({ "id": id, "monitorDestination": address })
+                    };
+                    Json(json!([{
+                        "_id": { "_type": "ObjectID", "value": "mon-slow" },
+                        "projectId": "proj-1",
+                        "monitorType": "Website",
+                        "monitorSteps": { "monitorStepsInstanceArray": [
+                            step("before", format!("http://{host}/before")),
+                            step("hangs", format!("http://{target_addr}/")),
+                            step("after", format!("http://{host}/after")),
+                        ] },
+                    }]))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/response/ingest-batch",
+                post(move |Json(body): Json<Value>| {
+                    let responses = body["probeMonitorResponses"].as_array().cloned();
+                    record.lock().extend(responses.unwrap_or_default());
+                    async { Json(json!({ "ok": true })) }
+                }),
+            )
+            .fallback(move |uri: axum::http::Uri| {
+                visit.lock().push(uri.path().to_string());
+                async { "A page." }
+            });
         let base = format!("http://{}", serve(app).await?);
         let config = daemon_config(&base, &[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "1000")])?;
         let exec = MonitorExecutor::from_config(&config)
@@ -2510,18 +2524,35 @@ mod tests {
         assert_eq!(claimed, 1);
         // The step would wait 60 s for its answer; the check ends at the 1 s deadline.
         assert!(started.elapsed() < Duration::from_secs(10));
+        let cause = "The check did not end within 1 second, the time that the probe gives it.";
         assert_eq!(
-            logs.count(
-                "Monitor mon-slow (Website) did not finish probing within 1000ms. Abandoning \
-                 this check \u{2014} the monitor implementation is not settling. Raise \
-                 PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor legitimately needs longer."
-            ),
+            logs.count(&format!(
+                "Monitor mon-slow (Website): {cause} Raise PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if \
+                 this monitor legitimately needs longer."
+            )),
             1
         );
         daemon.batcher().flush().await;
         assert_eq!(daemon.batcher().pending_count(), 0);
-        // The monitor list was fetched, and nothing was ever reported.
-        assert_eq!(*requested.lock(), ["/probe-ingest/monitor/list"]);
+        // The step before is reported as it was found, and the one that hangs has failed. The
+        // step after it waits for the next check.
+        let ingested = ingested.lock().clone();
+        let steps: Vec<Value> = ingested
+            .iter()
+            .map(|response| {
+                json!([
+                    response["monitorStepId"]["value"],
+                    response["isOnline"],
+                    response["isTimeout"],
+                    response["failureCause"],
+                ])
+            })
+            .collect();
+        assert_eq!(
+            json!(steps),
+            json!([["before", true, false, ""], ["hangs", false, true, cause]])
+        );
+        assert_eq!(*visited.lock(), ["/before"]);
         Ok(())
     }
 
