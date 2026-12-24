@@ -4,7 +4,7 @@
 //! tools run for someone who may read them (`LlmConversationPrivacy`).
 
 use chrono::{DateTime, Duration, Utc};
-use ou_ai::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor,
     ProjectScopedToolExecutor, ToolCallerContext,
@@ -18,6 +18,9 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
+
+use crate::record_defaults::told;
+use crate::shared_reads::{fields, install};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -148,27 +151,33 @@ async fn answer(
     tool: &str,
     arguments: Value,
 ) -> AnyResult<Value> {
-    let arguments: Map<String, Value> = arguments.as_object().cloned().unwrap_or_default();
-    let outcome: ToolExecutionOutcome = tools
-        .execute_observability_tool(&project.to_string(), tool, &arguments)
+    let told = told(tools, project, tool, arguments)
         .await
         .map_err(|error| format!("{tool}: {error}"))?;
-    if !outcome.success {
-        return Err(format!("{tool}: {outcome:?}").into());
-    }
-    Ok(serde_json::from_str(&outcome.text)?)
+    Ok(serde_json::from_str(&told)?)
 }
 
-/// The span names a `query_traces` answer lists.
-fn names(answer: &Value, key: &str) -> Vec<String> {
-    let mut names: Vec<String> = answer[key]
-        .as_array()
+/// The spans `query_traces` tells of, by their names.
+async fn span_names(
+    tools: &dyn ObservabilityToolExecutor,
+    project: Uuid,
+) -> AnyResult<Vec<String>> {
+    let told = told(tools, project, "query_traces", json!({})).await?;
+    let mut names: Vec<String> = fields(&told, "name")
         .into_iter()
-        .flatten()
-        .filter_map(|row| row["name"].as_str().map(str::to_string))
+        .map(str::to_string)
         .collect();
     names.sort();
-    names
+    Ok(names)
+}
+
+/// What `get_trace` tells of `trace`.
+async fn trace_of(
+    tools: &dyn ObservabilityToolExecutor,
+    project: Uuid,
+    trace: &str,
+) -> AnyResult<String> {
+    Ok(told(tools, project, "get_trace", json!({ "traceId": trace })).await?)
 }
 
 #[tokio::test]
@@ -384,32 +393,33 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
         PgClickHouseToolExecutor::new(pool.clone(), Some(Arc::clone(&reads)), caller(project));
 
     // Every telemetry tool runs on the baseline's columns, and finds what was written.
+    install();
     let checkout_id = checkout.to_string();
-    let logs = answer(&tools, project, "search_logs", json!({})).await?;
-    assert_eq!(logs["count"], json!(1), "{logs}");
-    assert_eq!(logs["logs"][0]["serviceId"], json!(checkout_id));
-    let logs = answer(
-        &tools,
-        project,
-        "search_logs",
-        json!({ "serviceId": checkout_id }),
-    )
-    .await?;
-    assert_eq!(logs["count"], json!(1), "{logs}");
-    let buckets = answer(
-        &tools,
-        project,
-        "log_histogram",
-        json!({ "serviceId": checkout_id }),
-    )
-    .await?;
-    assert_eq!(buckets["count"], json!(1), "{buckets}");
-    for (tool, arguments, key) in [
+    for (tool, arguments, field, wanted) in [
+        ("search_logs", json!({}), "body", "pool exhausted"),
+        (
+            "search_logs",
+            json!({ "serviceId": checkout_id }),
+            "body",
+            "pool exhausted",
+        ),
+        (
+            "log_histogram",
+            json!({ "serviceId": checkout_id }),
+            "Error",
+            "1",
+        ),
         (
             "query_metrics",
-            json!({ "metricName": "http.server.duration", "serviceId": checkout_id }),
-            "metrics",
+            json!({ "metricName": "http.server.duration", "entityId": checkout_id }),
+            "value",
+            "12.5",
         ),
+    ] {
+        let read = told(&tools, project, tool, arguments).await?;
+        assert_eq!(fields(&read, field), [wanted], "{tool}: {read}");
+    }
+    for (tool, arguments, key) in [
         (
             "baseline_anomaly",
             json!({ "metricName": "http.server.duration" }),
@@ -459,27 +469,13 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     assert_eq!(indicators["indicators"][0]["source"], json!("Abuse feed"));
 
     // The spans: the company AI tool's chat is left out of every read of them...
-    let traces = answer(&tools, project, "query_traces", json!({})).await?;
-    assert_eq!(names(&traces, "traces"), vec!["GET /checkout"], "{traces}");
-    assert_eq!(traces["traces"][0]["serviceId"], json!(checkout_id));
-    let trace = answer(
-        &tools,
-        project,
-        "get_trace",
-        json!({ "traceId": CHECKOUT_TRACE }),
-    )
-    .await?;
-    assert_eq!(trace["count"], json!(1), "{trace}");
-    assert_eq!(trace["spans"][0]["serviceId"], json!(checkout_id));
-    let chat = answer(
-        &tools,
-        project,
-        "get_trace",
-        json!({ "traceId": CHAT_TRACE }),
-    )
-    .await?;
-    assert_eq!(chat["count"], json!(0), "{chat}");
-    assert_eq!(chat["spans"], json!([]));
+    let no_chat = format!("Trace {CHAT_TRACE} (0 spans)\n(no data found)");
+    assert_eq!(span_names(&tools, project).await?, ["GET /checkout"]);
+    assert_eq!(
+        trace_of(&tools, project, CHECKOUT_TRACE).await?,
+        format!("Trace {CHECKOUT_TRACE} (1 spans)\n- GET /checkout (40ms) [ERROR]")
+    );
+    assert_eq!(trace_of(&tools, project, CHAT_TRACE).await?, no_chat);
     let flag_impact = tools
         .execute_observability_tool(
             &project.to_string(),
@@ -531,36 +527,23 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     );
     // ... as Ask AI's and the investigations' tools leave it out ...
     let shared = ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&reads)));
-    let traces = answer(&shared, project, "query_traces", json!({})).await?;
-    assert_eq!(names(&traces, "traces"), vec!["GET /checkout"], "{traces}");
-    let chat = answer(
-        &shared,
-        project,
-        "get_trace",
-        json!({ "traceId": CHAT_TRACE }),
-    )
-    .await?;
-    assert_eq!(chat["count"], json!(0), "{chat}");
+    assert_eq!(span_names(&shared, project).await?, ["GET /checkout"]);
+    assert_eq!(trace_of(&shared, project, CHAT_TRACE).await?, no_chat);
 
     // ... and is read for someone who may read it, a project's owners and admins.
     let readers = shared
         .for_company_ai_chat_readers()
         .ok_or("the project's tools read the chats for their readers")?;
-    let traces = answer(readers.as_ref(), project, "query_traces", json!({})).await?;
+    let the_chat =
+        format!("Trace {CHAT_TRACE} (1 spans)\n- chat: what is the refund policy (40ms) [ERROR]");
     assert_eq!(
-        names(&traces, "traces"),
-        vec!["GET /checkout", "chat: what is the refund policy"],
-        "{traces}"
+        span_names(readers.as_ref(), project).await?,
+        ["GET /checkout", "chat: what is the refund policy"]
     );
-    let chat = answer(
-        readers.as_ref(),
-        project,
-        "get_trace",
-        json!({ "traceId": CHAT_TRACE }),
-    )
-    .await?;
-    assert_eq!(chat["count"], json!(1), "{chat}");
-    assert_eq!(chat["spans"][0]["serviceId"], json!(assistant.to_string()));
+    assert_eq!(
+        trace_of(readers.as_ref(), project, CHAT_TRACE).await?,
+        the_chat
+    );
     let reader_flags = readers
         .execute_observability_tool(
             &project.to_string(),
@@ -583,14 +566,7 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
     .bind(project)
     .execute(&pool)
     .await?;
-    let chat = answer(
-        &tools,
-        project,
-        "get_trace",
-        json!({ "traceId": CHAT_TRACE }),
-    )
-    .await?;
-    assert_eq!(chat["count"], json!(1), "{chat}");
+    assert_eq!(trace_of(&tools, project, CHAT_TRACE).await?, the_chat);
     Ok(())
 }
 

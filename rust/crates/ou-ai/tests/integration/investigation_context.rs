@@ -16,6 +16,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::investigation_engine::{Reply, ScriptedProjectLlm};
+use crate::shared_reads::{install, WithStore};
 
 type Failure = Box<dyn std::error::Error>;
 type TestResult = Result<(), Failure>;
@@ -523,7 +524,11 @@ async fn an_alert_starts_with_the_past_alert_of_its_series_and_that_nothing_chan
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_investigation_whose_log_searches_found_nothing_says_so() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let shop = Shop::open(pool.clone(), Some(Arc::new(LogsOfOthers))).await?;
+    let (_ch, store) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    install();
+    let telemetry = Arc::new(WithStore(LogsOfOthers, store));
+    let shop = Shop::open(pool.clone(), Some(telemetry)).await?;
     for (number, verdict, is_told) in [(1, "INCONCLUSIVE", true), (2, "NO_CODE_FIX", false)] {
         let incident = shop
             .incident(number, "Checkout is down", false, json!({}))

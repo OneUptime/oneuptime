@@ -138,27 +138,6 @@ impl PgClickHouseToolExecutor {
         ch.query_json_rows(&sql).await
     }
 
-    pub(super) async fn tool_ch_get_trace(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let Some(trace_id) = arg_str(args, "traceId").or_else(|| arg_str(args, "id")) else {
-            return Err("traceId is required.".to_string());
-        };
-        let query = ChSelectQuery::new(
-            "traceId, spanId, parentSpanId, primaryEntityId AS serviceId, name, kind, startTime, durationUnixNano, statusCode, statusMessage",
-            SPANS_TABLE,
-            vec![format!("traceId = '{}'", ch_escape(trace_id))],
-            "ORDER BY startTime ASC LIMIT 200",
-        );
-        let rows = self.run_ch_select(&query).await?;
-        let n = rows.len();
-        Ok(json_outcome(
-            json!({ "traceId": trace_id, "spans": rows, "count": n }),
-            n,
-        ))
-    }
-
     pub(super) async fn tool_ch_resource_telemetry(
         &self,
         args: &Value,

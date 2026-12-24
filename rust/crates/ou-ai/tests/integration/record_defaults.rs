@@ -3,7 +3,6 @@
 //! record sets off with every hook is tested in `ou-app`.
 
 use async_trait::async_trait;
-use ou_ai::toolbox::PgClickHouseToolExecutor;
 use ou_ai::ObservabilityToolExecutor;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, PgHookRegistry, PgRow,
@@ -73,9 +72,9 @@ pub(crate) fn register(hooks: &mut PgHookRegistry, pool: &PgPool) -> Result<(), 
     Ok(())
 }
 
-/// What the model is told of a change a tool made, else why it was not made.
+/// What the model is told of what a tool read or changed, else why it did not.
 pub(crate) async fn told(
-    tools: &PgClickHouseToolExecutor,
+    tools: &dyn ObservabilityToolExecutor,
     project_id: Uuid,
     tool: &str,
     args: Value,

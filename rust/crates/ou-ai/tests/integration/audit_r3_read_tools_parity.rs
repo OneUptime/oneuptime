@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::record_defaults::told;
+use crate::shared_reads::{fields, install};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1017,7 +1018,8 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         json!("checkout-api")
     );
 
-    let excs = call_json(
+    install();
+    let excs = told(
         &exec,
         project_id,
         "top_exceptions",
@@ -1025,13 +1027,9 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     )
     .await?;
     assert_eq!(
-        excs["count"],
-        json!(1),
+        fields(&excs, "type"),
+        ["TimeoutError"],
         "stale 10-day exception must be filtered: {excs}"
-    );
-    assert_eq!(
-        excs["exceptions"][0]["exceptionType"],
-        json!("TimeoutError")
     );
 
     let resources = call_json(
@@ -1231,14 +1229,14 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         call_json(&exec, project_id, "query_ai_insights", json!({ "skip": 1 })).await?;
     assert_eq!(insight_by_skip["count"], json!(1));
 
-    let excs_skip = call_json(
+    let excs_skip = told(
         &exec,
         project_id,
         "top_exceptions",
-        json!({ "includeResolved": true, "skip": 1 }),
+        json!({ "includeResolved": true, "lastSeenWithinHours": 720, "skip": 1 }),
     )
     .await?;
-    assert_eq!(excs_skip["count"], json!(1));
+    assert_eq!(fields(&excs_skip, "type"), ["TimeoutError"], "{excs_skip}");
 
     let res_by_id = call_json(
         &exec,
@@ -1377,6 +1375,8 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
         ou_db_ch::testing::fresh_clickhouse_tables(&[
             "LogItemV3",
             "MetricItemV3",
+            "MetricItemAggMV1m",
+            "MetricItemAggMV1m_mv",
             "SpanItemV3",
             "ChangeEventV1",
         ])
@@ -1805,60 +1805,57 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
     let exec = ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&ch_client)))
         .with_code_commits(Some(Arc::clone(&code_commits)));
 
+    install();
+    // The number an answer gives for its one moment.
+    let value = |told: &str| -> Result<f64, Box<dyn std::error::Error>> {
+        match fields(told, "value")[..] {
+            [value] => Ok(value.parse()?),
+            _ => Err(format!("not one number: {told}").into()),
+        }
+    };
+
     // 1. search_logs attributes filter
-    let logs = call_json(
+    let logs = told(
         &exec,
         project_id,
         "search_logs",
         json!({ "attributes": { "http.route": "/pay" } }),
     )
     .await?;
-    assert_eq!(logs["count"], json!(1), "{logs}");
-    assert_eq!(logs["logs"][0]["body"], json!("payment declined"));
+    assert_eq!(fields(&logs, "body"), ["payment declined"], "{logs}");
 
     // 2. log_histogram severityTexts filter
-    let hist = call_json(
+    let hist = told(
         &exec,
         project_id,
         "log_histogram",
         json!({ "severityTexts": ["Error"] }),
     )
     .await?;
-    assert_eq!(hist["count"], json!(1), "{hist}");
-    assert_eq!(hist["buckets"][0]["severityText"], json!("Error"));
+    assert_eq!(fields(&hist, "Error"), ["1"], "{hist}");
+    assert_eq!(fields(&hist, "Info").len(), 0, "{hist}");
 
     // 3. query_metrics: attributes, P50 vs P95 vs Avg, groupBy, host CPU auto-split, OTLP Histograms
-    let m_p50 = call_json(
-        &exec,
-        project_id,
-        "query_metrics",
-        json!({
-            "metricName": "checkout.latency_ms",
-            "aggregationType": "P50",
-            "attributes": { "env": "prod" }
-        }),
-    )
-    .await?;
-    let m_p95 = call_json(
-        &exec,
-        project_id,
-        "query_metrics",
-        json!({
-            "metricName": "checkout.latency_ms",
-            "aggregationType": "P95",
-            "attributes": { "env": "prod" }
-        }),
-    )
-    .await?;
-    let p50_val = m_p50["metrics"][0]["value"].as_f64().ok_or("missing p50")?;
-    let p95_val = m_p95["metrics"][0]["value"].as_f64().ok_or("missing p95")?;
+    let prod_quantile = |aggregation: &'static str| {
+        told(
+            &exec,
+            project_id,
+            "query_metrics",
+            json!({
+                "metricName": "checkout.latency_ms",
+                "aggregationType": aggregation,
+                "attributes": { "env": "prod" }
+            }),
+        )
+    };
+    let p50_val = value(&prod_quantile("P50").await?)?;
+    let p95_val = value(&prod_quantile("P95").await?)?;
     assert!(
         p50_val < 50.0 && p95_val > 70.0 && p95_val < 200.0,
         "expected prod-only distinct quantiles (not staging 9999 or avg): p50={p50_val}, p95={p95_val}"
     );
-    assert!(m_p50["metrics"][0]["bucket"].is_string());
 
-    let m_grouped = call_json(
+    let m_grouped = told(
         &exec,
         project_id,
         "query_metrics",
@@ -1871,12 +1868,13 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
     )
     .await?;
     assert_eq!(
-        m_grouped["count"],
-        json!(2),
-        "expected 2 regions: {m_grouped}"
+        fields(&m_grouped, "series"),
+        ["region=eu-west", "region=us-east"],
+        "{m_grouped}"
     );
+    assert_eq!(fields(&m_grouped, "latest"), ["70", "20"], "{m_grouped}");
 
-    let cpu_auto = call_json(
+    let cpu_auto = told(
         &exec,
         project_id,
         "query_metrics",
@@ -1884,70 +1882,63 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
     )
     .await?;
     assert_eq!(
-        cpu_auto["count"],
-        json!(2),
+        fields(&cpu_auto, "series"),
+        ["state=user", "state=system"],
         "system.cpu.utilization must auto-split by state: {cpu_auto}"
     );
-    assert_eq!(cpu_auto["groupBy"], json!(["state"]));
 
-    let otlp_hist_p95 = call_json(
+    let otlp_hist_p95 = told(
         &exec,
         project_id,
         "query_metrics",
         json!({ "metricName": "http.request.duration", "aggregationType": "P95" }),
     )
     .await?;
-    let hist_p95 = otlp_hist_p95["metrics"][0]["value"]
-        .as_f64()
-        .ok_or("missing hist p95")?;
-    assert!(
-        (80.0..=100.0).contains(&hist_p95),
-        "OTLP Histogram P95 should interpolate near 91: {hist_p95}"
-    );
+    let hist_p95 = value(&otlp_hist_p95)?;
+    // As a chart reads it: an observation counts as the middle of its bucket, 10 to 100.
+    assert_eq!(hist_p95, 55.0, "{otlp_hist_p95}");
 
-    let otlp_exp_p50 = call_json(
+    let otlp_exp_p50 = told(
         &exec,
         project_id,
         "query_metrics",
         json!({ "metricName": "db.query.duration", "aggregationType": "P50" }),
     )
     .await?;
-    let exp_p50 = otlp_exp_p50["metrics"][0]["value"]
-        .as_f64()
-        .ok_or("missing exp hist p50")?;
+    let exp_p50 = value(&otlp_exp_p50)?;
+    // The middle of the bucket from 4 to 8, whose bounds grow by a factor.
     assert!(
-        (7.0..=9.0).contains(&exp_p50),
-        "OTLP ExponentialHistogram P50 should interpolate near 8: {exp_p50}"
+        (exp_p50 - 32_f64.sqrt()).abs() < 0.01,
+        "{exp_p50}: {otlp_exp_p50}"
     );
 
     // 4. query_traces: groupBy, metric, rootOnly
-    let traces_by_svc = call_json(
+    let traces_by_svc = told(
         &exec,
         project_id,
         "query_traces",
         json!({ "groupBy": "primaryEntityId", "metric": "errorCount", "rootOnly": true }),
     )
     .await?;
-    assert_eq!(traces_by_svc["count"], json!(2), "{traces_by_svc}");
     assert_eq!(
-        traces_by_svc["traces"][0]["serviceId"],
-        json!(checkout_id.to_string()),
-        "checkout (1 error) must sort ahead of billing (0 errors)"
+        fields(&traces_by_svc, "primaryEntityId"),
+        [checkout_id.to_string(), billing_id.to_string()],
+        "checkout (1 error) must sort ahead of billing (0 errors): {traces_by_svc}"
     );
     assert_eq!(
-        traces_by_svc["traces"][0]["spanCount"],
-        json!(1),
-        "child span excluded by rootOnly"
+        fields(&traces_by_svc, "count"),
+        ["1", "1"],
+        "child span excluded by rootOnly: {traces_by_svc}"
     );
 
-    let traces_by_kind = call_json(
+    let traces_by_kind = told(
         &exec,
         project_id,
         "query_traces",
         json!({ "groupBy": "kind", "metric": "p99Duration" }),
     )
     .await?;
-    assert_eq!(traces_by_kind["count"], json!(2));
+    assert_eq!(fields(&traces_by_kind, "kind").len(), 2, "{traces_by_kind}");
 
     // 5. recent_changes: resolved serviceName, newExceptions, scheduledMaintenance, cloud filters
     let rc_all = call_json(&exec, project_id, "recent_changes", json!({})).await?;
@@ -2008,7 +1999,7 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
     );
 
     // Additional ClickHouse filter, aggregation, trace, and change-details edge branches
-    let logs_full = call_json(
+    let logs_full = told(
         &exec,
         project_id,
         "search_logs",
@@ -2020,9 +2011,9 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
         }),
     )
     .await?;
-    assert_eq!(logs_full["count"], json!(1));
+    assert_eq!(fields(&logs_full, "body").len(), 1, "{logs_full}");
 
-    let hist_filtered = call_json(
+    let hist_filtered = told(
         &exec,
         project_id,
         "log_histogram",
@@ -2034,49 +2025,69 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
         }),
     )
     .await?;
-    assert_eq!(hist_filtered["count"], json!(1));
+    assert_eq!(fields(&hist_filtered, "Error"), ["1"], "{hist_filtered}");
 
-    // Metrics discovery (no metricName) + all scalar/histogram aggregations + invalid agg
-    let m_all = call_json(
+    // No metricName + all scalar/histogram aggregations + invalid agg
+    let unnamed = told(
         &exec,
         project_id,
         "query_metrics",
         json!({ "entityId": checkout_id.to_string() }),
     )
-    .await?;
-    assert!(m_all["count"].as_u64().unwrap_or(0) >= 2);
-    for agg in ["Min", "Max", "Sum", "Count", "P75", "P90", "P99"] {
-        let m = call_json(
+    .await;
+    assert_eq!(
+        unnamed.err().as_deref(),
+        Some("metricName is required. Use lookup_context with type 'metricNames' to discover metric names.")
+    );
+    for (metric, aggregation, wanted) in [
+        ("checkout.latency_ms", "Min", Some(10.0)),
+        ("checkout.latency_ms", "Max", Some(9999.0)),
+        ("checkout.latency_ms", "Sum", Some(10199.0)),
+        ("checkout.latency_ms", "Count", Some(6.0)),
+        ("checkout.latency_ms", "P75", None),
+        ("checkout.latency_ms", "P90", None),
+        ("checkout.latency_ms", "P99", None),
+        ("http.request.duration", "Avg", Some(27.5)),
+        ("http.request.duration", "Sum", Some(2750.0)),
+        ("http.request.duration", "Count", Some(100.0)),
+        ("http.request.duration", "Min", Some(1.0)),
+        ("http.request.duration", "Max", Some(95.0)),
+    ] {
+        let told = told(
             &exec,
             project_id,
             "query_metrics",
-            json!({ "metricName": "checkout.latency_ms", "aggregationType": agg }),
+            json!({ "metricName": metric, "aggregationType": aggregation }),
         )
         .await?;
-        assert!(m["count"].as_u64().unwrap_or(0) >= 1, "agg={agg}");
+        let read = value(&told)?;
+        assert!(
+            wanted.is_none_or(|wanted| wanted == read),
+            "{aggregation} of {metric}: {told}"
+        );
     }
-    for hist_agg in ["Avg", "Sum", "Count", "Min", "Max"] {
-        let mh = call_json(
-            &exec,
-            project_id,
+    for (tool, arguments, refusal) in [
+        (
             "query_metrics",
-            json!({ "metricName": "http.request.duration", "aggregationType": hist_agg }),
-        )
-        .await?;
-        assert_eq!(mh["count"], json!(1), "hist_agg={hist_agg}");
+            json!({ "metricName": "checkout.latency_ms", "aggregationType": "InvalidAgg" }),
+            "Invalid aggregationType: InvalidAgg",
+        ),
+        (
+            "query_traces",
+            json!({ "groupBy": "badField" }),
+            "Invalid groupBy: badField",
+        ),
+        (
+            "query_traces",
+            json!({ "metric": "badMetric" }),
+            "Invalid metric: badMetric",
+        ),
+    ] {
+        let refused = told(&exec, project_id, tool, arguments).await;
+        assert_eq!(refused.err().as_deref(), Some(refusal));
     }
-    assert!(exec
-        .execute_observability_tool(
-            &project_id.to_string(),
-            "query_metrics",
-            &map_of(
-                json!({ "metricName": "checkout.latency_ms", "aggregationType": "InvalidAgg" })
-            ),
-        )
-        .await
-        .is_err());
 
-    // Traces groupBy + metric combinations + invalid args
+    // Traces groupBy + metric combinations
     for (gb, metric_name) in [
         ("statusCode", "count"),
         ("isRootSpan", "avgDuration"),
@@ -2086,7 +2097,7 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
         ("name", "p90Duration"),
         ("name", "p95Duration"),
     ] {
-        let t = call_json(
+        let t = told(
             &exec,
             project_id,
             "query_traces",
@@ -2099,24 +2110,8 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
             }),
         )
         .await?;
-        assert_eq!(t["count"], json!(1), "gb={gb} metric={metric_name}");
+        assert_eq!(fields(&t, gb).len(), 1, "gb={gb} metric={metric_name}: {t}");
     }
-    assert!(exec
-        .execute_observability_tool(
-            &project_id.to_string(),
-            "query_traces",
-            &map_of(json!({ "groupBy": "badField" })),
-        )
-        .await
-        .is_err());
-    assert!(exec
-        .execute_observability_tool(
-            &project_id.to_string(),
-            "query_traces",
-            &map_of(json!({ "metric": "badMetric" })),
-        )
-        .await
-        .is_err());
 
     // recent_changes scoped by serviceId + limitPerSource
     let rc_svc = call_json(

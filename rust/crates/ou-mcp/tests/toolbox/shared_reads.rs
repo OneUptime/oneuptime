@@ -8,6 +8,7 @@ use chrono::{Duration, Utc};
 use ou_ai::hooks::register_model_hooks;
 use ou_ai::shared_tool_reads::{SharedRead, SharedToolReader as _, NOT_READ_HERE};
 use ou_ai::{ToolExecutionOutcome, MAX_TOOL_RESULT_CHARS};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ServerProducts, ServerProductsSource};
 use ou_db_pg::{
     InteractionProps, PgHookRegistry, PgService, PgServiceConfig, ReadAudience, SqlxPgExecutor,
@@ -22,19 +23,20 @@ use uuid::Uuid;
 use crate::harness::{insert_row, iso, TestResult, PROJECT_A, STOREFRONT_LABEL, USER};
 use crate::responses::{id, open, seed_records, with};
 
-type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// A server that holds the records of two projects, and its reads of them.
-struct Server {
+pub(crate) struct Server {
     _database: TestPgDatabase,
-    pool: PgPool,
+    pub(crate) pool: PgPool,
+    pub(crate) clickhouse: Option<ClickHouseClient>,
     service: Arc<PgService>,
-    reads: SharedToolReads,
+    pub(crate) reads: SharedToolReads,
 }
 
 impl Server {
-    /// None where the test has no PostgreSQL.
-    async fn new() -> AnyResult<Option<Self>> {
+    /// None where the test has no PostgreSQL. It has no telemetry before it is given one.
+    pub(crate) async fn new() -> AnyResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -52,13 +54,14 @@ impl Server {
         Ok(Some(Self {
             _database: database,
             pool,
+            clickhouse: None,
             service,
             reads: SharedToolReads::default(),
         }))
     }
 
     /// What `tool` answers about project A.
-    async fn answer(
+    pub(crate) async fn answer(
         &self,
         props: &InteractionProps,
         tool: &str,
@@ -69,8 +72,11 @@ impl Server {
             .reads
             .read(SharedRead {
                 service: &self.service,
+                pool: &self.pool,
+                clickhouse: self.clickhouse.as_ref(),
                 project_id: Uuid::parse_str(PROJECT_A)?,
                 props,
+                reads_company_ai_chats: false,
                 tool_name: tool,
                 arguments: &arguments,
             })
@@ -78,7 +84,7 @@ impl Server {
     }
 
     /// What the model is told of it.
-    async fn told(
+    pub(crate) async fn told(
         &self,
         props: &InteractionProps,
         tool: &str,
@@ -98,7 +104,7 @@ impl Server {
 }
 
 /// Someone who holds `permissions` in project A.
-fn person(permissions: Vec<UserPermission>) -> InteractionProps {
+pub(crate) fn person(permissions: Vec<UserPermission>) -> InteractionProps {
     let mut props = InteractionProps::for_user(USER, Some(PROJECT_A));
     props.user_tenant_access_permission.insert(
         PROJECT_A.to_owned(),
@@ -110,7 +116,7 @@ fn person(permissions: Vec<UserPermission>) -> InteractionProps {
     props
 }
 
-fn member() -> InteractionProps {
+pub(crate) fn member() -> InteractionProps {
     person(vec![UserPermission::allow("ProjectMember")])
 }
 
