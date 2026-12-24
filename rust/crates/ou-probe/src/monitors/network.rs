@@ -509,6 +509,9 @@ struct PortFailure {
     unanswered: Vec<IpAddr>,
     /// Whether one of its addresses refused.
     has_refused: bool,
+    /// Whether nobody answered for one of its addresses, or a router said that it cannot be
+    /// reached.
+    is_unreachable: bool,
 }
 
 impl From<Unreadable> for PortFailure {
@@ -522,6 +525,7 @@ impl From<Unreadable> for PortFailure {
             error_code: None,
             unanswered: Vec::new(),
             has_refused: false,
+            is_unreachable: false,
         }
     }
 }
@@ -539,6 +543,7 @@ impl PortFailure {
             error_code: Some("ETIMEDOUT".to_string()),
             unanswered: unanswered.clone(),
             has_refused: false,
+            is_unreachable: false,
         };
         let dns_failure = |cause: String, raw: Option<String>, code: Option<String>| Self {
             cause,
@@ -549,6 +554,7 @@ impl PortFailure {
             error_code: code,
             unanswered: Vec::new(),
             has_refused: false,
+            is_unreachable: false,
         };
         match error {
             HostConnectError::Lookup(e) => {
@@ -580,8 +586,8 @@ impl PortFailure {
                 // The first attempt's error stands for them all, as Node's AggregateError
                 // classification takes its first child's.
                 let first = errors.first().map(|attempt| &attempt.error);
-                let refusal = std::io::ErrorKind::ConnectionRefused;
-                let has_refused = errors.iter().any(|e| e.error.kind() == refusal);
+                let has = |kind: std::io::ErrorKind| errors.iter().any(|e| e.error.kind() == kind);
+                let has_refused = has(std::io::ErrorKind::ConnectionRefused);
                 if first.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
                     return Self {
                         has_refused,
@@ -599,9 +605,16 @@ impl PortFailure {
                     error_code: first.and_then(io_error_code),
                     unanswered: Vec::new(),
                     has_refused,
+                    is_unreachable: has(std::io::ErrorKind::HostUnreachable),
                 }
             }
         }
+    }
+
+    /// Whether the check says of it that it timed out. Where the connection stands in for a ping,
+    /// a host reported as unreachable has: a ping of it is not answered either.
+    fn is_timeout_of(&self, also: AlsoAnswers<'_>) -> bool {
+        self.is_timeout || (self.is_unreachable && matches!(also, AlsoAnswers::Refusal))
     }
 }
 
@@ -753,7 +766,7 @@ async fn run_port_check(
                 }
                 return PortMonitorOutcome {
                     is_online: false,
-                    is_timeout: failure.is_timeout,
+                    is_timeout: failure.is_timeout_of(also),
                     response_time_in_ms: None,
                     port_timings: None,
                     failure_cause: failure.cause,
@@ -3105,5 +3118,26 @@ mod tests {
             ]),
         );
         assert!(f4.cause.contains("IPv6"));
+    }
+
+    #[test]
+    fn a_connection_in_place_of_a_ping_times_out_at_a_host_reported_as_unreachable() {
+        use std::io::ErrorKind::{HostUnreachable, NetworkUnreachable, TimedOut};
+        for (kinds, for_a_ping, for_a_port) in [
+            (vec![HostUnreachable], true, false),
+            (vec![NetworkUnreachable, HostUnreachable], true, false),
+            (vec![NetworkUnreachable], false, false),
+            (vec![TimedOut], true, true),
+        ] {
+            let errors = kinds.iter().map(|kind| Unreached {
+                address: SocketAddr::from(([192, 0, 2, 1], 80)),
+                error: std::io::Error::from(*kind),
+            });
+            let error = HostConnectError::Refused(errors.collect());
+            let failure = PortFailure::new("host.example", 80, error);
+            let timed_out = [AlsoAnswers::Refusal, AlsoAnswers::Nothing]
+                .map(|also| failure.is_timeout_of(also));
+            assert_eq!(timed_out, [for_a_ping, for_a_port], "{kinds:?}");
+        }
     }
 }

@@ -90,7 +90,7 @@ Os critérios decidem quando o endereço conta como online, degradado ou offline
 | **Tempo de resposta (em ms)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | O tempo médio de ida e volta das respostas. |
 | **Perda de pacotes (em %)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | A parcela das cinco requisições de eco que ficaram sem resposta. |
 | **Jitter (em ms)** | **Maior que**, **Menor que**, **Maior ou igual a**, **Menor ou igual a** | O desvio padrão dos tempos de ida e volta entre os pacotes enviados em uma verificação. |
-| **Tempo limite da requisição esgotado** | **Verdadeiro**, **Falso** | Se o ping excedeu o tempo limite em todas as tentativas. |
+| **Tempo limite da requisição esgotado** | **Verdadeiro**, **Falso** | Se o ping excedeu o tempo limite em todas as tentativas. Isso inclui um host informado como inacessível, mas não um ping que a sonda não conseguiu enviar. |
 
 Com dois ou mais filtros, **Condição de correspondência** decide se **Todos** precisam corresponder ou se basta **Qualquer** um. As **Ações** de um critério decidem o que ele faz: mudar o status do monitor, criar um alerta, declarar um incidente, ou várias dessas coisas.
 
