@@ -5,7 +5,7 @@
 //! (`AIInvestigationEngine.buildBrandedMarkdown`).
 
 use chrono::{DateTime, Utc};
-use ou_markdown::FeedMarkdown;
+use ou_markdown::escape::{FeedMarkdown, MarkdownText};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -806,6 +806,8 @@ pub struct NotStartedDetails {
     pub wait_minutes: Option<i64>,
     /// The lane's daily token limit, and today's use of it.
     pub budget: Option<AutonomousBudgetStatus>,
+    /// The number of the alert whose investigation covers this one.
+    pub covering_alert_number: Option<String>,
 }
 
 impl NotStartedDetails {
@@ -815,6 +817,7 @@ impl NotStartedDetails {
         for (name, value) in [
             ("severityName", &self.severity_name),
             ("minimumSeverityName", &self.minimum_severity_name),
+            ("coveringAlertNumber", &self.covering_alert_number),
         ] {
             if let Some(value) = value.as_deref().filter(|value| !value.trim().is_empty()) {
                 facts.insert(name.to_string(), json!(value));
@@ -1035,7 +1038,13 @@ fn not_started_copy(
         ),
         "covered_by_investigation" => (
             format!("Covered by the investigation of another {kind}"),
-            format!("When this {kind} was created, OneUptime AI was already investigating another {kind} of the same monitor and criteria, or of the same episode. This {kind} joined that investigation instead of starting its own, and its report is posted on this {kind}'s timeline too."),
+            format!(
+                "When this {kind} was created, OneUptime AI was already investigating {} of the same monitor and criteria, or of the same episode. This {kind} joined that investigation instead of starting its own, and its report is posted on this {kind}'s timeline too.",
+                match &details.covering_alert_number {
+                    Some(number) => format!("{kind} {number}"),
+                    None => format!("another {kind}"),
+                }
+            ),
             format!("To look into this {kind} on its own, ask OneUptime AI below."),
         ),
         "daily_budget_exhausted" if ctx.is_paused => (
@@ -1362,6 +1371,15 @@ pub fn build_branded_report(
         counts.join(" and ")
     ));
     markdown
+}
+
+/// A report [`build_branded_report`] built, with a line of OneUptime's own under its heading.
+pub(crate) fn with_lead(report: &str, lead: &MarkdownText) -> String {
+    let lead = lead.as_str();
+    match report.split_once("\n\n") {
+        Some((heading, analysis)) => format!("{heading}\n\n{lead}\n\n{analysis}"),
+        None => format!("{lead}\n\n{report}"),
+    }
 }
 
 /// What the model wrote of a report [`build_branded_report`] built: without its heading, the

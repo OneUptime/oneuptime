@@ -184,6 +184,7 @@ fn covers_all_not_started_reason_codes_sources_and_branded_report_variants() {
             used_tokens_today: 50_000,
             limit_in_tokens: Some(40_000),
         }),
+        covering_alert_number: Some("ALT-42".to_string()),
     };
     for code in codes {
         for source in [ReasonSource::Recorded, ReasonSource::CurrentConfiguration] {
@@ -299,4 +300,47 @@ fn covers_all_not_started_reason_codes_sources_and_branded_report_variants() {
     assert!(full_report.contains("1 kubectl command run on your Kubernetes clusters"));
     assert!(full_report.contains("1 infrastructure command run on your infrastructure"));
     assert!(full_report.contains("using gpt-4o"));
+}
+
+#[test]
+fn a_covered_alert_is_told_whose_investigation_it_joined() {
+    let joined = |number: Option<&str>| {
+        let details = NotStartedDetails {
+            covering_alert_number: number.map(str::to_string),
+            ..NotStartedDetails::default()
+        };
+        let recorded = ReasonSource::Recorded;
+        not_started_reason(
+            "covered_by_investigation",
+            "alert",
+            recorded,
+            Utc::now(),
+            &details,
+        )
+    };
+    let words = |whose: &str| {
+        json!(format!("When this alert was created, OneUptime AI was already investigating {whose} of the same monitor and criteria, or of the same episode. This alert joined that investigation instead of starting its own, and its report is posted on this alert's timeline too."))
+    };
+    let of_a_known_one = joined(Some("ALT-42"));
+    assert_eq!(of_a_known_one["description"], words("alert ALT-42"));
+    // The Dashboard words it itself, in the reader's language, from this.
+    assert_eq!(
+        of_a_known_one["facts"],
+        json!({ "coveringAlertNumber": "ALT-42" })
+    );
+    let of_another = joined(None);
+    assert_eq!(of_another["description"], words("another alert"));
+    assert_eq!(of_another["facts"]["coveringAlertNumber"], Value::Null);
+}
+
+#[test]
+fn a_report_s_lead_stands_between_its_heading_and_the_analysis() {
+    let report = build_branded_report("The disk is full.", None, &[], 0, None);
+    let told = with_lead(&report, &FeedMarkdown::as_markdown("**Covered** by it."));
+    assert!(
+        told.starts_with(
+            "## 🧠 AI — Automated Root Cause Analysis\n\n**Covered** by it.\n\nThe disk is full.\n\n---\n"
+        ),
+        "{told}"
+    );
 }

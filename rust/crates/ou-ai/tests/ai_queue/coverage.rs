@@ -1,19 +1,15 @@
-//! Live PostgreSQL tests for alert `InvestigationCoverage` (#14876): coalescing overlapping
-//! alert investigations on the same monitor/criteria or episode, skipping private alerts and
-//! projects with read-audience narrowing, sharing the completed report onto covered alerts, and
-//! handing off every covered alert to auto-remediation on settlement.
+//! Which alerts join the investigation of another one instead of starting their own, what their
+//! cards say then, and what becomes of them once it is over (#17977). Many at once:
+//! [`crate::storms`].
+
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_ai::ai_rules::RuleEntity;
-use ou_ai::investigation_coverage::{
-    load_covered_alerts_prompt_section, post_report_to_covered_alerts,
-    post_report_to_covered_alerts_with_feeds, read_covered_alert_ids,
-    COVERED_BY_INVESTIGATION_CODE,
-};
 use ou_ai::remediation::post_remediation_feed_with_feeds;
-use ou_ai::run_queue::hand_off_settled_investigation;
-use ou_ai::{apply_rules_to_new_record, InvestigationTriggerOutcome};
+use ou_ai::run_queue::{hand_off_settled_investigation, PROJECT_DAILY_LIMIT_REACHED};
+use ou_ai::{InvestigationTriggerOutcome, QueueingSkip};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany,
@@ -22,269 +18,316 @@ use ou_db_pg::workspace_messaging::{
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::DashboardUrl;
 use parking_lot::Mutex;
-use serde_json::{json, Value};
-use std::sync::Arc;
+use serde_json::json;
 use uuid::Uuid;
 
-use crate::support::{fixture, TestResult};
+use crate::alerts::{AlertProject, Signal};
+use crate::support::{fixture, Failure, TestResult};
 
-async fn seed_alert_infra(
-    pool: &sqlx::PgPool,
-    project: Uuid,
-) -> Result<(Uuid, Uuid, Uuid), Box<dyn std::error::Error>> {
-    sqlx::query(
-        r#"UPDATE "Project"
-              SET "enableAutomaticAlertInvestigation" = TRUE,
-                  "enableAutomaticAlertRemediation" = TRUE
-            WHERE "_id" = $1"#,
-    )
-    .bind(project)
-    .execute(pool)
-    .await?;
-    let state: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AlertState" (version, "projectId", name, color, "order", "isCreatedState", "isResolvedState")
-           VALUES (1, $1, 'Firing', '#ef4444', 1, TRUE, FALSE) RETURNING "_id""#,
-    )
-    .bind(project)
-    .fetch_one(pool)
-    .await?;
-    let severity: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AlertSeverity" (version, "projectId", name, slug, color, "order")
-           VALUES (1, $1, 'Critical', 'critical', '#ef4444', 1) RETURNING "_id""#,
-    )
-    .bind(project)
-    .fetch_one(pool)
-    .await?;
-    let monitor_status: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", priority)
-           VALUES (1, $1, 'Operational', 'operational', '#22c55e', TRUE, 1) RETURNING "_id""#,
-    )
-    .bind(project)
-    .fetch_one(pool)
-    .await?;
-    let monitor: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
-           VALUES (1, $1, 'Checkout Latency', 'checkout-latency', 'Metrics', $2) RETURNING "_id""#,
-    )
-    .bind(project)
-    .bind(monitor_status)
-    .fetch_one(pool)
-    .await?;
-    Ok((state, severity, monitor))
+impl AlertProject {
+    /// Opens an alert and has it investigated: the alert, and whose investigation it joined.
+    async fn arrives(&self, about: Signal<'_>) -> Result<(Uuid, Option<Uuid>), Failure> {
+        let alert = self.alert(about).await?;
+        Ok((alert, self.joins(alert).await?))
+    }
+
+    /// Whose investigation the alert joins; `None` when it starts its own.
+    async fn joins(&self, alert: Uuid) -> Result<Option<Uuid>, Failure> {
+        match self.investigate(alert).await? {
+            InvestigationTriggerOutcome::Covered {
+                covering_alert_id, ..
+            } => Ok(Some(covering_alert_id)),
+            InvestigationTriggerOutcome::Queued { .. } => Ok(None),
+            other => Err(format!("neither joined nor queued: {other:?}").into()),
+        }
+    }
+
+    /// An AI rule that investigates the alerts whose title matches `pattern`.
+    async fn rule(&self, pattern: &str) -> Result<(), Failure> {
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType", investigates, fixes, "titlePattern")
+               VALUES (1, $1, $2, 'Alert', TRUE, FALSE, $2)"#,
+        )
+        .bind(self.fixture.project)
+        .bind(pattern)
+        .execute(&self.fixture.pool)
+        .await?;
+        Ok(())
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn seed_alert(
-    pool: &sqlx::PgPool,
-    project: Uuid,
-    state: Uuid,
-    severity: Uuid,
-    monitor: Uuid,
-    number: i32,
-    title: &str,
-    criteria_id: &str,
-    is_private: bool,
-) -> Result<Uuid, Box<dyn std::error::Error>> {
-    let id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Alert" (
-               version, "projectId", title, "currentAlertStateId", "alertSeverityId",
-               "monitorId", "alertNumber", "alertNumberWithPrefix", "createdCriteriaId",
-               "isPrivate", "seriesLabels"
-           )
-           VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, '{"pod":"api-1"}'::jsonb)
-           RETURNING "_id""#,
-    )
-    .bind(project)
-    .bind(title)
-    .bind(state)
-    .bind(severity)
-    .bind(monitor)
-    .bind(number)
-    .bind(format!("ALR-{number}"))
-    .bind(criteria_id)
-    .bind(is_private)
-    .fetch_one(pool)
-    .await?;
-    Ok(id)
+/// An alert about the CPU of `host`.
+fn cpu_of(host: &str) -> Signal<'_> {
+    Signal {
+        criteria: Some("cpu"),
+        host: Some(host),
+        ..Signal::default()
+    }
 }
 
 #[tokio::test]
-async fn overlapping_alerts_coalesce_share_report_and_hand_off_to_rules() -> TestResult {
-    let f = ou_testkit::or_skip!(fixture().await?);
-    let (state, severity, monitor) = seed_alert_infra(&f.pool, f.project).await?;
+async fn an_alert_joins_the_investigation_of_its_criteria_and_its_card_says_whose() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    let (first, joined) = project.arrives(cpu_of("web-1")).await?;
+    assert_eq!(joined, None);
+    let (second, joined) = project.arrives(cpu_of("web-2")).await?;
+    assert_eq!(joined, Some(first));
 
-    let alert1 = seed_alert(
-        &f.pool,
-        f.project,
-        state,
-        severity,
-        monitor,
-        101,
-        "High p99 latency on pod-a",
-        "crit-p99",
-        false,
-    )
-    .await?;
-    let starter = f.starter();
-    let outcome1 = starter
-        .investigate_new(f.project, RuleEntity::Alert, alert1, None)
-        .await?;
-    let InvestigationTriggerOutcome::Queued { run_id: run1 } = outcome1 else {
-        return Err(format!("expected alert1 to queue a new run, got {outcome1:?}").into());
-    };
-    apply_rules_to_new_record(&f.pool, f.project, RuleEntity::Alert, alert1, true).await?;
+    let run = project.run_of(first).await?;
+    assert_eq!(run.covered, [second]);
+    assert_eq!(project.runs().await?.len(), 1);
+    assert_eq!(project.fixture.sent().await?, [run.id.to_string()]);
+    // What fixes it waits for that investigation.
+    let waits = Some("WaitingForInvestigation".to_string());
+    assert_eq!(project.fix_stage(second).await?, waits);
 
-    // Second alert of same monitor + criteria joins run1 instead of queueing a second AIRun.
-    let alert2 = seed_alert(
-        &f.pool,
-        f.project,
-        state,
-        severity,
-        monitor,
-        102,
-        "High p99 latency on pod-b",
-        "crit-p99",
-        false,
-    )
-    .await?;
-    let outcome2 = starter
-        .investigate_new(f.project, RuleEntity::Alert, alert2, None)
-        .await?;
+    let decision = project.decision(second).await?.ok_or("a reason is kept")?;
+    assert_eq!(decision["code"], "covered_by_investigation");
+    assert_eq!(decision["facts"], json!({ "coveringAlertNumber": "ALT-1" }));
     assert!(
-        outcome2.is_queued(),
-        "covered alert must hold rules waiting"
+        decision["description"].as_str().is_some_and(|text| text
+            .contains("OneUptime AI was already investigating alert ALT-1 of the same monitor")),
+        "{decision}"
     );
-    assert_eq!(
-        outcome2,
-        InvestigationTriggerOutcome::Covered {
-            covering_run_id: run1,
-            covering_alert_id: alert1,
-        }
-    );
-    apply_rules_to_new_record(
-        &f.pool,
-        f.project,
-        RuleEntity::Alert,
-        alert2,
-        outcome2.is_queued(),
-    )
-    .await?;
+    assert_eq!(project.decision(first).await?, None);
 
-    // Verify AIRun.coveredAlertIds and Alert.aiInvestigationDecision.
-    assert_eq!(read_covered_alert_ids(&f.pool, run1).await?, vec![alert2]);
-    let decision: Value =
-        sqlx::query_scalar(r#"SELECT "aiInvestigationDecision" FROM "Alert" WHERE "_id" = $1"#)
-            .bind(alert2)
-            .fetch_one(&f.pool)
-            .await?;
-    assert_eq!(decision["code"], json!(COVERED_BY_INVESTIGATION_CODE));
-    assert_eq!(decision["coveringRunId"], json!(run1.to_string()));
-    assert_eq!(decision["coveringAlertNumber"], json!("ALR-101"));
+    // Asked about again, it is still covered by it, once.
+    assert_eq!(project.joins(second).await?, Some(first));
+    assert_eq!(project.run_of(first).await?.covered, [second]);
+    Ok(())
+}
 
-    // Prompt section includes covered alert details.
-    let prompt_section = load_covered_alerts_prompt_section(&f.pool, f.project, run1)
-        .await
-        .ok_or("expected covered alerts prompt section")?;
-    assert!(prompt_section.contains("ALR-102"), "{prompt_section}");
-    assert!(
-        prompt_section.contains("High p99 latency on pod-b"),
-        "{prompt_section}"
-    );
-
-    // Private alert on the same monitor must NEVER be coalesced.
-    let private_alert = seed_alert(
-        &f.pool,
-        f.project,
-        state,
-        severity,
-        monitor,
-        103,
-        "Private latency alert",
-        "crit-p99",
-        true,
-    )
-    .await?;
-    let private_outcome = starter
-        .investigate_new(f.project, RuleEntity::Alert, private_alert, None)
-        .await?;
-    assert!(
-        matches!(private_outcome, InvestigationTriggerOutcome::Queued { .. }),
-        "private alert must start its own run, got {private_outcome:?}"
-    );
-
-    // Sharing the completed report posts RootCause feed + internal note onto alert2 with lead.
-    post_report_to_covered_alerts(
-        &f.pool,
-        f.project,
-        run1,
-        alert1,
-        "**Root Cause:** Downstream DB connection pool saturated.",
-        Utc::now(),
-    )
-    .await;
-    let feed_md: String =
-        sqlx::query_scalar(r#"SELECT "feedInfoInMarkdown" FROM "AlertFeed" WHERE "alertId" = $1"#)
-            .bind(alert2)
-            .fetch_one(&f.pool)
-            .await?;
-    assert!(feed_md.contains("ALR-101"), "{feed_md}");
-    assert!(feed_md.contains("connection pool saturated"), "{feed_md}");
-    let note_count: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AlertInternalNote" WHERE "alertId" = $1"#)
-            .bind(alert2)
-            .fetch_one(&f.pool)
-            .await?;
-    assert_eq!(note_count, 1);
-
-    // Handing off settled run1 evaluates auto-remediation decisions for BOTH alert1 and alert2!
-    hand_off_settled_investigation(&f.pool, run1).await;
-    for alert_id in [alert1, alert2] {
-        let stage: String = sqlx::query_scalar(
-            r#"SELECT stage FROM "AutoRemediationDecision" WHERE "alertId" = $1"#,
-        )
-        .bind(alert_id)
-        .fetch_one(&f.pool)
-        .await?;
-        assert_eq!(
-            stage, "Evaluated",
-            "covered alert {alert_id} must be handed off to auto-remediation"
-        );
+#[tokio::test]
+async fn an_alert_whose_report_would_be_another_starts_its_own_investigation() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    let host = Some("web-1");
+    let (first, _) = project.arrives(cpu_of("web-1")).await?;
+    let others = [
+        // Another criteria of the monitor, and one of another monitor.
+        Signal {
+            criteria: Some("memory"),
+            host,
+            ..Signal::default()
+        },
+        Signal {
+            monitor: Some(project.monitor("Queues").await?),
+            ..cpu_of("web-1")
+        },
+        // No criteria opened them, and they are of two series.
+        Signal {
+            host,
+            ..Signal::default()
+        },
+        Signal::default(),
+    ];
+    for other in others {
+        assert_eq!(project.arrives(other).await?.1, None, "{other:?}");
     }
+    // One without a monitor, and a private one, about what is investigated already.
+    for change in [
+        r#"UPDATE "Alert" SET "monitorId" = NULL WHERE "_id" = $1"#,
+        r#"UPDATE "Alert" SET "isPrivate" = TRUE WHERE "_id" = $1"#,
+    ] {
+        let alert = project.alert(cpu_of("web-1")).await?;
+        project.change_alert(alert, change).await?;
+        assert_eq!(project.joins(alert).await?, None, "{change}");
+    }
+    // Without criteria, one series is one signal.
+    let (_, joined) = project
+        .arrives(Signal {
+            host,
+            ..Signal::default()
+        })
+        .await?;
+    assert!(joined.is_some());
 
-    // Adding read-audience narrowing stops coalescing for subsequent alerts.
+    // Nor does anything join a private alert's.
+    let private = r#"UPDATE "Alert" SET "isPrivate" = TRUE WHERE "_id" = $1"#;
+    project.change_alert(first, private).await?;
+    assert_eq!(project.arrives(cpu_of("web-2")).await?.1, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_of_an_episode_joins_its_own_monitor_s_investigation_first() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    let episode = Some(project.episode().await?);
+    let queues = Some(project.monitor("Queues").await?);
+    let (of_queues, joined) = project
+        .arrives(Signal {
+            monitor: queues,
+            criteria: Some("depth"),
+            host: None,
+            episode,
+        })
+        .await?;
+    assert_eq!(joined, None);
+    let of_the_episode = Signal {
+        episode,
+        ..cpu_of("web-1")
+    };
+    assert_eq!(project.arrives(of_the_episode).await?.1, Some(of_queues));
+
+    // Outside the episode, its monitor's criteria has an investigation of its own.
+    let (outside, joined) = project.arrives(cpu_of("web-2")).await?;
+    assert_eq!(joined, None);
+    assert_eq!(project.arrives(of_the_episode).await?.1, Some(outside));
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_series_joins_only_where_the_same_ai_rules_investigate_it() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    project.rule("high").await?;
+    project.rule("on fire").await?;
+    let (first, _) = project.arrives(cpu_of("web-1")).await?;
+    assert_eq!(project.arrives(cpu_of("web-2")).await?.1, Some(first));
+
+    let on_fire = r#"UPDATE "Alert" SET title = 'CPU is high and on fire' WHERE "_id" = $1"#;
+    let other_rules = project.alert(cpu_of("web-3")).await?;
+    project.change_alert(other_rules, on_fire).await?;
+    assert_eq!(project.joins(other_rules).await?, None);
+    // One of the first alert's own series is the same signal, whatever the rules say.
+    let same_series = project.alert(cpu_of("web-1")).await?;
+    project.change_alert(same_series, on_fire).await?;
+    assert_eq!(project.joins(same_series).await?, Some(first));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_joins_only_an_investigation_with_its_llm_provider() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    let (first, _) = project.arrives(cpu_of("web-1")).await?;
+    let provider = r#"WITH provider AS (
+                          INSERT INTO "LlmProvider" (version, name, slug, "llmType", "projectId")
+                          SELECT 1, 'Own', 'own', 'OpenAI', "projectId" FROM "Alert" WHERE "_id" = $1
+                          RETURNING "_id")
+                      UPDATE "AIRun" SET "llmProviderId" = (SELECT "_id" FROM provider)
+                       WHERE "triggeredByAlertId" = $1"#;
+    project.change_alert(first, provider).await?;
+    let (second, joined) = project.arrives(cpu_of("web-2")).await?;
+    assert_eq!(joined, None);
+    assert_eq!(project.arrives(cpu_of("web-3")).await?.1, Some(second));
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_is_joined_where_somebody_reads_only_the_alerts_they_own() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    project.arrives(cpu_of("web-1")).await?;
     let team: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Team" (version, "projectId", name, slug)
            VALUES (1, $1, 'Restricted', 'restricted') RETURNING "_id""#,
     )
-    .bind(f.project)
-    .fetch_one(&f.pool)
+    .bind(project.fixture.project)
+    .fetch_one(&project.fixture.pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission, scope, "isBlockPermission")
            VALUES (1, $1, $2, 'ReadAlert', 'Owned', FALSE)"#,
     )
-    .bind(f.project)
+    .bind(project.fixture.project)
     .bind(team)
-    .execute(&f.pool)
+    .execute(&project.fixture.pool)
     .await?;
-    let alert4 = seed_alert(
-        &f.pool,
-        f.project,
-        state,
-        severity,
-        monitor,
-        104,
-        "After narrowing alert",
-        "crit-p99",
-        false,
-    )
-    .await?;
-    let outcome4 = starter
-        .investigate_new(f.project, RuleEntity::Alert, alert4, None)
+    assert_eq!(project.arrives(cpu_of("web-1")).await?.1, None);
+    assert_eq!(project.runs().await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_a_rule_made_wait_has_an_investigation_of_its_own() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    project.arrives(cpu_of("web-1")).await?;
+    let waited = project.alert(cpu_of("web-1")).await?;
+    let outcome = project
+        .fixture
+        .starter()
+        .investigate_new(project.fixture.project, RuleEntity::Alert, waited, Some(5))
         .await?;
     assert!(
-        matches!(outcome4, InvestigationTriggerOutcome::Queued { .. }),
-        "narrowed project must not coalesce alerts, got {outcome4:?}"
+        matches!(outcome, InvestigationTriggerOutcome::Queued { .. }),
+        "{outcome:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn joining_needs_no_place_in_the_queue() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    let (first, _) = project.arrives(cpu_of("web-1")).await?;
+    *project.fixture.ai.skip.lock() = Some(QueueingSkip {
+        code: PROJECT_DAILY_LIMIT_REACHED,
+        reason: "The project's daily limit is reached.".to_string(),
+        budget: None,
+    });
+    assert_eq!(project.arrives(cpu_of("web-2")).await?.1, Some(first));
+
+    let run = project.run_of(first).await?.id;
+    project.set_run_status(run, "Completed").await?;
+    let refused = project.alert(cpu_of("web-3")).await?;
+    let outcome = project.investigate(refused).await?;
+    assert!(!outcome.is_queued(), "{outcome:?}");
+    let decision = project.decision(refused).await?.ok_or("a reason is kept")?;
+    assert_eq!(decision["code"], PROJECT_DAILY_LIMIT_REACHED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_does_not_wait_for_ever_for_its_turn() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    // Another server holds its place in line, and never gives it back.
+    let mut other_server = project.fixture.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('InvestigationCoverage'), hashtext($1))")
+        .bind(format!(
+            "{}:{}:criteria:cpu",
+            project.fixture.project, project.monitor
+        ))
+        .execute(&mut *other_server)
+        .await?;
+    let (alert, joined) = project.arrives(cpu_of("web-1")).await?;
+    assert_eq!(joined, None);
+    assert_eq!(project.runs().await?.len(), 1);
+    // The next one joins that investigation without a place in line.
+    assert_eq!(project.arrives(cpu_of("web-2")).await?.1, Some(alert));
+    Ok(())
+}
+
+#[tokio::test]
+async fn once_the_investigation_is_over_the_rules_fix_every_alert_it_covers() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    let (first, _) = project.arrives(cpu_of("web-1")).await?;
+    let (second, joined) = project.arrives(cpu_of("web-2")).await?;
+    assert_eq!(joined, Some(first));
+    let run = project.run_of(first).await?.id;
+    project.set_run_status(run, "Error").await?;
+    hand_off_settled_investigation(&project.fixture.pool, run).await;
+    let evaluated = Some("Evaluated".to_string());
+    for alert in [first, second] {
+        assert_eq!(project.fix_stage(alert).await?, evaluated);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_alerts_that_joined_wait_for_an_investigation_a_rule_made_wait() -> TestResult {
+    let project = ou_testkit::or_skip!(AlertProject::new().await?);
+    let (first, _) = project.arrives(cpu_of("web-1")).await?;
+    let waited = r#"UPDATE "AIRun" SET "ruleWaitMinutes" = 5 WHERE "triggeredByAlertId" = $1"#;
+    project.change_alert(first, waited).await?;
+    let (second, joined) = project.arrives(cpu_of("web-2")).await?;
+    assert_eq!(joined, Some(first));
+    let run = project.run_of(first).await?.id;
+    project.set_run_status(run, "Completed").await?;
+    let asked = hand_off_settled_investigation(&project.fixture.pool, run).await;
+    assert!(asked.is_none(), "{asked:?}");
+    // Its own alert was asked about when it was created, not now.
+    assert_eq!(
+        [
+            project.fix_stage(first).await?,
+            project.fix_stage(second).await?
+        ],
+        ["WaitingForInvestigation", "Evaluated"].map(|stage| Some(stage.to_string()))
     );
     Ok(())
 }
@@ -359,167 +402,45 @@ impl WorkspaceMessaging for RecordingWorkspaceMessaging {
     }
 }
 
-/// Regression for #16411: covered-alert shared reports (`investigation_coverage`) and
-/// auto-remediation feed entries (`post_remediation_feed_with_feeds`) route through
-/// `RecordFeeds` so Slack/Teams/Mattermost/Matrix channels receive updates, and return
-/// `false` (logging via `tracing::error!`) instead of silently swallowing DB write errors.
+/// What OneUptime AI writes about a fix of an incident reaches its chat channels too, and an
+/// entry that cannot be written says so (#16411).
 #[tokio::test]
-async fn record_feeds_posts_covered_alert_and_remediation_entries_to_workspace_channels(
-) -> TestResult {
+async fn an_entry_about_a_fix_is_posted_to_the_chat_channels() -> TestResult {
     let f = ou_testkit::or_skip!(fixture().await?);
-    let (state, severity, monitor) = seed_alert_infra(&f.pool, f.project).await?;
-    let starter = f.starter();
-
-    let alert1 = seed_alert(
-        &f.pool,
-        f.project,
-        state,
-        severity,
-        monitor,
-        201,
-        "Primary latency spike",
-        "crit-p99",
-        false,
-    )
-    .await?;
-    let InvestigationTriggerOutcome::Queued { run_id } = starter
-        .investigate_new(f.project, RuleEntity::Alert, alert1, None)
-        .await?
-    else {
-        return Err("expected primary alert to queue an investigation".into());
-    };
-    let alert2 = seed_alert(
-        &f.pool,
-        f.project,
-        state,
-        severity,
-        monitor,
-        202,
-        "Covered latency spike",
-        "crit-p99",
-        false,
-    )
-    .await?;
-    let outcome2 = starter
-        .investigate_new(f.project, RuleEntity::Alert, alert2, None)
-        .await?;
-    assert_eq!(
-        outcome2,
-        InvestigationTriggerOutcome::Covered {
-            covering_run_id: run_id,
-            covering_alert_id: alert1,
-        }
-    );
-
-    let inc_state: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState", "isResolvedState")
-           VALUES (1, $1, 'Investigating', 'inv', '#ef4444', 1, TRUE, FALSE) RETURNING "_id""#,
-    )
-    .bind(f.project)
-    .fetch_one(&f.pool)
-    .await?;
-    let inc_sev: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
-           VALUES (1, $1, 'SEV1', 'sev1', '#ef4444', 1) RETURNING "_id""#,
-    )
-    .bind(f.project)
-    .fetch_one(&f.pool)
-    .await?;
-    let incident_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "declaredAt")
-           VALUES (1, $1, 'DB Pool Exhausted', 'db-pool-exhausted', $2, $3, 1, 'INC-1', NOW()) RETURNING "_id""#,
-    )
-    .bind(f.project)
-    .bind(inc_state)
-    .bind(inc_sev)
-    .fetch_one(&f.pool)
-    .await?;
-
+    let incident = f.incident("DB pool exhausted").await?;
     let recorder = Arc::new(RecordingWorkspaceMessaging::default());
     let feeds = RecordFeeds::new(
         DashboardUrl::new(true, "oneuptime.test"),
         Arc::clone(&recorder) as Arc<dyn WorkspaceMessaging>,
     );
-
-    // 1. Covered alert report writes AlertFeed + dispatches workspace message for alert2.
-    post_report_to_covered_alerts_with_feeds(
-        &f.pool,
-        &feeds,
-        f.project,
-        run_id,
-        alert1,
-        "**Root Cause:** Pool limit reached.",
-        Utc::now(),
-    )
-    .await;
-
-    let alert_feed_ai_run: Option<Uuid> =
-        sqlx::query_scalar(r#"SELECT "aiRunId" FROM "AlertFeed" WHERE "alertId" = $1"#)
-            .bind(alert2)
-            .fetch_one(&f.pool)
-            .await?;
-    assert_eq!(alert_feed_ai_run, Some(run_id));
-
-    // 2. Remediation feed writes IncidentFeed + dispatches workspace message for incident_id.
-    let wrote_inc = post_remediation_feed_with_feeds(
-        &f.pool,
-        &feeds,
-        f.project,
-        Some(incident_id),
-        None,
-        Some(run_id),
-        "**Auto-remediation restarted deployment/api.**",
-        Utc::now(),
-    )
-    .await;
-    assert!(wrote_inc, "remediation feed write must succeed");
-
-    let inc_feed_md: String = sqlx::query_scalar(
+    let post = async |incident: Uuid, entry: &'static str| {
+        let at = Utc::now();
+        post_remediation_feed_with_feeds(
+            &f.pool,
+            &feeds,
+            f.project,
+            Some(incident),
+            None,
+            None,
+            entry,
+            at,
+        )
+        .await
+    };
+    assert!(post(incident, "**Auto-remediation restarted deployment/api.**").await);
+    let written: String = sqlx::query_scalar(
         r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed" WHERE "incidentId" = $1"#,
     )
-    .bind(incident_id)
+    .bind(incident)
     .fetch_one(&f.pool)
     .await?;
-    assert!(
-        inc_feed_md.contains("restarted deployment/api"),
-        "{inc_feed_md}"
-    );
-
-    let posted = recorder.posted.lock().clone();
-    assert_eq!(
-        posted.len(),
-        2,
-        "expected both covered-alert and remediation entries posted to workspace channels: {posted:?}"
-    );
-    assert_eq!(posted[0].record.id, alert2.to_string());
-    assert!(
-        posted[0].markdown.contains("Pool limit reached"),
-        "{:?}",
-        posted[0]
-    );
-    assert_eq!(posted[1].record.id, incident_id.to_string());
-    assert!(
-        posted[1].markdown.contains("restarted deployment/api"),
-        "{:?}",
-        posted[1]
-    );
-
-    // 3. DB error (missing incident FK) returns false instead of silently succeeding.
-    let wrote_missing = post_remediation_feed_with_feeds(
-        &f.pool,
-        &feeds,
-        f.project,
-        Some(Uuid::new_v4()),
-        None,
-        None,
-        "orphan entry",
-        Utc::now(),
-    )
-    .await;
-    assert!(
-        !wrote_missing,
-        "DB write error must return false and be logged"
-    );
-
+    assert!(written.contains("restarted deployment/api"), "{written}");
+    {
+        let posted = recorder.posted.lock();
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        assert_eq!(posted[0].record.id, incident.to_string());
+        assert!(posted[0].markdown.contains("restarted deployment/api"));
+    }
+    assert!(!post(Uuid::new_v4(), "of no incident").await);
     Ok(())
 }

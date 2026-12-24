@@ -867,13 +867,7 @@ async fn covers_queued_run_routing_security_case_insight_incident_recording_and_
     .bind(alert_sev)
     .execute(&pool)
     .await?;
-    post_internal_note(
-        &pool,
-        project_id,
-        InvestigationSubject::Alert(alert_id),
-        "Alert analysis",
-    )
-    .await;
+    post_internal_note(&pool, project_id, inc_id, "Incident analysis").await;
     post_root_cause(
         &pool,
         &InvestigationSubject::Alert(alert_id).record(project_id),

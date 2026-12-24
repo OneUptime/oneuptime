@@ -14,13 +14,14 @@
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use serde_json::{json, Value};
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::ai_rules::{
     investigation_rules, investigation_scope, picked_llm_provider_id, InvestigationScope,
     RuleEntity, RuleSubject,
 };
+use crate::investigation_coverage::{cover_or_enqueue, Coverage, COVERED_BY_INVESTIGATION};
 use crate::investigation_report::{
     investigation_wait_minutes, not_started_reason, NotStartedDetails, ReasonSource,
 };
@@ -51,11 +52,11 @@ pub enum InvestigationTriggerOutcome {
         /// Its run.
         run_id: Uuid,
     },
-    /// It joined an existing in-flight investigation run covering the same monitor/episode.
+    /// It joined the investigation of another alert that waits or runs already.
     Covered {
-        /// The covering run.
+        /// That alert's run.
         covering_run_id: Uuid,
-        /// The primary alert that started the covering run.
+        /// That alert.
         covering_alert_id: Uuid,
     },
     /// An AI rule makes it wait until then, to see whether the record is still open.
@@ -75,7 +76,7 @@ pub enum InvestigationTriggerOutcome {
 }
 
 impl InvestigationTriggerOutcome {
-    /// Whether an investigation was queued (or covered by an in-flight investigation).
+    /// Whether an investigation of it was queued: its own, or the one it joined.
     pub const fn is_queued(&self) -> bool {
         matches!(self, Self::Queued { .. } | Self::Covered { .. })
     }
@@ -552,48 +553,48 @@ impl InvestigationStarter<'_> {
                 });
             }
         }
-        if let Some(skip) = self
-            .cost_gate(run.project_id, run.entity, run.subject_id)
-            .await
-        {
-            let details = NotStartedDetails {
-                budget: skip.budget,
-                ..details.clone()
-            };
-            return Ok(self
-                .skip(run.entity, run.subject_id, skip.code, &details)
-                .await);
-        }
-        // Coalesce overlapping alert investigations (same monitor+criteria or same episode)
-        // when no rule wait applies and read audience is unrestricted.
-        if run.entity == RuleEntity::Alert && run.rule_wait_minutes.unwrap_or(0) <= 0 {
-            match crate::investigation_coverage::try_cover_alert(
-                self.pool,
-                run.project_id,
-                run.subject_id,
-                run.llm_provider_id,
-            )
-            .await
-            {
-                Ok(Some(covered)) => {
-                    return Ok(InvestigationTriggerOutcome::Covered {
-                        covering_run_id: covered.covering_run_id,
-                        covering_alert_id: covered.covering_alert_id,
-                    });
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::error!(
-                        subject_id = %run.subject_id,
-                        %error,
-                        "AI: investigation coverage check failed; queueing standalone investigation"
-                    );
-                }
+        let gate = self.cost_gate(run.project_id, run.entity, run.subject_id);
+        // An alert joins the investigation of its signal, or of its storm, that waits or runs
+        // already. Not after a rule's wait: the rules that fix it did not wait for one.
+        let queued = if run.entity == RuleEntity::Alert && run.rule_wait_minutes.unwrap_or(0) <= 0 {
+            cover_or_enqueue(self.pool, run, gate).await
+        } else {
+            match gate.await {
+                Some(skip) => Ok(Coverage::Refused(skip)),
+                None => enqueue_investigation(self.pool, run)
+                    .await
+                    .map(Coverage::Own),
             }
-        }
-        match enqueue_investigation(self.pool, run).await {
-            Ok(Some(run_id)) => Ok(InvestigationTriggerOutcome::Queued { run_id }),
-            Ok(None) => Ok(InvestigationTriggerOutcome::AlreadyInvestigated),
+        };
+        match queued {
+            Ok(Coverage::By(by)) => {
+                let details = NotStartedDetails {
+                    covering_alert_number: by.alert_number,
+                    ..details.clone()
+                };
+                self.skip(
+                    run.entity,
+                    run.subject_id,
+                    COVERED_BY_INVESTIGATION,
+                    &details,
+                )
+                .await;
+                Ok(InvestigationTriggerOutcome::Covered {
+                    covering_run_id: by.run_id,
+                    covering_alert_id: by.alert_id,
+                })
+            }
+            Ok(Coverage::Refused(skip)) => {
+                let details = NotStartedDetails {
+                    budget: skip.budget,
+                    ..details.clone()
+                };
+                Ok(self
+                    .skip(run.entity, run.subject_id, skip.code, &details)
+                    .await)
+            }
+            Ok(Coverage::Own(Some(run_id))) => Ok(InvestigationTriggerOutcome::Queued { run_id }),
+            Ok(Coverage::Own(None)) => Ok(InvestigationTriggerOutcome::AlreadyInvestigated),
             Err(error) => {
                 tracing::error!(subject_id = %run.subject_id, "AI: failed to enqueue an investigation: {error}");
                 Ok(self
@@ -806,6 +807,20 @@ pub(crate) async fn enqueue_investigation(
     pool: &PgPool,
     run: InvestigationToQueue,
 ) -> Result<Option<Uuid>, String> {
+    let tx = pool
+        .begin()
+        .await
+        .map_err(|err| format!("could not start the run's transaction: {err}"))?;
+    add_run(tx, pool, run).await
+}
+
+/// Adds the run in `tx`, whose locks last until others can find it, and queues its job
+/// ([`enqueue_investigation`]).
+pub(crate) async fn add_run(
+    mut tx: Transaction<'static, Postgres>,
+    pool: &PgPool,
+    run: InvestigationToQueue,
+) -> Result<Option<Uuid>, String> {
     let InvestigationToQueue {
         project_id,
         entity,
@@ -815,10 +830,6 @@ pub(crate) async fn enqueue_investigation(
         rule_wait_minutes,
         admission,
     } = run;
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|err| format!("could not start the run's transaction: {err}"))?;
     // The lock every start of the record's investigation takes, so no two start at once.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(format!("ai-investigation:{}:{subject_id}", kind_of(entity)))

@@ -2,9 +2,11 @@
 //! again or ended, what waits for its turn in it, and what the rules that fix do once an
 //! investigation is over.
 
+mod alerts;
 mod coverage;
 mod fix_rules;
 mod queue;
+mod storms;
 mod support;
 mod triage;
 mod waits;

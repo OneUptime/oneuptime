@@ -1,29 +1,12 @@
 //! The analysis of an incident or alert in its chat channels (#17973): in every product, as the
 //! update "OneUptime AI" of the notification rules, once, and only when it has something to say.
 
-use super::chat_products::{ChatProducts, Posted, PRODUCTS};
+use super::chat_products::{in_every_product, places, ChatProducts, PRODUCTS};
 use super::{ScriptedModel, TestResult, World};
 use ou_ai::remediation::installed_record_feeds;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::record_entries::RecordEntry;
 use std::sync::Arc;
-
-/// Where messages went: product and channel, sorted.
-fn places(posted: &[Posted]) -> Vec<(&'static str, &str)> {
-    let mut places: Vec<_> = posted
-        .iter()
-        .map(|message| (message.product, message.channel.as_str()))
-        .collect();
-    places.sort_unstable();
-    places
-}
-
-/// The channel `name`, in every product.
-fn in_every_product(name: &str) -> Vec<(&'static str, &str)> {
-    let mut places: Vec<_> = PRODUCTS.iter().map(|product| (*product, name)).collect();
-    places.sort_unstable();
-    places
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_analysis_of_an_incident_and_of_an_alert_arrives_in_all_four_chat_products(
