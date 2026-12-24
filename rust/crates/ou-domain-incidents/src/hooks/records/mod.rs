@@ -237,6 +237,14 @@ impl Record {
         }
     }
 
+    /// The record as its project measures it.
+    const fn measured_kind(self) -> MeasuredRecordKind {
+        match self {
+            Self::Incident => MeasuredRecordKind::Incident,
+            Self::Alert => MeasuredRecordKind::Alert,
+        }
+    }
+
     fn names(self) -> &'static Names {
         match self {
             Self::Incident => &INCIDENT,

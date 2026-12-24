@@ -415,17 +415,7 @@ impl EscalationEngine {
             .iter()
             .any(|paged| paged.already_paged_by_execution_log_id.is_none());
         if reached_anybody && !run.is_observer_page {
-            if let Err(err) = self
-                .oncall_store
-                .record_first_paged_at(run.record_kind, &run.record_id, now)
-                .await
-            {
-                tracing::error!(
-                    execution_log_id = %run.id,
-                    error = %err,
-                    "Could not record when the record was first paged"
-                );
-            }
+            self.keep_first_page(run, now).await;
         }
         Ok(outcome)
     }

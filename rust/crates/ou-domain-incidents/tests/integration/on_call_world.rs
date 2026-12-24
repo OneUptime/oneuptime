@@ -419,12 +419,16 @@ impl MailTransports for Mailbox {
 /// The records whose metrics - how long they took to be acknowledged among them - were written
 /// anew.
 #[derive(Debug, Default)]
-pub(crate) struct Measured(Mutex<Vec<Uuid>>);
+pub(crate) struct Measured {
+    records: Mutex<Vec<Uuid>>,
+    /// None is measured while a test holds it.
+    pub(crate) held: tokio::sync::Mutex<()>,
+}
 
 impl Measured {
     /// Those since it was last asked.
     pub(crate) fn take(&self) -> Vec<Uuid> {
-        std::mem::take(&mut *self.0.lock())
+        std::mem::take(&mut *self.records.lock())
     }
 }
 
@@ -437,7 +441,8 @@ impl MeasurementAndAnalyticsSink for Measured {
         _: Uuid,
         records: &[Uuid],
     ) {
-        self.0.lock().extend(records);
+        let _turn = self.held.lock().await;
+        self.records.lock().extend(records);
     }
 
     async fn record_incident_severity_change(&self, _: Uuid, _: Uuid, _: Uuid) {}

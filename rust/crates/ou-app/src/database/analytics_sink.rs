@@ -184,10 +184,15 @@ impl RecordMetrics {
         &self,
         record: MeasuredRecordRef,
     ) -> Result<Option<String>, sqlx::Error> {
+        // A first page leaves the record's `updatedAt` as it is.
+        let first_paged_at = match record.kind {
+            MeasuredRecordKind::Incident | MeasuredRecordKind::Alert => r#"r."firstPagedAt""#,
+            MeasuredRecordKind::ScheduledMaintenance => "NULL",
+        };
         let table = record.kind.table_name();
         let to_record = format!("{}{}Id", table[..1].to_ascii_lowercase(), &table[1..]);
         let sql = format!(
-            r#"SELECT concat_ws('|', r."updatedAt", (
+            r#"SELECT concat_ws('|', r."updatedAt", {first_paged_at}, (
                    SELECT md5(string_agg(
                        concat_ws(',', t."_id", t."{to_record_state}", t."startsAt", t."endsAt"),
                        ';' ORDER BY t."_id"))

@@ -775,12 +775,29 @@ impl EscalationEngine {
         // Record `firstPagedAt` on the Incident/Alert/Episode once the first real page goes out
         // (`#14414` Finding 4h).
         if !log.is_test_page && !log.is_observer_page && !paging.reached_nobody() {
-            let _ = self
-                .oncall_store
-                .record_first_paged_at(log.record_kind, &log.record_id, now)
-                .await;
+            self.keep_first_page(log, now).await;
         }
         Ok(paging)
+    }
+
+    /// Keeps when somebody was first paged about the record of `run`, unless a page before this
+    /// one did. The page went out: what goes wrong is logged.
+    pub(in crate::escalation) async fn keep_first_page(
+        &self,
+        run: &ExecutionLogRecord,
+        at: DateTime<Utc>,
+    ) {
+        let kept = self
+            .oncall_store
+            .record_first_paged_at(run.record_kind, &run.record_id, at)
+            .await;
+        if let Err(err) = kept {
+            tracing::error!(
+                execution_log_id = %run.id,
+                error = %err,
+                "Could not record when the record was first paged"
+            );
+        }
     }
 
     /// The lines of the level `rule` the run has written since it started.
