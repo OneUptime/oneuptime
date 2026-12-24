@@ -25,11 +25,11 @@ export interface SecurityCasePriority {
   deletedAt?: Date | null;
   description?: string | null;
   isArchived?: boolean;
-  isCriticalPriority?: boolean | null;
-  isHighPriority?: boolean | null;
-  isInformationalPriority?: boolean | null;
-  isLowPriority?: boolean | null;
-  isMediumPriority?: boolean | null;
+  isCriticalPriority?: boolean;
+  isHighPriority?: boolean;
+  isInformationalPriority?: boolean;
+  isLowPriority?: boolean;
+  isMediumPriority?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -130,11 +130,11 @@ export const SecurityCasePriorityDescriptor: DatabaseModelDescriptor<
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isCriticalPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isHighPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isInformationalPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isLowPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isMediumPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isCriticalPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isHighPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isInformationalPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isLowPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isMediumPriority: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

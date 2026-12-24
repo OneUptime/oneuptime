@@ -19,7 +19,7 @@ export interface CustomNotificationChannel {
   createdByUserId?: string | null;
   deletedAt?: Date | null;
   deliveryHealth?: JSONValue | null;
-  isEnabled?: boolean | null;
+  isEnabled?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -35,7 +35,7 @@ export interface CustomNotificationChannel {
   mqttTopicTemplate?: string | null;
   mqttUsername?: string | null;
   name?: string;
-  pageEveryoneByDefault?: boolean | null;
+  pageEveryoneByDefault?: boolean;
   secret?: string;
   transport?: string;
   updatedAt?: Date | null;
@@ -124,7 +124,7 @@ export const CustomNotificationChannelDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     deliveryHealth: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true },
-    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true },
+    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean" },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100 },
@@ -140,7 +140,7 @@ export const CustomNotificationChannelDescriptor: DatabaseModelDescriptor<
     mqttTopicTemplate: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500 },
     mqttUsername: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100 },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100 },
-    pageEveryoneByDefault: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true },
+    pageEveryoneByDefault: { type: "Boolean", sqlType: "boolean", tsType: "boolean" },
     secret: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, encrypted: true, secret: true },
     transport: { type: "Text", sqlType: "varchar", tsType: "string", length: 100 },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true },

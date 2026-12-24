@@ -20,7 +20,7 @@ export interface Domain {
   deletedAt?: Date | null;
   domain?: string;
   domainVerificationText?: string;
-  isVerified?: boolean | null;
+  isVerified?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -101,7 +101,7 @@ export const DomainDescriptor: DatabaseModelDescriptor<
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     domain: { type: "Domain", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     domainVerificationText: { type: "Text", sqlType: "varchar", tsType: "string", unique: true, length: 100, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    isVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "after-create", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProjectDomain"], read: TABLE_READ, update: TABLE_UPDATE } },
+    isVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", readOnRelation: "every-reader-of-the-relation", serverOwned: "after-create", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProjectDomain"], read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
