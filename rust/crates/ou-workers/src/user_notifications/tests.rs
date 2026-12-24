@@ -2342,6 +2342,7 @@ async fn live_workspace_dms_slack_teams_mattermost_and_live_messages(
             json!({"type": "section", "text": {"type": "mrkdwn", "text": "Approve?"}}),
         ],
         teams_card: json!({"type": "AdaptiveCard", "version": "1.4", "body": []}),
+        mattermost: None,
         notification_text: "Approve playbook step".to_string(),
         live_message_key: Some("playbook-approval-1".to_string()),
         content_hash: Some("hash-1".to_string()),
