@@ -36,7 +36,7 @@ Een beleid roept niemand op tot iets het uitvoert. Elk incident, elke waarschuwi
 | --- | --- | --- |
 | Het record zelf | Het veld **Bereikbaarheidsbeleid** bij het aanmaken van een incident of waarschuwing, een incidentsjabloon, of het ingeklapte deel **Bereikbaarheid** in de criteria van een monitor | [Een incident melden](/docs/incidents/declaring-incidents) |
 | Bereikbaarheidsregels | **Incidenten → Regels → Bereikbaarheidsregels** en **Waarschuwingen → Regels → Bereikbaarheidsregels** voegen het beleid van elke passende regel toe | [Bereikbaarheidsregels voor incidenten](/docs/incidents/settings#bereikbaarheidsregels-voor-incidenten) |
-| Groeperingsregels | Een groeperingsregel voert het eigen beleid uit wanneer die een episode opent | [Waarschuwingsepisoden en groeperingsregels](/docs/alerts/episodes) |
+| Groeperingsregels | Een groeperingsregel voert het eigen beleid uit wanneer die een episode opent of heropent | [Waarschuwingsepisoden en groeperingsregels](/docs/alerts/episodes) |
 | Met de hand | **Bereikbaarheidsdienstbeleid uitvoeren**, in het menu **Acties** van een feed, of bij een bericht in Slack of Microsoft Teams | [De incidentfeed](/docs/incidents/notes-owners-and-feed#de-incidentfeed) |
 | Chat en workflows | `/oneuptime page` in Slack of Microsoft Teams, en de stap **Page an On-Call Policy** van een workflow | [Paging](/docs/workflows/components#paging) |
 
