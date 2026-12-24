@@ -20,15 +20,16 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use ou_db_pg::unused_code_connections::delete_unused_code_connections;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::connections::{
-    credential_hint, delete_unused_connections, mark_accepted, mark_refused, read_credentials,
-    write_credentials, CodeRepositoryConnection, CodeRepositoryConnectionCredentials,
-    CONNECTION_COLUMNS, CONNECTION_TABLE,
+    credential_hint, mark_accepted, mark_refused, read_credentials, write_credentials,
+    CodeRepositoryConnection, CodeRepositoryConnectionCredentials, CONNECTION_COLUMNS,
+    CONNECTION_TABLE,
 };
 use crate::hosts::address::{normalize_host_url, read_git_remote_url};
 use crate::hosts::forgejo::ForgejoApi;
@@ -606,7 +607,7 @@ impl CodeRepositoryConnector {
         match saved.ids.first() {
             Some(id) => Ok(json!({"repositoryId": id.to_string()})),
             None => {
-                delete_unused_connections(&self.db, project_id).await?;
+                delete_unused_code_connections(&self.db, project_id).await?;
                 bad_data("The repository could not be connected.")
             }
         }

@@ -1,14 +1,19 @@
 //! A project's connections to its Git servers, as Node's `CodeRepositoryConnectionService`
 //! keeps them.
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_code_host::connections::{
-    credential_hint, delete_unused_connections, is_connection_provider, mark_accepted,
-    mark_refused, read_credentials, write_credentials, CodeRepositoryConnection,
-    CodeRepositoryConnectionCredentials, CONNECTION_COLUMNS, CONNECTION_TABLE,
+    credential_hint, is_connection_provider, mark_accepted, mark_refused, read_credentials,
+    write_credentials, CodeRepositoryConnection, CodeRepositoryConnectionCredentials,
+    CONNECTION_COLUMNS, CONNECTION_TABLE,
 };
-use ou_db_pg::{InteractionProps, PgHookRegistry};
+use ou_db_pg::unused_code_connections::delete_unused_code_connections;
+use ou_db_pg::{
+    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete, PgHookRegistry,
+};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::support::{table, Db, Logged, RefusedWrites, TestResult, OTHER_PROJECT, PROJECT};
@@ -309,14 +314,24 @@ async fn only_the_connections_no_repository_uses_are_deleted() -> TestResult {
     });
 
     // A project with no connections deletes none.
-    assert_eq!(delete_unused_connections(&db.service, PROJECT).await?, 0);
+    assert_eq!(
+        delete_unused_code_connections(&db.service, PROJECT).await?,
+        0
+    );
 
     let used = db.add_connection(PROJECT, &stored).await?;
     let unused = db.add_connection(PROJECT, &stored).await?;
     let other = db.add_connection(OTHER_PROJECT, &stored).await?;
     db.add_repository(PROJECT, Some(used)).await?;
     db.add_repository(PROJECT, None).await?;
-    // A repository of another project does not keep a connection of this one.
+    // Neither a deleted repository nor one of another project keeps a connection of this one.
+    db.add_repository(PROJECT, Some(unused)).await?;
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "deletedAt" = NOW() WHERE "codeRepositoryConnectionId" = $1"#,
+    )
+    .bind(unused)
+    .execute(&db.pool)
+    .await?;
     db.add_repository(OTHER_PROJECT, Some(unused)).await?;
 
     // A delete the database refuses is logged, and the others go on.
@@ -336,7 +351,10 @@ async fn only_the_connections_no_repository_uses_are_deleted() -> TestResult {
         .await?;
 
     let (logged, _guard) = Logged::start();
-    assert_eq!(delete_unused_connections(&db.service, PROJECT).await?, 1);
+    assert_eq!(
+        delete_unused_code_connections(&db.service, PROJECT).await?,
+        1
+    );
     assert!(db.connection_row(used).await?.is_some());
     assert!(db.connection_row(unused).await?.is_none());
     assert!(db.connection_row(refused).await?.is_some());
@@ -355,6 +373,66 @@ async fn only_the_connections_no_repository_uses_are_deleted() -> TestResult {
 
     // The used one stays: nothing more to delete.
     db.add_repository(PROJECT, Some(refused)).await?;
-    assert_eq!(delete_unused_connections(&db.service, PROJECT).await?, 0);
+    assert_eq!(
+        delete_unused_code_connections(&db.service, PROJECT).await?,
+        0
+    );
+    Ok(())
+}
+
+/// Hooks of the connection table that connect a repository with a connection found unused, just
+/// before it is deleted.
+struct ConnectedMeanwhile;
+
+#[async_trait]
+impl ModelHooks for ConnectedMeanwhile {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let repository = json!({
+            "projectId": PROJECT.to_string(),
+            "name": "Meanwhile",
+            "repositoryHostedAt": "GitLab",
+            "organizationName": "acme",
+            "repositoryName": "meanwhile",
+            "codeRepositoryConnectionId": delete_by.query.get("_id"),
+        });
+        ctx.service
+            .create(
+                table("CodeRepository")?,
+                repository.as_object().cloned().unwrap_or_default(),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// The delete itself asks whether a repository uses the connection (#18844).
+#[tokio::test]
+async fn a_repository_connected_meanwhile_keeps_its_connection() -> TestResult {
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(CONNECTION_TABLE, Arc::new(ConnectedMeanwhile))?;
+    let Some(db) = Db::fresh(hooks).await? else {
+        return Ok(());
+    };
+    db.add_project(PROJECT, None).await?;
+    let connection = db.add_connection(PROJECT, &token()).await?;
+    let before = db.connection_row(connection).await?;
+
+    assert_eq!(
+        delete_unused_code_connections(&db.service, PROJECT).await?,
+        0
+    );
+    assert_eq!(db.connection_row(connection).await?, before);
+    let connected_with: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "codeRepositoryConnectionId" FROM "CodeRepository" WHERE "repositoryName" = 'meanwhile'"#,
+    )
+    .fetch_one(&db.pool)
+    .await?;
+    assert_eq!(connected_with, Some(connection));
     Ok(())
 }
