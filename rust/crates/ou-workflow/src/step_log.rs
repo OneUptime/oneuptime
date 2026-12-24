@@ -19,6 +19,12 @@ impl StepLog {
         self.written_at.push(Utc::now());
     }
 
+    /// Writes the lines of `other` with their times.
+    pub(crate) fn append(&mut self, mut other: Self) {
+        self.lines.append(&mut other.lines);
+        self.written_at.append(&mut other.written_at);
+    }
+
     /// The lines with their times.
     pub(crate) fn timed(&self) -> impl Iterator<Item = (DateTime<Utc>, &str)> {
         let lines = self.lines.iter().map(String::as_str);

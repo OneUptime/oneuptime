@@ -10,6 +10,7 @@ use ou_runtime::app_metrics::automation::{
     WORKFLOW_COMPONENT_COUNT, WORKFLOW_COMPONENT_DURATION, WORKFLOW_RUN_COUNT,
     WORKFLOW_RUN_DURATION,
 };
+use ou_runtime::shared_memory::SharedMemory;
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler as _};
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
@@ -20,6 +21,7 @@ use ou_workflow::engine::{
     WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use ou_workflow::principal::RunPrincipal;
+use ou_workflow::run_memory::RunMemory;
 use ou_workflow::StepLog;
 use ou_workflow::{
     default_dns_lookup, enqueue_workflow_run, ApprovalDecision, ApprovalStore, BaseModelStore,
@@ -462,6 +464,7 @@ async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
         integration_backend: Arc::new(RecordingIntegrationBackend::default()),
         child_invoker: Arc::new(NoChildren),
         logs: &mut logs,
+        memory: &RunMemory::default(),
     };
     let refused = ComponentRegistry::default()
         .execute("no-such-step", &JsObject::new(), &mut ctx)
@@ -1788,6 +1791,36 @@ async fn a_run_stops_at_the_step_whose_values_it_has_no_room_for() -> TestResult
         .and_then(|step| step.error_message.as_deref());
     assert!(said.is_some_and(|said| said.contains(too_much)), "{said:?}");
     assert!(log.logs.contains(too_much), "{}", log.logs);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_time_a_run_waits_for_memory_is_not_its_own() -> TestResult {
+    let (mut engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("a", "log", json!({ "value": "done" })),
+        ],
+        vec![edge("t", "success", "a")],
+    )]);
+    // All that is shared is one place, which another run has longer than this one may take.
+    let shared: &'static SharedMemory = Box::leak(Box::new(SharedMemory::of_megabytes(1, 0)));
+    engine.config.shared_memory = shared;
+    engine.config.workflow_timeout_ms = 3_000;
+    let mut other = shared.share();
+    other.hold(8 * 1024 * 1024, Duration::ZERO).await?;
+    let gives_back = async {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        drop(other);
+    };
+
+    let (log, ()) = tokio::join!(engine.execute(request("wf")), gives_back);
+
+    let log = log?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);
+    let waited = " seconds for memory that other runs held.";
+    assert!(log.logs.contains(waited), "{}", log.logs);
     Ok(())
 }
 

@@ -9,9 +9,7 @@
 use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
 
-use crate::components::{
-    ComponentRunOutcome, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS, MAX_MADE_MB,
-};
+use crate::components::{ComponentRunOutcome, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS};
 use crate::js;
 use crate::step_log::StepLog;
 
@@ -166,8 +164,12 @@ fn returned(results: Vec<JsValue>, joined: String) -> JsObject {
 }
 
 /// Runs the For Each step.
-pub(crate) fn run_for_each(args: &JsObject, logs: &mut StepLog) -> ComponentRunOutcome {
-    for_each(args, logs, &TextRoom::of_megabytes(MAX_MADE_MB))
+pub(crate) fn run_for_each(
+    args: &JsObject,
+    logs: &mut StepLog,
+    room: &TextRoom,
+) -> ComponentRunOutcome {
+    for_each(args, logs, room)
         .unwrap_or_else(|too_long| failed(format!("The results come to {too_long}.")))
 }
 
@@ -260,7 +262,8 @@ mod tests {
     fn run(args: Value) -> (String, Value, Vec<String>) {
         let mut logs = StepLog::default();
         let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
-        let outcome = run_for_each(&args.into(), &mut logs);
+        let room = TextRoom::of_megabytes(1);
+        let outcome = run_for_each(&args.into(), &mut logs, &room);
         (
             outcome.execute_port,
             outcome.return_values.into(),
