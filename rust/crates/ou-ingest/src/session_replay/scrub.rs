@@ -369,9 +369,21 @@ pub(super) fn mask_value_text(text: &str) -> String {
     }
 }
 
-/// Whether the masking mode hides every form field's value.
-fn masks_every_input(masking_mode: &str) -> bool {
-    matches!(masking_mode, "MaskAllInputs" | "MaskAllText")
+/// The types of an input field that nobody types into: what stands on a button, and what a box
+/// or a circle to tick stands for.
+const LABELLED_INPUT_TYPES: [&str; 5] = ["submit", "button", "reset", "checkbox", "radio"];
+
+/// What the value of an input field is.
+fn value_of_input(attributes: &Map<String, Value>) -> NodeValue {
+    let input_type = attributes.get("type").and_then(Value::as_str);
+    let is_labelled = LABELLED_INPUT_TYPES
+        .iter()
+        .any(|known| input_type.is_some_and(|said| said.eq_ignore_ascii_case(known)));
+    if is_labelled {
+        NodeValue::Label
+    } else {
+        NodeValue::Typed
+    }
 }
 
 /// Whether the attributes of a form field say that what is typed into it is a secret.
@@ -403,6 +415,14 @@ fn mask_value_attribute(attributes: &mut Map<String, Value>) {
     }
 }
 
+fn mask_text(value: Option<&mut Value>) {
+    if let Some(Value::String(text)) = value {
+        if !text.trim().is_empty() {
+            *text = mask_value_text(text);
+        }
+    }
+}
+
 pub(super) fn inspect_and_scrub_dom_node(
     node: &mut Value,
     masking_mode: &str,
@@ -415,13 +435,11 @@ pub(super) fn inspect_and_scrub_dom_node(
     let node_id = obj.get("id").and_then(Value::as_i64);
 
     if node_type == 3 && masking_mode == "MaskAllText" {
-        if let Some(Value::String(text)) = obj.get_mut("textContent") {
-            if !text.trim().is_empty() {
-                *text = mask_value_text(text);
-            }
-        }
+        mask_text(obj.get_mut("textContent"));
     }
 
+    // Whether the text below the node is its value.
+    let mut hides_text = false;
     if node_type == 2 {
         let tag = obj
             .get("tagName")
@@ -435,20 +453,30 @@ pub(super) fn inspect_and_scrub_dom_node(
             .unwrap_or(&mut none);
         match tag.as_str() {
             "input" | "textarea" | "select" => {
+                let value = if tag == "input" {
+                    value_of_input(attributes)
+                } else {
+                    NodeValue::Typed
+                };
                 let mut is_hidden = is_sensitive_field(attributes);
                 if let Some(id) = node_id {
-                    form_fields.remember(id, attributes, is_hidden);
-                    is_hidden = form_fields.is_hidden(node_id);
+                    form_fields.remember(id, attributes, value, is_hidden);
+                    is_hidden = form_fields.is_hidden(node_id, masking_mode);
                 }
-                if is_hidden || masks_every_input(masking_mode) {
+                if is_hidden || value.is_hidden_in(masking_mode) {
                     mask_value_attribute(attributes);
+                    hides_text = tag == "textarea";
                 }
+            }
+            // The one that is chosen is the value of its list.
+            "option" if NodeValue::Typed.is_hidden_in(masking_mode) => {
+                attributes.remove("selected");
             }
             // The value of these is a number that the page shows, and no text: it may change.
             "progress" | "meter" | "li" => {
                 let is_shown = tag != "li" || attributes.contains_key("value");
                 if let Some(id) = node_id.filter(|_| is_shown) {
-                    form_fields.remember(id, &Map::new(), false);
+                    form_fields.remember(id, &Map::new(), NodeValue::Number, false);
                 }
             }
             _ => {}
@@ -457,6 +485,9 @@ pub(super) fn inspect_and_scrub_dom_node(
 
     if let Some(children) = obj.get_mut("childNodes").and_then(Value::as_array_mut) {
         for child in children {
+            if hides_text {
+                mask_text(child.get_mut("textContent"));
+            }
             inspect_and_scrub_dom_node(child, masking_mode, form_fields);
         }
     }
@@ -499,18 +530,14 @@ pub(super) fn scrub_rrweb_events(
                     if masking_mode == "MaskAllText" {
                         if let Some(texts) = data.get_mut("texts").and_then(Value::as_array_mut) {
                             for t in texts {
-                                if let Some(Value::String(v)) = t.get_mut("value") {
-                                    if !v.trim().is_empty() {
-                                        *v = mask_value_text(v);
-                                    }
-                                }
+                                mask_text(t.get_mut("value"));
                             }
                         }
                     }
                     if let Some(attrs) = data.get_mut("attributes").and_then(Value::as_array_mut) {
                         for entry in attrs {
                             let id = entry.get("id").and_then(Value::as_i64);
-                            if form_fields.is_hidden(id) || masks_every_input(masking_mode) {
+                            if form_fields.is_hidden(id, masking_mode) {
                                 if let Some(changed) =
                                     entry.get_mut("attributes").and_then(Value::as_object_mut)
                                 {
@@ -522,7 +549,7 @@ pub(super) fn scrub_rrweb_events(
                 } else if source == 5 {
                     let id = data.get("id").and_then(Value::as_i64);
                     if let Some(Value::String(text)) = data.get_mut("text") {
-                        if form_fields.is_hidden(id) || masks_every_input(masking_mode) {
+                        if form_fields.is_hidden(id, masking_mode) {
                             *text = mask_value_text(text);
                         } else {
                             *text = scrub_inline_sensitive_text(text);
@@ -685,8 +712,8 @@ mod tests {
             }),
         ];
         scrub_rrweb_events(&mut events, "MaskAllText", &mut fields);
-        assert!(fields.is_hidden(Some(10)));
-        assert!(fields.is_hidden(Some(11)));
+        assert!(fields.is_hidden(Some(10), "MaskSensitiveInputsOnly"));
+        assert!(fields.is_hidden(Some(11), "MaskSensitiveInputsOnly"));
         assert_eq!(
             events[1]["data"]["node"]["childNodes"][0]["textContent"],
             "***********"
@@ -721,7 +748,7 @@ mod tests {
             ] } }),
             json!({ "type": 3, "data": { "source": 5, "id": 999, "text": "123-45-6789" } }),
         ];
-        scrub_rrweb_events(&mut default_events, "MaskSensitiveInputs", &mut fields);
+        scrub_rrweb_events(&mut default_events, "MaskSensitiveInputsOnly", &mut fields);
         assert_eq!(default_events[1]["data"]["text"], "***-**-****");
     }
 
@@ -774,6 +801,97 @@ mod tests {
             let changed = &events[1]["data"]["attributes"][0]["attributes"];
             assert_eq!(changed["value"], kept, "{id}");
             assert_eq!(changed["title"], "12", "{id}");
+        }
+    }
+
+    /// What each masking mode leaves of a page's values: as the page has them at first, as it
+    /// changes them, and as somebody types them.
+    #[test]
+    fn a_masking_mode_hides_the_values_that_it_says_wherever_they_are() {
+        // Kept with "Mask sensitive inputs only", with "Mask inputs only", with "Mask all text".
+        const TYPED: [bool; 3] = [true, false, false];
+        const LABEL: [bool; 3] = [true, true, false];
+        const NUMBER: [bool; 3] = [true, true, true];
+        const SECRET: [bool; 3] = [false, false, false];
+        const MODES: [&str; 3] = ["MaskSensitiveInputsOnly", "MaskInputsOnly", "MaskAllText"];
+        assert_eq!(
+            MODES.map(|mode| parse_masking_mode(Some(&json!(mode)))),
+            MODES
+        );
+        for (tag, input_type, kept) in [
+            ("input", None, TYPED),
+            ("INPUT", Some("text"), TYPED),
+            ("input", Some("number"), TYPED),
+            ("input", Some("hidden"), TYPED),
+            ("textarea", None, TYPED),
+            ("select", None, TYPED),
+            ("input", Some("submit"), LABEL),
+            ("input", Some("Button"), LABEL),
+            ("input", Some("reset"), LABEL),
+            ("input", Some("checkbox"), LABEL),
+            ("input", Some("radio"), LABEL),
+            ("progress", None, NUMBER),
+            ("meter", None, NUMBER),
+            ("li", None, NUMBER),
+            ("input", Some("password"), SECRET),
+        ] {
+            for (mode, is_kept) in MODES.into_iter().zip(kept) {
+                let mut attributes = json!({ "value": "Springfield" });
+                if let Some(input_type) = input_type {
+                    attributes["type"] = json!(input_type);
+                }
+                let mut events = [
+                    json!({ "type": 2, "data": { "node": { "type": 0, "id": 1, "childNodes": [
+                        { "type": 2, "id": 2, "tagName": tag, "attributes": attributes }
+                    ] } } }),
+                    json!({ "type": 3, "data": { "source": 0, "attributes": [
+                        { "id": 2, "attributes": { "value": "Springfield" } }
+                    ] } }),
+                    json!({ "type": 3, "data": { "source": 5, "id": 2, "text": "Springfield" } }),
+                ];
+                scrub_rrweb_events(&mut events, mode, &mut ReplayFormFields::default());
+                let expected = if is_kept {
+                    "Springfield"
+                } else {
+                    "***********"
+                };
+                let node = &events[0]["data"]["node"]["childNodes"][0];
+                let changed = &events[1]["data"]["attributes"][0]["attributes"];
+                let stored = [
+                    &node["attributes"]["value"],
+                    &changed["value"],
+                    &events[2]["data"]["text"],
+                ];
+                assert_eq!(stored, [expected; 3], "{tag} {input_type:?}: {mode}");
+            }
+        }
+    }
+
+    /// The value of a text area is the text below it until somebody types, and that of a list the
+    /// option that is chosen.
+    #[test]
+    fn a_value_that_stands_below_its_field_is_hidden_with_it() {
+        for (mode, text, is_chosen) in [
+            ("MaskSensitiveInputsOnly", "Dear Alice", true),
+            ("MaskInputsOnly", "**********", false),
+            ("MaskAllText", "**********", false),
+        ] {
+            let page = json!({ "type": 0, "childNodes": [
+                { "type": 2, "id": 2, "tagName": "textarea", "childNodes": [
+                    { "type": 3, "id": 3, "textContent": "Dear Alice" }
+                ] },
+                { "type": 2, "id": 4, "tagName": "select", "childNodes": [
+                    { "type": 2, "id": 5, "tagName": "option",
+                      "attributes": { "value": "1", "selected": true } }
+                ] }
+            ] });
+            let mut events = [json!({ "type": 2, "data": { "node": page } })];
+            scrub_rrweb_events(&mut events, mode, &mut ReplayFormFields::default());
+            let fields = &events[0]["data"]["node"]["childNodes"];
+            assert_eq!(fields[0]["childNodes"][0]["textContent"], text, "{mode}");
+            let option = &fields[1]["childNodes"][0]["attributes"];
+            assert_eq!(option["selected"] == true, is_chosen, "{mode}");
+            assert_eq!(option["value"], "1", "{mode}");
         }
     }
 }
