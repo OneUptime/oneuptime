@@ -50016,7 +50016,7 @@
   "The check was not added.": "チェックは追加されませんでした。",
   "The check was not written.": "チェックは作成されませんでした。",
   "The checkout stack's production account": "チェックアウト スタックの本番アカウント",
-  "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.": "チェックが 1 日以上遅れたため、{{from}} から {{to}} までに届いたログをスキップしました。",
+  "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.": "OneUptime の遅れが大きくなりすぎたため、{{from}} から {{to}} までに届いたものの一部をチェックで読み取れませんでした。",
   "The checks found nothing wrong with this workflow.": "チェックでは、このワークフローに問題は見つかりませんでした。",
   "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.": "応答内容に対するチェックは取り込まれません。OneUptime で条件として追加してください。",
   "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.": "サーキットブレーカーが {{time}} にこのパイプラインを停止しました。読み取るテーブルがチェックに失敗したか遅延しています。",

@@ -36,7 +36,7 @@ use crate::refused_telemetry::{
 };
 use crate::security_arrivals::{
     iso, push_after_arrival_place, push_arrival_order, read_ch_date, read_iso, read_page_end,
-    ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
+    read_storing, ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
 };
 use crate::security_case_ingest::{SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT};
 use crate::security_data_arrivals::{Pipeline, LOGS};
@@ -861,7 +861,10 @@ async fn scan_source(
     now: DateTime<Utc>,
     found: &mut FoundThreats<'_>,
 ) -> Result<SourceScanCounts, String> {
-    let until = now - Duration::seconds(LOG_SCAN_SETTLE_IN_SECONDS);
+    let settle = Duration::seconds(LOG_SCAN_SETTLE_IN_SECONDS);
+    let storing = read_storing(&deps.pool).await?;
+    let clock = storing.clock(now, settle);
+    let until = clock - settle;
     let mut cursor = source
         .cursor
         .as_deref()
@@ -869,7 +872,7 @@ async fn scan_source(
         .map_or(until, |c| c.with_timezone(&Utc));
     let previous = &source.last_scan_result;
     let mut resume = PartialWindow::read(previous, cursor, LOG_SCAN_ORDER_COLUMNS.len());
-    let skipped = Skipped::at(cursor, now);
+    let skipped = Skipped::at(cursor, clock);
     if let Some(skipped) = skipped {
         cursor = skipped.to;
         resume = PartialWindow::default();
@@ -956,6 +959,8 @@ async fn scan_source(
                         .await?,
                     );
                 }
+                // They arrive now: rules read by that, and a scan may take minutes.
+                let now = Utc::now();
                 let Some(service) = service.as_ref() else {
                     break 'windows;
                 };
@@ -1008,6 +1013,7 @@ async fn scan_source(
     ] {
         result.insert(key.to_string(), value);
     }
+    let skipped = Skipped::and(skipped, storing.passed(scanned_to));
     Skipped::write(skipped, previous, now, &mut result);
     partial.write(&mut result);
     let refused = observe_refused_telemetry(

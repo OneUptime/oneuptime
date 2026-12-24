@@ -3,10 +3,18 @@
 //! before read - never from an offset into the window, which skips rows when others are stored
 //! meanwhile - and a scan that stops part way through a window keeps its place there, for the
 //! next to go on from.
+//!
+//! A row is stored under the time it arrived, however long it waited for that. So all that read
+//! by arrivals go no further than what is stored ([`read_storing`]), and say it when they had to
+//! go on without something ([`Skipped`], [`stored_too_late`]).
 
+use crate::detection_rule_evaluator::formatted_date;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ou_db_ch::{format_clickhouse_datetime, ChParamType, Statement};
+use ou_workers::stored_telemetry::{Arrived, Storing};
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
 
 /// Where a paged read goes on from: the arrival second of the last row read, and its values of
 /// the columns the read is ordered by after it (`ArrivalPlace`).
@@ -168,18 +176,94 @@ impl PartialWindow {
     }
 }
 
+/// How far what arrived is stored.
+///
+/// # Errors
+///
+/// When PostgreSQL does not say.
+pub(crate) async fn read_storing(pool: &PgPool) -> Result<Storing, String> {
+    Storing::read(pool)
+        .await
+        .map_err(|error| format!("How far what arrived is stored could not be read: {error}"))
+}
+
+/// Of a rule or a feed, what `$1` says since `$4`, with what it passed now.
+const PASSED_SQL: &str = r#"
+    WITH "gone" AS (
+        DELETE FROM "ou_unjudged_arrivals" WHERE "reader" <> $1 AND "arrived_until" < $4
+    )
+    INSERT INTO "ou_unjudged_arrivals" AS "said" ("reader", "arrived_from", "arrived_until")
+    VALUES ($1, $2, $3)
+    ON CONFLICT ("reader") DO UPDATE SET
+        "arrived_from" = CASE
+            WHEN "said"."arrived_until" < $4 THEN excluded."arrived_from"
+            ELSE LEAST("said"."arrived_from", excluded."arrived_from")
+        END,
+        "arrived_until" = GREATEST("said"."arrived_until", excluded."arrived_until")
+    RETURNING "arrived_from", "arrived_until""#;
+
+const STILL_SAID_SQL: &str = r#"
+    SELECT "arrived_from", "arrived_until" FROM "ou_unjudged_arrivals"
+    WHERE "reader" = $1 AND "arrived_until" >= $2"#;
+
+/// When something arrived that the detection rule or feed `reader` never looked at: what its run
+/// at `now` `passed`, with what those of the last day did.
+///
+/// # Errors
+///
+/// When PostgreSQL does not answer.
+pub(crate) async fn stored_too_late(
+    pool: &PgPool,
+    reader: Uuid,
+    passed: Option<Arrived>,
+    now: DateTime<Utc>,
+) -> Result<Option<Arrived>, String> {
+    let since = now - SKIPPED_IS_SAID_FOR;
+    let said = match passed {
+        Some((from, until)) => {
+            sqlx::query_as(PASSED_SQL)
+                .bind(reader)
+                .bind(from)
+                .bind(until)
+                .bind(since)
+                .fetch_optional(pool)
+                .await
+        }
+        None => {
+            sqlx::query_as(STILL_SAID_SQL)
+                .bind(reader)
+                .bind(since)
+                .fetch_optional(pool)
+                .await
+        }
+    };
+    said.map_err(|error| format!("What was stored too late could not be read or kept: {error}"))
+}
+
+/// How a rule's or a feed's page says it, which knows a run's notice by how it begins: `did_not`
+/// is "This run did not judge", "This check did not compare".
+pub(crate) fn stored_too_late_notice(did_not: &str, (from, until): Arrived) -> String {
+    format!(
+        "{did_not} every event that arrived between {} and {}: some were stored too late. OneUptime waits for a server that is behind with storing for up to an hour while another one stores, and for up to a day while none does.",
+        formatted_date(from),
+        formatted_date(until)
+    )
+}
+
 /// How far behind a scan falls before it skips what it did not get to.
 pub const MAX_SCAN_BACKLOG: TimeDelta = TimeDelta::hours(24);
-/// How long a source says that its scan skipped something. The next scan comes within minutes
-/// and skips nothing, so what only the last one says is gone before anybody opens the page.
+/// How long a source, a rule or a feed says that something was skipped. The next scan comes
+/// within minutes and skips nothing, so what only the last one says is gone before anybody opens
+/// the page.
 const SKIPPED_IS_SAID_FOR: TimeDelta = TimeDelta::hours(24);
 
-/// What a scan that fell too far behind did not read: all that arrived in this time.
+/// When something arrived that the scans did not read: they fell too far behind, or it was stored
+/// too late for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Skipped {
-    /// Up to where the scans had read.
+    /// The first of it.
     pub from: DateTime<Utc>,
-    /// Where the scan went on.
+    /// The last.
     pub to: DateTime<Utc>,
 }
 
@@ -188,6 +272,19 @@ impl Skipped {
     pub fn at(cursor: DateTime<Utc>, now: DateTime<Utc>) -> Option<Self> {
         let to = now - MAX_SCAN_BACKLOG;
         (cursor < to).then_some(Self { from: cursor, to })
+    }
+
+    /// This, and what the scan `passed` as it was not stored yet.
+    pub(crate) fn and(this: Option<Self>, passed: Option<Arrived>) -> Option<Self> {
+        let passed = passed.map(|(from, to)| Self { from, to });
+        [this, passed].into_iter().flatten().reduce(Self::joined)
+    }
+
+    fn joined(self, other: Self) -> Self {
+        Self {
+            from: self.from.min(other.from),
+            to: self.to.max(other.to),
+        }
     }
 
     /// Writes into a scan's result what this scan skipped, and what the ones before it did in
@@ -199,30 +296,31 @@ impl Skipped {
         result: &mut Map<String, Value>,
     ) {
         let said = Self::said(previous, now);
-        let skipped = match (this_time, said) {
-            (Some(this_time), Some(said)) => Some(Self {
-                from: said.from.min(this_time.from),
-                to: this_time.to,
-            }),
-            (this_time, said) => this_time.or(said),
-        };
+        let noted_at = this_time
+            .map(|_| now)
+            .or(said.map(|(_, noted_at)| noted_at));
+        let said = said.map(|(said, _)| said);
+        let skipped = [said, this_time].into_iter().flatten().reduce(Self::joined);
         result.insert("skippedBacklog".into(), json!(skipped.is_some()));
         for (key, at) in [
             ("skippedFrom", skipped.map(|skipped| skipped.from)),
             ("skippedTo", skipped.map(|skipped| skipped.to)),
+            ("skippedNotedAt", noted_at),
         ] {
             result.insert(key.into(), json!(at.map(iso).unwrap_or_default()));
         }
     }
 
-    /// What `previous` says was skipped, while that is less than a day ago.
-    fn said(previous: &Map<String, Value>, now: DateTime<Utc>) -> Option<Self> {
+    /// What `previous` says was skipped, and when it was noted, while that is less than a day ago.
+    fn said(previous: &Map<String, Value>, now: DateTime<Utc>) -> Option<(Self, DateTime<Utc>)> {
         if previous.get("skippedBacklog") != Some(&Value::Bool(true)) {
             return None;
         }
         let from = read_iso(previous.get("skippedFrom"))?;
         let to = read_iso(previous.get("skippedTo"))?;
-        (now - (to + MAX_SCAN_BACKLOG) < SKIPPED_IS_SAID_FOR).then_some(Self { from, to })
+        let noted_at = read_iso(previous.get("skippedNotedAt"));
+        let noted_at = noted_at.unwrap_or(to + MAX_SCAN_BACKLOG);
+        (now - noted_at < SKIPPED_IS_SAID_FOR).then_some((Self { from, to }, noted_at))
     }
 }
 
@@ -248,6 +346,50 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// What a source's card says was skipped.
+    fn says(result: &Map<String, Value>) -> [Value; 3] {
+        ["skippedBacklog", "skippedFrom", "skippedTo"]
+            .map(|key| result.get(key).cloned().unwrap_or_default())
+    }
+
+    /// #18855: also of what was stored after the scans had gone on.
+    #[test]
+    fn a_source_says_for_a_day_what_was_stored_too_late_for_its_scans() {
+        let scan = |previous: &Map<String, Value>, passed_until: Option<&str>, now: &str| {
+            let passed = passed_until.map(|until| (at("2026-01-01T12:00:00Z"), at(until)));
+            let mut result = Map::new();
+            let skipped = Skipped::and(None, passed);
+            Skipped::write(skipped, previous, at(now), &mut result);
+            result
+        };
+        let skipped_until =
+            |until: &str| [json!(true), json!("2026-01-01T12:00:00.000Z"), json!(until)];
+        let first = scan(
+            &Map::new(),
+            Some("2026-01-01T13:00:00Z"),
+            "2026-01-01T13:00:15Z",
+        );
+        assert_eq!(says(&first), skipped_until("2026-01-01T13:00:00.000Z"));
+        // It still waits as the next one comes.
+        let next = scan(&first, Some("2026-01-01T13:01:00Z"), "2026-01-01T13:01:15Z");
+        assert_eq!(says(&next), skipped_until("2026-01-01T13:01:00.000Z"));
+        let last = scan(&next, None, "2026-01-02T13:01:14Z");
+        assert_eq!(says(&last), says(&next));
+        let after = scan(&last, None, "2026-01-02T13:01:15Z");
+        assert_eq!(says(&after), [json!(false), json!(""), json!("")]);
+        // A scan that is more than a day behind as well says both.
+        let behind = Skipped {
+            from: at("2026-01-01T09:00:00Z"),
+            to: at("2026-01-01T12:30:00Z"),
+        };
+        let passed = (at("2026-01-01T12:00:00Z"), at("2026-01-01T13:00:00Z"));
+        let both = Skipped::and(Some(behind), Some(passed));
+        assert_eq!(
+            both.map(|both| (both.from, both.to)),
+            Some((behind.from, passed.1))
+        );
+    }
+
     #[test]
     fn a_source_says_for_a_day_what_its_scans_skipped() {
         let scan = |previous: &Map<String, Value>, cursor: &str, now: &str| {
@@ -255,10 +397,6 @@ mod tests {
             let mut result = Map::new();
             Skipped::write(Skipped::at(cursor, now), previous, now, &mut result);
             result
-        };
-        let says = |result: &Map<String, Value>| {
-            ["skippedBacklog", "skippedFrom", "skippedTo"]
-                .map(|key| result.get(key).cloned().unwrap_or_default())
         };
         let nothing = [json!(false), json!(""), json!("")];
         // The scans were at noon of the first; the next came on the evening of the second.

@@ -50016,7 +50016,7 @@
   "The check was not added.": "The check was not added.",
   "The check was not written.": "The check was not written.",
   "The checkout stack's production account": "The checkout stack's production account",
-  "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.": "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.",
+  "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.": "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.",
   "The checks found nothing wrong with this workflow.": "The checks found nothing wrong with this workflow.",
   "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.": "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.",
   "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.": "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.",

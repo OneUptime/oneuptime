@@ -30,7 +30,7 @@ use crate::refused_telemetry::{
     REFUSED_TELEMETRY_RESULT_KEY,
 };
 use crate::security_arrivals::{
-    iso, read_page_end, ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
+    iso, read_page_end, read_storing, ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
 };
 use crate::security_data_arrivals::{Pipeline, AUDIT_LOG, NETWORK_FLOWS, RUM_SESSIONS, SPANS};
 use crate::security_event_dedupe::{
@@ -663,9 +663,10 @@ impl Store<'_> {
             &mut events,
         )
         .await;
+        let arrived_at = Utc::now();
         let rows: Vec<Value> = events
             .iter()
-            .map(|event| build_security_event_row(event, self.project_id, service, now))
+            .map(|event| build_security_event_row(event, self.project_id, service, arrived_at))
             .collect();
         // The rules that run in real time judge them once they can be read.
         real_time::screen(&self.deps.pool, self.project_id, &rows).await?;
@@ -704,7 +705,9 @@ async fn scan_source(
 ) -> Result<SourceScan, String> {
     let kind = source.kind;
     let plan = plan_of(kind);
-    let until = now - plan.settle;
+    let storing = read_storing(&deps.pool).await?;
+    let clock = storing.clock(now, plan.settle);
+    let until = clock - plan.settle;
     let mut cursor = source
         .cursor
         .as_deref()
@@ -716,7 +719,7 @@ async fn scan_source(
         _ => AUDIT_SCAN_ORDER_COLUMNS.len(),
     };
     let mut resume = PartialWindow::read(previous, cursor, order_columns);
-    let skipped = Skipped::at(cursor, now);
+    let skipped = Skipped::at(cursor, clock);
     if let Some(Skipped { from, to }) = skipped {
         cursor = to;
         resume = PartialWindow::default();
@@ -833,6 +836,7 @@ async fn scan_source(
     ] {
         result.insert(key.to_string(), value);
     }
+    let skipped = Skipped::and(skipped, storing.passed(cursor));
     Skipped::write(skipped, previous, now, &mut result);
     partial.write(&mut result);
     if kind == SecurityTelemetrySourceKind::Traces {

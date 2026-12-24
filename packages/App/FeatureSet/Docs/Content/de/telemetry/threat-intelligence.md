@@ -193,12 +193,13 @@ Die Markierung kennt nur die Indikatoren, die beim Eintreffen eines Ereignisses 
 
 ### Jede Minute abgeglichen
 
-Jede Minute werden die aktiven Indikatoren jedes aktivierten Feeds mit den Ereignissen abgeglichen, deren Ereigniszeit seit der vorigen Prüfung des Feeds liegt. Das erwischt Intel, die ankam, nachdem ein Ereignis markiert wurde.
+Jede Minute werden die aktiven Indikatoren jedes aktivierten Feeds mit den Ereignissen abgeglichen, die seit der vorigen Prüfung des Feeds eingetroffen sind, bis vor einer halben Minute, auch wenn sie bis zu einem Tag früher geschehen sind. Das erwischt Intel, die ankam, nachdem ein Ereignis markiert wurde.
 
-- Die erste Prüfung deckt die letzten 15 Minuten ab. Nach einem Ausfall holt die nächste Prüfung höchstens die letzten 24 Stunden nach.
-- Jedes Fenster wird einmal geprüft. Intel, die ankommt, nachdem ihr Fenster geprüft wurde, gilt nur für spätere Ereignisse.
+- Die erste Prüfung deckt die letzten 15 Minuten ab. Nach einem Ausfall holen die Prüfungen höchstens die letzten 24 Stunden nach.
+- Jedes Ereignis wird einmal geprüft. Intel, die danach ankommt, gilt nur für spätere Ereignisse.
 - Eine Prüfung, die fehlschlägt, weil ihre Ereignisse nicht gelesen oder ein Fall, eine Warnung oder ein Vorfall nicht geschrieben werden können, wird jede Minute wiederholt und öffnet nichts doppelt. Was dreimal abgelehnt wird oder nach einer Stunde noch fehlschlägt, wird aufgegeben, und **Letzter Treffer-Fehler** des Feeds sagt einen Tag lang, was fehlt.
-- Ein Ereignis, das spät ankommt, mit einer Zeit vor der vorigen Prüfung, wird beim Eintreffen noch markiert, aber nicht abgeglichen.
+- Ein Ereignis, das mehr als einen Tag nach seinem Geschehen ankommt, wird beim Eintreffen markiert, aber nicht abgeglichen.
+- Solange eingetroffene Ereignisse noch nicht gespeichert sind, warten die Prüfungen mit ihnen, wie es die Läufe der Erkennungsregeln tun: siehe [Sicherheitsereignisse](/docs/telemetry/security-events).
 - Jede Prüfung erfasst jeden passenden Indikatorwert als Detection Finding, bis zu 10.000 pro Feed. Warnungen, Vorfälle und Fälle öffnen sich für die 100 Werte, die in den meisten Ereignissen gesehen wurden; die übrigen teilen sich einen Fall zum Feed, und **Letzter Treffer-Fehler** des Feeds nennt, wie viele passten.
 
 ### Was ein Treffer bewirkt

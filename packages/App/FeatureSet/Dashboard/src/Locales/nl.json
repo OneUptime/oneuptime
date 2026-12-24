@@ -50016,7 +50016,7 @@
   "The check was not added.": "De controle is niet toegevoegd.",
   "The check was not written.": "De controle is niet geschreven.",
   "The checkout stack's production account": "Het productieaccount van de checkout-stack",
-  "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.": "De controles liepen meer dan een dag achter en hebben de logboeken overgeslagen die tussen {{from}} en {{to}} binnenkwamen.",
+  "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.": "De controles hebben niet alles gelezen wat tussen {{from}} en {{to}} binnenkwam: OneUptime liep te ver achter.",
   "The checks found nothing wrong with this workflow.": "The checks found nothing wrong with this workflow.",
   "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.": "De controles die hij uitvoert op de inhoud van het antwoord worden niet overgenomen. Voeg ze in OneUptime toe als criteria.",
   "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.": "De circuit breaker heeft deze pipeline {{time}} gestopt: een tabel die hij leest is voor een controle gezakt of is te laat.",

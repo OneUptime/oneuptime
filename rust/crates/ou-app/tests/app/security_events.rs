@@ -291,6 +291,13 @@ async fn the_guides_request_is_found_on_its_stack() -> TestResult {
         app.datastores.app_cache(),
     )
     .with_clickhouse(clickhouse);
+    // Rules go no further than the servers say is stored. The one that took these events in ends,
+    // and its word with it, so that the rule can be run as of two minutes from now.
+    let limit = std::time::Duration::from_secs(2);
+    server.routes.drain_background_tasks(limit).await;
+    sqlx::query(r#"DELETE FROM "ou_stored_telemetry""#)
+        .execute(&pool)
+        .await?;
     // The first run of a rule judges the minute that arrived up to two minutes before it.
     let run = evaluate_due_detection_rules(&deps, sent + Duration::seconds(170), LIMIT).await?;
     assert_eq!(

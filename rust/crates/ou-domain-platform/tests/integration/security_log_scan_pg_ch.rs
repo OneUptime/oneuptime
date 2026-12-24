@@ -93,7 +93,12 @@ fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
 }
 
 /// A log line, stored as ingest stores it: written at `time`, arrived at `arrived`.
-fn log_row(project_id: Uuid, body: &str, time: DateTime<Utc>, arrived: DateTime<Utc>) -> Value {
+pub(crate) fn log_row(
+    project_id: Uuid,
+    body: &str,
+    time: DateTime<Utc>,
+    arrived: DateTime<Utc>,
+) -> Value {
     json!({
         "projectId": project_id.to_string(),
         "primaryEntityId": project_id.to_string(),
@@ -124,7 +129,7 @@ async fn store(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestResult
     Ok(())
 }
 
-async fn events_of(ch: &ClickHouseClient, project_id: Uuid) -> TestResult<Vec<Value>> {
+pub(crate) async fn events_of(ch: &ClickHouseClient, project_id: Uuid) -> TestResult<Vec<Value>> {
     let mut stmt = Statement::from_sql(
         "SELECT eventUid, className, severityName, statusName, principalIp, principalUser, targetUser, productName, requestOutcome, traceId, message, attributes, primaryEntityId FROM ",
     );
@@ -136,7 +141,11 @@ async fn events_of(ch: &ClickHouseClient, project_id: Uuid) -> TestResult<Vec<Va
         .await?)
 }
 
-async fn add_source(pool: &PgPool, project_id: Uuid, cursor: DateTime<Utc>) -> TestResult<Uuid> {
+pub(crate) async fn add_source(
+    pool: &PgPool,
+    project_id: Uuid,
+    cursor: DateTime<Utc>,
+) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "SecurityLogSource" ("_id", "version", "projectId", "isEnabled", "cursor",

@@ -50016,7 +50016,7 @@
   "The check was not added.": "Die Prüfung wurde nicht hinzugefügt.",
   "The check was not written.": "Die Prüfung wurde nicht geschrieben.",
   "The checkout stack's production account": "Das Produktionskonto des Checkout-Stacks",
-  "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.": "Die Prüfungen lagen mehr als einen Tag zurück und haben die Protokolle übersprungen, die zwischen {{from}} und {{to}} eingegangen sind.",
+  "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.": "Die Prüfungen haben nicht alles gelesen, was zwischen {{from}} und {{to}} eingegangen ist: OneUptime war zu weit im Rückstand.",
   "The checks found nothing wrong with this workflow.": "Die Prüfungen haben bei diesem Arbeitsablauf keine Probleme gefunden.",
   "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.": "Die Prüfungen des Antwortinhalts werden nicht übernommen. Fügen Sie sie in OneUptime als Kriterien hinzu.",
   "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.": "Der Schutzschalter hat diese Pipeline {{time}} gestoppt: Eine Tabelle, die sie liest, hat eine Prüfung nicht bestanden oder ist verspätet.",
