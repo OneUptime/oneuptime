@@ -355,11 +355,10 @@ pub(super) async fn handle_email_events(
         );
     }
 
+    // Its address was checked with its signature: only one of Amazon's comes this far.
     if let Some(sub_url) = sns_subscribe_url.as_deref() {
-        if alt_callbacks::is_valid_aws_sns_subscribe_url(sub_url)
-            && !alt_callbacks::confirm_aws_sns_subscription(sub_url).await
-        {
-            tracing::warn!("Failed confirming Amazon SNS subscription");
+        if let Err(answer) = alt_callbacks::confirm_aws_sns_subscription(&state, sub_url).await {
+            return answer;
         }
     }
 
