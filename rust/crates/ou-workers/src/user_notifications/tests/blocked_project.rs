@@ -1,5 +1,6 @@
 //! A project that an admin of the server blocked sends people nothing on any channel, and says so
-//! where a page was due (#17186).
+//! where a page was due (#17186). While push is turned off for the whole server, no project pushes
+//! anything (#17958).
 
 use super::{
     local_ssrf_policy, mock_telephony_and_chat_router, seed_timeline, AllEnterpriseFeatures,
@@ -43,6 +44,11 @@ const KINDS: [&str; 6] = [
 fn blocked(kind: &str) -> String {
     format!("{kind} not sent: This project has been blocked. Please contact your administrator.")
 }
+
+const PUSH_IS_OFF: &str = "Push notification not sent: Push notifications are turned off on this server. Your administrator can turn them on in the Admin Dashboard, under Settings > Push Notifications.";
+
+/// The event that tells the owners of an incident.
+const OWNED: &str = "Send notification when an incident I own is created";
 
 /// The push service, the chat tools and the endpoints of the people, and the requests they got.
 struct Outside {
@@ -202,6 +208,48 @@ async fn page(
     })
 }
 
+/// Turns push off or on for the whole server.
+async fn turn_push_off(pool: &PgPool, is_off: bool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "disablePushNotifications")
+           VALUES ($1, 1, $2)
+           ON CONFLICT ("_id") DO UPDATE SET "disablePushNotifications" = $2"#,
+    )
+    .bind(Uuid::nil())
+    .bind(is_off)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// What the on-call log says of `page`: its status, and why.
+async fn line_of(pool: &PgPool, page: &NotificationAbout) -> Result<(String, String), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+    )
+    .bind(page.user_on_call_log_timeline_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Makes the person of `about` a member of the project, told of their incidents on `channel`.
+async fn member(pool: &PgPool, about: &NotificationAbout, channel: &str) -> TestResult {
+    let project = about.project_id.ok_or("a project")?.to_string();
+    let user = about.user_id;
+    let team = seed_row(pool, &project, "Team", json!({ "name": "Members" })).await?;
+    seed_row(
+        pool,
+        &project,
+        "TeamMember",
+        json!({ "teamId": team, "userId": user, "hasAcceptedInvitation": true }),
+    )
+    .await?;
+    let mut setting = json!({ "userId": user, "eventType": OWNED });
+    setting[channel] = json!(true);
+    seed_row(pool, &project, "UserNotificationSetting", setting).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_blocked_project_sends_people_nothing_and_its_pages_say_so() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -221,15 +269,97 @@ async fn a_blocked_project_sends_people_nothing_and_its_pages_say_so() -> TestRe
         assert!(!refused.sent, "{kind}");
         assert_eq!(refused.status_message, blocked(kind));
         assert_eq!(requests, 0, "{kind} left the server");
-        let line: (String, String) = sqlx::query_as(
-            r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
-        )
-        .bind(page.user_on_call_log_timeline_id)
-        .fetch_one(&pool)
-        .await?;
+        let line = line_of(&pool, &page).await?;
         assert_eq!(line, ("Error".to_string(), blocked(kind)));
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn no_page_is_pushed_while_push_is_turned_off_for_the_whole_server() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let outside = Outside::start().await?;
+    let dispatcher = outside.dispatcher(pool.clone());
+    let about = project(&pool, &outside, false).await?;
+
+    turn_push_off(&pool, true).await?;
+    let held = page(&pool, &about).await?;
+    let (refused, requests) = outside.send(&dispatcher, "Push notification", &held).await;
+    assert!(!refused.sent);
+    assert_eq!(refused.status_message, PUSH_IS_OFF);
+    assert_eq!(requests, 0);
+    let line = line_of(&pool, &held).await?;
+    assert_eq!(line, ("Error".to_string(), PUSH_IS_OFF.to_string()));
+    // The other ways to a person stay open.
+    let (sent, _) = outside.send(&dispatcher, "Webhook", &about).await;
+    assert!(sent.sent, "{}", sent.status_message);
+
+    turn_push_off(&pool, false).await?;
+    let page = page(&pool, &about).await?;
+    let (sent, requests) = outside.send(&dispatcher, "Push notification", &page).await;
+    assert!(sent.sent, "{}", sent.status_message);
+    assert_eq!(requests, 1);
+    assert_eq!(line_of(&pool, &page).await?.0, "Sent");
+    Ok(())
+}
+
+#[tokio::test]
+async fn owners_are_not_told_by_push_while_push_is_turned_off() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let outside = Outside::start().await?;
+    let service = UserNotificationService::new(outside.dispatcher(pool.clone()));
+    let about = project(&pool, &outside, false).await?;
+    member(&pool, &about, "alertByPush").await?;
+    let phone = json!({
+        "userId": about.user_id, "deviceToken": "ExponentPushToken[phone]", "deviceType": "ios",
+        "deviceName": "Phone", "isVerified": true,
+    });
+    let project = about.project_id.ok_or("a project")?.to_string();
+    seed_row(&pool, &project, "UserPush", phone).await?;
+    let mut reached = Vec::new();
+    for is_off in [true, false] {
+        turn_push_off(&pool, is_off).await?;
+        reached.push(tell_owner(&outside, &service, &about).await?);
+    }
+    assert_eq!(reached, [(0, 1, 0), (1, 0, 1)]);
+    Ok(())
+}
+
+/// Tells the person of `about` of an incident of theirs: how many messages went out, how many did
+/// not, and how many requests that made.
+async fn tell_owner(
+    outside: &Outside,
+    service: &UserNotificationService,
+    about: &NotificationAbout,
+) -> Result<(u64, u64, usize), Box<dyn std::error::Error>> {
+    outside.requests.lock().clear();
+    let summary = service
+        .send_user_notification(&SendUserNotificationRequest {
+            project_id: about.project_id.ok_or("a project")?,
+            user_id: about.user_id.ok_or("a person")?,
+            event_type: OWNED.to_string(),
+            channels: NotificationChannelsScope::All,
+            email_envelope: EmailEnvelope {
+                subject: "The API is down".to_string(),
+                is_subject_literal: true,
+                template_type: None,
+                vars: Map::new(),
+                body: Some("The API is down".to_string()),
+                language: None,
+            },
+            sms_message: "The API is down".to_string(),
+            call_message: "The API is down".to_string(),
+            push_title: "The API is down".to_string(),
+            push_body: "The API is down".to_string(),
+            push_url: None,
+            whatsapp: None,
+            telegram_html: None,
+            workspace_markdown: None,
+            about: about.clone(),
+        })
+        .await?;
+    let requests = outside.requests.lock().len();
+    Ok((summary.succeeded, summary.failed, requests))
 }
 
 #[tokio::test]
@@ -252,69 +382,18 @@ async fn a_message_to_a_person_does_not_reach_the_custom_channels_of_a_blocked_p
         }),
     )
     .await?;
-    let event = "Send notification when an incident I own is created";
     let mut reached = Vec::new();
     for is_blocked in [false, true] {
         let about = project(&pool, &outside, is_blocked).await?;
-        let (project_id, user_id) = (
-            about.project_id.ok_or("a project")?,
-            about.user_id.ok_or("a person")?,
-        );
-        let id = project_id.to_string();
-        let team = seed_row(&pool, &id, "Team", json!({ "name": "Members" })).await?;
-        seed_row(
-            &pool,
-            &id,
-            "TeamMember",
-            json!({ "teamId": team, "userId": user_id, "hasAcceptedInvitation": true }),
-        )
-        .await?;
-        seed_row(
-            &pool,
-            &id,
-            "UserNotificationSetting",
-            json!({ "userId": user_id, "eventType": event, "alertByCustomChannel": true }),
-        )
-        .await?;
-        outside.requests.lock().clear();
-        let summary = service
-            .send_user_notification(&SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: event.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: "The API is down".to_string(),
-                    is_subject_literal: true,
-                    template_type: None,
-                    vars: Map::new(),
-                    body: Some("The API is down".to_string()),
-                    language: None,
-                },
-                sms_message: "The API is down".to_string(),
-                call_message: "The API is down".to_string(),
-                push_title: "The API is down".to_string(),
-                push_body: "The API is down".to_string(),
-                push_url: None,
-                whatsapp: None,
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-            .await?;
-        reached.push((
-            is_blocked,
-            summary.succeeded,
-            summary.failed,
-            outside.requests.lock().len(),
-        ));
+        member(&pool, &about, "alertByCustomChannel").await?;
+        reached.push(tell_owner(&outside, &service, &about).await?);
     }
-    assert_eq!(reached, [(false, 1, 0, 1), (true, 0, 1, 0)]);
+    assert_eq!(reached, [(1, 0, 1), (0, 1, 0)]);
     Ok(())
 }
 
 #[tokio::test]
-async fn a_database_that_does_not_answer_holds_no_message_back() -> TestResult {
+async fn a_database_that_does_not_answer_holds_only_pushes_back() -> TestResult {
     let outside = Outside::start().await?;
     let dispatcher = outside.dispatcher(unreachable_pg_pool()?);
     let about = NotificationAbout {
@@ -323,11 +402,19 @@ async fn a_database_that_does_not_answer_holds_no_message_back() -> TestResult {
         ..NotificationAbout::default()
     };
     // A chat tool's token is read from the database, so nothing can be sent there without one.
-    for kind in ["Push notification", "Webhook", "Custom Channel"] {
+    for kind in ["Webhook", "Custom Channel"] {
         let (sent, requests) = outside.send(&dispatcher, kind, &about).await;
         assert!(sent.sent, "{kind}: {}", sent.status_message);
         assert_eq!(requests, 1, "{kind}");
     }
+    // Push may be turned off on this server, where nothing may leave through a push service.
+    let (held, requests) = outside.send(&dispatcher, "Push notification", &about).await;
+    assert!(!held.sent);
+    assert_eq!(
+        held.status_message,
+        "Push notification not sent: OneUptime could not read whether push notifications are turned off on this server."
+    );
+    assert_eq!(requests, 0);
     Ok(())
 }
 
