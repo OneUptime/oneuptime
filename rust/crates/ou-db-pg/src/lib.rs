@@ -35,6 +35,7 @@ mod kept_columns;
 pub mod kept_values;
 pub mod key_from_name;
 pub mod labelled_references;
+pub mod left_undone;
 pub mod list_order;
 mod longest_texts;
 pub mod metadata;

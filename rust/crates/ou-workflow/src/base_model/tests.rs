@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use super::*;
 use crate::components::{InMemoryBaseModelStore, NamedMembers};
 use async_trait::async_trait;
+use ou_db_pg::left_undone::tell;
 
 const PROJECT: &str = "00000000-0000-0000-0000-0000000000a1";
 const OTHER_PROJECT: &str = "00000000-0000-0000-0000-0000000000b2";
@@ -231,6 +232,68 @@ impl BaseModelStore for BrokenStore {
         _: &Map<String, Value>,
     ) -> Result<u64, WorkflowError> {
         Err(broken())
+    }
+}
+
+/// A store whose saves leave something undone beside the record they save.
+#[derive(Debug)]
+struct TellingStore(InMemoryBaseModelStore);
+
+#[async_trait]
+impl BaseModelStore for TellingStore {
+    async fn is_private_record(&self, table: &str, id: &str) -> bool {
+        self.0.is_private_record(table, id).await
+    }
+
+    async fn create_one(
+        &self,
+        table: &str,
+        principal: &RunPrincipal,
+        record: Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        tell("Its monitor could not be made.");
+        self.0.create_one(table, principal, record).await
+    }
+
+    async fn find_many(
+        &self,
+        table: &str,
+        principal: &RunPrincipal,
+        query: &Map<String, Value>,
+        select: Option<&Map<String, Value>>,
+        limit: usize,
+    ) -> Result<Vec<Value>, WorkflowError> {
+        self.0
+            .find_many(table, principal, query, select, limit)
+            .await
+    }
+
+    async fn update_many(
+        &self,
+        table: &str,
+        principal: &RunPrincipal,
+        query: &Map<String, Value>,
+        data: &Map<String, Value>,
+        skip: usize,
+        limit: usize,
+    ) -> Result<usize, WorkflowError> {
+        tell("Its monitor could not follow it.");
+        self.0
+            .update_many(table, principal, query, data, skip, limit)
+            .await
+    }
+
+    async fn delete_many(
+        &self,
+        table: &str,
+        principal: &RunPrincipal,
+        query: &Map<String, Value>,
+        skip: usize,
+        limit: usize,
+    ) -> Result<usize, WorkflowError> {
+        self.0
+            .delete_many(table, principal, query, skip, limit)
+            .await
     }
 }
 
@@ -621,6 +684,46 @@ async fn a_delete_whose_kept_records_cannot_be_counted_is_a_delete_all_the_same(
         let (outcome, logs) = run_on(&store, "MonitorStatusTimeline", action, query).await;
         assert_eq!(outcome, success(json!({ "items-deleted": 4 })), "{action}");
         assert_eq!(logs, ["Deleted 4 Monitor Status Event(s)."], "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_step_that_saves_says_in_the_log_what_the_save_left_undone() {
+    let store = TellingStore(labels());
+    let (not_made, not_followed) = (
+        "Its monitor could not be made.",
+        "Its monitor could not follow it.",
+    );
+    for (action, args, said) in [
+        (
+            "create-one",
+            json!({ "json": { "name": "new" } }),
+            vec![not_made],
+        ),
+        (
+            "create-many",
+            json!({ "json-array": [{ "name": "one" }, { "name": "two" }] }),
+            vec![not_made, not_made],
+        ),
+        (
+            "update-one",
+            json!({ "data": { "name": "z" }, "query": { "name": "b" } }),
+            vec![not_followed],
+        ),
+        (
+            "update-many",
+            json!({ "data": { "name": "z" }, "query": { "name": "a" } }),
+            vec![not_followed],
+        ),
+    ] {
+        let (outcome, logs) = run_label(&store, action, args).await;
+        assert_eq!(outcome["port"], "success", "{action}: {outcome}");
+        let told: Vec<&str> = logs
+            .iter()
+            .map(String::as_str)
+            .filter(|line| line.starts_with("Its monitor"))
+            .collect();
+        assert_eq!(told, said, "{action}");
     }
 }
 
