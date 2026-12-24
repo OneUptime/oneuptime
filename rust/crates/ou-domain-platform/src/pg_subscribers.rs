@@ -11,10 +11,12 @@ use crate::state::{
     StatusPageSubscriberRecord, StoreResult, SubscriberMessageTemplate,
     UnsubscribedSubscriberOutcome,
 };
+use crate::status_page_subscribers::CONFIRMATION_LINK_TTL_SECS;
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::hooks::create_limit::{self, CreateLimit};
 use ou_db_pg::DbError;
+use ou_model_hooks::resource_defaults::allowed_email_domains;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -38,13 +40,21 @@ pub(crate) fn is_subscription_status_active(status: Option<&str>) -> bool {
 /// Why a limit let no subscriber in, as a visitor is told: in the limit's own words, or that the
 /// database cannot be reached.
 fn not_added(err: DbError) -> PlatformError {
-    if let DbError::BadData(message) = err {
-        return PlatformError::BadData(message);
-    }
-    tracing::warn!(error = %err, "The platform store could not ask whether there is room for a subscriber.");
-    PlatformError::ServiceUnavailable {
-        message: STORE_UNAVAILABLE_MESSAGE.to_string(),
-        retry_after_secs: None,
+    match err {
+        DbError::BadData(message) => PlatformError::BadData(message),
+        // The contact was free when the sign-up looked, so the link that waits for it was sent
+        // just now.
+        DbError::TooManyRequests(message) => PlatformError::TooManyRequests {
+            message,
+            retry_after_secs: CONFIRMATION_LINK_TTL_SECS,
+        },
+        err => {
+            tracing::warn!(error = %err, "The platform store could not ask whether there is room for a subscriber.");
+            PlatformError::ServiceUnavailable {
+                message: STORE_UNAVAILABLE_MESSAGE.to_string(),
+                retry_after_secs: None,
+            }
+        }
     }
 }
 
@@ -528,12 +538,8 @@ impl PgPlatformStore {
         let allowed_raw: Option<String> = row
             .try_get("allowedSubscriberEmailDomains")
             .map_err(failed)?;
-        let allowed_subscriber_email_domains: Vec<String> = allowed_raw
-            .unwrap_or_default()
-            .split(['\n', ',', ';'])
-            .map(|s| s.trim().trim_start_matches('@').to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let allowed_subscriber_email_domains =
+            allowed_email_domains(allowed_raw.as_deref().unwrap_or_default());
         let plan_name: Option<String> = row.try_get("planName").map_err(failed)?;
         let sub_status: Option<String> = row
             .try_get("paymentProviderSubscriptionStatus")
