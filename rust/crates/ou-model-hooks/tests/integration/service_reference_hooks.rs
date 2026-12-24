@@ -653,6 +653,47 @@ async fn an_update_is_checked_in_each_project_it_writes() -> TestResult {
     Ok(())
 }
 
+/// Monitors given the same parents at once: none of them may be a parent, or depended on by one.
+#[tokio::test]
+async fn monitors_updated_at_once_close_no_circle() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool, &projects_and_people()).await?;
+    seed(&pool, &project_records()).await?;
+    let [first, second, parent] = [(); 3].map(|()| Uuid::new_v4().to_string());
+    let monitors = |name: &str, ids: &str| {
+        format!("INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"currentMonitorStatusId\") SELECT id, 1, '{PROJECT}', '{name}', id::text, 'Manual', '{MONITOR_STATUS}' FROM {ids}")
+    };
+    let few = format!("unnest(ARRAY['{first}', '{second}', '{parent}']::uuid[]) AS id");
+    let depends = format!("INSERT INTO \"MonitorDependency\" (\"monitorId\", \"dependsOnMonitorId\") VALUES ('{parent}', '{second}')");
+    seed(&pool, &[monitors("Few", &few), depends]).await?;
+    let service = service(&pool, false)?;
+    let both = json!({ "_id": { "_type": "Includes", "value": [first, second] } });
+    let given = |parent: &str| {
+        let parents = json!({ "dependsOnMonitors": [{ "_id": parent }] });
+        UpdateBy::new(row(both.clone()), row(parents), project_owner())
+    };
+    let circle = "This dependency would create a cycle: one of the selected monitors (or a monitor it depends on) already depends on this monitor.";
+    for (parent, answer) in [
+        (parent.to_uppercase(), refused(circle)),
+        (parent, refused(circle)),
+        (second, refused("A monitor cannot depend on itself.")),
+        (MONITOR.to_string(), Ok(())),
+    ] {
+        let check = update_check(&service, "Monitor", given(&parent)).await?;
+        assert_eq!(check, answer, "{parent}");
+    }
+
+    // More monitors on one level than are read at once: the circle may be behind the others.
+    let many = "(SELECT gen_random_uuid() FROM generate_series(1, 10000)) AS many(id)";
+    let depends = format!("INSERT INTO \"MonitorDependency\" (\"monitorId\", \"dependsOnMonitorId\") SELECT '{MONITOR}', _id FROM \"Monitor\" WHERE name = 'Many'");
+    seed(&pool, &[monitors("Many", many), depends]).await?;
+    assert_eq!(
+        update_check(&service, "Monitor", given(MONITOR)).await?,
+        refused("This dependency graph is too large to verify for cycles. Please reduce the number of monitors sharing one dependency level.")
+    );
+    Ok(())
+}
+
 /// The refusal of SLOs `subject` names that are not the project's.
 fn unknown_slos(subject: &str, ids: &str) -> Result<(), DbError> {
     refused(&format!(
