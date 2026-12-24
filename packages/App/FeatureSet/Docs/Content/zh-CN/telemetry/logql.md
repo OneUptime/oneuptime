@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## 支持的 LogQL 功能
 
-- **日志查询**：使用 `=`、`!=`、`=~` 和 `!~` 的流选择器；可带 `or` 的行过滤器 `|=`、`!=`、`|~` 和 `!~`；`json` 和 `logfmt` 解析器；针对文本、数字、时长和大小的标签过滤器，可带 `and`、`or` 和 `__error__`；使用 `{{.label}}` 的 `line_format`；`drop`、`keep` 和 `decolorize`。
+- **日志查询**：使用 `=`、`!=`、`=~` 和 `!~` 的流选择器；可带 `or` 的行过滤器 `|=`、`!=`、`|~` 和 `!~`；`json` 和 `logfmt` 解析器；针对文本、数字、时长和大小的标签过滤器，可带 `and`、`or` 和 `__error__`；使用 `{{.label}}` 和 `{{__line__}}` 的 `line_format`；`drop`、`keep` 和 `decolorize`。
 - **指标查询**：`count_over_time`、`rate`、`bytes_over_time`、`bytes_rate` 和 `absent_over_time`；针对用 `unwrap`（可带 `duration()` 或 `bytes()`）取出的标签的 `rate`、`sum_over_time`、`avg_over_time`、`min_over_time`、`max_over_time`、`first_over_time`、`last_over_time`、`stddev_over_time`、`stdvar_over_time` 和 `quantile_over_time`；以及 `offset`。
 - **在它们之外**：带 `by` 或 `without` 的 `sum`、`avg`、`min`、`max`、`count`、`stddev`、`stdvar`、`topk` 和 `bottomk`；算术运算、比较（可带 `bool`）、`and`、`or` 和 `unless`，以及 `on`、`ignoring`、`group_left` 和 `group_right`；`sort`、`sort_desc`、`label_replace` 和 `vector()`。
 
-`pattern`、`regexp` 和 `unpack` 解析器、`label_format`、带命名字段的 `json`、`ip()` 过滤器，以及超出 `{{.label}}` 的 `line_format` 模板暂不支持。使用它们的查询会被拒绝，并在消息中指出名称。
+`pattern`、`regexp` 和 `unpack` 解析器、`label_format`、带命名字段或标志的 `json` 和 `logfmt`、带值的 `drop` 和 `keep`、`ip()` 过滤器，以及超出 `{{.label}}` 和 `{{__line__}}` 的 `line_format` 模板暂不支持。使用它们的查询会被拒绝，并在消息中指出名称。
 
 ## API
 

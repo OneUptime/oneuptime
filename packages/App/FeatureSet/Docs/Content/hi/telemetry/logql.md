@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## LogQL में क्या-क्या शामिल है
 
-- **लॉग क्वेरी**: `=`, `!=`, `=~` और `!~` वाले स्ट्रीम सेलेक्टर; `or` के साथ लाइन फ़िल्टर `|=`, `!=`, `|~` और `!~`; `json` और `logfmt` पार्सर; टेक्स्ट, संख्या, अवधि और आकार पर लेबल फ़िल्टर, `and`, `or` और `__error__` के साथ; `{{.label}}` वाला `line_format`; `drop`, `keep` और `decolorize`।
+- **लॉग क्वेरी**: `=`, `!=`, `=~` और `!~` वाले स्ट्रीम सेलेक्टर; `or` के साथ लाइन फ़िल्टर `|=`, `!=`, `|~` और `!~`; `json` और `logfmt` पार्सर; टेक्स्ट, संख्या, अवधि और आकार पर लेबल फ़िल्टर, `and`, `or` और `__error__` के साथ; `{{.label}}` और `{{__line__}}` वाला `line_format`; `drop`, `keep` और `decolorize`।
 - **मेट्रिक क्वेरी**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` और `absent_over_time`; `unwrap` (`duration()` या `bytes()` के साथ) से लिए गए लेबल पर `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` और `quantile_over_time`; और `offset`।
 - **उनके आसपास**: `by` या `without` के साथ `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` और `bottomk`; अंकगणित, तुलना (`bool` के साथ), `and`, `or` और `unless`, `on`, `ignoring`, `group_left` और `group_right` के साथ; `sort`, `sort_desc`, `label_replace` और `vector()`।
 
-`pattern`, `regexp` और `unpack` पार्सर, `label_format`, नाम वाले फ़ील्ड के साथ `json`, `ip()` फ़िल्टर, और `{{.label}}` से आगे के `line_format` टेम्पलेट अभी उपलब्ध नहीं हैं। इनमें से किसी का इस्तेमाल करने वाली क्वेरी एक संदेश के साथ अस्वीकार कर दी जाती है, जो उसका नाम बताता है।
+`pattern`, `regexp` और `unpack` पार्सर, `label_format`, नाम वाले फ़ील्ड या फ़्लैग के साथ `json` और `logfmt`, मान के साथ `drop` और `keep`, `ip()` फ़िल्टर, और `{{.label}}` और `{{__line__}}` से आगे के `line_format` टेम्पलेट अभी उपलब्ध नहीं हैं। इनमें से किसी का इस्तेमाल करने वाली क्वेरी एक संदेश के साथ अस्वीकार कर दी जाती है, जो उसका नाम बताता है।
 
 ## API
 

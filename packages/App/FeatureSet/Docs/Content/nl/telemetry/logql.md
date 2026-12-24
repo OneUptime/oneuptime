@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Wat LogQL ondersteunt
 
-- **Logquery's**: streamselectors met `=`, `!=`, `=~` en `!~`; regelfilters `|=`, `!=`, `|~` en `!~`, met `or`; de parsers `json` en `logfmt`; labelfilters op tekst, getallen, duren en groottes, met `and`, `or` en `__error__`; `line_format` met `{{.label}}`; `drop`, `keep` en `decolorize`.
+- **Logquery's**: streamselectors met `=`, `!=`, `=~` en `!~`; regelfilters `|=`, `!=`, `|~` en `!~`, met `or`; de parsers `json` en `logfmt`; labelfilters op tekst, getallen, duren en groottes, met `and`, `or` en `__error__`; `line_format` met `{{.label}}` en `{{__line__}}`; `drop`, `keep` en `decolorize`.
 - **Metriekquery's**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` en `absent_over_time`; over een label dat met `unwrap` is genomen (met `duration()` of `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` en `quantile_over_time`; en `offset`.
 - **Daaromheen**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` en `bottomk`, met `by` of `without`; rekenkunde, vergelijkingen (met `bool`), `and`, `or` en `unless`, met `on`, `ignoring`, `group_left` en `group_right`; `sort`, `sort_desc`, `label_replace` en `vector()`.
 
-De parsers `pattern`, `regexp` en `unpack`, `label_format`, `json` met benoemde velden, `ip()`-filters en `line_format`-sjablonen die verder gaan dan `{{.label}}` zijn nog niet beschikbaar. Een query die er een gebruikt, wordt geweigerd met een melding die het noemt.
+De parsers `pattern`, `regexp` en `unpack`, `label_format`, `json` en `logfmt` met benoemde velden of vlaggen, `drop` en `keep` met een waarde, `ip()`-filters en `line_format`-sjablonen die verder gaan dan `{{.label}}` en `{{__line__}}` zijn nog niet beschikbaar. Een query die er een gebruikt, wordt geweigerd met een melding die het noemt.
 
 ## De API
 
