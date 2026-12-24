@@ -1340,10 +1340,37 @@ pub fn build_branded_report(
     tool_call_count: u64,
     model_name: Option<&str>,
 ) -> String {
-    let mut markdown = format!(
-        "## 🧠 AI — {AI_ROOT_CAUSE_REPORT_HEADING}\n\n{}",
-        FeedMarkdown::ai_written(analysis).into_string()
-    );
+    build_report(
+        AI_ROOT_CAUSE_REPORT_HEADING,
+        None,
+        analysis,
+        stop_note_markdown,
+        citations,
+        tool_call_count,
+        model_name,
+    )
+}
+
+/// [`build_branded_report`] of a run that is no root cause analysis: under a `heading` of its
+/// own, with the Markdown `lead` OneUptime writes between that and the analysis, when it has one.
+pub(crate) fn build_report(
+    heading: &str,
+    lead: Option<&str>,
+    analysis: &str,
+    stop_note_markdown: Option<&str>,
+    citations: &[ReportCitation],
+    tool_call_count: u64,
+    model_name: Option<&str>,
+) -> String {
+    let mut markdown = format!("## 🧠 AI — {heading}");
+    if let Some(lead) = lead.filter(|lead| !lead.trim().is_empty()) {
+        markdown.push_str("\n\n");
+        markdown.push_str(lead);
+    }
+    if !analysis.trim().is_empty() {
+        markdown.push_str("\n\n");
+        markdown.push_str(FeedMarkdown::ai_written(analysis).as_str());
+    }
     if let Some(stop_note) = stop_note_markdown.filter(|note| !note.trim().is_empty()) {
         markdown.push_str("\n\n");
         markdown.push_str(stop_note);

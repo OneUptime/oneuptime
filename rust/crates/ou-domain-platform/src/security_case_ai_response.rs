@@ -10,9 +10,12 @@
 //! `SecurityCaseResponseToolkit.ts` (`doDirectly` / `tickStep`), and `SecurityCaseHandOff.ts`.
 
 use crate::security_case_ai_hold::{
-    end_hold, AiHoldOutcome, ACTIVE_AI_RESPONSE_STATES, EVENT_AI_RESPONSE, ORANGE_500,
+    end_hold, review, AiHoldOutcome, ACTIVE_AI_RESPONSE_STATES, EVENT_AI_RESPONSE, ORANGE_500,
 };
-use crate::security_case_notifications::{ai_handed_off_job, hand_off_sentence};
+use crate::security_case_ai_triage::AiVerdict;
+use crate::security_case_notifications::{
+    ai_handed_off_job, hand_off_sentence, is_setup_test_grouping_key,
+};
 use crate::security_case_values::CaseValues;
 use crate::security_data_hooks::common::{enqueue, table};
 use crate::security_data_hooks::security_case_feed::{
@@ -696,6 +699,113 @@ pub async fn get_case_not_started_reason(
     None
 }
 
+/// What follows from a triage that has just kept its read on the case
+/// (`SecurityCaseResponse.startAfterTriage`): OneUptime AI works a case it read as Likely
+/// Malicious where the project lets it, people are told why where it cannot, and a case whose data
+/// held text written to steer an AI goes to people at once. A case held while OneUptime AI
+/// responds first goes to them too when nothing comes of the read. Never fails the triage.
+pub(crate) async fn start_after_triage(
+    req: &StartLookRequest<'_>,
+    verdict: AiVerdict,
+    is_steering_text_found: bool,
+) {
+    if let Err(error) = take_up_after_triage(req, verdict, is_steering_text_found).await {
+        tracing::error!(
+            project_id = %req.project_id,
+            case_id = %req.case_id,
+            %error,
+            "SecurityCaseResponse: could not take up a security case after its triage"
+        );
+    }
+    let reviewed = review(req.pool, req.service, req.project_id, req.case_id, req.now).await;
+    if let Err(error) = reviewed {
+        tracing::error!(
+            project_id = %req.project_id,
+            case_id = %req.case_id,
+            %error,
+            "SecurityCaseAiHold: could not review the hold of a case after its triage; the next review does"
+        );
+    }
+}
+
+async fn take_up_after_triage(
+    req: &StartLookRequest<'_>,
+    verdict: AiVerdict,
+    is_steering_text_found: bool,
+) -> Result<(), String> {
+    use ResponseNotStartedCode as Code;
+    let StartLookRequest {
+        pool,
+        service,
+        project_id,
+        case_id,
+        ai_name,
+        now,
+        ..
+    } = *req;
+    let reason = get_not_started_reason(pool, service, req.env, req.project_llm, project_id).await;
+    // The project does not let OneUptime AI work cases: it has none of its own to hand over.
+    if matches!(reason, Some(Code::ResponseDisabled | Code::AiDisabled)) {
+        return Ok(());
+    }
+    let case = sqlx::query(
+        r#"SELECT "groupingKey", "closedAt" IS NOT NULL AS "isClosed", "aiResponseState"
+           FROM "SecurityCase"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(case_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(case) = case else {
+        return Ok(());
+    };
+    let read = |error: sqlx::Error| error.to_string();
+    let grouping_key: Option<String> = case.try_get("groupingKey").map_err(read)?;
+    let state: Option<String> = case.try_get("aiResponseState").map_err(read)?;
+    if case.try_get::<bool, _>("isClosed").map_err(read)?
+        || grouping_key.is_some_and(|key| is_setup_test_grouping_key(&key))
+    {
+        return Ok(());
+    }
+    let hand_off = if is_steering_text_found {
+        Some("SteeringText")
+    } else if verdict != AiVerdict::LikelyMalicious {
+        return Ok(());
+    } else {
+        // It would work the case, but cannot.
+        match reason {
+            Some(Code::ProductOff) => Some("ProductOff"),
+            Some(Code::ProviderMissing) => Some("NoLlmProvider"),
+            Some(Code::InsufficientAiBalance | Code::ProjectDailyLimitReached) => {
+                Some("OutOfCredits")
+            }
+            _ => None,
+        }
+    };
+    if let Some(reason) = hand_off {
+        return hand_to_people(&HandOffRequest {
+            pool,
+            service,
+            project_id,
+            case_id,
+            reason,
+            by_user_id: None,
+            ai_name,
+            now,
+        })
+        .await
+        .map(|_| ());
+    }
+    if reason.is_none() && !is_response_active(state.as_deref()) {
+        if let Err(code) = start_look(req, true).await {
+            return Err(format!("the first look was not started: {}", code.as_str()));
+        }
+    }
+    Ok(())
+}
+
 /// Starts OneUptime AI response for a person pressing Respond with AI
 /// (`SecurityCaseResponse.startForPerson`).
 pub async fn start_for_person(req: &StartLookRequest<'_>) -> ResponseStartResult {
@@ -740,9 +850,17 @@ pub async fn start_look(
         now,
     } = *req;
     if is_security_events_off(service, env).await {
-        if let Err(error) =
-            stop_case_for_product_off(pool, service, project_id, case_id, ai_name, now).await
-        {
+        let hand_off = HandOffRequest {
+            pool,
+            service,
+            project_id,
+            case_id,
+            reason: "ProductOff",
+            by_user_id: None,
+            ai_name,
+            now,
+        };
+        if let Err(error) = stop_working(&hand_off).await {
             tracing::warn!(
                 %project_id,
                 %case_id,
@@ -875,42 +993,23 @@ pub async fn start_look(
             %project_id,
             %case_id,
             error = %error,
-            "SecurityCaseResponse: could not enqueue AIInvestigation worker job"
+            "SecurityCaseResponse: could not send a look to the workers; the poller sends it again"
         );
-        if let Err(rollback_error) = sqlx::query(
-            r#"UPDATE "AIRun"
-               SET "status" = 'Failed', "errorMessage" = $2, "updatedAt" = NOW(), "version" = "version" + 1
-               WHERE "_id" = $1 AND "status" = 'Queued'"#,
-        )
-        .bind(run_id)
-        .bind(format!("Failed to queue security case response run: {error}"))
-        .execute(pool)
-        .await
-        {
-            tracing::error!(
-                %run_id,
-                %project_id,
-                %case_id,
-                error = %rollback_error,
-                "SecurityCaseResponse: could not mark unqueued AIRun as Failed"
-            );
-        }
-        return Err(ResponseNotStartedCode::NotEnqueued);
     }
 
     Ok(Some(run_id))
 }
 
-/// Stops one active AI-worked case because `ProductKey::SecurityEvents` is off on this server
-/// (`SecurityCaseResponseProductOff.stopCase`).
-async fn stop_case_for_product_off(
-    pool: &PgPool,
-    service: &PgService,
-    project_id: Uuid,
-    case_id: Uuid,
-    ai_name: &str,
-    now: DateTime<Utc>,
-) -> Result<bool, String> {
+/// Has OneUptime AI stop working a case for `reason`: it is handed to people, or Finished when it
+/// is closed (`SecurityCaseResponseProductOff.stopCase`). Whether it was at work on it.
+pub(crate) async fn stop_working(req: &HandOffRequest<'_>) -> Result<bool, String> {
+    let HandOffRequest {
+        pool,
+        project_id,
+        case_id,
+        now,
+        ..
+    } = *req;
     let row = sqlx::query(
         r#"SELECT "closedAt", "securityCaseStatusId", "aiResponseState"
            FROM "SecurityCase"
@@ -920,7 +1019,7 @@ async fn stop_case_for_product_off(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| format!("could not read security case {case_id} for ProductOff stop: {e}"))?;
+    .map_err(|e| format!("could not read security case {case_id} to stop working it: {e}"))?;
 
     let Some(row) = row else {
         return Ok(false);
@@ -958,17 +1057,7 @@ async fn stop_case_for_product_off(
         return Ok(finished.rows_affected() > 0);
     }
 
-    hand_to_people(&HandOffRequest {
-        pool,
-        service,
-        project_id,
-        case_id,
-        reason: "ProductOff",
-        by_user_id: None,
-        ai_name,
-        now,
-    })
-    .await
+    hand_to_people(req).await
 }
 
 /// Stops every active AI-worked case while Security Events is off on this server
@@ -1002,7 +1091,17 @@ pub async fn stop_every_case(
         let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
             continue;
         };
-        match stop_case_for_product_off(pool, service, project_id, case_id, ai_name, now).await {
+        let hand_off = HandOffRequest {
+            pool,
+            service,
+            project_id,
+            case_id,
+            reason: "ProductOff",
+            by_user_id: None,
+            ai_name,
+            now,
+        };
+        match stop_working(&hand_off).await {
             Ok(true) => stopped += 1,
             Ok(false) => {}
             Err(error) => {

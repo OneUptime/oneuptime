@@ -212,6 +212,80 @@ impl PlaybookStep {
         }
         outcomes
     }
+
+    /// Whether a person has to approve the step before it runs (`doesStepNeedApproval`): one that
+    /// says so, and one that cuts somebody or something off whose approval no Security Admin
+    /// turned off.
+    pub fn needs_approval(&self) -> bool {
+        self.requires_approval || (self.action.is_disruptive && self.approval_turned_off.is_none())
+    }
+
+    /// What the step does, and in brackets when it runs and what it waits for, `steps` being the
+    /// playbook's.
+    fn in_words(&self, steps: &[Self]) -> String {
+        let mut notes = Vec::new();
+        if let Some(run_if) = &self.run_if {
+            let clauses: Vec<String> = run_if
+                .conditions
+                .iter()
+                .filter_map(|condition| {
+                    let (at, waited_on) = steps
+                        .iter()
+                        .enumerate()
+                        .find(|(_, step)| step.id == condition.step_id)?;
+                    let outcome = outcome_in_words(waited_on.action, condition.outcome);
+                    Some(format!("step {} {outcome}", at + 1))
+                })
+                .collect();
+            if !clauses.is_empty() {
+                let joined = clauses.join(if run_if.any { " or " } else { " and " });
+                notes.push(format!("only if {joined}"));
+            }
+        }
+        if self.action.action == STOP_RUN {
+            let reason = read_text(&self.config, "reason");
+            if !reason.is_empty() {
+                notes.push(format!("because: {reason}"));
+            }
+        }
+        if self.only_if_threat_intel_matched {
+            notes.push("only if threat intel matched".to_string());
+        }
+        if self.needs_approval() {
+            notes.push("needs approval".to_string());
+        }
+        if notes.is_empty() {
+            self.action.title.to_string()
+        } else {
+            format!("{} ({})", self.action.title, notes.join("; "))
+        }
+    }
+}
+
+/// A result of a step that does `action`, in a few words: "succeeded", "found a known-bad entity"
+/// (`describeSecurityPlaybookStepOutcome`).
+fn outcome_in_words(action: &PlaybookAction, outcome: StepOutcome) -> &'static str {
+    match (outcome, action.action) {
+        (StepOutcome::Succeeded, _) => "succeeded",
+        (StepOutcome::Failed, _) => "failed",
+        (StepOutcome::Found, "Check Threat Intel") => "found a known-bad entity",
+        (StepOutcome::Found, "Look Up Entity Activity") => "found activity",
+        (StepOutcome::Found, _) => "found something",
+        (StepOutcome::FoundNothing, "Check Threat Intel") => "found nothing known-bad",
+        (StepOutcome::FoundNothing, "Look Up Entity Activity") => "found no activity",
+        (StepOutcome::FoundNothing, _) => "found nothing",
+    }
+}
+
+/// A playbook's steps in a line, for a model to weigh (`describePlaybookSteps`): "Check entities
+/// against threat intel, then Suspend the user (only if step 1 found a known-bad entity; needs
+/// approval)".
+pub fn steps_in_words(steps: &[PlaybookStep]) -> String {
+    steps
+        .iter()
+        .map(|step| step.in_words(steps))
+        .collect::<Vec<_>>()
+        .join(", then ")
 }
 
 /// The action that stops the run.
@@ -1137,6 +1211,47 @@ mod tests {
         assert_eq!(steps[0].id, "a");
         assert!(is_valid_uuid(&steps[1].id), "{}", steps[1].id);
         assert_eq!(saved(json!("  ")), Ok(json!([])));
+        Ok(())
+    }
+
+    #[test]
+    fn a_playbooks_steps_read_as_one_line_with_when_each_runs() -> TestResult {
+        let steps = parse(json!([
+            { "id": "intel", "action": "Check Threat Intel" },
+            { "id": "block", "action": "Block Address", "onlyIfThreatIntelMatched": true,
+              "runIf": { "stepId": "intel", "outcome": "Found" } },
+            { "id": "note", "action": "Add Case Note", "config": { "note": "Look at this" },
+              "requiresApproval": true, "continueOnFailure": true },
+            { "id": "stop", "action": "Stop Run", "config": { "reason": " Nothing to contain " },
+              "runIf": { "match": "Any", "conditions": [
+                  { "stepId": "intel", "outcome": "Found Nothing" },
+                  { "stepId": "note", "outcome": "Failed" },
+              ] } },
+            { "id": "look", "action": "Look Up Entity Activity",
+              "runIf": { "stepId": "gone", "outcome": "Succeeded" } },
+        ]))?;
+        assert_eq!(
+            steps_in_words(&steps),
+            format!(
+                "{}, then {} (only if step 1 found a known-bad entity; only if threat intel matched; needs approval), then {} (needs approval), then {} (only if step 1 found nothing known-bad or step 3 failed; because: Nothing to contain), then {}",
+                steps[0].action.title,
+                steps[1].action.title,
+                steps[2].action.title,
+                steps[3].action.title,
+                steps[4].action.title,
+            )
+        );
+        assert_eq!(steps_in_words(&[]), "");
+        // Only a Security Admin's say lets a block run without approval, never the step's own.
+        let block = |stamp: Value| {
+            parse(
+                json!([{ "id": "block", "action": "Block Address", "requiresApproval": false,
+                "approvalTurnedOff": stamp }]),
+            )
+        };
+        let let_through = block(json!({ "at": "2026-10-14T11:00:00.000Z", "byUserId": ID }))?;
+        assert!(!let_through[0].needs_approval());
+        assert!(block(Value::Null)?[0].needs_approval());
         Ok(())
     }
 
