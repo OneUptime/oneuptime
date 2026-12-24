@@ -9,7 +9,7 @@
 
 pub(super) use crate::app_metrics;
 pub(super) use parking_lot::{Mutex, RwLock};
-pub(super) use serde_json::{json, Value};
+pub(super) use serde_json::{json, Number, Value};
 pub(super) use std::cell::RefCell;
 pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 pub(super) use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -22,10 +22,15 @@ pub(super) use tracing::subscriber::Interest;
 pub(super) use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
 
 mod collector;
+mod spans;
 #[cfg(test)]
 mod tests;
 
 pub use collector::*;
+pub use spans::{
+    in_span, note_failure, note_in_span, note_success, take_queueing_trace, with_queueing_trace,
+    OtlpSpanEvent,
+};
 
 /// Extra operator-configured trace propagation hosts (`OPENTELEMETRY_TRACE_PROPAGATION_HOSTS`).
 pub const TRACE_PROPAGATION_HOSTS_SETTING: &str = "OPENTELEMETRY_TRACE_PROPAGATION_HOSTS";
@@ -351,19 +356,19 @@ pub fn is_trace_propagation_host(host: &str) -> bool {
     propagation_hosts_lock().read().contains(&normalized)
 }
 
-/// Returns the W3C `traceparent` header of the currently entered own-telemetry span on this
-/// thread, or `None` when trace export is inactive or no sampled span is active.
+/// The W3C `traceparent` header of the span that is open on this thread, which also says whether
+/// its trace is sent; `None` where none is open, as while no traces are sent.
 pub fn current_traceparent() -> Option<String> {
-    ACTIVE_SPAN_STACK.with(|stack| {
-        stack
-            .borrow()
-            .last()
-            .map(|ctx| format_traceparent(&ctx.trace_id, &ctx.span_id, true))
-    })
+    let open = spans::innermost()?;
+    Some(format_traceparent(
+        &open.trace_id,
+        &open.span_id,
+        open.is_kept,
+    ))
 }
 
-/// Returns a `traceparent` header for an outgoing request to `url` iff trace export is active,
-/// a sampled span is entered, and `url`'s host is in the propagation allowlist.
+/// The `traceparent` header of a request to `url` ([`current_traceparent`]), where its host is in
+/// the propagation allowlist.
 pub fn traceparent_for_outbound_url(url: &str) -> Option<String> {
     if !is_trace_propagation_host(url) {
         return None;
@@ -964,13 +969,37 @@ pub fn describe_signals_exported_without_a_header(unexported: &[OtlpSignal]) -> 
     ))
 }
 
-/// Typed value of an OpenTelemetry resource attribute (strings or booleans such as `oneuptime.self`).
+/// The value of an attribute of a resource, a span or an event, as what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OtlpAttributeValue {
     /// `{"stringValue": "..."}`
     String(String),
     /// `{"boolValue": true}`
     Bool(bool),
+    /// `{"intValue": "200"}`: a whole number is text in OTLP's JSON.
+    Int(i64),
+    /// `{"doubleValue": 0.5}`
+    Double(Number),
+}
+
+impl From<&str> for OtlpAttributeValue {
+    fn from(text: &str) -> Self {
+        Self::String(text.to_string())
+    }
+}
+
+impl From<Value> for OtlpAttributeValue {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::String(text) => Self::String(text),
+            Value::Bool(flag) => Self::Bool(flag),
+            Value::Number(number) => match number.as_i64() {
+                Some(whole) => Self::Int(whole),
+                None => Self::Double(number),
+            },
+            other => Self::String(other.to_string()),
+        }
+    }
 }
 
 impl OtlpAttributeValue {
@@ -978,6 +1007,22 @@ impl OtlpAttributeValue {
         match self {
             Self::String(text) => json!({ "stringValue": text }),
             Self::Bool(flag) => json!({ "boolValue": flag }),
+            Self::Int(whole) => json!({ "intValue": whole.to_string() }),
+            Self::Double(number) => json!({ "doubleValue": number }),
+        }
+    }
+}
+
+impl std::fmt::Display for OtlpAttributeValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::String(text) => f.write_str(text),
+            Self::Bool(flag) => flag.fmt(f),
+            Self::Int(whole) => whole.fmt(f),
+            Self::Double(number) => match number.as_f64() {
+                Some(number) => number.fmt(f),
+                None => number.fmt(f),
+            },
         }
     }
 }
