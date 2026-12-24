@@ -201,17 +201,6 @@ const fn privacy_rule_table(kind: RuleRecordKind) -> &'static str {
     }
 }
 
-/// The table of the records of a kind.
-const fn record_table(kind: RuleRecordKind) -> &'static str {
-    match kind {
-        RuleRecordKind::Incident => "Incident",
-        RuleRecordKind::Alert => "Alert",
-        RuleRecordKind::IncidentEpisode => "IncidentEpisode",
-        RuleRecordKind::AlertEpisode => "AlertEpisode",
-        RuleRecordKind::ScheduledMaintenance => "ScheduledMaintenance",
-    }
-}
-
 /// One pass of a run.
 #[derive(Debug, Clone)]
 pub struct RuleRunPass {
@@ -398,7 +387,7 @@ async fn mark_private(
     })
 }
 
-/// Applies the rule to one record, and has the audit log say who added the labels.
+/// Applies the rule to one record.
 async fn apply(
     pool: &PgPool,
     service: &PgService,
@@ -415,18 +404,7 @@ async fn apply(
         RuleAction::MarkPrivate => return mark_private(pool, service, pass, record_id).await,
         RuleAction::AddLabels => {}
     }
-    let outcome = apply_chosen_label_rules(pool, service, kind, record, application).await?;
-    if let Some(table) = find_table(record_table(kind)).filter(|_| outcome.added > 0) {
-        service
-            .record_update_in_audit_log(
-                table,
-                record_id,
-                pass.project_id,
-                &pass.props.on_behalf_of(),
-            )
-            .await;
-    }
-    Ok(outcome)
+    apply_chosen_label_rules(pool, service, kind, record, application).await
 }
 
 /// Runs one pass.
@@ -442,7 +420,7 @@ pub async fn run_pass(
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND ($2::uuid IS NULL OR "_id" > $2)
            ORDER BY "_id" ASC
            LIMIT $3"#,
-        record_table(kind)
+        kind.record_table()
     );
     let records: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(pass.project_id)
@@ -516,7 +494,7 @@ mod tests {
             ] {
                 let rule_type = format!("{kind}{suffix}");
                 let rule = rule_of(&rule_type);
-                assert_eq!(rule.map(|(of, _)| record_table(of)), Some(kind));
+                assert_eq!(rule.map(|(of, _)| of.record_table()), Some(kind));
                 assert_eq!(rule.map(|(_, does)| does), Some(action));
                 assert!(find_table(&rule_type).is_some(), "{rule_type}");
             }
@@ -524,7 +502,7 @@ mod tests {
         for kind in ["Incident", "Alert", "IncidentEpisode", "AlertEpisode"] {
             let rule_type = format!("{kind}PrivacyRule");
             let rule = rule_of(&rule_type);
-            assert_eq!(rule.map(|(of, _)| record_table(of)), Some(kind));
+            assert_eq!(rule.map(|(of, _)| of.record_table()), Some(kind));
             assert_eq!(rule.map(|(_, does)| does), Some(RuleAction::MarkPrivate));
             assert_eq!(
                 rule.map(|(of, _)| privacy_rule_table(of)),
