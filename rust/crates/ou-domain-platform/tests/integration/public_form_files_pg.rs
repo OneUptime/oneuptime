@@ -159,6 +159,15 @@ pub(crate) fn text_file(name: &str, text: &str) -> Value {
 
 impl TestForm {
     pub(crate) async fn post(&self, route: &str, body: &Value) -> TestResult<HttpResponse> {
+        self.post_from("203.0.113.7", route, body).await
+    }
+
+    async fn post_from(
+        &self,
+        address: &str,
+        route: &str,
+        body: &Value,
+    ) -> TestResult<HttpResponse> {
         send_json(
             &self.router,
             Method::POST,
@@ -166,6 +175,7 @@ impl TestForm {
             &[
                 ("origin", "https://oneuptime.com"),
                 (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+                ("x-forwarded-for", address),
             ],
             body,
         )
@@ -173,9 +183,13 @@ impl TestForm {
     }
 
     async fn submit(&self, logs: Value) -> TestResult<HttpResponse> {
+        self.submit_from("203.0.113.7", logs).await
+    }
+
+    async fn submit_from(&self, address: &str, logs: Value) -> TestResult<HttpResponse> {
         let answers = json!({ "title": "Down", "email": "ann@acme.test", "logs": logs });
-        self.post("submit", &json!({ "data": { "answers": answers } }))
-            .await
+        let body = json!({ "data": { "answers": answers } });
+        self.post_from(address, "submit", &body).await
     }
 
     /// Submits the form with `logs`, and answers the link its submitter follows the request by.
@@ -529,8 +543,9 @@ async fn files_are_scanned_before_any_is_stored() -> TestResult {
     Ok(())
 }
 
-/// A form takes so many bytes of files in an hour, its submissions and its messages together. What
-/// is over is refused before it is stored and does not count.
+/// A form takes so many bytes of files in an hour, its submissions and its messages together,
+/// whoever sends them. What is over is refused before it is stored and does not count, and what
+/// has no file goes on.
 #[tokio::test]
 async fn the_files_of_a_form_share_one_hourly_allowance() -> TestResult {
     let form = ou_testkit::or_skip!(start_form(no_scanner()).await?);
@@ -539,7 +554,7 @@ async fn the_files_of_a_form_share_one_hourly_allowance() -> TestResult {
     for refused in [
         form.reply(&credential, json!({ "files": of_size(101) }))
             .await?,
-        form.submit(of_size(101)).await?,
+        form.submit_from("198.51.100.9", of_size(101)).await?,
     ] {
         let retry_after: u64 = refused.header("retry-after").unwrap_or_default().parse()?;
         assert!((1..=3600).contains(&retry_after), "{retry_after}");
@@ -557,11 +572,20 @@ async fn the_files_of_a_form_share_one_hourly_allowance() -> TestResult {
     let incidents = form.ids(r#"SELECT "_id" FROM "Incident""#).await?;
     assert_eq!(incidents.len(), 1);
 
-    // What is left fits to the byte.
+    // What is left fits to the byte. Nothing is left after it but for what has no file.
+    for (address, files, status) in [
+        ("198.51.100.9", of_size(100), StatusCode::OK),
+        ("192.0.2.5", of_size(1), StatusCode::TOO_MANY_REQUESTS),
+        ("192.0.2.5", json!([]), StatusCode::OK),
+    ] {
+        let sent = form.submit_from(address, files).await?;
+        assert_eq!(sent.status, status, "{address}: {}", sent.text()?);
+    }
     let sent = form
-        .reply(&credential, json!({ "files": of_size(100) }))
+        .reply(&credential, json!({ "message": "It is still down" }))
         .await?;
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.text()?);
+    assert_eq!(form.stored().await?.len(), 2);
     Ok(())
 }
 
