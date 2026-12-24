@@ -1440,6 +1440,10 @@ impl CheckHeartbeat {
             Some(store) => store.get_keeping_since(checked_at).await,
             None => None,
         };
+        let has_lost_requests = self
+            .received_at_store
+            .as_ref()
+            .is_some_and(IncomingRequestReceivedAtStore::is_lost_with_waiting_requests);
 
         let candidates: Vec<(&SweptMonitor, Value, DateTime<Utc>)> = eligible
             .into_iter()
@@ -1494,9 +1498,10 @@ impl CheckHeartbeat {
                 effective_received_at,
                 checked_at,
                 keeping_since,
+                has_lost_requests,
             ) {
                 tracing::debug!(
-                    "Incoming request monitor {}: the arrival store has kept arrivals for less than its heartbeat window, and none from it. Skipping.",
+                    "Incoming request monitor {}: a request of it from before the arrival store kept arrivals may not be known. Skipping.",
                     monitor.monitor_id
                 );
                 continue;
@@ -1554,23 +1559,29 @@ impl CheckHeartbeat {
     }
 }
 
-/// Whether the arrival store has not kept arrivals long enough to judge a monitor silent
-/// (`CheckHeartbeat.isWithinArrivalStoreGrace`).
+/// Whether a monitor that seems silent may have sent a request the arrival store does not know,
+/// from before it kept them (`CheckHeartbeat.isWithinArrivalStoreGrace`).
 pub fn is_within_arrival_store_grace(
     monitor_steps: &Value,
     received_at: DateTime<Utc>,
     checked_at: DateTime<Utc>,
     keeping_since: Option<DateTime<Utc>>,
+    has_lost_requests: bool,
 ) -> bool {
-    let Some(keeping_since) = keeping_since else {
+    let Some(keeping_since) = keeping_since.filter(|since| received_at < *since) else {
         return false;
     };
-    if received_at >= keeping_since {
-        return false;
-    }
     let window_ms = shortest_heartbeat_window_minutes(monitor_steps).saturating_mul(60_000);
-    let grace_ms = window_ms.min(TELEMETRY_EVALUATION_MAX_DEFERRAL_MS);
-    checked_at.timestamp_millis() - keeping_since.timestamp_millis() < grace_ms
+    if has_lost_requests {
+        let grace_ms = window_ms.min(TELEMETRY_EVALUATION_MAX_DEFERRAL_MS);
+        return checked_at.timestamp_millis() - keeping_since.timestamp_millis() < grace_ms;
+    }
+    // Only the arrivals since the last one that was written to the monitor are not known.
+    let written_every_secs =
+        MonitorHeartbeatState::get_incoming_request_write_every_seconds(monitor_steps);
+    let unwritten_ms = i64::try_from(written_every_secs).unwrap_or(0) * 1000;
+    let silent_ms = checked_at.timestamp_millis() - received_at.timestamp_millis();
+    (window_ms..window_ms.saturating_add(unwritten_ms)).contains(&silent_ms)
 }
 
 /// Default heartbeat grace window in minutes when no positive threshold is found
