@@ -26,6 +26,7 @@ use ou_db_pg::announce_insert;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
+use ou_i18n::DEFAULT_LANGUAGE;
 use ou_notifications::another_try::NotSent;
 use ou_notifications::custom_channel::{
     build_custom_channel_page_payload, build_custom_channel_test_payload,
@@ -45,7 +46,7 @@ use ou_notifications::rules::{
     OnCallRuleClaimInFlight, OnCallRuleClaimStore, UserOnCallPageStatus, UserRuleEvaluationPolicy,
 };
 use ou_notifications::sending_health::record_server_sending_outcome;
-use ou_notifications::voice_sms::{GatewayActionLinks, TwimlStep};
+use ou_notifications::voice_sms::{CallWords, GatewayActionLinks, TwimlStep};
 use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
 use ou_notifications::workspace_bot_posts::{slack_blocks_of, teams_card_of, PostBlock};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
@@ -291,21 +292,6 @@ impl LiveNotificationDispatcher {
             no_input_message: no_input_text.clone(),
             timeout_in_seconds: 10,
         };
-        let keypad_token = if !ctx.signing_key.is_empty() {
-            sign_on_call_keypad_jwt(
-                ctx.signing_key,
-                Some(&ctx.timeline_id_str),
-                &answers,
-                Some(&prompt),
-                content.call_voice.as_deref(),
-                ctx.now,
-            )
-            .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let gather_action =
-            call_gather_input_url(ctx.base_url, &ctx.timeline_id_str, &keypad_token);
         let said = if page.is_test_page {
             format!(
                 "This is a test on-call page from One Uptime for project {}. {}.",
@@ -317,27 +303,47 @@ impl LiveNotificationDispatcher {
                 content.project_name, ctx.clean_title
             )
         };
-        let steps = [
-            TwimlStep::Gather {
-                action_url: gather_action,
-                num_digits: 1,
-                timeout_seconds: 10,
-                intro_message: format!("{said} {prompt_text}"),
-                no_input_message: Some(no_input_text),
+        let words = CallWords {
+            // The words are English whatever language the person reads.
+            language: DEFAULT_LANGUAGE,
+            write: &|_, voice| {
+                let signing_key = &ctx.signing_key;
+                let keypad_token = if signing_key.is_empty() {
+                    String::new()
+                } else {
+                    let timeline = Some(ctx.timeline_id_str.as_str());
+                    let question = Some(&prompt);
+                    sign_on_call_keypad_jwt(
+                        signing_key,
+                        timeline,
+                        &answers,
+                        question,
+                        voice,
+                        ctx.now,
+                    )
+                    .unwrap_or_default()
+                };
+                let steps = vec![
+                    TwimlStep::Gather {
+                        action_url: call_gather_input_url(
+                            ctx.base_url,
+                            &ctx.timeline_id_str,
+                            &keypad_token,
+                        ),
+                        num_digits: 1,
+                        timeout_seconds: 10,
+                        intro_message: format!("{said} {prompt_text}"),
+                        no_input_message: Some(no_input_text.clone()),
+                    },
+                    TwimlStep::Hangup,
+                ];
+                // Without the question, which a gateway asks in its own way.
+                (said.clone(), steps)
             },
-            TwimlStep::Hangup,
-        ];
+        };
         let out = ctx
             .channel_dispatcher
-            .make_call(
-                &target.destination,
-                // Without the question, which a gateway asks in its own way.
-                &said,
-                &steps,
-                &content.user_language,
-                content.call_voice.as_deref(),
-                &ctx.about,
-            )
+            .make_call_in_their_language(&target.destination, &words, &ctx.about)
             .await;
         out.result()
     }

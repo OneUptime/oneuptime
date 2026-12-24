@@ -198,7 +198,7 @@ async fn a_test_call_says_so_from_the_number_calls_come_from() -> TestResult {
     assert_eq!(placed.form_field("From"), UK);
     assert!(placed
         .form_field("Twiml")
-        .contains("This is a test call from OneUptime."));
+        .contains("This is a test call from One Uptime."));
     let log: (String, String) = sqlx::query_as(
         r#"SELECT "fromNumber", "status" FROM "CallLog" WHERE "projectId" = $1::uuid"#,
     )

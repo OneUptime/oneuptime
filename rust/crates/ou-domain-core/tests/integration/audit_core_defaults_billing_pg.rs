@@ -463,6 +463,22 @@ async fn async_guards_cover_call_voice_creator_approval_oncall_secrets_retention
         .execute(pool)
         .await?;
     apply_call_voice_rules(&svc, &mut row, &user_props, false).await?;
+    // The environment wins over the switch; neither yes nor no is no (#17546).
+    let variable = "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE";
+    for (said, is_on, may_choose) in [
+        ("true", false, true),
+        ("false", true, false),
+        ("maybe", true, false),
+    ] {
+        std::env::set_var(variable, said);
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "letProjectsChooseCallVoice" = $1"#)
+            .bind(is_on)
+            .execute(pool)
+            .await?;
+        let saved = apply_call_voice_rules(&svc, &mut row, &user_props, false).await;
+        assert_eq!(saved.is_ok(), may_choose, "{said}: {saved:?}");
+    }
+    std::env::remove_var(variable);
 
     // 2. apply_creator_checks_and_contact
     let mut empty_name = PgRow::new();

@@ -19,7 +19,7 @@ pub async fn save_server_telephony(pool: &PgPool, settings: &Value) -> Result<()
                "twilioUsedFor", "callAndSmsProvider",
                "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
                "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioCallVoice",
-               "callAndSmsGatewayUrl", "callAndSmsGatewaySecret",
+               "letProjectsChooseCallVoice", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret",
                "smsProvider", "smsProviderConfig", "smsProviderSecrets",
                "callProvider", "callProviderConfig", "callProviderSecrets"
            ) = (
@@ -27,7 +27,7 @@ pub async fn save_server_telephony(pool: &PgPool, settings: &Value) -> Result<()
                       COALESCE(s."callAndSmsProvider", 'Twilio'),
                       s."twilioAccountSID", s."twilioAuthToken", s."twilioPrimaryPhoneNumber",
                       s."twilioSecondaryPhoneNumbers", s."twilioSmsPhoneNumbers", s."twilioCallVoice",
-                      s."callAndSmsGatewayUrl", s."callAndSmsGatewaySecret",
+                      s."letProjectsChooseCallVoice", s."callAndSmsGatewayUrl", s."callAndSmsGatewaySecret",
                       s."smsProvider", s."smsProviderConfig", s."smsProviderSecrets",
                       s."callProvider", s."callProviderConfig", s."callProviderSecrets"
                FROM jsonb_populate_record(NULL::"GlobalConfig", $2) s
