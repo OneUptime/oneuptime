@@ -24,10 +24,16 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn plans() -> SubscriptionPlans {
-    SubscriptionPlans::from_env([(
-        "SUBSCRIPTION_PLAN_FREE",
-        "Free,plan_free_m,plan_free_y,0,0,0,0",
-    )])
+    SubscriptionPlans::from_env([
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,plan_free_m,plan_free_y,0,0,0,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,plan_growth_m,plan_growth_y,22,220,2,0",
+        ),
+    ])
 }
 
 async fn free_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
@@ -94,6 +100,91 @@ async fn create_subscriber(
         .create(table, row, &InteractionProps::root(), Vec::new())
         .await
         .map(|_| ())
+}
+
+async fn create_monitor(
+    service: &PgService,
+    project: Uuid,
+    status: Uuid,
+    name: &str,
+) -> Result<(), DbError> {
+    let table = find_table(MONITOR_TABLE).ok_or(DbError::BadData("Monitor".into()))?;
+    let mut row = PgRow::new();
+    row.insert("projectId".into(), json!(project));
+    row.insert("name".into(), json!(name));
+    row.insert("slug".into(), json!(name));
+    row.insert("monitorType".into(), json!("Website"));
+    row.insert("currentMonitorStatusId".into(), json!(status));
+    service
+        .create(table, row, &InteractionProps::root(), Vec::new())
+        .await
+        .map(drop)
+}
+
+/// A project is served while a failed payment is tried again, and not once its subscription has
+/// ended (#17243).
+#[tokio::test]
+async fn a_project_adds_until_its_subscription_has_ended() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(pool.clone()),
+        semaphore: Arc::new(Semaphore::in_process()),
+        plans: plans(),
+        ..BillingHookRuntime::default()
+    }));
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let service = service_on(&pool, runtime)?;
+    let project = free_project(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "planName" = 'Growth', "paymentProviderPlanId" = 'plan_growth_m'
+           WHERE _id = $1"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let up: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority)
+           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1) RETURNING _id"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let page = create_status_page(&service, project, "Standing").await?;
+    let mut number = 0;
+    for column in [
+        "paymentProviderSubscriptionStatus",
+        "paymentProviderMeteredSubscriptionStatus",
+    ] {
+        for (status, adds) in [
+            ("past_due", true),
+            ("expired", false),
+            ("paused", false),
+            ("active", true),
+        ] {
+            let set = format!(r#"UPDATE "Project" SET "{column}" = $2 WHERE _id = $1"#);
+            sqlx::query(sqlx::AssertSqlSafe(set))
+                .bind(project)
+                .bind(status)
+                .execute(&pool)
+                .await?;
+            number += 1;
+            let added = [
+                create_status_page(&service, project, &format!("page-{number}"))
+                    .await
+                    .map(drop),
+                create_subscriber(&service, project, &page, &format!("r{number}@free.test")).await,
+                create_monitor(&service, project, up, &format!("monitor-{number}")).await,
+            ];
+            for (added, what) in added.iter().zip(["page", "subscriber", "monitor"]) {
+                assert_eq!(added.is_ok(), adds, "{what} {column} {status}: {added:?}");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
