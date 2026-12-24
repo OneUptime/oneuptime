@@ -150,6 +150,7 @@ export type ScanWarningKey =
   | "objectsTimeLimitWhileListing"
   | "objectsCouldNotList"
   | "objectsListedFirst"
+  | "objectsLeftToTheNextScans"
   | "objectsPatternsNotSampled"
   | "objectsTimeLimitAfterObjects"
   | "objectsBytesAfterObjects"
@@ -383,9 +384,16 @@ export const SCAN_WARNINGS: Readonly<
     ),
     values: { store: NAME, error: TEXT },
   },
+  // From when each scan began with the first name.
   objectsListedFirst: {
     english: translationKey(
       "Listed the first {{count}} objects of {{store}}; the patterns of the objects after them were not sampled.",
+    ),
+    values: { count: COUNT, store: NAME },
+  },
+  objectsLeftToTheNextScans: {
+    english: translationKey(
+      "Listed {{count}} objects of {{store}}; those after them are left to the next scans.",
     ),
     values: { count: COUNT, store: NAME },
   },

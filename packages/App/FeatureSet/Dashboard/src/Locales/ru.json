@@ -25669,6 +25669,7 @@
   "Listed the infrastructure OneUptime AI can inspect": "Получен список инфраструктуры, которую может проверять OneUptime AI",
   "Listed the tools of your MCP servers": "Получен список инструментов ваших MCP-серверов",
   "Listed top exceptions": "Получен список частых исключений",
+  "Listed {{count}} objects of {{store}}; those after them are left to the next scans.": "Получен список объектов в {{store}} ({{count}}); следующие за ними оставлены следующим сканированиям.",
   "Listener": "Прослушиватель",
   "Listener Active Connections": "Активные подключения прослушивателя",
   "Listener Bytes In per Second": "Входящие байты в секунду прослушивателя",

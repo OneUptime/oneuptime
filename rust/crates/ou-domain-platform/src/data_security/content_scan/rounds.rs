@@ -42,7 +42,8 @@ impl ScanRounds {
     }
 
     /// Counts in a scan at `now` that got around `part` of the store, or all of it. One that could
-    /// read nothing says that there is nothing to get around.
+    /// read nothing says that there is nothing to get around, and one that got around none, or does
+    /// not know how much there is, ends no round.
     pub(super) fn add(&mut self, part: Option<ScanPart>, now: DateTime<Utc>) {
         if part.is_some_and(|part| part.all == 0) {
             return;
@@ -52,7 +53,7 @@ impl ScanRounds {
         self.scans += 1;
         let ends = part.is_none_or(|part| {
             self.passed = self.passed.saturating_add(part.passed);
-            self.passed >= part.all
+            part.passed > 0 && self.passed >= part.all
         });
         if ends {
             *self = Self {
@@ -147,6 +148,18 @@ mod tests {
                 "{interval} {on:?} {part:?} {now}: {rounds:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_scan_that_does_not_know_how_much_is_left_ends_no_round() {
+        let mut rounds = after(&[0], Some(ScanPart { passed: 5, all: 10 }));
+        // The store has more files than one scan lists now.
+        for number in 1..=20 {
+            rounds.add(Some(ScanPart { passed: 0, all: 3 }), day(number));
+        }
+        assert_eq!((rounds.whole.len(), rounds.scans), (0, 21));
+        rounds.add(None, day(21));
+        assert_eq!((rounds.whole, rounds.took), (vec![day(0)], 22));
     }
 
     #[test]

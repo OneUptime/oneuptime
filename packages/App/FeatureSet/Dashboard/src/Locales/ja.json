@@ -25669,6 +25669,7 @@
   "Listed the infrastructure OneUptime AI can inspect": "OneUptime AI が調べられるインフラを一覧表示しました",
   "Listed the tools of your MCP servers": "MCP サーバーのツールを一覧表示しました",
   "Listed top exceptions": "上位の例外を一覧表示しました",
+  "Listed {{count}} objects of {{store}}; those after them are left to the next scans.": "{{store}} のオブジェクトを {{count}} 件一覧表示しました。それ以降のオブジェクトは次回以降のスキャンに残しています。",
   "Listener": "リスナー",
   "Listener Active Connections": "リスナーのアクティブ接続数",
   "Listener Bytes In per Second": "リスナーの 1 秒あたりの受信バイト数",

@@ -25669,6 +25669,7 @@
   "Listed the infrastructure OneUptime AI can inspect": "Infrastructure inspectable par l'IA de OneUptime listée",
   "Listed the tools of your MCP servers": "A listé les outils de vos serveurs MCP",
   "Listed top exceptions": "Principales exceptions listées",
+  "Listed {{count}} objects of {{store}}; those after them are left to the next scans.": "{{count}} objets de {{store}} ont été listés ; les suivants sont laissés aux prochaines analyses.",
   "Listener": "Écouteur",
   "Listener Active Connections": "Connexions actives de l'écouteur",
   "Listener Bytes In per Second": "Octets entrants par seconde de l'écouteur",

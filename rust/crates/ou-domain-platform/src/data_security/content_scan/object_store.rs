@@ -3,6 +3,10 @@
 
 use super::findings::{password_fields_of, PASSWORD_FIELDS_KEY};
 use super::model_files::classify_content_with_model_async;
+use super::object_names::{
+    is_object_excluded, list_and_group_objects, ListTurns, ListedObjectGroups, PatternGroup,
+};
+use super::records::{SensitiveRecords, RECORDS_KEY};
 use super::sampler::ContentScanResult;
 use super::setup::{ScanLimits, ScanSetup};
 use crate::data_security::response::aws::{is_aws_region, is_s3_bucket_name};
@@ -14,7 +18,7 @@ use ou_data_classifier::finding_tally::{MAX_COUNTED_DISTINCT_VALUES, MAX_MASKED_
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::ner_model::{get_model_warnings, ScanPart, ScanPlaces, CONTENT_STORE_KEY};
 use ou_data_classifier::password_hashes::MAX_PLAINTEXT_PASSWORD_FIELDS;
-use ou_data_classifier::path_pattern::{object_extension, to_path_pattern};
+use ou_data_classifier::path_pattern::to_path_pattern;
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
     UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN, MAX_UNPLACED_LOCATION_LENGTH,
@@ -34,13 +38,13 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode};
 use reqwest::Method;
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Objects listed per sampled object (`LISTING_FACTOR`).
 pub const LISTING_FACTOR: usize = 10;
 /// Absolute upper bound on listed objects (`MAX_LISTED_OBJECTS`).
 pub const MAX_LISTED_OBJECTS: usize = 200_000;
-const LIST_PAGE_SIZE: usize = 1_000;
+pub(super) const LIST_PAGE_SIZE: usize = 1_000;
 /// Maximum objects sampled per path pattern (`SAMPLES_PER_PATTERN`).
 pub const SAMPLES_PER_PATTERN: usize = 5;
 /// Days after which an unchanged etag is reread (`REREAD_AFTER_DAYS`).
@@ -70,7 +74,7 @@ const GCS_STORAGE_SERVICE: &str = "storage.googleapis.com";
 const UNREADABLE_S3_STORAGE_CLASSES: [&str; 2] = ["GLACIER", "DEEP_ARCHIVE"];
 
 /// Known binary/archive extensions skipped before fetching (`UNREAD_EXTENSIONS`).
-fn unread_extension_format(ext: &str) -> Option<&'static str> {
+pub(super) fn unread_extension_format(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "png" => "PNG image",
         "jpg" | "jpeg" => "JPEG image",
@@ -132,6 +136,8 @@ pub struct ObjectStoreObject {
 pub struct ObjectStoreListPage {
     /// Objects in this page.
     pub objects: Vec<ObjectStoreObject>,
+    /// The folders in this page, each with the `/` it ends in, when one folder is listed.
+    pub folders: Vec<String>,
     /// Continuation token / marker for the next page.
     pub next_token: Option<String>,
     /// Keys of the objects that are there but cannot be read, as they are archived.
@@ -144,9 +150,12 @@ pub trait ObjectStoreReader: Send + Sync {
     /// Display name for warnings (`s3://bucket`, `gs://bucket`, `https://acct.blob.../container`).
     fn description(&self) -> &str;
 
-    /// Lists up to `max_keys` objects starting from `next_token`.
+    /// Lists by name, up to `max_keys` from `next_token` on, the objects of all folders, or what
+    /// stands in one `folder` itself: "" is the store, above all of them. A token for the objects of
+    /// all folders is good for a later scan too.
     async fn list_objects(
         &self,
+        folder: Option<&str>,
         next_token: Option<&str>,
         max_keys: usize,
     ) -> Result<ObjectStoreListPage, String>;
@@ -217,7 +226,7 @@ fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, St
     out
 }
 
-fn describe_error(error: &str) -> String {
+pub(super) fn describe_error(error: &str) -> String {
     error
         .lines()
         .next()
@@ -356,61 +365,6 @@ impl FindingsAcc {
     }
 }
 
-fn by_recency(a: &ObjectStoreObject, b: &ObjectStoreObject) -> std::cmp::Ordering {
-    let first = a.last_modified.map_or(-1, |dt| dt.timestamp_millis());
-    let second = b.last_modified.map_or(-1, |dt| dt.timestamp_millis());
-    second.cmp(&first).then_with(|| b.key.cmp(&a.key))
-}
-
-struct PatternGroup {
-    /// The number of its container among those of the store.
-    container: usize,
-    pattern: String,
-    objects: Vec<ObjectStoreObject>,
-    /// The number of the first of them that the scan did not choose, of those that are due.
-    cursor: usize,
-    picked: usize,
-    /// Whether the scan came to one of them.
-    is_read: bool,
-    unread_formats: Vec<String>,
-}
-
-impl PatternGroup {
-    /// Whether the scan ended before it came to it, and had something to read of it.
-    fn is_left(&self) -> bool {
-        !self.is_read && (self.picked > 0 || self.cursor < self.objects.len())
-    }
-}
-
-#[derive(Default)]
-struct ListedObjectGroups {
-    ordered: Vec<PatternGroup>,
-    listed_keys: HashSet<String>,
-    listing_finished: bool,
-    is_complete: bool,
-}
-
-impl ListedObjectGroups {
-    /// Which of the objects read earlier are gone: those not listed. A store lists its objects by
-    /// name, so that one after the last of an unfinished list may still be there.
-    fn is_gone(&self) -> impl Fn(&str) -> bool + '_ {
-        let last = self.listed_keys.iter().max().map(String::as_str);
-        move |key: &str| {
-            !self.listed_keys.contains(key)
-                && (self.listing_finished || last.is_some_and(|last| key < last))
-        }
-    }
-}
-
-/// Whether the exclusions leave an object out, by its path in its container or by the one that
-/// findings show, which begins with the container's name.
-fn is_object_excluded(container: &str, key: &str, normalized_exclusions: &[String]) -> bool {
-    let shown = format!("{container}{key}");
-    normalized_exclusions
-        .iter()
-        .any(|prefix| key.starts_with(prefix) || shown.starts_with(prefix))
-}
-
 /// A bucket, or one container of a storage account, and what the scans know of its objects.
 struct Container<'r> {
     /// What stands before the names of its objects: nothing in a bucket.
@@ -425,6 +379,8 @@ struct Container<'r> {
     is_left: bool,
     /// Where its scans go on in the order of its patterns.
     places: ScanPlaces,
+    /// Where they go on with its names; none when one of them lists all.
+    list: Option<ListTurns>,
 }
 
 impl<'r> Container<'r> {
@@ -442,6 +398,7 @@ impl<'r> Container<'r> {
             listed: ListedObjectGroups::default(),
             is_left: true,
             places: ScanPlaces::read(previous_state),
+            list: ListTurns::read(previous_state),
         }
     }
 
@@ -450,11 +407,26 @@ impl<'r> Container<'r> {
         let is_unlisted = !self.listed.is_complete && self.listed.listed_keys.is_empty();
         self.is_left || is_unlisted
     }
+
+    /// How many scans get around it, as far as they know: around its names, or its patterns.
+    fn turns(&self) -> Option<usize> {
+        let part = self.places.part.filter(|part| part.passed > 0);
+        let of_patterns = part.map(|part| part.all.div_ceil(part.passed));
+        self.list.as_ref().map(ListTurns::needed).or(of_patterns)
+    }
+
+    fn write_places(&self, places: &ScanPlaces, state: &mut Map<String, Value>) {
+        places.write_to(state);
+        if let Some(list) = &self.list {
+            list.write_to(state);
+        }
+    }
 }
 
-/// Lists the objects of the containers that a scan reads. Their patterns take turns, the first of
-/// each container before the second of any, so that each has its share of what the scan reads. The
-/// first of a container is the one where its last scan stopped.
+/// Lists the objects of the containers that a scan reads, each from where its last scan stopped.
+/// Their patterns take turns, the first of each container before the second of any, so that each
+/// has its share of what the scan reads. The first of a container is the one where its last scan
+/// stopped.
 async fn list_containers(
     containers: &mut [Container<'_>],
     normalized_exclusions: &[String],
@@ -473,10 +445,16 @@ async fn list_containers(
         if number > 0 && Utc::now() >= deadline {
             break;
         }
-        let place = (number, container.prefix.as_str());
-        let exclusions = normalized_exclusions;
-        let mut listed =
-            list_and_group_objects(reader, place, exclusions, deadline, max_listed, warn).await;
+        let mut listed = list_and_group_objects(
+            reader,
+            (number, container.prefix.as_str()),
+            container.list.as_ref(),
+            normalized_exclusions,
+            deadline,
+            max_listed,
+            warn,
+        )
+        .await;
         let place = container.places.scan.as_deref().unwrap_or_default();
         let first = listed
             .ordered
@@ -488,135 +466,6 @@ async fn list_containers(
     }
     ranked.sort_by_key(|(rank, _)| *rank);
     ranked.into_iter().map(|(_, group)| group).collect()
-}
-
-async fn list_and_group_objects(
-    reader: &dyn ObjectStoreReader,
-    (container, prefix): (usize, &str),
-    normalized_exclusions: &[String],
-    deadline: DateTime<Utc>,
-    max_listed: usize,
-    warn: &mut (dyn FnMut(String) + Send),
-) -> ListedObjectGroups {
-    let mut groups: BTreeMap<String, PatternGroup> = BTreeMap::new();
-    let mut listed_keys: HashSet<String> = HashSet::new();
-    let mut listed: usize = 0;
-    let mut archived: usize = 0;
-    let mut next_token: Option<String> = None;
-    let mut listing_finished = false;
-    let mut is_complete = true;
-    let max_pages = max_listed.div_ceil(LIST_PAGE_SIZE) + 10;
-
-    for _ in 0..max_pages {
-        if Utc::now() >= deadline {
-            is_complete = false;
-            warn(format!(
-                "The scan reached its time limit while listing {}, after {listed} objects.",
-                reader.description()
-            ));
-            break;
-        }
-        let ask = LIST_PAGE_SIZE.min(max_listed.saturating_sub(listed)).max(1);
-        let remaining = (deadline - Utc::now()).to_std().unwrap_or_default();
-        let page =
-            match tokio::time::timeout(remaining, reader.list_objects(next_token.as_deref(), ask))
-                .await
-            {
-                Ok(Ok(page)) => page,
-                Ok(Err(err)) => {
-                    is_complete = false;
-                    warn(format!(
-                        "Could not list the objects of {}: {}",
-                        reader.description(),
-                        describe_error(&err)
-                    ));
-                    break;
-                }
-                Err(_) => {
-                    is_complete = false;
-                    warn(format!(
-                        "The scan reached its time limit while listing {}, after {listed} objects.",
-                        reader.description()
-                    ));
-                    break;
-                }
-            };
-
-        for object in page.objects {
-            if listed >= max_listed {
-                break;
-            }
-            listed += 1;
-            if object.key.is_empty() || object.key.ends_with('/') || object.size_in_bytes == 0 {
-                continue;
-            }
-            listed_keys.insert(object.key.clone());
-            if is_object_excluded(prefix, &object.key, normalized_exclusions) {
-                continue;
-            }
-            let pattern = format!("{prefix}{}", to_path_pattern(&object.key));
-            let group = groups
-                .entry(pattern)
-                .or_insert_with_key(|pattern| PatternGroup {
-                    container,
-                    pattern: pattern.clone(),
-                    objects: Vec::new(),
-                    cursor: 0,
-                    picked: 0,
-                    is_read: false,
-                    unread_formats: Vec::new(),
-                });
-            let ext = object_extension(&object.key);
-            if let Some(format) = unread_extension_format(&ext) {
-                if !group.unread_formats.iter().any(|f| f == format) {
-                    group.unread_formats.push(format.to_string());
-                }
-                continue;
-            }
-            group.objects.push(object);
-        }
-        archived += page.archived.len();
-        listed_keys.extend(page.archived);
-
-        next_token = page.next_token;
-        if next_token.is_none() {
-            listing_finished = true;
-            break;
-        }
-        if listed >= max_listed {
-            break;
-        }
-    }
-    // It ends for its length as well: that of the objects to read, or of its pages, which archived
-    // objects fill too.
-    if is_complete && !listing_finished {
-        warn(format!(
-            "Listed the first {} objects of {}; the patterns of the objects after them were not sampled.",
-            listed + archived,
-            reader.description()
-        ));
-    }
-
-    let mut ordered: Vec<PatternGroup> = Vec::new();
-    for mut group in groups.into_values() {
-        group.objects.sort_by(by_recency);
-        for format in &group.unread_formats {
-            warn(format!(
-                "{}: not scanned: {format} is not supported yet",
-                group.pattern
-            ));
-        }
-        if !group.objects.is_empty() {
-            ordered.push(group);
-        }
-    }
-
-    ListedObjectGroups {
-        ordered,
-        listed_keys,
-        listing_finished,
-        is_complete,
-    }
 }
 
 /// The objects that a scan reads, each with the number of its pattern: first those whose free text
@@ -690,15 +539,16 @@ pub async fn sample_object_store(
     setup: &ScanSetup,
 ) -> ContentScanResult {
     let mut bucket = [Container::new(String::new(), Some(reader), previous_state)];
-    let (mut result, mut etags) = sample_containers(&mut bucket, exclusions, setup).await;
+    let (mut result, mut etags) =
+        sample_containers(&mut bucket, exclusions, previous_state, setup).await;
     let [bucket] = bucket;
     let mut state = state_of(etags.pop().unwrap_or_default());
     let places = if bucket.is_unread() {
-        bucket.places.unmoved()
+        bucket.places.clone().unmoved()
     } else {
-        bucket.places
+        bucket.places.clone()
     };
-    places.write_to(&mut state);
+    bucket.write_places(&places, &mut state);
     result.next_state = Some(state);
     result
 }
@@ -708,6 +558,7 @@ pub async fn sample_object_store(
 async fn sample_containers(
     containers: &mut [Container<'_>],
     exclusions: &[String],
+    previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
 ) -> (ContentScanResult, Vec<Map<String, Value>>) {
     let mut result = ContentScanResult {
@@ -924,7 +775,8 @@ async fn sample_containers(
         stats.1 += records;
     }
 
-    note_sensitive_records(&mut result, &ordered, pattern_stats, containers);
+    let known = SensitiveRecords::read(previous_state.and_then(|state| state.get(RECORDS_KEY)));
+    note_sensitive_records(&mut result, &ordered, pattern_stats, containers, &known);
     note_places(&ordered, containers);
     let entries = next_entries(containers);
     for (number, key, entry) in &entries {
@@ -962,12 +814,14 @@ async fn sample_containers(
 /// Notes how many records hold sensitive data in each pattern, scaled to all its objects from those
 /// that are known: the ones `read` now, with how many they are and how many such records they hold,
 /// and the ones an earlier scan read that are still there. A pattern whose objects are all gone
-/// holds none.
+/// holds none. A scan that lists a part of the names sees a part of a pattern's objects, so what it
+/// counts stands only where no more are `known`.
 fn note_sensitive_records(
     result: &mut ContentScanResult,
     ordered: &[PatternGroup],
     mut read: HashMap<usize, (usize, f64)>,
     containers: &[Container<'_>],
+    known: &SensitiveRecords,
 ) {
     let numbers: HashMap<&str, usize> = ordered
         .iter()
@@ -979,7 +833,7 @@ fn note_sensitive_records(
         for (key, entry) in &container.previous {
             let pattern = format!("{}{}", container.prefix, to_path_pattern(key));
             match (numbers.get(pattern.as_str()), entry.records) {
-                (None, _) if is_gone(key) => {
+                (None, _) if container.listed.is_whole && is_gone(key) => {
                     result.sensitive_records.insert(pattern, 0);
                 }
                 (Some(number), Some(records))
@@ -992,21 +846,24 @@ fn note_sensitive_records(
                 _ => {}
             }
         }
-        let is_all_listed = container.reader.is_none() || container.listed.listing_finished;
+        let is_all_listed = container.reader.is_none() || container.listed.is_whole;
         result.has_unread |= !container.unchanged_keys.is_empty() || !is_all_listed;
     }
     for (number, (objects, records)) in read {
         let group = &ordered[number];
         let scale = group.objects.len() as f64 / objects.max(1) as f64;
         let records = (records * scale).round() as i64;
-        result
-            .sensitive_records
-            .insert(group.pattern.clone(), records);
+        if containers[group.container].listed.is_whole || records >= known.of(&group.pattern) {
+            result
+                .sensitive_records
+                .insert(group.pattern.clone(), records);
+        }
     }
 }
 
 /// Notes where the next scan goes on in each container that this one read: at the first pattern
-/// that it left.
+/// that it left. Where a scan lists a part of the names, the next one lists the same until each of
+/// their patterns had its turn, and then those after them.
 fn note_places(ordered: &[PatternGroup], containers: &mut [Container<'_>]) {
     for (number, container) in containers.iter_mut().enumerate() {
         if container.is_unread() {
@@ -1017,13 +874,29 @@ fn note_places(ordered: &[PatternGroup], containers: &mut [Container<'_>]) {
             .filter(|group| group.container == number)
             .collect();
         let left = own.iter().position(|group| group.is_left());
+        // Those before the place of the last scan are the last ones now, and had their turn then.
+        let place = container.places.scan.take().unwrap_or_default();
+        let first = own.iter().position(|group| group.pattern < place);
+        let had_turns = left.is_none_or(|left| first.is_some_and(|first| left >= first));
+        container.list = container
+            .listed
+            .next_turns(container.list.take(), had_turns);
+        let part = |passed| ScanPart {
+            passed,
+            all: own.len().max(1),
+        };
+        let (left, part) = match &container.list {
+            None => (left, left.map(part)),
+            // How many names there are, only the end of the list says.
+            Some(list) => (
+                left.filter(|_| !had_turns),
+                list.is_under_way().then(|| part(0)),
+            ),
+        };
         container.places = ScanPlaces {
-            scan: left.map(|passed| own[passed].pattern.clone()),
+            scan: left.map(|left| own[left].pattern.clone()),
             model: None,
-            part: left.map(|passed| ScanPart {
-                passed,
-                all: own.len(),
-            }),
+            part,
         };
     }
 }
@@ -1123,7 +996,8 @@ pub async fn sample_storage_account(
             Container::new(format!("{name}/"), reader, state.and_then(Value::as_object))
         })
         .collect();
-    let (mut result, etags) = sample_containers(&mut parts, exclusions, setup).await;
+    let (mut result, etags) =
+        sample_containers(&mut parts, exclusions, previous_state, setup).await;
 
     let left: Vec<&str> = names
         .iter()
@@ -1147,18 +1021,17 @@ pub async fn sample_storage_account(
         if !etags.is_empty() {
             state = state_of(etags);
         }
-        part.places.write_to(&mut state);
+        part.write_places(&part.places, &mut state);
         if !state.is_empty() {
             states.insert(name.to_string(), Value::Object(state));
         }
     }
     let mut state = Map::from_iter([(CONTAINER_STATES_KEY.to_string(), Value::Object(states))]);
-    // A container with more patterns than its share of a scan has several turns, and the account
-    // is read whole when the one with the most of them is.
+    // A container with more names or patterns than its share of a scan has several turns, and the
+    // account is read whole when the one with the most of them is.
     let turns = parts
         .iter()
-        .filter_map(|part| part.places.part.filter(|part| part.passed > 0))
-        .map(|part| part.all.div_ceil(part.passed))
+        .filter_map(Container::turns)
         .fold(1, usize::max);
     let passed = parts.iter().position(|part| part.is_left);
     let part = ScanPart {
@@ -1247,6 +1120,7 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
 
     async fn list_objects(
         &self,
+        folder: Option<&str>,
         next_token: Option<&str>,
         max_keys: usize,
     ) -> Result<ObjectStoreListPage, String> {
@@ -1264,8 +1138,13 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
             ("max-keys", capped.as_str()),
             ("encoding-type", "url"),
         ];
-        if let Some(token) = next_token.filter(|t| !t.is_empty()) {
-            query.push(("continuation-token", token));
+        let token = next_token.filter(|token| !token.is_empty());
+        if let Some(folder) = folder {
+            query.extend([("delimiter", "/"), ("prefix", folder)]);
+            query.extend(token.map(|token| ("continuation-token", token)));
+        } else {
+            // S3 does not say how long a token of its own is good for: a name always is.
+            query.extend(token.map(|name| ("start-after", name)));
         }
         let path = format!("/{}", self.bucket);
         let answer = send_aws_rest(
@@ -1287,19 +1166,23 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
         .map_err(|e| e.message)?;
         let xml = answer.text();
         let encoded = read_tag(&xml, "EncodingType") == "url";
-        let mut objects = Vec::new();
-        let mut archived = Vec::new();
-        for item in read_tags(&xml, "Contents") {
-            let written = read_child(&item, "Key");
-            let key = if encoded {
+        let name = |written: String| {
+            if encoded {
                 decode_s3_url_key(&written)
             } else {
                 written
-            };
+            }
+        };
+        let mut objects = Vec::new();
+        let mut archived = Vec::new();
+        let mut last = String::new();
+        for item in read_tags(&xml, "Contents") {
+            let key = name(read_child(&item, "Key"));
             let storage_class = read_child(&item, "StorageClass").to_uppercase();
             if key.is_empty() {
                 continue;
             }
+            last.clone_from(&key);
             if UNREADABLE_S3_STORAGE_CLASSES.contains(&storage_class.as_str()) {
                 archived.push(key);
                 continue;
@@ -1315,10 +1198,19 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
                 etag: (!etag.is_empty()).then_some(etag),
             });
         }
+        let folders = read_tags(&xml, "CommonPrefixes")
+            .iter()
+            .map(|item| name(read_child(item, "Prefix")))
+            .collect();
         let is_truncated = read_tag(&xml, "IsTruncated").eq_ignore_ascii_case("true");
-        let next = read_tag(&xml, "NextContinuationToken");
+        let next = if folder.is_some() {
+            read_tag(&xml, "NextContinuationToken")
+        } else {
+            last
+        };
         Ok(ObjectStoreListPage {
             objects,
+            folders,
             next_token: (is_truncated && !next.is_empty()).then_some(next),
             archived,
         })
@@ -1433,6 +1325,12 @@ fn validate_azure_settings(settings: &ConnectionSettings) -> Result<(bool, Strin
     Ok((us_gov, secret))
 }
 
+/// What asks Azure and Google for what stands in one folder itself.
+fn folder_query(folder: &str) -> String {
+    let folder = utf8_percent_encode(folder, URI_COMPONENT);
+    format!("&delimiter=%2F&prefix={folder}")
+}
+
 fn encode_blob_path(key: &str) -> String {
     key.split('/')
         .map(|seg| utf8_percent_encode(seg, URI_COMPONENT).to_string())
@@ -1537,6 +1435,7 @@ impl ObjectStoreReader for AzureBlobObjectStoreReader {
 
     async fn list_objects(
         &self,
+        folder: Option<&str>,
         next_token: Option<&str>,
         max_keys: usize,
     ) -> Result<ObjectStoreListPage, String> {
@@ -1553,6 +1452,9 @@ impl ObjectStoreReader for AzureBlobObjectStoreReader {
             "{}?restype=container&comp=list&maxresults={max_results}",
             self.container_url
         );
+        if let Some(folder) = folder {
+            url.push_str(&folder_query(folder));
+        }
         if let Some(marker) = next_token.filter(|m| !m.is_empty()) {
             url.push_str(&format!(
                 "&marker={}",
@@ -1596,9 +1498,14 @@ impl ObjectStoreReader for AzureBlobObjectStoreReader {
                 etag: (!etag.is_empty()).then_some(etag),
             });
         }
+        let folders = read_tags(&xml, "BlobPrefix")
+            .iter()
+            .map(|item| read_child(item, "Name"))
+            .collect();
         let next = read_tag(&xml, "NextMarker");
         Ok(ObjectStoreListPage {
             objects,
+            folders,
             next_token: (!next.is_empty()).then_some(next),
             archived: Vec::new(),
         })
@@ -1686,6 +1593,7 @@ impl ObjectStoreReader for GcsObjectStoreReader {
 
     async fn list_objects(
         &self,
+        folder: Option<&str>,
         next_token: Option<&str>,
         max_keys: usize,
     ) -> Result<ObjectStoreListPage, String> {
@@ -1697,8 +1605,14 @@ impl ObjectStoreReader for GcsObjectStoreReader {
         let mut url = format!(
             "{}/o?maxResults={max_results}&fields={}",
             self.bucket_url,
-            utf8_percent_encode("items(name,size,updated,etag),nextPageToken", URI_COMPONENT)
+            utf8_percent_encode(
+                "items(name,size,updated,etag),prefixes,nextPageToken",
+                URI_COMPONENT
+            )
         );
+        if let Some(folder) = folder {
+            url.push_str(&folder_query(folder));
+        }
         if let Some(page_token) = next_token.filter(|t| !t.is_empty()) {
             url.push_str(&format!(
                 "&pageToken={}",
@@ -1759,8 +1673,17 @@ impl ObjectStoreReader for GcsObjectStoreReader {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let folders = response
+            .get("prefixes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
         Ok(ObjectStoreListPage {
             objects,
+            folders,
             next_token: next,
             archived: Vec::new(),
         })
@@ -1813,6 +1736,7 @@ impl ObjectStoreReader for GcsObjectStoreReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_security::content_scan::rounds::ScanRounds;
     use crate::data_security::content_scan::setup::{finder_of, ScanLimits};
     use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
     use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -1835,7 +1759,9 @@ mod tests {
     use ou_data_classifier::shadow_count::{compile_shadow_detectors, ShadowDraft};
     use ou_data_classifier::{Scanner, ScannerOptions};
     use ou_domain_core::cloud_savings::aws::AwsKeys;
-    use std::sync::Arc;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use tokio::net::TcpListener;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -1974,6 +1900,7 @@ mod tests {
 
         async fn list_objects(
             &self,
+            _folder: Option<&str>,
             next_token: Option<&str>,
             _max_keys: usize,
         ) -> Result<ObjectStoreListPage, String> {
@@ -2253,7 +2180,7 @@ mod tests {
                         },
                     ],
                     next_token: Some("1".to_string()),
-                    archived: Vec::new(),
+                    ..ObjectStoreListPage::default()
                 }),
                 Ok(ObjectStoreListPage {
                     objects: vec![
@@ -2288,8 +2215,7 @@ mod tests {
                             etag: Some("etag-w1".to_string()),
                         },
                     ],
-                    next_token: None,
-                    archived: Vec::new(),
+                    ..ObjectStoreListPage::default()
                 }),
             ],
             bodies,
@@ -2368,8 +2294,7 @@ mod tests {
                         etag: None,
                     },
                 ],
-                next_token: None,
-                archived: Vec::new(),
+                ..ObjectStoreListPage::default()
             })],
             bodies: two_bodies,
             list_delay_ms: 0,
@@ -2419,8 +2344,7 @@ mod tests {
                             last_modified: Some(now),
                             etag: Some(format!("etag-{container}")),
                         }],
-                        next_token: None,
-                        archived: Vec::new(),
+                        ..ObjectStoreListPage::default()
                     })],
                     bodies: map,
                     list_delay_ms: 0,
@@ -2471,7 +2395,31 @@ mod tests {
             .route(
                 "/aws/s3/{region}/{bucket}",
                 get(|Query(q): Query<HashMap<String, String>>| async move {
-                    if q.get("continuation-token").map(String::as_str) == Some("tok2") {
+                    if q.get("delimiter").map(String::as_str) == Some("/") {
+                        // What stands in the folder itself, in two pages.
+                        return if q.get("prefix").map(String::as_str) != Some("dir/a+b c/") {
+                            (StatusCode::BAD_REQUEST, "")
+                        } else if q.get("continuation-token").map(String::as_str) == Some("tok2") {
+                            (
+                                StatusCode::OK,
+                                "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>\
+                                 <Prefix>dir/a%2Bb+c/</Prefix><Delimiter>/</Delimiter>\
+                                 <CommonPrefixes><Prefix>dir/a%2Bb+c/y/</Prefix></CommonPrefixes>\
+                                 </ListBucketResult>",
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated>\
+                                 <NextContinuationToken>tok2</NextContinuationToken>\
+                                 <Prefix>dir/a%2Bb+c/</Prefix><Delimiter>/</Delimiter>\
+                                 <Contents><Key>dir/a%2Bb+c/1.csv</Key><Size>5</Size><ETag>\"e3\"</ETag></Contents>\
+                                 <CommonPrefixes><Prefix>dir/a%2Bb+c/x+1/</Prefix></CommonPrefixes>\
+                                 </ListBucketResult>",
+                            )
+                        };
+                    }
+                    if q.get("start-after").map(String::as_str) == Some("dir/cold.csv") {
                         return (
                             StatusCode::OK,
                             "<ListBucketResult><IsTruncated>false</IsTruncated>\
@@ -2484,7 +2432,7 @@ mod tests {
                         "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated>\
                          <NextContinuationToken>tok2</NextContinuationToken>\
                          <Contents><Key>dir/a+b%20c.csv</Key><Size>50</Size><LastModified>2026-12-01T00:00:00.000Z</LastModified><ETag>\"e1\"</ETag><StorageClass>STANDARD</StorageClass></Contents>\
-                         <Contents><Key>cold/archive.csv</Key><Size>99</Size><StorageClass>GLACIER</StorageClass></Contents>\
+                         <Contents><Key>dir/cold.csv</Key><Size>99</Size><StorageClass>GLACIER</StorageClass></Contents>\
                          </ListBucketResult>",
                     )
                 }),
@@ -2537,6 +2485,18 @@ mod tests {
                 "/azure-blob/{account}/{container}",
                 get(|Query(q): Query<HashMap<String, String>>| async move {
                     let next = if q.contains_key("marker") { "" } else { "bm2" };
+                    if q.get("delimiter").map(String::as_str) == Some("/") {
+                        let folder = q.get("prefix").cloned().unwrap_or_default();
+                        return (
+                            StatusCode::OK,
+                            format!(
+                                "<EnumerationResults><Prefix>{folder}</Prefix><Delimiter>/</Delimiter><Blobs>\
+                                 <BlobPrefix><Name>{folder}x &amp; y/</Name></BlobPrefix>\
+                                 <Blob><Name>{folder}1.csv</Name><Properties><Content-Length>20</Content-Length></Properties></Blob>\
+                                 </Blobs><NextMarker>{next}</NextMarker></EnumerationResults>"
+                            ),
+                        );
+                    }
                     (
                         StatusCode::OK,
                         format!(
@@ -2572,6 +2532,19 @@ mod tests {
             .route(
                 "/gcp-storage/b/{bucket}/o",
                 get(|Query(q): Query<HashMap<String, String>>| async move {
+                    if q.get("delimiter").map(String::as_str) == Some("/") {
+                        let folder = q.get("prefix").cloned().unwrap_or_default();
+                        let fields = q.get("fields").cloned().unwrap_or_default();
+                        assert!(fields.contains(",prefixes,"), "{fields}");
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "prefixes": [format!("{folder}x & y/")],
+                                "items": [{"name": format!("{folder}1.csv"), "size": "7"}]
+                            })
+                            .to_string(),
+                        );
+                    }
                     if q.get("pageToken").map(String::as_str) == Some("p2") {
                         return (
                             StatusCode::OK,
@@ -2641,13 +2614,24 @@ mod tests {
             "111122223333",
         )?;
         assert_eq!(s3.description(), "s3://valid-bucket");
-        let p1 = s3.list_objects(None, 100).await?;
+        let p1 = s3.list_objects(None, None, 100).await?;
         assert_eq!(p1.objects.len(), 1);
         assert_eq!(p1.objects[0].key, "dir/a b c.csv");
-        assert_eq!(p1.next_token.as_deref(), Some("tok2"));
-        let p2 = s3.list_objects(p1.next_token.as_deref(), 100).await?;
+        // The list goes on after its last name, which any later scan can do too.
+        assert_eq!(p1.archived, ["dir/cold.csv"]);
+        assert_eq!(p1.next_token.as_deref(), Some("dir/cold.csv"));
+        let p2 = s3.list_objects(None, p1.next_token.as_deref(), 100).await?;
         assert_eq!(p2.objects[0].key, "plain.csv");
-        assert!(p2.next_token.is_none());
+        assert!(p2.next_token.is_none() && p2.folders.is_empty());
+        let folder = Some("dir/a+b c/");
+        let f1 = s3.list_objects(folder, None, 100).await?;
+        assert_eq!(f1.objects[0].key, "dir/a+b c/1.csv");
+        assert_eq!(f1.folders, ["dir/a+b c/x 1/"]);
+        let f2 = s3
+            .list_objects(folder, f1.next_token.as_deref(), 100)
+            .await?;
+        assert_eq!(f2.folders, ["dir/a+b c/y/"]);
+        assert!(f2.objects.is_empty() && f2.next_token.is_none());
         assert!(s3.read_object_start("ok.csv", 0).await?.is_empty());
         assert!(s3.read_object_start("a/../b.csv", 10).await.is_err());
         assert_eq!(s3.read_object_start("ok.csv", 5).await?, b"01234");
@@ -2664,12 +2648,16 @@ mod tests {
         let az =
             AzureBlobObjectStoreReader::new(clouds.clone(), az_settings, "acmedata01", "ctr1")?;
         assert!(az.description().ends_with("/ctr1"));
-        let ap1 = az.list_objects(None, 100).await?;
+        let ap1 = az.list_objects(None, None, 100).await?;
         assert_eq!(ap1.objects.len(), 1);
         assert_eq!(ap1.objects[0].key, "a/b.csv");
         assert_eq!(ap1.next_token.as_deref(), Some("bm2"));
-        let ap2 = az.list_objects(Some("bm2"), 100).await?;
-        assert!(ap2.next_token.is_none());
+        let ap2 = az.list_objects(None, Some("bm2"), 100).await?;
+        assert!(ap2.next_token.is_none() && ap2.folders.is_empty());
+        let inside = az.list_objects(folder, None, 100).await?;
+        assert_eq!(inside.objects[0].key, "dir/a+b c/1.csv");
+        assert_eq!(inside.folders, ["dir/a+b c/x & y/"]);
+        assert_eq!(inside.next_token.as_deref(), Some("bm2"));
         assert!(az.read_object_start("a/b.csv", 0).await?.is_empty());
         assert_eq!(az.read_object_start("a/b.csv", 5).await?, b"hello");
         assert!(az.read_object_start("empty.csv", 10).await?.is_empty());
@@ -2683,13 +2671,17 @@ mod tests {
         assert!(GcsObjectStoreReader::new(clouds.clone(), gcp_settings.clone(), "BAD").is_err());
         let gcs = GcsObjectStoreReader::new(clouds, gcp_settings, "demo-bucket")?;
         assert_eq!(gcs.description(), "gs://demo-bucket");
-        let gp1 = gcs.list_objects(None, 100).await?;
+        let gp1 = gcs.list_objects(None, None, 100).await?;
         assert_eq!(gp1.objects.len(), 1);
         assert_eq!(gp1.objects[0].key, "first.csv");
         assert_eq!(gp1.objects[0].size_in_bytes, 42);
         assert_eq!(gp1.next_token.as_deref(), Some("p2"));
-        let gp2 = gcs.list_objects(Some("p2"), 100).await?;
+        let gp2 = gcs.list_objects(None, Some("p2"), 100).await?;
         assert_eq!(gp2.objects[0].size_in_bytes, 7);
+        assert!(gp2.folders.is_empty());
+        let inside = gcs.list_objects(folder, None, 100).await?;
+        assert_eq!(inside.objects[0].key, "dir/a+b c/1.csv");
+        assert_eq!(inside.folders, ["dir/a+b c/x & y/"]);
         assert!(gcs.read_object_start("..", 10).await.is_err());
         assert!(gcs.read_object_start("first.csv", 0).await?.is_empty());
         assert_eq!(gcs.read_object_start("first.csv", 5).await?, b"hello");
@@ -2719,6 +2711,7 @@ mod tests {
             .collect();
         let page = ObjectStoreListPage {
             objects,
+            folders: Vec::new(),
             next_token: listed.map(|_| "1".to_string()),
             archived: archived.iter().map(ToString::to_string).collect(),
         };
@@ -2743,9 +2736,9 @@ mod tests {
         let soon = Utc::now() + Duration::minutes(5);
         let setup = make_setup(100, 4_096, 100_000, soon, None, false);
         let page = |number: usize| ObjectStoreListPage {
-            objects: Vec::new(),
             next_token: Some((number + 1).to_string()),
             archived: vec![format!("2019/{number:03}.csv")],
+            ..ObjectStoreListPage::default()
         };
         let endless = FakeObjectReader {
             pages: (0..100).map(|number| Ok(page(number))).collect(),
@@ -2754,7 +2747,7 @@ mod tests {
         let scan = sample_object_store(&endless, &[], None, &setup).await;
         assert_eq!(
             scan.warnings,
-            ["Listed the first 11 objects of s3://bucket; the patterns of the objects after them were not sampled."]
+            ["Listed 11 objects of s3://bucket; those after them are left to the next scans."]
         );
         let known = ou_testkit::ScanWarnings::read()?;
         assert!(known.unknown(&scan.warnings).is_empty());
@@ -2973,6 +2966,302 @@ mod tests {
             state = scan.next_state;
         }
         Ok(())
+    }
+
+    /// A bucket as the clouds list it: by name, the files of all folders or what stands in one.
+    #[derive(Default)]
+    struct ListedByName {
+        files: BTreeMap<String, &'static str>,
+        asked: Mutex<Asked>,
+        /// Whether it does not know any more where the last scan stopped.
+        is_forgetful: AtomicBool,
+    }
+
+    /// What a scan asked it for: how many requests and names, and the folders and files.
+    #[derive(Debug, Default)]
+    struct Asked {
+        requests: usize,
+        names: usize,
+        folders: Vec<String>,
+        files: HashSet<String>,
+    }
+
+    impl ListedByName {
+        fn of(files: impl IntoIterator<Item = String>, held: &'static str) -> Self {
+            Self {
+                files: files.into_iter().map(|name| (name, held)).collect(),
+                ..Self::default()
+            }
+        }
+
+        /// What it was asked for since the last time.
+        fn asked(&self) -> Asked {
+            let asked = self.asked.lock();
+            asked.map_or_else(|_| Asked::default(), |mut it| std::mem::take(&mut *it))
+        }
+    }
+
+    #[async_trait]
+    impl ObjectStoreReader for ListedByName {
+        fn description(&self) -> &str {
+            "s3://bucket"
+        }
+
+        async fn list_objects(
+            &self,
+            folder: Option<&str>,
+            next_token: Option<&str>,
+            max_keys: usize,
+        ) -> Result<ObjectStoreListPage, String> {
+            if next_token.is_some() && self.is_forgetful.swap(false, Ordering::Relaxed) {
+                return Err("InvalidArgument".to_string());
+            }
+            let after = next_token.unwrap_or_default();
+            let within = folder.unwrap_or_default();
+            let mut page = ObjectStoreListPage::default();
+            let mut last = "";
+            for (key, held) in &self.files {
+                let Some(name) = key.strip_prefix(within) else {
+                    continue;
+                };
+                let inner = name.find('/').filter(|_| folder.is_some());
+                let entry = inner.map_or(key.as_str(), |end| &key[..=within.len() + end]);
+                if entry <= after || entry == last {
+                    continue;
+                }
+                if page.objects.len() + page.folders.len() == max_keys {
+                    page.next_token = Some(last.to_string());
+                    break;
+                }
+                last = entry;
+                if inner.is_some() {
+                    page.folders.push(entry.to_string());
+                } else {
+                    page.objects.push(ObjectStoreObject {
+                        key: key.clone(),
+                        size_in_bytes: held.len() as u64,
+                        last_modified: None,
+                        etag: Some("1".to_string()),
+                    });
+                }
+            }
+            if let Ok(mut asked) = self.asked.lock() {
+                asked.requests += 1;
+                asked.names += page.objects.len() + page.folders.len();
+                asked.folders.extend(folder.map(str::to_string));
+                let files = page.objects.iter().map(|object| object.key.clone());
+                asked.files.extend(files);
+            }
+            Ok(page)
+        }
+
+        async fn read_object_start(&self, key: &str, _max_bytes: usize) -> Result<Vec<u8>, String> {
+            let held = self.files.get(key).ok_or("NoSuchKey")?;
+            Ok(held.as_bytes().to_vec())
+        }
+    }
+
+    /// Whether a scan was the last of its round.
+    fn ends_a_round(scan: &ContentScanResult) -> bool {
+        ScanPlaces::read(scan.next_state.as_ref()).part.is_none()
+    }
+
+    #[tokio::test]
+    async fn every_folder_of_a_bucket_has_its_turn_however_many_files_the_others_hold() -> TestResult
+    {
+        const PEOPLE: &str = "email,plan\nann@acme.org,free\nbob@acme.org,pro\n";
+        let known = ou_testkit::ScanWarnings::read()?;
+        let soon = Utc::now() + Duration::minutes(5);
+        // A scan lists 2,000 names with two requests. When it goes on, one looks into a folder.
+        let setup = make_setup(200, 4_096, 1_000_000, soon, None, false);
+        let exports = (0..5_000).map(|number| format!("a-exports/{number:05}.csv"));
+        let logs = (0..2_500).map(|number| {
+            let day = 1 + number / 500;
+            format!("b-logs/2026-10-{day:02}/{number:04}.csv")
+        });
+        let others = ["c-private/1.csv", "customers/1.csv", "z/1.csv"].map(ToString::to_string);
+        let mut bucket = ListedByName::of(exports.chain(logs).chain(others), PEOPLE);
+        let exclusions = ["c-private/".to_string()];
+
+        let mut state = None;
+        for round in 1..=2 {
+            // The files that stay from the first scan of the round to its last.
+            let mut lasting: HashSet<String> = bucket.files.keys().cloned().collect();
+            let mut listed = HashSet::new();
+            let mut folders = Vec::new();
+            let mut customers_read_by = None;
+            let mut found = HashSet::new();
+            // 7,500 names: the first 2,000, and 1,000 more with each scan.
+            for number in 1..=7 {
+                let scan = sample_object_store(&bucket, &exclusions, state.as_ref(), &setup).await;
+                assert!(scan.is_complete && known.unknown(&scan.warnings).is_empty());
+                assert_eq!(scan.warnings.is_empty(), number == 7, "{:?}", scan.warnings);
+                let asked = bucket.asked();
+                assert!(asked.requests <= 2 && asked.names <= 2_000, "{asked:?}");
+                folders.extend(asked.folders);
+                listed.extend(asked.files);
+                if scan.read_log.iter().any(|name| name == "customers/1.csv") {
+                    customers_read_by.get_or_insert(number);
+                }
+                assert!(!scan.read_log.iter().any(|name| name == "c-private/1.csv"));
+                // It is over with the last file, and not before.
+                assert_eq!(ends_a_round(&scan), lasting.is_subset(&listed));
+                assert_eq!(ends_a_round(&scan), number == 7, "{round} {number}");
+
+                // The file at which the list ended goes, and others come before and after it.
+                let state_now = scan.next_state.as_ref();
+                let place = state_now.and_then(|state| state["list"]["after"]["name"].as_str());
+                assert_eq!(place.is_none(), number == 7);
+                if let Some(place) = place {
+                    bucket.files.remove(place);
+                    lasting.remove(place);
+                }
+                for folder in ["a-exports/00000", "y-late/"] {
+                    let name = format!("{folder}{round}{number}.csv");
+                    bucket.files.insert(name, PEOPLE);
+                }
+                found.extend(scan.locations.into_iter().map(|it| it.location));
+                state = scan.next_state;
+            }
+            // Its own level first, and of the days the last one, which waits behind the others.
+            let looked_into = ["", "a-exports/", "b-logs/", "customers/", "y-late/", "z/"];
+            assert_eq!(folders, looked_into);
+            // They have not changed when the second round comes to them.
+            assert_eq!(customers_read_by, (round == 1).then_some(5));
+            assert_eq!(found.contains("z/1.csv › email"), round == 1, "{found:?}");
+        }
+
+        // Once one scan lists all of it, there is nothing to go on with.
+        bucket
+            .files
+            .retain(|name, _| !name.starts_with("a-exports/0"));
+        bucket
+            .files
+            .retain(|name, _| !name.starts_with("b-logs/2026-10-01/"));
+        bucket
+            .files
+            .retain(|name, _| !name.starts_with("b-logs/2026-10-02/"));
+        let scan = sample_object_store(&bucket, &exclusions, state.as_ref(), &setup).await;
+        assert!(ends_a_round(&scan));
+        assert!(scan
+            .next_state
+            .is_some_and(|state| !state.contains_key("list")));
+        assert_eq!(bucket.asked().requests, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_list_goes_on_once_each_pattern_in_it_had_its_turn() -> TestResult {
+        const PLANS: &str = "id,plan\n1,free\n";
+        let known = ou_testkit::ScanWarnings::read()?;
+        let soon = Utc::now() + Duration::minutes(5);
+        // A scan lists 1,000 names and has the bytes for one file.
+        let setup = make_setup(100, 4_096, PLANS.len() as u64, soon, None, false);
+        let names = ["a", "b", "c"].into_iter();
+        let names =
+            names.flat_map(|name| (0..500).map(move |file| format!("{name}/{file:04}.csv")));
+        let bucket = ListedByName::of(names, PLANS);
+        let mut state = None;
+        for (read, is_over) in [
+            ("a/0499.csv", false),
+            ("b/0499.csv", false),
+            ("c/0499.csv", true),
+            ("a/0498.csv", false),
+            ("b/0498.csv", false),
+            ("c/0498.csv", true),
+        ] {
+            let scan = sample_object_store(&bucket, &[], state.as_ref(), &setup).await;
+            assert_eq!(scan.read_log, [read]);
+            assert_eq!(ends_a_round(&scan), is_over, "{read}");
+            assert!(known.unknown(&scan.warnings).is_empty(), "{scan:?}");
+            state = scan.next_state;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_list_begins_again_where_its_cloud_does_not_know_the_place() {
+        const PLANS: &str = "id,plan\n1,free\n";
+        let soon = Utc::now() + Duration::minutes(5);
+        let setup = make_setup(100, 4_096, 100_000, soon, None, false);
+        let names = (0..1_500).map(|file| format!("logs/{file:04}.csv"));
+        let bucket = ListedByName::of(names, PLANS);
+        let first = sample_object_store(&bucket, &[], None, &setup).await;
+        let place = ListTurns::read(first.next_state.as_ref());
+        assert!(place.is_some());
+        assert!(bucket.asked().files.contains("logs/0000.csv"));
+
+        bucket.is_forgetful.store(true, Ordering::Relaxed);
+        let second = sample_object_store(&bucket, &[], first.next_state.as_ref(), &setup).await;
+        let left =
+            ["Listed 1000 objects of s3://bucket; those after them are left to the next scans."];
+        assert_eq!(
+            (second.is_complete, &second.warnings[..]),
+            (true, &left.map(String::from)[..])
+        );
+        assert!(bucket.asked().files.contains("logs/0000.csv"));
+        let third = sample_object_store(&bucket, &[], second.next_state.as_ref(), &setup).await;
+        assert!(ends_a_round(&third) && !bucket.asked().files.contains("logs/0000.csv"));
+
+        // One that cannot be listed at all stays where it is.
+        let closed = FakeObjectReader {
+            pages: (0..2).map(|_| Err("AccessDenied".to_string())).collect(),
+            ..self::bucket(&[], &[], None)
+        };
+        let scan = sample_object_store(&closed, &[], first.next_state.as_ref(), &setup).await;
+        assert!(!scan.is_complete);
+        assert_eq!(ListTurns::read(scan.next_state.as_ref()), place);
+    }
+
+    #[tokio::test]
+    async fn an_account_is_read_whole_when_its_longest_list_is() -> TestResult {
+        const PLANS: &str = "id,plan\n1,free\n";
+        let soon = Utc::now() + Duration::minutes(5);
+        // Of two containers a scan lists 1,000 names each.
+        let setup = make_setup(100, 4_096, 100_000, soon, None, false);
+        let names = ["big", "small"].map(ToString::to_string);
+        let of = |container: &str| -> Result<Box<dyn ObjectStoreReader>, String> {
+            let holds = if container == "big" { 2_500 } else { 1 };
+            let files = (0..holds).map(|file| format!("logs/{file:04}.csv"));
+            Ok(Box::new(ListedByName::of(files, PLANS)))
+        };
+        let mut state = None;
+        let mut rounds = ScanRounds::default();
+        for (number, whole) in [(1, 0), (2, 0), (3, 1), (4, 1), (5, 1), (6, 2)] {
+            let scan = sample_storage_account(&names, &[], state.as_ref(), &setup, of).await?;
+            let part = ScanPlaces::read(scan.next_state.as_ref()).part;
+            rounds.add(part, Utc::now());
+            let ended = json!(rounds)["whole"].as_array().map(Vec::len);
+            assert_eq!(ended, Some(whole), "{number}: {part:?}");
+            state = scan.next_state;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_part_of_the_files_of_a_pattern_takes_nothing_from_what_is_known_of_it() {
+        const PEOPLE: &str = "email,plan\nann@acme.org,free\nbob@acme.org,pro\n";
+        let soon = Utc::now() + Duration::minutes(5);
+        let setup = make_setup(100, 4_096, 100_000, soon, None, false);
+        let names = (0..1_500).map(|file| format!("logs/{file:04}.csv"));
+        let bucket = ListedByName::of(names, PEOPLE);
+        // One of a pattern that has no file among the first 1,000.
+        let gone = json!({ "gone/01.csv": { "etag": "1", "records": 3 } });
+        let known = Map::from_iter([("etags".to_string(), gone)]);
+        let first = sample_object_store(&bucket, &[], Some(&known), &setup).await;
+        assert_eq!(
+            json!(first.sensitive_records),
+            json!({ "logs/*.csv": 2_000 })
+        );
+        assert!(first.has_unread);
+        for (known, says) in [(2_000, json!({})), (900, json!({ "logs/*.csv": 1_000 }))] {
+            let mut state = first.next_state.clone().unwrap_or_default();
+            let known = json!({ "logs/*.csv": { "records": known, "at": Utc::now() } });
+            state.insert(RECORDS_KEY.to_string(), known);
+            let second = sample_object_store(&bucket, &[], Some(&state), &setup).await;
+            assert_eq!(json!(second.sensitive_records), says);
+            assert!(second.has_unread, "it did not see the first 1,000");
+        }
     }
 
     #[tokio::test]

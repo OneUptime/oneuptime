@@ -25669,6 +25669,7 @@
   "Listed the infrastructure OneUptime AI can inspect": "عُرضت البنية التحتية التي يمكن لـ OneUptime AI فحصها",
   "Listed the tools of your MCP servers": "عُرضت أدوات خوادم MCP لديك",
   "Listed top exceptions": "عُرضت أبرز الاستثناءات",
+  "Listed {{count}} objects of {{store}}; those after them are left to the next scans.": "سُردت {{count}} من كائنات {{store}}؛ الكائنات التي تليها متروكة لعمليات الفحص التالية.",
   "Listener": "المستمع (Listener)",
   "Listener Active Connections": "الاتصالات النشطة للمستمع",
   "Listener Bytes In per Second": "البايتات الواردة في الثانية للمستمع",

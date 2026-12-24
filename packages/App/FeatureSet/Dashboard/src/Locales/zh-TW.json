@@ -25669,6 +25669,7 @@
   "Listed the infrastructure OneUptime AI can inspect": "已列出 OneUptime AI 可以檢查的基礎設施",
   "Listed the tools of your MCP servers": "列出了您的 MCP 伺服器的工具",
   "Listed top exceptions": "已列出主要例外",
+  "Listed {{count}} objects of {{store}}; those after them are left to the next scans.": "已列出 {{store}} 的 {{count}} 個物件；之後的物件留給後續掃描。",
   "Listener": "接聽程式",
   "Listener Active Connections": "接聽程式活動連線數",
   "Listener Bytes In per Second": "接聽程式每秒入站位元組數",

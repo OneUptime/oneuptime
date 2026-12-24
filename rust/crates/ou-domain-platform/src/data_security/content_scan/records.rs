@@ -36,6 +36,11 @@ impl SensitiveRecords {
         self.0.is_empty()
     }
 
+    /// How many are in one place.
+    pub(super) fn of(&self, place: &str) -> i64 {
+        self.0.get(place).map_or(0, |estimate| estimate.records)
+    }
+
     /// Takes in what a scan at `now` estimated of each place it knows. Of the others, those count
     /// that a scan knew at `since` or later.
     pub(super) fn add(
