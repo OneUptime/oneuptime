@@ -428,7 +428,6 @@ impl EscalationEngine {
             rule: None,
             level_started_at: None,
             line_id: None,
-            may_merge: !run.is_observer_page,
         };
         let paged = self.page_person(run, person, self.clock.now()).await?;
         let already_paged_by_execution_log_id = match paged {

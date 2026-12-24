@@ -13,9 +13,9 @@
 //! - Dynamic next-level resolution from current policy rules after the run's current place
 //!   (surviving mid-run level edits/deletes), explicit target level pass-on marking skipped
 //!   levels on the timeline, and policy repeat passes (`repeat_policy_if_no_one_acknowledges`).
-//! - Merged pages (`UserNotificationExecutionStatus::AlreadyPaged`): concurrent pages to the
-//!   same user for the same record suppress duplicate notifications, and promote to active
-//!   paging if the primary page ends unacknowledged.
+//! - Merged pages (`UserNotificationExecutionStatus::AlreadyPaged`): somebody whose page about
+//!   the record from another run is open is not sent a second one. The job that looks after
+//!   people's pages has the merged page answered with the open one, or take over from it.
 //! - Observer `seen` records acknowledgement-free viewing (NEVER acknowledges the record).
 
 use crate::paging_feed::run_text::run_record_handled_message;
@@ -29,9 +29,6 @@ use crate::state::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
-use ou_notifications::rules::{
-    get_on_call_page_merged_line, OnCallPageCoverKind, OnCallPageCoverName,
-};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -240,21 +237,6 @@ pub fn page_status_text(status: UserNotificationExecutionStatus) -> String {
         .ok()
         .and_then(|text| text.as_str().map(str::to_string))
         .unwrap_or_default()
-}
-
-/// The policy a merged page's line names when its name is not known
-/// (`ON_CALL_PAGE_MERGE_UNNAMED_POLICY`, `OnCallPageMerge.ts`).
-pub const MERGED_PAGE_UNNAMED_POLICY: &str = "another on-call policy";
-
-/// The line of a page merged into the person's open page from another policy's run, on the
-/// run's timeline: "Already paged about this by Payments, so not paged again."
-/// (`getOnCallPageMergedMessage`, `OnCallPageMerge.ts`).
-pub fn merged_page_message(policy_name: Option<&str>) -> String {
-    let name = policy_name
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(MERGED_PAGE_UNNAMED_POLICY);
-    format!("Already paged about this by {name}, so not paged again.")
 }
 
 /// One `OnCallDutyPolicyExecutionLog` row.
@@ -859,8 +841,6 @@ pub(crate) struct PersonToPage<'a> {
     /// The line the level wrote for them before its paging stopped part way, with no page
     /// behind it yet: this page is that line's.
     pub(crate) line_id: Option<String>,
-    /// Whether their open page about the record from another run stands for this one.
-    pub(crate) may_merge: bool,
 }
 
 /// What paging one person came to ([`EscalationEngine::page_person`]).

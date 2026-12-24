@@ -204,15 +204,10 @@ impl EscalationEngine {
             is_skipped: false,
             created_at: now,
         };
-        let passed_on: Vec<String> = open_logs.iter().map(|page| page.id.clone()).collect();
         self.oncall_store.pass_pages_on(line, open_logs).await?;
         // The page is passed on from here. What follows is done by the jobs of every minute when
-        // it fails now: pressing again would be refused (#17760).
-        for page in passed_on {
-            if let Err(error) = self.promote_merged_pages_of(&log.project_id, &page).await {
-                tracing::error!(user_on_call_log_id = %page, %error, "Could not start the pages that waited for one that was escalated; they are started within a minute");
-            }
-        }
+        // it fails now, as are the pages that waited for this one: pressing again would be
+        // refused (#17760).
         let run_id = log.id.clone();
         let carried_out = self.carry_out_pass_on(log, &uid, target_rule_id, now).await;
         let (result, advance) = carried_out.unwrap_or_else(|error| {
@@ -646,74 +641,6 @@ impl EscalationEngine {
         self.advance_from(&log, None, cache).await
     }
 
-    /// Ends a primary `UserOnCallLog` as `Completed` (unacknowledged) and promotes any
-    /// `AlreadyPaged` merged pages waiting on it to active paging!
-    pub async fn complete_primary_page_unacknowledged(
-        &self,
-        project_id: &str,
-        primary_user_on_call_log_id: &str,
-    ) -> Result<Vec<String>, DomainError> {
-        let now = self.clock.now();
-        let mut primary = self
-            .oncall_store
-            .get_user_on_call_log(primary_user_on_call_log_id)
-            .await?
-            .ok_or_else(|| DomainError::NotFound("User on-call log not found.".to_string()))?;
-        primary.status = UserNotificationExecutionStatus::Completed;
-        primary.status_message = None;
-        primary.updated_at = now;
-        self.oncall_store
-            .upsert_user_on_call_log(primary.clone())
-            .await?;
-        self.promote_merged_pages_of(project_id, &primary.id).await
-    }
-
-    /// Promotes any `AlreadyPaged` logs merged into `primary_log_id` into active paging.
-    pub(super) async fn promote_merged_pages_of(
-        &self,
-        project_id: &str,
-        primary_log_id: &str,
-    ) -> Result<Vec<String>, DomainError> {
-        let now = self.clock.now();
-        let all = self.oncall_store.list_user_on_call_logs(project_id).await?;
-        let mut promoted = Vec::new();
-        for mut ul in all {
-            if ul.status == UserNotificationExecutionStatus::AlreadyPaged
-                && ul
-                    .merged_into_user_on_call_log_id
-                    .as_deref()
-                    .is_some_and(|p| p.eq_ignore_ascii_case(primary_log_id))
-            {
-                ul.status = UserNotificationExecutionStatus::Executing;
-                ul.status_message = None;
-                ul.merged_into_user_on_call_log_id = None;
-                ul.updated_at = now;
-                self.oncall_store
-                    .upsert_user_on_call_log(ul.clone())
-                    .await?;
-
-                let started = self
-                    .dispatcher
-                    .dispatch_page(
-                        project_id,
-                        &ul.execution_log_id,
-                        &ul.user_id,
-                        &format!(
-                            "Promoted On-Call Page for {} {}",
-                            ul.record_kind.as_slug(),
-                            ul.record_id
-                        ),
-                    )
-                    .await;
-                if let Err(error) = started {
-                    tracing::error!(user_on_call_log_id = %ul.id, %error, "Could not start a page that takes over from another; it is started again");
-                }
-                promoted.push(ul.id);
-            }
-        }
-        Ok(promoted)
-    }
-
     /// Marks open observer pages as `seen` for `(project_id, record_kind, record_id, user_id)`
     /// (`OnCallObserverPageSeen`).
     ///
@@ -804,32 +731,6 @@ impl EscalationEngine {
             acknowledged_record: false,
         })
     }
-}
-
-/// The person's open pages about the run's record from other runs, the first written first
-/// (`OnCallPageMerge.findCovers`). Never one of the run's own.
-pub(super) fn open_pages_about_run_record<'a>(
-    run: &ExecutionLogRecord,
-    user_id: &str,
-    pages: &'a [UserOnCallLogRecord],
-) -> Vec<&'a UserOnCallLogRecord> {
-    let mut open: Vec<&UserOnCallLogRecord> = pages
-        .iter()
-        .filter(|page| {
-            !page.execution_log_id.eq_ignore_ascii_case(&run.id)
-                && page.user_id.eq_ignore_ascii_case(user_id)
-                && page.record_kind == run.record_kind
-                && page.record_id.eq_ignore_ascii_case(&run.record_id)
-                && matches!(
-                    page.status,
-                    UserNotificationExecutionStatus::Scheduled
-                        | UserNotificationExecutionStatus::Started
-                        | UserNotificationExecutionStatus::Executing
-                )
-        })
-        .collect();
-    open.sort_by_key(|page| page.created_at);
-    open
 }
 
 /// Who the lines of a run say has escalated its page.

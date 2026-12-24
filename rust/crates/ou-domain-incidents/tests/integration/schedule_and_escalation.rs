@@ -676,20 +676,31 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
     assert!(out2.paged_user_ids.is_empty());
     assert_eq!(out2.merged_user_ids, vec![USER_A.to_string()]);
 
-    // Complete primary UserOnCallLog unacknowledged -> merged AlreadyPaged promotes & dispatches!
-    let user_logs = oncall_store.list_user_on_call_logs(PROJ_ID).await?;
-    let primary_log = user_logs
-        .iter()
+    // Every notification of USER_A's page went out, and its run still pages: a third run leaves
+    // them to that page too.
+    let mut primary_log = oncall_store
+        .list_user_on_call_logs(PROJ_ID)
+        .await?
+        .into_iter()
         .find(|u| {
             u.execution_log_id == exec1.id && u.status == UserNotificationExecutionStatus::Scheduled
         })
         .ok_or("missing primary log")?;
-    let promoted = state
+    primary_log.status = UserNotificationExecutionStatus::Completed;
+    oncall_store.upsert_user_on_call_log(primary_log).await?;
+    let (_exec3, out3) = state
         .escalation_engine
-        .complete_primary_page_unacknowledged(PROJ_ID, &primary_log.id)
+        .start_execution(StartExecutionRequest {
+            project_id: PROJ_ID.to_string(),
+            on_call_duty_policy_id: POL_ID.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INC_1.to_string(),
+            trigger_title: "DB latency spike (tertiary)".to_string(),
+            is_test_page: false,
+        })
         .await?;
-    assert_eq!(promoted.len(), 1);
-    assert_eq!(dispatcher.sent().len(), 2);
+    assert_eq!(out3.merged_user_ids, vec![USER_A.to_string()]);
+    assert_eq!(dispatcher.sent().len(), 1);
 
     // Observer `seen` NEVER acknowledges the execution log!
     let seen = state

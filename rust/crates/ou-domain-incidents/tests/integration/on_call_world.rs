@@ -846,6 +846,20 @@ impl OnCallWorld {
         method: Method,
         path: &str,
     ) -> TestResult<Value> {
+        match self.send(person, method, path, None).await? {
+            (StatusCode::OK, answer) => Ok(answer),
+            (status, answer) => Err(format!("{path}: {status} {answer}").into()),
+        }
+    }
+
+    /// What the server answers `person`, signed in, who sends `body` to `path`, and its status.
+    pub(crate) async fn send(
+        &self,
+        person: Uuid,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> TestResult<(StatusCode, Value)> {
         let token = InMemoryAuthResolver::new(SECRET).sign_user_jwt(&UserSessionClaims {
             user_id: person.to_string(),
             session_id: None,
@@ -856,17 +870,21 @@ impl OnCallWorld {
             .method(method)
             .uri(path)
             .header(HEADER_PROJECT_ID, PROJECT.to_string())
-            .header("authorization", format!("Bearer {token}"))
-            .body(Body::empty())?;
+            .header("authorization", format!("Bearer {token}"));
+        let request = match body {
+            Some(body) => request
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))?,
+            None => request.body(Body::empty())?,
+        };
         let answer = ou_domain_incidents::build_router(self.state())
             .oneshot(request)
             .await?;
         let status = answer.status();
         let body = to_bytes(answer.into_body(), usize::MAX).await?;
-        if status != StatusCode::OK {
-            return Err(format!("{path}: {status} {}", String::from_utf8_lossy(&body)).into());
-        }
-        Ok(serde_json::from_slice(&body)?)
+        let answer = serde_json::from_slice(&body)
+            .map_err(|_| format!("{path}: {status} {}", String::from_utf8_lossy(&body)))?;
+        Ok((status, answer))
     }
 
     /// The engine the server's requests page, pass on and answer with.
