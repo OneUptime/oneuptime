@@ -10,6 +10,9 @@
 //! its next check, so it goes unchecked for this interval, and the probe's memory stays
 //! bounded however many it is handed.
 //!
+//! No more checks run than the browser runner makes runs at once ([`SyntheticLane::set_capacity`]):
+//! one that has a slot and waits for the runner all the same loses the time it has.
+//!
 //! ROOM IN THE LANE (#12299). The lane holds as many synthetic checks as it has slots and
 //! places in its queue. Before it asks for monitors, the probe holds room in the lane for
 //! the synthetic monitors it may be handed ([`SyntheticLane::hold_room`]) and sends it as
@@ -36,10 +39,8 @@ use tokio::sync::oneshot;
 /// (`MONITOR_WAIT_WARNING_EVERY_MS`, 10 minutes).
 pub const SYNTHETIC_LANE_WARNING_EVERY: Duration = Duration::from_secs(10 * 60);
 
-/// What a full synthetic lane asks of the person running the probe
-/// (`SyntheticMemoryBudgetFitter.laneFullAdvice`).
-const LANE_FULL_ADVICE: &str = "Scale probe replicas or raise \
-     PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY / PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.";
+/// How many checks may wait for each that runs at once, unless it is set how many may wait.
+const WAITING_FOR_EACH_SLOT: usize = 4;
 
 /// Why a synthetic monitor check, or a claim of monitors, was turned away
 /// (`probe.synthetic.rejected.count`'s `reason`).
@@ -63,23 +64,52 @@ impl SyntheticRejection {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct SlotsState {
+    /// The slots: the most checks that run at once.
+    capacity: usize,
     /// The checks holding a slot now.
     in_use: usize,
     /// The checks waiting for a slot, first come first.
     waiters: VecDeque<oneshot::Sender<SlotPermit>>,
 }
 
+impl SlotsState {
+    fn free(&self) -> usize {
+        self.capacity.saturating_sub(self.in_use)
+    }
+
+    /// The checks still waiting for a slot.
+    fn waiting(&self) -> usize {
+        self.waiters
+            .iter()
+            .filter(|waiter| !waiter.is_closed())
+            .count()
+    }
+}
+
 /// Slots, and a bounded queue of checks waiting for one (`MonitorCheckSlots`).
 #[derive(Debug)]
 struct CheckSlots {
-    capacity: usize,
-    max_waiters: usize,
+    /// The most that wait, when it is set; else [`WAITING_FOR_EACH_SLOT`].
+    max_waiters: Option<usize>,
     state: Mutex<SlotsState>,
 }
 
 impl CheckSlots {
+    /// The most that wait behind `capacity` slots.
+    fn max_waiters(&self, capacity: usize) -> usize {
+        self.max_waiters
+            .unwrap_or_else(|| capacity.saturating_mul(WAITING_FOR_EACH_SLOT))
+    }
+
+    /// From now on `capacity` checks run at once, at least one. New slots go to the checks that
+    /// wait. Where there are fewer, those that run end first.
+    fn set_capacity(self: &Arc<Self>, capacity: usize) {
+        self.state.lock().capacity = capacity.max(1);
+        self.serve_waiting();
+    }
+
     /// Takes a slot for one check: at once when one is free and nobody waits for one,
     /// a place in the queue when one is left, or nothing when the queue is full
     /// (`tryReserve(1, 1)`).
@@ -87,13 +117,13 @@ impl CheckSlots {
         let mut state = self.state.lock();
         // A check that stopped waiting (its task ended) leaves the queue.
         state.waiters.retain(|waiter| !waiter.is_closed());
-        if state.waiters.is_empty() && state.in_use < self.capacity {
+        if state.waiters.is_empty() && state.free() > 0 {
             state.in_use += 1;
             return Some(Reservation::Ready(SlotPermit {
                 slots: Some(Arc::clone(self)),
             }));
         }
-        if state.waiters.len() >= self.max_waiters {
+        if state.waiters.len() >= self.max_waiters(state.capacity) {
             return None;
         }
         let (sender, receiver) = oneshot::channel();
@@ -101,28 +131,43 @@ impl CheckSlots {
         Some(Reservation::Waiting(receiver))
     }
 
-    /// Gives a slot back, to the first check still waiting for one, else to the lane.
+    /// Gives a slot back.
     fn release_one(self: &Arc<Self>) {
+        self.take_back_one();
+        self.serve_waiting();
+    }
+
+    fn take_back_one(&self) {
+        let mut state = self.state.lock();
+        state.in_use = state.in_use.saturating_sub(1);
+    }
+
+    /// Gives the free slots to the checks still waiting for one, first come first. A check that
+    /// comes meanwhile stands behind them.
+    fn serve_waiting(self: &Arc<Self>) {
         loop {
             let next = {
                 let mut state = self.state.lock();
-                match state.waiters.pop_front() {
-                    Some(next) => next,
-                    None => {
-                        state.in_use = state.in_use.saturating_sub(1);
-                        return;
-                    }
+                if state.free() == 0 {
+                    return;
                 }
+                let Some(next) = state.waiters.pop_front() else {
+                    return;
+                };
+                state.in_use += 1;
+                next
             };
-            // The slot passes to the next check as it is: still in use.
-            match next.send(SlotPermit {
-                slots: Some(Arc::clone(self)),
-            }) {
-                Ok(()) => return,
+            let slots = Some(Arc::clone(self));
+            if let Err(mut unclaimed) = next.send(SlotPermit { slots }) {
                 // It stopped waiting: the slot goes to the one after it.
-                Err(mut unclaimed) => unclaimed.slots = None,
+                unclaimed.slots = None;
+                self.take_back_one();
             }
         }
+    }
+
+    fn capacity(&self) -> usize {
+        self.state.lock().capacity
     }
 
     fn in_use(&self) -> usize {
@@ -130,24 +175,24 @@ impl CheckSlots {
     }
 
     fn waiting(&self) -> usize {
-        self.state
-            .lock()
-            .waiters
-            .iter()
-            .filter(|waiter| !waiter.is_closed())
-            .count()
+        self.state.lock().waiting()
+    }
+
+    /// Room for more checks where `held` have their place already.
+    fn room_beside(&self, held: usize) -> usize {
+        let state = self.state.lock();
+        let max_waiters = self.max_waiters(state.capacity);
+        let places_left = state.free() + max_waiters.saturating_sub(state.waiting());
+        let size = state.capacity.saturating_add(max_waiters);
+        size.saturating_sub(held).min(places_left)
     }
 
     /// Whether a check handed out now would find a slot or a place in the queue
     /// (`hasReserveCapacity(1)`).
     fn has_reserve_capacity(&self) -> bool {
         let state = self.state.lock();
-        let waiting = state
-            .waiters
-            .iter()
-            .filter(|waiter| !waiter.is_closed())
-            .count();
-        (waiting == 0 && state.in_use < self.capacity) || waiting < self.max_waiters
+        let waiting = state.waiting();
+        (waiting == 0 && state.free() > 0) || waiting < self.max_waiters(state.capacity)
     }
 }
 
@@ -195,6 +240,8 @@ impl Reservation {
 #[derive(Debug)]
 pub struct SyntheticLane {
     slots: Arc<CheckSlots>,
+    /// The slots it was made with: as many as the probe is set to.
+    slots_set: usize,
     /// The synthetic checks the lane has taken in: room held for a claim still out, and
     /// checks waiting for a slot or running.
     held: Mutex<usize>,
@@ -204,14 +251,20 @@ pub struct SyntheticLane {
 }
 
 impl SyntheticLane {
-    /// A lane of `capacity` slots (at least one) and a queue of `max_waiters` behind them.
-    pub fn new(capacity: usize, max_waiters: usize) -> Arc<Self> {
+    /// A lane of `capacity` slots (at least one) and a queue of `max_waiters` behind them, or of
+    /// four for each slot.
+    pub fn new(capacity: usize, max_waiters: Option<usize>) -> Arc<Self> {
+        let capacity = capacity.max(1);
         Arc::new(Self {
             slots: Arc::new(CheckSlots {
-                capacity: capacity.max(1),
                 max_waiters,
-                state: Mutex::new(SlotsState::default()),
+                state: Mutex::new(SlotsState {
+                    capacity,
+                    in_use: 0,
+                    waiters: VecDeque::new(),
+                }),
             }),
+            slots_set: capacity,
             held: Mutex::new(0),
             rejected: AtomicU64::new(0),
             last_warned_at: Mutex::new(None),
@@ -220,12 +273,18 @@ impl SyntheticLane {
 
     /// The most synthetic checks that run at once.
     pub fn capacity(&self) -> usize {
-        self.slots.capacity
+        self.slots.capacity()
+    }
+
+    /// Lets `capacity` checks run at once from now on, at least one: as many as the browser runner
+    /// makes runs at once. Checks that run now go on.
+    pub fn set_capacity(&self, capacity: usize) {
+        self.slots.set_capacity(capacity);
     }
 
     /// The most that wait for a slot.
     pub fn max_waiters(&self) -> usize {
-        self.slots.max_waiters
+        self.slots.max_waiters(self.capacity())
     }
 
     /// The synthetic checks running now.
@@ -253,22 +312,14 @@ impl SyntheticLane {
     /// what it has taken in, and never more than its free slots and free places in its
     /// queue (`getSyntheticRoom`).
     pub fn room(&self) -> usize {
-        let held = *self.held.lock();
-        let lane_size = self.slots.capacity + self.slots.max_waiters;
-        let free = self.slots.capacity.saturating_sub(self.running());
-        let places_left = free + self.slots.max_waiters.saturating_sub(self.waiting());
-        lane_size.saturating_sub(held).min(places_left)
+        self.slots.room_beside(self.held())
     }
 
     /// Holds up to `want` of the lane's room for a claim, given back when the hold is
     /// dropped (`holdSyntheticRoom`).
     pub fn hold_room(self: &Arc<Self>, want: usize) -> RoomHold {
         let mut held = self.held.lock();
-        let lane_size = self.slots.capacity + self.slots.max_waiters;
-        let free = self.slots.capacity.saturating_sub(self.running());
-        let places_left = free + self.slots.max_waiters.saturating_sub(self.waiting());
-        let room = lane_size.saturating_sub(*held).min(places_left);
-        let count = want.min(room);
+        let count = want.min(self.slots.room_beside(*held));
         *held += count;
         RoomHold {
             lane: Arc::clone(self),
@@ -311,12 +362,13 @@ impl SyntheticLane {
         if self.is_time_to_warn() {
             tracing::warn!(
                 "Synthetic monitor queue is full ({}/{} running, {}/{} waiting); applying \
-                 backpressure ({}) so probe memory stays bounded. {LANE_FULL_ADVICE}",
+                 backpressure ({}) so probe memory stays bounded. {}",
                 self.running(),
                 self.capacity(),
                 self.waiting(),
                 self.max_waiters(),
                 rejection.reason(),
+                self.advice(),
             );
         }
     }
@@ -330,12 +382,28 @@ impl SyntheticLane {
                 "Synthetic monitor queue is full ({}/{} running, {}/{} waiting): synthetic \
                  monitors due for this probe wait at the server until it has room, so they \
                  are checked later than their interval. This probe's other monitors are still \
-                 checked. {LANE_FULL_ADVICE}",
+                 checked. {}",
                 self.running(),
                 self.capacity(),
                 self.waiting(),
                 self.max_waiters(),
+                self.advice(),
             );
+        }
+    }
+
+    /// What a full lane asks of the person running the probe
+    /// (`SyntheticMemoryBudgetFitter.laneFullAdvice`).
+    fn advice(&self) -> String {
+        match self.capacity() {
+            slots if slots >= self.slots_set => "Scale probe replicas or raise \
+                 PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY / PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE."
+                .to_string(),
+            slots => format!(
+                "The browser runner has memory for {slots} run{} at a time: give it more memory, or \
+                 scale probe replicas.",
+                if slots == 1 { "" } else { "s" }
+            ),
         }
     }
 
@@ -431,7 +499,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_lane_runs_its_slots_queues_behind_them_and_turns_the_rest_away() -> TestResult {
-        let lane = SyntheticLane::new(2, 3);
+        let lane = SyntheticLane::new(2, Some(3));
         let mut reservations = VecDeque::new();
         for _ in 0..5 {
             reservations.push_back(lane.try_reserve().ok_or("a slot or a place")?);
@@ -466,9 +534,67 @@ mod tests {
         Ok(())
     }
 
+    /// The browser runner is started again with less memory, or with more.
+    #[tokio::test]
+    async fn a_lane_that_grows_serves_those_that_wait_and_one_that_shrinks_starts_no_more_than_fit(
+    ) -> TestResult {
+        let lane = SyntheticLane::new(4, None);
+        assert_eq!(
+            (lane.capacity(), lane.max_waiters(), lane.room()),
+            (4, 16, 20)
+        );
+        lane.set_capacity(1);
+        assert_eq!(
+            (lane.capacity(), lane.max_waiters(), lane.room()),
+            (1, 4, 5)
+        );
+
+        let mut checks = Vec::new();
+        for _ in 0..5 {
+            checks.push(lane.try_reserve().ok_or("a slot or a place")?);
+        }
+        assert_eq!((lane.running(), lane.waiting()), (1, 4));
+        assert!(lane.is_saturated());
+
+        // Two more slots, for the two that waited the longest.
+        lane.set_capacity(3);
+        let mut checks = checks.into_iter();
+        let mut running = VecDeque::new();
+        for check in checks.by_ref().take(3) {
+            running.push_back(slot_of(check).await?);
+        }
+        assert_eq!((lane.running(), lane.waiting(), lane.room()), (3, 2, 10));
+
+        // Back to one: the three that run go on, and the next starts when they have ended.
+        lane.set_capacity(1);
+        assert_eq!((lane.running(), lane.room()), (3, 2));
+        for still_running in [2, 1] {
+            running.pop_front();
+            assert_eq!((lane.running(), lane.waiting()), (still_running, 2));
+        }
+        running.pop_front();
+        assert_eq!((lane.running(), lane.waiting()), (1, 1));
+        let _fourth = slot_of(checks.next().ok_or("the fourth")?).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_lane_says_what_helps() {
+        let (logs, _guard) = crate::test_support::capture_logs();
+        let of_the_runner = SyntheticLane::new(4, None);
+        of_the_runner.set_capacity(2);
+        of_the_runner.warn_lane_full();
+        let said = "The browser runner has memory for 2 runs at a time: give it more memory, or \
+                    scale probe replicas.";
+        assert_eq!(logs.count(said), 1, "{logs:?}");
+        SyntheticLane::new(4, None).note_rejected(SyntheticRejection::WaiterQueueFull);
+        let said = "Scale probe replicas or raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY";
+        assert_eq!(logs.count(said), 1, "{logs:?}");
+    }
+
     #[test]
     fn room_is_the_slots_and_queue_less_what_the_lane_took_in() {
-        let lane = SyntheticLane::new(2, 3);
+        let lane = SyntheticLane::new(2, Some(3));
         assert_eq!(lane.room(), 5);
         let mut hold = lane.hold_room(10);
         assert_eq!(hold.count(), 5, "never more than the lane holds");
@@ -492,7 +618,7 @@ mod tests {
 
     #[test]
     fn room_never_exceeds_the_free_slots_and_places() {
-        let lane = SyntheticLane::new(1, 1);
+        let lane = SyntheticLane::new(1, Some(1));
         // A check that took a slot without holding room still leaves less room.
         let running = lane.try_reserve();
         assert!(running.as_ref().is_some_and(Reservation::is_ready));
@@ -508,7 +634,7 @@ mod tests {
 
     #[test]
     fn rejections_are_counted_by_reason() {
-        let lane = SyntheticLane::new(1, 1);
+        let lane = SyntheticLane::new(1, Some(1));
         let queue_full = [("reason", "waiter_queue_full")];
         let backpressure = [("reason", "claim_backpressure")];
         let (queue_full_before, backpressure_before) = (
@@ -531,7 +657,7 @@ mod tests {
 
     #[test]
     fn the_lane_reads_as_its_slots_gauges() {
-        let lane = SyntheticLane::new(1, 2);
+        let lane = SyntheticLane::new(1, Some(2));
         lane.observe_slots();
         let running = lane.try_reserve();
         let waiting = lane.try_reserve();
