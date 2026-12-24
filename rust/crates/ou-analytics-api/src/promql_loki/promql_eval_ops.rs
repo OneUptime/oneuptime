@@ -2,9 +2,6 @@
 
 use super::*;
 use ou_config::{TextRoom, TextTooLong};
-use regex_automata::meta::Regex;
-use regex_automata::util::captures::Captures;
-use regex_automata::PatternID;
 use std::cmp::Ordering;
 use std::collections::{btree_map, HashMap, HashSet};
 
@@ -28,96 +25,47 @@ pub(super) fn absent_labels_from_selector(selector: &VectorSelector) -> LabelMap
     labels
 }
 
-/// Applies PromQL `label_replace` regex matching and Go/Prometheus-compatible
-/// capture expansion (`$0`, `$1`, `${1}`, `$name`, `${name}`, `$$`) using the
-/// bounded `regex-automata` engine. The new value takes its place in `room`.
+/// What `label_replace()` makes of a label's `value`: nothing if `pattern` does not match it. The
+/// new value takes its place in `room`.
 pub(super) fn apply_simple_label_replace(
-    src_val: &str,
-    re: &Regex,
+    value: &str,
+    pattern: &GroupedPattern,
     replacement: &str,
     room: &TextRoom,
 ) -> Result<Option<String>, TextTooLong> {
-    let mut caps = re.create_captures();
-    re.captures(src_val, &mut caps);
-    if !caps.is_match() {
+    let Some(groups) = pattern.groups_of(value) else {
         return Ok(None);
-    }
-    expand_prom_replacement(replacement, src_val, re, &caps, room).map(Some)
-}
-
-fn expand_prom_replacement(
-    replacement: &str,
-    src_val: &str,
-    re: &Regex,
-    caps: &Captures,
-    room: &TextRoom,
-) -> Result<String, TextTooLong> {
-    room.take(replacement.len())?;
-    let mut out = String::with_capacity(replacement.len());
-    let mut chars = replacement.char_indices().peekable();
-    while let Some((_, ch)) = chars.next() {
-        if ch != '$' {
-            out.push(ch);
-            continue;
-        }
-        let Some(&(next_idx, next_ch)) = chars.peek() else {
-            out.push('$');
-            break;
-        };
-        if next_ch == '$' {
-            chars.next();
-            out.push('$');
-            continue;
-        }
-        if next_ch == '{' {
-            chars.next();
-            let name_start = next_idx + 1;
-            let mut name_end = None;
-            for (i, c) in chars.by_ref() {
-                if c == '}' {
-                    name_end = Some(i);
-                    break;
-                }
-            }
-            if let Some(end) = name_end {
-                let group = capture_group(&replacement[name_start..end], src_val, re, caps);
-                room.take(group.len())?;
-                out.push_str(group);
-            } else {
-                out.push_str(&replacement[next_idx - 1..]);
-            }
-            continue;
-        }
-        if next_ch.is_ascii_alphanumeric() || next_ch == '_' {
-            let name_start = next_idx;
-            let mut name_end = replacement.len();
-            while let Some(&(i, c)) = chars.peek() {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    chars.next();
-                } else {
-                    name_end = i;
-                    break;
-                }
-            }
-            let group = capture_group(&replacement[name_start..name_end], src_val, re, caps);
-            room.take(group.len())?;
-            out.push_str(group);
-            continue;
-        }
-        out.push('$');
-    }
-    Ok(out)
-}
-
-/// What the group `name` of a match found, nothing if there is no such group.
-fn capture_group<'a>(name: &str, src_val: &'a str, re: &Regex, caps: &Captures) -> &'a str {
-    let idx = if let Ok(num) = name.parse::<usize>() {
-        Some(num)
-    } else {
-        re.group_info().to_index(PatternID::ZERO, name)
     };
-    let span = idx.and_then(|i| caps.get_group(i));
-    span.map_or("", |span| &src_val[span.start..span.end])
+    room.take(replacement.len())?;
+    let mut made = String::with_capacity(replacement.len());
+    let mut rest = replacement;
+    while let Some((before, behind)) = rest.split_once('$') {
+        made.push_str(before);
+        let (stands_for, behind) = match (behind.strip_prefix('$'), name_of_group(behind)) {
+            (None, Some((name, behind))) => (pattern.group(name, &groups, value), behind),
+            (Some(behind), _) => ("$", behind),
+            // One that names no group is itself.
+            (None, None) => ("$", behind),
+        };
+        room.take(stands_for.len())?;
+        made.push_str(stands_for);
+        rest = behind;
+    }
+    made.push_str(rest);
+    Ok(Some(made))
+}
+
+/// The number or the name behind a `$`, in braces or not (`1`, `{name}`), and what comes behind it.
+fn name_of_group(text: &str) -> Option<(&str, &str)> {
+    let in_braces = text.strip_prefix('{');
+    let text = in_braces.unwrap_or(text);
+    let end = text.find(|letter: char| !letter.is_alphanumeric() && letter != '_');
+    let (name, behind) = text.split_at(end.unwrap_or(text.len()));
+    let behind = match in_braces {
+        Some(_) => behind.strip_prefix('}')?,
+        None => behind,
+    };
+    (!name.is_empty()).then_some((name, behind))
 }
 
 /// The sum of `values`, with what each addition loses added again (`kahanSumInc` of Prometheus):
@@ -802,9 +750,9 @@ mod tests {
     }
 
     fn replaced(value: &str, pattern: &str, replacement: &str) -> Option<String> {
-        let regex = compile_anchored_prom_regex(pattern)?;
+        let pattern = GroupedPattern::of(pattern, 10).ok()?;
         let room = TextRoom::of_megabytes(1);
-        apply_simple_label_replace(value, &regex, replacement, &room).ok()?
+        apply_simple_label_replace(value, &pattern, replacement, &room).ok()?
     }
 
     #[test]
@@ -846,6 +794,23 @@ mod tests {
         );
         assert_eq!(replaced("abc", r"(.*)", "$1$"), Some("abc$".to_string()));
         assert_eq!(replaced("nope", r"\d+", "$0"), None);
+        // A group's name may begin with a digit, and two may have the same.
+        assert_eq!(
+            replaced(
+                "prod-api",
+                r"(?P<1st>\w+)-(?P<2nd>\w+)",
+                "$2nd.${1st}.$1.$01.$9"
+            ),
+            Some("api.prod.prod..".to_string())
+        );
+        assert_eq!(
+            replaced("web", "(?P<name>api)|(?P<name>web)", "a $name"),
+            Some("a web".to_string())
+        );
+        assert_eq!(
+            replaced("a", "a", "${a b}$-$"),
+            Some("${a b}$-$".to_string())
+        );
 
         // sample_quantile: empty, NaN, <0, >1, single, interpolated
         assert_eq!(sample_quantile(0.5, &mut []), None);

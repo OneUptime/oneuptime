@@ -1,6 +1,6 @@
 //! PromQL AST and recursive-descent parser.
 
-use super::label_matchers::SelectorTest;
+use super::label_matchers::{QueryPatterns, SelectorTest};
 use super::metric_names::{to_promql_label_name, METRIC_NAME_LABEL};
 use super::quoted::{read_quoted, QueryLanguage, QUOTES};
 
@@ -372,7 +372,12 @@ fn written_length_ms(what: &str, text: &str) -> Result<i64, String> {
 /// Parses a PromQL expression string into the full internal `RichPromExpr` AST
 /// (supporting `@` modifiers, subqueries, and negative offsets).
 pub(super) fn parse_promql_rich(input: &str) -> Result<RichPromExpr, String> {
-    let mut parser = PromParser::new(input, QueryLanguage::PromQl);
+    parse_promql_within(input, &mut QueryPatterns::default())
+}
+
+/// [`parse_promql_rich`], with regular expressions that count among `patterns`.
+fn parse_promql_within(input: &str, patterns: &mut QueryPatterns) -> Result<RichPromExpr, String> {
+    let mut parser = PromParser::new(input, QueryLanguage::PromQl, patterns);
     let expr = parser.parse_rich_expr()?;
     parser.skip_ws();
     if !parser.is_eof() {
@@ -387,6 +392,18 @@ pub(super) fn parse_promql_rich(input: &str) -> Result<RichPromExpr, String> {
 /// Parses a PromQL expression string into a `PromExpr` AST.
 pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
     parse_promql_rich(input)?.into_public()
+}
+
+/// The series selector that `input` is, none for any other expression. Its regular expressions
+/// count among `patterns`, which are those of all selectors of a request.
+pub(super) fn parse_series_selector(
+    input: &str,
+    patterns: &mut QueryPatterns,
+) -> Result<Option<VectorSelector>, String> {
+    match parse_promql_within(input, patterns)?.into_public()? {
+        PromExpr::VectorSelector(selector) => Ok(Some(selector)),
+        _ => Ok(None),
+    }
 }
 
 /// How deep a PromQL expression may nest: in parentheses, calls,
@@ -416,16 +433,22 @@ pub(super) struct PromParser<'a> {
     pub(super) height: usize,
     /// Which names are read in quotes, and how a refusal is worded.
     pub(super) language: QueryLanguage,
+    pub(super) patterns: &'a mut QueryPatterns,
 }
 
 impl<'a> PromParser<'a> {
-    pub(super) fn new(src: &'a str, language: QueryLanguage) -> Self {
+    pub(super) fn new(
+        src: &'a str,
+        language: QueryLanguage,
+        patterns: &'a mut QueryPatterns,
+    ) -> Self {
         Self {
             src,
             pos: 0,
             depth: 0,
             height: 0,
             language,
+            patterns,
         }
     }
 
@@ -745,7 +768,7 @@ impl<'a> PromParser<'a> {
         } else if ch == '{' {
             let matchers = self.parse_label_matchers()?;
             RichPromExpr::VectorSelector(RichVectorSelector {
-                selector: VectorSelector::named_by_matchers(matchers).checked()?,
+                selector: VectorSelector::named_by_matchers(matchers).checked(self.patterns)?,
                 at: None,
             })
         } else {
@@ -813,7 +836,7 @@ impl<'a> PromParser<'a> {
             offset_ms: 0,
         };
         Ok(RichPromExpr::VectorSelector(RichVectorSelector {
-            selector: selector.checked()?,
+            selector: selector.checked(self.patterns)?,
             at: None,
         }))
     }
@@ -1161,13 +1184,13 @@ impl VectorSelector {
 
     /// The selector, refused as Prometheus refuses it when it names two metrics, when one of its
     /// patterns is not a regular expression, or when it would select every series of every metric.
-    fn checked(self) -> Result<Self, String> {
+    fn checked(self, patterns: &mut QueryPatterns) -> Result<Self, String> {
         let is_name = |m: &&LabelMatcher| m.name == METRIC_NAME_LABEL && m.op == MatchOp::Eq;
         if let (Some(first), Some(again)) = (&self.metric_name, self.matchers.iter().find(is_name))
         {
             return Err(named_twice(first, &again.value));
         }
-        if SelectorTest::of(&self)?.accepts_anything() {
+        if SelectorTest::within(&self, patterns)?.accepts_anything() {
             return Err(
                 "A selector needs a metric name or a label matcher that does not match an empty \
                  value, such as {job=\"api\"}."

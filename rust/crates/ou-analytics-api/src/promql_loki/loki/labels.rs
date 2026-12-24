@@ -156,52 +156,22 @@ pub(in crate::promql_loki) fn label_value_sql(label: &str) -> String {
     format!("if({own} != '', {own}, {res})")
 }
 
-/// Whether a log's labels satisfy one matcher. A value is compared as it is written, a level too:
-/// `detected_level="audit"` finds the logs of that level and no log of an `unknown` one. Only
-/// `detected_level` is the log's severity: `level` and `severity` are the attributes of that name,
-/// as in Loki.
-pub(in crate::promql_loki) fn matches_single_label(
-    labels: &LabelMap,
-    matcher: &LabelMatcher,
-) -> bool {
-    let norm_name = to_logql_label_name(&matcher.name);
-    let actual = labels.get(&norm_name).map(String::as_str).unwrap_or("");
-    match matcher.op {
-        MatchOp::Eq => actual == matcher.value,
-        MatchOp::Neq => actual != matcher.value,
-        MatchOp::RegexEq => simple_regex_full_match(&matcher.value, actual),
-        MatchOp::RegexNeq => !simple_regex_full_match(&matcher.value, actual),
-    }
-}
-
-/// Checks whether a label map satisfies every matcher in a stream selector.
-pub(in crate::promql_loki) fn matches_all_labels(
-    labels: &LabelMap,
-    matchers: &[LabelMatcher],
-) -> bool {
-    matchers.iter().all(|m| matches_single_label(labels, m))
-}
-
 /// Whether [`append_logql_matcher_sql`] looks for the value of a matcher in every attribute with
 /// its label's name: `=` with a value, and `=~` with a pattern that needs one.
-fn is_found_by_value(matcher: &LabelMatcher) -> bool {
-    if to_logql_label_name(&matcher.name) == LOGQL_DETECTED_LEVEL_LABEL {
-        return false;
-    }
-    match matcher.op {
-        MatchOp::Eq => !matcher.value.is_empty(),
-        MatchOp::RegexEq => !simple_regex_full_match(&matcher.value, ""),
-        MatchOp::Neq | MatchOp::RegexNeq => false,
-    }
+fn is_found_by_value(matcher: &CompiledMatcher) -> bool {
+    matcher.label != LOGQL_DETECTED_LEVEL_LABEL && matcher.asks_for_a_value()
 }
 
-/// Adds what [`matches_single_label`] checks of one matcher to a statement's `WHERE`: the log's
-/// level for `detected_level`, its attributes for every other label.
+/// Adds what [`CompiledMatcher::accepts`] checks of a log's labels to a statement's `WHERE`: the
+/// log's level for `detected_level`, its attributes for every other label.
+///
+/// A value is compared as it is written, a level too: `detected_level="audit"` finds the logs of
+/// that level and no log of an `unknown` one. Only `detected_level` is the log's severity: `level`
+/// and `severity` are the attributes of that name, as in Loki.
 pub(in crate::promql_loki) fn append_logql_matcher_sql(
     stmt: &mut Statement,
-    matcher: &LabelMatcher,
+    matcher: &CompiledMatcher,
 ) {
-    let norm_name = to_logql_label_name(&matcher.name);
     if is_found_by_value(matcher) {
         stmt.push_sql(" AND arrayExists((k, v) -> ");
         if matcher.op == MatchOp::Eq {
@@ -213,26 +183,22 @@ pub(in crate::promql_loki) fn append_logql_matcher_sql(
             stmt.push_sql(")");
         }
         stmt.push_sql(&format!(" AND {} = ", label_of_key_sql("k")));
-        stmt.push_text_param(&norm_name, ParamOptions::plain());
+        stmt.push_text_param(&matcher.label, ParamOptions::plain());
         stmt.push_sql(", mapKeys(attributes), mapValues(attributes))");
     } else {
         stmt.push_sql(" AND ");
-        append_label_op_sql(
-            stmt,
-            &label_value_sql(&norm_name),
-            matcher.op,
-            &matcher.value,
-        );
+        let value = label_value_sql(&matcher.label);
+        append_label_op_sql(stmt, &value, matcher.op, &matcher.value);
     }
 }
 
-/// Adds the rest of a matcher, for logs that are counted in ClickHouse and so not checked with
-/// [`matches_all_labels`]: a log's own attribute hides its resource's of the same name, and it is
-/// the value of the first that the matcher is about.
-pub(super) fn append_label_value_matcher_sql(stmt: &mut Statement, matcher: &LabelMatcher) {
+/// Adds the rest of a matcher, for logs that are counted in ClickHouse and so not asked about
+/// here: a log's own attribute hides its resource's of the same name, and it is the value of the
+/// first that the matcher is about.
+pub(super) fn append_label_value_matcher_sql(stmt: &mut Statement, matcher: &CompiledMatcher) {
     if is_found_by_value(matcher) {
         stmt.push_sql(" AND ");
-        let value = label_value_sql(&matcher.name);
+        let value = label_value_sql(&matcher.label);
         append_label_op_sql(stmt, &value, matcher.op, &matcher.value);
     }
 }

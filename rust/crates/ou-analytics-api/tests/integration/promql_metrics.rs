@@ -496,7 +496,8 @@ async fn a_name_a_pattern_and_a_label_find_the_metrics_prometheus_would() -> Tes
         ),
         (
             r#"{__name__=~"http_("}"#,
-            "\"http_(\" is not a regular expression the label \"__name__\" can be matched with.",
+            "\"http_(\" is not a regular expression the label \"__name__\" can be matched with: \
+             a \"(\" in it is not closed.",
         ),
     ] {
         let (status, answer) = project.ask(query, &[]).await?;
