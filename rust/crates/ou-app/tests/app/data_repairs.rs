@@ -217,6 +217,132 @@ async fn an_application_that_recorded_says_when_it_last_did() -> TestResult {
     Ok(())
 }
 
+/// Whoever reads a project's metrics reads those of its incidents and alerts. What is
+/// stored of a private one keeps what counts and times are read by, and none of the record's
+/// fields; the others' metrics stay as they are (#18807).
+#[tokio::test]
+async fn the_stored_metrics_of_private_records_lose_their_fields() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let Some((_database, clickhouse)) = fresh_clickhouse_tables(&["MutableMetricItem"]).await?
+    else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("shop-{project}"))
+    .execute(&pool)
+    .await?;
+    let mut lists = Vec::new();
+    for list in [
+        r#"INSERT INTO "IncidentState" ("version", "projectId", "name", "slug", "color", "order")
+           VALUES (1, $1, 'Created', 'created', '#ef4444', 1) RETURNING "_id""#,
+        r#"INSERT INTO "IncidentSeverity" ("version", "projectId", "name", "slug", "color", "order")
+           VALUES (1, $1, 'Major', 'major', '#ef4444', 1) RETURNING "_id""#,
+        r#"INSERT INTO "AlertState" ("version", "projectId", "name", "color", "order")
+           VALUES (1, $1, 'Created', '#ef4444', 1) RETURNING "_id""#,
+        r#"INSERT INTO "AlertSeverity" ("version", "projectId", "name", "slug", "color", "order")
+           VALUES (1, $1, 'High', 'high', '#ef4444', 1) RETURNING "_id""#,
+    ] {
+        let entry: Uuid = sqlx::query_scalar(list)
+            .bind(project)
+            .fetch_one(&pool)
+            .await?;
+        lists.push(entry);
+    }
+    let of_a_measurement = "oneuptime.measurement.id";
+    let told = |kind: &str| {
+        BTreeMap::from([
+            ("isResolvedState".to_string(), "true".to_string()),
+            ("projectId".to_string(), project.to_string()),
+            (format!("{kind}SeverityName"), "Major".to_string()),
+            (of_a_measurement.to_string(), "detection".to_string()),
+        ])
+    };
+    let mut written = Vec::new();
+    let mut expected = Vec::new();
+    for (table, is_private) in [
+        ("Incident", true),
+        ("Incident", false),
+        ("Alert", true),
+        ("Alert", false),
+    ] {
+        let id = Uuid::new_v4();
+        let (sql, state, severity) = if table == "Incident" {
+            let sql = r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+                             "currentIncidentStateId", "incidentSeverityId", "isPrivate")
+                         VALUES ($1, 1, $2, 'Down', md5(random()::text), $3, $4, $5)"#;
+            (sql, lists[0], lists[1])
+        } else {
+            let sql = r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title",
+                             "currentAlertStateId", "alertSeverityId", "isPrivate")
+                         VALUES ($1, 1, $2, 'Slow', $3, $4, $5)"#;
+            (sql, lists[2], lists[3])
+        };
+        sqlx::query(sql)
+            .bind(id)
+            .bind(project)
+            .bind(state)
+            .bind(severity)
+            .bind(is_private)
+            .execute(&pool)
+            .await?;
+        let kind = table.to_lowercase();
+        let told = told(&kind);
+        let mut all = told.clone();
+        for field in [
+            "monitorNames",
+            "oneuptime.customField.customer",
+            "oneuptime.label.team",
+            "ownerTeamNames",
+            "ownerUserIds",
+        ] {
+            all.insert(field.to_string(), "It is Ada's".to_string());
+        }
+        let name = format!("oneuptime.{kind}.time-to-resolve");
+        written.push(json!({
+            "projectId": project,
+            "primaryEntityId": id,
+            "primaryEntityType": table,
+            "name": name,
+            "metricPointId": "resolved",
+            "time": "2026-12-20 10:00:00",
+            "attributes": all,
+            "attributeKeys": all.keys().collect::<Vec<_>>(),
+            "value": 60.0,
+            "version": 1,
+            "isDeleted": false,
+            "retentionDate": format_clickhouse_datetime(Utc::now() + Duration::days(30)),
+        }));
+        expected.push((id.to_string(), if is_private { told } else { all }));
+    }
+    insert(&clickhouse, "MutableMetricItem", &written).await?;
+
+    let name = "Repair:MetricsOfPrivateRecordsSayNoneOfTheirFields";
+    repair(&services, &pool, &clickhouse, name).await?;
+    let read = "SELECT primaryEntityId, attributes, attributeKeys, value FROM MutableMetricItem";
+    let rows = rows_once(&clickhouse, read, expected.len()).await?;
+    assert_eq!(rows.len(), expected.len());
+    for (id, attributes) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row["primaryEntityId"] == json!(id))
+            .ok_or("a metric is gone")?;
+        assert_eq!(row["attributes"], json!(attributes));
+        let mut keys: Vec<String> = serde_json::from_value(row["attributeKeys"].clone())?;
+        keys.sort();
+        assert_eq!(keys, attributes.into_keys().collect::<Vec<_>>());
+        assert_eq!(row["value"].as_f64(), Some(60.0));
+    }
+    pool.close().await;
+    Ok(())
+}
+
 /// A server that starts while ClickHouse is away runs every repair that does not read it, and
 /// leaves the others until it answers (#17777).
 #[tokio::test]
