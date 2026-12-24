@@ -476,37 +476,39 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(self.files.read().get(file_id).cloned())
     }
 
-    async fn images_of(
+    async fn image_of(
         &self,
         owner: ImageOwner,
         owner_id: &str,
-        names: &[&str],
-    ) -> StoreResult<BTreeMap<String, StoredFile>> {
+        name: &str,
+    ) -> StoreResult<Option<StoredFile>> {
         let kept = match owner {
             ImageOwner::StatusPage => {
                 let pages = self.status_pages.read();
                 let page = pages.get(owner_id);
-                page.map(|page| (page.assets.clone(), page.asset_file_types.clone()))
+                page.map(|page| {
+                    let file_type = page.asset_file_types.get(name);
+                    (page.assets.get(name).cloned(), file_type.cloned())
+                })
             }
             ImageOwner::Dashboard => {
                 let dashboards = self.dashboards.read();
                 let dashboard = dashboards.get(owner_id);
-                dashboard.map(|dash| (dash.assets.clone(), dash.asset_file_types.clone()))
+                dashboard.map(|dash| {
+                    let file_type = dash.asset_file_types.get(name);
+                    (dash.assets.get(name).cloned(), file_type.cloned())
+                })
             }
         };
-        let (mut assets, mut file_types) = kept.unwrap_or_default();
-        assets.retain(|name, _| names.contains(&name.as_str()));
-        let mut images = BTreeMap::new();
-        for (name, bytes) in assets {
-            let image = StoredFile {
-                name: name.clone(),
-                file_type: file_types.remove(&name).unwrap_or_default(),
-                bytes,
-                ..StoredFile::default()
-            };
-            images.insert(name, image);
-        }
-        Ok(images)
+        let (Some(bytes), file_type) = kept.unwrap_or_default() else {
+            return Ok(None);
+        };
+        Ok(Some(StoredFile {
+            name: name.to_string(),
+            file_type: file_type.unwrap_or_default(),
+            bytes,
+            ..StoredFile::default()
+        }))
     }
 
     async fn find_form_by_share_key(&self, share_key: &str) -> StoreResult<Option<FormRecord>> {

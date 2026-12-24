@@ -1583,13 +1583,13 @@ mod tests {
         async fn get_file(&self, id: &str) -> StoreResult<Option<StoredFile>> {
             self.inner.get_file(id).await
         }
-        async fn images_of(
+        async fn image_of(
             &self,
             o: ImageOwner,
             id: &str,
-            n: &[&str],
-        ) -> StoreResult<BTreeMap<String, StoredFile>> {
-            self.inner.images_of(o, id, n).await
+            n: &str,
+        ) -> StoreResult<Option<StoredFile>> {
+            self.inner.image_of(o, id, n).await
         }
         async fn find_form_by_share_key(&self, k: &str) -> StoreResult<Option<FormRecord>> {
             self.inner.find_form_by_share_key(k).await

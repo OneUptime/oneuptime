@@ -145,8 +145,8 @@ const answer = async (route, dashboardId, rest, body) => {
           pageTitle: "Operations wall",
           pageDescription: "Monitors and pods",
           description: "Monitors and pods",
-          faviconFile: null,
-          logoFile: null,
+          faviconFileId: null,
+          logoFileId: null,
           theme: "Light",
         },
       };

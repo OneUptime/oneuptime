@@ -16,10 +16,10 @@ export const metadataAnswer = (dashboard, isUnlocked) => {
     isPublicDashboard: true,
     enableMasterPassword: Boolean(dashboard.hasPassword),
     pageTitle: dashboard.title,
-    faviconFile: null,
+    faviconFileId: null,
     description: isPromptOnly ? "" : dashboard.description,
     pageDescription: isPromptOnly ? "" : dashboard.description,
-    logoFile: null,
+    logoFileId: null,
     theme: "Light",
   };
 };
@@ -47,7 +47,7 @@ export const viewConfigAnswer = (dashboard) => {
     description: dashboard.description,
     pageTitle: dashboard.title,
     pageDescription: dashboard.description,
-    logoFile: null,
+    logoFileId: null,
     dashboardViewConfig: JSONFunctions.serialize(config),
   };
 };

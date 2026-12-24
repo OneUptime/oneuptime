@@ -63,8 +63,8 @@ const answer = (route, dashboardId, body) => {
           pageTitle: "Weekly signals",
           pageDescription: "Errors, latency and throughput, week on week",
           description: "Errors, latency and throughput, week on week",
-          faviconFile: null,
-          logoFile: null,
+          faviconFileId: null,
+          logoFileId: null,
           theme: theme,
         },
       };

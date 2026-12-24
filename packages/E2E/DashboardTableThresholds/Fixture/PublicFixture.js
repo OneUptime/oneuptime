@@ -72,8 +72,8 @@ const answer = (route, dashboardId, body) => {
           pageTitle: "Fleet health",
           pageDescription: "CPU, memory and disk, per host",
           description: "CPU, memory and disk, per host",
-          faviconFile: null,
-          logoFile: null,
+          faviconFileId: null,
+          logoFileId: null,
           theme: theme,
         },
       };

@@ -142,29 +142,21 @@ async fn seeded_records_read_back_as_they_were_kept() -> TwinResult {
         store.find_status_page(" STATUS.example.test ").await?,
         Some(without_images)
     );
-    let images = store
-        .images_of(ImageOwner::StatusPage, &page.id, &["logo", "cover-image"])
-        .await?;
-    let images: Vec<_> = images
-        .iter()
-        .map(|(name, image)| (name.as_str(), image.file_type.as_str(), &image.bytes[..]))
-        .collect();
-    assert_eq!(
-        images,
-        [
-            ("cover-image", "image/png", b"cover-image".as_slice()),
-            ("logo", "image/png", b"logo".as_slice()),
-        ]
-    );
+    for name in ["favicon", "logo", "dark-theme-logo", "cover-image"] {
+        let image = store.image_of(ImageOwner::StatusPage, &page.id, name);
+        let image = image.await?.ok_or(name)?;
+        assert_eq!(image.file_type, "image/png", "{name}");
+        assert_eq!(image.bytes, name.as_bytes(), "{name}");
+    }
     for (owner_id, name) in [
         (plain.id.as_str(), "logo"),
         (page.id.as_str(), "banner"),
         ("page", "logo"),
     ] {
         let none = store
-            .images_of(ImageOwner::StatusPage, owner_id, &[name])
+            .image_of(ImageOwner::StatusPage, owner_id, name)
             .await?;
-        assert_eq!(none, BTreeMap::new(), "{owner_id} {name}");
+        assert_eq!(none, None, "{owner_id} {name}");
     }
     assert_eq!(
         store.find_status_page(&plain.id).await?,
@@ -2360,17 +2352,14 @@ async fn pg_data_sources_and_dashboards_with_promql_and_assets() -> TestResult {
     assert_eq!(by_id.custom_domain.as_deref(), Some("metrics.example.test"));
     assert_eq!(by_id.master_password.as_ref(), Some(&expected_secret));
     assert!(by_id.assets.is_empty());
-    let images = store
-        .images_of(
-            ImageOwner::Dashboard,
-            &by_id.id,
-            &["favicon", "logo", "dark-theme-logo"],
-        )
-        .await?;
-    let bytes_of = |name: &str| images.get(name).map(|image| image.bytes.as_slice());
-    assert_eq!(bytes_of("favicon"), Some(b"ICO".as_slice()));
-    assert_eq!(bytes_of("logo"), Some(b"LOGO".as_slice()));
-    assert_eq!(bytes_of("dark-theme-logo"), Some(b"DARK".as_slice()));
+    for (name, bytes) in [
+        ("favicon", "ICO"),
+        ("logo", "LOGO"),
+        ("dark-theme-logo", "DARK"),
+    ] {
+        let image = store.image_of(ImageOwner::Dashboard, &by_id.id, name);
+        assert_eq!(image.await?.ok_or(name)?.bytes, bytes.as_bytes(), "{name}");
+    }
     // External SQL widget MUST be excluded; only oneuptime-metrics PromQL widgets kept!
     assert_eq!(by_id.stored_promql_queries.len(), 2);
     assert_eq!(

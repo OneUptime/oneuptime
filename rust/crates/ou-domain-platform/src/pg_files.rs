@@ -6,7 +6,6 @@ use crate::pg_store::{failed, id_of, id_text, PgPlatformStore};
 use crate::state::{ImageOwner, StoreResult, StoredFile};
 use ou_db_pg::stored_files::{hold_for_files, size_of_files, COPIES_WHILE_SENT};
 use sqlx::Row as _;
-use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// A status page's images: the column that names each, and what its route calls it.
@@ -25,22 +24,17 @@ pub(crate) const DASHBOARD_IMAGES: [(&str, &str); 3] = [
 ];
 
 impl PgPlatformStore {
-    /// Sees to it that the request has memory to send the files `ids`, before it reads their bytes.
-    async fn hold_files(&self, ids: &[Uuid]) -> StoreResult<()> {
-        let size = size_of_files(self.pool(), ids).await.map_err(failed)?;
-        hold_for_files(size.saturating_mul(COPIES_WHILE_SENT)).map_err(map_db_error)
-    }
-
     pub(crate) async fn pg_get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>> {
-        let Some(id) = id_of(file_id) else {
-            return Ok(None);
-        };
-        self.hold_files(&[id]).await?;
-        self.read_file(id).await
+        match id_of(file_id) {
+            Some(id) => self.read_file(id).await,
+            None => Ok(None),
+        }
     }
 
-    /// The file `id` with its bytes, which the request has memory for already.
+    /// The file `id` with its bytes, once the request has memory to send them.
     async fn read_file(&self, id: Uuid) -> StoreResult<Option<StoredFile>> {
+        let size = size_of_files(self.pool(), &[id]).await.map_err(failed)?;
+        hold_for_files(size.saturating_mul(COPIES_WHILE_SENT)).map_err(map_db_error)?;
         let row = sqlx::query(
             r#"SELECT "_id", "projectId", "name", "fileType", "file" FROM "File"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -64,50 +58,36 @@ impl PgPlatformStore {
         .map_err(failed)
     }
 
-    pub(crate) async fn pg_images_of(
+    /// The image `name` of a status page or a public dashboard. Only a file of the owner's own
+    /// project is shown (`FileOwnership`).
+    pub(crate) async fn pg_image_of(
         &self,
         owner: ImageOwner,
         owner_id: &str,
-        names: &[&str],
-    ) -> StoreResult<BTreeMap<String, StoredFile>> {
+        name: &str,
+    ) -> StoreResult<Option<StoredFile>> {
         let (table, columns) = match owner {
             ImageOwner::StatusPage => ("StatusPage", STATUS_PAGE_IMAGES.as_slice()),
             ImageOwner::Dashboard => ("Dashboard", DASHBOARD_IMAGES.as_slice()),
         };
-        let asked: Vec<String> = columns
-            .iter()
-            .filter(|(_, name)| names.contains(name))
-            .map(|(column, name)| format!(r#"('{name}', o."{column}")"#))
-            .collect();
-        let mut images = BTreeMap::new();
-        let Some(owner_id) = id_of(owner_id) else {
-            return Ok(images);
+        let column = columns.iter().find(|(_, called)| *called == name);
+        let (Some((column, _)), Some(owner_id)) = (column, id_of(owner_id)) else {
+            return Ok(None);
         };
-        if asked.is_empty() {
-            return Ok(images);
-        }
-        // Only a file of the owner's own project is shown (`FileOwnership`).
         let sql = format!(
-            r#"SELECT image."as", f."_id" FROM "{table}" o
-               CROSS JOIN LATERAL (VALUES {}) AS image ("as", "fileId")
-               JOIN "File" f ON f."_id" = image."fileId" AND f."projectId" = o."projectId"
+            r#"SELECT f."_id" FROM "{table}" o
+               JOIN "File" f ON f."_id" = o."{column}" AND f."projectId" = o."projectId"
                    AND f."deletedAt" IS NULL
-               WHERE o."_id" = $1 AND o."deletedAt" IS NULL"#,
-            asked.join(", ")
+               WHERE o."_id" = $1 AND o."deletedAt" IS NULL"#
         );
-        let found: Vec<(String, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        let file: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(owner_id)
-            .fetch_all(self.pool())
+            .fetch_optional(self.pool())
             .await
             .map_err(failed)?;
-        if found.is_empty() {
-            return Ok(images);
+        match file {
+            Some(id) => self.read_file(id).await,
+            None => Ok(None),
         }
-        let ids: Vec<Uuid> = found.iter().map(|(_, id)| *id).collect();
-        self.hold_files(&ids).await?;
-        for (name, id) in found {
-            images.extend(self.read_file(id).await?.map(|image| (name, image)));
-        }
-        Ok(images)
     }
 }
