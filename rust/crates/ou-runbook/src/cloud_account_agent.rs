@@ -4,11 +4,12 @@
 //! must be the one its setup command was written for, and the one whose key it came with. Once an
 //! account's agent has connected with a key of its own, or was reset, the project's telemetry
 //! ingestion key connects no agent of that account. The account an agent was meant for keeps why
-//! the agent was refused, and tells its feed.
+//! the agent was refused, and tells its feed. The feed also says when the agent connects with a
+//! new key.
 
 use crate::agent_ai_settings::Line;
-use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::feed::AMBER_500;
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::feed::{AMBER_500, BLUE_500};
 use ou_model_hooks::resource_ai_access::agent_keys::AccountAgentKeys;
 use ou_model_hooks::resource_ai_access::AiResourceType as Kind;
 use ou_resource_policy::cloud_catalog::is_cloud_account_id;
@@ -60,6 +61,25 @@ pub(crate) struct Refused {
     pub(crate) message: String,
     /// The account that keeps it.
     pub(crate) told_on: Option<Uuid>,
+}
+
+/// What became of the registration of an agent that its account let in.
+#[derive(Debug)]
+pub(crate) enum Saved {
+    /// The account no longer lets it in, and nothing is saved.
+    Refused,
+    /// It is connected, with a key its account's feed tells of, if that is new.
+    Connected(Option<NewKey>),
+}
+
+/// The key an account's agent connects with since it last registered.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NewKey {
+    pub(crate) made_by_user_id: Option<String>,
+    /// Whether it took the place of another key of the agent's own.
+    has_replaced_its_own: bool,
+    /// The project's ingestion key that the agent registered with last.
+    pub(crate) ingestion_key_id: Option<Uuid>,
 }
 
 impl CloudAgent<'_> {
@@ -140,6 +160,65 @@ impl CloudAgent<'_> {
                 .into_string(),
             details: Some(FeedMarkdown::join(&details, "\n\n").into_string()),
             colour: AMBER_500,
+        }
+    }
+}
+
+impl NewKey {
+    /// The key made by `made_by_user_id` that an agent connects with instead of those in
+    /// `before`; none for an account's first agent, whose feed says that it connected.
+    /// `last_came_with` is the ingestion key the agent registered with last, if it did before.
+    pub(crate) fn taken(
+        before: &AccountAgentKeys,
+        made_by_user_id: Option<String>,
+        last_came_with: Option<Option<Uuid>>,
+    ) -> Option<Self> {
+        let has_key = before.has_agent_key();
+        if last_came_with.is_none() && !has_key {
+            return None;
+        }
+        let ingestion_key_id = last_came_with.flatten();
+        // After a reset the account no longer holds the key its agent had.
+        let had_key = ingestion_key_id.is_none() && before.is_own_key_required();
+        Some(Self {
+            made_by_user_id,
+            has_replaced_its_own: has_key || had_key,
+            ingestion_key_id,
+        })
+    }
+
+    /// What the feed says of it. `made_by` names who made it, and `left_behind` the ingestion key
+    /// the agent registered with last, which still sends telemetry for the whole project.
+    pub(crate) fn line(&self, made_by: &MarkdownText, left_behind: Option<&str>) -> Line {
+        let made_by = if made_by.is_empty() {
+            MarkdownText::default()
+        } else {
+            FeedMarkdown::template(&[", made by **", "**"], &[MarkdownArg::Markdown(made_by)])
+        };
+        let says = if self.has_replaced_its_own {
+            [
+                "🔑 The Cloud AI agent connected with a new key",
+                ". The key it connected with before no longer works.",
+            ]
+        } else {
+            [
+                "🔑 The Cloud AI agent now connects with a key of its own",
+                ", which connects this agent and nothing else. The project's telemetry ingestion key no longer connects it.",
+            ]
+        };
+        let details = left_behind
+            .filter(|_| !self.has_replaced_its_own)
+            .map(|name| {
+                let what = [
+                    "**Ingestion key it connected with before**: ",
+                    "\n\nThat key still sends telemetry for the whole project. If nothing else uses it, delete it under Project Settings → Telemetry & APM → Ingestion Keys.",
+                ];
+                FeedMarkdown::template(&what, &[MarkdownArg::Text(name)]).into_string()
+            });
+        Line {
+            says: FeedMarkdown::template(&says, &[MarkdownArg::Markdown(&made_by)]).into_string(),
+            details,
+            colour: BLUE_500,
         }
     }
 }

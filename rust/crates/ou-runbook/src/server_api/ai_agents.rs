@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agent_posture::{stored_cluster_posture, stored_posture};
-use crate::cloud_account_agent::{CloudAgent, Refused};
+use crate::cloud_account_agent::{CloudAgent, Refused, Saved};
 use crate::engine::RunnerConnectionStatus;
 use crate::governance::{generate_webhook_secret_key, RunnerJobResult};
 use crate::pg_store::{
@@ -263,13 +263,15 @@ pub(super) async fn handle_k8s_ai_register(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-    let (project_id, _cloud_auth) = match state
+    let registers_with = match state
         .resolve_registration_auth(&headers, RegistrationSurface::KubernetesAiAgent)
         .await
     {
         Ok(auth) => auth,
         Err(refusal) => return refusal,
     };
+    let (project_id, ingestion_key_id) =
+        (registers_with.project_id, registers_with.ingestion_key_id);
     let cluster_name = match valid_k8s_ai_agent_cluster_name(&body) {
         Ok(cluster_name) => cluster_name,
         Err(refusal) => return refusal,
@@ -353,7 +355,10 @@ pub(super) async fn handle_k8s_ai_register(
             ex.version = version;
         }
         let cluster_id = if let Some(ref store) = state.pg_store {
-            match store.upsert_kubernetes_ai_agent(&ex, &agent_key).await {
+            match store
+                .upsert_kubernetes_ai_agent(&ex, &agent_key, ingestion_key_id)
+                .await
+            {
                 Ok(cid) => cid,
                 Err(err) => {
                     tracing::error!(
@@ -397,7 +402,10 @@ pub(super) async fn handle_k8s_ai_register(
         version,
     };
     let cluster_id = if let Some(ref store) = state.pg_store {
-        match store.upsert_kubernetes_ai_agent(&created, &agent_key).await {
+        match store
+            .upsert_kubernetes_ai_agent(&created, &agent_key, ingestion_key_id)
+            .await
+        {
             Ok(cid) => cid,
             Err(err) => {
                 tracing::error!(
@@ -750,7 +758,11 @@ pub(super) async fn register_resource_ai_agent_inner(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-    let (project_id, own_key) = match state
+    let RegistrationAuth {
+        project_id,
+        own_key,
+        ingestion_key_id,
+    } = match state
         .resolve_registration_auth(&headers, RegistrationSurface::ResourceAiAgent)
         .await
     {
@@ -927,16 +939,21 @@ pub(super) async fn register_resource_ai_agent_inner(
     agent.version = version.map(ToOwned::to_owned).or(agent.version);
 
     let own_key = own_key.and_then(|key| key.key_hash);
+    let mut new_key = None;
     let saved = match (&state.pg_store, account) {
         (Some(store), Some(account)) => {
-            let saved = store.save_cloud_agent(&agent, account, own_key.as_deref(), now);
+            let own_key = own_key.as_deref();
+            let saved = store.save_cloud_agent(&agent, account, own_key, ingestion_key_id, now);
             match saved.await {
-                Ok(true) => Ok(account),
+                Ok(Saved::Connected(key)) => {
+                    new_key = key;
+                    Ok(account)
+                }
                 // Its key was replaced or revoked while it registered, or one was asked for.
-                Ok(false) if own_key.is_some() => {
+                Ok(Saved::Refused) if own_key.is_some() => {
                     return json_error(StatusCode::UNAUTHORIZED, CLOUD_AI_AGENT_KEY_REFUSED_MESSAGE)
                 }
-                Ok(false) => {
+                Ok(Saved::Refused) => {
                     let refused = Refused::own_key_required(account);
                     return registration_refused(refused.reason, &refused.message);
                 }
@@ -945,7 +962,7 @@ pub(super) async fn register_resource_ai_agent_inner(
         }
         (Some(store), None) => {
             store
-                .upsert_resource_ai_agent(&agent, &agent_key, resource_id)
+                .upsert_resource_ai_agent(&agent, &agent_key, resource_id, ingestion_key_id)
                 .await
         }
         (None, _) => Ok(resource_id.unwrap_or_else(|| {
@@ -962,6 +979,9 @@ pub(super) async fn register_resource_ai_agent_inner(
     // A registration that says nothing of itself keeps a posture that allows nothing.
     let posture = body.get("posture").unwrap_or(&Value::Null);
     take_resource_agent_report(&state, &agent, Some(posture), is_first).await;
+    if let (Some(store), Some(key)) = (&state.pg_store, new_key) {
+        store.tell_new_agent_key(&agent, resource_id, key).await;
+    }
     resource_ai_agent_identity(agent.id, &agent_key, resource_id, &agent.resource_name)
 }
 
