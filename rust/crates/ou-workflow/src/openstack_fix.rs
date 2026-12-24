@@ -477,7 +477,7 @@ async fn run_in_memory_fallback(
 fn refuse(reason: String, ctx: &mut ComponentRunContext<'_>) -> ComponentRunOutcome {
     ctx.logs.push(reason.clone());
     ComponentRunOutcome {
-        return_values: json!({ "error": reason }),
+        return_values: json!({ "error": reason }).into(),
         execute_port: "error".to_string(),
         execute_port_reason: Some(reason),
         suspend_for_ms: None,
@@ -786,8 +786,8 @@ mod tests {
         assert_eq!(runs[0]["status"], json!("Completed"));
         assert_eq!(runs[0]["codeFixRecommendation"], json!("NotRecommended"));
         assert_eq!(
-            runs[0]["triggeredByAutoRemediationSuggestionId"],
-            first.return_values["suggestion-id"]
+            first.return_values["suggestion-id"],
+            runs[0]["triggeredByAutoRemediationSuggestionId"]
         );
 
         let suggestions = harness

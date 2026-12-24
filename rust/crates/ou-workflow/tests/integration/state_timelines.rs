@@ -262,7 +262,7 @@ impl Project {
             .execute(ExecuteWorkflowRequest {
                 workflow_id: WORKFLOW.to_string(),
                 workflow_log_id: None,
-                data: json!({}),
+                data: json!({}).into(),
                 is_test_run: false,
                 is_dry_run: false,
                 call_chain: Vec::new(),
