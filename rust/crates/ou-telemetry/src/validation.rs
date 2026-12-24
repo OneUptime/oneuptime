@@ -9,6 +9,7 @@ use crate::pipelines::{
     compile_grok_pattern_checked, is_reserved_metric_name, metric_filter_pattern_type,
     resolve_key_value_parser_options, ScrubPatternType,
 };
+use crate::retention_limits::RetentionMaximum;
 use ou_config::js;
 use ou_model_hooks::linear_pattern::{
     check_scrub_rule_custom_regex, describe_pattern_problem_reason, linear_regexp, LinearRefusal,
@@ -489,11 +490,7 @@ pub fn effective_telemetry_retention_max_days(
     project_override_max: Option<i64>,
     server_max: Option<i64>,
 ) -> Option<i64> {
-    match project_override_max {
-        Some(0) => None,
-        Some(n) if n > 0 => Some(n),
-        _ => server_max.filter(|&n| n > 0),
-    }
+    RetentionMaximum::of(project_override_max, server_max).map(|maximum| maximum.days)
 }
 
 /// Validates a resource or project telemetry retention value in days against
