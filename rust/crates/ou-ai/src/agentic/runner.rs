@@ -197,6 +197,20 @@ pub trait ActionGate: Send + Sync + std::fmt::Debug {
     async fn gate(&self, call: &mut LLMToolCall, round: &[LLMToolCall]) -> ActionVerdict;
 }
 
+/// Chooses which of a step's tools each model call is sent (Node's `ToolSubsetter`). It decides
+/// what the model sees, not what it may do: a call of any tool the step offers runs.
+pub trait ToolChooser: Send + Sync + std::fmt::Debug {
+    /// The tools of `offered` for the next model call, whose conversation is `messages`; it may
+    /// add one of its own.
+    fn choose(
+        &self,
+        messages: &[LLMMessage],
+        offered: &[LLMToolDefinition],
+    ) -> Vec<LLMToolDefinition>;
+    /// What the model is told for `call`, when it calls the chooser's own tool.
+    fn answer(&self, call: &LLMToolCall, offered: &[LLMToolDefinition]) -> Option<String>;
+}
+
 /// What a step had counted when it paused for a person's approval (Node's `pausedState`
 /// counts): a resumed step goes on from them, its time limit started again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -437,6 +451,8 @@ pub struct AgenticStepRunRequest {
     pub action_tools: Vec<LLMToolDefinition>,
     /// Decides each call of the step's actions, and may pause the step for an approval.
     pub action_gate: Option<Arc<dyn ActionGate>>,
+    /// Chooses which of the tools each model call is sent; every one without it.
+    pub tool_chooser: Option<Arc<dyn ToolChooser>>,
     /// What the step had counted before it paused for an approval, when it resumes.
     pub resumed_usage: Option<ResumedUsage>,
 }
@@ -485,6 +501,7 @@ impl AgenticStepRunRequest {
             step_kind_label: None,
             action_tools: Vec::new(),
             action_gate: None,
+            tool_chooser: None,
             resumed_usage: None,
         }
     }
@@ -1128,7 +1145,10 @@ impl StepRun<'_> {
             let cut = cut_to_size(&mut self.messages, ContextSize::default());
             loop_detector.forget_results(cut.forgotten_results.iter().map(String::as_str));
 
-            let offered = (!must_answer).then(|| definitions.clone());
+            let offered = (!must_answer).then(|| match &request.tool_chooser {
+                Some(chooser) => chooser.choose(&self.messages, &definitions),
+                None => definitions.clone(),
+            });
             let response = self
                 .call_model(offered, bounds.call_deadline_at_ms())
                 .await?;
@@ -1154,6 +1174,16 @@ impl StepRun<'_> {
                             asked.id.clone(),
                             limits.skipped_tool_call_text(refusal),
                         ));
+                        continue;
+                    }
+                    // The chooser's own tool reads and changes nothing: it is answered here.
+                    let chooser = request.tool_chooser.as_ref();
+                    if let Some(told) =
+                        chooser.and_then(|chooser| chooser.answer(asked, &definitions))
+                    {
+                        self.tally.tool_call_count += 1;
+                        round.push(loop_call(asked, &told, false));
+                        self.messages.push(LLMMessage::tool(asked.id.clone(), told));
                         continue;
                     }
                     let mut gated = asked.clone();
