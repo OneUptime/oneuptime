@@ -1387,6 +1387,7 @@ pub(super) async fn handle_outgoing_webhook_send(
     .await
     {
         Ok(checked) => {
+            let certificate_refusal = checked.certificate_refusal().cloned();
             let answer = checked.delivery;
             delivery.end_as_sent(answer.delivered);
             let host = reqwest::Url::parse(req.url.trim())
@@ -1399,7 +1400,7 @@ pub(super) async fn handle_outgoing_webhook_send(
                     "Success",
                     format!("Webhook delivered successfully (HTTP {code})."),
                 )
-            } else if let Some(ref cert_refusal) = checked.certificate_refusal {
+            } else if let Some(ref cert_refusal) = certificate_refusal {
                 (
                     "Error",
                     webhook_certificate_refusal_message(cert_refusal, &host),
@@ -1438,7 +1439,7 @@ pub(super) async fn handle_outgoing_webhook_send(
                 },
             );
             record_webhook_outcome(&state, &body, &log).await;
-            if checked.certificate_refusal.is_some() {
+            if certificate_refusal.is_some() {
                 return answers::exception_answer(
                     ExceptionCode::BadDataException,
                     &status_msg,

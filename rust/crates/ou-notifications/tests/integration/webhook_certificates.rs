@@ -52,8 +52,8 @@ async fn a_receiver_s_certificate_is_checked_as_the_step_says() -> TestResult {
     assert!(!refused.delivery.delivered);
     assert_eq!(refused.delivery.status_code, None);
     assert_eq!(
-        refused.certificate_refusal,
-        Some(CertificateRefusal::Untrusted),
+        refused.certificate_refusal(),
+        Some(&CertificateRefusal::Untrusted),
         "{:?}",
         refused.delivery.error
     );
@@ -61,8 +61,8 @@ async fn a_receiver_s_certificate_is_checked_as_the_step_says() -> TestResult {
     let other = TestCa::new("Another CA")?;
     let refused = send(&url, &WebhookCertificateCheck::ByCaCertificate(other.pem())).await?;
     assert_eq!(
-        refused.certificate_refusal,
-        Some(CertificateRefusal::Untrusted)
+        refused.certificate_refusal(),
+        Some(&CertificateRefusal::Untrusted)
     );
     assert_eq!(taken.load(Ordering::SeqCst), 0, "nothing was sent");
 
@@ -70,7 +70,7 @@ async fn a_receiver_s_certificate_is_checked_as_the_step_says() -> TestResult {
     let sent = send(&url, &WebhookCertificateCheck::ByCaCertificate(ca.pem())).await?;
     assert!(sent.delivery.delivered);
     assert_eq!(sent.delivery.status_code, Some(200));
-    assert_eq!(sent.certificate_refusal, None);
+    assert_eq!(sent.no_answer, None);
     // Not checked at all: sent.
     let sent = send(&url, &WebhookCertificateCheck::Skipped).await?;
     assert!(sent.delivery.delivered);
@@ -87,8 +87,8 @@ async fn a_certificate_for_another_host_is_refused_whoever_signed_it() -> TestRe
     let refused = send(&url, &WebhookCertificateCheck::ByCaCertificate(ca.pem())).await?;
     assert!(!refused.delivery.delivered);
     assert_eq!(
-        refused.certificate_refusal,
-        Some(CertificateRefusal::ForAnotherHost),
+        refused.certificate_refusal(),
+        Some(&CertificateRefusal::ForAnotherHost),
         "{:?}",
         refused.delivery.error
     );
