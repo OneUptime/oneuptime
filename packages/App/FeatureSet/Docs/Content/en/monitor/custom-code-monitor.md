@@ -234,7 +234,7 @@ Add one filter per field you want to check; each can have its own condition and 
 ## Things to consider
 
 - **Timeout.** A script that runs longer than 60 seconds is stopped and the check fails with "Script execution timed out". On a self-hosted probe, `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` changes the limit.
-- **Memory.** Each run gets its own sandbox with a 128 MB memory limit.
+- **Memory.** Each run gets its own sandbox with a 128 MB memory limit. A run that needs more than 2 MB takes the rest from what the probe has for all scripts, 512 MB. When other runs hold that, it waits until they end, and the wait doesn't count toward its timeout.
 - **Redirects.** `axios` does not follow them, so a URL that redirects fails the request. Use the final URL.
 
 ## Troubleshooting

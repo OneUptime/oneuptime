@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) struct StepExecCtx<'a> {
     pub(super) monitor_type: &'a str,
+    pub(super) project_id: &'a str,
     pub(super) monitor_id: &'a str,
     pub(super) step: &'a Value,
     pub(super) default_monitor_status_id: Option<&'a str>,
@@ -876,6 +877,7 @@ impl MonitorExecutor {
             trusted_cas: self.trusted_cas.clone(),
             totp_secrets: ctx.totp_secrets,
             private_network_hint: Some(self.private_network_hint.clone()),
+            project_id: Some(ctx.project_id.to_string()),
             ..CustomCodeOptions::default()
         })
         .await;
