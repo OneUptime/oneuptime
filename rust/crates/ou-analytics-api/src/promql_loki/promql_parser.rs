@@ -307,53 +307,64 @@ impl RichPromExpr {
     }
 }
 
-/// Parses a PromQL/LogQL duration string (`15s`, `5m`, `1h30m`, `500ms`, `7d`, `2w`, `1y`) into ms.
-pub fn parse_duration_ms(raw: &str) -> Result<i64, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("empty duration".to_string());
-    }
-    // Plain float seconds (e.g. "15", "0.5")
-    if trimmed.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        let secs = trimmed
-            .parse::<f64>()
-            .map_err(|_| format!("invalid duration {raw:?}"))?;
-        if secs.is_finite() && secs >= 0.0 {
-            return Ok((secs * 1000.0).round() as i64);
-        }
-    }
+/// The units a duration may be written with and their milliseconds, the largest first.
+const DURATION_UNITS: [(&str, i64); 7] = [
+    ("y", 365 * 86_400_000),
+    ("w", 7 * 86_400_000),
+    ("d", 86_400_000),
+    ("h", 3_600_000),
+    ("m", 60_000),
+    ("s", 1_000),
+    ("ms", 1),
+];
 
-    let bytes = trimmed.as_bytes();
-    let mut pos = 0usize;
-    let mut total_ms: i64 = 0;
-    while pos < bytes.len() {
-        let num_start = pos;
-        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-            pos += 1;
-        }
-        if pos == num_start {
-            return Err(format!("invalid duration {raw:?}"));
-        }
-        let val = trimmed[num_start..pos]
-            .parse::<i64>()
-            .map_err(|_| format!("invalid duration number in {raw:?}"))?;
-        let unit_start = pos;
-        while pos < bytes.len() && bytes[pos].is_ascii_alphabetic() {
-            pos += 1;
-        }
-        let mult: i64 = match &trimmed[unit_start..pos] {
-            "ms" => 1,
-            "s" => 1_000,
-            "m" => 60_000,
-            "h" => 3_600_000,
-            "d" => 86_400_000,
-            "w" => 7 * 86_400_000,
-            "y" => 365 * 86_400_000,
-            unit => return Err(format!("unknown duration unit {unit:?} in {raw:?}")),
-        };
-        total_ms = total_ms.saturating_add(val.saturating_mul(mult));
+/// The milliseconds of a duration such as `1h30m`: whole numbers with their units, the largest
+/// first and each at most once, as Prometheus reads it. `None` for any other text.
+pub(super) fn units_ms(text: &str) -> Option<i64> {
+    let mut rest = text.trim();
+    let mut units = DURATION_UNITS.iter();
+    let mut total_ms: Option<i64> = None;
+    while !rest.is_empty() {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let (amount, after) = rest.split_at(digits);
+        let letters = after.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let (unit, after) = after.split_at(letters);
+        let (_, unit_ms) = units.find(|(name, _)| *name == unit)?;
+        let ms = amount.parse::<i64>().ok()?.saturating_mul(*unit_ms);
+        total_ms = Some(total_ms.unwrap_or(0).saturating_add(ms));
+        rest = after;
     }
-    Ok(total_ms)
+    total_ms
+}
+
+/// The milliseconds of a duration such as `1h30m`, or of a number of seconds such as `300` or
+/// `0.5`. `None` for any other text.
+pub fn parse_duration_ms(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let is_number = text.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+    match text.parse::<f64>() {
+        Ok(seconds) if is_number => {
+            let ms = (seconds * 1000.0).round();
+            ms.is_finite().then_some(ms as i64)
+        }
+        _ => units_ms(text),
+    }
+}
+
+/// The milliseconds of a duration that a query is written with as its `what`, such as its range.
+fn written_ms(what: &str, text: &str) -> Result<i64, String> {
+    let text = text.trim();
+    parse_duration_ms(text).ok_or_else(|| {
+        format!("\"{text}\" is not a duration. Write the {what} as 30s, 5m, 1h or 1h30m.")
+    })
+}
+
+/// As [`written_ms`], for a duration that cannot be zero.
+fn written_length_ms(what: &str, text: &str) -> Result<i64, String> {
+    match written_ms(what, text)? {
+        0 => Err(format!("The {what} must be longer than zero.")),
+        ms => Ok(ms),
+    }
 }
 
 /// Parses a PromQL expression string into the full internal `RichPromExpr` AST
@@ -822,19 +833,11 @@ impl<'a> PromParser<'a> {
                     return Err("unclosed '[' in matrix selector or subquery".to_string());
                 }
                 if let Some((range_raw, step_raw)) = inner.split_once(':') {
-                    let range_ms = parse_duration_ms(range_raw)?;
-                    if range_ms <= 0 {
-                        return Err("subquery range must be longer than zero".to_string());
-                    }
-                    let step_trimmed = step_raw.trim();
-                    let step_ms = if step_trimmed.is_empty() {
+                    let range_ms = written_length_ms("range", range_raw)?;
+                    let step_ms = if step_raw.trim().is_empty() {
                         None
                     } else {
-                        let ms = parse_duration_ms(step_trimmed)?;
-                        if ms <= 0 {
-                            return Err("subquery step must be longer than zero".to_string());
-                        }
-                        Some(ms)
+                        Some(written_length_ms("subquery step", step_raw)?)
                     };
                     self.height = self.over(0)?;
                     expr = RichPromExpr::Subquery {
@@ -849,10 +852,7 @@ impl<'a> PromParser<'a> {
                     continue;
                 }
 
-                let range_ms = parse_duration_ms(inner)?;
-                if range_ms <= 0 {
-                    return Err("range selector duration must be longer than zero".to_string());
-                }
+                let range_ms = written_length_ms("range", inner)?;
                 if offset_written {
                     return Err(
                         "Write the offset after the range: up[5m] offset 1h, not up offset 1h[5m]."
@@ -898,7 +898,7 @@ impl<'a> PromParser<'a> {
                         break;
                     }
                 }
-                let raw_ms = parse_duration_ms(&self.src[dur_start..self.pos])?;
+                let raw_ms = written_ms("offset", &self.src[dur_start..self.pos])?;
                 let signed_ms = sign.saturating_mul(raw_ms);
                 match &mut expr {
                     RichPromExpr::VectorSelector(vs) => vs.selector.offset_ms = signed_ms,
