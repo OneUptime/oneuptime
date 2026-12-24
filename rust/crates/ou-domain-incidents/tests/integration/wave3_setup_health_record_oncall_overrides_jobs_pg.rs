@@ -1554,10 +1554,12 @@ async fn user_overrides_hooks_team_global_overlap_edit_feed_add_access_and_end_n
         ],
     )?;
 
-    // Build combined router (CRUD + domain custom routes for add-access and end-now)
+    // Build combined router (CRUD + domain custom routes for add-access and end-now). Its clock
+    // is behind, so the minute always turns between End Now and the checks of its edit.
+    let pressed_at = now - Duration::minutes(2);
     let state = build_state_with_pg(
         &pool,
-        now,
+        pressed_at,
         Arc::clone(&resolver),
         Some(Arc::clone(&service)),
         SetupHealthSettings::default(),
@@ -1799,6 +1801,13 @@ async fn user_overrides_hooks_team_global_overlap_edit_feed_add_access_and_end_n
     .await?;
     assert_eq!(st_end, StatusCode::OK, "end-now: {body_end}");
     assert_eq!(body_end["_id"], active_id.to_string());
+    let ended_at: DateTime<Utc> = sqlx::query_scalar(
+        r#"SELECT "endsAt" FROM "OnCallDutyPolicyUserOverride" WHERE "_id" = $1"#,
+    )
+    .bind(active_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ended_at.timestamp(), pressed_at.timestamp() / 60 * 60);
 
     // Delete ov1 -> feed entry UserOverrideRemoved written
     let (st_del, _) = http_call(
