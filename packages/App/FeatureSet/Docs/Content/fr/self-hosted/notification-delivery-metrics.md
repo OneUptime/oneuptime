@@ -29,7 +29,7 @@ Chaque message compte dans `notification.send.count`, sur chaque canal, pas seul
 
 ## Les activer
 
-Rien n'est enregistré tant que OneUptime n'a pas d'exportateur OpenTelemetry : sans lui, les métriques ne coûtent rien et ne sont conservées nulle part. Dirigez-le vers un projet OneUptime, avec une [clé d'ingestion](/docs/telemetry/ingestion-keys) Server de ce projet, ou vers n'importe quel backend qui accepte OTLP sur HTTP. Avec ou sans exportateur, la page Livraison sous Santé OneUptime dans l'Admin Dashboard compte les messages de tous les projets du dernier jour, et pourquoi ils ont échoué.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Dirigez-le vers un projet OneUptime, avec une [clé d'ingestion](/docs/telemetry/ingestion-keys) Server de ce projet, ou vers n'importe quel backend qui accepte OTLP sur HTTP. Avec ou sans exportateur, la page Livraison sous Santé OneUptime dans l'Admin Dashboard compte les messages de tous les projets du dernier jour, et pourquoi ils ont échoué.
 
 :::tabs
 @tab Kubernetes

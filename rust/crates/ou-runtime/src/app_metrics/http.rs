@@ -1,7 +1,7 @@
 //! The HTTP requests a OneUptime server answers, and those it makes to other servers, as
 //! AppMetrics.ts defines them. `http.route` is the route's pattern, such as
 //! `/api/monitor/:id`, or [`UNMATCHED_ROUTE`] for a request no route took: never the address
-//! itself.
+//! itself. `http.request.method` is one of HTTP's methods, or [`OTHER_METHOD`].
 
 use super::{
     counter, histogram, up_down_counter, Metric, HTTP_BODY_SIZE_BUCKETS_IN_BYTES,
@@ -10,6 +10,22 @@ use super::{
 
 /// The route of a request that matched none (`UNMATCHED_HTTP_ROUTE`).
 pub const UNMATCHED_ROUTE: &str = "unmatched";
+
+/// HTTP's methods, as RFC 9110 and RFC 5789 (`PATCH`) name them.
+const METHODS: [&str; 9] = [
+    "CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE",
+];
+
+/// The method of a request whose own is none of HTTP's, as OpenTelemetry names it.
+pub const OTHER_METHOD: &str = "_OTHER";
+
+/// `method` as the metrics and the traces name it: one of HTTP's, or [`OTHER_METHOD`].
+pub fn known_method(method: &str) -> &'static str {
+    METHODS
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(method))
+        .unwrap_or(OTHER_METHOD)
+}
 
 const ANSWERED: &[&str] = &[
     "http.request.method",
@@ -139,10 +155,9 @@ pub fn record_client_request(
     library: &str,
     duration: std::time::Duration,
 ) {
-    let method = if method.trim().is_empty() {
-        "GET".to_string()
-    } else {
-        method.trim().to_ascii_uppercase()
+    let method = match method.trim() {
+        "" => "GET",
+        method => known_method(method),
     };
     let status_code_str = status_code.to_string();
     let status_class = client_status_class(status_code);
@@ -155,7 +170,7 @@ pub fn record_client_request(
     CLIENT_REQUEST_COUNT.add(
         1.0,
         &[
-            ("http.request.method", method.as_str()),
+            ("http.request.method", method),
             ("http.response.status_code", status_code_str.as_str()),
             ("http.response.status_class", status_class),
             ("http.client.target", target_str),
@@ -165,7 +180,7 @@ pub fn record_client_request(
     CLIENT_REQUEST_DURATION.record(
         (duration.as_secs_f64() * 1000.0).max(0.0),
         &[
-            ("http.request.method", method.as_str()),
+            ("http.request.method", method),
             ("http.response.status_class", status_class),
             ("http.client.target", target_str),
             ("http.client.library", library),
