@@ -45,6 +45,7 @@ pub mod self_heartbeat;
 #[cfg(test)]
 pub(crate) mod test_helpers;
 pub mod update_check;
+pub mod uptime_precision;
 pub mod user_notifications;
 pub mod workspace_summary;
 

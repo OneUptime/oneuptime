@@ -5,14 +5,17 @@ use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::node_dates::date_in_timezone;
+use crate::uptime_precision::{average, UptimePrecision};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, TimeZone, Timelike, Utc,
 };
 use futures::stream::{self, StreamExt};
+use ou_config::js::number_to_string;
 use ou_i18n::dates::{write_digits, write_month, DateShape};
 use ou_i18n::figures::{write_duration, write_percent};
 use ou_i18n::ServerTranslator;
+use ou_kubernetes::js_builtins::to_fixed;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
@@ -571,31 +574,22 @@ pub fn merge_time_intervals_secs(intervals: &[(DateTime<Utc>, DateTime<Utc>)]) -
     (total_ms as f64) / 1000.0
 }
 
-pub(super) fn precision_decimals(precision: Option<&str>) -> usize {
-    match precision.unwrap_or("") {
-        "99% (No Decimal)" => 0,
-        "99.9% (One Decimal)" => 1,
-        "99.999% (Three Decimal)" => 3,
-        _ => 2,
-    }
+/// The uptime over the seconds that were measured, or none where nothing was.
+fn uptime_percent(covered_secs: f64, downtime_secs: f64) -> Option<f64> {
+    (covered_secs > 0.0).then(|| (covered_secs - downtime_secs) / covered_secs * 100.0)
 }
 
-pub(super) fn round_uptime_percent(
-    covered_secs: f64,
-    downtime_secs: f64,
-    decimals: usize,
-) -> Option<f64> {
-    if covered_secs <= 0.0 {
-        return None;
-    }
-    let clamped_down = downtime_secs.clamp(0.0, covered_secs);
-    let raw = ((covered_secs - clamped_down) / covered_secs * 100.0).clamp(0.0, 100.0);
-    let factor = 10_f64.powi(decimals as i32);
-    Some((raw * factor).round() / factor)
-}
-
-pub(super) fn format_uptime_percent(pct: f64, decimals: usize) -> String {
-    format!("{pct:.decimals$}%")
+/// The page's average of its resources' figures, "96.03%". It reads 100% only for a page on which
+/// nothing was down.
+fn write_average_uptime(percents: &[f64]) -> Option<String> {
+    let average = average(percents)?;
+    let written = to_fixed(average, 2);
+    let is_rounded_up_to_100 = average < 100.0 && written == "100.00";
+    Some(if is_rounded_up_to_100 {
+        "99.99%".to_string()
+    } else {
+        format!("{written}%")
+    })
 }
 
 pub(super) fn downtime_minutes_ceil(downtime_secs: f64) -> u64 {
@@ -615,6 +609,7 @@ pub(super) struct ReportResourceData {
     pub(super) display_name: String,
     pub(super) status_page_group_id: Option<Uuid>,
     pub(super) monitor_ids: Vec<Uuid>,
+    /// As it is shown, rounded down to the resource's precision.
     pub(super) uptime_percent: Option<f64>,
     /// In English, "99.95%", or a dash for none.
     pub(super) uptime_percent_as_string: String,
@@ -630,6 +625,7 @@ pub(super) struct ReportGroupRow {
     pub(super) id: Uuid,
     pub(super) name: String,
     pub(super) parent_id: Option<Uuid>,
+    pub(super) precision: UptimePrecision,
 }
 
 /// Job #17: `StatusPage:SendReportToSubscribers`.
@@ -1299,8 +1295,8 @@ pub(super) async fn build_status_page_report_data(
         });
     }
 
-    let group_rows_db: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
-        r#"SELECT "_id", "name", "parentStatusPageGroupId"
+    let group_rows_db: Vec<(Uuid, String, Option<Uuid>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id", "name", "parentStatusPageGroupId", "uptimePercentPrecision"
            FROM "StatusPageGroup"
            WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
            ORDER BY "order" ASC, "_id" ASC"#,
@@ -1310,10 +1306,11 @@ pub(super) async fn build_status_page_report_data(
     .await?;
     let groups: Vec<ReportGroupRow> = group_rows_db
         .into_iter()
-        .map(|(id, name, parent_id)| ReportGroupRow {
+        .map(|(id, name, parent_id, precision)| ReportGroupRow {
             id,
             name,
             parent_id,
+            precision: report_precision(precision.as_deref()),
         })
         .collect();
 
@@ -1415,18 +1412,19 @@ pub(super) async fn build_status_page_report_data(
             .unwrap_or_else(|| "Resource".to_string());
         let status_page_group_id: Option<Uuid> = row.try_get("statusPageGroupId").ok().flatten();
         let precision_str: Option<String> = row.try_get("uptimePercentPrecision").ok().flatten();
-        let decimals = precision_decimals(precision_str.as_deref());
+        let precision = report_precision(precision_str.as_deref());
         let mids = &resource_monitor_lists[idx];
 
         let (covered_secs, downtime_secs) = merged_totals_for(mids);
-        let uptime_percent = round_uptime_percent(covered_secs, downtime_secs, decimals);
+        let uptime_percent = uptime_percent(covered_secs, downtime_secs)
+            .map(|percent| precision.round_down(percent));
         let inc_count = incident_count_for(mids);
 
         let (uptime_str, downtime_minutes, not_monitored_key, effective_down) =
             if let Some(pct) = uptime_percent {
                 measured_uptimes.push(pct);
                 (
-                    format_uptime_percent(pct, decimals),
+                    format!("{}%", number_to_string(pct)),
                     Some(downtime_minutes_ceil(downtime_secs)),
                     None,
                     downtime_secs,
@@ -1462,12 +1460,8 @@ pub(super) async fn build_status_page_report_data(
     }
 
     let has_uptime = !measured_uptimes.is_empty();
-    let average_uptime_percent = if has_uptime {
-        let avg = measured_uptimes.iter().sum::<f64>() / (measured_uptimes.len() as f64);
-        format!("{avg:.2}%")
-    } else {
-        EMPTY_VALUE_MARK.to_string()
-    };
+    let average_uptime_percent =
+        write_average_uptime(&measured_uptimes).unwrap_or_else(|| EMPTY_VALUE_MARK.to_string());
 
     let (_, merged_page_down) = merged_totals_for(&all_monitor_ids);
     let page_down_secs = resource_downtimes
@@ -1673,6 +1667,11 @@ async fn load_report_page_incidents(
     Ok((incidents_by_monitor, page_incidents))
 }
 
+/// The precision a report shows a resource or a group with: two decimals where none is chosen.
+fn report_precision(stored: Option<&str>) -> UptimePrecision {
+    UptimePrecision::from_stored(stored).unwrap_or(UptimePrecision::TwoDecimal)
+}
+
 fn merged_report_totals_for(
     spans_by_monitor: &HashMap<Uuid, Vec<ReportTimelineSpan>>,
     downtime_status_ids: &HashSet<Uuid>,
@@ -1760,14 +1759,12 @@ fn compute_report_group_metrics(
         let (_, merged_sub_down) =
             merged_report_totals_for(spans_by_monitor, downtime_status_ids, &sub_monitors);
         let group_down = merged_sub_down.max(sub_down_max);
-        let group_has_uptime = !sub_uptimes.is_empty();
-        let group_uptime_str = if group_has_uptime {
-            let avg = sub_uptimes.iter().sum::<f64>() / (sub_uptimes.len() as f64);
-            format!("{avg:.2}%")
-        } else {
-            EMPTY_VALUE_MARK.to_string()
-        };
-        let downtime_minutes = group_has_uptime.then(|| downtime_minutes_ceil(group_down));
+        let group_uptime = g.precision.average(&sub_uptimes);
+        let group_uptime_str = group_uptime.map_or_else(
+            || EMPTY_VALUE_MARK.to_string(),
+            |percent| format!("{}%", number_to_string(percent)),
+        );
+        let downtime_minutes = group_uptime.map(|_| downtime_minutes_ceil(group_down));
 
         group_metrics.insert(
             g.id,

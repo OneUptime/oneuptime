@@ -10,6 +10,8 @@ use axum::extract::{Path, State};
 use axum::http::Method;
 use axum::response::Response;
 use chrono::{DateTime, Utc};
+use ou_config::js;
+use ou_workers::uptime_precision::UptimePrecision;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -569,15 +571,11 @@ pub(crate) async fn badge_status(
     Ok(("Unknown".to_string(), "#808080".to_string()))
 }
 
-pub(super) fn round_uptime_precision(pct: f64, precision: Option<&str>) -> f64 {
-    let clamped = pct.clamp(0.0, 100.0);
-    let factor = match precision.map(str::trim) {
-        Some("99%" | "0" | "NO_DECIMAL") => 1.0,
-        Some("99.99%" | "2" | "TWO_DECIMAL") => 100.0,
-        Some("99.999%" | "3" | "THREE_DECIMAL") => 1000.0,
-        _ => 10.0,
-    };
-    (clamped * factor).round() / factor
+/// The precision the page shows a resource's or a group's uptime with: one decimal where none is
+/// chosen.
+fn shown_precision(item: &Value) -> UptimePrecision {
+    let stored = item.get("uptimePercentPrecision").and_then(Value::as_str);
+    UptimePrecision::from_stored(stored).unwrap_or(UptimePrecision::OneDecimal)
 }
 
 async fn measure_window_uptime_percentages(
@@ -867,7 +865,6 @@ fn build_resource_uptime_entry(
         .get("showUptimePercent")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let precision = res.get("uptimePercentPrecision").and_then(Value::as_str);
     let uptime_percent = if show_uptime && is_monitored {
         let raw_pct = mon_id
             .as_deref()
@@ -879,7 +876,7 @@ fn build_resource_uptime_entry(
             });
         // A4-T3-03 (`StatusPageAPI.ts:2650`): zero covered seconds yields `null`, never `100.0`.
         match raw_pct {
-            Some(pct) => json!(round_uptime_precision(pct, precision)),
+            Some(pct) => js::json_number(shown_precision(res).round_down(pct)),
             None => Value::Null,
         }
     } else {
@@ -1040,13 +1037,10 @@ fn build_uptime_payload_from_overview(
             .get("showUptimePercent")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let precision = g.get("uptimePercentPrecision").and_then(Value::as_str);
-        let g_uptime_pct = if show_uptime && !pcts.is_empty() {
-            let avg = pcts.iter().sum::<f64>() / (pcts.len() as f64);
-            json!(round_uptime_precision(avg, precision))
-        } else {
-            Value::Null
-        };
+        let g_uptime_pct = shown_precision(g)
+            .average(&pcts)
+            .filter(|_| show_uptime)
+            .map_or(Value::Null, js::json_number);
         let is_monitored = subtree_resources.is_empty()
             || subtree_resources
                 .iter()
@@ -1618,7 +1612,7 @@ mod tests {
             "monitorId": m1,
             "displayName": "Web",
             "showUptimePercent": true,
-            "uptimePercentPrecision": "99.99%",
+            "uptimePercentPrecision": "99.99% (Two Decimal)",
             "monitor": { "_id": m1, "currentMonitorStatusId": st_id }
         });
         let e1 = build_resource_uptime_entry(
@@ -2106,9 +2100,9 @@ mod tests {
             .unwrap_or_default();
         // Parent's direct resource has null uptime (coveredSeconds=0), so parent rolls up child's 95.0%!
         assert!(parent_out["statusPageResourceUptimes"][0]["uptimePercent"].is_null());
-        assert_eq!(parent_out["uptimePercent"], json!(95.0));
+        assert_eq!(parent_out["uptimePercent"], json!(95));
         assert_eq!(parent_out["currentStatus"]["name"], json!("Offline"));
-        assert_eq!(child_out["uptimePercent"], json!(95.0));
+        assert_eq!(child_out["uptimePercent"], json!(95));
         assert_eq!(child_out["currentStatus"]["name"], json!("Offline"));
 
         // A4-T3-04 & A4-T3-05: pre-Scheduled draft excluded, post-Scheduled custom state upcoming,
