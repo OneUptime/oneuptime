@@ -12,7 +12,7 @@ use futures::TryStreamExt;
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
-use ou_mongodb_relay::MongoRelay;
+use ou_mongodb_relay::{read_connection_string, MongoRelay};
 use std::collections::BTreeSet;
 
 const DEFAULT_PORT: u16 = 27017;
@@ -333,7 +333,7 @@ async fn pin_mongo_candidates(
         let _ = resolve_and_pin_host(&seed.host, seed.port.unwrap_or(DEFAULT_PORT), policy).await?;
     }
 
-    let mut base = ClientOptions::parse(connection_string.trim())
+    let mut base = read_connection_string(connection_string)
         .await
         .map_err(|e| e.to_string())?;
     base.app_name = Some(APPLICATION_NAME.to_string());

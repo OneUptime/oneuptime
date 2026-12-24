@@ -1816,7 +1816,7 @@ async fn a_mongodb_server_that_nests_its_answers_without_end_is_an_error_of_its_
 {
     let hello = ::mongodb::bson::doc! { "isWritablePrimary": true, "maxWireVersion": 21, "ok": 1 };
     let answer = ou_mongodb_relay::testing::nested_answer(&hello, 100_000)?;
-    let port = ou_mongodb_relay::testing::serve(answer, None).await?;
+    let port = ou_mongodb_relay::testing::serve(answer).await?;
     let report = collect_store(
         &json!({
             "dataStoreId": STORE_ID,

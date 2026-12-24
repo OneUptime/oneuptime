@@ -6,15 +6,17 @@
 //! so is this machine, unless the proxy runs on it.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Once};
 
 use ou_config::EnvSource;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use ou_connect::{BoxError, Whose};
+use reqwest::dns::{Name, Resolve, Resolving};
 use reqwest::{ClientBuilder, Proxy};
 use thiserror::Error;
 use url::{Host, Url};
 
+use crate::connect::{resolved, SystemResolver};
 use crate::ssrf::SsrfError;
 
 /// The settings that name a host of one of OneUptime's own services, as `host` or `host:port`, or
@@ -227,6 +229,12 @@ impl ProxyConfig {
         proxy.map(Some).map_err(|_| ProxySettingError::NotAUrl)
     }
 
+    /// Every proxy that is set.
+    pub(crate) fn all(&self) -> Vec<Url> {
+        let of = |scheme: &&str| self.proxy_of(scheme).ok().flatten();
+        ["http", "https"].iter().filter_map(of).collect()
+    }
+
     /// What is wrong with a proxy that is set, if any of them cannot be used.
     fn problem(&self) -> Option<ProxySettingError> {
         ["https", "http"]
@@ -308,20 +316,24 @@ impl ProxyNames {
         let names = proxies.into_iter().filter_map(Url::host_str);
         Self(names.map(str::to_string).collect())
     }
+
+    /// Whether `name` is that of one of them.
+    pub(crate) fn is_one(&self, name: &str) -> bool {
+        self.0.iter().any(|proxy| proxy.eq_ignore_ascii_case(name))
+    }
 }
 
 impl Resolve for ProxyNames {
     fn resolve(&self, name: Name) -> Resolving {
         let name = name.as_str().to_ascii_lowercase();
-        let is_a_proxy = self.0.contains(&name);
-        Box::pin(async move {
+        let is_a_proxy = self.is_one(&name);
+        resolved(Whose::Proxy, async move {
             if !is_a_proxy {
                 let refused = format!("host '{name}' is not a configured outbound proxy");
-                return Err(SsrfError::Blocked(refused).into());
+                return Err(BoxError::from(SsrfError::Blocked(refused)));
             }
-            let found: Vec<SocketAddr> =
-                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            Ok(Box::new(found.into_iter()) as Addrs)
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            Ok(found.collect())
         })
     }
 }
@@ -333,15 +345,11 @@ struct NoWayOut(ProxySettingError);
 
 impl Resolve for NoWayOut {
     fn resolve(&self, name: Name) -> Resolving {
+        if name.as_str() != NO_WAY_OUT {
+            return SystemResolver.resolve(name);
+        }
         let problem = self.0;
-        Box::pin(async move {
-            if name.as_str() == NO_WAY_OUT {
-                return Err(problem.into());
-            }
-            let found: Vec<SocketAddr> =
-                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            Ok(Box::new(found.into_iter()) as Addrs)
-        })
+        Box::pin(async move { Err(problem.into()) })
     }
 }
 
@@ -456,6 +464,7 @@ fn is_loopback(address: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
 
     #[tokio::test]
     async fn only_a_proxys_own_name_is_found(

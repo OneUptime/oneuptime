@@ -16,6 +16,7 @@ openssl = ["dep:ou-tls", "sqlx/tls-native-tls"]
 testing = []
 
 [dependencies]
+ou-http-kit.workspace = true
 ou-tls = { workspace = true, optional = true }
 rustls.workspace = true
 sqlx.workspace = true

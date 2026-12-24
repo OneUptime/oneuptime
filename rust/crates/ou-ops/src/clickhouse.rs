@@ -186,9 +186,8 @@ async fn http(
         query.push(("query", sql));
     }
     // One of OneUptime's own services: never asked through the outbound proxy.
-    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(10))
+    let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder()).no_proxy();
+    let client = ou_http_kit::connecting_within(builder, Duration::from_secs(10))
         .build()
         .map_err(said_http)?;
     let request = client

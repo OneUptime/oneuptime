@@ -12,7 +12,7 @@ use ou_notifications::custom_channel::{
 };
 use ou_notifications::mqtt_broker::{AskedForFive, Broker, Published};
 use ou_testkit::CapturedLog;
-use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::PrivateKeyDer;
 use rustls::server::WebPkiClientVerifier;
@@ -92,6 +92,8 @@ pub(crate) struct Certificates {
 pub(crate) fn certificates() -> TestResult<Certificates> {
     let mut params = CertificateParams::new(Vec::new())?;
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    // A certificate whose issuer has its own name counts as signed by itself.
+    (params.distinguished_name).push(DnType::CommonName, "Acme Root");
     let authority = CertifiedIssuer::self_signed(params, KeyPair::generate()?)?;
     let signed = |name: &str| -> TestResult<_> {
         let key = KeyPair::generate()?;

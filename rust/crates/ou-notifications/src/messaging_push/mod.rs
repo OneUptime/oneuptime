@@ -24,8 +24,8 @@ pub(super) use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 pub(super) use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 pub(super) use ou_delivery_ledger::reason::ReasonSource;
 pub(super) use ou_http_kit::{
-    pinned_client, sign_oneuptime_webhook, trusting_only, trusting_process_roots,
-    verify_sha256_signature, SsrfPolicy,
+    certificate_name_mismatch, certificate_problem, pinned_client, sign_oneuptime_webhook,
+    trusting_only, trusting_process_roots, verify_sha256_signature, CertificateProblem, SsrfPolicy,
 };
 pub(super) use ou_markdown::{
     fit_push_texts, fit_telegram_message, fit_text_to_length, fit_whatsapp_template_variables,

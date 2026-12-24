@@ -5,13 +5,13 @@
 //! anything behind a proxy that inspects TLS, would be refused. So a client
 //! made with `Client::builder()` is the argument of `trusting_process_roots`
 //! (or of `trusting_only`, given roots of its own to trust in their place),
-//! or turns reqwest's roots off at once to trust only the ones it adds, or is
-//! given at once a TLS config of its own (`use_preconfigured_tls`, as with
-//! `node_tls_config`, which trusts this process's roots), unless its TLS is
-//! set up apart, and is made no other way.
+//! or of `ClientTls::onto`, a TLS of its own (as with `node_tls_config`, which
+//! trusts this process's roots), or turns reqwest's roots off at once to trust
+//! only the ones it adds, unless its TLS is set up apart, and is made no other
+//! way.
 //!
 //! Each goes by the one rule of the outbound proxy too (`ProxyConfig::proxy_for`, #18248). Those
-//! two see to it, and a client with a TLS config of its own is the argument of
+//! two see to it, and a client with a TLS or roots of its own is the argument of
 //! `through_the_outbound_proxy`, unless it chooses its proxy apart. A message is not sent, or goes
 //! around the proxy, where a client leaves that to reqwest's own reading of the settings.
 
@@ -135,11 +135,16 @@ fn untrusting_clients(place: &str, text: &str) -> Vec<String> {
             let wrapped = ["trusting_process_roots(", "trusting_only("]
                 .iter()
                 .any(|wrap| before.ends_with(wrap));
-            // Its own roots alone: reqwest's are turned off at once, or a TLS
-            // config of its own is given at once, so reqwest's are never used.
-            let own_roots = [".tls_built_in_root_certs(false)", ".use_preconfigured_tls("]
-                .iter()
-                .any(|own| after.starts_with(own));
+            // Its own roots alone: it is given a TLS of its own (`tls.onto(Client::builder())`),
+            // or reqwest's roots are turned off at once.
+            let (before, own_roots) = match before.strip_suffix(".onto(") {
+                Some(before) => {
+                    let is_of_its_name = |at: char| at.is_alphanumeric() || at == '_';
+                    let before = before.trim_end().trim_end_matches(is_of_its_name);
+                    (before.trim_end(), true)
+                }
+                None => (before, after.starts_with(".tls_built_in_root_certs(false)")),
+            };
             let by_the_rule = before.ends_with("through_the_outbound_proxy(");
             let is_right = (wrapped || own_roots && by_the_rule) && !chosen_inside
                 || own_roots && PROXY_SET_APART.contains(&place);
@@ -202,26 +207,23 @@ fn a_client_trusting_reqwests_roots_alone_is_found() {
     assert!(untrusting_clients("x/src/a.rs", split).is_empty());
     let own = "Some(path) => trusting_only(Client::builder(), &bundle),\n";
     assert!(untrusting_clients("x/src/a.rs", own).is_empty());
-    // With roots of its own, a client goes by the rule of the outbound proxy all the same.
-    for own_roots in [
-        "Client::builder()\n        .tls_built_in_root_certs(false)",
-        "Client::builder()\n        .use_preconfigured_tls(tls)",
+    // With a TLS or roots of its own, a client goes by the rule of the outbound proxy all the same.
+    for own in [
+        "reqwest::Client::builder()\n        .tls_built_in_root_certs(false)",
+        "tls\n        .onto(reqwest::Client::builder())",
     ] {
-        let by_the_rule = format!("let c = through_the_outbound_proxy(reqwest::{own_roots})\n");
+        let by_the_rule = format!("let c = through_the_outbound_proxy(\n    {own},\n)\n");
         assert!(untrusting_clients("x/src/a.rs", &by_the_rule).is_empty());
-        let by_reqwests = format!("let c = reqwest::{own_roots}\n");
-        assert_eq!(
-            untrusting_clients("x/src/a.rs", &by_reqwests),
-            ["x/src/a.rs:1"]
-        );
+        let by_reqwests = format!("let c = {own}\n");
+        assert_eq!(untrusting_clients("x/src/a.rs", &by_reqwests).len(), 1);
         assert!(untrusting_clients(PROXY_SET_APART[0], &by_reqwests).is_empty());
     }
-    for later in [
-        "tls_built_in_root_certs(false)",
+    for made in [
+        "timeout(t).tls_built_in_root_certs(false)",
         "use_preconfigured_tls(tls)",
     ] {
-        let later = format!("through_the_outbound_proxy(Client::builder().timeout(t).{later})\n");
-        assert_eq!(untrusting_clients("x/src/a.rs", &later), ["x/src/a.rs:1"]);
+        let made = format!("through_the_outbound_proxy(Client::builder().{made})\n");
+        assert_eq!(untrusting_clients("x/src/a.rs", &made), ["x/src/a.rs:1"]);
     }
     let undone = "trusting_process_roots(Client::builder().timeout(t()).no_proxy())\n";
     assert_eq!(untrusting_clients("x/src/a.rs", undone), ["x/src/a.rs:1"]);
