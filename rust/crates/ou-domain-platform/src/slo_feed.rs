@@ -153,7 +153,7 @@ pub fn format_slo_feed_percent(value: f64, maximum_fraction_digits: i32) -> Stri
     )
 }
 
-fn pluralize(count: &str, singular: &str) -> String {
+pub(crate) fn pluralize(count: &str, singular: &str) -> String {
     if count == "1" {
         format!("{count} {singular}")
     } else {
