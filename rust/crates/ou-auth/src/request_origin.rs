@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use ou_config::EnvSource;
 pub use ou_db_pg::RequestOrigin;
+use ou_i18n::countries::country_name_in_english;
 use ou_i18n::node_dates::date_for_reader;
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_security::ClientIpResolver;
@@ -743,20 +744,23 @@ fn is_valid_place_char(ch: char) -> bool {
         || unicode_normalization::char::is_combining_mark(ch)
 }
 
+/// What `value` says, a header that a CDN writes the name of a place in: in UTF-8, in Latin-1 or
+/// percent-encoded (`decodeHeaderText`).
+fn place_header_text(value: &[u8]) -> String {
+    let bounded = &value[..value.len().min(MAX_GEO_HEADER_VALUE_LENGTH)];
+    let text = match std::str::from_utf8(bounded) {
+        Ok(text) => text.to_string(),
+        Err(_) => bounded.iter().copied().map(char::from).collect(),
+    };
+    let decoded = percent_decode_str(&text)
+        .decode_utf8()
+        .map(std::borrow::Cow::into_owned);
+    decoded.unwrap_or(text)
+}
+
 fn read_place_name(headers: &HeaderMap, header_name: Option<&str>) -> Option<String> {
     let name = header_name?;
-    let raw = headers.get(name)?.to_str().ok()?;
-    let bounded = slice_max_chars(raw, MAX_GEO_HEADER_VALUE_LENGTH);
-    let decoded = if bounded.contains('%') {
-        percent_decode_str(bounded)
-            .decode_utf8()
-            .map(std::borrow::Cow::into_owned)
-            .unwrap_or_else(|_| bounded.to_string())
-    } else {
-        bounded.to_string()
-    };
-
-    let cleaned: String = decoded
+    let cleaned: String = place_header_text(headers.get(name)?.as_bytes())
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
@@ -773,16 +777,15 @@ fn read_place_name(headers: &HeaderMap, header_name: Option<&str>) -> Option<Str
     Some(cleaned)
 }
 
+/// The country a header names, as a person reads it (`describeCountry`): by its English name when
+/// the header has its code, and as it came otherwise. `None` for the codes of no country.
 fn describe_country(value: Option<String>) -> Option<String> {
     let raw = value?;
-    let upper = raw.to_ascii_uppercase();
-    if upper == "XX" || upper == "ZZ" {
-        return None;
+    match raw.to_ascii_uppercase().as_str() {
+        "XX" | "ZZ" => None,
+        "T1" => Some("Tor network".to_string()),
+        code => Some(country_name_in_english(code).map_or(raw, str::to_string)),
     }
-    if upper == "T1" {
-        return Some("Tor".to_string());
-    }
-    Some(raw)
 }
 
 /// Extracts `"City, Region, Country"` from operator-named CDN headers.
@@ -1744,7 +1747,7 @@ mod tests {
         geo_headers.insert("cf-ipcountry", HeaderValue::from_static("T1"));
         assert_eq!(
             location_from_headers(&geo_headers, &geo_names).as_deref(),
-            Some("São Paulo, Tor")
+            Some("São Paulo, Tor network")
         );
         let mut bad_geo = HeaderMap::new();
         bad_geo.insert(
@@ -1781,7 +1784,7 @@ mod tests {
             [
                 "Dec 23, 2026, 2:14 PM UTC",
                 "198.51.100.1",
-                "São Paulo, Tor",
+                "São Paulo, Tor network",
                 UNKNOWN_DEVICE
             ]
         );
@@ -1790,7 +1793,7 @@ mod tests {
             [
                 "23. Dez. 2026, 15:14 CET",
                 "198.51.100.1",
-                "São Paulo, Tor",
+                "São Paulo, Tor network",
                 "Unbekanntes Gerät"
             ]
         );
@@ -1893,5 +1896,37 @@ mod tests {
         assert!(info.get("signInLocation").is_none());
         let parsed_sf = read_session_sign_in(Some(&info));
         assert_eq!(parsed_sf, Some(with_sf));
+    }
+
+    #[test]
+    fn a_place_is_named_as_a_person_reads_it() -> Result<(), Box<dyn std::error::Error>> {
+        let names = TrustedGeoHeaderNames {
+            country: Some("cf-ipcountry".to_string()),
+            region: None,
+            city: Some("cf-ipcity".to_string()),
+        };
+        let cases: [(&[u8], &str, Option<&str>); 11] = [
+            // A city past ASCII, in UTF-8, in Latin-1 and percent-encoded.
+            ("München".as_bytes(), "DE", Some("München, Germany")),
+            ("東京".as_bytes(), "JP", Some("東京, Japan")),
+            (b"Malm\xF6", "SE", Some("Malmö, Sweden")),
+            (b"S%C3%A3o%20Paulo", "br", Some("São Paulo, Brazil")),
+            // A country by its code, and one that came with its name.
+            (b"Singapore", "SG", Some("Singapore")),
+            (b"Lyon", "France", Some("Lyon, France")),
+            (b"", "QQ", Some("QQ")),
+            (b"", "T1", Some("Tor network")),
+            (b"", "XX", None),
+            // What is not written as a place is.
+            (b"<b>Berlin</b>", "DE", Some("Germany")),
+            (b"100%ZZ", "US", Some("United States")),
+        ];
+        for (city, country, place) in cases {
+            let mut headers = HeaderMap::new();
+            headers.insert("cf-ipcity", HeaderValue::from_bytes(city)?);
+            headers.insert("cf-ipcountry", HeaderValue::from_str(country)?);
+            assert_eq!(location_from_headers(&headers, &names).as_deref(), place);
+        }
+        Ok(())
     }
 }
