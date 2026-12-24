@@ -151,8 +151,16 @@ async fn a_projects_stores_are_found_kept_in_step_archived_and_restored() -> Tes
                   'Medium', 'Open' FROM "DataStore" WHERE "name" = 'orders'"#,
     ])
     .await?;
+    h.take_jobs().await?;
     let gone = discover_project(&h.deps, h.project, at("2026-12-17T08:45:00Z")).await?;
     assert_eq!((gone.created, gone.archived), (0, 1));
+    // The project is evaluated without it, which takes its entry off Entity Criticality.
+    let jobs = h.take_jobs().await?;
+    assert!(
+        jobs.iter()
+            .any(|(name, _)| name == "DataSecurity:EvaluateProject"),
+        "{jobs:?}"
+    );
     assert_eq!(
         h.read(r#"SELECT store."isArchived", issue."status", issue."resolution"
                   FROM "DataStore" store JOIN "DataSecurityIssue" issue ON issue."dataStoreId" = store."_id""#)
