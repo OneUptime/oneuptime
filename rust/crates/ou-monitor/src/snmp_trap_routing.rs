@@ -4,14 +4,13 @@
 //! `SnmpTrapContextRouting.ts`, `SnmpTrapInterfaceName.ts`, and `SnmpTrapUnmatchedHome.ts`).
 
 use crate::criteria::stored_id;
-use crate::criteria_types::normalize_snmp_oid;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use ou_db_ch::{quote_clickhouse_in_list, quote_clickhouse_string, ClickHouseClient};
 use ou_network_events::device_vendor::device_vendor_text;
 use ou_network_events::mark_network_event;
-use ou_network_events::snmp_trap::snmp_trap_event_attributes;
+use ou_network_events::snmp_trap::{snmp_trap_event_attributes, snmp_trap_interface_index};
 use ou_network_events::text::{is_js_whitespace, js_prefix, js_trim};
 use ou_telemetry::named_logs::{named_log_retention_date, NamedLogFiler};
 use ou_telemetry::otlp_codec::{
@@ -529,65 +528,14 @@ pub fn strip_trap_signers(trap: &Value) -> Value {
     cleaned
 }
 
-/// Extracts `ifIndex` from linkDown (`1.3.6.1.6.3.1.1.5.3`), linkUp (`1.3.6.1.6.3.1.1.5.4`),
-/// or RMON alarm trap varbinds and enriches `trap.interfaceName` from `"NetworkInterface"`.
+/// Notes on a trap that names its interface by the index alone the name the last walk of its
+/// device gave it (`interfaceName`; `SnmpTrapInterfaceName.findForDevice`).
 pub async fn enrich_trap_interface_name(pool: &PgPool, device_id: Uuid, trap: &mut Value) {
-    let trap_oid = normalize_snmp_oid(
-        trap.get("trapOid")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    );
-    let is_link_trap = matches!(
-        trap_oid.as_str(),
-        "1.3.6.1.6.3.1.1.5.3" | "1.3.6.1.6.3.1.1.5.4"
-    );
-    let is_rmon_trap = matches!(
-        trap_oid.as_str(),
-        "1.3.6.1.2.1.16.0.1" | "1.3.6.1.2.1.16.0.2"
-    );
-    if !is_link_trap && !is_rmon_trap {
-        return;
-    }
-
-    let mut found_if_index: Option<i32> = None;
-    if let Some(vbs) = trap.get("varbinds").and_then(Value::as_array) {
-        for vb in vbs {
-            let oid = normalize_snmp_oid(vb.get("oid").and_then(Value::as_str).unwrap_or_default());
-            if is_link_trap
-                && (oid == "1.3.6.1.2.1.2.2.1.1" || oid.starts_with("1.3.6.1.2.1.2.2.1.1."))
-            {
-                let idx = vb
-                    .get("value")
-                    .and_then(|v| {
-                        v.as_i64()
-                            .or_else(|| v.as_str()?.trim().parse::<i64>().ok())
-                    })
-                    .and_then(|n| i32::try_from(n).ok());
-                if idx.is_some() {
-                    found_if_index = idx;
-                    break;
-                }
-            } else if is_rmon_trap
-                && (oid == "1.3.6.1.2.1.16.3.1.1.3" || oid.starts_with("1.3.6.1.2.1.16.3.1.1.3."))
-            {
-                // RMON alarmVariable is an OID like `1.3.6.1.2.1.2.2.1.14.<ifIndex>`.
-                if let Some(target_oid) = vb.get("value").and_then(Value::as_str) {
-                    if let Some(last) = normalize_snmp_oid(target_oid).rsplit('.').next() {
-                        if let Ok(idx) = last.parse::<i32>() {
-                            found_if_index = Some(idx);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let Some(if_index) = found_if_index else {
+    let index = snmp_trap_interface_index(trap);
+    let Some(index) = index.and_then(|index| i32::try_from(index).ok()) else {
         return;
     };
-
-    if let Ok(Some(name)) = sqlx::query_scalar::<_, Option<String>>(
+    let name = sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT "name" FROM "NetworkInterface"
            WHERE "networkDeviceId" = $1
              AND "interfaceIndex" = $2
@@ -595,15 +543,18 @@ pub async fn enrich_trap_interface_name(pool: &PgPool, device_id: Uuid, trap: &m
            LIMIT 1"#,
     )
     .bind(device_id)
-    .bind(if_index)
+    .bind(index)
     .fetch_optional(pool)
-    .await
-    {
-        if let Some(iface_name) = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-            if let Some(obj) = trap.as_object_mut() {
-                obj.insert("interfaceName".to_string(), Value::String(iface_name));
-            }
+    .await;
+    let name = match name {
+        Ok(name) => name.flatten().unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(%error, "The name of the interface that a trap is about could not be read.");
+            return;
         }
+    };
+    if let (false, Some(trap)) = (name.trim().is_empty(), trap.as_object_mut()) {
+        trap.insert("interfaceName".to_string(), json!(name.trim()));
     }
 }
 

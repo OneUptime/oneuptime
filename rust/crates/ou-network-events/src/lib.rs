@@ -15,12 +15,14 @@
 //! - [`device_vendor`]: who made a network device, as the syslog parsers read it.
 //! - [`log`]: a log completed as a network event (`markNetworkEvent`).
 //! - [`snmp_trap`]: the standard SNMP traps (linkDown, linkUp, coldStart, warmStart) as events.
+//! - [`rmon_alarm`]: the traps of a switch's own thresholds, and the counters they are about.
 //! - [`syslog`]: a syslog message's own format read, and the event it is named.
 
 pub mod attribute;
 pub mod device_vendor;
 pub mod event_type;
 pub mod log;
+pub mod rmon_alarm;
 pub mod snmp_trap;
 pub mod syslog;
 pub mod text;

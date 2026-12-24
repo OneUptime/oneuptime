@@ -4510,6 +4510,7 @@ dependencies = [
  "ou-config",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-network-events",
  "percent-encoding",
  "serde",
  "serde_json",
