@@ -236,6 +236,8 @@ Vælg arbejdsdagene, tidspunktet de starter, og tidspunktet de stopper, i 24-tim
 
 Når arbejdstiden slutter, stopper en tidsplan gennem sin kontos forbindelse hver kørende ressource, som dens mærke vælger, og som vides ikke at være produktion, og når den begynder, starter den kun det igen, den selv stoppede: En ressource, som nogen stoppede manuelt, forbliver stoppet. **Se ressourcer** viser, hvad en tidsplan vælger nu, og hvorfor den lader nogle køre. Den stopper EC2-instanser og RDS-databaser på AWS, virtuelle maskiner på Azure og Compute Engine-instanser på Google Cloud. AWS starter selv en database igen, der har været stoppet i syv dage.
 
+En start kan mislykkes: Skyen kan mangle plads til instansen lige da, eller den svarer måske ikke. Mens arbejdstiden løber, prøver tidsplanen igen hvert femte minut, og **Cloud → Forbrug → Tidsplaner** siger, hvor mange der ikke startede. Ressourcens ejere får en e-mail med den seneste årsag, når den stadig ikke kører efter tre forsøg, og med det samme, når kun et menneske kan rette det, for eksempel fordi forbindelsens rolle mangler tilladelsen. De får en til, når den kører igen. En ressource, der er væk, prøves ikke igen. Det, der først er startet, forbliver, som du efterlader det: Stop det manuelt i arbejdstiden, og det forbliver stoppet.
+
 En tidsplan stopper aldrig produktion eller en ressource, hvis miljø intet siger. En ressource vides ikke at være produktion, når:
 
 - et af dens mærker siger det, under en nøgle som `environment`, `env`, `stage`, `tier` eller `deployment.environment`, med et ord som `dev`, `test`, `qa`, `staging` eller `sandbox`;

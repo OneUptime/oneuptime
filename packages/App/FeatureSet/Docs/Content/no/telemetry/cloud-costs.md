@@ -236,6 +236,8 @@ Velg arbeidsdagene, tidspunktet de starter og tidspunktet de stopper, i 24-timer
 
 Når arbeidstiden slutter, stopper en tidsplan gjennom kontoens tilkobling hver kjørende ressurs som taggen velger, og som er kjent for ikke å være produksjon, og når den begynner, starter den bare det den selv stoppet: En ressurs som noen stoppet manuelt, forblir stoppet. **Se ressurser** viser hva en tidsplan velger nå, og hvorfor den lar noen kjøre. Den stopper EC2-instanser og RDS-databaser på AWS, virtuelle maskiner på Azure og Compute Engine-instanser på Google Cloud. AWS starter selv en database som har vært stoppet i sju dager, igjen.
 
+En start kan mislykkes: Skyen kan mangle plass til instansen akkurat da, eller den svarer kanskje ikke. Mens arbeidstiden løper, prøver tidsplanen igjen hvert femte minutt, og **Sky → Forbruk → Tidsplaner** sier hvor mange som ikke startet. Ressursens eiere får en e-post med den siste årsaken når den fortsatt ikke kjører etter tre forsøk, og med en gang når bare et menneske kan rette det, for eksempel fordi tilkoblingens rolle mangler tillatelsen. De får en til når den kjører igjen. En ressurs som er borte, prøves ikke igjen. Det som først er startet, forblir slik du etterlater det: Stopp det manuelt i arbeidstiden, og det forblir stoppet.
+
 En tidsplan stopper aldri produksjon, og aldri en ressurs der ingenting sier hvilket miljø den er i. En ressurs er kjent for ikke å være produksjon når:
 
 - en av taggene sier det, under en nøkkel som `environment`, `env`, `stage`, `tier` eller `deployment.environment`, med et ord som `dev`, `test`, `qa`, `staging` eller `sandbox`;
