@@ -289,17 +289,6 @@ const AUDIT_LOG_SECRET_COLUMNS: &[(&str, &[&str])] = &[
     ("WorkspaceProjectAuthToken", &["miscData"]),
 ];
 
-/// Per-table display-name fallback columns (`AUDIT_LOG_RESOURCE_NAME_COLUMNS`).
-const AUDIT_LOG_RESOURCE_NAME_COLUMNS: &[(&str, &[&str])] = &[
-    ("TelemetryException", &["exceptionType", "message"]),
-    ("DataPipeline", &["jobNamespace", "jobName"]),
-    ("RunbookExecution", &["runbookNameSnapshot"]),
-    ("IncomingCallPolicyPhoneNumber", &["phoneNumber"]),
-];
-
-/// Generic name-like fallback columns (`NAME_LIKE_COLUMNS`).
-pub const AUDIT_NAME_LIKE_COLUMNS: &[&str] = &["templateName", "fullDomain"];
-
 /// Secret name fragments checked after stripping `-`, `_`, `.`, and spaces (`SECRET_NAME_PARTS`).
 const SECRET_NAME_PARTS: &[&str] = &[
     "secret",
@@ -320,6 +309,22 @@ const SECRET_NAME_PARTS: &[&str] = &[
     "connectionstring",
     "authorization",
     "cookie",
+];
+
+/// Columns that only sound like a secret's: what a key ends with, by which people tell it from
+/// another, and which credential a connection was made with.
+const COLUMNS_THAT_SOUND_SECRET: &[(&str, &[&str])] = &[
+    ("ApiKey", &["apiKeyHint"]),
+    ("OpenStackCloud", &["applicationCredentialId"]),
+    (
+        "OpenStackCloudCheck",
+        &[
+            "applicationCredentialId",
+            "credentialProjectDomainName",
+            "credentialProjectName",
+        ],
+    ),
+    ("SecurityBlocklistFeed", &["secretHint"]),
 ];
 
 /// Whether the audit log leaves out every `action` the database service does in `table_name`
@@ -389,24 +394,26 @@ pub fn is_audit_reported_column(table_name: &str, col_name: &str) -> bool {
 
 /// Whether an entry never holds the value of `col_name`: a column listed in
 /// `AUDIT_LOG_SECRET_COLUMNS`, one kept as a secret, or one whose name says it holds one, on a
-/// type that can (`looksLikeSecretColumn`).
+/// type that can (`looksLikeSecretColumn`), but for [`COLUMNS_THAT_SOUND_SECRET`].
 pub fn is_audit_secret_column(
     table_name: &str,
     col_name: &str,
     col: Option<&PgColumnDescriptor>,
 ) -> bool {
-    let is_listed = AUDIT_LOG_SECRET_COLUMNS
-        .iter()
-        .any(|(table, columns)| *table == table_name && columns.contains(&col_name));
+    let is_in = |list: &[(&str, &[&str])]| {
+        let mut columns = list.iter().filter(|(table, _)| *table == table_name);
+        columns.any(|(_, columns)| columns.contains(&col_name))
+    };
     let is_kept_as_one = col.is_some_and(|it| {
         it.secret
             || it.encrypted
             || it.hashed
             || matches!(it.column_type, Some("Hashed String" | "One Time Password"))
     });
-    is_listed
+    let sounds_like_one = looks_like_secret_name(col_name) && !is_in(COLUMNS_THAT_SOUND_SECRET);
+    is_in(AUDIT_LOG_SECRET_COLUMNS)
         || is_kept_as_one
-        || (!col.is_some_and(holds_no_secret) && looks_like_secret_name(col_name))
+        || (sounds_like_one && !col.is_some_and(holds_no_secret))
 }
 
 /// Whether nothing `column` can hold is a secret, whatever it is called: a switch, a number, a
@@ -431,33 +438,6 @@ fn holds_no_secret(column: &PgColumnDescriptor) -> bool {
         )
     );
     is_records_id || is_plain_value || !column.allowed_values().is_empty()
-}
-
-/// Returns per-table custom resource name columns from `AUDIT_LOG_RESOURCE_NAME_COLUMNS`.
-pub fn resource_name_columns_for_table(table_name: &str) -> Option<&'static [&'static str]> {
-    AUDIT_LOG_RESOURCE_NAME_COLUMNS
-        .iter()
-        .find(|(t, _)| *t == table_name)
-        .map(|(_, cols)| *cols)
-}
-
-/// The relation whose record names a row that has no name of its own (`resourceNameRelation`):
-/// the one its model says, else the person, else the team, the row is about.
-pub fn resource_name_relation(table: &PgTableDescriptor) -> Option<&'static str> {
-    match table.table_name {
-        "ApiKeyCustomRole" | "TeamCustomRole" => return Some("customRole"),
-        "SecurityPlaybookRun" => return Some("securityPlaybook"),
-        _ => {}
-    }
-    let has_name = ["name", "title", "displayName"]
-        .iter()
-        .any(|column| table.find_column(column).is_some());
-    let names_a_record = |relation: &&str| {
-        let mut relations = table.relations().iter();
-        relations.any(|it| it.property_name == *relation && it.join_column.is_some())
-    };
-    let mut candidates = ["user", "team"].into_iter().filter(|_| !has_name);
-    candidates.find(names_a_record)
 }
 
 /// Helper to insert a header value when valid.
@@ -789,12 +769,6 @@ mod tests {
         assert!(is_audit_secret_column("Probe", "key", None));
         assert!(is_audit_secret_column("Project", "apiSecret", None));
         assert!(!is_audit_secret_column("Monitor", "name", None));
-        assert_eq!(
-            resource_name_columns_for_table("TelemetryException"),
-            Some(&["exceptionType", "message"][..])
-        );
-        assert!(resource_name_columns_for_table("Monitor").is_none());
-
         // Real schema descriptors: top-level Monitor resolves to None (itself), NOT MonitorStatus!
         let monitor = find_table("Monitor").ok_or("Monitor table")?;
         assert_eq!(infer_root_resource_column(monitor), None);
@@ -809,6 +783,15 @@ mod tests {
         let user_tbl = find_table("User").ok_or("User table")?;
         let pwd_col = user_tbl.find_column("password").ok_or("password col")?;
         assert!(is_audit_secret_column("User", "password", Some(pwd_col)));
+        // What a key ends with tells people which one it is, and is no secret.
+        for (table, columns) in COLUMNS_THAT_SOUND_SECRET {
+            let table = find_table(table).ok_or(*table)?;
+            for column in *columns {
+                let held = table.find_column(column).ok_or(*column)?;
+                let is_secret = is_audit_secret_column(table.table_name, column, Some(held));
+                assert!(looks_like_secret_name(column) && !is_secret, "{column}");
+            }
+        }
 
         let sp_domain = find_table("StatusPageDomain").ok_or("StatusPageDomain")?;
         let inferred = infer_root_resource_column(sp_domain);
@@ -825,21 +808,6 @@ mod tests {
             let relation = relations.find(|it| it.join_column == Some(column));
             let root = relation.and_then(|it| find_table(it.target_table));
             assert_eq!(root.map(|it| it.singular_name), Some(*root_type));
-        }
-
-        // An owner is named after the person or the team, and a record with a name after itself.
-        for (table, relation) in [
-            ("IncidentOwnerTeam", Some("team")),
-            ("IncidentOwnerUser", Some("user")),
-            ("Monitor", None),
-            ("SecurityPlaybookRun", Some("securityPlaybook")),
-            ("TeamCustomRole", Some("customRole")),
-            ("TeamMember", Some("user")),
-            ("TeamPermission", Some("team")),
-        ] {
-            let table = find_table(table).ok_or(table)?;
-            let named_by = resource_name_relation(table);
-            assert_eq!(named_by, relation, "{}", table.table_name);
         }
 
         let inc_ep_member = find_table("IncidentEpisodeMember").ok_or("IncidentEpisodeMember")?;

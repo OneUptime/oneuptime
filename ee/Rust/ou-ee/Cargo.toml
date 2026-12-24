@@ -23,6 +23,7 @@ fred.workspace = true
 futures.workspace = true
 hex.workspace = true
 http.workspace = true
+ou-ai.workspace = true
 ou-analytics-api.workspace = true
 ou-app.workspace = true
 ou-auth.workspace = true
@@ -69,7 +70,6 @@ uuid.workspace = true
 [dev-dependencies]
 hmac.workspace = true
 http-body-util.workspace = true
-ou-ai.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
