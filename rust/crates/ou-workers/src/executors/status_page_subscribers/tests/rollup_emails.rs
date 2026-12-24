@@ -674,7 +674,7 @@ async fn the_fifth_incident_of_a_storm_and_what_follows_come_in_one_email() -> T
     let (mail, emails) = capture_mail_service(&pool, false);
     let deps = test_deps(pool.clone()).with_mail_service(mail);
     assert_eq!(
-        flush_due_email_rollups(&deps, &JobDeadline::none()).await?,
+        flush_due_email_rollups(&deps, &JobDeadline::none(), &CronRunReport::new()).await?,
         1
     );
     let sent = std::mem::take(&mut *emails.lock().await);

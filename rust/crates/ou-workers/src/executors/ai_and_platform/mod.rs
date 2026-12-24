@@ -283,7 +283,12 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Integrations
             "EmailRollup:FlushDueRollups" => {
-                status_page_subscribers::flush_due_email_rollups(&self.deps, &ctx.deadline).await?
+                status_page_subscribers::flush_due_email_rollups(
+                    &self.deps,
+                    &ctx.deadline,
+                    &ctx.report,
+                )
+                .await?
             }
             "ToolImport:SweepStaleToolImports" | "ToolImport:RunToolImport" => {
                 return Err(HandlerError::Failed(format!(
