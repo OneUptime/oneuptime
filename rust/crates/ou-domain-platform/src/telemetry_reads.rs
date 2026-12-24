@@ -2,7 +2,7 @@
 //! ClickHouse query of its own (`TelemetryReadAccess`): nothing after it narrows the query
 //! to the caller, so the route asks here and hands the answer to its query.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -15,10 +15,12 @@ use ou_analytics_api::scope::{
     TelemetryServiceFilter,
 };
 use ou_analytics_api::AnalyticsApiError;
-use ou_db_pg::{InteractionProps, OwnerTableEntry, UserPermission};
+use ou_db_pg::{DbError, InteractionProps, OwnerTableEntry, UserPermission};
 use ou_schema_ir::find_ch_table;
+use ou_wire::ExceptionCode;
 use serde_json::Map;
 use sqlx::PgPool;
+use uuid::Uuid;
 
 /// The services whose rows of the analytics table `table` the caller may read
 /// (`TelemetryReadAccess.getServiceFilter`), of those `requested` when the request names
@@ -57,6 +59,31 @@ pub(crate) async fn service_filter_of(
         scope = scope.with_blocked_services(&left_out);
     }
     Ok(scope.to_service_filter(requested, None))
+}
+
+/// Of these services, the ones whose rows of the analytics table `table` the caller may read:
+/// none for a caller who may read none of the table.
+pub(crate) async fn readable_services(
+    pool: &PgPool,
+    props: &InteractionProps,
+    table: &str,
+    services: &[Uuid],
+) -> Result<HashSet<Uuid>, DbError> {
+    match service_filter_of(Some(pool), props, table, None).await {
+        Ok(filter) => Ok(services
+            .iter()
+            .copied()
+            .filter(|service| filter.allows(&service.to_string()))
+            .collect()),
+        Err(
+            AnalyticsApiError::NotAuthorized(_)
+            | AnalyticsApiError::Refused(
+                ExceptionCode::NotAuthorizedException | ExceptionCode::PaymentRequiredException,
+                _,
+            ),
+        ) => Ok(HashSet::new()),
+        Err(error) => Err(DbError::Database(error.to_string())),
+    }
 }
 
 /// The analytics caller `props` describe, its permission rows in the project included.
