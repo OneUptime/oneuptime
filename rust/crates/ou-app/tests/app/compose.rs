@@ -713,9 +713,10 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
     .await?;
     assert_eq!(md_files.status, 200, "{}", md_files.body);
     let md_json = md_files.json()?;
-    assert_eq!(md_json["files"][0]["token"], "ab12cd34");
     assert_eq!(md_json["files"][0]["name"], "shot.png");
-    assert_eq!(md_json["files"][0]["contentType"], "image/png");
+    assert_eq!(md_json["files"][0]["mimeType"], "image/png");
+    let shown_by = json!(["/file/image/access-token/ab12cd34"]);
+    assert_eq!(md_json["files"][0]["urls"], shown_by);
     assert_eq!(md_json["leftOut"], json!([]));
 
     assert_eq!(accounts.header("x-content-type-options"), "nosniff");
