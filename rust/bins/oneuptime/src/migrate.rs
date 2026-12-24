@@ -2564,10 +2564,11 @@ mod tests {
             report["dataMigrations"]["ran"],
             json!(DATA_MIGRATIONS_RUN_BY_THIS_RELEASE)
         );
+        // The insert had been copied as it came: ClickHouse merges a session's rows later.
         let copied = ch
             .server()
             .execute(&format!(
-                "SELECT sessionId FROM `{database}`.RumProductAnalyticsSessionV1"
+                "SELECT DISTINCT sessionId FROM `{database}`.RumProductAnalyticsSessionV1"
             ))
             .await?;
         assert_eq!(copied.trim(), "session");
