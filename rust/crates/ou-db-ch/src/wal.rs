@@ -2,7 +2,11 @@
 //! `LocalDiskWal`, ADR-002).
 
 use crate::wal_claim::{claim_wal_dir, WalDirClaim};
-use crate::wal_line::{self, Answer, Line, WaitingAppend};
+use crate::wal_line::{self, Answer, Line, WaitingAppend, WaitingRows};
+use crate::wal_segment::{
+    cleanup_temp_segments, encode_frame, encode_frames, list_segment_files, read_segment_records,
+    rename_earlier_segments, repair_segment_file, segment_path, temp_segment_path, Frame,
+};
 use crate::ClickHouseError;
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
@@ -10,7 +14,7 @@ use ou_config::EnvSource;
 use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -27,6 +31,8 @@ const DEFAULT_WAL_PENDING_BYTES_BASE: u64 = 128 * 1024 * 1024;
 const WAL_DISK_TO_PENDING_MULTIPLIER: u64 = 4;
 const DEAD_LETTER_FILE_NAME: &str = "dead-letter.jsonl";
 const DEAD_LETTER_ROTATED_NAME: &str = "dead-letter.jsonl.1";
+/// The most bytes of rows that are packed on a thread of the async runtime.
+const MAX_BYTES_PACKED_IN_PLACE: u64 = 16 * 1024;
 
 /// A single telemetry batch record persisted in an `IngestBuffer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,11 +63,12 @@ pub trait IngestBuffer: Send + Sync {
 /// Configuration for `LocalDiskWal`.
 #[derive(Debug, Clone)]
 pub struct WalConfig {
-    /// Directory storing WAL segment files (`wal-00000001.seg`, ...).
+    /// Directory storing WAL segment files (`wal-00000001.segz`, ...).
     pub dir: PathBuf,
-    /// Maximum total bytes across all segments before backpressure (`429`/`503`).
+    /// Maximum total bytes across all segments before backpressure (`429`/`503`), as they are on
+    /// the disk: packed.
     pub max_total_bytes: u64,
-    /// Segment rotation threshold in bytes.
+    /// Segment rotation threshold in bytes, as they are in memory: a segment is read as a whole.
     pub max_segment_bytes: u64,
     /// Whether to `sync_data()` after every append for crash safety.
     pub fsync_on_write: bool,
@@ -140,17 +147,16 @@ impl WalConfig {
 
 struct WalState {
     active_segment_id: u64,
+    /// The length of the active segment's file.
     active_segment_bytes: u64,
+    /// What the active segment takes in memory once it is read.
+    active_unpacked_bytes: u64,
 }
 
 /// Makes what was written to a file survive a crash.
 pub(crate) type SyncFile = dyn Fn(&File) -> std::io::Result<()> + Send + Sync;
 
-/// Crash-safe, CRC32-framed, bounded local-disk WAL ring buffer.
-///
-/// Frame wire format (little-endian):
-/// `[frame_len: u32][crc32: u32][table_len: u16][table_utf8][payload_bytes]`
-/// where `crc32` covers `[table_len..end]` and `frame_len == 2 + table_len + payload_len`.
+/// Crash-safe, CRC32-framed, bounded local-disk WAL ring buffer, its rows compressed.
 ///
 /// Its async functions wait for the disk on a thread for that, so the server uses these; the
 /// others wait where they are called.
@@ -169,6 +175,8 @@ pub(crate) struct LogFiles {
     /// runtime.
     state: Mutex<WalState>,
     total_bytes: AtomicU64,
+    /// The bytes of the rows that wait to be on the disk ([`WaitingRows`]).
+    pub(crate) waiting_bytes: AtomicU64,
     dead_letter_lock: Mutex<()>,
     dead_letter_count: AtomicU64,
     /// The appends that wait for the next write.
@@ -188,43 +196,6 @@ impl std::fmt::Debug for LocalDiskWal {
 
 fn protocol_err<E: std::fmt::Display>(err: E) -> ClickHouseError {
     ClickHouseError::Protocol(err.to_string())
-}
-
-fn encode_wal_frame(record: &WalRecord) -> Result<Vec<u8>, ClickHouseError> {
-    let table_bytes = record.table.as_bytes();
-    let table_len = u16::try_from(table_bytes.len()).map_err(protocol_err)?;
-    let body_len = 2usize
-        .saturating_add(table_bytes.len())
-        .saturating_add(record.payload.len());
-    let frame_len = u32::try_from(body_len).map_err(protocol_err)?;
-
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(&table_len.to_le_bytes());
-    hasher.update(table_bytes);
-    hasher.update(&record.payload);
-    let crc = hasher.finalize();
-
-    let mut frame = Vec::with_capacity(8usize.saturating_add(body_len));
-    frame.extend_from_slice(&frame_len.to_le_bytes());
-    frame.extend_from_slice(&crc.to_le_bytes());
-    frame.extend_from_slice(&table_len.to_le_bytes());
-    frame.extend_from_slice(table_bytes);
-    frame.extend_from_slice(&record.payload);
-    Ok(frame)
-}
-
-fn cleanup_temp_segments(dir: &Path) -> Result<(), ClickHouseError> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if name_str.starts_with("wal-") && name_str.ends_with(".seg.tmp") {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-    Ok(())
 }
 
 impl LocalDiskWal {
@@ -251,16 +222,12 @@ impl LocalDiskWal {
         };
         fs::create_dir_all(&config.dir)?;
         cleanup_temp_segments(&config.dir)?;
-        let segments = list_segment_files(&config.dir)?;
+        rename_earlier_segments(&config.dir)?;
         let mut total_bytes = 0u64;
-        let mut last_id = 1u64;
-        let mut last_size = 0u64;
-
-        for (id, path) in &segments {
-            let valid_len = repair_segment_file(path)?;
-            total_bytes = total_bytes.saturating_add(valid_len);
-            last_id = *id;
-            last_size = valid_len;
+        let mut next_id = 1u64;
+        for (id, path) in list_segment_files(&config.dir)? {
+            total_bytes = total_bytes.saturating_add(repair_segment_file(&path)?);
+            next_id = id.saturating_add(1);
         }
 
         Ok(Self {
@@ -268,10 +235,12 @@ impl LocalDiskWal {
                 config,
                 sync,
                 state: Mutex::new(WalState {
-                    active_segment_id: last_id,
-                    active_segment_bytes: last_size,
+                    active_segment_id: next_id,
+                    active_segment_bytes: 0,
+                    active_unpacked_bytes: 0,
                 }),
                 total_bytes: AtomicU64::new(total_bytes),
+                waiting_bytes: AtomicU64::new(0),
                 dead_letter_lock: Mutex::new(()),
                 dead_letter_count: AtomicU64::new(0),
                 line: Mutex::new(Line::default()),
@@ -307,9 +276,9 @@ impl LocalDiskWal {
         self.files.total_bytes.load(Ordering::Relaxed)
     }
 
-    /// The bytes of the appends that are not on the disk yet: they wait in memory.
+    /// The bytes of the rows that are not on the disk yet: they wait in memory.
     pub fn waiting_bytes(&self) -> u64 {
-        self.files.line.lock().bytes()
+        self.files.waiting_bytes.load(Ordering::Relaxed)
     }
 
     /// Serializes concurrent flushes on this WAL without blocking appends.
@@ -330,19 +299,23 @@ impl LocalDiskWal {
 
     /// Appends `records` under a single capacity check: either every record fits and is
     /// persisted to disk, or zero records are written and `Backpressure` / `Io` is returned.
-    /// Appends that wait at the same time share one sync.
-    pub async fn append_batch(&self, records: &[WalRecord]) -> Result<(), ClickHouseError> {
+    /// Appends that wait at the same time share one sync. The bytes they take on the disk.
+    pub async fn append_batch(&self, records: &[WalRecord]) -> Result<u64, ClickHouseError> {
         if records.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
-        let mut frames = Vec::with_capacity(records.len());
-        let mut bytes = 0u64;
-        for record in records {
-            let frame = encode_wal_frame(record)?;
-            bytes = bytes.saturating_add(frame.len() as u64);
-            frames.push(frame);
-        }
-        wal_line::append(&self.files, frames, bytes).await
+        let rows = WaitingRows::count(&self.files, records);
+        let frames = if rows.bytes() <= MAX_BYTES_PACKED_IN_PLACE {
+            encode_frames(records)?
+        } else {
+            let records = records.to_vec();
+            tokio::task::spawn_blocking(move || encode_frames(&records))
+                .await
+                .map_err(std::io::Error::other)??
+        };
+        let written = frames.iter().map(|frame| frame.bytes.len() as u64).sum();
+        wal_line::append(&self.files, frames, rows).await?;
+        Ok(written)
     }
 
     /// Atomically seals any non-empty active segment under the WAL lock, and names all sealed
@@ -421,10 +394,10 @@ impl LocalDiskWal {
 
     /// Synchronously appends a CRC32-framed record with optional `fsync`.
     pub fn append_sync(&self, record: &WalRecord) -> Result<u64, ClickHouseError> {
-        let frame = encode_wal_frame(record)?;
+        let frame = encode_frame(record)?;
         let files = &self.files;
         let mut state = files.state.lock();
-        files.check_room(0, frame.len() as u64)?;
+        files.check_room(0, frame.bytes.len() as u64)?;
         files.write_frames(&mut state, vec![frame])?;
         Ok(state.active_segment_id)
     }
@@ -496,30 +469,34 @@ impl LogFiles {
     }
 
     /// Writes `frames`, in order: all of them, or none when it fails.
-    fn write_frames(&self, state: &mut WalState, frames: Vec<Vec<u8>>) -> std::io::Result<()> {
+    fn write_frames(&self, state: &mut WalState, frames: Vec<Frame>) -> std::io::Result<()> {
         // Plan which segment each frame lands in so we perform at most one write+fsync
         // per touched segment and can roll back cleanly on I/O failure.
         let mut seg_id = state.active_segment_id;
         let mut seg_bytes = state.active_segment_bytes;
+        let mut seg_unpacked = state.active_unpacked_bytes;
         let mut written = 0u64;
         let mut writes: Vec<(u64, u64, Vec<u8>)> = Vec::new();
 
         for frame in frames {
-            let frame_len = frame.len() as u64;
-            if seg_bytes > 0 && seg_bytes.saturating_add(frame_len) > self.config.max_segment_bytes
+            if seg_unpacked > 0
+                && seg_unpacked.saturating_add(frame.unpacked_bytes) > self.config.max_segment_bytes
             {
                 seg_id = seg_id.saturating_add(1);
                 seg_bytes = 0;
+                seg_unpacked = 0;
             }
+            let frame_len = frame.bytes.len() as u64;
             match writes.last_mut() {
                 Some((last_id, _, buf)) if *last_id == seg_id => {
-                    buf.extend_from_slice(&frame);
+                    buf.extend_from_slice(&frame.bytes);
                 }
                 _ => {
-                    writes.push((seg_id, seg_bytes, frame));
+                    writes.push((seg_id, seg_bytes, frame.bytes));
                 }
             }
             seg_bytes = seg_bytes.saturating_add(frame_len);
+            seg_unpacked = seg_unpacked.saturating_add(frame.unpacked_bytes);
             written = written.saturating_add(frame_len);
         }
 
@@ -538,6 +515,7 @@ impl LogFiles {
 
         state.active_segment_id = seg_id;
         state.active_segment_bytes = seg_bytes;
+        state.active_unpacked_bytes = seg_unpacked;
         self.total_bytes.fetch_add(written, Ordering::Relaxed);
         Ok(())
     }
@@ -551,11 +529,13 @@ impl LogFiles {
         let mut frames = Vec::new();
         let mut bytes = 0u64;
         for append in group {
-            match self.check_room(bytes, append.bytes) {
+            let frame_bytes = append.frames.iter().map(|frame| frame.bytes.len() as u64);
+            let append_bytes: u64 = frame_bytes.sum();
+            match self.check_room(bytes, append_bytes) {
                 Ok(()) => {
-                    bytes = bytes.saturating_add(append.bytes);
+                    bytes = bytes.saturating_add(append_bytes);
                     frames.extend(append.frames);
-                    fitting.push(append.written);
+                    fitting.push((append.written, append.rows));
                 }
                 Err(full) => answers.push((append.written, Err(full))),
             }
@@ -563,7 +543,9 @@ impl LogFiles {
         let written = self.write_frames(&mut state, frames);
         // Whoever seals or deletes a segment waits for the same lock: it is their turn.
         MutexGuard::unlock_fair(state);
-        answers.extend(fitting.into_iter().map(|waiting| {
+        answers.extend(fitting.into_iter().map(|(waiting, rows)| {
+            // Before the answers, so that whoever has one finds nothing of it still waiting.
+            drop(rows);
             let answer = match &written {
                 Ok(()) => Ok(()),
                 Err(err) => Err(std::io::Error::new(err.kind(), err.to_string()).into()),
@@ -578,6 +560,7 @@ impl LogFiles {
         if state.active_segment_bytes > 0 {
             state.active_segment_id = state.active_segment_id.saturating_add(1);
             state.active_segment_bytes = 0;
+            state.active_unpacked_bytes = 0;
         }
         state.active_segment_id
     }
@@ -619,8 +602,7 @@ impl LogFiles {
 
         let mut encoded = Vec::new();
         for rec in remaining {
-            let frame = encode_wal_frame(rec)?;
-            encoded.extend_from_slice(&frame);
+            encoded.extend(encode_frame(rec)?.bytes);
         }
 
         let seg_path = segment_path(&self.config.dir, segment_id);
@@ -715,6 +697,7 @@ impl LogFiles {
                 if seg_id == guard.active_segment_id {
                     guard.active_segment_id = guard.active_segment_id.saturating_add(1);
                     guard.active_segment_bytes = 0;
+                    guard.active_unpacked_bytes = 0;
                 }
                 removed += 1;
             }
@@ -726,7 +709,8 @@ impl LogFiles {
 #[async_trait]
 impl IngestBuffer for LocalDiskWal {
     async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
-        self.append_batch(std::slice::from_ref(record)).await
+        self.append_batch(std::slice::from_ref(record)).await?;
+        Ok(())
     }
 
     async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError> {
@@ -741,104 +725,6 @@ impl IngestBuffer for LocalDiskWal {
     fn buffered_bytes(&self) -> u64 {
         self.total_bytes()
     }
-}
-
-pub(crate) fn segment_path(dir: &Path, id: u64) -> PathBuf {
-    dir.join(format!("wal-{id:08}.seg"))
-}
-
-pub(crate) fn temp_segment_path(dir: &Path, id: u64) -> PathBuf {
-    dir.join(format!("wal-{id:08}.seg.tmp"))
-}
-
-pub(crate) fn list_segment_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>, ClickHouseError> {
-    let mut out = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if let Some(num_str) = name_str
-            .strip_prefix("wal-")
-            .and_then(|s| s.strip_suffix(".seg"))
-        {
-            if let Ok(id) = num_str.parse::<u64>() {
-                out.push((id, entry.path()));
-            }
-        }
-    }
-    out.sort_by_key(|(id, _)| *id);
-    Ok(out)
-}
-
-pub(crate) fn repair_segment_file(path: &Path) -> Result<u64, ClickHouseError> {
-    let mut data = Vec::new();
-    File::open(path)?.read_to_end(&mut data)?;
-    let mut offset = 0usize;
-    while offset + 8 <= data.len() {
-        let frame_len = u32::from_le_bytes([
-            data[offset],
-            data[offset + 1],
-            data[offset + 2],
-            data[offset + 3],
-        ]) as usize;
-        let expected_crc = u32::from_le_bytes([
-            data[offset + 4],
-            data[offset + 5],
-            data[offset + 6],
-            data[offset + 7],
-        ]);
-        let frame_end = offset.saturating_add(8).saturating_add(frame_len);
-        if frame_len < 2 || frame_end > data.len() {
-            break;
-        }
-        let body = &data[offset + 8..frame_end];
-        let mut hasher = crc32fast::Hasher::new();
-        hasher.update(body);
-        if hasher.finalize() != expected_crc {
-            break;
-        }
-        let table_len = u16::from_le_bytes([body[0], body[1]]) as usize;
-        if 2 + table_len > body.len() || std::str::from_utf8(&body[2..2 + table_len]).is_err() {
-            break;
-        }
-        offset = frame_end;
-    }
-    if offset < data.len() {
-        let file = OpenOptions::new().write(true).open(path)?;
-        file.set_len(offset as u64)?;
-        file.sync_data()?;
-    }
-    Ok(offset as u64)
-}
-
-pub(crate) fn read_segment_records(path: &Path) -> Result<Vec<WalRecord>, ClickHouseError> {
-    let mut data = Vec::new();
-    File::open(path)?.read_to_end(&mut data)?;
-    let mut records = Vec::new();
-    let mut offset = 0usize;
-    while offset + 8 <= data.len() {
-        let frame_len = u32::from_le_bytes([
-            data[offset],
-            data[offset + 1],
-            data[offset + 2],
-            data[offset + 3],
-        ]) as usize;
-        let frame_end = offset + 8 + frame_len;
-        if frame_len < 2 || frame_end > data.len() {
-            break;
-        }
-        let body = &data[offset + 8..frame_end];
-        let table_len = u16::from_le_bytes([body[0], body[1]]) as usize;
-        let table = std::str::from_utf8(&body[2..2 + table_len])
-            .map_err(protocol_err)?
-            .to_string();
-        let payload = body[2 + table_len..].to_vec();
-        records.push(WalRecord { table, payload });
-        offset = frame_end;
-    }
-    Ok(records)
 }
 
 #[cfg(test)]
@@ -925,9 +811,9 @@ mod tests {
         assert_eq!(recovered.total_bytes(), 0);
         assert!(recovered.read_pending().await?.is_empty());
 
-        // Non-.seg files are ignored, and corrupt CRC / bad UTF-8 table frames are repaired cleanly
+        // Other files are ignored, and corrupt CRC / bad UTF-8 table frames are repaired cleanly
         fs::write(dir.path().join("wal").join("notes.txt"), b"ignore me")?;
-        let bad_crc_seg = dir.path().join("wal").join("wal-00000010.seg");
+        let bad_crc_seg = dir.path().join("wal").join("wal-00000010.segz");
         let mut raw = Vec::new();
         let body = b"\x00\x01x";
         raw.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -936,7 +822,7 @@ mod tests {
         fs::write(&bad_crc_seg, &raw)?;
         assert_eq!(repair_segment_file(&bad_crc_seg)?, 0);
 
-        let bad_utf8_seg = dir.path().join("wal").join("wal-00000011.seg");
+        let bad_utf8_seg = dir.path().join("wal").join("wal-00000011.segz");
         let bad_body = [2u8, 0u8, 0xFF, 0xFE];
         let mut h = crc32fast::Hasher::new();
         h.update(&bad_body);
@@ -948,11 +834,11 @@ mod tests {
         assert!(read_segment_records(&bad_utf8_seg).is_err());
         assert_eq!(repair_segment_file(&bad_utf8_seg)?, 0);
 
-        // Non-numeric wal-*.seg and non-UTF8 filename are ignored by list_segment_files
-        fs::write(dir.path().join("wal").join("wal-notanumber.seg"), b"x")?;
+        // Non-numeric wal-*.segz and non-UTF8 filename are ignored by list_segment_files
+        fs::write(dir.path().join("wal").join("wal-notanumber.segz"), b"x")?;
         #[cfg(unix)]
         {
-            let non_utf8 = std::ffi::OsStr::from_bytes(b"wal-\xff.seg");
+            let non_utf8 = std::ffi::OsStr::from_bytes(b"wal-\xff.segz");
             fs::write(dir.path().join("wal").join(non_utf8), b"x")?;
         }
         assert!(!list_segment_files(&dir.path().join("wal"))?.is_empty());
@@ -975,7 +861,7 @@ mod tests {
         assert_eq!(part_wal.compact_through(s1)?, 1);
 
         // Truncated segment stops cleanly in read_segment_records
-        let trunc_seg = dir.path().join("wal").join("wal-00000012.seg");
+        let trunc_seg = dir.path().join("wal").join("wal-00000012.segz");
         fs::write(&trunc_seg, [100u8, 0, 0, 0, 0, 0, 0, 0, 1, 2])?;
         assert!(read_segment_records(&trunc_seg)?.is_empty());
 

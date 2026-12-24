@@ -235,7 +235,7 @@ pub struct WalBatcherStats {
     pub in_memory_bytes: usize,
     /// Rows currently staged in memory across all tables.
     pub in_memory_rows: usize,
-    /// Bytes durably persisted on disk inside `LocalDiskWal`.
+    /// Bytes durably persisted on disk inside `LocalDiskWal`, which holds the rows compressed.
     pub wal_disk_bytes: u64,
     /// Configured disk capacity ceiling of `LocalDiskWal`.
     pub wal_max_bytes: u64,
@@ -453,7 +453,7 @@ impl WalBatchWriter {
         &self.wal
     }
 
-    /// The bytes that are in memory only: staged, or waiting for the log's next write.
+    /// The bytes of the rows that are in memory only: staged, or waiting for the log's next write.
     fn in_memory_bytes(&self) -> usize {
         let waiting = usize::try_from(self.wal.waiting_bytes()).unwrap_or(usize::MAX);
         self.state.lock().in_memory_bytes.saturating_add(waiting)
@@ -464,7 +464,7 @@ impl WalBatchWriter {
         self.config.max_batch_bytes
     }
 
-    /// The most bytes of rows the log holds on the disk.
+    /// The most bytes the log takes on the disk: it holds at least as many bytes of rows.
     pub(crate) fn max_disk_bytes(&self) -> usize {
         usize::try_from(self.wal.max_total_bytes()).unwrap_or(usize::MAX)
     }
@@ -790,14 +790,17 @@ impl WalBatchWriter {
                 .map(|(table, payload, _)| WalRecord { table, payload })
                 .collect();
             let count = records.len();
-            if let Err(err) = self.wal.append_batch(&records).await {
-                let converted: WalWriterError = err.into();
-                if matches!(converted, WalWriterError::Backpressure { .. }) {
-                    self.record_backpressure().await;
+            let written = match self.wal.append_batch(&records).await {
+                Ok(written) => written,
+                Err(err) => {
+                    let converted: WalWriterError = err.into();
+                    if matches!(converted, WalWriterError::Backpressure { .. }) {
+                        self.record_backpressure().await;
+                    }
+                    return Err(converted);
                 }
-                return Err(converted);
-            }
-            self.record_project_bytes(project_id, total_incoming_bytes as u64);
+            };
+            self.record_project_bytes(project_id, written);
             self.flush_notify.notify_one();
             return Ok(count);
         }

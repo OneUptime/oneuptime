@@ -1936,7 +1936,9 @@ async fn otlp_http_persists_durably_before_200_and_rejects_multi_table_overflow_
         .iter()
         .find(|r| r.table == "LogItemV3")
         .ok_or("missing LogItemV3 record")?;
-    let log_only_framed = 10u64 + log_record.table.len() as u64 + log_record.payload.len() as u64;
+    let log_only = LocalDiskWal::open(WalConfig::new(durable_dir.path().join("wal-log-only")))?;
+    log_only.append_sync(log_record)?;
+    let log_only_framed = log_only.total_bytes();
     let total_framed = recovered.total_bytes();
     assert!(total_framed > log_only_framed);
 
