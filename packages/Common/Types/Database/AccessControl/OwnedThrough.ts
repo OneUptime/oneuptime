@@ -43,10 +43,17 @@ export interface OwnedThroughMetadata {
    * When true, rows whose fkColumn is empty are about no owning resource:
    * they belong to the project, not to any one owner, and stay visible
    * under Owned scope beside the rows of the resources the user owns (an
-   * AI insight that names no service). Without it such a row is visible to
+   * announcement on no status page). Without it such a row is visible to
    * no Owned-scoped user.
    */
   includeUnattributed: boolean;
+  /*
+   * The column that says which kind of record the fkColumn names, by its
+   * table, or "Project" for a row about the project itself. A row that says
+   * nothing here is visible only to a caller whose access nothing narrows
+   * (what an AI insight is about).
+   */
+  kindColumn?: string | undefined;
 }
 
 export interface OwnedThroughOptions {
@@ -54,6 +61,7 @@ export interface OwnedThroughOptions {
   includeProjectScope?: boolean;
   onlyParentModels?: boolean;
   includeUnattributed?: boolean;
+  kindColumn?: string;
 }
 
 export default (
@@ -69,6 +77,7 @@ export default (
       includeProjectScope: options?.includeProjectScope ?? false,
       onlyParentModels: options?.onlyParentModels ?? false,
       includeUnattributed: options?.includeUnattributed ?? false,
+      kindColumn: options?.kindColumn,
     };
   };
 };

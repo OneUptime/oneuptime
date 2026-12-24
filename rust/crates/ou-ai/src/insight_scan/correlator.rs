@@ -205,6 +205,9 @@ pub struct CorrelatableInsightInput {
     pub source: CorrelatorSource,
     pub insight_id: Option<String>,
     pub telemetry_service_id: Option<String>,
+    /// What an owner or a label can set apart what it is about by ([`super::about::About::ids`]).
+    /// Empty where nobody can tell what that is.
+    pub about: Vec<String>,
     pub service_name: Option<String>,
     pub evidence: Option<Value>,
     pub impact_priority_score: Option<f64>,
@@ -290,8 +293,8 @@ struct NormalizedNode {
     severity: String,
     source: CorrelatorSource,
     insight_id: Option<String>,
-    /// The service whose readers read the insight; none for an insight that everybody reads.
-    read_through: Option<String>,
+    /// What its readers read: what it is about, by id. Empty where nobody can tell.
+    about: Vec<String>,
     service_id: String,
     service_name: String,
     display_service_name: String,
@@ -849,7 +852,11 @@ fn normalize_node(
         severity: input.severity.clone(),
         source: input.source,
         insight_id,
-        read_through: normalize_opt_lower(input.telemetry_service_id.as_deref()),
+        about: input
+            .about
+            .iter()
+            .map(|id| normalize_id(Some(id)))
+            .collect(),
         service_id,
         service_name,
         display_service_name,
@@ -900,10 +907,10 @@ fn merge_duplicate_nodes(a: &NormalizedNode, b: &NormalizedNode) -> NormalizedNo
             .insight_id
             .clone()
             .or_else(|| fallback.insight_id.clone()),
-        read_through: preferred
-            .read_through
-            .clone()
-            .filter(|_| preferred.read_through == fallback.read_through),
+        about: match preferred.about == fallback.about {
+            true => preferred.about.clone(),
+            false => Vec::new(),
+        },
         service_id: if !preferred.service_id.is_empty() {
             preferred.service_id.clone()
         } else {
@@ -1234,11 +1241,14 @@ fn summarize(members: &[&NormalizedNode], limits: SummaryLimits) -> EpisodeSumma
 }
 
 /// Whether everybody who reads the insight of `member` may read of the episode's finding `other`:
-/// it is the same one, or read by the same people, or of a service set apart from nobody.
+/// it is the same one, or about the same, or about what is set apart from nobody. A finding that
+/// does not say what it is about is told only where nothing is set apart.
 fn is_told_of(member: &NormalizedNode, other: &NormalizedNode, set_apart: &SetApart) -> bool {
-    other.fingerprint == member.fingerprint
-        || (member.read_through.is_some() && member.read_through == other.read_through)
-        || !set_apart.has(other.read_through.as_deref().unwrap_or_default())
+    let is_known = !other.about.is_empty();
+    set_apart.is_empty()
+        || other.fingerprint == member.fingerprint
+        || (is_known && member.about == other.about)
+        || (is_known && !other.about.iter().any(|id| set_apart.has(id)))
 }
 
 /// What the insight of `member` tells of its episode, of which `whole` tells everything.
@@ -1380,6 +1390,7 @@ mod tests {
             source: CorrelatorSource::Candidate,
             insight_id: None,
             telemetry_service_id: service_id.map(str::to_string),
+            about: service_id.map(str::to_string).into_iter().collect(),
             service_name: service_name.map(str::to_string),
             evidence: None,
             impact_priority_score: None,
@@ -1460,7 +1471,7 @@ mod tests {
             deploy,
             input("fp-exc", NEW_EXCEPTION, of_shop),
             input("fp-log", ERROR_LOG_SPIKE, of_shop),
-            // Of a web application that has the service's name.
+            // Of a web application that has the service's name, and that nobody could tell.
             input("fp-rum", RUM_FRUSTRATION_SPIKE, (None, Some("shop"))),
         ];
         let next_to = |service: &str| HashSet::from([service.to_string()]);
@@ -1532,6 +1543,47 @@ mod tests {
             "Standalone finding across payroll: DeployRegression — Title fp-deploy."
         );
         assert_eq!(told(&alone["fp-rum"]), ["fp-rum"]);
+    }
+
+    #[test]
+    fn an_insight_about_no_service_tells_of_what_its_readers_read() {
+        let now = Utc::now();
+        let about = |fp: &str, insight_type: &str, ids: &[&str]| {
+            let mut input = mk_input(fp, insight_type, None, Some("shop"), now);
+            input.about = ids.iter().map(ToString::to_string).collect();
+            input
+        };
+        let inputs = [
+            about("fp-app", RUM_FRUSTRATION_SPIKE, &["app"]),
+            about("fp-vitals", RUM_WEB_VITALS_REGRESSION, &["APP"]),
+            about("fp-host", NEW_EXCEPTION, &["host"]),
+            about("fp-table", ERROR_LOG_SPIKE, &["orders", "store"]),
+        ];
+        let told = |set_apart: &[&str], fingerprint: &str| -> Vec<String> {
+            let options = CorrelatorOptions {
+                now: Some(now),
+                set_apart: SetApart::of(set_apart),
+                ..Default::default()
+            };
+            let result = correlate(&inputs, &options);
+            let findings = &result.correlation_by_fingerprint[fingerprint].correlated_summaries;
+            let mut told: Vec<_> = findings.iter().map(|it| it.fingerprint.clone()).collect();
+            told.sort_unstable();
+            told
+        };
+        let everything = ["fp-app", "fp-host", "fp-table", "fp-vitals"];
+        assert_eq!(told(&["another"], "fp-host"), everything);
+        assert_eq!(told(&["app"], "fp-host"), ["fp-host", "fp-table"]);
+        assert_eq!(told(&["app"], "fp-app"), everything);
+        assert_eq!(
+            told(&["app", "host"], "fp-vitals"),
+            ["fp-app", "fp-table", "fp-vitals"]
+        );
+        // A table goes with the data store it is in.
+        assert_eq!(
+            told(&["store"], "fp-app"),
+            ["fp-app", "fp-host", "fp-vitals"]
+        );
     }
 
     #[test]

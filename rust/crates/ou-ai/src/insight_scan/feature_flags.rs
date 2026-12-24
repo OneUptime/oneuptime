@@ -303,6 +303,7 @@ pub fn feature_flag_candidate(
         severity: feature_flag_severity(regression),
         evidence: json!({ "featureFlagRegression": Value::Object(evidence) }),
         service_name: Some(safe_service),
+        resource_id: None,
         telemetry_service_id: is_valid_uuid(&raw_service_id)
             .then(|| Uuid::parse_str(&raw_service_id).ok())
             .flatten(),

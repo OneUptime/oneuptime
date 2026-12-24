@@ -17,6 +17,7 @@ mod deleted_resource_limits;
 mod empty_values;
 mod explicit_nulls;
 mod file_references;
+mod insights_by_subject;
 mod join_tables;
 mod kept_values;
 mod label_and_parent_scope;
