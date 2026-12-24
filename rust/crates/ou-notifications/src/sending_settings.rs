@@ -7,7 +7,6 @@
 //! WhatsApp and Telegram have no mark: their settings are only ever saved in the Admin Dashboard,
 //! and a save forgets what was learned with the ones before it.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ou_config::EnvSource;
@@ -17,10 +16,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::email_settings::{
-    read_server_email_environment, EmailServerType, ServerEmailSettings,
-    SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
+use crate::email_settings::{server_email_environment, EmailServerType, ServerEmailSettings};
 use crate::email_store::SETTINGS_COLUMNS;
 use crate::push_support::DEFAULT_PUSH_NOTIFICATION_RELAY_URL;
 use crate::router::alt_callbacks::provider_kind_db_name;
@@ -116,11 +112,7 @@ fn fingerprint(parts: &[String], env: &EnvSource) -> String {
 /// The settings the server sends email with: the `GLOBAL_EMAIL_` variables' once
 /// `GLOBAL_EMAIL_SERVER_TYPE` is set, else the saved ones.
 async fn email_settings(pool: &PgPool, env: &EnvSource) -> Result<Vec<String>, sqlx::Error> {
-    let variables: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-        .iter()
-        .filter_map(|&name| Some((name.to_owned(), env.get(name)?.to_owned())))
-        .collect();
-    let environment = read_server_email_environment(&variables);
+    let environment = server_email_environment(env);
     if environment.is_set {
         // Nothing is sent while something is wrong with them.
         let usable = environment.settings.as_ref();
