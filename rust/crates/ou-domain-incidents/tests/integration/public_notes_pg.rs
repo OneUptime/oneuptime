@@ -707,6 +707,71 @@ async fn a_rejected_note_stays_where_it_is_and_the_feed_says_why() -> TestResult
     Ok(())
 }
 
+/// Whoever sent a note for approval hears that it is published, or who rejected it and why. They
+/// hear nothing while it goes from one step to the next, and nothing once they left the project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_sent_a_note_hears_how_it_was_decided() -> TestResult {
+    let world = ou_testkit::or_skip!(World::of_every_kind().await?);
+    world.step_for_all("Support", &[BOB]).await?;
+    world.step_for_all("Legal", &[CY]).await?;
+    let hears = async |notes: Notes, subject: &str, says: &[&str]| -> TestResult {
+        let email = world.told_the_decision("ana").await?;
+        let subject = format!("{subject}: public note on {} - ", notes.record_name);
+        assert!(email.subject.starts_with(&subject), "{}", email.subject);
+        let page = format!("{}/public-notes", notes.record_page());
+        for said in says.iter().copied().chain([page.as_str()]) {
+            assert!(email.html.contains(said), "{said} is not in {}", email.html);
+        }
+        Ok(())
+    };
+    for (notes, place) in every_kind_at_every_place() {
+        let on = format!("on {}", notes.record_name);
+        let text = json!({ "note": "Checkout is **slow**." });
+        let note = world.write(notes, text).await?;
+        world.decided(place, notes, note, BOB, APPROVE).await?;
+        let why = reject("Say *since when*.");
+        world.decided(place, notes, note, CY, why).await?;
+        let rejected = format!("Your public note {on} was rejected by Cy. It is not published. Change it and send it again from the Dashboard.");
+        let says = [
+            rejected.as_str(),
+            "Say *since when*.",
+            "<strong>slow</strong>",
+        ];
+        hears(notes, "Rejected", &says).await?;
+
+        let (status, body) = world.act(notes, note, "resubmit").await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for user in [BOB, CY] {
+            world.decided(place, notes, note, user, APPROVE).await?;
+        }
+        let approved = format!(
+            "Your public note {on} was approved by Cy and is now published on status pages."
+        );
+        hears(notes, "Approved", &[&approved]).await?;
+
+        world
+            .edit(notes, note, json!({ "note": "Checkout is **up**." }))
+            .await?;
+        for user in [BOB, CY] {
+            world.decided(place, notes, note, user, APPROVE).await?;
+        }
+        let edited = format!(
+            "Your edit of a public note {on} was approved by Cy. Status pages now show the edited note."
+        );
+        hears(notes, "Approved", &[&edited, "<strong>up</strong>"]).await?;
+    }
+
+    let note = world.write(INCIDENTS, json!({ "note": "Bye." })).await?;
+    let left = format!(r#"UPDATE "TeamMember" SET "deletedAt" = now() WHERE "userId" = '{ANA}'"#);
+    world.execute(left).await?;
+    let why = reject("Too short.");
+    world
+        .decided(Place::Page, INCIDENTS, note, BOB, why)
+        .await?;
+    assert!(!world.everybody_emailed().await?.contains("ana@acme.test"));
+    Ok(())
+}
+
 /// What a decision is kept as is the same wherever it was made: as Node keeps it, which leaves out
 /// an approval that does not say when it was given.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
