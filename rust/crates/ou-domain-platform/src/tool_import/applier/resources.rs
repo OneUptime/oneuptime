@@ -696,16 +696,24 @@ impl ApplyRun<'_> {
             );
             return Ok(());
         }
-        let levels: Vec<&ResolvedLevel> = if self.input.is_limited_to_one_level_per_policy {
-            resolved
-                .iter()
-                .filter(|level| pages_someone(level))
-                .take(1)
-                .collect()
-        } else {
-            resolved.iter().collect()
-        };
-        for level in &levels {
+        let steps: Vec<(f64, bool)> = resolved
+            .iter()
+            .map(|level| (level.level.escalate_after_minutes, pages_someone(level)))
+            .collect();
+        let waits = StepWaits::new(&steps, source.repeat_times > 0);
+        // The preview did not know who would not be ticked.
+        let mut item = item.clone();
+        note_first_wait(
+            &mut item.notes,
+            noted_first_wait(&source.notes) + waits.before_first,
+        );
+        let mut levels: Vec<(&ResolvedLevel, Option<f64>)> =
+            resolved.iter().zip(waits.of_steps).collect();
+        if self.input.is_limited_to_one_level_per_policy {
+            levels.retain(|(_, wait)| wait.is_some());
+            levels.truncate(1);
+        }
+        for (level, _) in &levels {
             notes.extend(level.notes.iter().cloned());
         }
         let mut data = self.base();
@@ -740,20 +748,20 @@ impl ApplyRun<'_> {
             &policy_id,
         );
         let setup: Result<String, ItemError> = async {
-            let record = self.remember(item, &policy_id, false, None, None).await?;
+            let record = self.remember(&item, &policy_id, false, None, None).await?;
             let mut order = 1;
-            for level in &levels {
-                if !pages_someone(level) {
+            for (level, wait) in &levels {
+                let Some(wait) = wait else {
                     notes.push(note_with(
                         NoteCode::PolicyLevelLeftOut,
                         [("level", NoteValue::from(level.position))],
                     ));
                     continue;
-                }
+                };
                 let mut rule = self.base();
                 rule.insert("onCallDutyPolicyId".into(), json!(policy_id));
                 #[allow(clippy::cast_possible_truncation)]
-                let minutes = (level.level.escalate_after_minutes.round() as i64).max(1);
+                let minutes = (wait.round() as i64).max(1);
                 rule.insert("escalateAfterInMinutes".into(), json!(minutes));
                 rule.insert("order".into(), json!(order));
                 let mut misc = Map::new();
@@ -782,7 +790,7 @@ impl ApplyRun<'_> {
         self.complete(&record).await?;
         self.resolve(item.kind, &item.source_id, std::slice::from_ref(&policy_id));
         self.report(
-            item,
+            &item,
             ToolImportOutcome::Created,
             vec![policy_id],
             None,
