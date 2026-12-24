@@ -24,6 +24,9 @@ use crate::auto_remediation::target_access::{
 /// (`UNATTENDED_ROUND_BECOMES_PROPOSAL_SUMMARY`).
 const UNATTENDED_BECOMES_PROPOSAL: &str = "an unattended run becomes a proposal when the hourly per-cluster circuit breaker trips or another unattended round already holds the cluster";
 
+/// The gap of a resource whose agent was never connected.
+const AGENT_MISSING: &str = "agent_missing";
+
 /// What the model is told of the clusters, or of the other infrastructure.
 #[derive(Debug)]
 pub(super) struct Access {
@@ -33,11 +36,11 @@ pub(super) struct Access {
     pub(super) instructions: String,
 }
 
-/// The Kubernetes clusters the record is linked to; none when it is linked to none.
+/// The Kubernetes clusters the record is linked to that everyone who may see it may see too.
 pub(super) async fn clusters(
     reads: &Reads<'_>,
     subject: &Subject,
-) -> Result<Option<Access>, DbError> {
+) -> Result<Vec<ClusterAiAccessStatus>, DbError> {
     let mut statuses: Vec<ClusterAiAccessStatus> = Vec::new();
     for linked_to in records_of(subject) {
         let read =
@@ -57,18 +60,15 @@ pub(super) async fn clusters(
         .collect();
     let readable = read_readable_ids(reads.db, "KubernetesCluster", &ids, reads.audience).await?;
     statuses.retain(|status| readable.contains(&status.cluster_id.to_string()));
-    Ok((!statuses.is_empty()).then(|| Access {
-        section: cluster_section(&statuses),
-        instructions: cluster_instructions(&statuses),
-    }))
+    Ok(statuses)
 }
 
-/// The hosts, container hosts, hypervisors, databases and cloud accounts the record is linked to;
-/// none when it is linked to none.
+/// The hosts, container hosts, hypervisors, databases and cloud accounts the record is linked to
+/// that everyone who may see it may see too.
 pub(super) async fn resources(
     reads: &Reads<'_>,
     subject: &Subject,
-) -> Result<Option<Access>, DbError> {
+) -> Result<Vec<ResourceAiAccessStatus>, DbError> {
     let mut statuses: Vec<ResourceAiAccessStatus> = Vec::new();
     for linked_to in records_of(subject) {
         let read =
@@ -92,10 +92,23 @@ pub(super) async fn resources(
         readable.extend(read_readable_ids(reads.db, table, ids, reads.audience).await?);
     }
     statuses.retain(|status| readable.contains(&status.resource_id.to_string()));
-    Ok((!statuses.is_empty()).then(|| Access {
-        section: resource_section(&statuses),
-        instructions: resource_instructions(&statuses),
-    }))
+    Ok(statuses)
+}
+
+/// What the model is told of the clusters; nothing when there are none.
+pub(super) fn of_clusters(statuses: &[ClusterAiAccessStatus]) -> Option<Access> {
+    (!statuses.is_empty()).then(|| Access {
+        section: cluster_section(statuses),
+        instructions: cluster_instructions(statuses),
+    })
+}
+
+/// What the model is told of the other infrastructure; nothing when there is none.
+pub(super) fn of_resources(statuses: &[ResourceAiAccessStatus]) -> Option<Access> {
+    (!statuses.is_empty()).then(|| Access {
+        section: resource_section(statuses),
+        instructions: resource_instructions(statuses),
+    })
 }
 
 /// The record, and the alerts of other series that its run covers.
@@ -243,8 +256,8 @@ fn resource_section(statuses: &[ResourceAiAccessStatus]) -> String {
             );
             continue;
         }
-        // Without an agent, which is then its first gap, it says what to install.
-        let missing = status.gaps.first().filter(|_| status.agent.is_none());
+        // Where no agent is what stops it, it says what to install.
+        let missing = first_reason(status).filter(|gap| gap.code == AGENT_MISSING);
         let install = missing.map(|gap| format!(" {}", gap.next_step));
         let _ = write!(
             text,
@@ -296,10 +309,16 @@ fn resource_instructions(statuses: &[ResourceAiAccessStatus]) -> String {
     lines.join("\n")
 }
 
-/// Why a resource cannot be looked at, as a clause: its first gap, and what to install where
-/// there is no agent (`describeWhyNotReady`).
+/// What stops an investigation from looking at a resource first.
+fn first_reason(status: &ResourceAiAccessStatus) -> Option<&AiAccessGap> {
+    let mut gaps = status.gaps.iter();
+    gaps.find(|gap| gap.blocks_investigation())
+}
+
+/// Why a resource cannot be looked at, as a clause: what stops it first, and what to install where
+/// that is a missing agent (`describeWhyNotReady`).
 fn why_not(status: &ResourceAiAccessStatus) -> String {
-    let Some(gap) = status.gaps.iter().find(|gap| gap.blocks_investigation()) else {
+    let Some(gap) = first_reason(status) else {
         return "not configured".to_string();
     };
     let mut letters = gap.title.chars();
@@ -307,7 +326,7 @@ fn why_not(status: &ResourceAiAccessStatus) -> String {
         Some(first) => format!("{}{}", first.to_lowercase(), letters.as_str()),
         None => String::new(),
     };
-    if status.agent.is_some() {
+    if gap.code != AGENT_MISSING {
         return title;
     }
     format!(
@@ -316,3 +335,7 @@ fn why_not(status: &ResourceAiAccessStatus) -> String {
         status.resource_type.noun()
     )
 }
+
+#[cfg(test)]
+#[path = "access_tests.rs"]
+mod tests;

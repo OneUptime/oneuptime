@@ -7,8 +7,9 @@
 //! fix with it; nothing is posted of the answer itself.
 //!
 //! What is read is read for everyone who may see the incident or alert, as an investigation's
-//! report is: the project's other private incidents and alerts are left out. The run keeps to the
-//! project's limits per run, and only the attempt that still holds the run completes it.
+//! report is ([`FixRun::readers`]): what a label or an owner keeps from one of them is left out,
+//! what the fix acts on excepted. The run keeps to the project's limits per run, and only the
+//! attempt that still holds the run completes it.
 //!
 //! Unlike an investigation's, its answer gets no TL;DR, no impact numbers on the card and no
 //! classification of how sure it is: a fix's runner reads none of them.
@@ -41,7 +42,7 @@ use crate::llm::{LLMMessage, LLMToolCall, LLMToolDefinition};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::omit_embedded_data;
 use crate::report_text::with_ai_context;
-use crate::toolbox::{PgClickHouseToolExecutor, ToolCallerContext};
+use crate::run_readers::RunReaders;
 
 use super::suggestion::Subject;
 
@@ -54,6 +55,9 @@ pub(crate) struct FixRun {
     pub(crate) project_id: Uuid,
     /// The incident or alert the fix is for.
     pub(crate) subject: Subject,
+    /// Everyone who may see it, with what the fix acts on named ([`fix_readers`]): they read
+    /// what the run answers, so its tools read what all of them may.
+    pub(crate) readers: RunReaders,
     /// What its model calls are logged as (`AI_REMEDIATION_PLANNING_FEATURE`).
     pub(crate) feature: &'static str,
     /// Who OneUptime AI is in it, and how it works (`personaOverride`; an investigation's
@@ -116,6 +120,7 @@ async fn prepare_fix_step_request(
         run_id,
         project_id,
         subject,
+        readers,
         feature,
         persona,
         question,
@@ -176,7 +181,7 @@ async fn prepare_fix_step_request(
         .iter()
         .map(|tool| tool.definition().name)
         .collect();
-    let mut offered = offered_tools(services.clickhouse.is_some(), false);
+    let mut offered = offered_tools(services.clickhouse.is_some());
     offered.retain(|name| !run_tool_names.contains(name));
     if mcp.is_some() {
         offered.push(LIST_MCP_TOOLS.to_string());
@@ -200,24 +205,9 @@ async fn prepare_fix_step_request(
         system.push_str(instructions);
     }
     let system = with_ai_context(ai_context.as_ref(), system);
-    let subject_id = match subject {
-        Subject::Incident(id) | Subject::Alert(id) => id,
-    };
-    let executor = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        services.clickhouse.clone(),
-        ToolCallerContext {
-            project_id,
-            user_id: None,
-            ai_run_id: Some(run_id),
-            allow_mutations: false,
-            shared_report_of: Some(subject_id),
-        },
-    )
-    .with_code_repositories(code_repositories);
-    let tools = Arc::new(
-        EngineTools::new(Arc::clone(activity), Arc::new(executor), mcp).with_run_tools(run_tools),
-    );
+    let readers = readers.with_code_repositories(code_repositories);
+    let tools =
+        Arc::new(EngineTools::new(Arc::clone(activity), &readers, mcp).with_run_tools(run_tools));
 
     let mut context = ProjectLlmCallContext::new(project_id, feature);
     match subject {
@@ -341,7 +331,7 @@ where
             answer.trim(),
             result.stop_note.as_deref(),
             &citations,
-            result.tool_call_count,
+            tools.calls_to_count(result.tool_call_count),
             Some(result.model_name.as_str()),
         )
     });
