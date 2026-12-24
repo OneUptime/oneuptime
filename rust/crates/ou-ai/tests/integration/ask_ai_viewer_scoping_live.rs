@@ -8,13 +8,15 @@
 
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_ai::ask_ai::tools::offered_tool_names;
+use ou_ai::hooks::register_model_hooks;
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
 };
 use ou_ai::ObservabilityToolExecutor;
+use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{
-    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission, UserType,
 };
 use serde_json::{json, Map, Value};
@@ -65,9 +67,15 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
         return Ok(());
     };
     crate::shared_reads::install();
+    // With the server's own rules of whose runs of OneUptime AI a person reads.
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks, &ServerProductsSource::default())?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
     ));
 
     let project_id = Uuid::new_v4();
@@ -228,7 +236,23 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
         .bind(base_time + ChronoDuration::hours(2) + ChronoDuration::minutes(offset_min))
         .execute(&pool)
         .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentFeed"
+                   (version, "projectId", "incidentId", "aiRunId", "incidentFeedEventType", "displayColor", "feedInfoInMarkdown")
+               VALUES (1, $1, $2, $3, 'RootCause', '#000000', $4)"#,
+        )
+        .bind(project_id)
+        .bind(inc_id)
+        .bind(run_id)
+        .bind(format!("## Root cause\n{tldr}, as the timeline tells it."))
+        .execute(&pool)
+        .await?;
     }
+    sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+        .bind(public_inc)
+        .bind(label_a)
+        .execute(&pool)
+        .await?;
 
     // Seed 22 newer private alerts + 1 older public alert (testing Alert LIMIT-after-RBAC).
     let alert_state = Uuid::new_v4();
@@ -404,32 +428,15 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
             &args_map(json!({ "incidentId": public_inc.to_string() })),
         )
         .await?;
-    assert_eq!(
-        public_tl.text,
-        "Incident #1 timeline (0 entries)\n(no rows found)"
-    );
-
-    // get_ai_investigation refuses/hides the hidden private incident's investigation even when
-    // requested directly or without filters, and returns the public investigation instead!
-    let inv_hidden = member_exec
-        .execute_observability_tool(
-            &pid,
-            "get_ai_investigation",
-            &args_map(json!({ "incidentId": hidden_private_inc.to_string() })),
-        )
-        .await?;
-    let inv_hidden_json: Value = serde_json::from_str(&inv_hidden.text)?;
-    assert_eq!(inv_hidden_json["investigation"], Value::Null);
-
-    let inv_latest = member_exec
-        .execute_observability_tool(&pid, "get_ai_investigation", &args_map(json!({})))
-        .await?;
-    let inv_latest_json: Value = serde_json::from_str(&inv_latest.text)?;
-    assert_eq!(
-        inv_latest_json["investigation"]["id"],
-        json!(public_run.to_string()),
+    assert!(
+        public_tl
+            .text
+            .starts_with("Incident #1 timeline (1 entry)\n- at=")
+            && public_tl
+                .text
+                .contains("Public root cause, as the timeline tells it."),
         "{}",
-        inv_latest.text
+        public_tl.text
     );
 
     // Alerts: public alert past index 20 is returned; 22 hidden private alerts are excluded.
@@ -481,6 +488,88 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
         mons_json["monitors"][0]["name"],
         json!("zz-readable-monitor")
     );
+
+    // 3. The same questions of a member held back by labels and of a server admin, and what
+    //    OneUptime AI found out about an incident, which stands on the page of whoever may
+    //    open it: a member reads it whole, though the run is nobody's.
+    let as_viewer = |user_id: Uuid, props: InteractionProps| {
+        PgClickHouseToolExecutor::new(
+            pool.clone(),
+            None,
+            ToolCallerContext {
+                project_id,
+                user_id: Some(user_id),
+                ai_run_id: None,
+                allow_mutations: false,
+                shared_report_of: None,
+            },
+        )
+        .with_viewer_resource_access(Arc::clone(&service), props)
+    };
+    let labelled_exec = as_viewer(
+        label_viewer_id,
+        user_props(
+            project_id,
+            label_viewer_id,
+            vec![UserPermission::allow("ProjectMember").with_labels([label_a.to_string()])],
+        ),
+    );
+    let admin_exec = as_viewer(
+        owner_id,
+        InteractionProps::master_admin(Some(owner_id.to_string())),
+    );
+    for (who, exec, incidents, alerts, reads_the_hidden) in [
+        ("a member", &member_exec, 2, "1 found", false),
+        ("a labelled member", &labelled_exec, 1, "0 found", false),
+        ("a server admin", &admin_exec, 24, "10 of 23", true),
+    ] {
+        let read = async |tool: &'static str, asked: Value| {
+            exec.execute_observability_tool(&pid, tool, &args_map(asked))
+                .await
+                .map(|outcome| outcome.text)
+        };
+        let told = read("query_incidents", json!({ "state": "active" })).await?;
+        assert!(
+            told.starts_with(&format!("Active incidents ({incidents} total)\n")),
+            "{who}: {told}"
+        );
+        let told = read("query_alerts", json!({ "state": "active" })).await?;
+        assert!(
+            told.starts_with(&format!("Active alerts ({alerts})\n")),
+            "{who}: {told}"
+        );
+        let of_the_public = json!({ "incidentId": public_inc.to_string() });
+        let told = read("get_incident_timeline", of_the_public.clone()).await?;
+        assert!(
+            told.starts_with("Incident #1 timeline (1 entry)\n"),
+            "{who}: {told}"
+        );
+
+        let told = read("get_ai_investigation", of_the_public).await?;
+        assert!(
+            told.starts_with("AI investigation for Incident #1 (1 run)\nThe latest investigation COMPLETED and posted the root cause analysis below."),
+            "{who}: {told}"
+        );
+        assert!(
+            told.ends_with(&format!(
+                "--- Posted root cause analysis (run {public_run}) ---\n## Root cause\nPublic root cause, as the timeline tells it."
+            )),
+            "{who}: {told}"
+        );
+        let told = read(
+            "get_ai_investigation",
+            json!({ "incidentId": hidden_private_inc.to_string() }),
+        )
+        .await?;
+        if reads_the_hidden {
+            assert!(told.contains("Secret private root cause"), "{who}: {told}");
+        } else {
+            assert_eq!(
+                told, "Error: incident not found (or you do not have access to it).",
+                "{who}"
+            );
+        }
+    }
 
     Ok(())
 }

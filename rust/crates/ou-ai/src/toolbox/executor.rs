@@ -570,13 +570,13 @@ impl PgClickHouseToolExecutor {
             | "get_incident_timeline"
             | "query_alerts"
             | "search_alerts"
-            | "get_alert_timeline" => self.tool_shared_read(tool_name, args).await,
+            | "get_alert_timeline"
+            | "get_ai_investigation" => self.tool_shared_read(tool_name, args).await,
             "query_monitors" => self.tool_query_monitors(args).await,
             "query_slos" => self.tool_query_slos_full(args).await,
             "top_exceptions" => self.tool_top_exceptions_full(args).await,
             "query_telemetry_resources" => self.tool_query_telemetry_resources_full(args).await,
             "query_ai_insights" => self.tool_query_ai_insights_full(args).await,
-            "get_ai_investigation" => self.tool_get_ai_investigation(args).await,
             "query_rum_applications" => self.tool_query_rum_applications(args).await,
             "query_cloud_accounts" => self.tool_query_cloud_accounts(args).await,
             "query_cloud_resource" => self.tool_query_cloud_resource(args).await,
