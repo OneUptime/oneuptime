@@ -13,7 +13,7 @@ use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::pg_forms_security::{canonical_follow_up_type, follow_up_target_table_and_column};
 use crate::pg_store::{failed, id_of};
 use crate::public_form::{pg_create_target_internal_note, TargetInternalNoteInput};
-use crate::state::{FormFollowUpRecord, FormFollowerRecord, PlatformDomainState};
+use crate::state::{FormFollowUpDetail, PlatformDomainState};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, PlatformError, RequestHeaders,
 };
@@ -21,7 +21,6 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Utc};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_domain_core::message_limits::MessageKind;
@@ -125,23 +124,49 @@ async fn authorize_staff_follow_up(
     })
 }
 
+/// The submission that created a record, with who follows it and what was written, as it is
+/// stored now.
+async fn stored_follow_up(
+    state: &PlatformDomainState,
+    record_type: &str,
+    record_id: &str,
+) -> Result<Option<FormFollowUpDetail>, PlatformError> {
+    let Some(record) = state.store.get_follow_up(record_type, record_id).await? else {
+        return Ok(None);
+    };
+    state
+        .store
+        .find_form_follow_up_by_id(&record.form_id, &record.record_id)
+        .await
+}
+
+/// The same after a change made to it, for the page that asked for the change
+/// (`FormFollowUp.getChangedRecordView`).
+async fn changed_follow_up(
+    state: &PlatformDomainState,
+    record_type: &str,
+    record_id: &str,
+) -> Result<FormFollowUpDetail, PlatformError> {
+    stored_follow_up(state, record_type, record_id)
+        .await?
+        .ok_or_else(follow_up_record_not_found)
+}
+
 /// The follow-up of the incident, alert or scheduled maintenance a form's submission created,
-/// for somebody who may use it so (`FormFollowUp.getForRecord`, `getRecordForChange`).
-pub(super) async fn staff_follow_up_record(
+/// for somebody who may change it (`FormFollowUp.getRecordForChange`).
+async fn staff_follow_up_for_change(
     state: &PlatformDomainState,
     headers: &RequestHeaders,
     record_type: &str,
     record_id: &str,
-    usage: FollowUpUse,
-) -> Result<(FormFollowUpRecord, bool), PlatformError> {
-    let auth = authorize_staff_follow_up(state, headers, record_type, record_id, usage).await?;
-    let rec = state
-        .store
-        .get_follow_up(record_type, record_id)
+) -> Result<FormFollowUpDetail, PlatformError> {
+    let auth =
+        authorize_staff_follow_up(state, headers, record_type, record_id, FollowUpUse::Change)
+            .await?;
+    stored_follow_up(state, record_type, record_id)
         .await?
-        .filter(|record| record.project_id == auth.project_id)
-        .ok_or_else(follow_up_record_not_found)?;
-    Ok((rec, auth.can_edit))
+        .filter(|detail| detail.record.project_id == auth.project_id)
+        .ok_or_else(follow_up_record_not_found)
 }
 
 fn no_cache_json_response(value: Value) -> Response {
@@ -193,119 +218,40 @@ async fn lookup_staff_user_name(
         .to_string()
 }
 
-struct StaffSubmissionMeta {
-    submission_id: String,
-    submitted_at: DateTime<Utc>,
-    submitter_name: Option<String>,
-    submitter_email: Option<String>,
-    title: Option<String>,
-    status_page_id: Option<String>,
-    followers: Vec<FormFollowerRecord>,
-}
-
-async fn load_staff_submission_meta(
+/// The name whoever sent the request gave, if any.
+async fn submitter_name(
     state: &PlatformDomainState,
-    rec: &FormFollowUpRecord,
-) -> Result<StaffSubmissionMeta, PlatformError> {
-    if let Some(detail) = state
-        .store
-        .list_form_follow_ups(&rec.form_id)
-        .await?
-        .into_iter()
-        .find(|d| {
-            d.record.record_id.eq_ignore_ascii_case(&rec.record_id)
-                && canonical_follow_up_type(&d.record.record_type)
-                    == canonical_follow_up_type(&rec.record_type)
-        })
-    {
-        let mut submitter_name = None;
-        let mut title = detail.title.clone();
-        let mut status_page_id = detail.status_page_id.clone();
-        if let (Some(pool), Some(sub_uuid)) = (state.store.pg_pool(), id_of(&detail.submission_id))
-        {
-            if let Ok(Some(row)) = sqlx::query(
-                r#"SELECT "submitterName", "title", "statusPageId" FROM "FormSubmission" WHERE "_id" = $1"#,
-            )
-            .bind(sub_uuid)
+    submission_id: &str,
+) -> Result<Option<String>, PlatformError> {
+    let (Some(pool), Some(id)) = (state.store.pg_pool(), id_of(submission_id)) else {
+        return Ok(None);
+    };
+    let name: Option<Option<String>> =
+        sqlx::query_scalar(r#"SELECT "submitterName" FROM "FormSubmission" WHERE "_id" = $1"#)
+            .bind(id)
             .fetch_optional(pool)
             .await
-            {
-                submitter_name = row
-                    .try_get::<Option<String>, _>("submitterName")
-                    .ok()
-                    .flatten()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-                if title.is_none() {
-                    title = row
-                        .try_get::<Option<String>, _>("title")
-                        .ok()
-                        .flatten()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
-                }
-                if status_page_id.is_none() {
-                    status_page_id = row
-                        .try_get::<Option<Uuid>, _>("statusPageId")
-                        .ok()
-                        .flatten()
-                        .map(|u| u.to_string());
-                }
-            }
-        }
-        let submitter_email = (!rec.submitter_email.trim().is_empty())
-            .then(|| rec.submitter_email.trim().to_string());
-        return Ok(StaffSubmissionMeta {
-            submission_id: detail.submission_id,
-            submitted_at: detail.created_at,
-            submitter_name,
-            submitter_email,
-            title,
-            status_page_id,
-            followers: detail.followers,
-        });
-    }
-
-    let now = state.config.now();
-    let followers = rec
-        .followers
-        .iter()
-        .map(|(fid, email)| FormFollowerRecord {
-            id: fid.clone(),
-            email: email.clone(),
-            name: None,
-            is_submitter: email.eq_ignore_ascii_case(&rec.submitter_email),
-            access_token: None,
-            created_at: now,
-        })
-        .collect();
-    let submitter_email =
-        (!rec.submitter_email.trim().is_empty()).then(|| rec.submitter_email.trim().to_string());
-    Ok(StaffSubmissionMeta {
-        submission_id: rec.record_id.clone(),
-        submitted_at: now,
-        submitter_name: None,
-        submitter_email,
-        title: None,
-        status_page_id: None,
-        followers,
-    })
+            .map_err(failed)?;
+    Ok(name
+        .flatten()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty()))
 }
 
 async fn build_staff_follow_up_record_view(
     state: &PlatformDomainState,
-    rec: &FormFollowUpRecord,
+    detail: &FormFollowUpDetail,
     can_edit: bool,
 ) -> Result<Value, PlatformError> {
+    let rec = &detail.record;
     let form = state.store.get_form(&rec.form_id).await?;
     let form_name = form
         .as_ref()
         .map(|f| f.title.trim().to_string())
         .unwrap_or_default();
     let is_follow_up_on = form.as_ref().is_none_or(|f| f.enable_follow_ups);
-    let meta = load_staff_submission_meta(state, rec).await?;
 
-    let people: Vec<Value> = meta
+    let people: Vec<Value> = detail
         .followers
         .iter()
         .map(|person| {
@@ -392,19 +338,20 @@ async fn build_staff_follow_up_record_view(
         .collect();
 
     let mut view = Map::new();
-    view.insert("submissionId".to_string(), json!(meta.submission_id));
+    view.insert("submissionId".to_string(), json!(detail.submission_id));
     view.insert("formId".to_string(), json!(rec.form_id));
     view.insert("formName".to_string(), json!(form_name));
     view.insert("isFollowUpOn".to_string(), json!(is_follow_up_on));
     view.insert(
         "submittedAt".to_string(),
-        json!(meta.submitted_at.to_rfc3339()),
+        json!(detail.created_at.to_rfc3339()),
     );
-    if let Some(name) = meta.submitter_name {
+    if let Some(name) = submitter_name(state, &detail.submission_id).await? {
         view.insert("submitterName".to_string(), json!(name));
     }
-    if let Some(email) = meta.submitter_email {
-        view.insert("submitterEmail".to_string(), json!(email));
+    let submitter_email = rec.submitter_email.trim();
+    if !submitter_email.is_empty() {
+        view.insert("submitterEmail".to_string(), json!(submitter_email));
     }
     view.insert("people".to_string(), Value::Array(people));
     view.insert("messages".to_string(), Value::Array(messages));
@@ -426,18 +373,16 @@ pub(super) async fn staff_follow_up_get(
         FollowUpUse::Read,
     )
     .await?;
-    let maybe_rec = state
-        .store
-        .get_follow_up(&record_type, &record_id)
+    let stored = stored_follow_up(&state, &record_type, &record_id)
         .await?
-        .filter(|record| record.project_id == auth.project_id);
-    let Some(rec) = maybe_rec else {
+        .filter(|detail| detail.record.project_id == auth.project_id);
+    let Some(detail) = stored else {
         if state.store.pg_pool().is_some() {
             return Ok(no_cache_json_response(json!({})));
         }
         return Err(follow_up_record_not_found());
     };
-    let view = build_staff_follow_up_record_view(&state, &rec, auth.can_edit).await?;
+    let view = build_staff_follow_up_record_view(&state, &detail, auth.can_edit).await?;
     Ok(no_cache_json_response(view))
 }
 
@@ -478,14 +423,8 @@ pub(super) async fn staff_follow_up_reply(
             "Message must be at most {FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH} characters."
         )));
     }
-    let (mut rec, _) = staff_follow_up_record(
-        &state,
-        &headers,
-        &record_type,
-        &record_id,
-        FollowUpUse::Change,
-    )
-    .await?;
+    let detail = staff_follow_up_for_change(&state, &headers, &record_type, &record_id).await?;
+    let rec = &detail.record;
     let form = state.store.get_form(&rec.form_id).await?;
     if form.as_ref().is_some_and(|f| !f.enable_follow_ups) {
         return Err(PlatformError::BadData(
@@ -529,7 +468,7 @@ pub(super) async fn staff_follow_up_reply(
     )
     .await;
 
-    rec.replies.push(json!({
+    let reply = json!({
         "id": Uuid::new_v4().to_string(),
         "author": "Team",
         "authorName": author_name,
@@ -537,22 +476,25 @@ pub(super) async fn staff_follow_up_reply(
         "message": message,
         "files": [],
         "createdAt": state.config.now().to_rfc3339(),
-    }));
-    state.store.upsert_follow_up(rec.clone()).await?;
+    });
+    state.store.add_follow_up_message(&detail, &reply).await?;
 
-    let meta = load_staff_submission_meta(&state, &rec).await?;
+    // Writing the note may have taken a while: who follows the request now is told, and the page
+    // shows what others wrote meanwhile.
+    let detail = changed_follow_up(&state, &record_type, &record_id).await?;
     if let Some(ref form) = form {
-        let request_title = get_request_title(form, meta.title.as_deref(), &rec.answers);
+        let request_title =
+            get_request_title(form, detail.title.as_deref(), &detail.record.answers);
         let message_html = ou_markdown::render_email_markdown(message);
-        for person in &meta.followers {
+        for person in &detail.followers {
             let tok = person.access_token.as_deref().unwrap_or("");
             let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
                 &state,
                 form,
-                &meta.submission_id,
+                &detail.submission_id,
                 &person.id,
                 tok,
-                meta.status_page_id.as_deref(),
+                detail.status_page_id.as_deref(),
             )
             .await;
             if tok.is_empty() && !is_sign_in_required {
@@ -581,7 +523,7 @@ pub(super) async fn staff_follow_up_reply(
         }
     }
 
-    let view = build_staff_follow_up_record_view(&state, &rec, true).await?;
+    let view = build_staff_follow_up_record_view(&state, &detail, true).await?;
     Ok(no_cache_json_response(view))
 }
 
@@ -612,30 +554,23 @@ pub(super) async fn staff_follow_up_add_person(
             "A name cannot be more than {FORM_FOLLOW_UP_NAME_MAX_LENGTH} characters."
         )));
     }
-    let (mut rec, _) = staff_follow_up_record(
-        &state,
-        &headers,
-        &record_type,
-        &record_id,
-        FollowUpUse::Change,
-    )
-    .await?;
-    let form = state.store.get_form(&rec.form_id).await?;
+    let detail = staff_follow_up_for_change(&state, &headers, &record_type, &record_id).await?;
+    let form = state.store.get_form(&detail.record.form_id).await?;
     if form.as_ref().is_some_and(|f| !f.enable_follow_ups) {
         return Err(PlatformError::BadData(
             FORM_FOLLOW_UP_OFF_MESSAGE.to_string(),
         ));
     }
-    if rec
+    if detail
         .followers
-        .values()
-        .any(|existing| existing.eq_ignore_ascii_case(&email))
+        .iter()
+        .any(|person| person.email.eq_ignore_ascii_case(&email))
     {
         return Err(PlatformError::BadData(
             "That person is already following this request.".to_string(),
         ));
     }
-    if rec.followers.len() >= FORM_FOLLOW_UP_MAX_PEOPLE {
+    if detail.followers.len() >= FORM_FOLLOW_UP_MAX_PEOPLE {
         return Err(PlatformError::BadData(format!(
             "A request can have at most {FORM_FOLLOW_UP_MAX_PEOPLE} people following it."
         )));
@@ -652,55 +587,28 @@ pub(super) async fn staff_follow_up_add_person(
         .await
         .map_err(platform_error_from_message_limit)?;
 
-    let follower_id = Uuid::new_v4().to_string();
-    let access_token = ou_crypto::generate_password_salt();
-    rec.followers.insert(follower_id.clone(), email.clone());
-    rec.stopped_emails.remove(&email);
-
-    let persist: Result<(), PlatformError> = async {
-        state.store.upsert_follow_up(rec.clone()).await?;
-        state
-            .store
-            .set_follow_up_follower_token(&follower_id, &access_token)
-            .await?;
-        if let (Some(pool), Some(fid), Some(person_name)) =
-            (state.store.pg_pool(), id_of(&follower_id), name.as_deref())
-        {
-            sqlx::query(
-                r#"UPDATE "FormSubmissionFollower"
-                   SET "name" = $1, "updatedAt" = NOW()
-                   WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(person_name)
-            .bind(fid)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-        }
-        Ok(())
-    }
-    .await;
-    if let Err(err) = persist {
+    let added = new_follower(&state, email, name);
+    if let Err(err) = state.store.add_follow_up_follower(&detail, &added).await {
         state.message_limits.give_back(permit).await;
         return Err(err);
     }
 
     if let Some(ref form) = form {
-        let meta = load_staff_submission_meta(&state, &rec).await?;
         let added_by = lookup_staff_user_name(
             &state,
             principal.user_id.as_deref(),
             principal.user_name.as_deref(),
         )
         .await;
-        let request_title = get_request_title(form, meta.title.as_deref(), &rec.answers);
+        let request_title =
+            get_request_title(form, detail.title.as_deref(), &detail.record.answers);
         let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
             &state,
             form,
-            &meta.submission_id,
-            &follower_id,
-            &access_token,
-            meta.status_page_id.as_deref(),
+            &detail.submission_id,
+            &added.id,
+            added.access_token.as_deref().unwrap_or_default(),
+            detail.status_page_id.as_deref(),
         )
         .await;
         let mut vars = Map::new();
@@ -715,7 +623,7 @@ pub(super) async fn staff_follow_up_add_person(
         send_form_follow_up_email(
             &state,
             &form.project_id,
-            &email,
+            &added.email,
             format!("You were added to a request: {request_title}"),
             "FormFollowUpPersonAdded.hbs",
             vars,
@@ -723,7 +631,8 @@ pub(super) async fn staff_follow_up_add_person(
         .await;
     }
 
-    let view = build_staff_follow_up_record_view(&state, &rec, true).await?;
+    let detail = changed_follow_up(&state, &record_type, &record_id).await?;
+    let view = build_staff_follow_up_record_view(&state, &detail, true).await?;
     Ok(no_cache_json_response(view))
 }
 
@@ -737,26 +646,25 @@ pub(super) async fn staff_follow_up_remove_person(
         .assert_products_on(&form_follow_up_record_products(&record_type))
         .await?;
     assert_can_write(&principal)?;
-    let (mut rec, _) = staff_follow_up_record(
-        &state,
-        &headers,
-        &record_type,
-        &record_id,
-        FollowUpUse::Change,
-    )
-    .await?;
-    let form = state.store.get_form(&rec.form_id).await?;
+    let detail = staff_follow_up_for_change(&state, &headers, &record_type, &record_id).await?;
+    let form = state.store.get_form(&detail.record.form_id).await?;
     if form.as_ref().is_some_and(|f| !f.enable_follow_ups) {
         return Err(PlatformError::BadData(
             FORM_FOLLOW_UP_OFF_MESSAGE.to_string(),
         ));
     }
-    if rec.followers.remove(&follower_id).is_none() {
-        return Err(PlatformError::NotFound(
-            "That person is not following this request.".to_string(),
-        ));
-    }
-    state.store.upsert_follow_up(rec.clone()).await?;
-    let view = build_staff_follow_up_record_view(&state, &rec, true).await?;
+    let follower = detail
+        .followers
+        .iter()
+        .find(|person| person.id.eq_ignore_ascii_case(&follower_id))
+        .ok_or_else(|| {
+            PlatformError::NotFound("That person is not following this request.".to_string())
+        })?;
+    state
+        .store
+        .remove_follow_up_follower(&detail, follower)
+        .await?;
+    let detail = changed_follow_up(&state, &record_type, &record_id).await?;
+    let view = build_staff_follow_up_record_view(&state, &detail, true).await?;
     Ok(no_cache_json_response(view))
 }
