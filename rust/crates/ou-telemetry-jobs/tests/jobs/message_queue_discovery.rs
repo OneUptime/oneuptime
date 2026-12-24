@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 const RETENTION_DATE: &str = "2099-01-01 00:00:00";
 
-const SETTINGS: MessageQueueDiscoverySettings = MessageQueueDiscoverySettings {
+pub const SETTINGS: MessageQueueDiscoverySettings = MessageQueueDiscoverySettings {
     min_spans: 3,
     auto_create_budget: 500,
 };
@@ -35,7 +35,7 @@ fn ch_time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
 }
 
-async fn insert(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> Result<(), AnyError> {
+pub async fn insert(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> Result<(), AnyError> {
     let mut body = String::new();
     for row in rows {
         body.push_str(&row.to_string());
@@ -54,7 +54,7 @@ fn attribute_map(attributes: &[(&str, &str)]) -> Map<String, Value> {
 }
 
 /// `count` spans of `kind` with `attributes` (the resource's under `resource.`).
-fn spans(
+pub fn spans(
     project: Uuid,
     at: DateTime<Utc>,
     count: usize,
@@ -107,7 +107,7 @@ fn datapoints(
 }
 
 /// A Kafka span's attributes, for a topic on `kafka-1:9092`.
-fn kafka(topic: &str) -> Vec<(&str, &str)> {
+pub fn kafka(topic: &str) -> Vec<(&str, &str)> {
     vec![
         ("messaging.system", "kafka"),
         ("messaging.destination.name", topic),
@@ -165,7 +165,7 @@ async fn seed_queue(
     Ok(id)
 }
 
-async fn run(
+pub async fn run(
     deps: &ExecutorDeps,
     ch: &ClickHouseClient,
     project: Uuid,

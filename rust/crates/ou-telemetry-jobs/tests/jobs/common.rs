@@ -51,18 +51,23 @@ pub fn deps(pool: &PgPool) -> ExecutorDeps {
     )
 }
 
-/// The id of the row a person adds to `table_name`, over the hooks of a server.
-pub async fn add_by_hand(pool: &PgPool, table_name: &str, row: Value) -> Result<Uuid, AnyError> {
+/// The rows of `pool` as a server writes them, with every hook.
+pub fn service_with_hooks(pool: &PgPool) -> Result<PgService, AnyError> {
     let mut hooks = PgHookRegistry::new();
     let hook_deps = ModelHookDeps::new().with_postgres(pool.clone());
     register_model_hooks(&mut hooks, &hook_deps)?;
-    let service = PgService::new(
+    Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             hooks,
             ..PgServiceConfig::default()
         },
-    );
+    ))
+}
+
+/// The id of the row a person adds to `table_name`, over the hooks of a server.
+pub async fn add_by_hand(pool: &PgPool, table_name: &str, row: Value) -> Result<Uuid, AnyError> {
+    let service = service_with_hooks(pool)?;
     let table = find_table(table_name).ok_or("there is no such table")?;
     let row = row.as_object().cloned().ok_or("a row is an object")?;
     let person = InteractionProps::master_admin(None::<String>);
