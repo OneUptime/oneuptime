@@ -346,11 +346,8 @@ impl RemediationCommandToolkit {
         obj: &Map<String, Value>,
     ) -> Result<CommandPlan, String> {
         let mut cmd = self.parse_and_validate_command(obj, 1, false, None).await?;
-        if cmd.resource_command_tier == Some(CommandTier::Read) {
-            return Err(format!(
-                "\"{}\" is read-only — it is not a fix.",
-                cmd.command
-            ));
+        if let Some(refusal) = refuse_read(&cmd) {
+            return Err(refusal);
         }
         // Whoever reads why it is refused is a person: nobody is there to read it another way.
         self.enrich_proposed_command(&mut cmd)
@@ -555,6 +552,11 @@ impl RemediationCommandToolkit {
                     return tool_error(format!("Command #{seq} rejected: {reason}"));
                 }
             };
+            if let Some(refusal) = refuse_read(&cmd) {
+                return tool_error(format!(
+                    "Command #{seq} rejected: {refusal} Run it with run_infrastructure_command and propose only the change."
+                ));
+            }
             if let Err(reason) = self.enrich_proposed_command(&mut cmd).await {
                 return tool_error(format!("Command #{seq} rejected: {reason}"));
             }
@@ -868,6 +870,12 @@ async fn keep_run_alive(pool: &PgPool, run_id: Uuid, touch_every: Duration) -> I
         .execute(pool)
         .await;
     }
+}
+
+/// Why a command is no part of a fix that a person is asked to approve: it only reads.
+fn refuse_read(cmd: &PlanCommand) -> Option<String> {
+    (cmd.resource_command_tier == Some(CommandTier::Read))
+        .then(|| format!("\"{}\" is read-only — it is not a fix.", cmd.command))
 }
 
 /// Derives the exact deterministic Cloud undo command from a completed cloud change's output.
