@@ -337,7 +337,7 @@ Ausgaben sind nur so gut zugeordnet wie die Tags, die sie tragen. Legen Sie unte
 :::steps
 ### Ein Tag vorschreiben
 
-Wählen Sie **Tag vorschreiben** und geben Sie den **Tag-Schlüssel** ein. Unter **Erlaubte Werte** listen Sie die Werte auf, die es annehmen darf, durch Kommas getrennt, oder lassen Sie das Feld leer, um jeden Wert zuzulassen. Wählen Sie ein **Konto**, um das Tag nur in einem Konto vorzuschreiben. Eine **Beschreibung** unter **Weitere Felder** sagt in den E-Mails dazu, wofür das Tag gedacht ist.
+Wählen Sie **Tag vorschreiben** und geben Sie den **Tag-Schlüssel** ein. Unter **Erlaubte Werte** listen Sie bis zu 100 Werte auf, die es annehmen darf, durch Kommas getrennt, oder lassen Sie das Feld leer, um jeden Wert zuzulassen. Wählen Sie ein **Konto**, um das Tag nur in einem Konto vorzuschreiben. Eine **Beschreibung** unter **Weitere Felder** sagt in den E-Mails dazu, wofür das Tag gedacht ist.
 
 ### Die Abdeckung lesen
 

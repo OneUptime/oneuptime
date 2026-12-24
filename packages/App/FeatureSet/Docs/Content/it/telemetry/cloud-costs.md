@@ -337,7 +337,7 @@ La spesa è ripartita bene solo quanto i tag che porta. In **Cloud → Spesa →
 :::steps
 ### Richiedere un tag
 
-Seleziona **Richiedi un tag** e inserisci la sua **Chiave del tag**. In **Valori consentiti**, elenca i valori che può assumere, separati da virgole, oppure lascia vuoto per accettare qualsiasi valore. Scegli un **Account** per richiedere il tag solo in quell'account. Una **Descrizione**, in **Altri campi**, dice nelle email a cosa serve il tag.
+Seleziona **Richiedi un tag** e inserisci la sua **Chiave del tag**. In **Valori consentiti**, elenca fino a 100 valori che può assumere, separati da virgole, oppure lascia vuoto per accettare qualsiasi valore. Scegli un **Account** per richiedere il tag solo in quell'account. Una **Descrizione**, in **Altri campi**, dice nelle email a cosa serve il tag.
 
 ### Leggere la copertura
 

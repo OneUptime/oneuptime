@@ -337,7 +337,7 @@ Utgifter är bara så väl fördelade som taggarna de har. Under **Moln → Utgi
 :::steps
 ### Kräv en tagg
 
-Välj **Kräv en tagg** och ange dess **Taggnyckel**. Under **Tillåtna värden** listar du värdena den får ha, separerade med kommatecken, eller lämnar fältet tomt för att tillåta alla värden. Välj ett **Konto** för att kräva taggen bara i det kontot. En **Beskrivning** under **Fler fält** säger i e-postmeddelandena vad taggen är till för.
+Välj **Kräv en tagg** och ange dess **Taggnyckel**. Under **Tillåtna värden** listar du upp till 100 värden den får ha, separerade med kommatecken, eller lämnar fältet tomt för att tillåta alla värden. Välj ett **Konto** för att kräva taggen bara i det kontot. En **Beskrivning** under **Fler fält** säger i e-postmeddelandena vad taggen är till för.
 
 ### Läs täckningen
 

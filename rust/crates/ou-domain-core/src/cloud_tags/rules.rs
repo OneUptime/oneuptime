@@ -862,6 +862,35 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_stands_for_characters_and_anything_else_for_itself() {
+        for (value, pattern, matches) in [
+            ("prod-eu", "prod-*", true),
+            ("prod-", "prod-*", true),
+            ("staging", "prod-*", false),
+            ("a-prod-eu", "prod-*", false),
+            ("team-1", "team-?", true),
+            ("team-12", "team-?", false),
+            ("team-", "team-?", false),
+            ("x", "", false),
+            ("ac", "a*c", true),
+            ("abcbc", "a*c", true),
+            ("abcb", "a*c", false),
+            ("eu-west-1", "*-west-?", true),
+            ("eu-west-12", "*-west-?", false),
+            ("100x", "100%", false),
+            ("axb", "a_b", false),
+            ("devxenv", "dev.env", false),
+            ("Équipe-A", "équipe-*", true),
+        ] {
+            assert_eq!(
+                matches_pattern(value, pattern),
+                matches,
+                "{value} against {pattern}"
+            );
+        }
+    }
+
+    #[test]
     fn an_accounts_own_tag_replaces_the_projects_of_its_key() {
         let rules = vec![
             rule("team", &["a"], None),
@@ -877,6 +906,57 @@ mod tests {
             keys(rules_for_account(&rules, Some("acc-1"))),
             ["cost-center", "env", "Team"]
         );
+        // Of two of the project's with one key, the first is the one.
+        let twice = [rule("team", &["a"], None), rule("TEAM", &["b"], None)];
+        assert_eq!(keys(rules_for_account(&twice, None)), ["team"]);
+    }
+
+    #[test]
+    fn a_key_is_for_a_team_or_an_environment_by_its_words() {
+        for (key, kind) in [
+            ("team", KeyKind::Team),
+            ("Owner", KeyKind::Team),
+            ("owning-squad", KeyKind::Team),
+            ("department", KeyKind::Team),
+            ("env", KeyKind::Environment),
+            ("deployment.environment", KeyKind::Environment),
+            ("Stage", KeyKind::Environment),
+            ("team-env", KeyKind::Environment),
+            ("cost-center", KeyKind::Other),
+            ("teams", KeyKind::Other),
+        ] {
+            assert_eq!(key_kind(key), kind, "{key}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_suggested_that_more_than_one_answer_would_fit() {
+        let team = rule("team", &["payments", "search"], None);
+        let beside = |values: &[&str]| {
+            [NeighbourGroup {
+                relation: NeighbourRelation::Stack,
+                name: "checkout".to_string(),
+                tags: values
+                    .iter()
+                    .map(|value| tags(&[("team", value)]))
+                    .collect(),
+            }]
+        };
+        for values in [
+            &["payments"][..],
+            &["payments", "payments", "search", "search"],
+            &["unknown", "unknown", "unknown"],
+        ] {
+            let suggested = suggest_value(&team, None, &[], None, &beside(values));
+            assert_eq!(suggested, None, "{values:?}");
+        }
+        let agreed = suggest_value(&team, None, &[], None, &beside(&["payments", "Payments"]));
+        assert_eq!(agreed.and_then(|suggestion| suggestion.count), Some(2));
+        let owners = ["Payments".to_string(), "Search".to_string()];
+        assert_eq!(suggest_value(&team, None, &owners, None, &[]), None);
+        // A pattern beside the one value takes others, too.
+        let open = rule("cost-center", &["4711", "47*"], None);
+        assert_eq!(suggest_value(&open, None, &[], None, &[]), None);
     }
 
     #[test]

@@ -151,7 +151,7 @@ export default class CloudRequiredTag extends BaseModel {
     type: TableColumnType.JSON,
     title: "Allowed Values",
     description:
-      "The values the tag may take, whatever their case. An entry with * or ? in it is a pattern: prod-* takes prod-eu and prod-us. Empty: any value but an empty one.",
+      "The values the tag may take, whatever their case. An entry with * or ? in it is a pattern: prod-* takes prod-eu and prod-us. Empty: any value but an empty one. At most 100, each of at most 256 characters.",
     example: '["payments", "search", "platform-*"]',
   })
   public allowedValues?: Array<string> = undefined;
