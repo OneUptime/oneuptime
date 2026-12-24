@@ -167,6 +167,7 @@ pub fn router(
     )
     .with_scheduling_limiter(ProbeSchedulingLimiter::of_shares(&shares))
     .with_pending_count_cache(datastores.cache_backend())
+    .with_device_poll_counts(datastores.server_cache())
     .with_wrong_component_keys(Arc::new(WrongComponentKeyLimit::new(
         Arc::new(CacheRateLimitStore::new(datastores.app_cache())),
         signing_key,
