@@ -83,6 +83,7 @@ pub mod private_user_invitations;
 pub mod probe_disagreement;
 pub mod probe_flags;
 pub mod probe_pending_work;
+pub mod probe_status_monitors;
 pub mod project_default_row;
 mod project_plan;
 mod project_records;
