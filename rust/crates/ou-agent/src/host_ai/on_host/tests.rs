@@ -5,6 +5,8 @@ use serde_json::json;
 use std::fs;
 use std::os::unix::fs::symlink;
 
+mod failed_commands;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const HOSTS_FILES: &str = "mnt:[4026531841]";

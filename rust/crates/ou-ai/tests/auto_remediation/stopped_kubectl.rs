@@ -143,21 +143,23 @@ async fn registered(world: &World, cluster: Uuid) -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_change_that_the_agent_had_to_end_is_told_as_one_that_started() -> TestResult {
+    let goes_on = "The change may already have reached the cluster, which goes on with it when kubectl is gone: read with kubectl get what the command changes before running it again.";
     for (change, limit_ms, told) in [
         (
             "echo deployment.apps/checkout restarted",
             3_000,
-            "Error: Killed (timeout 3000ms)\nOutput:\n[stdout]\ndeployment.apps/checkout restarted",
+            format!("Error: Killed (timeout 3000ms). {goes_on}\nOutput:\n[stdout]\ndeployment.apps/checkout restarted"),
         ),
         (
             ":",
             1_000,
-            "Error: Killed (timeout 1000ms): kubectl produced no output at all, so the in-cluster Kubernetes API server is probably unreachable from this agent. Check network policies that apply to the agent's pod.\nOutput:\n(no output)",
+            format!("Error: Killed (timeout 1000ms). {goes_on}\nOutput:\n(no output)"),
         ),
         (
             "kill -9 $$",
             60_000,
-            "Error: Killed (by a signal): kubectl did not come to its end.\nOutput:\n(no output)",
+            "Error: Killed (by a signal): kubectl did not come to its end.\nOutput:\n(no output)"
+                .to_string(),
         ),
     ] {
         let world = ou_testkit::or_skip!(World::new().await?);
