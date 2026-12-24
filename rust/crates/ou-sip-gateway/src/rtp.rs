@@ -8,7 +8,7 @@
 //! It also relays audio between two calls, the B2BUA bridge of an inbound call.
 
 use std::borrow::Cow;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -21,7 +21,8 @@ use tokio_util::sync::CancellationToken;
 use crate::g711::{decode_alaw, decode_mulaw, encode_alaw, encode_mulaw};
 use crate::goertzel::GoertzelDtmfStream;
 use crate::js;
-use crate::sdp::NegotiatedCodec;
+use crate::other_end::OtherEnd;
+use crate::sdp::{NegotiatedCodec, ParsedSdpAnswer};
 use crate::srtp::SrtpContext;
 use crate::GatewayError;
 
@@ -164,14 +165,35 @@ pub struct IncomingRtpFrame {
 type RawListener = Arc<dyn Fn(&IncomingRtpFrame) + Send + Sync>;
 type DtmfListener = Arc<dyn Fn(char) + Send + Sync>;
 
+/// How the sound of one way is encrypted from now on.
+pub(crate) enum Cipher {
+    AsBefore,
+    Plain,
+    With(SrtpContext),
+}
+
+impl Cipher {
+    fn replace(self, context: &mut Option<SrtpContext>) {
+        match self {
+            Self::AsBefore => {}
+            Self::Plain => *context = None,
+            Self::With(new) => *context = Some(new),
+        }
+    }
+}
+
 struct RtpState {
+    /// The call it is of, for the log.
+    call_id: String,
     socket: Option<Arc<UdpSocket>>,
     local_port: u16,
     sequence_number: u16,
     timestamp: u32,
     remote_ip: String,
     remote_port: u64,
-    remote_addr: Option<SocketAddr>,
+    other_end: OtherEnd,
+    /// Whether the log says that sound of somebody else was dropped.
+    is_other_sound_logged: bool,
     codec: NegotiatedCodec,
     codec_pt: u8,
     telephone_event_pt: Option<u64>,
@@ -186,9 +208,28 @@ struct RtpState {
     is_closed: bool,
 }
 
+impl RtpState {
+    /// Says once per call that what came from `from` was dropped.
+    fn log_other_sound(&mut self, from: SocketAddr) {
+        let Some(named) = self.other_end.named() else {
+            return;
+        };
+        if self.is_other_sound_logged || self.other_end.knows(from) {
+            return;
+        }
+        self.is_other_sound_logged = true;
+        tracing::warn!(
+            "Call {}: sound from {from} is dropped. The telephone system said that it comes from {named}",
+            self.call_id
+        );
+    }
+}
+
 struct RtpInner {
     ssrc: u32,
     state: Mutex<RtpState>,
+    /// Whether the other end takes no sound for now.
+    is_on_hold: watch::Sender<bool>,
     /// Counts up each time playback is stopped, so a frame wait wakes.
     stop_signal: watch::Sender<u64>,
     /// Cancelled with the first sound of the other end.
@@ -243,7 +284,11 @@ impl RtpInner {
     ) {
         let (socket, addr, packet) = {
             let mut st = self.state();
-            if st.socket.is_none() || st.is_closed || st.remote_ip.is_empty() || st.remote_port == 0
+            if st.socket.is_none()
+                || st.is_closed
+                || st.remote_ip.is_empty()
+                || st.remote_port == 0
+                || *self.is_on_hold.borrow()
             {
                 return;
             }
@@ -267,7 +312,7 @@ impl RtpInner {
             st.timestamp = st
                 .timestamp
                 .wrapping_add(timestamp_delta.unwrap_or(RTP_SAMPLES_PER_FRAME as u32));
-            (st.socket.clone(), st.remote_addr, packet)
+            (st.socket.clone(), st.other_end.hears_at(), packet)
         };
         if let (Some(socket), Some(addr)) = (socket, addr) {
             // Fire and forget, as Node's dgram send was: a full buffer drops the frame.
@@ -275,17 +320,21 @@ impl RtpInner {
         }
     }
 
-    fn handle_incoming(&self, raw_packet: &[u8]) {
+    fn handle_incoming(&self, raw_packet: &[u8], from: SocketAddr) {
         let (frame, raw_listeners, digits, dtmf_listeners) = {
             let mut st = self.state();
             if st.is_closed {
                 return;
             }
+            let is_encrypted = st.srtp_receive.is_some();
             let packet: Cow<'_, [u8]> = match st.srtp_receive.as_mut() {
                 // Unauthenticated, tampered or replayed SRTP is dropped.
                 Some(rx) => match rx.unprotect(raw_packet) {
                     Some(plain) => Cow::Owned(plain),
-                    None => return,
+                    None => {
+                        st.log_other_sound(from);
+                        return;
+                    }
                 },
                 None => Cow::Borrowed(raw_packet),
             };
@@ -303,6 +352,10 @@ impl RtpInner {
                 offset += 4 + words * 4;
             }
             if offset >= packet.len() {
+                return;
+            }
+            if !st.other_end.is_from(from, is_encrypted, Instant::now()) {
+                st.log_other_sound(from);
                 return;
             }
             let frame = IncomingRtpFrame {
@@ -414,13 +467,15 @@ impl RtpSession {
             inner: Arc::new(RtpInner {
                 ssrc: rand::random::<u32>(),
                 state: Mutex::new(RtpState {
+                    call_id: String::new(),
                     socket: None,
                     local_port: 0,
                     sequence_number: rand::random::<u16>(),
                     timestamp: rand::random::<u32>(),
                     remote_ip: String::new(),
                     remote_port: 0,
-                    remote_addr: None,
+                    other_end: OtherEnd::default(),
+                    is_other_sound_logged: false,
                     codec: NegotiatedCodec::Pcmu,
                     codec_pt: 0,
                     telephone_event_pt: Some(101),
@@ -434,6 +489,7 @@ impl RtpSession {
                     srtp_receive: None,
                     is_closed: false,
                 }),
+                is_on_hold: watch::Sender::new(false),
                 stop_signal,
                 heard: CancellationToken::new(),
                 receiver: Mutex::new(None),
@@ -513,11 +569,11 @@ impl RtpSession {
             let mut buf = vec![0_u8; 65_536];
             loop {
                 match reader.recv_from(&mut buf).await {
-                    Ok((len, _)) => {
+                    Ok((len, from)) => {
                         let Some(inner) = weak.upgrade() else {
                             break;
                         };
-                        inner.handle_incoming(buf.get(..len).unwrap_or_default());
+                        inner.handle_incoming(buf.get(..len).unwrap_or_default(), from);
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
                 }
@@ -606,7 +662,60 @@ impl RtpSession {
             .send_payload(payload, payload_type, marker, timestamp_delta);
     }
 
-    /// Where the session sends, and in what (`configureRemote`).
+    /// The call it is of, and from where the telephone system of that signals.
+    pub(crate) fn belongs_to(&self, call_id: &str, system: Option<IpAddr>) {
+        let mut st = self.inner.state();
+        st.call_id = call_id.to_string();
+        st.other_end.signals_from(system);
+    }
+
+    /// Follows what the other end says of its sound: where it is, in what it speaks, how the two
+    /// ways are encrypted, and whether the call is on hold.
+    pub(crate) async fn follow(&self, theirs: &ParsedSdpAnswer, send: Cipher, receive: Cipher) {
+        // Nothing is sent while the one is changed after the other.
+        self.inner.is_on_hold.send_replace(true);
+        {
+            let mut st = self.inner.state();
+            send.replace(&mut st.srtp_send);
+            receive.replace(&mut st.srtp_receive);
+        }
+        self.configure_remote(
+            &theirs.remote_ip,
+            theirs.remote_rtp_port,
+            theirs.codec,
+            theirs.codec_payload_type,
+            theirs.telephone_event_payload_type,
+        )
+        .await;
+        self.inner
+            .is_on_hold
+            .send_replace(!theirs.direction.takes_sound());
+    }
+
+    /// Waits for `time` at a stretch in which the other end could hear.
+    pub(crate) async fn listens_for(&self, time: Duration) {
+        let mut on_hold = self.inner.is_on_hold.subscribe();
+        while on_hold.wait_for(|on_hold| !on_hold).await.is_ok() {
+            let hold = on_hold.wait_for(|on_hold| *on_hold);
+            if tokio::time::timeout(time, hold).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Waits until the call is on hold for `time` at a stretch.
+    pub(crate) async fn is_held_for(&self, time: Duration) {
+        let mut on_hold = self.inner.is_on_hold.subscribe();
+        while on_hold.wait_for(|on_hold| *on_hold).await.is_ok() {
+            let goes_on = on_hold.wait_for(|on_hold| !on_hold);
+            if tokio::time::timeout(time, goes_on).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Where the other end is, from where alone sound is taken, and in what it speaks
+    /// (`configureRemote`).
     pub async fn configure_remote(
         &self,
         remote_ip: &str,
@@ -619,7 +728,9 @@ impl RtpSession {
         let mut st = self.inner.state();
         st.remote_ip = remote_ip.to_string();
         st.remote_port = remote_port;
-        st.remote_addr = addr;
+        if let Some(addr) = addr {
+            st.other_end.is_at(addr, Instant::now());
+        }
         st.codec = codec;
         st.codec_pt = codec_payload_type;
         st.telephone_event_pt = telephone_event_payload_type;
@@ -676,6 +787,7 @@ impl RtpSession {
         ));
 
         let mut stop = self.inner.stop_signal.subscribe();
+        let mut on_hold = self.inner.is_on_hold.subscribe();
         let mut ticker = tokio::time::interval_at(Instant::now() + interval, interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut offset = 0;
@@ -684,6 +796,17 @@ impl RtpSession {
         loop {
             if self.should_stop() || offset >= encoded.len() {
                 return Ok(());
+            }
+            if *on_hold.borrow_and_update() {
+                // What is played goes on where it was once the other end takes the call back.
+                let is_over = tokio::select! {
+                    changed = on_hold.changed() => changed.is_err(),
+                    changed = stop.changed() => changed.is_err(),
+                };
+                if is_over {
+                    return Ok(());
+                }
+                continue;
             }
             let end = (offset + RTP_SAMPLES_PER_FRAME).min(encoded.len());
             let mut payload = encoded[offset..end].to_vec();
@@ -1081,7 +1204,7 @@ mod tests {
 
         let sender = RtpSession::new();
         let receiver = RtpSession::new();
-        let _sender_port = sender.open("127.0.0.1", None, None).await?;
+        let sender_port = sender.open("127.0.0.1", None, None).await?;
         let receiver_port = receiver.open("127.0.0.1", None, None).await?;
 
         sender.configure_srtp(
@@ -1095,15 +1218,17 @@ mod tests {
         assert!(sender.is_srtp_active());
         assert!(receiver.is_srtp_active());
 
-        sender
-            .configure_remote(
-                "127.0.0.1",
-                u64::from(receiver_port),
-                NegotiatedCodec::Pcmu,
-                0,
-                Some(101),
-            )
-            .await;
+        for (session, port) in [(&sender, receiver_port), (&receiver, sender_port)] {
+            session
+                .configure_remote(
+                    "127.0.0.1",
+                    u64::from(port),
+                    NegotiatedCodec::Pcmu,
+                    0,
+                    Some(101),
+                )
+                .await;
+        }
 
         let valid_frames = Arc::new(AtomicUsize::new(0));
         let valid_frames_c = Arc::clone(&valid_frames);
@@ -1136,5 +1261,97 @@ mod tests {
         sender.close();
         receiver.close();
         Ok(())
+    }
+
+    /// What the log says.
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Log {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target().starts_with("ou_sip_gateway")
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(
+                &mut |_: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    lock(&self.0).push(format!("{value:?}"));
+                },
+            );
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[tokio::test]
+    async fn sound_of_somebody_else_is_in_the_log_once() -> TestResult {
+        let log = Log::default();
+        let _log = tracing::subscriber::set_default(log.clone());
+        let rtp = RtpSession::new();
+        let port = rtp.open("127.0.0.1", None, None).await?;
+        rtp.belongs_to("page@example.com", None);
+        let (hears, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        rtp.on_raw_frame(move |frame| {
+            let _ = hears.send(frame.payload.clone());
+        });
+        let phone = UdpSocket::bind("127.0.0.1:0").await?;
+        let other = UdpSocket::bind("127.0.0.1:0").await?;
+        let (phone_is_at, other_is_at) = (phone.local_addr()?, other.local_addr()?);
+        rtp.configure_remote(
+            "127.0.0.1",
+            u64::from(phone_is_at.port()),
+            NegotiatedCodec::Pcmu,
+            0,
+            Some(101),
+        )
+        .await;
+        for (socket, sound) in [(&phone, 1), (&other, 2), (&other, 3), (&phone, 4)] {
+            let packet = encode_rtp_packet(0, true, 1, 160, 7, &[sound]);
+            socket.send_to(&packet, ("127.0.0.1", port)).await?;
+        }
+        assert_eq!(heard.recv().await, Some(vec![1]));
+        assert_eq!(heard.recv().await, Some(vec![4]));
+        assert_eq!(
+            *lock(&log.0),
+            [format!(
+                "Call page@example.com: sound from {other_is_at} is dropped. The telephone system said that it comes from {phone_is_at}"
+            )]
+        );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_for_a_key_begins_anew_after_a_hold_which_has_a_limit() {
+        let rtp = RtpSession::new();
+        let start = Instant::now();
+        let seconds = Duration::from_secs;
+        let (listened, held, ()) = tokio::join!(
+            async {
+                rtp.listens_for(seconds(8)).await;
+                start.elapsed()
+            },
+            async {
+                rtp.is_held_for(seconds(120)).await;
+                start.elapsed()
+            },
+            async {
+                for (time, is_on_hold) in [(5, true), (60, false), (10, true)] {
+                    tokio::time::sleep(seconds(time)).await;
+                    rtp.inner.is_on_hold.send_replace(is_on_hold);
+                }
+            }
+        );
+        assert_eq!(listened, seconds(5 + 60 + 8));
+        assert_eq!(held, seconds(5 + 60 + 10 + 120));
     }
 }

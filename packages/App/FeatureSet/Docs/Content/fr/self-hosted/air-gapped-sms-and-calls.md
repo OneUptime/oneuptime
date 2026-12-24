@@ -124,6 +124,9 @@ callProvider:
 > [!NOTE]
 > Chaque appel utilise deux ports de la plage audio : la plage par défaut (10000 à 10200) suffit donc pour 101 appels simultanés. Quand davantage de personnes sont appelées en même temps, l'appel suivant attend un port pendant une minute au plus. Ensuite, il utilise n'importe quel autre port libre, et un pare-feu qui ne laisse passer que la plage peut rendre l'appel muet. Pour élargir la plage, définissez `sipVoiceGateway.rtp.portMin` et `sipVoiceGateway.rtp.portMax`, ou `SIP_RTP_PORT_MIN` et `SIP_RTP_PORT_MAX` dans `config.env`.
 
+> [!IMPORTANT]
+> Seul votre PBX doit pouvoir joindre les ports audio (10000 à 10200). Dans votre pare-feu, ne les ouvrez que pour son adresse, et pour celles de vos téléphones si le PBX leur fait envoyer le son directement (direct media). La passerelle n'accepte le son et les touches que depuis l'adresse que le PBX indique pour un appel. Derrière une traduction d'adresses (NAT), elle apprend l'adresse réelle une seule fois, au début de l'appel. Quand elle rejette autre chose, son journal le dit, une fois par appel. Si votre PBX sait chiffrer le son, définissez `SIP_SRTP_MODE=required` dans `config.env`, ou `sipVoiceGateway.sip.srtpMode: required`.
+
 ### Installer des voix neuronales Piper hors ligne
 
 L'image de conteneur embarque à la fois le binaire de synthèse vocale neuronale **Piper ONNX** (`piper`) et **eSpeak-NG** sans aucun téléchargement à l'exécution, de sorte que les appels vocaux fonctionnent immédiatement hors ligne. Pour passer d'eSpeak-NG à des voix neuronales multilingues naturelles (par exemple français `fr_FR`, allemand `de_DE` ou anglais `en_US`), déposez des paires de fichiers `.onnx` et `.onnx.json` dans `/voices` :

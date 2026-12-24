@@ -951,6 +951,7 @@ services:
     ports:
       - "${SIP_LISTEN_PORT:-5060}:${SIP_LISTEN_PORT:-5060}/udp"
       - "${SIP_LISTEN_PORT:-5060}:${SIP_LISTEN_PORT:-5060}/tcp"
+      # The sound of the calls. Only the telephone system needs to reach these ports.
       - "${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}:${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}/udp"
     volumes:
       - sip-voice-gateway-voices:/voices
