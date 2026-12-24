@@ -16,21 +16,29 @@
 //! this way.
 
 use crate::error::SandboxError;
+use crate::host::HostRuntime;
 use crate::js::regexp::MatchGroups;
+use crate::js::regexp_automaton::Automaton;
 use crate::js::regexp_backtrack::{
     is_ascii_word, is_line_terminator, AnchorKind, ClassItem, Flags, Node,
 };
-use regex_automata::meta::{Builder, Config, Regex};
+use regex_automata::nfa::thompson::WhichCaptures;
+use regex_automata::Input;
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, Look as HirLook, Repetition};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 /// How many steps a pattern may compile to: what a Grok pattern may, those people write that may
 /// be the longest (`MAX_GROK_STEPS`).
 const MAX_STEPS: usize = 20_000;
-/// How many parts of a pattern compiling it may visit: a part such as `(?:)` makes no step, and a
-/// count repeats it.
-const MAX_VISITED_PARTS: usize = 200_000;
+/// How many a pattern may whose match is only read where it is known to start: those that
+/// `regex-automata` finds.
+const MAX_STEPS_OF_A_READER: usize = 200_000;
+/// How many parts of a pattern compiling it may visit for each step it may have: a part such as
+/// `(?:)` makes no step, and a count repeats it.
+const VISITED_PARTS_PER_STEP: usize = 10;
 /// How many different look-arounds a pattern may hold (`MAX_LOOKAROUNDS`).
 const MAX_LOOKAROUNDS: usize = 32;
 /// How deep repeats of what can match nothing may sit in one another
@@ -40,10 +48,14 @@ const MAX_EMPTY_REPEAT_NESTING: usize = 8;
 /// byte of it. A pattern people write needs a few for each character.
 const VISITS_PER_TEXT: usize = 4_000_000;
 const VISITS_PER_BYTE: usize = 512;
+/// How many steps are visited before the time of a script is looked at again.
+const VISITS_PER_LOOK_AT_TIME: usize = 100_000;
+/// How many slots of a way are copied in the time of a visit.
+const SLOTS_PER_VISIT: usize = 16;
+/// How many slots the ways through a pattern may have together (8 MB).
+const MAX_SLOTS: usize = 1024 * 1024;
 /// How many of the look-arounds every match passes are looked for before a text is read.
 const MAX_REQUIRED: usize = 4;
-/// The memory an expression that says whether a text can hold a match may take.
-const OUTLINE_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 /// A slot no group and no repetition has written.
 const NOT_SET: usize = usize::MAX;
 
@@ -196,121 +208,81 @@ enum Look {
     Read { behind: bool, program: Program },
 }
 
-/// A pattern as steps, ready to run.
-#[derive(Debug, Clone)]
-pub(super) struct LinearRegex {
+/// A pattern as steps, ready to be read from where a match starts.
+#[derive(Debug)]
+pub(super) struct LinearReader {
     main: Program,
     groups: usize,
-    /// The pattern backwards: read from a text's end, it says where matches start.
-    reversed: Program,
     /// Every look-around, those inside another one before it.
     looks: Vec<Look>,
     atoms: Vec<Atom>,
-    /// The pattern without its look-arounds, which matches wherever the pattern does.
-    outline: Option<Regex>,
-    /// The bodies of look-arounds every match passes: a text without one of them has no match.
-    required: Vec<Regex>,
 }
 
-impl LinearRegex {
+/// A pattern as steps, ready to be looked for in a text.
+#[derive(Debug)]
+pub(super) struct LinearRegex {
+    reader: LinearReader,
+    /// The pattern backwards: read from a text's end, it says where matches start.
+    reversed: Program,
+    /// The pattern without its look-arounds, which matches wherever the pattern does.
+    outline: Option<Automaton>,
+    /// The bodies of look-arounds every match passes: a text without one of them has no match.
+    required: Vec<Automaton>,
+}
+
+impl LinearReader {
     /// The pattern `root`, which has so many `groups`, as steps; none when it cannot be run this
     /// way.
     pub(super) fn compile(root: &Node, groups: usize, flags: Flags, unicode: bool) -> Option<Self> {
-        let mut compiler = Compiler {
-            unicode,
-            looks: Vec::new(),
-            atoms: Vec::new(),
-            known: HashMap::new(),
-        };
+        let mut compiler = Compiler::new(unicode, MAX_STEPS_OF_A_READER);
         let main = compiler.program(root, flags, Reading::Match { groups })?;
-        let reversed = compiler.program(root, flags, Reading::Backwards)?;
-        let mut required = Vec::new();
-        required_looks(root, flags, unicode, &mut required);
-        required.truncate(MAX_REQUIRED);
-        Some(Self {
-            main,
-            groups,
-            reversed,
-            looks: compiler.looks,
-            atoms: compiler.atoms,
-            outline: regex_of(&outline(root, flags, unicode)),
-            required: required.iter().filter_map(regex_of).collect(),
-        })
+        Some(compiler.reader(main, groups))
     }
 
-    /// Where every match is, in bytes, as JavaScript's `replace` finds them with the `g` flag.
-    pub(super) fn match_ranges(&self, text: &str) -> Result<Vec<(usize, usize)>, SandboxError> {
-        let mut ranges = Vec::new();
-        self.each_match(text, false, |start, end, _| {
-            ranges.push((start, end));
-            true
-        })?;
-        Ok(ranges)
-    }
-
-    /// The first match, as `JsRegExp::first_match` tells it.
-    pub(super) fn first_match(&self, text: &str) -> Result<Option<MatchGroups>, SandboxError> {
-        let mut first = None;
-        self.each_match(text, true, |start, end, slots| {
-            let groups = slots[2..].as_chunks::<2>().0.iter().take(self.groups);
-            first = Some(
-                std::iter::once(Some((start, end)))
-                    .chain(groups.map(|group| match *group {
-                        [start, end] if start != NOT_SET && end != NOT_SET => Some((start, end)),
-                        _ => None,
-                    }))
-                    .collect(),
-            );
-            false
-        })?;
-        Ok(first)
-    }
-
-    /// Calls `found` with each match from left to right, where it starts and ends and its slots,
-    /// until it says to stop. The slots hold what the groups captured only when `keeps_groups`.
-    fn each_match(
+    /// The match that starts at `start`, within the time that `host` has left.
+    pub(super) fn match_at(
         &self,
         text: &str,
-        keeps_groups: bool,
-        mut found: impl FnMut(usize, usize, &[usize]) -> bool,
-    ) -> Result<(), SandboxError> {
-        let mut from = match &self.outline {
-            Some(outline) => match outline.find(text) {
-                Some(first) => first.start(),
-                None => return Ok(()),
-            },
-            None => 0,
-        };
-        if !self.required.iter().all(|look| look.is_match(text)) {
-            return Ok(());
+        start: usize,
+        host: Option<&HostRuntime>,
+    ) -> Result<Option<MatchGroups>, SandboxError> {
+        let mut visits = Visits::of(text, host);
+        let held = self.held(text, &mut visits)?;
+        let mut found = vec![None; self.groups + 1];
+        // Very many groups are read some at a time.
+        let (mut read, mut at_once) = (0, self.groups);
+        loop {
+            let groups = read..self.groups.min(read + at_once);
+            let mut machine = Machine::new(self, groups.clone());
+            match machine.run(text, start, &held, &mut visits) {
+                Ok(Some((end, slots))) => {
+                    found[0] = Some((start, end));
+                    read_groups(&slots, &mut found[groups.start + 1..=groups.end]);
+                    read = groups.end;
+                    if read == self.groups {
+                        return Ok(Some(found));
+                    }
+                }
+                Ok(None) => return Ok(None),
+                Err(Stopped::TooManySlots) if at_once > 1 => at_once = at_once.div_ceil(2),
+                Err(stopped) => return Err(stopped.into()),
+            }
         }
-        let mut visits = Visits {
-            left: VISITS_PER_TEXT.saturating_add(text.len().saturating_mul(VISITS_PER_BYTE)),
-        };
+    }
+
+    /// Where in the text each look-around holds that is read for the whole text at once.
+    fn held(&self, text: &str, visits: &mut Visits<'_>) -> Result<Vec<Positions>, SandboxError> {
         let mut held = Vec::with_capacity(self.looks.len());
         for look in &self.looks {
             held.push(match look {
                 Look::Beside { .. } => Positions::default(),
                 Look::Read { behind, program } => {
                     let end = if *behind { text.len() } else { 0 };
-                    self.read(program, text, (*behind, end), &held, &mut visits)?
+                    self.read(program, text, (*behind, end), &held, visits)?
                 }
             });
         }
-        let starts = self.read(&self.reversed, text, (false, from), &held, &mut visits)?;
-        let mut machine = Machine::new(&self.main, keeps_groups);
-        while let Some(start) = starts.next(from) {
-            match machine.run(self, text, start, &held, &mut visits)? {
-                Some((end, slots)) => {
-                    if !found(start, end, &slots) {
-                        break;
-                    }
-                    from = if end > start { end } else { end + 1 };
-                }
-                None => from = start + 1,
-            }
-        }
-        Ok(())
+        Ok(held)
     }
 
     /// Whether the look-around of this number holds at `position`.
@@ -344,7 +316,7 @@ impl LinearRegex {
         text: &str,
         (forwards, end): (bool, usize),
         held: &[Positions],
-        visits: &mut Visits,
+        visits: &mut Visits<'_>,
     ) -> Result<Positions, SandboxError> {
         let ahead = |position: usize| match forwards {
             true => char_after(text, position),
@@ -424,18 +396,129 @@ impl LinearRegex {
     }
 }
 
-/// How many more steps may be visited.
-struct Visits {
-    left: usize,
+impl LinearRegex {
+    /// The pattern `root`, which has so many `groups`, as steps; none when it cannot be run this
+    /// way.
+    pub(super) fn compile(root: &Node, groups: usize, flags: Flags, unicode: bool) -> Option<Self> {
+        let mut compiler = Compiler::new(unicode, MAX_STEPS);
+        let main = compiler.program(root, flags, Reading::Match { groups })?;
+        let reversed = compiler.program(root, flags, Reading::Backwards)?;
+        let mut required = Vec::new();
+        required_looks(root, flags, unicode, &mut required);
+        required.truncate(MAX_REQUIRED);
+        Some(Self {
+            reader: compiler.reader(main, groups),
+            reversed,
+            outline: regex_of(&outline(root, flags, unicode)),
+            required: required.iter().filter_map(regex_of).collect(),
+        })
+    }
+
+    /// Where every match is, in bytes, as JavaScript's `replace` finds them with the `g` flag.
+    pub(super) fn match_ranges(&self, text: &str) -> Result<Vec<(usize, usize)>, SandboxError> {
+        let mut ranges = Vec::new();
+        self.each_match(text, 0..0, |start, end, _| {
+            ranges.push((start, end));
+            true
+        })?;
+        Ok(ranges)
+    }
+
+    /// The first match, as `JsRegExp::first_match` tells it.
+    pub(super) fn first_match(&self, text: &str) -> Result<Option<MatchGroups>, SandboxError> {
+        let groups = self.reader.groups;
+        let mut first = None;
+        let read = self.each_match(text, 0..groups, |start, end, slots| {
+            let mut found = vec![None; groups + 1];
+            found[0] = Some((start, end));
+            read_groups(slots, &mut found[1..]);
+            first = Some(found);
+            false
+        });
+        match read {
+            Ok(()) => Ok(first),
+            Err(Stopped::TooManySlots) if groups > 0 => {
+                let mut start = None;
+                self.each_match(text, 0..0, |found, _, _| {
+                    start = Some(found);
+                    false
+                })?;
+                start.map_or(Ok(None), |start| self.reader.match_at(text, start, None))
+            }
+            Err(stopped) => Err(stopped.into()),
+        }
+    }
+
+    /// Calls `found` with each match from left to right, where it starts and ends and its slots,
+    /// until it says to stop. The slots begin with what the `groups` asked for captured.
+    fn each_match(
+        &self,
+        text: &str,
+        groups: Range<usize>,
+        mut found: impl FnMut(usize, usize, &[usize]) -> bool,
+    ) -> Result<(), Stopped> {
+        let mut from = match &self.outline {
+            Some(outline) => match outline.find(&Input::new(text)) {
+                Some(first) => first.start(),
+                None => return Ok(()),
+            },
+            None => 0,
+        };
+        if !self.required.iter().all(|look| look.is_match(text)) {
+            return Ok(());
+        }
+        let reader = &self.reader;
+        let mut visits = Visits::of(text, None);
+        let held = reader.held(text, &mut visits)?;
+        let starts = reader.read(&self.reversed, text, (false, from), &held, &mut visits)?;
+        let mut machine = Machine::new(reader, groups);
+        while let Some(start) = starts.next(from) {
+            match machine.run(text, start, &held, &mut visits)? {
+                Some((end, slots)) => {
+                    if !found(start, end, &slots) {
+                        break;
+                    }
+                    from = if end > start { end } else { end + 1 };
+                }
+                None => from = start + 1,
+            }
+        }
+        Ok(())
+    }
 }
 
-impl Visits {
+/// How many more steps may be visited, and the script whose time they take.
+struct Visits<'h> {
+    left: usize,
+    host: Option<&'h HostRuntime>,
+    /// How many were visited since the script's time was looked at.
+    unseen: usize,
+}
+
+impl<'h> Visits<'h> {
+    /// Those a text may take, or a script of which only the time counts.
+    fn of(text: &str, host: Option<&'h HostRuntime>) -> Self {
+        let left = VISITS_PER_TEXT.saturating_add(text.len().saturating_mul(VISITS_PER_BYTE));
+        Self {
+            left: if host.is_some() { usize::MAX } else { left },
+            host,
+            unseen: 0,
+        }
+    }
+
     fn spend(&mut self, visited: usize) -> Result<(), SandboxError> {
         self.left = self.left.checked_sub(visited).ok_or_else(|| {
             SandboxError::RuntimeError(
                 "RangeError: Regular expression execution step limit exceeded".to_string(),
             )
         })?;
+        self.unseen += visited;
+        if self.unseen >= VISITS_PER_LOOK_AT_TIME {
+            self.unseen = 0;
+            if let Some(host) = self.host {
+                host.check_budget(1)?;
+            }
+        }
         Ok(())
     }
 }
@@ -469,18 +552,75 @@ impl Positions {
     }
 }
 
-/// What a way through the pattern remembers: where its groups are, and where the repetitions
-/// around it started.
-type Slots = Rc<Vec<usize>>;
+/// Why the reading of a text was stopped.
+enum Stopped {
+    /// The ways through the pattern have more than [`MAX_SLOTS`].
+    TooManySlots,
+    By(SandboxError),
+}
+
+impl From<SandboxError> for Stopped {
+    fn from(error: SandboxError) -> Self {
+        Self::By(error)
+    }
+}
+
+impl From<Stopped> for SandboxError {
+    fn from(stopped: Stopped) -> Self {
+        match stopped {
+            Stopped::TooManySlots => {
+                Self::RuntimeError("RangeError: Regular expression too large".to_string())
+            }
+            Stopped::By(error) => error,
+        }
+    }
+}
+
+/// Reads where `groups` are from the slots of a way, which begin with two for each of them.
+fn read_groups(slots: &[usize], groups: &mut [Option<(usize, usize)>]) {
+    for (group, slots) in groups.iter_mut().zip(slots.as_chunks::<2>().0) {
+        *group = match *slots {
+            [start, end] if start != NOT_SET && end != NOT_SET => Some((start, end)),
+            _ => None,
+        };
+    }
+}
+
+/// What a way through the pattern remembers: where the groups asked for are, and where the
+/// repetitions around it started. Ways share it until one of them changes it.
+struct Slots {
+    places: Vec<usize>,
+    /// How many places all slots have together.
+    all: Rc<Cell<usize>>,
+}
+
+impl Clone for Slots {
+    fn clone(&self) -> Self {
+        self.all.set(self.all.get() + self.places.len());
+        Self {
+            places: self.places.clone(),
+            all: Rc::clone(&self.all),
+        }
+    }
+}
+
+impl Drop for Slots {
+    fn drop(&mut self) {
+        self.all.set(self.all.get() - self.places.len());
+    }
+}
 
 /// A way through the pattern: the step it is at, and its slots.
-type Way = (usize, Slots);
+type Way = (usize, Rc<Slots>);
 
 /// The machine that finds the match a backtracking engine takes from one position: it keeps
 /// every way through the pattern in the order such an engine tries them.
 struct Machine<'a> {
-    program: &'a Program,
-    keeps_groups: bool,
+    reader: &'a LinearReader,
+    /// The program's slots of the groups asked for. A way has those, and then the ones of the
+    /// repetitions, which the program has from `repetitions` on.
+    groups: Range<usize>,
+    repetitions: usize,
     /// How many different ways there can be at one step.
     width: usize,
     marks: Vec<usize>,
@@ -491,13 +631,14 @@ struct Machine<'a> {
 }
 
 impl<'a> Machine<'a> {
-    fn new(program: &'a Program, keeps_groups: bool) -> Self {
-        let width = 1 + program.scopes.iter().map(Vec::len).max().unwrap_or(0);
+    fn new(reader: &'a LinearReader, groups: Range<usize>) -> Self {
+        let width = reader.main.width();
         Self {
-            program,
-            keeps_groups,
+            reader,
+            groups: 2 * (groups.start + 1)..2 * (groups.end + 1),
+            repetitions: 2 * (reader.groups + 1),
             width,
-            marks: vec![0; program.steps.len() * width],
+            marks: vec![0; reader.main.steps.len() * width],
             mark: 0,
             stack: Vec::new(),
             current: Vec::new(),
@@ -505,21 +646,32 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Where a way has the program's slot of a repetition.
+    fn repetition(&self, slot: usize) -> usize {
+        slot - self.repetitions + self.groups.len()
+    }
+
     /// Where the match that starts at `start` ends, and its slots.
     fn run(
         &mut self,
-        regex: &LinearRegex,
         text: &str,
         start: usize,
         held: &[Positions],
-        visits: &mut Visits,
-    ) -> Result<Option<(usize, Slots)>, SandboxError> {
+        visits: &mut Visits<'_>,
+    ) -> Result<Option<(usize, Vec<usize>)>, Stopped> {
         let mut found = None;
         let mut position = start;
-        let way = (0, Rc::new(vec![NOT_SET; self.program.slots]));
+        let LinearReader { main, atoms, .. } = self.reader;
+        let slots = self.groups.len() + main.slots - self.repetitions;
+        let first = Slots {
+            places: vec![NOT_SET; slots],
+            all: Rc::new(Cell::new(slots)),
+        };
+        self.stack.clear();
         self.next.clear();
         self.mark += 1;
-        visits.spend(self.add(way, regex, text, position, held))?;
+        let visited = self.add((0, Rc::new(first)), text, position, held)?;
+        visits.spend(slots / SLOTS_PER_VISIT + visited)?;
         while !self.next.is_empty() {
             let mut current = std::mem::take(&mut self.current);
             std::mem::swap(&mut current, &mut self.next);
@@ -527,16 +679,16 @@ impl<'a> Machine<'a> {
             let ahead = char_after(text, position);
             let mut visited = current.len();
             for (step, slots) in current.drain(..) {
-                match (self.program.steps[step], ahead) {
+                match (main.steps[step], ahead) {
                     (Step::Match, _) => {
                         // The best match so far: a backtracking engine never gets to the ways
                         // after this one.
                         found = Some((position, slots));
                         break;
                     }
-                    (Step::Read(atom), Some(c)) if regex.atoms[atom].reads(c) => {
+                    (Step::Read(atom), Some(c)) if atoms[atom].reads(c) => {
                         let after = position + c.len_utf8();
-                        visited += self.add((step + 1, slots), regex, text, after, held);
+                        visited += self.add((step + 1, slots), text, after, held)?;
                     }
                     _ => {}
                 }
@@ -546,7 +698,7 @@ impl<'a> Machine<'a> {
             let Some(c) = ahead else { break };
             position += c.len_utf8();
         }
-        Ok(found)
+        Ok(found.map(|(end, slots)| (end, slots.places.clone())))
     }
 
     /// Follows `way` through the steps that read nothing and keeps the ways it leads to, each at
@@ -554,11 +706,11 @@ impl<'a> Machine<'a> {
     fn add(
         &mut self,
         way: Way,
-        regex: &LinearRegex,
         text: &str,
         position: usize,
         held: &[Positions],
-    ) -> usize {
+    ) -> Result<usize, Stopped> {
+        let reader = self.reader;
         let mut visited = 0;
         self.stack.push(way);
         while let Some((mut step, mut slots)) = self.stack.pop() {
@@ -569,7 +721,7 @@ impl<'a> Machine<'a> {
                 }
                 self.marks[way] = self.mark;
                 visited += 1;
-                let goes_on = match self.program.steps[step] {
+                let goes_on = match reader.main.steps[step] {
                     Step::Read(_) | Step::Match => {
                         self.next.push((step, slots));
                         break;
@@ -584,27 +736,34 @@ impl<'a> Machine<'a> {
                         continue;
                     }
                     Step::Save(slot) => {
-                        if self.keeps_groups {
-                            Rc::make_mut(&mut slots)[slot] = position;
+                        if self.groups.contains(&slot) {
+                            let place = slot - self.groups.start;
+                            Self::own(&mut slots, &mut visited)?[place] = position;
                         }
                         true
                     }
                     Step::Forget(first, last) => {
-                        if self.keeps_groups {
-                            Rc::make_mut(&mut slots)[first..=last].fill(NOT_SET);
+                        let first = first.max(self.groups.start);
+                        let end = self.groups.end.min(last + 1);
+                        if first < end {
+                            let places = first - self.groups.start..end - self.groups.start;
+                            Self::own(&mut slots, &mut visited)?[places].fill(NOT_SET);
                         }
                         true
                     }
                     Step::RepetitionStarts(slot) => {
-                        Rc::make_mut(&mut slots)[slot] = position;
+                        let place = self.repetition(slot);
+                        Self::own(&mut slots, &mut visited)?[place] = position;
                         true
                     }
-                    Step::RepetitionHasRead(slot) => slots[slot] != position,
+                    Step::RepetitionHasRead(slot) => {
+                        slots.places[self.repetition(slot)] != position
+                    }
                     Step::Assert(kind, multiline) => {
                         assertion_holds(kind, multiline, text, position)
                     }
                     Step::Look { index, holds } => {
-                        regex.holds(index, text, position, held) == holds
+                        reader.holds(index, text, position, held) == holds
                     }
                 };
                 if !goes_on {
@@ -613,18 +772,32 @@ impl<'a> Machine<'a> {
                 step += 1;
             }
         }
-        visited
+        Ok(visited)
+    }
+
+    /// The slots of a way, to write in: a copy of its own where another way has them too, which
+    /// takes the time of so many visits.
+    fn own<'s>(slots: &'s mut Rc<Slots>, visited: &mut usize) -> Result<&'s mut [usize], Stopped> {
+        if Rc::strong_count(slots) > 1 {
+            let count = slots.places.len();
+            if slots.all.get() + count > MAX_SLOTS {
+                return Err(Stopped::TooManySlots);
+            }
+            *visited += count / SLOTS_PER_VISIT;
+        }
+        Ok(&mut Rc::make_mut(slots).places)
     }
 
     /// How many of the repetitions around `step` have read nothing yet, from the innermost on.
-    fn unread(&self, step: usize, slots: &[usize], position: usize) -> usize {
+    fn unread(&self, step: usize, slots: &Slots, position: usize) -> usize {
         if self.width == 1 {
             return 0;
         }
-        self.program.scopes[self.program.scope_of[step]]
+        let program = &self.reader.main;
+        program.scopes[program.scope_of[step]]
             .iter()
             .rev()
-            .take_while(|slot| slots[**slot] == position)
+            .take_while(|slot| slots.places[self.repetition(**slot)] == position)
             .count()
     }
 }
@@ -642,6 +815,7 @@ enum Reading {
 
 struct Compiler {
     unicode: bool,
+    max_steps: usize,
     looks: Vec<Look>,
     atoms: Vec<Atom>,
     /// The number of each part compiled before, an atom's or a look-around's: a count repeats it.
@@ -649,9 +823,29 @@ struct Compiler {
 }
 
 impl Compiler {
+    fn new(unicode: bool, max_steps: usize) -> Self {
+        Self {
+            unicode,
+            max_steps,
+            looks: Vec::new(),
+            atoms: Vec::new(),
+            known: HashMap::new(),
+        }
+    }
+
+    fn reader(self, main: Program, groups: usize) -> LinearReader {
+        LinearReader {
+            main,
+            groups,
+            looks: self.looks,
+            atoms: self.atoms,
+        }
+    }
+
     fn program(&mut self, root: &Node, flags: Flags, reading: Reading) -> Option<Program> {
         let mut out = Writer {
             reading,
+            max_steps: self.max_steps,
             visited: 0,
             around: Vec::new(),
             scope: 0,
@@ -675,7 +869,7 @@ impl Compiler {
 
     fn write(&mut self, out: &mut Writer, node: &Node, flags: Flags) -> Option<()> {
         out.visited += 1;
-        if out.visited > MAX_VISITED_PARTS {
+        if out.visited > VISITED_PARTS_PER_STEP * self.max_steps {
             return None;
         }
         match node {
@@ -885,6 +1079,7 @@ impl Compiler {
 /// A program as it is written.
 struct Writer {
     reading: Reading,
+    max_steps: usize,
     visited: usize,
     /// The repetitions around the next step that must read something, and which of the program's
     /// scopes they are.
@@ -903,7 +1098,7 @@ impl Writer {
     }
 
     fn push(&mut self, step: Step) -> Option<usize> {
-        if self.next() >= MAX_STEPS {
+        if self.next() >= self.max_steps {
             return None;
         }
         self.program.steps.push(step);
@@ -935,6 +1130,11 @@ impl Writer {
 }
 
 impl Program {
+    /// How many different ways there can be at one step.
+    fn width(&self) -> usize {
+        1 + self.scopes.iter().map(Vec::len).max().unwrap_or(0)
+    }
+
     /// The characters a match can start with, every assertion and look-around taken to hold;
     /// none when it can be empty.
     fn first_characters(&self, atoms: &[Atom]) -> Option<First> {
@@ -960,7 +1160,7 @@ impl Program {
     }
 }
 
-fn char_after(text: &str, position: usize) -> Option<char> {
+pub(super) fn char_after(text: &str, position: usize) -> Option<char> {
     let byte = *text.as_bytes().get(position)?;
     if byte.is_ascii() {
         Some(char::from(byte))
@@ -969,7 +1169,7 @@ fn char_after(text: &str, position: usize) -> Option<char> {
     }
 }
 
-fn char_before(text: &str, position: usize) -> Option<char> {
+pub(super) fn char_before(text: &str, position: usize) -> Option<char> {
     let byte = *text.as_bytes().get(position.checked_sub(1)?)?;
     if byte.is_ascii() {
         Some(char::from(byte))
@@ -978,7 +1178,12 @@ fn char_before(text: &str, position: usize) -> Option<char> {
     }
 }
 
-fn assertion_holds(kind: AnchorKind, multiline: bool, text: &str, position: usize) -> bool {
+pub(super) fn assertion_holds(
+    kind: AnchorKind,
+    multiline: bool,
+    text: &str,
+    position: usize,
+) -> bool {
     let ends_a_line = |beside: Option<char>| multiline && beside.is_some_and(is_line_terminator);
     let is_boundary = || {
         char_before(text, position).is_some_and(is_ascii_word)
@@ -1093,10 +1298,9 @@ fn required_looks(node: &Node, flags: Flags, unicode: bool, required: &mut Vec<H
     }
 }
 
-fn regex_of(expression: &Hir) -> Option<Regex> {
-    let config = Config::new()
-        .nfa_size_limit(Some(OUTLINE_SIZE_LIMIT))
-        .hybrid_cache_capacity(OUTLINE_SIZE_LIMIT);
-    let mut builder = Builder::new();
-    builder.configure(config).build_from_hir(expression).ok()
+fn regex_of(expression: &Hir) -> Option<Automaton> {
+    Automaton::compile(WhichCaptures::Implicit, |builder| {
+        builder.build_from_hir(expression).map_err(Box::new)
+    })
+    .ok()
 }

@@ -29,6 +29,71 @@ fn ran_out_of_memory(result: &SandboxResult) -> bool {
 
 const FOUR_MIB: usize = 4 * 1024 * 1024;
 
+/// Runs `code` with four megabytes of memory.
+async fn run_in_little_memory(code: &str) -> SandboxResult {
+    SandboxRunner::new()
+        .run_code(
+            code,
+            SandboxOptions {
+                script_timeout_ms: 30_000,
+                memory_limit_bytes: FOUR_MIB,
+                ..SandboxOptions::default()
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn an_expression_counts_as_long_as_the_script_holds_it() {
+    let another = r"new RegExp(`item ${i} of ([a-z]{2,40}) at [0-9]{2}:[0-9]{2}`)";
+    let held = run_in_little_memory(&format!(
+        "const held = []; for (let i = 0; i < 5000; i++) held.push({another}); return held.length;"
+    ))
+    .await;
+    assert!(ran_out_of_memory(&held), "{held:?}");
+
+    // Let go of one after the other, they are never more than one.
+    let dropped = run_in_little_memory(&format!(
+        "let found = 0;
+         for (let i = 0; i < 600; i++) if ({another}.test('item 7 of pears at 12:30')) found++;
+         return found;"
+    ))
+    .await;
+    assert_eq!(dropped.script_error, None);
+    assert_eq!(dropped.return_value, json!(1));
+
+    // One that many values share is held once.
+    let shared = run_in_little_memory(
+        r"const held = [];
+          for (let i = 0; i < 5000; i++) held.push(/item ([a-z]{2,40}) at [0-9]{2}:[0-9]{2}/);
+          return held.length;",
+    )
+    .await;
+    assert_eq!(shared.script_error, None);
+    assert_eq!(shared.return_value, json!(5000));
+}
+
+/// The matches of a global expression are used one after the other: all of them at once would be
+/// many times as large as the text.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn replacing_every_match_of_a_text_takes_little_more_than_the_text() -> std::io::Result<()> {
+    let replace = |count: usize| {
+        format!(
+            "const text = 'ab,'.repeat({count}).replace(/(a)(b),/g, '$2$1;');
+             return [text.length, text.slice(0, 6)];"
+        )
+    };
+    run(&replace(10)).await;
+    let before = ou_testkit::most_memory_kb()?;
+    let replaced = run(&replace(200_000)).await;
+    let took = ou_testkit::most_memory_kb()? - before;
+    assert_eq!(replaced.script_error, None);
+    assert_eq!(replaced.return_value, json!([600_000, "ba;ba;"]));
+    assert!(took < 20_000, "{took} kB");
+    Ok(())
+}
+
 #[tokio::test]
 async fn copies_of_a_value_share_what_it_holds() {
     // V8 holds a string once, however many variables and slots refer to it,

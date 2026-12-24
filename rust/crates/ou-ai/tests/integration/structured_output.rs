@@ -418,6 +418,15 @@ fn strings_are_held_to_their_pattern_and_format_as_node_holds_them() -> TestResu
         string("xbc", json!({"pattern": "^a"})),
         one("$", "string does not match pattern /^a/")
     );
+    let id = json!({"pattern": "^(api|web)-([0-9]{1,4})(-(eu|us))?$"});
+    assert!(string("web-12-eu", id.clone()).is_empty());
+    assert_eq!(
+        string("web-12-asia", id),
+        one(
+            "$",
+            "string does not match pattern /^(api|web)-([0-9]{1,4})(-(eu|us))?$/"
+        )
+    );
     // A pattern no check could have let through: one that does not compile, and one longer than
     // the matcher reads.
     for pattern in ["(".to_string(), "a".repeat(20_001)] {
