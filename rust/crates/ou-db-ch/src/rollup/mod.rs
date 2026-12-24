@@ -318,7 +318,7 @@ pub fn percentile_sample_fanout_expression(level: f64) -> String {
             metricPointType = 'Histogram' AND notEmpty(bucketCounts), \
             arrayMap(i -> tuple(\
                 multiIf(\
-                    empty(explicitBounds), toFloat64(coalesce(value, 0)), \
+                    empty(explicitBounds), toFloat64(coalesce(value, sum, 0)), \
                     i = 1, explicitBounds[1] / 2.0, \
                     i > length(explicitBounds), explicitBounds[length(explicitBounds)] * 1.5, \
                     (explicitBounds[i - 1] + explicitBounds[i]) / 2.0\
@@ -333,6 +333,7 @@ pub fn percentile_sample_fanout_expression(level: f64) -> String {
             metricPointType = 'Summary' AND notEmpty(summaryQuantiles) AND length(summaryQuantiles) = length(summaryValues), \
             [tuple(toFloat64(summaryValues[if(arrayFirstIndex(q -> q >= {level}, summaryQuantiles) > 0, arrayFirstIndex(q -> q >= {level}, summaryQuantiles), length(summaryValues))]), 1.0)], \
             isNotNull(value), [tuple(toFloat64(value), 1.0)], \
+            isNotNull(sum) AND coalesce(count, 0) > 0, [tuple(toFloat64(sum) / toFloat64(count), toFloat64(count))], \
             CAST([], 'Array(Tuple(Float64, Float64))')\
         )"
     )
@@ -355,6 +356,74 @@ pub fn classic_histogram_fanout_expression() -> &'static str {
             arrayEnumerate(__classic_buckets)\
         )\
     )"
+}
+
+/// The samples a percentile of a metric's `value` is worked out from, read alike for a chart, a
+/// monitor and what is normal for one:
+/// `SELECT <columns>, {select} FROM MetricItemV3 WHERE <conditions> GROUP BY {scrape}, <columns>`.
+///
+/// Each row it answers has the attributes of its series as `__series` and its samples as
+/// `__samples`, pairs of a value and how many had it. A percentile takes them one by one, as
+/// `__sample`, where they are [`COUNTED`](Self::COUNTED). Without a `scrape` every data point is
+/// read by itself, and nothing is grouped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PercentileSamples {
+    /// What is read beside a query's own columns.
+    pub select: String,
+    /// What the data points of one histogram have in common, beside a query's own columns.
+    pub scrape: Option<&'static str>,
+}
+
+impl PercentileSamples {
+    /// The samples that something had. A bucket without any request has no share in a percentile,
+    /// and a histogram without any has none.
+    pub const COUNTED: &'static str = "__sample.2 > 0";
+
+    /// The samples of the percentile `level` (0.95 for P95) of the metric `name`.
+    ///
+    /// Prometheus sends a histogram as a counter for each of its buckets, in requests of their
+    /// own (`ClassicHistogramPercentile.ts`). Under the name of such buckets, the counters that
+    /// one scrape read of one series are one histogram again. Whatever else has such a name, an
+    /// OpenTelemetry histogram or a gauge without bounds, is read like any other metric.
+    pub fn of_metric(name: &str, level: f64) -> Self {
+        let own = percentile_sample_fanout_expression(level);
+        if !is_classic_histogram_bucket_name(name) {
+            return Self {
+                select: format!("attributes AS __series, {own} AS __samples"),
+                scrape: None,
+            };
+        }
+        let holds_one_value = format!(
+            "ifNull(metricPointType, '') NOT IN ('{}')",
+            DISTRIBUTION_POINT_TYPES.join("', '")
+        );
+        let buckets = format!(
+            "arraySort(b -> b.1, groupArrayIf(\
+                tuple(toFloat64OrZero(attributes['le']), toFloat64(coalesce(value, 0))), \
+                {holds_one_value} AND NOT isNaN(ifNull(toFloat64OrNull(attributes['le']), nan))\
+            ))"
+        );
+        // A counter whose bound is no number is a bucket nobody can place: it is left out.
+        let others = format!(
+            "groupArrayArrayIf({own}, NOT ({holds_one_value} AND mapContains(attributes, 'le')))"
+        );
+        Self {
+            select: format!(
+                "mapSort(mapFilter((k, v) -> k != 'le', attributes)) AS __series, \
+                 {buckets} AS __classic_buckets, \
+                 arrayConcat({}, {others}) AS __samples",
+                classic_histogram_fanout_expression()
+            ),
+            scrape: Some("primaryEntityId, timeUnixNano, __series"),
+        }
+    }
+
+    /// The percentile `level` of rows that have one of the samples each, as `__sample`.
+    pub fn percentile(level: f64) -> String {
+        format!(
+            "quantileExactWeighted({level})(__sample.1, toUInt64(greatest(0, round(__sample.2))))"
+        )
+    }
 }
 
 // ============================================================================
