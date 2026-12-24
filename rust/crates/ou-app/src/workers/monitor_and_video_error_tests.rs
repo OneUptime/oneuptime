@@ -64,6 +64,7 @@ async fn recover_waiting_workflows_and_video_call_executor_error_paths() -> Test
         dead_pool.clone(),
         Arc::new(dead_queue),
         Duration::from_secs(600),
+        Duration::ZERO,
         std::future::pending(),
         tokio::time::sleep(Duration::from_millis(100)),
     );
@@ -254,8 +255,8 @@ async fn every_sleeping_workflow_run_gets_its_job_however_many_there_are() -> Te
     Ok(())
 }
 
-/// A page that cannot be read is read again. What a Node.js server puts to sleep while it still
-/// runs beside this one gets its job as soon as that has stopped (#18853).
+/// A page that cannot be read is read again. What a Node.js server puts to sleep that goes on
+/// longer than it is waited for gets its job as soon as that has stopped (#18853).
 #[tokio::test]
 async fn sleeping_workflow_runs_are_looked_for_until_none_is_without_a_job() -> TestResult {
     crate::test_logged();
@@ -271,6 +272,7 @@ async fn sleeping_workflow_runs_are_looked_for_until_none_is_without_a_job() -> 
         pool.clone(),
         Arc::new(PgQueueBackend::new(pool.clone())),
         Duration::from_millis(20),
+        Duration::ZERO,
         async move { node_has_stopped.await.is_ok() },
         std::future::pending(),
     ));
@@ -296,5 +298,35 @@ async fn sleeping_workflow_runs_are_looked_for_until_none_is_without_a_job() -> 
     tokio::time::timeout(LIMIT, recovery).await??;
     let (runs, jobs, _) = jobs_of_sleeping_runs(&pool).await?;
     assert_eq!((runs, jobs), (5, 5));
+    Ok(())
+}
+
+/// While a Node.js server runs beside this one, its queue wakes what sleeps: a second job would
+/// have a run do its remaining steps twice (#18877).
+#[tokio::test]
+async fn sleeping_workflow_runs_are_left_to_a_node_server_until_it_has_stopped() -> TestResult {
+    crate::test_logged();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::workers::ensure_queue(&pool).await?;
+    put_to_sleep(&pool, workflow(&pool).await?, 3).await?;
+    let (node_stops, node_has_stopped) = oneshot::channel::<()>();
+    let recovery = tokio::spawn(recover_waiting_workflows(
+        pool.clone(),
+        Arc::new(PgQueueBackend::new(pool.clone())),
+        Duration::from_millis(20),
+        2 * LIMIT,
+        async move { node_has_stopped.await.is_ok() },
+        std::future::pending(),
+    ));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!recovery.is_finished());
+    assert_eq!(jobs_of_sleeping_runs(&pool).await?.1, 0);
+
+    node_stops
+        .send(())
+        .map_err(|()| "nobody waits for Node's server")?;
+    tokio::time::timeout(LIMIT, recovery).await??;
+    let (runs, jobs, _) = jobs_of_sleeping_runs(&pool).await?;
+    assert_eq!((runs, jobs), (3, 3));
     Ok(())
 }

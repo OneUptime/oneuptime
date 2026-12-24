@@ -314,6 +314,10 @@ const WAITING_RUNS_AT_A_TIME: i64 = 5_000;
 /// How long after a failure a server looks for waiting runs again.
 pub(super) const LOOKED_AGAIN_AFTER: Duration = Duration::from_secs(10);
 
+/// How long the sleeping runs are left to servers of a Node.js release at most (`#18877`): less than
+/// the ten minutes after which the clean-up gives up on a run that nobody woke.
+pub(super) const LEFT_TO_NODE_AT_MOST: Duration = Duration::from_secs(8 * 60);
+
 /// The runs that an active job on `QueueName::Workflow` starts or wakes.
 const RUNS_WITH_A_JOB: &str = r#"SELECT COALESCE(payload->'data'->>'workflowLogId',
                 payload->>'workflowLogId')
@@ -413,20 +417,27 @@ fn resume_job((log_id, workflow_id, resume_at): WaitingRun) -> EnqueueJob {
 }
 
 /// Has the sleeping workflow runs without a job go on ([`requeue_waiting_workflows_on_boot`]),
-/// until `stopped`. It looks for them at once, and after a failure again every `again_after` until
-/// each has its job. It looks once more when `node_has_stopped` answers that servers of a Node.js
-/// release ran beside this one and have stopped: what those put to sleep in the meantime has its
-/// job in their queue alone.
+/// until `stopped`. After a failure it looks for them again every `again_after`, until each has its
+/// job.
+///
+/// Servers of a Node.js release that still run beside this one wake what sleeps by their own queue,
+/// and a run with a job in both could do its remaining steps twice. So it looks as soon as
+/// `node_has_stopped`, which answers whether there were any, and after `left_to_node` in any case.
+/// Those that go on then put more runs to sleep, for which it looks once more when they have
+/// stopped.
 pub(super) async fn recover_waiting_workflows(
     pool: PgPool,
     queue: Arc<PgQueueBackend>,
     again_after: Duration,
+    left_to_node: Duration,
     node_has_stopped: impl Future<Output = bool>,
     stopped: impl Future<Output = ()>,
 ) {
     let looks = async {
+        let mut node_has_stopped = std::pin::pin!(node_has_stopped);
+        let left = tokio::time::timeout(left_to_node, &mut node_has_stopped).await;
         look_for_waiting_workflows(&pool, &queue, again_after).await;
-        if node_has_stopped.await {
+        if left.is_err() && node_has_stopped.await {
             look_for_waiting_workflows(&pool, &queue, again_after).await;
         }
     };
