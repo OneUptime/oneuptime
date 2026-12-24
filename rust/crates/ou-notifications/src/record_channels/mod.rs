@@ -11,6 +11,7 @@
 //! - [`channel_name`], [`open`], [`people`], [`invite`]: opening channels and inviting people.
 //! - [`held`], [`message_json`]: other messages wait for the record's Created card.
 //! - [`post`], [`lead`], [`card`], [`card_lines`], [`live`]: posting, and editing what was posted.
+//! - [`on_call_runs`]: the message that follows an on-call run.
 //! - [`teams_on_call`]: who is on call, mentioned in a new Microsoft Teams channel.
 //! - [`topic`], [`topic_text`]: the channels' topic.
 //! - [`log`]: Notification Logs.
@@ -27,6 +28,7 @@ pub(crate) mod live;
 pub(crate) mod log;
 pub(crate) mod message_json;
 pub(crate) mod notification_text;
+pub(crate) mod on_call_runs;
 pub(crate) mod open;
 pub(crate) mod people;
 pub(crate) mod post;
@@ -47,6 +49,7 @@ use std::time::Duration;
 use ou_db_pg::workspace_messaging::{WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType};
 use ou_db_pg::PgService;
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -62,6 +65,10 @@ const LOCKS_AT_ONCE: usize = 2;
 /// How long a change waits for another that is changing the same record's channels.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
+/// The same for an on-call run's messages, which are drawn behind the job that asks: many runs
+/// start at once when much goes wrong at once, and each has its turn.
+const RUN_LOCK_WAIT: Duration = Duration::from_secs(300);
+
 /// What opens, posts in and archives records' channels.
 #[derive(Clone)]
 pub(crate) struct RecordChannels {
@@ -72,6 +79,7 @@ pub(crate) struct RecordChannels {
     dashboard: DashboardUrl,
     names: lead::Names,
     locks: Arc<Semaphore>,
+    run_locks: Arc<Semaphore>,
     topics: topic::Waiting,
     /// The records whose Created card waits to be drawn again on this server.
     cards: Arc<Mutex<HashSet<String>>>,
@@ -111,6 +119,7 @@ impl RecordChannels {
             public_base_url,
             names: lead::Names::default(),
             locks: Arc::new(Semaphore::new(LOCKS_AT_ONCE)),
+            run_locks: Arc::new(Semaphore::new(LOCKS_AT_ONCE)),
             topics: topic::Waiting::default(),
             cards: Arc::default(),
         }
@@ -203,14 +212,28 @@ impl RecordChannels {
     /// Holds what `key` names against other changes of it, on any server. None when another change
     /// still holds it after [`LOCK_WAIT`].
     pub(crate) async fn lock(&self, key: &str) -> Option<Lock> {
-        let permit = tokio::time::timeout(LOCK_WAIT, Arc::clone(&self.locks).acquire_owned())
-            .await
-            .ok()?
-            .ok()?;
+        self.lock_among(&self.locks, LOCK_WAIT, key).await
+    }
+
+    /// Holds an on-call run's messages. Posting them changes what a record's lock holds too, so
+    /// these are counted on their own: a run never waits for a place another one has.
+    async fn lock_run(&self, key: &str) -> Option<Lock> {
+        self.lock_among(&self.run_locks, RUN_LOCK_WAIT, key).await
+    }
+
+    async fn lock_among(&self, locks: &Arc<Semaphore>, wait: Duration, key: &str) -> Option<Lock> {
+        let permit = match Arc::clone(locks).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => tokio::time::timeout(wait, Arc::clone(locks).acquire_owned())
+                .outside()
+                .await
+                .ok()?
+                .ok()?,
+        };
         let held = async {
             let mut transaction = self.pool.begin().await?;
             sqlx::query("SELECT set_config('lock_timeout', $1, TRUE)")
-                .bind(format!("{}ms", LOCK_WAIT.as_millis()))
+                .bind(format!("{}ms", wait.as_millis()))
                 .execute(&mut *transaction)
                 .await?;
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
