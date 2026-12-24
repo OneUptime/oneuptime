@@ -19,6 +19,7 @@ mod data_migrations_access_analytics;
 mod data_migrations_core;
 mod data_migrations_security_runbooks;
 mod data_observability_agent;
+mod data_repairs;
 mod database;
 mod datastores;
 mod edition;
