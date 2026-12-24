@@ -4,6 +4,7 @@ use super::series_rollup::{new_rollup_fingerprint, resolved_root_cause};
 use super::*;
 use crate::stored_check::CheckToKeep;
 use ou_model_hooks::service_references::monitor_depends_on_sql;
+use ou_model_hooks::DashboardUrl;
 use ou_workers::executors::monitor_status_follow_up::STATUS_DECIDED_BY_CHECK_OF;
 
 /// The monitor types whose records each describe the one check that opened them, even when the
@@ -58,8 +59,9 @@ fn has_stopped_breaching(
 #[derive(Clone)]
 pub struct MonitorRecords {
     pub(super) pool: PgPool,
-    service: Arc<PgService>,
-    clickhouse: Option<ClickHouseClient>,
+    pub(super) service: Arc<PgService>,
+    pub(super) clickhouse: Option<ClickHouseClient>,
+    pub(super) dashboard: DashboardUrl,
     incidents_disabled: bool,
     alerts_disabled: bool,
     run_feed: OnCallRunFeedRelay,
@@ -129,13 +131,15 @@ impl MonitorRecords {
             pool,
             service,
             clickhouse: None,
+            dashboard: DashboardUrl::from_env(env),
             incidents_disabled,
             alerts_disabled,
             run_feed: OnCallRunFeedRelay::default(),
         }
     }
 
-    /// Reads ClickHouse metrics for OpenStack alert context (busiest instances on a hypervisor).
+    /// Reads what the text of a record says beyond its check from ClickHouse: the busiest
+    /// instances of an OpenStack hypervisor, and the exceptions of an Exceptions monitor.
     #[must_use]
     pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
         self.clickhouse = Some(clickhouse);
