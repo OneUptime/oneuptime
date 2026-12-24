@@ -259,7 +259,7 @@ impl MonitorOwnerHooks {
         };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn(invite);
+                ou_runtime::requests::spawn_on(&runtime, invite);
             }
             Err(_) => invite.await,
         }

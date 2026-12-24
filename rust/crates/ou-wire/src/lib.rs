@@ -17,6 +17,7 @@ pub use codec::{deserialize_value, parse_wire_json, serialize_value, WireError, 
 pub use error::{
     build_error_response, is_empty_error_phrase, is_valid_http_status, to_error_reference,
     with_server_error_reference, ErrorField, ExceptionCode, WireErrorResponse,
+    UNEXPLAINED_SERVER_ERROR,
 };
 pub use object_type::ObjectType;
 pub use pagination::{

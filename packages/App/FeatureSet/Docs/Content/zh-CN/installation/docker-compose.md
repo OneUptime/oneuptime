@@ -1928,10 +1928,10 @@ echo "SELECT pg_drop_replication_slot('old_standby');" | sh Scripts/Install/With
 :::
 
 :::details 错误消息给出了参考编号
-参考编号（例如 `1a2b3c4d`）是失败请求的 ID 的开头部分，OneUptime 对该请求的响应会在 `X-Request-Id` 标头中给出完整的 ID。ingress 和应用都会在该请求的日志行中写入这个 ID：ingress 写在访问日志行的末尾，形式为 `req=` 加上 ID；应用写在响应期间所写的每一行的时间和级别之后，形式为 `[ref 1a2b3c4d]`。应用会把错误连同其堆栈写在单独一行中，并注明参考编号，因此在两份日志中搜索该参考编号，就能看到什么失败了以及在哪里失败：
+参考编号（例如 `1a2b3c4d`）是失败请求的 ID 的开头部分，OneUptime 对该请求的响应会在 `X-Request-Id` 标头中给出完整的 ID。ingress 和应用都会在该请求的日志行中写入这个 ID：ingress 写在访问日志行的末尾，形式为 `req=` 加上 ID；应用写在响应期间所写的每一行的时间和级别之后，形式为 `[ref 1a2b3c4d]`。对于失败的请求，应用还会写一行，说明是哪个请求以及出了什么问题，因此在两份日志中搜索该参考编号，就能看到什么失败了以及为什么失败：
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 使用 `LOG_FORMAT=json` 时，应用的每一行都会在 `reference` 字段中包含参考编号，在 `requestId` 中包含完整的 ID。

@@ -1513,6 +1513,28 @@ async fn logs_reference_search_and_support_bundle_archive_scrub_every_secret() -
         .iter()
         .any(|l| l.contains("starting request req-abc123")));
 
+    // An error as the server prints it (ou-runtime's own tests hold it to this file): only its
+    // level says that it is one.
+    let printed: HashMap<String, Vec<String>> = serde_json::from_str(include_str!(
+        "../../../ou-runtime/tests/fixtures/printed_lines.json"
+    ))?;
+    for (format, lines) in &printed {
+        let log: String = lines
+            .iter()
+            .map(|line| format!("app-1  | 2026-12-24T03:12:09.120456789Z {line}\n"))
+            .collect();
+        let runner = FakeRunner::new(&[("docker compose logs", Finished::exited(0, &log))]);
+        for (since, reference) in [("1h", None), ("24h", Some("1a2b3c4d"))] {
+            let shown = logs_section_of(&runner, dir.path(), &env, since, reference);
+            for text in &printed["text"] {
+                assert!(
+                    shown.contains(&format!("    {text}")),
+                    "{format}: {shown:?}"
+                );
+            }
+        }
+    }
+
     // Secret scrubbing patterns (env secrets, `*_FILE`, AWS, Azure, SQL, Bearer, JWT).
     assert!(is_secret_setting_name("DATABASE_PASSWORD"));
     assert!(!is_secret_setting_name("DISABLE_MCP_OAUTH"));

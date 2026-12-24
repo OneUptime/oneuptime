@@ -538,7 +538,7 @@ impl WorkspaceAskToConnect {
             return Ok((status, None));
         }
         let asker = self.clone();
-        let handle = tokio::spawn(async move {
+        let handle = ou_runtime::requests::spawn(async move {
             asker
                 .ask(project_id, workspace, auth, people, run, holder)
                 .await;

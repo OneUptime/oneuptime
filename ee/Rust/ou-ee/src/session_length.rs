@@ -309,7 +309,7 @@ impl Inner {
             landed: landed.clone(),
         });
         let inner = Arc::clone(self);
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             let read = inner.loader.load_lengths().await;
             let loaded = inner.land(id, generation, read);
             land.send_replace(Some(loaded));

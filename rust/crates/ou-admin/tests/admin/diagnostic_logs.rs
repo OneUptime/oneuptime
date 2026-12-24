@@ -16,7 +16,7 @@ use ou_base_api::{AuthResolver, InMemoryAuthResolver};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_runtime::fleet_logs::{this_process, FleetLogs, Line, Sender, MOST_LINES, MOST_WAITING};
 use ou_runtime::log_level::{apply_raised_log_level, RaiseApplied, RaisedLogLevel};
-use ou_runtime::LogStream;
+use ou_runtime::{LogOutput, LogStream};
 use ou_security::ClientIpResolver;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -31,8 +31,10 @@ fn worker(pool: PgPool, valkey: Option<Arc<ValkeyCacheBackend>>) -> (Router, Str
     let key = Uuid::new_v4();
     let auth = InMemoryAuthResolver::new("diagnostic-logs-test");
     auth.set_master_api_key(key, Some(Uuid::new_v4().to_string()));
-    let mut settings = HealthSettings::default();
-    settings.app_role = "critical-worker".to_string();
+    let settings = HealthSettings {
+        app_role: "critical-worker".to_string(),
+        ..HealthSettings::default()
+    };
     let state = AdminState::new(
         pool,
         AdminSettings {
@@ -104,6 +106,16 @@ async fn valkey(
     }
 }
 
+/// Sets up this process's log as the server does.
+fn log_as_the_server() {
+    let output = LogOutput {
+        service: "api",
+        json: true,
+        stream: LogStream::Stderr,
+    };
+    ou_runtime::init_tracing_with_collector(output, "info", None);
+}
+
 #[tokio::test]
 async fn a_warning_of_any_process_is_in_diagnostic_logs_and_in_the_support_bundle() -> TestResult {
     let (Some((_db, pool)), Some(valkey)) =
@@ -111,7 +123,7 @@ async fn a_warning_of_any_process_is_in_diagnostic_logs_and_in_the_support_bundl
     else {
         return Ok(());
     };
-    ou_runtime::init_tracing_with(true, LogStream::Stderr, "info");
+    log_as_the_server();
     let admin = worker(pool, Some(Arc::clone(&valkey)));
     let marker = Uuid::new_v4().simple().to_string();
     let (worker_name, app_name) = (format!("worker-{marker}"), format!("app-{marker}"));
@@ -263,7 +275,7 @@ async fn a_server_without_valkey_shows_its_own_lines_and_its_global_probes() -> 
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    ou_runtime::init_tracing_with(true, LogStream::Stderr, "info");
+    log_as_the_server();
     let admin = worker(pool, None);
     let marker = Uuid::new_v4().simple().to_string();
     tracing::warn!("{marker} of the server, token=not-for-the-page");

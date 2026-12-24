@@ -1928,10 +1928,10 @@ Pour garder un service à un niveau qui lui est propre, définissez sa variable 
 :::
 
 :::details Un message d'erreur donne une référence
-La référence, comme `1a2b3c4d`, est le début de l'id de la requête qui a échoué, et la réponse de OneUptime à cette requête nomme l'id entier dans son en-tête `X-Request-Id`. L'ingress et l'application écrivent tous deux l'id sur leurs lignes de la requête : l'ingress à la fin de sa ligne d'accès, sous la forme `req=` suivi de l'id, et l'application après l'heure et le niveau de chaque ligne qu'elle écrit en répondant, sous la forme `[ref 1a2b3c4d]`. L'application écrit une erreur avec sa pile, sur une ligne à part qui nomme la référence : une recherche de la référence dans les deux journaux montre donc ce qui a échoué et où :
+La référence, comme `1a2b3c4d`, est le début de l'id de la requête qui a échoué, et la réponse de OneUptime à cette requête nomme l'id entier dans son en-tête `X-Request-Id`. L'ingress et l'application écrivent tous deux l'id sur leurs lignes de la requête : l'ingress à la fin de sa ligne d'accès, sous la forme `req=` suivi de l'id, et l'application après l'heure et le niveau de chaque ligne qu'elle écrit en répondant, sous la forme `[ref 1a2b3c4d]`. Pour une requête qui a échoué, l'application écrit aussi une ligne qui dit de quelle requête il s'agissait et ce qui s'est mal passé : une recherche de la référence dans les deux journaux montre donc ce qui a échoué et pourquoi :
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 Avec `LOG_FORMAT=json`, chaque ligne de l'application porte la référence dans son champ `reference`, et l'id entier dans `requestId`.

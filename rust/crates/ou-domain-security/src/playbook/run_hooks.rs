@@ -693,7 +693,7 @@ impl ModelHooks for SecurityPlaybookRunHooks {
             // message in Slack and Microsoft Teams says the run was cancelled, and asks nobody.
             let messaging = Arc::clone(&self.messaging);
             let (project, run) = (project_id.to_string(), run_id.to_string());
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 messaging.refresh_playbook_approvals(&project, &run).await;
             });
             let line = lines::playbook_cancelled(&name.unwrap_or_default());
