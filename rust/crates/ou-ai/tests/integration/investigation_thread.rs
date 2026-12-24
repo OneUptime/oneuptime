@@ -191,6 +191,7 @@ async fn fixture_with(
     has_provider: bool,
     hooked: bool,
 ) -> Result<Fixture, Failure> {
+    crate::shared_reads::install();
     let project = seed_project(&pool, "Shop", "Payments run on pg-main.").await?;
     let other_project = seed_project(&pool, "Other", "").await?;
     let resolver = Arc::new(InMemoryAuthResolver::new(

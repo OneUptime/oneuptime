@@ -120,6 +120,7 @@ struct Fixture {
 }
 
 async fn fixture(pool: PgPool) -> AnyResult<Fixture> {
+    crate::shared_reads::install();
     let project = seed_project(&pool, "Card").await?;
     let other_project = seed_project(&pool, "Other").await?;
     let service = Arc::new(PgService::new(
@@ -744,8 +745,7 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
     .await?;
     assert_eq!(status, StatusCode::OK, "{rows}");
     assert_eq!(rows["rowCount"], json!(0));
-    let held: Value = serde_json::from_str(rows["text"].as_str().unwrap_or_default())?;
-    assert_eq!(held["monitors"], json!([]));
+    assert_eq!(rows["text"], json!("Monitors (0 found)\n(no rows found)"));
     for (caller, citation, message) in [
         (&f.owner, "C7", "This evidence is no longer available."),
         (

@@ -5,20 +5,25 @@
 //! alerts are weighed where every other read weighs them.
 
 use chrono::{DateTime, Utc};
+use futures::stream::{self, StreamExt, TryStreamExt};
 use http::HeaderMap;
 use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::code_task::RepositoryReaders;
 use ou_analytics_api::AnalyticsApiState;
-use ou_db_pg::{find_table, PgRow, PgService};
+use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_sandbox::js::value::string_to_number;
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
-use super::args::{iso, parse_date};
+use super::ai_only::StatusPageAddresses;
+use super::args::{iso, parse_date, Args};
 use super::error::ToolError;
 use crate::api_client::McpApiClient;
 use crate::caller::{header_map, ToolCaller};
+
+/// How many counts one tool asks the database for at a time.
+const COUNTS_AT_ONCE: usize = 4;
 
 /// A page of rows a tool asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +36,28 @@ impl Page {
     /// The first `limit` rows.
     pub(crate) const fn first(limit: u32) -> Self {
         Self { skip: 0, limit }
+    }
+
+    /// The rows the arguments `limit` and `skip` ask for: `usual` of them when they do not say,
+    /// at most `most`, and after 500 others at most.
+    pub(crate) fn asked(args: &Args<'_>, usual: u32, most: u32) -> Self {
+        let number = |key: &str, usual: u32, least: u32, most: u32| {
+            u32::try_from(args.number(key, usual.into(), least.into(), most.into()))
+                .unwrap_or(usual)
+        };
+        Self {
+            skip: number("skip", 0, 0, 500),
+            limit: number("limit", usual, 1, most),
+        }
+    }
+
+    /// How a label counts the `shown` rows of this page of `total`: "3 found", or "10 of 34" of
+    /// more than the page holds.
+    pub(crate) fn count_words(shown: usize, total: u64) -> String {
+        match total > shown as u64 {
+            true => format!("{shown} of {total}"),
+            false => format!("{shown} found"),
+        }
     }
 
     /// `text`, the `shown` rows of a page of `total`, after a sentence that says which rows these
@@ -64,6 +91,8 @@ pub(crate) struct Reader<'a> {
     /// The database that says what a resource's telemetry is told by, for a route that does not
     /// look it up itself.
     pub(crate) pool: Option<&'a PgPool>,
+    /// Where this installation serves its status pages, when it is known.
+    pub(crate) status_pages: Option<&'a StatusPageAddresses>,
     /// What repositories' histories are opened with, when this server reads them.
     pub(crate) code_commits: Option<&'a CodeHostCommits>,
     /// What repositories' files are read with, when this server reads them.
@@ -172,6 +201,40 @@ impl Reader<'_> {
         Ok(found.rows)
     }
 
+    /// The records of `table` that `query` matches in the caller's project, read as OneUptime
+    /// itself: what decides how something the caller may read is told, such as whether anything
+    /// still checks the monitor a status page shows. None of it is told as it stands.
+    pub(crate) async fn records_as_oneuptime(
+        &self,
+        table: &str,
+        query: Value,
+        select: Value,
+        sort: Value,
+        page: Page,
+    ) -> Result<Vec<PgRow>, ToolError> {
+        let found = self
+            .service
+            .find_by(
+                pg_table(table)?,
+                self.in_project(query),
+                Some(&object(select)),
+                Some(&object(sort)),
+                u64::from(page.skip),
+                page.limit,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        Ok(found.rows)
+    }
+
+    /// `query` in the caller's project alone: OneUptime itself reads every project.
+    fn in_project(&self, query: Value) -> Map<String, Value> {
+        let mut query = object(query);
+        query.insert("projectId".to_owned(), json!(self.project_id()));
+        query
+    }
+
     /// How many records of `table` `query` matches and the caller may read (Node's `countBy`).
     pub(crate) async fn count(
         &self,
@@ -183,6 +246,44 @@ impl Reader<'_> {
             .count_by(pg_table(table)?, query, None, &self.caller.props, false)
             .await?;
         Ok(counted.count)
+    }
+
+    /// How many records of `table` `query` matches in the caller's project, as OneUptime itself
+    /// counts them ([`Self::records_as_oneuptime`]).
+    pub(crate) async fn count_as_oneuptime(
+        &self,
+        table: &str,
+        query: Value,
+    ) -> Result<u64, ToolError> {
+        let root = InteractionProps::root();
+        let counted = self
+            .service
+            .count_by(pg_table(table)?, self.in_project(query), None, &root, false)
+            .await?;
+        Ok(counted.count)
+    }
+
+    /// How many records of `table` that `query` matches and the caller may read name each of
+    /// `ids` by `key`, in the order of `ids`.
+    pub(crate) async fn count_of_each(
+        &self,
+        table: &str,
+        key: &str,
+        ids: &[String],
+        query: Value,
+    ) -> Result<Vec<u64>, ToolError> {
+        let query = self.in_project(query);
+        let mut queries = Vec::with_capacity(ids.len());
+        for id in ids {
+            let mut query = query.clone();
+            query.insert(key.to_owned(), json!(id));
+            queries.push(query);
+        }
+        stream::iter(queries)
+            .map(|query| self.count(table, query))
+            .buffered(COUNTS_AT_ONCE)
+            .try_collect()
+            .await
     }
 
     /// The names of whoever owns the record `id`, teams and people, `most` of each: out of the
@@ -272,6 +373,14 @@ pub(crate) fn person(record: &PgRow, relation: &str) -> Option<String> {
     related(record, relation, "name").or_else(|| related(record, relation, "email"))
 }
 
+/// The ids of `records`, one for each.
+pub(crate) fn ids_of(records: &[PgRow]) -> Vec<String> {
+    records
+        .iter()
+        .map(|record| text(record, "_id").unwrap_or_default())
+        .collect()
+}
+
 /// The names of the records a list names, in their order.
 fn names_of(record: &PgRow, relation: &str) -> Vec<String> {
     record
@@ -335,6 +444,11 @@ pub(crate) fn contains(words: &str) -> Value {
     json!({ "_type": "Search", "value": words })
 }
 
+/// A filter that takes any of `ids` (`QueryHelper.any`).
+pub(crate) fn any_of(ids: &[String]) -> Value {
+    json!({ "_type": "Includes", "value": ids })
+}
+
 /// The table `name` of the schema.
 pub(crate) fn pg_table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, ToolError> {
     find_table(name).ok_or_else(|| ToolError::bad_data(format!("{name} cannot be read.")))
@@ -371,6 +485,16 @@ pub(crate) fn plain<'a>(row: &'a Map<String, Value>, key: &str) -> Option<&'a Va
         _ => value,
     };
     (!value.is_null()).then_some(value)
+}
+
+/// A row's value, without its wrapper; `null` when it has none.
+pub(crate) fn value_of(row: &Map<String, Value>, key: &str) -> Value {
+    plain(row, key).cloned().unwrap_or(Value::Null)
+}
+
+/// Whether a row's flag is set.
+pub(crate) fn is_set(row: &Map<String, Value>, key: &str) -> bool {
+    plain(row, key).and_then(Value::as_bool) == Some(true)
 }
 
 /// A row's text; a number as it is written. None when it has none, or an empty one.

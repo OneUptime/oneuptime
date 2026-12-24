@@ -434,8 +434,8 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
                    'Warning',
                    '{"env":"prod","team":"payments"}'::jsonb,
                    '{"engine":"postgres","multiAz":true}'::jsonb,
-                   '[{"relation":"attachedTo","target":"vpc-123"}]'::jsonb,
-                   '[{"host":"checkout.rds.internal","port":5432}]'::jsonb,
+                   '[{"kind":"runs-in","target":"vpc-123"}]'::jsonb,
+                   '["checkout.rds.internal"]'::jsonb,
                    '{"cpuPercent":84.5}'::jsonb)
            RETURNING "_id""#,
     )
@@ -469,8 +469,8 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .execute(&pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "StatusPageSubscriber" (version, "projectId", "statusPageId", "subscriberEmail")
-           VALUES (1, $1, $2, 'ops@customer.example')"#,
+        r#"INSERT INTO "StatusPageSubscriber" (version, "projectId", "statusPageId", "subscriberEmail", "isSubscriptionConfirmed")
+           VALUES (1, $1, $2, 'ops@customer.example', TRUE), (1, $1, $2, 'dev@customer.example', FALSE)"#,
     )
     .bind(project_id)
     .bind(sp_id)
@@ -664,7 +664,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
                (version, "projectId", name, slug, "sliType", "targetPercentage",
                 "windowDays", "sloStatus", "isArchived", "currentSliPercentage")
            VALUES
-               (1, $1, 'Checkout Availability', 'checkout-avail', 'Monitor Uptime', 99.9, 30, 'Breached', FALSE, 98.5),
+               (1, $1, 'Checkout Availability', 'checkout-avail', 'Monitor Uptime', 99.9, 30, 'Budget Exhausted', FALSE, 98.5),
                (1, $1, 'Archived SLO', 'archived-slo', 'Monitor Uptime', 99.0, 30, 'Healthy', TRUE, 99.9)
            RETURNING "_id""#,
     )
@@ -677,7 +677,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
                 "detailMarkdown", "firstSeenAt", "lastSeenAt", "telemetryServiceId", "serviceName",
                 "occurrenceCount")
            VALUES
-               (1, $1, 'LatencyRegression', 'High', 'Open', 'fp-ins-1', 'Slow checkout SQL',
+               (1, $1, 'LatencyRegression', 'High', 'Detected', 'fp-ins-1', 'Slow checkout SQL',
                 'Latency increased after deploy', NOW(), NOW(), $2, 'checkout-api', 12),
                (1, $1, 'ErrorSpike', 'Low', 'Dismissed', 'fp-ins-2', 'Old dismissed insight',
                 'Dismissed item', NOW(), NOW(), NULL, 'other-svc', 1)"#,
@@ -836,64 +836,71 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         missing_cr.is_err(),
         "query_cloud_resource without ID must error"
     );
-    let cr = call_json(
+    let cr = told(
         &exec,
         project_id,
         "query_cloud_resource",
         json!({ "cloudResourceId": cloud_res_id.to_string() }),
     )
     .await?;
-    assert_eq!(cr["resource"]["tags"]["team"], json!("payments"));
-    assert_eq!(cr["resource"]["metadata"]["engine"], json!("postgres"));
-    assert_eq!(
-        cr["resource"]["relationships"][0]["target"],
-        json!("vpc-123")
-    );
-    assert_eq!(cr["resource"]["healthSeverity"], json!("Warning"));
+    for (field, wanted) in [
+        ("health", "Warning"),
+        ("team", "payments"),
+        ("engine", "postgres"),
+        ("cpuPercent", "84.5"),
+        ("hosts", "checkout.rds.internal"),
+        ("relationship", "Runs in"),
+        ("other", "vpc-123"),
+    ] {
+        assert_eq!(fields(&cr, field), [wanted], "{cr}");
+    }
 
     // query_cloud_accounts: provider + search filters
-    let accts = call_json(
+    let accts = told(
         &exec,
         project_id,
         "query_cloud_accounts",
         json!({ "provider": "aws", "search": "prod" }),
     )
     .await?;
-    assert_eq!(accts["count"], json!(1));
-    assert_eq!(accts["rows"][0]["id"], json!(cloud_acct_id.to_string()));
+    assert_eq!(fields(&accts, "id"), [cloud_acct_id.to_string()], "{accts}");
 
     // query_scheduled_maintenance
-    let maint = call_json(
+    let maint = told(
         &exec,
         project_id,
         "query_scheduled_maintenance",
         json!({ "scheduledMaintenanceId": maint_id.to_string() }),
     )
     .await?;
-    assert_eq!(maint["rows"][0]["title"], json!("Postgres 17 Upgrade"));
-    assert_eq!(maint["rows"][0]["state"], json!("Scheduled"));
+    assert_eq!(fields(&maint, "title"), ["Postgres 17 Upgrade"], "{maint}");
+    assert_eq!(fields(&maint, "state"), ["Scheduled"]);
 
     // query_status_pages & announcements
-    let sps = call_json(&exec, project_id, "query_status_pages", json!({})).await?;
-    assert_eq!(sps["count"], json!(2));
-    assert!(
-        sps.to_string().contains("\"visibility\":\"Private\""),
-        "{sps}"
-    );
-    let pub_sp = sps["rows"]
-        .as_array()
-        .and_then(|a| a.iter().find(|r| r["id"] == json!(sp_id.to_string())))
-        .ok_or("missing public status page")?;
-    assert_eq!(pub_sp["resourceCount"], json!(1));
-    assert_eq!(pub_sp["subscriberCount"], json!(1));
-    let anns = call_json(
+    let sps = told(&exec, project_id, "query_status_pages", json!({})).await?;
+    assert_eq!(fields(&sps, "visibility"), ["Public", "Private"], "{sps}");
+    let pub_sp = told(
+        &exec,
+        project_id,
+        "query_status_pages",
+        json!({ "statusPageId": sp_id.to_string() }),
+    )
+    .await?;
+    for (field, wanted) in [
+        ("resourcesShown", "Checkout API"),
+        ("resourceCount", "1"),
+        ("activeSubscriberCount", "1"),
+    ] {
+        assert_eq!(fields(&pub_sp, field), [wanted], "{pub_sp}");
+    }
+    let anns = told(
         &exec,
         project_id,
         "query_status_page_announcements",
         json!({ "withinDays": 7 }),
     )
     .await?;
-    assert_eq!(anns["count"], json!(1));
+    assert_eq!(fields(&anns, "title"), ["Scheduled DB Migration"], "{anns}");
 
     // query_runbooks & query_workflows (with steps + recentRuns)
     let rbs = call_json(
@@ -920,19 +927,19 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     assert!(wfs.contains("status=Success"), "{wfs}");
     assert!(wfs.contains(r#""componentId":"webhook""#), "{wfs}");
 
-    // query_teams: accepted members only
-    let teams = call_json(
+    // query_teams: who is in it, and who is invited and has not answered yet
+    let team = told(
         &exec,
         project_id,
         "query_teams",
         json!({ "teamId": team_id.to_string() }),
     )
     .await?;
-    assert_eq!(teams["rows"][0]["memberCount"], json!(1));
-    assert_eq!(
-        teams["rows"][0]["members"][0]["name"],
-        json!("Alice OnCall")
-    );
+    assert_eq!(fields(&team, "memberCount"), ["2"], "{team}");
+    let mut statuses = fields(&team, "status");
+    statuses.sort_unstable();
+    assert_eq!(statuses, ["invited (not yet accepted)", "member"]);
+    assert!(team.contains("name=Alice OnCall"), "{team}");
 
     // query_security_cases & query_security_playbooks
     let cases = call_json(
@@ -995,27 +1002,26 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     let repos = call_json(&exec, project_id, "list_code_repositories", json!({})).await?;
     assert_eq!(repos["rows"][0]["organizationName"], json!("acme"));
 
-    let slos = call_json(
+    let slos = told(
         &exec,
         project_id,
         "query_slos",
-        json!({ "sloStatus": "Breached", "nameSearch": "Checkout" }),
+        json!({ "sloStatus": "Budget Exhausted", "nameSearch": "Checkout" }),
     )
     .await?;
-    assert_eq!(slos["count"], json!(1));
-    assert_eq!(slos["slos"][0]["id"], json!(slo_id.to_string()));
+    assert_eq!(fields(&slos, "id"), [slo_id.to_string()], "{slos}");
 
-    let insights = call_json(
+    let insights = told(
         &exec,
         project_id,
         "query_ai_insights",
-        json!({ "serviceId": service_id.to_string(), "status": "Open", "lookbackDays": 7 }),
+        json!({ "serviceId": service_id.to_string(), "status": "Detected", "lookbackDays": 7 }),
     )
     .await?;
-    assert_eq!(insights["count"], json!(1));
     assert_eq!(
-        insights["insights"][0]["serviceName"],
-        json!("checkout-api")
+        fields(&insights, "serviceName"),
+        ["checkout-api"],
+        "{insights}"
     );
 
     let excs = told(
@@ -1095,41 +1101,41 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         .await;
     assert!(missing_cr.is_err());
 
-    let acct_by_id = call_json(
+    let acct_by_id = told(
         &exec,
         project_id,
         "query_cloud_accounts",
         json!({ "cloudAccountRecordId": cloud_acct_id.to_string() }),
     )
     .await?;
-    assert_eq!(acct_by_id["count"], json!(1));
+    assert_eq!(
+        fields(&acct_by_id, "name"),
+        ["AWS Prod Account"],
+        "{acct_by_id}"
+    );
 
-    let maint_list = call_json(
+    let maint_list = told(
         &exec,
         project_id,
         "query_scheduled_maintenance",
         json!({ "pastDays": 1, "upcomingDays": 7 }),
     )
     .await?;
-    assert_eq!(maint_list["count"], json!(1));
+    assert_eq!(
+        fields(&maint_list, "title"),
+        ["Postgres 17 Upgrade"],
+        "{maint_list}"
+    );
 
-    let sp_by_id = call_json(
-        &exec,
-        project_id,
-        "query_status_pages",
-        json!({ "statusPageId": sp_id.to_string() }),
-    )
-    .await?;
-    assert_eq!(sp_by_id["count"], json!(1));
-
-    let anns_by_sp = call_json(
+    // The one announcement there is stands on no page.
+    let anns_by_sp = told(
         &exec,
         project_id,
         "query_status_page_announcements",
         json!({ "statusPageId": sp_id.to_string() }),
     )
     .await?;
-    assert!(anns_by_sp["rows"].is_array());
+    assert!(fields(&anns_by_sp, "title").is_empty(), "{anns_by_sp}");
 
     assert_eq!(
         call_json(&exec, project_id, "query_runbooks", json!({})).await?["count"],
@@ -1140,10 +1146,8 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         workflows.contains("name=Escalate P1") && workflows.contains("lastRunStatus=Success"),
         "{workflows}"
     );
-    assert_eq!(
-        call_json(&exec, project_id, "query_teams", json!({})).await?["count"],
-        json!(1)
-    );
+    let teams = told(&exec, project_id, "query_teams", json!({})).await?;
+    assert_eq!(fields(&teams, "name"), ["Core SRE"], "{teams}");
 
     let sc_none = call_json(
         &exec,
@@ -1207,26 +1211,37 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .await?;
     assert_eq!(repos_search["count"], json!(1));
 
-    let slo_by_id = call_json(
+    let slo_by_id = told(
         &exec,
         project_id,
         "query_slos",
-        json!({ "sloId": slo_id.to_string(), "includeArchived": true }),
+        json!({ "sloId": slo_id.to_string() }),
     )
     .await?;
-    assert_eq!(slo_by_id["count"], json!(1));
-    let slos_all_archived = call_json(
+    assert_eq!(
+        fields(&slo_by_id, "name"),
+        ["Checkout Availability"],
+        "{slo_by_id}"
+    );
+    let slos_all_archived = told(
         &exec,
         project_id,
         "query_slos",
         json!({ "includeArchived": true, "skip": 1 }),
     )
     .await?;
-    assert_eq!(slos_all_archived["count"], json!(1));
+    assert!(
+        slos_all_archived.starts_with("SLOs (1 of 2)\n"),
+        "{slos_all_archived}"
+    );
 
     let insight_by_skip =
-        call_json(&exec, project_id, "query_ai_insights", json!({ "skip": 1 })).await?;
-    assert_eq!(insight_by_skip["count"], json!(1));
+        told(&exec, project_id, "query_ai_insights", json!({ "skip": 1 })).await?;
+    assert_eq!(
+        fields(&insight_by_skip, "title").len(),
+        1,
+        "{insight_by_skip}"
+    );
 
     let excs_skip = told(
         &exec,
@@ -1333,26 +1348,19 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         .await?["count"],
         json!(0)
     );
-    assert_eq!(
-        call_json(
-            &exec,
-            project_id,
+    for (tool, asked) in [
+        (
             "query_slos",
-            json!({ "sloStatus": "AtRisk", "nameSearch": "none" })
-        )
-        .await?["count"],
-        json!(0)
-    );
-    assert_eq!(
-        call_json(
-            &exec,
-            project_id,
+            json!({ "sloStatus": "At Risk", "nameSearch": "none" }),
+        ),
+        (
             "query_ai_insights",
-            json!({ "insightId": Uuid::new_v4().to_string(), "status": "Resolved" })
-        )
-        .await?["count"],
-        json!(0)
-    );
+            json!({ "insightId": Uuid::new_v4().to_string(), "status": "Resolved" }),
+        ),
+    ] {
+        let none = told(&exec, project_id, tool, asked).await?;
+        assert!(fields(&none, "id").is_empty(), "{none}");
+    }
     assert_eq!(
         call_json(
             &exec,

@@ -594,16 +594,14 @@ async fn pg_tools_escape_ilike_wildcards_literally() -> TestResult {
         );
     }
 
-    let mon_by_name = exec
-        .execute_observability_tool(
-            &pid,
-            "query_monitors",
-            &args_map(json!({ "nameSearch": "api_v1_100%" })),
-        )
-        .await?;
-    let v: Value = serde_json::from_str(&mon_by_name.text)?;
-    assert_eq!(v["count"], json!(1), "{}", mon_by_name.text);
-    assert_eq!(v["monitors"][0]["id"], json!(mon_lit.to_string()));
+    let by_name = told(
+        &exec,
+        project_id,
+        "query_monitors",
+        json!({ "nameSearch": "api_v1_100%" }),
+    )
+    .await?;
+    assert_eq!(fields(&by_name, "id"), [mon_lit.to_string()], "{by_name}");
 
     Ok(())
 }

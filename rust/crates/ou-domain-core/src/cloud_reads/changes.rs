@@ -279,7 +279,7 @@ pub struct IndexedResource {
 }
 
 /// The last segment of an ARN, an ARM id or a resource name (`lastSegment`).
-fn last_segment(value: &str) -> &str {
+pub fn last_segment(value: &str) -> &str {
     let cut = match (value.rfind('/'), value.rfind(':')) {
         (Some(slash), Some(colon)) => Some(slash.max(colon)),
         (slash, colon) => slash.or(colon),
