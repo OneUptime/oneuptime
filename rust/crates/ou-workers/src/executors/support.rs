@@ -35,6 +35,7 @@ use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_schema_ir::PgTableDescriptor;
+use ou_telemetry::otlp_codec::{OtlpLogsRequest, OtlpMetricsRequest};
 use ou_telemetry::OwnChanges;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -140,6 +141,28 @@ pub trait TelemetryImporter: Send + Sync + fmt::Debug {
         source_id: &str,
         payload: &serde_json::Value,
     ) -> Result<usize, String>;
+
+    /// [`Self::import_metrics`] of an export that is decoded already, `bytes` long as JSON.
+    async fn import_decoded_metrics(
+        &self,
+        _project_id: Uuid,
+        _source_id: &str,
+        _request: &OtlpMetricsRequest,
+        _bytes: u64,
+    ) -> Result<usize, String> {
+        Err("this importer takes no decoded metrics".to_string())
+    }
+
+    /// [`Self::import_logs`] of an export that is decoded already, `bytes` long as JSON.
+    async fn import_decoded_logs(
+        &self,
+        _project_id: Uuid,
+        _source_id: &str,
+        _request: &OtlpLogsRequest,
+        _bytes: u64,
+    ) -> Result<usize, String> {
+        Err("this importer takes no decoded logs".to_string())
+    }
 
     /// Whether `project_id` may take telemetry now, as every ingest path admits it: a project a
     /// master admin blocked may not, nor one pay-as-you-go billing refuses
