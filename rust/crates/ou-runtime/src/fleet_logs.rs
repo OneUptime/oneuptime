@@ -3,7 +3,12 @@
 //!
 //! The log (`log_lines`) holds each here inside the call that logs it, and does nothing else.
 //! `ou_admin::fleet_logs` sends what is held to Valkey, where every process's lines are read, and
-//! reads them here where there is no Valkey.
+//! reads them here where there is no Valkey. The global Runner sends its own with its check-ins
+//! ([`CheckInLines`]).
+
+mod check_in;
+
+pub use check_in::{read_sent_lines, CheckInLines, CHECK_IN_LINES_FIELD};
 
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
@@ -30,7 +35,7 @@ pub struct Line {
     pub at: DateTime<Utc>,
     /// Its level, as Node names it.
     pub level: &'static str,
-    /// Its message and its other fields. Its secrets are still in it, as in the log itself.
+    /// Its message and its other fields, without the credentials the log removed.
     pub text: String,
     /// The reference the error answers of the request it was logged in show, if it was in one.
     pub reference: Option<String>,
@@ -55,9 +60,14 @@ impl Line {
             sent_by: None,
         }
     }
+
+    /// Whether it is below WARN: such a line is kept only while a log level is raised.
+    pub fn is_raised(&self) -> bool {
+        !matches!(self.level, "WARN" | "ERROR" | "FATAL")
+    }
 }
 
-/// The process that sent a line with its check-in: a global probe.
+/// The process that sent a line with its check-in: a global probe, or the global Runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sender {
     /// Its role, one of Node's `FleetRole`s.
@@ -108,6 +118,8 @@ pub struct FleetLogs {
 #[derive(Debug, Default)]
 struct Held {
     own: Kept,
+    /// How many of WARN and worse it logged, those that were let go too.
+    logged: u64,
     /// Those another process sent, which push none of its own out.
     sent: Kept,
     /// Its own that wait to be sent: none before somebody sends them.
@@ -125,10 +137,13 @@ struct Kept {
 impl FleetLogs {
     /// Holds `line`.
     pub fn hold(&self, line: Line) {
-        let is_kept = matches!(line.level, "WARN" | "ERROR" | "FATAL");
+        let is_kept = !line.is_raised();
         let is_own = line.sent_by.is_none();
         let line = Arc::new(line);
         let mut held = self.held.lock();
+        if is_own && is_kept {
+            held.logged = held.logged.saturating_add(1);
+        }
         let kept = if is_own {
             &mut held.own
         } else {
@@ -156,6 +171,16 @@ impl FleetLogs {
             .flat_map(|kept| kept.lines.iter().chain(&kept.raised))
             .cloned()
             .collect()
+    }
+
+    /// How many lines of WARN and worse this process logged, and those after the first `count` as
+    /// far as they are still held.
+    fn logged_after(&self, count: u64) -> (u64, Vec<Arc<Line>>) {
+        let held = self.held.lock();
+        let lines = &held.own.lines;
+        let later = usize::try_from(held.logged.saturating_sub(count)).unwrap_or(usize::MAX);
+        let earlier = lines.len().saturating_sub(later);
+        (held.logged, lines.iter().skip(earlier).cloned().collect())
     }
 
     /// From now on this process's lines wait to be sent, those it logged as it started too.

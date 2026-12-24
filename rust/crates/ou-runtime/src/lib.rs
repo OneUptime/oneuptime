@@ -865,8 +865,8 @@ pub fn init_tracing(output: LogOutput) {
 ///
 /// The logs and spans go into `collector` too when provided, so binaries like
 /// `oneuptime-runner` and `oneuptime-probe` can export their own OTLP logs and spans without
-/// feedback loops (`#14100`). Without one, the warnings and errors are held for OneUptime Health
-/// to show ([`fleet_logs`]).
+/// feedback loops (`#14100`). The warnings and errors are held for OneUptime Health to show
+/// ([`fleet_logs`]).
 pub fn init_tracing_with_collector(
     output: LogOutput,
     directives: &str,
@@ -881,8 +881,7 @@ pub fn init_tracing_with_collector(
     let lines = log_lines::LogLines::new(
         writer,
         output.json.then_some(output.service),
-        // A probe and a Runner, which have a collector, send their own lines with their check-ins.
-        collector.is_none().then(fleet_logs::this_process),
+        Some(fleet_logs::this_process()),
     );
     let inner_dispatch = tracing::Dispatch::new(
         Registry::default()
