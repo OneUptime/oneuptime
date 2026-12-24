@@ -35,7 +35,7 @@ use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
     interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
     is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, monitor_type,
-    names_of_interface, names_of_table_row, normalize_disk_path, normalize_snmp_oid,
+    name_as_key, names_of_interface, names_of_table_row, normalize_disk_path, normalize_snmp_oid,
     to_agent_disk_path, unread, walked_table, why_not_read, NameOfRow, EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;

@@ -1,5 +1,6 @@
 import MetricView from "../Metrics/MetricView";
 import { chartWordsInReadersLanguage } from "../Metrics/Utils/ChartWordsInReadersLanguage";
+import { readablePortName } from "./PortName";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -121,11 +122,12 @@ const DeviceHealthCharts: FunctionComponent<ComponentProps> = (
             groupByAttributeKeys: ["interfaceName"],
           },
           getSeries: (data: AggregateModel): ChartSeries => {
-            return resolveSeriesTitleFromAttributes(
+            const series: ChartSeries = resolveSeriesTitleFromAttributes(
               data,
               ["interfaceName"],
               "Interface Utilization",
             );
+            return { ...series, title: readablePortName(series.title) };
           },
         },
         {

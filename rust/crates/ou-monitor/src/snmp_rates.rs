@@ -5,6 +5,7 @@
 use crate::criteria::date_at;
 use crate::criteria_types::normalize_snmp_oid;
 use chrono::{DateTime, Utc};
+use ou_network_events::device_text::is_same_name;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -108,7 +109,7 @@ pub fn attach_interface_rates(
         // A device that numbered its ports anew counts another port under this number now.
         let names = [iface.get("name"), prev.get("name")].map(|name| name.and_then(Value::as_str));
         if let [Some(name), Some(prev_name)] = names {
-            if name != prev_name {
+            if !is_same_name(name, prev_name) {
                 continue;
             }
         }
