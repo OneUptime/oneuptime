@@ -185,7 +185,9 @@ impl PgProbeWorkStore {
         })
     }
 
-    /// Takes the devices that are due, and sets when each is due again.
+    /// Takes the devices that are due, and sets when each is due again: its interval after
+    /// `now`, less half a minute, as a probe asks once a minute and may be a little early or late
+    /// (`getPollScheduleStart`). When a device was polled last is for its result to say.
     async fn claim_due_device_ids(
         &self,
         probe_id: Uuid,
@@ -194,8 +196,7 @@ impl PgProbeWorkStore {
     ) -> Result<Vec<Uuid>, sqlx::Error> {
         sqlx::query_scalar(
             r#"WITH "due" AS (
-                 SELECT nd."_id",
-                        GREATEST(1, COALESCE(nd."pollingIntervalInMinutes", 5)) AS "intervalMins"
+                 SELECT nd."_id"
                  FROM "NetworkDevice" nd
                  INNER JOIN "Project" p ON nd."projectId" = p."_id"
                  INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
@@ -210,20 +211,20 @@ impl PgProbeWorkStore {
                    AND p."isBlocked" = false
                    AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($4::text[]))
                    AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($4::text[]))
-                 ORDER BY nd."nextPollAt" ASC, nd."lastPolledAt" ASC NULLS FIRST
+                 ORDER BY nd."nextPollAt" ASC
                  LIMIT $3
                  FOR NO KEY UPDATE OF nd SKIP LOCKED
                ),
-               "updated" AS (
+               "claimed" AS (
                  UPDATE "NetworkDevice" AS nd
-                 SET "lastPolledAt" = $2,
-                     "nextPollAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
-                     "updatedAt" = CURRENT_TIMESTAMP
+                 SET "nextPollAt" = $2 - INTERVAL '30 seconds'
+                       + GREATEST(COALESCE(NULLIF(nd."pollingIntervalInMinutes", 0), 5), 1)
+                         * INTERVAL '1 minute'
                  FROM "due"
                  WHERE nd."_id" = "due"."_id"
                  RETURNING nd."_id"
                )
-               SELECT "_id" FROM "updated""#,
+               SELECT "_id" FROM "claimed""#,
         )
         .bind(probe_id)
         .bind(now)

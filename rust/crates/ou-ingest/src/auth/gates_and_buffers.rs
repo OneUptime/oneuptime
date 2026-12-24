@@ -361,13 +361,12 @@ impl From<JobError> for JobEnqueueError {
 /// on its MonitorIngest queue, whose backlog the ingest's
 /// `/metrics/queue-size` answers. The Worker, Workflow and other queues are
 /// another tier's, counted by its own endpoint, as Node counts them.
-pub const INGEST_JOB_QUEUES: [&str; 22] = [
+pub const INGEST_JOB_QUEUES: [&str; 21] = [
     "MonitorIngest",
     "probe-offline-report",
     SNMP_TRAP_LISTS_QUEUE,
     "probe-monitor-test",
     "probe-network-device-poll",
-    "probe-network-device-poll-batch",
     "probe-network-device-diagnostic",
     "probe-packet-capture-capability",
     "probe-packet-capture",

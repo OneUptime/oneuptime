@@ -4,11 +4,13 @@
 //! to find in these answers what it found before.
 
 use crate::probe_work_claims_on_postgres::{
-    insert_probe, post_json, setup_pg, test_secret, TestResult,
+    insert_probe, insert_project, post_json, setup_pg, test_secret, TestResult,
 };
 use axum::http::StatusCode;
 use axum::Router;
+use chrono::{Duration, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_ingest::probe_work::{DevicePollCapabilities, PgProbeWorkStore};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::network_device_hydration::hydrate_network_device_monitors;
 use serde_json::{json, Map, Value};
@@ -286,6 +288,55 @@ async fn credentials_that_cannot_be_read_hold_back_only_what_needs_them() -> Tes
             failed[id],
             "This device's SNMP credential profile could not be read just now. Try the walk again in a moment."
         );
+    }
+    Ok(())
+}
+
+/// Issue #17612: a probe asks once a minute, give or take a moment. It is handed a device at each
+/// of the device's minutes, not at every other.
+#[tokio::test]
+async fn a_device_is_due_each_time_its_probe_asks_after_an_interval() -> TestResult {
+    let Some((_database, pool, ..)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project = insert_project(&pool).await?;
+    let probe = insert_probe(&pool, Some(project), "key", false).await?;
+    let asked_first = Utc::now();
+    let mut devices = Vec::new();
+    for interval in [Some(1), Some(5), None, Some(0)] {
+        let device: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "NetworkDevice" ("version", "projectId", "probeId", "name", "slug",
+                   "hostname", "nextPollAt", "pollingIntervalInMinutes")
+               VALUES (1, $1, $2, 'Switch', gen_random_uuid()::text, '10.20.0.1', $3, $4)
+               RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(probe)
+        .bind(asked_first)
+        .bind(interval)
+        .fetch_one(&pool)
+        .await?;
+        devices.push((device, if interval == Some(1) { 1 } else { 5 }));
+    }
+    let work = PgProbeWorkStore::new(pool, KeySecrets::new(test_secret(), None));
+    let can = DevicePollCapabilities {
+        pings_devices: true,
+        reads_snmp_v3_contexts: true,
+    };
+    for minute in 0..=10 {
+        let late = Duration::milliseconds(if minute % 2 == 0 { 200 } else { -200 });
+        let asks_at = asked_first + Duration::minutes(minute) + late;
+        let handed_out = work
+            .claim_network_devices(&probe.to_string(), 100, can, asks_at)
+            .await?;
+        let handed_out = by_id(&json!(handed_out.devices), "networkDeviceId")?;
+        for (device, every) in &devices {
+            assert_eq!(
+                handed_out.contains_key(&device.to_string()),
+                minute % every == 0,
+                "minute {minute}, every {every}"
+            );
+        }
     }
     Ok(())
 }
