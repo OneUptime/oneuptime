@@ -2228,6 +2228,10 @@ async fn captcha_same_origin_cors_csp_and_redirect_guards() -> Result<(), Box<dy
     let cors_app = Router::new()
         .route("/api/test", get(|| async { StatusCode::OK }))
         .route(
+            "/mcp",
+            get(|| async { [(header::ACCESS_CONTROL_EXPOSE_HEADERS, "WWW-Authenticate")] }),
+        )
+        .route(
             "/webhook",
             options(|headers: HeaderMap| async move {
                 CorsConfig::cloud_events_validation_response(&headers)
@@ -2270,6 +2274,18 @@ async fn captcha_same_origin_cors_csp_and_redirect_guards() -> Result<(), Box<dy
         preflight.headers().get(header::ACCESS_CONTROL_EXPOSE_HEADERS).and_then(|v| v.to_str().ok()),
         Some("x-oneuptime-replay-directive, x-oneuptime-replay-config-epoch, x-oneuptime-replay-reason, Retry-After, x-oneuptime-fields-left-out, x-oneuptime-write-warning, x-request-id")
     );
+
+    // A route that says itself what it exposes is not written over
+    let own = cors_app
+        .clone()
+        .oneshot(Request::builder().uri("/mcp").body(Body::empty())?)
+        .await?;
+    let exposed: Vec<_> = own
+        .headers()
+        .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+        .iter()
+        .collect();
+    assert_eq!(exposed, ["WWW-Authenticate"]);
 
     // Normal GET carries exposed headers
     let normal = cors_app
