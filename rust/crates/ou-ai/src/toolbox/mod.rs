@@ -28,7 +28,7 @@ pub use data_security_writes::{
     installed_data_security_proposal_backend, installed_data_store_response_backend,
     ApproveDataSecurityProposalRequest, DataSecurityProposalBackend,
     DataSecurityProposalDecisionResult, DataStoreResponseBackend, DataStoreResponseRequest,
-    DataStoreResponseResult, DismissDataSecurityProposalRequest,
+    DataStoreResponseResult, DismissDataSecurityProposalRequest, VALID_RESPONSE_ACTIONS,
 };
 pub use executor::*;
 pub use metadata::*;

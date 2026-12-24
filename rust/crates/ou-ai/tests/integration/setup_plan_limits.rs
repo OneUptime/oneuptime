@@ -189,6 +189,7 @@ fn context(
         is_outside_chat: false,
         run_feed: Default::default(),
         code_tasks: None,
+        enterprise_features: None,
     }
 }
 

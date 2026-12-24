@@ -40,6 +40,7 @@ pub mod workflow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::{product_off_message, ServerProducts};
 use ou_db_pg::table_permission::ModelPermissions;
@@ -86,6 +87,8 @@ pub struct SetupActionContext {
     pub run_feed: OnCallRunFeedRelay,
     /// Code-task gate and starter for Data Security AI code fixes (`fix_data_security_issue_with_ai`).
     pub code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
+    /// Active Enterprise Edition features (used to gate SCIM Push Groups team locks).
+    pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
 }
 
 impl std::fmt::Debug for SetupActionContext {

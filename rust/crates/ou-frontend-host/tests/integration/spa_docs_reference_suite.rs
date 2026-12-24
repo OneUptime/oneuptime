@@ -83,7 +83,7 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
         product_name: Some("AcmeCloud".to_string()),
         favicon_url: Some("https://acme.test/favicon.ico".to_string()),
         logo_url: Some("https://acme.test/logo.png".to_string()),
-        dark_logo_url: None,
+        ..Default::default()
     };
     assert_eq!(
         replace_product_name_words("OneUptime and OneUptimeX use OneUptime.", "AcmeCloud"),

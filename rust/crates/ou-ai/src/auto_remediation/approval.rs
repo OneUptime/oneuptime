@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::command_plan::{CommandPlan, CommandStepType, PlanCommand};
 use super::suggestion::Subject;
+use super::DEFAULT_PRODUCT_NAME;
 use crate::hooks::table;
 use crate::pipelines::holds_any_permission;
 use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
@@ -68,6 +69,13 @@ pub struct Person<'a> {
     pub props: &'a InteractionProps,
 }
 
+/// Why an approval with no person behind it is refused, by the installation's own name: a fix is
+/// approved by someone, and two approvals are two different people
+/// (`getApproverMustBeAPersonMessage`).
+pub(crate) fn approver_must_be_a_person_message(product_name: &str) -> String {
+    format!("A fix is approved by a person signed in to {product_name}, so nothing was done.")
+}
+
 /// Who approves a fix.
 #[derive(Debug, Clone, Copy)]
 pub enum Approver<'a> {
@@ -90,10 +98,7 @@ impl Approver<'_> {
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .map(Some)
                 .ok_or_else(|| {
-                    DbError::BadData(
-                        "A fix is approved by a person signed in to OneUptime, so nothing was done."
-                            .to_string(),
-                    )
+                    DbError::BadData(approver_must_be_a_person_message(DEFAULT_PRODUCT_NAME))
                 }),
         }
     }

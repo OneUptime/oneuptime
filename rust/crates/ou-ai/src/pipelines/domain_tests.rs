@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
+use ou_db_pg::enterprise_features::CommunityEditionFeatures;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{DbError, InteractionProps};
@@ -14,6 +16,7 @@ use uuid::Uuid;
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::auto_remediation::pull_request_notes::PullRequestOpened;
 use crate::billing::{AiBilling, AiCreditCharger, ChargeError, CustomerCharge, RechargeGuard};
+use crate::code_webhooks::ProductNameSource;
 use crate::governance::AutoRechargeCharger;
 use crate::llm::{LLMProviderConfig, LLMUsage, LlmType};
 use crate::notifications::RecordingAiNotificationSender;
@@ -32,6 +35,16 @@ use crate::tokens::AiTokenUsageSum;
 use crate::AiError;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[derive(Debug)]
+struct StubBrandName;
+
+#[async_trait]
+impl ProductNameSource for StubBrandName {
+    async fn product_name(&self) -> Option<String> {
+        Some("Acme Brand".to_string())
+    }
+}
 
 #[derive(Debug)]
 struct StubTelemetryScopes;
@@ -361,7 +374,10 @@ async fn ai_state_builders_live_charger_gate_and_usage_logging() -> TestResult {
         .with_run_feed(OnCallRunFeedRelay::default())
         .with_pull_request_opened(Arc::new(StubPrOpened))
         .with_connection_tokens_kept_off_global_runners(true)
-        .with_notifier(Arc::new(RecordingAiNotificationSender::new()));
+        .with_notifier(Arc::new(RecordingAiNotificationSender::new()))
+        .with_product_name(Arc::new(StubBrandName))
+        .with_enterprise_features(Arc::new(CommunityEditionFeatures))
+        .with_remediation_locks(Semaphore::in_process());
 
     assert!(state.telemetry_read_scopes().is_some());
     assert!(state.counts_wrong_agent_keys_together());

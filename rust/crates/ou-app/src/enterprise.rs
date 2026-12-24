@@ -257,6 +257,13 @@ pub trait EnterpriseModule: Send + Sync + fmt::Debug {
         None
     }
 
+    /// Whether the installation's license lets it show its own name and logo right now
+    /// (Node's `WhiteLabelEntitlement.isWhiteLabelAllowed`). A license may end, or be renewed,
+    /// while the server runs, so every email asks again.
+    fn is_white_label_allowed(&self) -> bool {
+        false
+    }
+
     /// The bytes of the installation's own logo for light backgrounds
     /// (Node's `getProductBrandingLogo`), or `None`.
     fn product_branding_logo(&self) -> Option<Vec<u8>> {
@@ -473,14 +480,15 @@ pub fn mount(context: &Context<'_>, builder: &mut Builder) {
     }
 }
 
-/// The module's product branding, as the frontends ask for it
-/// (`EnterpriseEdition.getProductBranding`).
+/// The module's product branding, as everything in the server asks for it
+/// (`EnterpriseEdition.getProductBranding`): only what a page, a chat message or an email may
+/// show of it.
 #[derive(Debug, Clone)]
 pub struct EnterpriseBranding(pub Arc<dyn EnterpriseModule>);
 
 #[async_trait]
 impl ProductBrandingProvider for EnterpriseBranding {
     async fn current_branding(&self) -> Option<ProductBranding> {
-        self.0.product_branding().await
+        Some(self.0.product_branding().await?.sanitized())
     }
 }

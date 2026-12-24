@@ -42,6 +42,7 @@ fn user_ctx(
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     }
 }
 

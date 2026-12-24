@@ -20,6 +20,13 @@
 //! (`AutoRemediationDecision`), and the record's AI card words it.
 
 mod remediation_lanes;
+mod try_again;
+
+pub use try_again::{
+    get_try_again_refusal, remediation_retry_lock_key, try_again_for_subject,
+    RemediationTryAgainOutcome, RemediationTryAgainRefusal, IN_FLIGHT_SUGGESTION_STATUSES,
+    REMEDIATION_RETRY_LOCK_NAMESPACE, REMEDIATION_TRY_AGAIN_COOLDOWN_SECONDS,
+};
 
 use std::collections::HashSet;
 
@@ -289,6 +296,20 @@ pub(super) async fn apply_rules(
     entity: RuleEntity,
     id: Uuid,
 ) -> Result<RuleEvaluationOutcome, String> {
+    match decide_and_record(pool, project_id, entity, id).await? {
+        (_, Some(error)) => Err(error),
+        (outcome, None) => Ok(outcome),
+    }
+}
+
+/// [`apply_rules`], with the error that stopped the evaluation, if one did, beside the decision
+/// that says so: `Err` only when the record was not read or no decision was written down.
+pub(super) async fn decide_and_record(
+    pool: &PgPool,
+    project_id: Uuid,
+    entity: RuleEntity,
+    id: Uuid,
+) -> Result<(RuleEvaluationOutcome, Option<String>), String> {
     let matched_on = RuleSubject::load(pool, project_id, entity, id)
         .await
         .map_err(|error| format!("could not read the {}: {error}", entity.name()))?
@@ -303,16 +324,15 @@ pub(super) async fn apply_rules(
         execution_ids: Vec::new(),
         budget: MAX_SUGGESTIONS_PER_SUBJECT,
     };
-    if let Err(error) = subject.decide(&matched_on).await {
+    let stopped_by = subject.decide(&matched_on).await.err();
+    if let Some(error) = &stopped_by {
         // What was started before it failed stays in the decision.
         tracing::error!(%project_id, subject_id = %id, "AI: could not apply the AI rules: {error}");
         subject
             .entries
             .push(Value::Object(entry("Project", "EvaluationFailed")));
-        subject.record().await?;
-        return Err(error);
     }
-    subject.record().await
+    Ok((subject.record().await?, stopped_by))
 }
 
 /// Starts the follow-up round through MCP servers after a fix through them that did not help,

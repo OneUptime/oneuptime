@@ -1017,6 +1017,7 @@ async fn setup_action_run(
         is_outside_chat: true,
         run_feed: deps.run_feed,
         code_tasks: deps.code_tasks,
+        enterprise_features: deps.enterprise_features,
     };
     // Arguments that are not given are none; ones that are not an object are refused.
     let arguments = body.get("arguments").cloned().unwrap_or_else(|| json!({}));

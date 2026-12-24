@@ -11,8 +11,6 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{DatabaseRequestType, PgService};
 use ou_markdown::escape::escape_markdown_inline;
-use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -25,10 +23,11 @@ use super::{
     PREVIEW_MAX_LENGTH,
 };
 use crate::auto_remediation::approval::{Approver, Person};
+use crate::code_webhooks::ProductNameSource;
 use crate::remediation::{
     approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
-    compute_remediation_plan_fingerprint, determine_approvals_needed, installed_record_feeds,
-    is_valid_plan_fingerprint, post_remediation_feed_with_feeds,
+    compute_remediation_plan_fingerprint, determine_approvals_needed, is_valid_plan_fingerprint,
+    post_remediation_feed_with_feeds, record_feeds_for_remediation, resolve_product_name,
 };
 use crate::AiError;
 
@@ -88,6 +87,7 @@ pub struct AutoRemediationApprovals {
     products: Option<ServerProducts>,
     workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
     dashboard_url: Option<String>,
+    product_name: Option<Arc<dyn ProductNameSource>>,
 }
 
 impl AutoRemediationApprovals {
@@ -100,6 +100,7 @@ impl AutoRemediationApprovals {
             products: None,
             workspace_messaging: None,
             dashboard_url: None,
+            product_name: None,
         }
     }
 
@@ -121,6 +122,14 @@ impl AutoRemediationApprovals {
     ) -> Self {
         self.workspace_messaging = Some(messaging);
         self.dashboard_url = dashboard_url;
+        self
+    }
+
+    /// Attaches the Enterprise product branding name source used when refreshing kept
+    /// Slack/Teams approval messages.
+    #[must_use]
+    pub fn with_product_name(mut self, product_name: Arc<dyn ProductNameSource>) -> Self {
+        self.product_name = Some(product_name);
         self
     }
 
@@ -288,12 +297,10 @@ impl AutoRemediationApprovals {
             }
         }
         let uuid_of = |key: &str| row_text(&row, key).and_then(|id| Uuid::parse_str(&id).ok());
-        let feeds = self
-            .workspace_messaging
-            .as_ref()
-            .map_or_else(installed_record_feeds, |messaging| {
-                RecordFeeds::new(DashboardUrl::default(), Arc::clone(messaging))
-            });
+        let feeds = record_feeds_for_remediation(
+            self.dashboard_url.as_deref(),
+            self.workspace_messaging.as_ref(),
+        );
         let _ = post_remediation_feed_with_feeds(
             &self.pool,
             &feeds,
@@ -306,11 +313,12 @@ impl AutoRemediationApprovals {
         )
         .await;
         if let Some(messaging) = self.workspace_messaging.as_deref() {
+            let product_name = resolve_product_name(self.product_name.as_ref()).await;
             crate::auto_remediation::chat_message::refresh_kept_messages(
                 &self.pool,
                 messaging,
                 self.dashboard_url.as_deref(),
-                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                &product_name,
                 project_uuid,
                 suggestion_id,
             )
@@ -377,11 +385,12 @@ impl AutoRemediationApprovals {
         })
         .map_err(ApprovalError::from)?;
         if let Some(messaging) = self.workspace_messaging.as_deref() {
+            let product_name = resolve_product_name(self.product_name.as_ref()).await;
             crate::auto_remediation::chat_message::refresh_kept_messages(
                 &self.pool,
                 messaging,
                 self.dashboard_url.as_deref(),
-                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                &product_name,
                 project_uuid,
                 suggestion_id,
             )

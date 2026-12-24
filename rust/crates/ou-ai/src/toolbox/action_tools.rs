@@ -1544,6 +1544,7 @@ impl PgClickHouseToolExecutor {
             is_outside_chat: true,
             run_feed: self.run_feed.clone(),
             code_tasks: self.code_tasks.clone(),
+            enterprise_features: self.enterprise_features.clone(),
         })
     }
 

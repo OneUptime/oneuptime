@@ -28,15 +28,34 @@ use ou_ai::usage::AiUsage;
 use ou_ai::ObservabilityToolExecutor;
 use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::{
-    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    DbError, HookContext, InteractionProps, ModelHooks, OnUpdate, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+    WriteSource,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// What the hooks of Workflow are told of whose change each update is, which its version history
+/// keeps.
+#[derive(Debug, Default)]
+struct WhoseChange(Mutex<Vec<Option<WriteSource>>>);
+
+#[async_trait]
+impl ModelHooks for WhoseChange {
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        self.0.lock().push(update_by.props.write_source);
+        Ok(OnUpdate::new(update_by))
+    }
+}
 
 fn args_map(val: Value) -> Map<String, Value> {
     val.as_object().cloned().unwrap_or_default()
@@ -1368,9 +1387,15 @@ async fn live_pg_all_14_newly_wired_write_tools_enforce_rbac_and_persist_real_ef
     )
     .bind(wf_id).bind(project_id).bind(format!("wf-{wf_id}")).execute(&pool).await?;
 
+    let whose_change = Arc::new(WhoseChange::default());
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Workflow", whose_change.clone())?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
     ));
     let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
     let usage = AiUsage::new(
@@ -1825,5 +1850,13 @@ async fn live_pg_all_14_newly_wired_write_tools_enforce_rbac_and_persist_real_ef
             .fetch_one(&pool)
             .await?;
     assert_eq!(stored_wf_name, "Updated Workflow");
+    // Of its name alone too, a change Ask AI makes for somebody is said to be Ask AI's.
+    exec.execute_observability_tool(
+        &pid,
+        "update_workflow",
+        &args_map(json!({ "workflowId": wf_id, "name": "Renamed Workflow" })),
+    )
+    .await?;
+    assert_eq!(*whose_change.0.lock(), [Some(WriteSource::AskAi); 2]);
     Ok(())
 }

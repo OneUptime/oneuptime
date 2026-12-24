@@ -3894,6 +3894,7 @@ async fn int_batch_12b_covers_ask_ai_turn_approvals_and_exception_insight_fix() 
         plan_limits: PlanLimits::default(),
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     };
     assert!(format!("{action_deps:?}").contains("ActionDeps"));
     let turn_deps = TurnDeps {

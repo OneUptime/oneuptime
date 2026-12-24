@@ -16,16 +16,20 @@ use crate::user_notifications::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgService};
+use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::whatsapp_templates::{
     build_whatsapp_template_message, clean_whatsapp_record_number, WhatsAppTemplateId,
 };
 use ou_realtime::postmortem::{
-    PgPostmortemDocumentStore, PostmortemDocumentStore, PostmortemMentionDispatch,
-    PostmortemMentionNotifier, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
-    POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
+    PgPostmortemDocumentStore, PostmortemDocumentStore, PostmortemFeedCreated,
+    PostmortemFeedNotifier, PostmortemMentionDispatch, PostmortemMentionNotifier,
+    MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN, POSTMORTEM_EDITING_SESSION_IDLE_MS,
+    POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
 };
+use ou_realtime::{publish_postmortem_settle_effects, RealtimeBus};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::HashSet;
@@ -1544,12 +1548,50 @@ async fn deliver_postmortem_mention_notifications(
     Ok(())
 }
 
+/// Posts what is said of a postmortem in its incident's feed to the incident's channels in Slack
+/// and Microsoft Teams too, as every other entry of a feed is.
+#[derive(Debug, Clone)]
+pub struct WorkerPostmortemFeedNotifier {
+    deps: ExecutorDeps,
+}
+
+impl WorkerPostmortemFeedNotifier {
+    /// Posts through the workspace connections of `deps`.
+    pub fn new(deps: ExecutorDeps) -> Self {
+        Self { deps }
+    }
+}
+
+#[async_trait]
+impl PostmortemFeedNotifier for WorkerPostmortemFeedNotifier {
+    async fn on_feed_created(&self, event: &PostmortemFeedCreated) -> Result<(), String> {
+        let record = WorkspaceRecord::new(
+            event.project_id.clone(),
+            WorkspaceEventType::Incident,
+            event.incident_id.clone(),
+        );
+        let author = EntryAuthor {
+            user_id: event.user_id.clone(),
+            api_key_name: None,
+        };
+        let message = entry_message(
+            record,
+            "PostmortemNote",
+            event.feed_markdown.clone(),
+            author,
+        );
+        self.deps.workspace_messaging.post_message(&message).await;
+        Ok(())
+    }
+}
+
 /// Settles collaborative `IncidentPostmortemDocument` records via `ou-realtime`'s
 /// Yjs CRDT engine (`PgPostmortemDocumentStore::settle_due_documents`): folds
 /// pending edits into compacted Yjs state, writes Markdown back to
 /// `Incident.postmortemNote`, closes idle editing sessions (2m idle), records
 /// `IncidentPostmortemVersion` + `IncidentFeed`, and dispatches author-attributed
-/// mention notifications (#14085, #14118, #14089).
+/// mention notifications (#14085, #14118, #14089). The note is written as every other change of
+/// an incident, with its hooks, and open pages hear of it (#16836).
 async fn settle_postmortem_documents(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1569,7 +1611,9 @@ async fn settle_postmortem_documents(
     let dashboard_url = format!("{}/dashboard", deps.public_base_url());
     let store = PgPostmortemDocumentStore::new(deps.pool.clone())
         .with_dashboard_url(dashboard_url)
-        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(deps.clone())));
+        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(deps.clone())))
+        .with_feed_notifier(Arc::new(WorkerPostmortemFeedNotifier::new(deps.clone())))
+        .with_pg_service(Arc::clone(&deps.service));
 
     let settled = store
         .settle_due_documents(
@@ -1579,6 +1623,13 @@ async fn settle_postmortem_documents(
         )
         .await
         .map_err(|err| HandlerError::Failed(format!("PostmortemDocument:Settle failed: {err}")))?;
+
+    if let Some(pubsub) = &deps.pubsub {
+        let bus = RealtimeBus::with_pubsub(Arc::clone(pubsub));
+        for (incident_id, result) in &settled {
+            publish_postmortem_settle_effects(&store, &bus, incident_id, result).await;
+        }
+    }
 
     Ok(u64::try_from(settled.len()).unwrap_or(0))
 }

@@ -34,6 +34,7 @@ use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, AuthError, HttpProt
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_pg::enterprise_features::{help_and_support_is_active, EnterpriseFeatures};
+use ou_db_pg::private_user_invitations::PrivateUserInvitations;
 use ou_db_pg::DbError;
 use ou_domain_core::saas_analytics::{AttributionRow, SaasAnalytics};
 use ou_model_hooks::UserSeatLimitChecker;
@@ -49,7 +50,7 @@ use sqlx::PgPool;
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 
 use crate::enterprise::{self, EnterpriseContext, EnterpriseModule};
-use crate::features::Context;
+use crate::features::{Context, WiringParts};
 use crate::keys::encryption_secret;
 use crate::licensing::{EnterpriseLicensing, LicensingRelay};
 
@@ -184,15 +185,7 @@ where
     let enterprise_ctx = EnterpriseContext::of(context);
     let session_lengths = enterprise::session_lengths(context.edition.module(), &enterprise_ctx);
     let licensing = enterprise::licensing(context.edition.module(), &enterprise_ctx);
-    let mut store = PgIdentityStore::new(context.datastores.postgres.clone(), &auth)
-        .with_first_account_setup_token(first_account_setup_token(env, &auth))
-        .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
-        .with_access_changes(resolver.clone())
-        .with_account_created_observer(Arc::new(SaasAccountCreatedObserver {
-            pool: context.datastores.postgres.clone(),
-            analytics: context.database.saas_analytics(),
-        }))
-        .with_milestones(context.database.milestones());
+    let mut store = identity_store(WiringParts::of(context), &auth);
     // Who records sign-ins and failed ones: the Enterprise Edition's audit log, where there is
     // one. Failed attempts are counted in the cache every server shares (issue #6788).
     let mut failed_sign_ins = None;
@@ -210,11 +203,7 @@ where
         )),
         ClientIpResolver::from_env(env),
     );
-    let message_limits = MessageLimits::new(
-        Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
-        MessageLimitConfig::from_env(env),
-        ClientIpResolver::from_env(env),
-    );
+    let message_limits = message_limits(env, &cache);
     let wrong_codes = TwoFactorWrongCodes::new(Arc::clone(&cache) as Arc<dyn WrongCodeCache>);
     let mut state = IdentityAppState::new(
         auth,
@@ -251,16 +240,51 @@ where
             webhooks: operator_slack,
         }));
     }
-    // A new private user's invitation, sent and counted as the routes send a private user's links.
-    context.database.private_user_invitations().fill(Arc::new(
-        IdentityPrivateUserInvitations::new(
-            Arc::clone(&state.store),
-            Arc::clone(&state.challenges),
-            Arc::clone(&state.mailer),
-            Arc::clone(&state.message_limits),
-        ),
-    ));
     Ok(Arc::new(state))
+}
+
+/// The invitations a new private user of a status page, a dashboard or a form is sent, counted
+/// where the routes that send a private user's links count them. Every role sends them: a
+/// workflow a worker runs makes private users too.
+pub(crate) fn private_user_invitations(parts: WiringParts<'_>) -> Arc<dyn PrivateUserInvitations> {
+    let auth = auth_config(parts.config, parts.env, parts.signing_key);
+    let cache = parts.datastores.app_cache();
+    Arc::new(IdentityPrivateUserInvitations::new(
+        Arc::new(identity_store(parts, &auth)),
+        Arc::new(CacheChallengeStore::new(Arc::clone(&cache))),
+        crate::mail::account_mailer(
+            parts.config,
+            parts.env,
+            parts.database,
+            Some(parts.datastores.cache_backend()),
+        ),
+        Arc::new(message_limits(parts.env, &cache)),
+    ))
+}
+
+/// The accounts on `parts`' PostgreSQL, without who records their sign-ins.
+fn identity_store(parts: WiringParts<'_>, auth: &AuthConfig) -> PgIdentityStore {
+    PgIdentityStore::new(parts.datastores.postgres.clone(), auth)
+        .with_first_account_setup_token(first_account_setup_token(parts.env, auth))
+        .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(parts.env))
+        .with_access_changes(parts.auth.clone())
+        .with_account_created_observer(Arc::new(SaasAccountCreatedObserver {
+            pool: parts.datastores.postgres.clone(),
+            analytics: parts.database.saas_analytics(),
+        }))
+        .with_milestones(parts.database.milestones())
+}
+
+/// How many emails an address a caller names is sent, counted in `cache`.
+fn message_limits<C>(env: &EnvSource, cache: &Arc<C>) -> MessageLimits
+where
+    C: CacheBackend + DistributedLock + 'static,
+{
+    MessageLimits::new(
+        Arc::new(CacheRateLimitStore::new(Arc::clone(cache))),
+        MessageLimitConfig::from_env(env),
+        ClientIpResolver::from_env(env),
+    )
 }
 
 /// Bridges [`OperatorSlackWebhooks`] into `ou-auth`'s [`UserCreatedObserver`] so

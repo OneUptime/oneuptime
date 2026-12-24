@@ -15,11 +15,12 @@
 //! asked for in chat either: the setting is left empty, and the Builder's own checks say which
 //! to fill in.
 //!
-//! Changing a workflow (`update_workflow`) is not offered on this server.
+//! Changing a workflow (`update_workflow`) is one of the toolbox's operational actions
+//! ([`crate::toolbox`]).
 
 use async_trait::async_trait;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{find_table, CreateBy};
+use ou_db_pg::{find_table, CreateBy, WriteSource};
 use ou_workflow::builder::{
     build_graph_from_draft, catalog, check_workflow_draft, lint_graph, read_workflow_draft,
     Argument, Component, WorkflowDraft, WorkflowLintIssue, WorkflowLintRule,
@@ -698,9 +699,11 @@ impl SetupAction for CreateWorkflow {
                 json!(utf16_prefix(description, MAX_WORKFLOW_DESCRIPTION_LENGTH)),
             );
         }
-        // As the person: what they may not create in the Builder, this does not.
+        // As the person: what they may not create in the Builder, this does not. Saying the
+        // workflow is Ask AI's work, for its first version.
         let mut props = ctx.props.clone();
         props.tenant_id = Some(ctx.project_id.to_string());
+        props.write_source = Some(WriteSource::AskAi);
         let created = ctx
             .service
             .create_with(table, CreateBy::new(workflow, props))

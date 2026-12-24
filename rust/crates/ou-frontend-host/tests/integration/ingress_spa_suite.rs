@@ -261,6 +261,107 @@ fn the_product_name_is_replaced_where_node_replaces_it() {
     );
 }
 
+/// `ProductBrandingUtil.sanitize`: what an installation may show of its own branding, and no more.
+#[test]
+fn a_branding_keeps_only_what_a_page_may_show() {
+    use ou_frontend_host::spa::ProductBranding;
+
+    let whole = ProductBranding {
+        product_name: Some("Acme".to_string()),
+        website_url: Some("https://acme.example".to_string()),
+        logo_url: Some("/api/branding/logo?v=1".to_string()),
+        dark_logo_url: Some("/api/branding/dark-logo?v=1".to_string()),
+        favicon_url: Some("/api/branding/favicon?v=1".to_string()),
+        is_logo_email_safe: true,
+    };
+    assert_eq!(whole.sanitized(), whole);
+    let text = |value: &str| Some(value.to_string());
+    assert_eq!(
+        ProductBranding {
+            product_name: text("Acme <script>"),
+            website_url: text("javascript:alert(1)"),
+            logo_url: text("https://evil.example/logo.png"),
+            dark_logo_url: text("//evil.example"),
+            favicon_url: text("/fav icon"),
+            is_logo_email_safe: true,
+        }
+        .sanitized(),
+        ProductBranding::default(),
+        "a logo that is left out is not one an email may carry"
+    );
+
+    let name = |value: &str| {
+        ProductBranding {
+            product_name: text(value),
+            ..Default::default()
+        }
+        .sanitized()
+        .product_name
+    };
+    assert_eq!(name("  Acme \"Cloud\" & Co "), text("Acme \"Cloud\" & Co"));
+    assert_eq!(name(&"\u{e9}".repeat(50)), Some("\u{e9}".repeat(50)));
+    // An emoji counts as two, as in JavaScript.
+    assert_eq!(name(&"\u{1f680}".repeat(25)), Some("\u{1f680}".repeat(25)));
+    for refused in [
+        "",
+        "   ",
+        "Acme\nCloud",
+        "Acme\u{85}",
+        "Acme {{name}}",
+        &"a".repeat(51),
+        &"\u{1f680}".repeat(26),
+    ] {
+        assert_eq!(name(refused), None, "{refused:?}");
+    }
+
+    let website = |value: &str| {
+        ProductBranding {
+            website_url: text(value),
+            ..Default::default()
+        }
+        .sanitized()
+        .website_url
+    };
+    assert_eq!(
+        website(" HTTPS://acme.example/a?b#c "),
+        text("HTTPS://acme.example/a?b#c")
+    );
+    assert_eq!(
+        website("http://localhost:3000"),
+        text("http://localhost:3000")
+    );
+    for refused in [
+        "",
+        "acme.example",
+        "/about",
+        "https://",
+        "https:///about",
+        "https://?q",
+        "https://acme.example/a b",
+        "ftp://acme.example",
+    ] {
+        assert_eq!(website(refused), None, "{refused:?}");
+    }
+
+    let favicon = |value: &str| {
+        ProductBranding {
+            favicon_url: text(value),
+            ..Default::default()
+        }
+        .sanitized()
+        .favicon_url
+    };
+    for refused in [
+        "",
+        " /favicon",
+        "favicon",
+        "//host/favicon",
+        "/\\host/favicon",
+    ] {
+        assert_eq!(favicon(refused), None, "{refused:?}");
+    }
+}
+
 /// A status page the in-memory resolver knows by `id`.
 fn status_page(id: &str) -> ou_frontend_host::spa::StatusPageDocumentMeta {
     ou_frontend_host::spa::StatusPageDocumentMeta {

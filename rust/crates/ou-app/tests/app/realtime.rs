@@ -5,26 +5,38 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Method, StatusCode};
+use axum::Router;
+use ou_app::features::Composition;
 use ou_app::probes::ClickHouseInserts;
 use ou_app::realtime::{self, AnalyticsRealtimeAccessAdapter, AuthSessionLengthsAdapter};
+use ou_app::workers;
+use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::session_length::{
     SessionLengthRule as AuthSessionLengthRule, SessionLengthSource as AuthSessionLengthSource,
     SessionLengths as AuthSessionLengths,
 };
 use ou_auth::AuthError;
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_cache::CacheBackend;
 use ou_db_ch::{IngestBuffer, WalRecord};
-use ou_db_pg::{InteractionProps, UserPermission, UserTenantAccessPermission};
-use ou_realtime::{
-    AnalyticsRealtimeAccess, ClusterMessage, ModelEventType, RealtimeBus, SessionLengthRule,
-    SessionLengths, SessionLengthsSource,
+use ou_db_pg::workspace_messaging::{
+    record_created_follow_up_key, WorkspaceEventType, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
 };
-use serde_json::json;
+use ou_db_pg::{find_table, InteractionProps, UserPermission, UserTenantAccessPermission};
+use ou_realtime::{
+    apply_markdown_to_ydoc, create_ydoc_from_state, encode_ydoc_state, ydoc_to_markdown,
+    AnalyticsRealtimeAccess, ClusterMessage, ModelEventType, PgPostmortemDocumentStore,
+    PostmortemDocumentStore, RealtimeBus, SessionLengthRule, SessionLengths, SessionLengthsSource,
+};
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::support::{
-    composition, master_admin_cookie, post_json, signing_key, Deaf, Services, TestResult,
+    composition, get, master_admin_cookie, post_json, request, send, signing_key, Deaf, Services,
+    TestResult, LIMIT,
 };
 
 #[tokio::test]
@@ -333,5 +345,321 @@ async fn analytics_realtime_access_and_exception_item_creates_deliver_over_valke
             .map(String::as_str),
         Some(svc_b_str.to_ascii_lowercase().as_str())
     );
+    Ok(())
+}
+
+/// The socket's routes of `composition`'s server, on its own bus.
+async fn socket_of(composition: &Composition, key: &TokenSigningKey) -> TestResult<Router> {
+    let auth = Arc::new(PgAuthResolver::with_signing_key(
+        composition.datastores.postgres.clone(),
+        PgAuthSettings::default(),
+        key.active_key().to_string(),
+    ));
+    let bus = composition
+        .database
+        .realtime_bus()
+        .ok_or("the server has no bus")?;
+    Ok(realtime::router(composition, key, &auth, bus).await?)
+}
+
+/// A page that long-polls keeps its session whichever server its requests reach, one that
+/// started after it too: the sessions are in Valkey, where a server that did not hear of one
+/// finds it.
+#[tokio::test]
+async fn a_page_polls_through_a_server_that_started_after_it() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let first = composition(&services, &[]).await?;
+    let Some(valkey) = first.datastores.cache.clone() else {
+        return Ok(());
+    };
+    let key = signing_key();
+    let opened = get(
+        &socket_of(&first, &key).await?,
+        "/realtime/socket/?EIO=4&transport=polling",
+        &[],
+    )
+    .await?;
+    assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
+    let handshake: Value = serde_json::from_str(opened.body.strip_prefix('0').unwrap_or_default())?;
+    let sid = handshake["sid"].as_str().ok_or("no session")?;
+    assert!(valkey
+        .get(&format!("oneuptime:realtime:polling-sid:{sid}"))
+        .await?
+        .is_some());
+
+    let second = composition(&services, &[]).await?;
+    let mut ping = request(
+        Method::POST,
+        &format!("/realtime/socket/?EIO=4&transport=polling&sid={sid}"),
+        &[("content-type", "text/plain;charset=UTF-8")],
+    )?;
+    *ping.body_mut() = Body::from("2");
+    let taken = send(&socket_of(&second, &key).await?, ping).await?;
+    assert_eq!((taken.status, &*taken.body), (StatusCode::OK, "ok"));
+    Ok(())
+}
+
+/// An incident whose postmortem Ada writes in the editor, on a composed server.
+struct WrittenTogether {
+    composition: Composition,
+    store: PgPostmortemDocumentStore,
+    project: String,
+    incident: Uuid,
+    ada: String,
+    /// What another server hears of the live updates.
+    heard: mpsc::Receiver<ClusterMessage>,
+    _services: Services,
+}
+
+impl WrittenTogether {
+    async fn start() -> TestResult<Option<Self>> {
+        let Some(services) = Services::start().await? else {
+            return Ok(None);
+        };
+        let composition = composition(&services, &[]).await?;
+        let pool = &composition.datastores.postgres;
+        // What waits to be told is kept in the jobs' table, which a server makes as it starts.
+        workers::ensure_queue(pool).await?;
+        let [project, state, severity, incident, ada] = [(); 5].map(|()| Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug", "name") VALUES ($1, 1, $1::text || '@acme.test', $1::text, 'Ada')"#,
+        )
+        .bind(ada)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $1::text)"#,
+        )
+        .bind(project)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState") VALUES ($1, 1, $2, 'Investigating', $1::text, '#ef4444', 1, TRUE)"#,
+        )
+        .bind(state)
+        .bind(project)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'Critical', $1::text, '#dc2626', 1)"#,
+        )
+        .bind(severity)
+        .bind(project)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId") VALUES ($1, 1, $2, 'Checkout is down', $1::text, $3, $4)"#,
+        )
+        .bind(incident)
+        .bind(project)
+        .bind(state)
+        .bind(severity)
+        .execute(pool)
+        .await?;
+        let heard = composition
+            .database
+            .realtime_bus()
+            .ok_or("composition has a realtime bus")?
+            .peer()
+            .subscribe_cluster()
+            .await?;
+        Ok(Some(Self {
+            store: realtime::postmortem_store(&composition),
+            project: project.to_string(),
+            incident,
+            ada: ada.to_string(),
+            heard,
+            composition,
+            _services: services,
+        }))
+    }
+
+    /// Ada opens the postmortem and writes `markdown` in it.
+    async fn write(&self, markdown: &str) -> TestResult {
+        let incident = self.incident.to_string();
+        self.store
+            .open_document(&self.project, &incident, &[])
+            .await?;
+        let state = self
+            .store
+            .read_document_state(self.incident)
+            .await?
+            .ok_or("the postmortem has no document")?;
+        let document = create_ydoc_from_state(&state)?;
+        apply_markdown_to_ydoc(&document, markdown);
+        assert!(
+            self.store
+                .apply_update(
+                    &self.project,
+                    &incident,
+                    &encode_ydoc_state(&document),
+                    Some(&self.ada),
+                )
+                .await?
+        );
+        Ok(())
+    }
+
+    /// What the document reads now.
+    async fn document(&self) -> TestResult<String> {
+        let state = self
+            .store
+            .read_document_state(self.incident)
+            .await?
+            .ok_or("the postmortem has no document")?;
+        Ok(ydoc_to_markdown(&create_ydoc_from_state(&state)?))
+    }
+
+    /// The first thing another server hears that `is_it` answers for. All servers on a Valkey hear
+    /// each other, other tests' too: `is_it` answers for this project's alone.
+    async fn hears<T>(&mut self, is_it: impl Fn(&ClusterMessage) -> Option<T>) -> TestResult<T> {
+        let heard = tokio::time::timeout(LIMIT, async {
+            while let Some(message) = self.heard.recv().await {
+                if let Some(it) = is_it(&message) {
+                    return Some(it);
+                }
+            }
+            None
+        })
+        .await?;
+        Ok(heard.ok_or("the live updates ended")?)
+    }
+}
+
+/// A note saved from the postmortem's editor is a change of the incident as any other: its hooks
+/// run, and the pages that show the incident are told.
+#[tokio::test]
+async fn a_note_saved_from_the_editor_is_a_change_of_its_incident() -> TestResult {
+    let Some(mut world) = WrittenTogether::start().await? else {
+        return Ok(());
+    };
+    world.write("The cache was full.").await?;
+    let id = world.incident.to_string();
+    let saved = world.store.write_back(&id).await?;
+    assert!(saved.is_note_written);
+    let project = world.project.clone();
+    let told = world
+        .hears(|message| match message {
+            ClusterMessage::ModelEvents {
+                tenant_id,
+                model_name,
+                event_type,
+                model_ids,
+                ..
+            } if *tenant_id == project && model_name == "Incident" => {
+                Some((*event_type, model_ids.clone()))
+            }
+            _ => None,
+        })
+        .await?;
+    assert_eq!(told, (ModelEventType::Update, vec![id]));
+    Ok(())
+}
+
+/// Once the people who write a postmortem together are done, the incident's channels hear what it
+/// says and who wrote it.
+#[tokio::test]
+async fn an_incidents_channels_hear_of_its_postmortem_once_its_writers_are_done() -> TestResult {
+    let Some(world) = WrittenTogether::start().await? else {
+        return Ok(());
+    };
+    let pool = &world.composition.datastores.postgres;
+    // The channels have not been told of the incident itself yet: what else they are to hear waits
+    // on this job, where it can be read.
+    let record = WorkspaceRecord::new(
+        world.project.clone(),
+        WorkspaceEventType::Incident,
+        world.incident.to_string(),
+    );
+    let key = record_created_follow_up_key(&record).ok_or("an incident has a follow-up")?;
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key") VALUES ($1, '{}', 'running', $2)"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(&key)
+    .execute(pool)
+    .await?;
+
+    world.write("The cache was full.").await?;
+    let settled = world
+        .store
+        .settle(
+            &world.incident.to_string(),
+            chrono::Utc::now() + chrono::Duration::minutes(1),
+        )
+        .await?;
+    let entry = settled.feed_id.ok_or("the incident's feed has no entry")?;
+    let said: String = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&entry)
+    .fetch_one(pool)
+    .await?;
+    let waiting: Value = sqlx::query_scalar(
+        r#"SELECT COALESCE("payload"->'held', '[]'::jsonb) FROM "ou_jobs" WHERE "idempotency_key" = $1"#,
+    )
+    .bind(&key)
+    .fetch_one(pool)
+    .await?;
+    let is_told = waiting.as_array().is_some_and(|messages| {
+        messages.iter().any(|message| {
+            message["markdown"] == json!(said) && message["authorUserId"] == json!(world.ada)
+        })
+    });
+    assert!(is_told, "{said}: {waiting}");
+    Ok(())
+}
+
+/// A note written elsewhere - by a workflow, through the API - goes into the document people have
+/// open: the server that serves them is told, and saving what they write does not undo it.
+#[tokio::test]
+async fn a_note_written_elsewhere_goes_into_the_document_its_writers_have_open() -> TestResult {
+    let Some(mut world) = WrittenTogether::start().await? else {
+        return Ok(());
+    };
+    world.write("The cache was full.").await?;
+    let id = world.incident.to_string();
+    world.store.write_back(&id).await?;
+
+    let mut note = serde_json::Map::new();
+    note.insert(
+        "postmortemNote".to_string(),
+        json!("The cache was full, and nobody was paged."),
+    );
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(world.project.clone());
+    world
+        .composition
+        .database
+        .service()
+        .update_one_by_id(
+            find_table("Incident").ok_or("Incident is a table")?,
+            world.incident,
+            note,
+            None,
+            &props,
+        )
+        .await?;
+
+    let project = world.project.clone();
+    let told = world
+        .hears(|message| match message {
+            ClusterMessage::PostmortemEvent {
+                tenant_id,
+                incident_id,
+                ..
+            } if *tenant_id == project => Some(incident_id.clone()),
+            _ => None,
+        })
+        .await?;
+    assert_eq!(told, id);
+    assert_eq!(
+        world.document().await?.trim(),
+        "The cache was full, and nobody was paged."
+    );
+    // Their next save has nothing of it to undo.
+    assert!(!world.store.write_back(&id).await?.is_note_written);
     Ok(())
 }

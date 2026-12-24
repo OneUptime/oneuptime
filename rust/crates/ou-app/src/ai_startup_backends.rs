@@ -580,7 +580,7 @@ impl DataStoreResponseBackend for AppDataStoreResponseBackend {
             project_id: request.project_id,
             data_store_id: request.data_store_id,
             action,
-            user_id: None,
+            user_id: request.user_id.as_deref(),
             data_security_issue_id: request.data_security_issue_id,
             now: Utc::now(),
         })
@@ -818,6 +818,8 @@ pub(crate) fn install_ai_toolbox_backends_with_data_security(
 
 #[cfg(test)]
 mod tests {
+    use ou_domain_platform::data_security::response::actions::ALL_RESPONSE_ACTIONS;
+
     use super::*;
 
     #[test]
@@ -881,6 +883,18 @@ mod tests {
             Ok(ResponseAction::TurnOnPointInTimeRecovery)
         );
         assert!(parse_response_action("drop-all-tables").is_err());
+
+        // What Ask AI lets through is run, every action by its own name first.
+        for action in ou_ai::toolbox::VALID_RESPONSE_ACTIONS {
+            assert!(parse_response_action(action).is_ok(), "{action}");
+        }
+        for (action, name) in ALL_RESPONSE_ACTIONS
+            .into_iter()
+            .zip(ou_ai::toolbox::VALID_RESPONSE_ACTIONS)
+        {
+            assert_eq!(parse_response_action(name), Ok(action));
+            assert_eq!(action.as_str().to_lowercase().replace(' ', "-"), *name);
+        }
     }
 
     #[tokio::test]

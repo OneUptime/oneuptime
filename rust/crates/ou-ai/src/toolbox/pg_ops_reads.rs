@@ -118,7 +118,10 @@ impl PolicyEscalationData {
         let user_sel = Map::from_iter([
             ("_id".to_string(), json!(true)),
             ("onCallDutyPolicyEscalationRuleId".to_string(), json!(true)),
-            ("user".to_string(), named.clone()),
+            (
+                "user".to_string(),
+                json!({ "_id": true, "name": true, "email": true }),
+            ),
         ]);
         let team_sel = Map::from_iter([
             ("_id".to_string(), json!(true)),

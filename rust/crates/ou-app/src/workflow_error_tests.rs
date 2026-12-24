@@ -1,9 +1,10 @@
 //! Error-path and edge-case tests for `workflow.rs` backends (`PgWorkflowOnCallPageBackend`,
 //! `PgWorkflowRunbookBackend`, `PgClickHouseHealthReader`, `McpWorkflowRunsOnTheQueue`).
 
+use super::test_support::{run_by_default, TestResult, PROJECT, WORKFLOW};
 use super::{
     McpWorkflowRunsOnTheQueue, PgClickHouseHealthReader, PgWorkflowOnCallPageBackend,
-    PgWorkflowRunbookBackend, ProjectTable,
+    PgWorkflowRunbookBackend,
 };
 use axum::routing::any;
 use axum::Router;
@@ -24,8 +25,6 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[tokio::test]
 async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metrics() -> TestResult {
@@ -62,7 +61,7 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
         .await;
     assert!(refusal.is_err());
 
-    // 2. PgWorkflowOnCallPageBackend: empty/dead-pool helper & trait error paths
+    // 2. A page whose people, targets or record cannot be read is told so, and why is in the log.
     let dead_store: Arc<dyn OnCallStore> =
         Arc::new(PgOnCallStore::new(dead_pool.clone(), "sec", None));
     let dead_engine = Arc::new(EscalationEngine::new(
@@ -74,68 +73,39 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
         PgWorkflowOnCallPageBackend::new(dead_pool.clone(), Arc::clone(&dead_service), dead_engine);
     let proj = Uuid::new_v4();
     let uid = Uuid::new_v4().to_string();
-
-    assert!(pager
-        .resolve_users_by_ids_and_emails(proj, &[], &["bad@test".to_string()])
-        .await
-        .is_err());
-    assert!(pager
-        .resolve_users_by_ids_and_emails(proj, &[], &[])
-        .await?
-        .is_empty());
-    assert!(pager
-        .resolve_users_by_ids_and_emails(proj, std::slice::from_ref(&uid), &[])
-        .await
-        .is_err());
-
-    assert!(pager
-        .ids_in_project(ProjectTable::Team, proj, &[])
-        .await?
-        .is_empty());
-    assert!(pager
-        .ids_in_project(ProjectTable::Team, proj, std::slice::from_ref(&uid))
-        .await
-        .is_err());
-    assert!(pager
-        .ids_in_project(
-            ProjectTable::OnCallSchedule,
-            proj,
-            std::slice::from_ref(&uid)
-        )
-        .await
-        .is_err());
-
-    let wf_info = pager.workflow_of(&uid).await;
-    assert!(wf_info.is_some());
-    assert!(pager.name_people(std::slice::from_ref(&uid)).await.is_err());
-
-    // resolve_page_subject & page_on_call_policies error paths
-    for about in [
-        OnCallPageAbout::NewAlert {
-            title: "T".into(),
-            message: Some("M".into()),
-            alert_severity: Some("High".into()),
-        },
-        OnCallPageAbout::Incident {
-            incident_id: Uuid::new_v4().to_string(),
-        },
-        OnCallPageAbout::Alert {
-            alert_id: Uuid::new_v4().to_string(),
-        },
+    for target_kind in [
+        PageTargetKind::Users,
+        PageTargetKind::Teams,
+        PageTargetKind::OnCallSchedules,
+        PageTargetKind::OnCallPolicies,
     ] {
-        let res = pager
-            .page(OnCallPageRequest {
-                project_id: proj.to_string(),
-                workflow_id: uid.clone(),
-                about,
-                target_kind: PageTargetKind::OnCallPolicies,
-                target_ids: vec![Uuid::new_v4().to_string()],
-                target_emails: Vec::new(),
-                unreadable_targets: Vec::new(),
-                page_as: OnCallPageAs::Responders,
-            })
+        let page = pager
+            .page_with_principal(
+                OnCallPageRequest {
+                    project_id: PROJECT.to_string(),
+                    workflow_id: WORKFLOW.to_string(),
+                    about: OnCallPageAbout::NewAlert {
+                        title: "T".into(),
+                        message: Some("M".into()),
+                        alert_severity: None,
+                    },
+                    target_kind,
+                    target_ids: vec![uid.clone()],
+                    target_emails: Vec::new(),
+                    unreadable_targets: Vec::new(),
+                    page_as: OnCallPageAs::Responders,
+                },
+                Some(&run_by_default()),
+            )
             .await;
-        assert!(res.is_err());
+        assert!(
+            matches!(
+                &page,
+                Err(WorkflowError::Internal(said))
+                    if said == "Nobody was paged: the page could not be sent."
+            ),
+            "{target_kind:?}: {page:?}"
+        );
     }
 
     // 3. PgWorkflowRunbookBackend dead-pool lookup error
@@ -199,7 +169,7 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
     assert!((cohort.exception_rate_percent - 4.0).abs() < 0.01);
     assert!((cohort.p99_latency_ms - 250.0).abs() < 0.01);
 
-    // 5. Live PG: empty policy list + RunbookExecution INSERT error + Monitor/SLO query errors
+    // 5. Live PG: RunbookExecution INSERT error + Monitor/SLO query errors
     if let Some((_db, live_pool)) = ou_db_pg::testing::fresh_pool().await? {
         let live_svc = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(live_pool.clone(), None)),
@@ -210,35 +180,10 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
         let live_inc = Uuid::new_v4();
         let live_inc_st = Uuid::new_v4();
         let live_inc_sev = Uuid::new_v4();
-        let live_user = Uuid::new_v4();
-        let live_team = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'WfErr', 'wf-err')"#,
         )
         .bind(live_proj)
-        .execute(&live_pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "User" ("_id", "version", "email", "slug", "name") VALUES ($1, 1, 'noname@wf.test', 'nn-wf', NULL)"#,
-        )
-        .bind(live_user)
-        .execute(&live_pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'T', 't-wf')"#,
-        )
-        .bind(live_team)
-        .bind(live_proj)
-        .execute(&live_pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
-               VALUES ($1, 1, $2, $3, $4, true)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(live_proj)
-        .bind(live_team)
-        .bind(live_user)
         .execute(&live_pool)
         .await?;
         sqlx::query(
@@ -274,43 +219,6 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
         .bind(live_inc_sev)
         .execute(&live_pool)
         .await?;
-
-        let live_store: Arc<dyn OnCallStore> =
-            Arc::new(PgOnCallStore::new(live_pool.clone(), "sec", None));
-        let live_engine = Arc::new(EscalationEngine::new(
-            live_store,
-            Arc::new(RecordingNotificationDispatcher::default()),
-            Arc::new(SystemClock),
-        ));
-        let live_pager =
-            PgWorkflowOnCallPageBackend::new(live_pool.clone(), Arc::clone(&live_svc), live_engine);
-        // User without name falls back to email; missing user id falls back to uuid.
-        let members = live_pager
-            .resolve_users_by_ids_and_emails(live_proj, &[live_user.to_string()], &[])
-            .await?;
-        assert_eq!(members.len(), 1);
-        assert_eq!(members[0].name, "noname@wf.test");
-        let named = live_pager
-            .name_people(&[live_user.to_string(), Uuid::new_v4().to_string()])
-            .await?;
-        assert_eq!(named.len(), 2);
-
-        // Empty policy list -> page_on_call_policies takes `Vec::new()` branch cleanly.
-        let empty_pol = live_pager
-            .page(OnCallPageRequest {
-                project_id: live_proj.to_string(),
-                workflow_id: Uuid::new_v4().to_string(),
-                about: OnCallPageAbout::Incident {
-                    incident_id: live_inc.to_string(),
-                },
-                target_kind: PageTargetKind::OnCallPolicies,
-                target_ids: Vec::new(),
-                target_emails: Vec::new(),
-                unreadable_targets: Vec::new(),
-                page_as: OnCallPageAs::Responders,
-            })
-            .await?;
-        assert!(!empty_pol.succeeded);
 
         // Enabled runbook with steps but without ou_jobs schema -> RunbookExecution created,
         // queue enqueue fails cleanly and marks the execution Failed (#16599)!

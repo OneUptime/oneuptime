@@ -44,6 +44,9 @@ const ALLOWED_PEOPLE_IN_FREE_PLAN: usize = 1;
 /// (`SCIM_PUSH_GROUPS_INVITE_MESSAGE`).
 const SCIM_PUSH_GROUPS_INVITE_MESSAGE: &str = "Cannot invite team members while SCIM Push Groups is enabled for this project. Disable Push Groups to manage members from OneUptime.";
 
+/// Enterprise feature identifier for SCIM (`EnterpriseFeature.SCIM`).
+const SCIM_ENTERPRISE_FEATURE: &str = "scim";
+
 /// Refusal when a project reaches its configured `seatLimit` (`Errors.TeamMemberService.LIMIT_REACHED`).
 const TEAM_MEMBER_LIMIT_REACHED_MESSAGE: &str = "You have reached the user limit. You cannot invite any more users to this project. Please contact billing@oneuptime.com to increase your user limit.";
 
@@ -358,24 +361,28 @@ async fn can_send_invitation_email(ctx: &SetupActionContext) -> bool {
         .as_ref()
         .and_then(|r| r.try_get::<Option<Value>, _>("serverSendingHealth").ok())
         .flatten();
-    let Some(entry) = health
+    !health
         .as_ref()
-        .and_then(|h| h.get("email"))
-        .and_then(Value::as_object)
-    else {
-        return true;
+        .and_then(|health| health.get("email"))
+        .is_some_and(has_only_ever_failed)
+}
+
+/// Whether what the server remembers of its email says that it fails, and that nothing it sent
+/// ever went out (`ServerSendingStatusUtil.canSendPublicly`). It fails while its sends are
+/// refused, while what it sent is not delivered, and while the provider refuses its credentials.
+fn has_only_ever_failed(email: &Value) -> bool {
+    let says = |key: &str| {
+        email
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
     };
-    let last_worked = entry
-        .get("lastWorkedAt")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let failing_since = entry
-        .get("failingSince")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    !(failing_since.is_some() && last_worked.is_none())
+    let is_failing = ["failingSince", "deliveryFailingSince", "credentialsProblem"]
+        .into_iter()
+        .any(says);
+    // `lastSucceededAt` is what a server that came from Node has: `lastWorkedAt` is a copy that
+    // this server writes beside it with each send that goes out.
+    is_failing && !says("lastSucceededAt") && !says("lastWorkedAt")
 }
 
 fn row_non_empty(row: &sqlx::postgres::PgRow, col: &str) -> bool {
@@ -557,7 +564,11 @@ async fn get_invitation_refusal(
     ctx: &SetupActionContext,
     emails: &[String],
 ) -> Result<Option<&'static str>, sqlx::Error> {
-    if !ctx.props.is_root {
+    let scim_locks_enforced = ctx
+        .enterprise_features
+        .as_ref()
+        .is_none_or(|features| features.is_feature_active(SCIM_ENTERPRISE_FEATURE));
+    if !ctx.props.is_root && scim_locks_enforced {
         let scim_push_enabled: bool = sqlx::query_scalar(
             r#"SELECT EXISTS(
                 SELECT 1 FROM "ProjectSCIM"
