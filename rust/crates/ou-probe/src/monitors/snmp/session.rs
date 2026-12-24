@@ -1,5 +1,6 @@
 //! SNMP session, UDP transport, OID polling, config parsing, and monitor poll orchestration.
 
+use super::engine_ids::ENGINE_IDS;
 use super::fibre_channel::read_fibre_channel_ports;
 use super::hardware_identity::add_what_its_maker_keeps;
 use super::transceivers::read_optics;
@@ -1115,7 +1116,7 @@ impl SnmpSession {
 
     /// Asks the device for its engine ID, which every SNMPv3 request names (RFC 3414 §4), for
     /// all security levels. A device that does not answer this one answers no other either.
-    async fn discover_v3_engine_if_needed(
+    pub(super) async fn discover_v3_engine_if_needed(
         &mut self,
         timeout: Duration,
     ) -> Result<(), (String, bool)> {
@@ -1775,6 +1776,9 @@ async fn read_system_info_and_engine_id(
                 }
             }
         }
+    }
+    if sys.snmp_engine_id.is_none() {
+        sys.snmp_engine_id = ENGINE_IDS.of(session.target, config, Instant::now());
     }
     let has_sys = sys.sys_descr.is_some()
         || sys.sys_name.is_some()
