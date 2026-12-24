@@ -334,7 +334,7 @@ impl OtlpIngestService {
         let cfg = self
             .pipeline_config
             .get_project_config(project_id, BudgetSignal::Logs)
-            .await;
+            .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
         let whole = logs_bytes(req, self.wal_writer.max_disk_bytes())?;
@@ -630,7 +630,7 @@ impl OtlpIngestService {
         let cfg = self
             .pipeline_config
             .get_project_config(project_id, BudgetSignal::Traces)
-            .await;
+            .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
         let whole = traces_bytes(req, self.wal_writer.max_disk_bytes())?;
@@ -948,7 +948,7 @@ impl OtlpIngestService {
         let cfg = self
             .pipeline_config
             .get_project_config(project_id, BudgetSignal::Metrics)
-            .await;
+            .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
         let whole = metrics_bytes(req, self.wal_writer.max_disk_bytes())?;
@@ -1346,7 +1346,7 @@ impl OtlpIngestService {
         let cfg = self
             .pipeline_config
             .get_project_config(project_id, BudgetSignal::Profiles)
-            .await;
+            .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
         let whole = profiles_bytes(req, self.wal_writer.max_disk_bytes())?;

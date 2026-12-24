@@ -218,7 +218,8 @@ async fn service_named(
     let config = otlp
         .pipeline_config
         .get_project_config(&project_id, BudgetSignal::SecurityEvents)
-        .await;
+        .await
+        .map_err(|error| not_stored(error.to_string()))?;
     Ok(TelemetryServiceMetadata {
         service_id: Uuid::parse_str(&service.service_id)
             .map_err(|error| not_stored(error.to_string()))?,

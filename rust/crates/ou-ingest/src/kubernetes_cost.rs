@@ -25,7 +25,7 @@ use ou_cache::redis_semaphore::SemaphoreError;
 use ou_db_ch::ClickHouseError;
 use ou_telemetry::auth::BudgetSignal;
 use ou_telemetry::inventory::heartbeat::{write_extras, KUBERNETES_CLUSTER};
-use ou_telemetry::otlp_http::ProjectPipelineConfig;
+use ou_telemetry::otlp_http::{ProjectPipelineConfig, SettingsUnreadableError};
 use rows::{CostRow, Report};
 use serde_json::{Map, Value};
 use table::COST_TABLE;
@@ -38,6 +38,9 @@ pub(crate) enum CostIngestError {
     /// The cluster could not be found or made.
     #[error("the cluster could not be read: {0}")]
     Cluster(#[from] sqlx::Error),
+    /// For how long its project keeps it could not be read.
+    #[error(transparent)]
+    Settings(#[from] SettingsUnreadableError),
     /// Another report of the cluster is being stored, or nobody can say whether one is.
     #[error("the cluster's lock was not given: {0}")]
     Lock(#[from] SemaphoreError),
@@ -64,11 +67,11 @@ pub(crate) async fn store_report(
         Some(otlp) => {
             otlp.pipeline_config
                 .get_project_config(project_id, BudgetSignal::Metrics)
-                .await
+                .await?
         }
         None => ProjectPipelineConfig::default(),
     };
-    let retention = kubernetes_cost_retention(pool, project_id, &cluster.id, &project).await;
+    let retention = kubernetes_cost_retention(pool, project_id, &cluster.id, &project).await?;
 
     let read = report.get("allocations").and_then(Value::as_array);
     let rows: Vec<CostRow> = read

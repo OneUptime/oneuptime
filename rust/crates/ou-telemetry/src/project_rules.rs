@@ -36,7 +36,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10);
 
 /// Why rules are not read that take more than `mb`.
 pub(crate) fn too_large(mb: usize) -> ConfigReadError {
-    ConfigReadError(format!(
+    ConfigReadError::TooLarge(format!(
         "they take more than {mb} MB, the most that is read"
     ))
 }
