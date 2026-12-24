@@ -275,3 +275,45 @@ fn the_other_nodes_stay_in_order_on_the_port_that_is_set() -> Result<(), String>
     assert_eq!(read.ignored_nodes, ["bad/node"]);
     Ok(())
 }
+
+/// The list of the nodes says where the cluster is, too: the collector does with it alone.
+#[test]
+fn without_a_host_the_first_of_the_nodes_stands_in_for_it() -> Result<(), String> {
+    let read = PveConnection::from_env(&settings(&[
+        ("PVE_HOST", ""),
+        ("PVE_PORT", "8443"),
+        ("PVE_NODES", "[pve/1,192.168.1.11,192.168.1.12:9443]"),
+    ]))?;
+    assert_eq!(read.node.endpoint(), "https://192.168.1.11:8443");
+    assert_eq!(endpoints(&read.other_nodes), ["https://192.168.1.12:9443"]);
+    assert_eq!(read.ignored_nodes, ["pve/1"]);
+    for nodes in ["", "[]", "[pve/1]"] {
+        let refused = PveConnection::from_env(&settings(&[("PVE_HOST", ""), ("PVE_NODES", nodes)]));
+        let problem = refused.err().unwrap_or_default();
+        assert!(problem.starts_with("PVE_HOST is not set."), "{problem}");
+    }
+    Ok(())
+}
+
+/// Every setting but the token is the commands'.
+#[test]
+fn the_task_log_is_read_with_the_collectors_token_when_there_is_one() -> Result<(), String> {
+    let [own_id, own_secret] = OWN_TOKEN;
+    for (more, id_env) in [
+        (vec![], "PVE_API_TOKEN_ID"),
+        (vec![own_id, own_secret], "PVE_API_TOKEN_ID"),
+        // Not a half of it: then it reads as a command does.
+        (
+            vec![own_id, own_secret, ("PVE_API_TOKEN_SECRET", " ")],
+            "ONEUPTIME_AI_PVE_API_TOKEN_ID",
+        ),
+    ] {
+        let env = settings(&more);
+        let read = PveConnection::for_task_log(&env)?;
+        assert_eq!(read.token.id_env, id_env, "{more:?}");
+        let commands = PveConnection::from_env(&env)?;
+        let token = commands.token.clone();
+        assert_eq!(PveConnection { token, ..read }, commands);
+    }
+    Ok(())
+}
