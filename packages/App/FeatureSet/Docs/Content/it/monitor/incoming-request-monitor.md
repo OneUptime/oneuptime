@@ -367,7 +367,7 @@ Il raggruppamento appartiene al criterio in cui è attivato. Gli altri criteri d
 
 I percorsi devono iniziare con il prefisso letterale `requestBody.`. Un percorso senza di esso, come `alerts[*].labels.alertname`, non trova alcun valore in nessuna richiesta. L'involucro `{{ }}` è facoltativo: `requestBody.status` e `{{requestBody.status}}` si comportano allo stesso modo.
 
-- `[*]` si espande su un array: un incidente per ogni valore **distinto**. Due elementi che danno lo stesso valore confluiscono in un solo incidente, il cui stato (attivo/risolto) viene preso dal **primo** elemento corrispondente. **Solo il primo `[*]` di un percorso è un carattere jolly**; `requestBody.groups[*].alerts[*].name` non corrisponde a nulla.
+- `[*]` si espande su un array: un incidente per ogni valore **distinto**. Gli elementi con lo stesso valore condividono un incidente: si apre e resta aperto finché **uno** di essi è ancora attivo, e si risolve quando **tutti** quelli del payload sono ripristinati. **Solo il primo `[*]` di un percorso è un carattere jolly**; `requestBody.groups[*].alerts[*].name` non corrisponde a nulla.
 - `[0]` e `[last]` selezionano un singolo elemento, e possono seguire un `[*]`.
 - I valori oggetto e array, le stringhe vuote e i valori nulli vengono saltati. `0` e `false` sono chiavi valide.
 - Il corpo deve essere un oggetto JSON; un payload il cui livello superiore è un array non viene raggruppato.
@@ -393,7 +393,7 @@ Anche un avviso che aggiungete voi a un criterio parte con **Risoluzione automat
 
 Un rientro risolve solo gli incidenti e gli avvisi del criterio che lo legge: quello i cui **Campo che segnala il ripristino** e **Valore che indica il ripristino** corrispondono al payload. Gli incidenti e gli avvisi di un altro criterio per lo stesso valore restano aperti, e quelli di un criterio che lascia vuoti quei campi si risolvono a mano.
 
-**Numero massimo di incidenti per richiesta** limita l'estrazione, non solo la creazione. Anche per il ripristino le chiavi oltre il limite sono invisibili, quindi in un payload con più chiavi distinte del limite, un avviso che riporta `resolved` oltre quel limite non chiuderà il suo incidente.
+**Numero massimo di incidenti per richiesta** limita quanti valori di un payload possono aprire un incidente: i primi che sono attivi, nell'ordine del payload. Un valore conta una volta, per quanti elementi lo abbiano. I valori ripristinati non contano, e i loro incidenti si risolvono ovunque si trovino nel payload. Se sono attivi più valori, per gli altri non si apre nulla di nuovo, e la scheda **Riepilogo del monitor** dice quanti sono.
 
 > [!NOTE]
 > Un monitor con un criterio che raggruppa per un campo del payload valuta ogni richiesta che riceve, una alla volta e nell'ordine in cui sono arrivate, quindi una raffica di avvisi e rientri apre e risolve l'incidente e l'avviso di ogni valore. Fino a 1.000 richieste, o 16 MB, attendono di essere valutate; oltre, le più vecchie in attesa vengono saltate, e la scheda **Riepilogo del monitor** dice quante. Indica anche il limite raggiunto, e un'installazione self-hosted può modificarli entrambi: vedete [Note per l'installazione self-hosted](#note-per-linstallazione-self-hosted). Un monitor senza raggruppamento valuta solo la più recente delle richieste che lo attendono.
