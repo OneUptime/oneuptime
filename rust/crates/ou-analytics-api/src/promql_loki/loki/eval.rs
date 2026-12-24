@@ -151,61 +151,90 @@ fn range_seconds(range: &LogQLRangeAgg) -> f64 {
     range.range_ms as f64 / 1_000.0
 }
 
-/// The series of a query's range aggregations, by the names its expression knows them by.
-struct RangeSeries {
-    by_name: BTreeMap<String, Vec<RawSeries>>,
-    samples: usize,
-    /// For what all of them make of their logs, and for the labels they keep.
-    room: TextRoom,
+/// The logs of a range aggregation as they were read, by their labels.
+enum RangeLogs {
+    /// How many are in its windows: ClickHouse counted them.
+    Counted(Vec<(LabelMap, SeriesTally)>),
+    /// Each of them, oldest first: ClickHouse cannot run their pipeline.
+    Read(Vec<(LabelMap, Vec<LogSample>)>),
 }
 
-impl RangeSeries {
-    fn new() -> Self {
-        Self {
-            by_name: BTreeMap::new(),
-            samples: 0,
-            room: room_for_lines(),
-        }
-    }
-
-    /// Adds a series of `range`, unless it has no sample.
-    fn add(
-        &mut self,
-        range: &LogQLRangeAgg,
-        labels: LabelMap,
-        samples: Vec<SamplePoint>,
-    ) -> Result<(), PromEvalError> {
-        self.samples += samples.len();
-        if self.samples > MAX_SAMPLES {
-            return Err(too_many_samples());
-        }
-        let series = self.by_name.entry(range.series_name.clone()).or_default();
+/// The series `range` answers at `times_ms` for its `logs`.
+fn answer_range(
+    range: &LogQLRangeAgg,
+    logs: RangeLogs,
+    times_ms: &[i64],
+    counted: &SampleCount,
+    time: &WorkTime,
+) -> Result<Vec<RawSeries>, PromEvalError> {
+    let mut all = Vec::new();
+    let mut add = |labels: LabelMap, samples: Vec<SamplePoint>| {
         if !samples.is_empty() {
-            series.push(RawSeries {
+            counted.add(samples.len())?;
+            all.push(RawSeries {
                 labels,
                 samples,
                 stale_timestamps_ms: Vec::new(),
-                is_delta: false,
             });
         }
-        Ok(())
+        Ok::<(), PromEvalError>(())
+    };
+    match logs {
+        RangeLogs::Counted(series) => {
+            let value_of = |Tally { lines, bytes }| match range.op {
+                LogMetricFn::Rate => lines / range_seconds(range),
+                LogMetricFn::BytesOverTime => bytes,
+                LogMetricFn::BytesRate => bytes / range_seconds(range),
+                _ => lines,
+            };
+            for (labels, tally) in series {
+                let windows = tally.windows();
+                time.spend(windows.len())?;
+                let samples = windows.into_iter().filter_map(|(window, tally)| {
+                    let ts_ms = *times_ms.get(window)?;
+                    let value = value_of(tally);
+                    Some(SamplePoint { ts_ms, value })
+                });
+                add(labels, samples.collect())?;
+            }
+        }
+        RangeLogs::Read(series) => {
+            for (labels, logs) in series {
+                let mut samples = Vec::new();
+                for &ts_ms in times_ms {
+                    let until = ts_ms.saturating_sub(range.offset_ms);
+                    let after = until.saturating_sub(range.range_ms);
+                    let start = logs.partition_point(|log| log.ts_ms <= after);
+                    let end = logs.partition_point(|log| log.ts_ms <= until);
+                    let window = logs.get(start..end).unwrap_or_default();
+                    time.spend(window.len() + 1)?;
+                    if let Some(value) = aggregate_window(range, window) {
+                        samples.push(SamplePoint { ts_ms, value });
+                    }
+                }
+                add(labels, samples)?;
+            }
+        }
+    }
+    if range.op != LogMetricFn::AbsentOverTime {
+        return Ok(all);
     }
 
-    /// Adds what `absent_over_time` answers: 1 at each of `times_ms` whose window has no log.
-    fn add_absent(
-        &mut self,
-        range: &LogQLRangeAgg,
-        times_ms: &[i64],
-        has_logs: impl Fn(usize) -> bool,
-    ) -> Result<(), PromEvalError> {
-        let samples = times_ms
-            .iter()
-            .enumerate()
-            .filter(|(window, _)| !has_logs(*window))
-            .map(|(_, &ts_ms)| SamplePoint { ts_ms, value: 1.0 })
-            .collect();
-        self.add(range, equality_labels(&range.selector.matchers), samples)
+    // 1 at each time whose window holds no log.
+    let samples = all.iter().flat_map(|series| &series.samples);
+    let with_logs: BTreeSet<i64> = samples.map(|sample| sample.ts_ms).collect();
+    let without = times_ms.iter().filter(|ts_ms| !with_logs.contains(*ts_ms));
+    let samples: Vec<_> = without
+        .map(|&ts_ms| SamplePoint { ts_ms, value: 1.0 })
+        .collect();
+    if samples.is_empty() {
+        return Ok(Vec::new());
     }
+    Ok(vec![RawSeries {
+        labels: equality_labels(&range.selector.matchers),
+        samples,
+        stale_timestamps_ms: Vec::new(),
+    }])
 }
 
 /// Counts the logs in `windows` that `range` selects by the labels `needed_labels` or, without a
@@ -265,17 +294,16 @@ fn counted_labels(row: &Value, needed_labels: Option<&[String]>) -> LabelMap {
         .collect()
 }
 
-/// Adds the series of a range aggregation whose logs ClickHouse counts.
+/// The logs of a range aggregation that ClickHouse counts.
 async fn count_at_source(
     source: LogSource<'_>,
     range: &LogQLRangeAgg,
     times_ms: &[i64],
     needed_labels: Option<&[String]>,
-    out: &mut RangeSeries,
-) -> Result<(), PromEvalError> {
+    room: &TextRoom,
+) -> Result<RangeLogs, PromEvalError> {
     let windows = Windows::of(range, times_ms)?;
-    let is_absent = range.op == LogMetricFn::AbsentOverTime;
-    let needed_labels = if is_absent {
+    let needed_labels = if range.op == LogMetricFn::AbsentOverTime {
         Some(&[][..])
     } else {
         needed_labels
@@ -296,30 +324,11 @@ async fn count_at_source(
         }
         let mut labels = counted_labels(&row, needed_labels);
         apply_drop_keep(&range.selector.stages, &mut labels);
-        let tally = series_of(&mut tallies, labels, &out.room).map_err(too_much_of_lines)?;
+        let tally = series_of(&mut tallies, labels, room).map_err(too_much_of_lines)?;
         tally.add(&row);
     }
 
-    if is_absent {
-        let windows = tallies.into_values().flat_map(|(_, tally)| tally.windows());
-        let with_logs: BTreeSet<usize> = windows.map(|(window, _)| window).collect();
-        return out.add_absent(range, times_ms, |window| with_logs.contains(&window));
-    }
-    let value_of = |Tally { lines, bytes }| match range.op {
-        LogMetricFn::Rate => lines / range_seconds(range),
-        LogMetricFn::BytesOverTime => bytes,
-        LogMetricFn::BytesRate => bytes / range_seconds(range),
-        _ => lines,
-    };
-    for (labels, tally) in tallies.into_values() {
-        let samples = tally.windows().into_iter().filter_map(|(window, tally)| {
-            let ts_ms = *times_ms.get(window)?;
-            let value = value_of(tally);
-            Some(SamplePoint { ts_ms, value })
-        });
-        out.add(range, labels, samples.collect())?;
-    }
-    Ok(())
+    Ok(RangeLogs::Counted(tallies.into_values().collect()))
 }
 
 /// When a log was written, in milliseconds rounded up.
@@ -380,14 +389,13 @@ fn log_sample(
     )))
 }
 
-/// Adds the series of a range aggregation whose logs are read here: ClickHouse cannot run their
-/// pipeline.
-async fn count_here(
+/// The logs of a range aggregation whose pipeline is run here.
+async fn read_logs(
     source: LogSource<'_>,
     range: &LogQLRangeAgg,
     times_ms: &[i64],
-    out: &mut RangeSeries,
-) -> Result<(), PromEvalError> {
+    room: &TextRoom,
+) -> Result<RangeLogs, PromEvalError> {
     let windows = Windows::of(range, times_ms)?;
     let mut stmt = Statement::from_sql(format!("SELECT {LOG_COLUMNS} FROM "));
     source.append_logs(&mut stmt, &range.selector, windows.logs());
@@ -407,8 +415,8 @@ async fn count_here(
                     .to_string(),
             ));
         }
-        if let Some((labels, sample)) = log_sample(&row, range, &out.room)? {
-            let of_series = series_of(&mut logs, labels, &out.room);
+        if let Some((labels, sample)) = log_sample(&row, range, room)? {
+            let of_series = series_of(&mut logs, labels, room);
             of_series.map_err(too_much_of_lines)?.push(sample);
         }
     }
@@ -416,54 +424,46 @@ async fn count_here(
         samples.sort_by_key(|sample| sample.ts_ms);
     }
 
-    let window_at = |samples: &[LogSample], ts_ms: i64| {
-        let until = ts_ms.saturating_sub(range.offset_ms);
-        let after = until.saturating_sub(range.range_ms);
-        let end = samples.partition_point(|sample| sample.ts_ms <= until);
-        samples.partition_point(|sample| sample.ts_ms <= after)..end
-    };
-    if range.op == LogMetricFn::AbsentOverTime {
-        return out.add_absent(range, times_ms, |window| {
-            let ts_ms = times_ms.get(window).copied().unwrap_or_default();
-            logs.values()
-                .any(|(_, samples)| !window_at(samples, ts_ms).is_empty())
-        });
-    }
-    for (labels, logs) in logs.into_values() {
-        let samples = times_ms.iter().filter_map(|&ts_ms| {
-            let window = logs.get(window_at(&logs, ts_ms))?;
-            let value = aggregate_window(range, window)?;
-            Some(SamplePoint { ts_ms, value })
-        });
-        out.add(range, labels, samples.collect())?;
-    }
-    Ok(())
+    Ok(RangeLogs::Read(logs.into_values().collect()))
 }
 
-/// Works out a metric query at `times_ms`, which are a step apart: its range aggregations first,
-/// then the expression around them.
-pub(super) async fn eval_logql_metric(
+/// Reads the logs of a metric query's range aggregations, and answers with what `answer_of` makes
+/// of the expression around them at `times_ms`, which are a step apart.
+pub(super) async fn answer_logql_metric(
     source: LogSource<'_>,
-    query: &LogQLMetricAst,
-    times_ms: &[i64],
-) -> Result<EvalValue, PromEvalError> {
+    query: LogQLMetricAst,
+    times_ms: Vec<i64>,
+    answer_of: fn(Evaluation<'_>, &[i64]) -> Result<String, PromEvalError>,
+) -> Result<String, PromEvalError> {
     let mut needed = BTreeMap::new();
     collect_needed_labels(&query.expr, &mut needed);
-
-    let mut series = RangeSeries::new();
+    // For what all of them make of their logs, and for the labels they keep.
+    let room = room_for_lines();
+    let mut logs = Vec::with_capacity(query.ranges.len());
     for range in &query.ranges {
-        if is_counted_at_source(range) {
+        logs.push(if is_counted_at_source(range) {
             let labels = needed.get(&range.series_name).map(Vec::as_slice);
-            count_at_source(source, range, times_ms, labels, &mut series).await?;
+            count_at_source(source, range, &times_ms, labels, &room).await?
         } else {
-            count_here(source, range, times_ms, &mut series).await?;
-        }
+            read_logs(source, range, &times_ms, &room).await?
+        });
     }
 
-    let first_ms = times_ms.first().copied().unwrap_or_default();
-    let last_ms = times_ms.last().copied().unwrap_or(first_ms);
-    // Each series has a sample at each time and none between, so the expression reads the one at
-    // its time, never an earlier one: it looks back 1 ms.
-    let ctx = EvalContext::in_memory(&series.by_name, first_ms, last_ms, 1);
-    eval_rich_prom_expr(&ctx, &query.expr, times_ms).await
+    work_out(move |time| {
+        let counted = SampleCount::default();
+        let mut by_name: BTreeMap<String, Vec<RawSeries>> = BTreeMap::new();
+        for (range, logs) in query.ranges.iter().zip(logs) {
+            let series = answer_range(range, logs, &times_ms, &counted, time)?;
+            let named = by_name.entry(range.series_name.clone());
+            named.or_default().extend(series);
+        }
+        let series = SeriesBySelector::named(by_name);
+        let first_ms = times_ms.first().copied().unwrap_or_default();
+        let last_ms = times_ms.last().copied().unwrap_or(first_ms);
+        // Each series has a sample at each time and none between, so the expression reads the one
+        // at its time, never an earlier one: it looks back 1 ms.
+        let evaluation = Evaluation::of(&query.expr, &series, (first_ms, last_ms), time);
+        answer_of(evaluation.looking_back(1), &times_ms)
+    })
+    .await
 }

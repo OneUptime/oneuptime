@@ -11,9 +11,23 @@ use super::label_matchers::SelectorTest;
 use super::label_origins::LabelOrigins;
 use super::matcher_sql::{append_label_matchers, keys_of_labels};
 use super::prom_http::{MAX_VALID_TIMESTAMP_MS, MIN_VALID_TIMESTAMP_MS};
-use super::{AnalyticsApiState, StoredMetricsCache, TelemetryServiceFilter, PROMQL_MAX_FETCH_ROWS};
+use super::{
+    AnalyticsApiState, SampleCount, StoredMetricsCache, TelemetryServiceFilter,
+    PROMQL_MAX_FETCH_ROWS,
+};
 use crate::kept_lists::KeptLists;
 pub(in crate::promql_loki) use crate::kept_lists::ReadWindow;
+
+/// How long a query may read metric points, in seconds.
+pub(in crate::promql_loki) const MAX_READING_SECONDS: u32 = 30;
+
+/// What a query is told whose points take longer than that to read.
+pub(in crate::promql_loki) const READING_TOOK_TOO_LONG: &str =
+    "Reading the metrics took longer than 30 seconds. Shorten the time range or add label matchers.";
+
+/// How many points one row may hold: a series of more is several rows, as a row is held whole
+/// while it is read.
+const POINTS_IN_A_ROW: usize = 100_000;
 
 /// The most rows a list of label sets is made from, each with every label of its series.
 const LABEL_SET_ROWS: usize = 20_000;
@@ -53,12 +67,13 @@ pub(in crate::promql_loki) struct MetricSource<'a> {
 }
 
 impl ReadWindow {
-    /// Adds the window to a statement's `WHERE`, a second wider at each end: `column` holds whole
-    /// seconds, and when exactly a point was taken is told from its nanoseconds.
+    /// Adds the window to a statement's `WHERE`, from the second it begins in to the end of the
+    /// one it ends in: many a `column` holds whole seconds, and when exactly a point was taken is
+    /// told from its nanoseconds.
     fn append_to(self, stmt: &mut Statement, column: &str) {
         for (comparison, ms) in [
-            (">=", self.start_ms.saturating_sub(1_000)),
-            ("<=", self.end_ms.saturating_add(1_000)),
+            (">=", self.start_ms),
+            ("<", self.end_ms.saturating_add(1_000)),
         ] {
             let at = Utc
                 .timestamp_millis_opt(ms.clamp(MIN_VALID_TIMESTAMP_MS, MAX_VALID_TIMESTAMP_MS))
@@ -71,10 +86,10 @@ impl ReadWindow {
 }
 
 /// What is read of the series a selector picks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(in crate::promql_loki) enum Reading<'a> {
-    /// Every point.
-    Points,
+    /// Every point, counted with all the others that its query reads.
+    Points(&'a SampleCount),
     /// All of their labels, without the points.
     LabelSets,
     /// Which labels they have: the values read are not theirs.
@@ -87,7 +102,7 @@ impl Reading<'_> {
     /// The most rows that are read.
     pub(in crate::promql_loki) const fn max_rows(self) -> usize {
         match self {
-            Self::Points => PROMQL_MAX_FETCH_ROWS,
+            Self::Points(_) => PROMQL_MAX_FETCH_ROWS,
             Self::LabelSets => LABEL_SET_ROWS,
             Self::LabelNames | Self::LabelValues(_) => LABEL_ROWS,
         }
@@ -103,7 +118,7 @@ impl Reading<'_> {
     fn append_attributes(self, stmt: &mut Statement, attributes: &str, test: &SelectorTest) {
         let tested = test.of_labels().map(|matcher| matcher.label.as_str());
         let (before, keys, after) = match self {
-            Self::Points | Self::LabelSets => {
+            Self::Points(_) | Self::LabelSets => {
                 stmt.push_sql(attributes);
                 return;
             }
@@ -134,6 +149,19 @@ pub(in crate::promql_loki) enum Measurements<'a> {
     /// the window since is still told of.
     AllBut(&'a [String]),
 }
+
+/// The columns of a series' own row, read with its points: each of theirs is a list with an entry
+/// for each point, oldest first. The lists are made of tuples, as a list of a column alone leaves
+/// out what is null, which is how a marker is told. What no point has is not sent.
+const POINT_COLUMNS: &str = "name, metricPointType, aggregationTemporality, attributes, \
+     arrayMap(p -> p.1, points) AS timestampsMs, \
+     arrayMap(p -> p.2, points) AS values, \
+     if(arrayExists(p -> isNotNull(p.3), points), arrayMap(p -> p.3, points), []) AS counts, \
+     if(arrayExists(p -> isNotNull(p.4), points), arrayMap(p -> p.4, points), []) AS sums, \
+     if(arrayExists(p -> notEmpty(p.5), points), arrayMap(p -> p.5, points), []) AS bucketCounts, \
+     if(arrayExists(p -> notEmpty(p.6), points), arrayMap(p -> p.6, points), []) AS explicitBounds, \
+     if(arrayExists(p -> notEmpty(p.7), points), arrayMap(p -> p.7, points), []) AS summaryQuantiles, \
+     if(arrayExists(p -> notEmpty(p.8), points), arrayMap(p -> p.8, points), []) AS summaryValues";
 
 /// The columns of a series' own row, read without its points: a value, a count and a sum if any of
 /// its points has one, and each of its buckets and quantiles once, counting nothing.
@@ -196,7 +224,8 @@ impl MetricSource<'_> {
         window.append_to(stmt, "latestTime");
     }
 
-    /// The statement that reads what `reading` takes of the metrics `names`.
+    /// The statement that reads what `reading` takes of the metrics `names`: a row for each
+    /// series, so that its attributes are sent once and not with every point.
     pub(in crate::promql_loki) fn points_statement(
         &self,
         names: &[String],
@@ -204,14 +233,19 @@ impl MetricSource<'_> {
         window: ReadWindow,
         reading: Reading<'_>,
     ) -> Statement {
-        let is_of_points = reading == Reading::Points;
+        let is_of_points = matches!(reading, Reading::Points(_));
         let mut stmt = Statement::new();
         if is_of_points {
-            stmt.push_sql(
-                "SELECT name, time, timeUnixNano, metricPointType, aggregationTemporality, value, \
-                 count AS histCount, sum AS histSum, bucketCounts, explicitBounds, \
-                 summaryQuantiles, summaryValues, attributes FROM ",
-            );
+            stmt.push_sql(&format!(
+                "SELECT {POINT_COLUMNS} FROM \
+                 (SELECT name, metricPointType, aggregationTemporality, attributes, \
+                 arraySort(p -> p.1, groupArray((timestampMs, value, count, sum, bucketCounts, \
+                 explicitBounds, summaryQuantiles, summaryValues))) AS points FROM \
+                 (SELECT name, metricPointType, aggregationTemporality, attributes, \
+                 if(timeUnixNano > 0, toInt64(intDiv(timeUnixNano, 1000000)), \
+                 toUnixTimestamp64Milli(time)) AS timestampMs, value, count, sum, bucketCounts, \
+                 explicitBounds, summaryQuantiles, summaryValues FROM "
+            ));
         } else {
             stmt.push_sql(&format!(
                 "SELECT {SERIES_COLUMNS} FROM (SELECT name, metricPointType, "
@@ -227,10 +261,16 @@ impl MetricSource<'_> {
         self.append_points(&mut stmt, window);
         append_names(&mut stmt, " AND name IN ", names);
         append_label_matchers(&mut stmt, test, "attributes");
-        if !is_of_points {
+        if is_of_points {
+            reading.append_limit(&mut stmt);
+            stmt.push_sql(&format!(
+                ") GROUP BY name, metricPointType, aggregationTemporality, attributes, \
+                 intDiv(rowNumberInAllBlocks(), {POINTS_IN_A_ROW}))"
+            ));
+        } else {
             stmt.push_sql(") GROUP BY name, metricPointType, labelAttributes");
+            reading.append_limit(&mut stmt);
         }
-        reading.append_limit(&mut stmt);
         stmt
     }
 
@@ -243,7 +283,7 @@ impl MetricSource<'_> {
         window: ReadWindow,
         reading: Reading<'_>,
     ) -> Statement {
-        let is_of_points = reading == Reading::Points;
+        let is_of_points = matches!(reading, Reading::Points(_));
         let mut stmt = Statement::new();
         if is_of_points {
             stmt.push_sql(

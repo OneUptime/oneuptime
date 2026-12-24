@@ -2,10 +2,11 @@
 
 use super::*;
 use ou_config::{TextRoom, TextTooLong};
+use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
 use regex_automata::PatternID;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{btree_map, HashMap};
 
 pub(super) fn absent_labels_from_selector(selector: &VectorSelector) -> LabelMap {
     let mut labels = BTreeMap::new();
@@ -22,25 +23,22 @@ pub(super) fn absent_labels_from_selector(selector: &VectorSelector) -> LabelMap
 /// bounded `regex-automata` engine. The new value takes its place in `room`.
 pub(super) fn apply_simple_label_replace(
     src_val: &str,
-    pattern: &str,
+    re: &Regex,
     replacement: &str,
     room: &TextRoom,
 ) -> Result<Option<String>, TextTooLong> {
-    let Some(re) = compile_anchored_prom_regex(pattern) else {
-        return Ok(None);
-    };
     let mut caps = re.create_captures();
     re.captures(src_val, &mut caps);
     if !caps.is_match() {
         return Ok(None);
     }
-    expand_prom_replacement(replacement, src_val, &re, &caps, room).map(Some)
+    expand_prom_replacement(replacement, src_val, re, &caps, room).map(Some)
 }
 
 fn expand_prom_replacement(
     replacement: &str,
     src_val: &str,
-    re: &regex_automata::meta::Regex,
+    re: &Regex,
     caps: &Captures,
     room: &TextRoom,
 ) -> Result<String, TextTooLong> {
@@ -102,12 +100,7 @@ fn expand_prom_replacement(
 }
 
 /// What the group `name` of a match found, nothing if there is no such group.
-fn capture_group<'a>(
-    name: &str,
-    src_val: &'a str,
-    re: &regex_automata::meta::Regex,
-    caps: &Captures,
-) -> &'a str {
+fn capture_group<'a>(name: &str, src_val: &'a str, re: &Regex, caps: &Captures) -> &'a str {
     let idx = if let Ok(num) = name.parse::<usize>() {
         Some(num)
     } else {
@@ -143,7 +136,7 @@ pub(super) fn sample_quantile(phi: f64, vals: &mut [f64]) -> Option<f64> {
 }
 
 pub(super) fn linear_regression(
-    window: &[&SamplePoint],
+    window: &[SamplePoint],
     intercept_ts_ms: i64,
 ) -> Option<(f64, f64)> {
     if window.len() < 2 {
@@ -172,159 +165,158 @@ fn seconds_between(from_ms: i64, to_ms: i64) -> f64 {
     (to_ms - from_ms) as f64 / 1000.0
 }
 
-/// `rate`, `increase` and `delta`: the change from the first sample in the window to the last,
-/// carried on to the window's edges as Prometheus carries it on. The samples of a series that
-/// began in the window are far from its start, so the change is not carried on to there.
-fn extrapolated_change(
-    func: &str,
-    window: &[&SamplePoint],
-    (start_ms, end_ms): (i64, i64),
-) -> Option<f64> {
-    let (first, last) = (window.first()?, window.last()?);
-    let sampled = seconds_between(first.ts_ms, last.ts_ms);
-    if sampled <= 0.0 {
-        return None;
-    }
-    let is_counter = func != "delta";
-    let mut change = last.value - first.value;
-    if is_counter {
-        for pair in window.windows(2) {
-            // It began again from zero.
-            if pair[1].value < pair[0].value {
-                change += pair[0].value;
-            }
-        }
-    }
-
-    let gap = sampled / (window.len() - 1) as f64;
-    let carried_on = |to_edge: f64| {
-        if to_edge >= gap * 1.1 {
-            gap / 2.0
-        } else {
-            to_edge
-        }
-    };
-    let mut before = carried_on(seconds_between(start_ms, first.ts_ms));
-    if is_counter && change > 0.0 && first.value >= 0.0 {
-        // A counter is never below zero.
-        before = before.min(sampled * (first.value / change));
-    }
-    let after = carried_on(seconds_between(last.ts_ms, end_ms));
-    let mut factor = (sampled + before + after) / sampled;
-    if func == "rate" {
-        factor /= seconds_between(start_ms, end_ms);
-    }
-    Some(change * factor)
+/// A function of the samples in a window that takes nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RangeFunction {
+    Avg,
+    Changes,
+    Count,
+    Delta,
+    Deriv,
+    Idelta,
+    Increase,
+    Irate,
+    Last,
+    Mad,
+    Max,
+    Min,
+    Present,
+    Rate,
+    Resets,
+    Stddev,
+    Stdvar,
+    Sum,
 }
 
-/// What a range function answers for the samples in one window, which begins after `edges.0` and
-/// ends with `edges.1`.
-pub(super) fn compute_range_fn(
-    func: &str,
-    window: &[&SamplePoint],
-    edges: (i64, i64),
-    is_delta: bool,
-) -> Option<f64> {
-    if window.is_empty() {
-        return None;
+impl RangeFunction {
+    pub(super) fn of(name: &str) -> Option<Self> {
+        Some(match name {
+            "avg_over_time" => Self::Avg,
+            "changes" => Self::Changes,
+            "count_over_time" => Self::Count,
+            "delta" => Self::Delta,
+            "deriv" => Self::Deriv,
+            "idelta" => Self::Idelta,
+            "increase" => Self::Increase,
+            "irate" => Self::Irate,
+            "last_over_time" => Self::Last,
+            "mad_over_time" => Self::Mad,
+            "max_over_time" => Self::Max,
+            "min_over_time" => Self::Min,
+            "present_over_time" => Self::Present,
+            "rate" => Self::Rate,
+            "resets" => Self::Resets,
+            "stddev_over_time" => Self::Stddev,
+            "stdvar_over_time" => Self::Stdvar,
+            "sum_over_time" => Self::Sum,
+            _ => return None,
+        })
     }
-    let range_secs = seconds_between(edges.0, edges.1);
-    match func {
-        "count_over_time" => Some(window.len() as f64),
-        "sum_over_time" => Some(window.iter().map(|p| p.value).sum()),
-        "avg_over_time" => Some(window.iter().map(|p| p.value).sum::<f64>() / window.len() as f64),
-        "min_over_time" => window.iter().map(|p| p.value).reduce(f64::min),
-        "max_over_time" => window.iter().map(|p| p.value).reduce(f64::max),
-        "last_over_time" => window.last().map(|p| p.value),
-        "present_over_time" => Some(1.0),
-        "mad_over_time" => {
-            let mut vals: Vec<f64> = window.iter().map(|p| p.value).collect();
-            let median = sample_quantile(0.5, &mut vals)?;
-            let mut devs: Vec<f64> = vals.into_iter().map(|v| (v - median).abs()).collect();
-            sample_quantile(0.5, &mut devs)
-        }
-        "stdvar_over_time" | "stddev_over_time" => {
-            let n = window.len() as f64;
-            let mean = window.iter().map(|p| p.value).sum::<f64>() / n;
-            let var = window
-                .iter()
-                .map(|p| {
-                    let d = p.value - mean;
-                    d * d
-                })
-                .sum::<f64>()
-                / n;
-            Some(if func == "stddev_over_time" {
-                var.sqrt()
-            } else {
-                var
-            })
-        }
-        "changes" => {
-            let count = window
-                .windows(2)
-                .filter(|w| (w[1].value - w[0].value).abs() > f64::EPSILON)
-                .count();
-            Some(count as f64)
-        }
-        "resets" => {
-            let count = window
-                .windows(2)
-                .filter(|w| w[1].value < w[0].value)
-                .count();
-            Some(count as f64)
-        }
-        "delta" => extrapolated_change(func, window, edges),
-        "idelta" => {
-            if window.len() < 2 {
-                return None;
+
+    /// What it answers for the samples in one window, which begins after `edges.0` and ends with
+    /// `edges.1`.
+    pub(super) fn answer(self, window: &[SamplePoint], edges: (i64, i64)) -> Option<f64> {
+        let last = window.last()?;
+        let count = window.len() as f64;
+        let values = || window.iter().map(|sample| sample.value);
+        let changes = |is_change: fn(f64, f64) -> bool| {
+            let pairs = window.windows(2);
+            pairs
+                .filter(|pair| is_change(pair[0].value, pair[1].value))
+                .count() as f64
+        };
+        Some(match self {
+            Self::Count => count,
+            Self::Sum => values().sum(),
+            Self::Avg => values().sum::<f64>() / count,
+            Self::Min => values().reduce(f64::min)?,
+            Self::Max => values().reduce(f64::max)?,
+            Self::Last => last.value,
+            Self::Present => 1.0,
+            Self::Mad => {
+                let mut values: Vec<f64> = values().collect();
+                let median = sample_quantile(0.5, &mut values)?;
+                for value in &mut values {
+                    *value = (*value - median).abs();
+                }
+                sample_quantile(0.5, &mut values)?
             }
-            let prev = window[window.len() - 2];
-            let last = window[window.len() - 1];
-            Some(last.value - prev.value)
-        }
-        "deriv" => linear_regression(window, window.last()?.ts_ms).map(|(slope, _)| slope),
-        "irate" => {
-            if is_delta {
-                let last = window[window.len() - 1];
-                let dt = if window.len() >= 2 {
-                    let prev = window[window.len() - 2];
-                    ((last.ts_ms - prev.ts_ms) as f64 / 1000.0).max(1.0)
-                } else {
-                    range_secs
-                };
-                return Some(last.value.max(0.0) / dt);
+            Self::Stdvar => variance(values, count),
+            Self::Stddev => variance(values, count).sqrt(),
+            Self::Changes => changes(|before, after| (after - before).abs() > f64::EPSILON),
+            Self::Resets => changes(|before, after| after < before),
+            Self::Rate | Self::Increase | Self::Delta => self.extrapolated_change(window, edges)?,
+            Self::Deriv => linear_regression(window, last.ts_ms)?.0,
+            Self::Idelta | Self::Irate => {
+                let before = window.get(window.len().checked_sub(2)?)?;
+                if self == Self::Idelta {
+                    return Some(last.value - before.value);
+                }
+                let seconds = seconds_between(before.ts_ms, last.ts_ms);
+                if seconds <= 0.0 {
+                    return None;
+                }
+                // One that is lower began again from zero.
+                let is_reset = last.value < before.value;
+                let from = if is_reset { 0.0 } else { before.value };
+                (last.value - from) / seconds
             }
-            if window.len() < 2 {
-                return None;
-            }
-            let prev = window[window.len() - 2];
-            let last = window[window.len() - 1];
-            let dt = (last.ts_ms - prev.ts_ms) as f64 / 1000.0;
-            if dt <= 0.0 {
-                return None;
-            }
-            let dv = if last.value >= prev.value {
-                last.value - prev.value
-            } else {
-                last.value
-            };
-            Some(dv / dt)
-        }
-        // "rate" and "increase"
-        _ => {
-            // OTel Delta temporality counters: each point is already a delta, so sum over window!
-            if is_delta {
-                let total: f64 = window.iter().map(|p| p.value.max(0.0)).sum();
-                return Some(if func == "increase" {
-                    total
-                } else {
-                    total / range_secs
-                });
-            }
-            extrapolated_change(func, window, edges)
-        }
+        })
     }
+
+    /// `rate`, `increase` and `delta`: the change from the first sample in the window to the last,
+    /// carried on to the window's edges as Prometheus carries it on. The samples of a series that
+    /// began in the window are far from its start, so the change is not carried on to there.
+    fn extrapolated_change(
+        self,
+        window: &[SamplePoint],
+        (start_ms, end_ms): (i64, i64),
+    ) -> Option<f64> {
+        let (first, last) = (window.first()?, window.last()?);
+        let sampled = seconds_between(first.ts_ms, last.ts_ms);
+        if sampled <= 0.0 {
+            return None;
+        }
+        let is_counter = self != Self::Delta;
+        let mut change = last.value - first.value;
+        if is_counter {
+            for pair in window.windows(2) {
+                // It began again from zero.
+                if pair[1].value < pair[0].value {
+                    change += pair[0].value;
+                }
+            }
+        }
+
+        let gap = sampled / (window.len() - 1) as f64;
+        let carried_on = |to_edge: f64| {
+            if to_edge >= gap * 1.1 {
+                gap / 2.0
+            } else {
+                to_edge
+            }
+        };
+        let mut before = carried_on(seconds_between(start_ms, first.ts_ms));
+        if is_counter && change > 0.0 && first.value >= 0.0 {
+            // A counter is never below zero.
+            before = before.min(sampled * (first.value / change));
+        }
+        let after = carried_on(seconds_between(last.ts_ms, end_ms));
+        let mut factor = (sampled + before + after) / sampled;
+        if self == Self::Rate {
+            factor /= seconds_between(start_ms, end_ms);
+        }
+        Some(change * factor)
+    }
+}
+
+/// The variance of `count` numbers.
+fn variance<I: Iterator<Item = f64>>(values: impl Fn() -> I, count: f64) -> f64 {
+    let mean = values().sum::<f64>() / count;
+    values()
+        .map(|value| (value - mean) * (value - mean))
+        .sum::<f64>()
+        / count
 }
 
 /// The order `sort`, `topk` and `bottomk` put values in. What is no number comes last, whichever
@@ -336,138 +328,201 @@ pub(super) fn compare_values(a: f64, b: f64, is_descending: bool) -> Ordering {
     })
 }
 
-/// Aggregates `input`. The labels `count_values` makes take their place in `made_labels`.
+/// The number that `points`, one for each step, has at `ts_ms`.
+pub(super) fn scalar_at(points: &[SamplePoint], ts_ms: i64) -> f64 {
+    let place = points.binary_search_by_key(&ts_ms, |point| point.ts_ms);
+    place.map_or(f64::NAN, |place| points[place].value)
+}
+
+/// Calls `each` with the value of every sample of `series`, and with the place its time has among
+/// `steps`.
+pub(super) fn for_each_sample(
+    series: &EvalSeries,
+    steps: &[i64],
+    mut each: impl FnMut(usize, f64),
+) {
+    let mut place = 0;
+    for sample in &series.samples {
+        while steps.get(place).is_some_and(|step| *step < sample.ts_ms) {
+            place += 1;
+        }
+        if steps.get(place) == Some(&sample.ts_ms) {
+            each(place, sample.value);
+        }
+    }
+}
+
+/// The values some series have at one step, each with the place of its series.
+type StepValues = Vec<(usize, f64)>;
+
+/// Series in groups, which are worked through a step at a time.
+struct GroupedSeries<'s> {
+    series: &'s [EvalSeries],
+    steps: &'s [i64],
+    /// The places of a group's series, by the labels of the group.
+    groups: btree_map::IntoIter<LabelMap, Vec<usize>>,
+    /// The values the group asked for last has at each step.
+    at_steps: Vec<StepValues>,
+}
+
+impl<'s> GroupedSeries<'s> {
+    fn of(
+        series: &'s [EvalSeries],
+        steps: &'s [i64],
+        group_of: impl Fn(&LabelMap) -> LabelMap,
+    ) -> Self {
+        let mut groups: BTreeMap<LabelMap, Vec<usize>> = BTreeMap::new();
+        for (place, series) in series.iter().enumerate() {
+            groups
+                .entry(group_of(&series.labels))
+                .or_default()
+                .push(place);
+        }
+        Self {
+            series,
+            steps,
+            groups: groups.into_iter(),
+            at_steps: vec![StepValues::new(); steps.len()],
+        }
+    }
+
+    /// The labels of the next group, and the values it has at each step: in the order of its
+    /// series.
+    fn next_group(&mut self) -> Option<(LabelMap, &mut [StepValues])> {
+        let (labels, members) = self.groups.next()?;
+        self.at_steps.iter_mut().for_each(Vec::clear);
+        for member in members {
+            for_each_sample(&self.series[member], self.steps, |step, value| {
+                self.at_steps[step].push((member, value));
+            });
+        }
+        Some((labels, &mut self.at_steps))
+    }
+}
+
+/// What `op` answers for each group of `input` at each of `steps`, where `parameter` has the
+/// number it takes, if it takes one.
 pub(super) fn eval_aggregation(
     op: PromAggOp,
     grouping: Option<&Grouping>,
-    param: Option<&PromExpr>,
-    input: Vec<EvalSeries>,
-    made_labels: &TextRoom,
-) -> Result<Vec<EvalSeries>, PromEvalError> {
-    if matches!(op, PromAggOp::Topk | PromAggOp::Bottomk) {
-        let k = match param {
-            Some(PromExpr::Number(n)) if *n > 0.0 && n.is_finite() => (*n as usize).min(10_000),
-            _ => return Ok(Vec::new()),
-        };
-        let is_top = op == PromAggOp::Topk;
-        // Group series by `grouping` labels (or all together if None), pick top/bottom k at each ts.
-        // A point goes by the place of its series: its labels are long and its points are many.
-        let mut by_group: BTreeMap<String, BTreeMap<i64, Vec<(usize, f64)>>> = BTreeMap::new();
-        for (place, s) in input.iter().enumerate() {
-            let gk = labels_signature(&project_group_labels(&s.labels, grouping));
-            let by_ts = by_group.entry(gk).or_default();
-            for pt in &s.samples {
-                by_ts.entry(pt.ts_ms).or_default().push((place, pt.value));
-            }
+    parameter: &[SamplePoint],
+    input: &[EvalSeries],
+    steps: &[i64],
+) -> Vec<EvalSeries> {
+    let mut groups = GroupedSeries::of(input, steps, |labels| {
+        project_group_labels(labels, grouping)
+    });
+    let mut answers = Vec::new();
+    while let Some((labels, at_steps)) = groups.next_group() {
+        if matches!(op, PromAggOp::Topk | PromAggOp::Bottomk) {
+            answers.extend(ranked(op, parameter, input, steps, at_steps));
+            continue;
         }
-        let mut out_series: Vec<EvalSeries> = Vec::new();
-        let mut out_index: HashMap<String, usize> = HashMap::new();
-        let mut out_places: Vec<Option<usize>> = vec![None; input.len()];
-        for (ts_ms, mut items) in by_group.into_values().flatten() {
-            items.sort_by(|a, b| compare_values(a.1, b.1, is_top));
-            for (place, value) in items.into_iter().take(k) {
-                let idx = *out_places[place].get_or_insert_with(|| {
-                    let labels = &input[place].labels;
-                    *out_index
-                        .entry(labels_signature(labels))
-                        .or_insert_with(|| {
-                            out_series.push(EvalSeries {
-                                labels: labels.clone(),
-                                samples: Vec::new(),
-                            });
-                            out_series.len() - 1
-                        })
-                });
-                out_series[idx].samples.push(SamplePoint { ts_ms, value });
-            }
-        }
-        return Ok(out_series);
-    }
-
-    if op == PromAggOp::CountValues {
-        let label_name = match param {
-            Some(PromExpr::String(s)) if !s.is_empty() => s.clone(),
-            _ => "value".to_string(),
-        };
-        let mut counts: BTreeMap<String, (LabelMap, BTreeMap<i64, f64>)> = BTreeMap::new();
-        for s in input {
-            let base = project_group_labels(&s.labels, grouping);
-            for pt in s.samples {
-                let mut labels = base.clone();
-                labels.insert(label_name.clone(), format_prom_value(pt.value));
-                let sig = labels_signature(&labels);
-                if !counts.contains_key(&sig) {
-                    made_labels.take(sig.len())?;
-                }
-                let (_, by_ts) = counts
-                    .entry(sig)
-                    .or_insert_with(|| (labels, BTreeMap::new()));
-                *by_ts.entry(pt.ts_ms).or_default() += 1.0;
-            }
-        }
-        let counts = counts.into_values().map(|(labels, by_ts)| EvalSeries {
-            labels,
-            samples: by_ts
-                .into_iter()
-                .map(|(ts_ms, value)| SamplePoint { ts_ms, value })
-                .collect(),
+        let steps = steps.iter().zip(at_steps);
+        let samples = steps.filter(|(_, values)| !values.is_empty());
+        let samples = samples.map(|(&ts_ms, values)| SamplePoint {
+            ts_ms,
+            value: aggregate(op, scalar_at(parameter, ts_ms), values),
         });
-        return Ok(counts.collect());
+        let samples = samples.collect();
+        answers.push(EvalSeries { labels, samples });
     }
+    answers
+}
 
-    let mut groups: AggGroupMap = BTreeMap::new();
-    for series in input {
-        let group_labels = project_group_labels(&series.labels, grouping);
-        let key = labels_signature(&group_labels);
-        let entry = groups
-            .entry(key)
-            .or_insert_with(|| (group_labels, BTreeMap::new()));
-        for pt in series.samples {
-            entry.1.entry(pt.ts_ms).or_default().push(pt.value);
+/// What an aggregation makes one number of.
+fn aggregate(op: PromAggOp, parameter: f64, values: &[(usize, f64)]) -> f64 {
+    let count = values.len() as f64;
+    let values = || values.iter().map(|(_, value)| *value);
+    match op {
+        PromAggOp::Sum => values().sum(),
+        PromAggOp::Avg => values().sum::<f64>() / count,
+        PromAggOp::Min => values().fold(f64::NAN, f64::min),
+        PromAggOp::Max => values().fold(f64::NAN, f64::max),
+        PromAggOp::Count => count,
+        PromAggOp::Group => 1.0,
+        PromAggOp::Stdvar => variance(values, count),
+        PromAggOp::Stddev => variance(values, count).sqrt(),
+        PromAggOp::Quantile => {
+            let mut values: Vec<f64> = values().collect();
+            sample_quantile(parameter, &mut values).unwrap_or(f64::NAN)
+        }
+        // They answer more than a number.
+        PromAggOp::Topk | PromAggOp::Bottomk | PromAggOp::CountValues => f64::NAN,
+    }
+}
+
+/// `topk` and `bottomk`: the series of a group that rank first at each step, in the order they
+/// come to.
+fn ranked(
+    op: PromAggOp,
+    counts: &[SamplePoint],
+    input: &[EvalSeries],
+    steps: &[i64],
+    at_steps: &mut [StepValues],
+) -> Vec<EvalSeries> {
+    let is_top = op == PromAggOp::Topk;
+    let mut answers: Vec<EvalSeries> = Vec::new();
+    let mut places: HashMap<usize, usize> = HashMap::new();
+    for (&ts_ms, values) in steps.iter().zip(at_steps) {
+        let count = match scalar_at(counts, ts_ms) {
+            count if count > 0.0 && count.is_finite() => (count as usize).min(10_000),
+            _ => 0,
+        };
+        values.sort_by(|a, b| compare_values(a.1, b.1, is_top));
+        for &(member, value) in values.iter().take(count) {
+            let place = *places.entry(member).or_insert_with(|| {
+                answers.push(EvalSeries {
+                    labels: input[member].labels.clone(),
+                    samples: Vec::new(),
+                });
+                answers.len() - 1
+            });
+            answers[place].samples.push(SamplePoint { ts_ms, value });
         }
     }
+    answers
+}
 
-    let quantile_phi = match param {
-        Some(PromExpr::Number(p)) => *p,
-        _ => 0.5,
-    };
-
-    let mut out = Vec::new();
-    for (_, (labels, by_ts)) in groups {
-        let mut samples = Vec::new();
-        for (ts_ms, mut vals) in by_ts {
-            let agg = match op {
-                PromAggOp::Sum => vals.iter().sum(),
-                PromAggOp::Avg => vals.iter().sum::<f64>() / vals.len() as f64,
-                PromAggOp::Min => vals.iter().copied().reduce(f64::min).unwrap_or(0.0),
-                PromAggOp::Max => vals.iter().copied().reduce(f64::max).unwrap_or(0.0),
-                PromAggOp::Count => vals.len() as f64,
-                PromAggOp::Group => 1.0,
-                PromAggOp::Stdvar | PromAggOp::Stddev => {
-                    let n = vals.len() as f64;
-                    let mean = vals.iter().sum::<f64>() / n;
-                    let var = vals
-                        .iter()
-                        .map(|v| {
-                            let d = v - mean;
-                            d * d
-                        })
-                        .sum::<f64>()
-                        / n;
-                    if op == PromAggOp::Stddev {
-                        var.sqrt()
-                    } else {
-                        var
-                    }
+/// `count_values`: how many series of a group have each value, which is told in the label `label`.
+/// The labels it makes take their place in `room`.
+pub(super) fn count_values(
+    label: &str,
+    grouping: Option<&Grouping>,
+    input: &[EvalSeries],
+    steps: &[i64],
+    room: &TextRoom,
+) -> Result<Vec<EvalSeries>, TextTooLong> {
+    let label = if label.is_empty() { "value" } else { label };
+    let mut groups = GroupedSeries::of(input, steps, |labels| {
+        let mut labels = project_group_labels(labels, grouping);
+        labels.remove(label);
+        labels
+    });
+    let mut answers = Vec::new();
+    while let Some((labels, at_steps)) = groups.next_group() {
+        let mut counts: BTreeMap<String, Vec<SamplePoint>> = BTreeMap::new();
+        for (&ts_ms, values) in steps.iter().zip(at_steps) {
+            for (_, value) in values {
+                let samples = counts.entry(format_prom_value(*value)).or_default();
+                match samples.last_mut() {
+                    Some(sample) if sample.ts_ms == ts_ms => sample.value += 1.0,
+                    _ => samples.push(SamplePoint { ts_ms, value: 1.0 }),
                 }
-                PromAggOp::Quantile => sample_quantile(quantile_phi, &mut vals).unwrap_or(f64::NAN),
-                PromAggOp::Topk | PromAggOp::Bottomk | PromAggOp::CountValues => 0.0,
-            };
-            samples.push(SamplePoint { ts_ms, value: agg });
+            }
         }
-        out.push(EvalSeries { labels, samples });
+        let group_length: usize = labels
+            .iter()
+            .map(|(name, value)| name.len() + value.len())
+            .sum();
+        for (value, samples) in counts {
+            room.take(group_length + label.len() + value.len())?;
+            let mut labels = labels.clone();
+            labels.insert(label.to_string(), value);
+            answers.push(EvalSeries { labels, samples });
+        }
     }
-    Ok(out)
+    Ok(answers)
 }
 
 pub(super) fn project_group_labels(
@@ -888,45 +943,46 @@ pub(super) fn eval_binary_op(
     eval_binary_vector_matching(op, return_bool, matching, left, right)
 }
 
-/// Prometheus `histogram_quantile(phi, vector)` bucket interpolation over `le`.
-pub fn compute_histogram_quantile(phi: f64, input: Vec<EvalSeries>) -> Vec<EvalSeries> {
-    let mut groups: HistogramGroupMap = BTreeMap::new();
+/// Prometheus `histogram_quantile(phi, vector)` bucket interpolation over `le`, at each step that
+/// `phi` has a number for.
+pub fn compute_histogram_quantile(phi: &[SamplePoint], input: Vec<EvalSeries>) -> Vec<EvalSeries> {
+    let mut buckets: Vec<(f64, EvalSeries)> = input
+        .into_iter()
+        .filter_map(|mut series| {
+            let bound = match series.labels.remove("le")?.as_str() {
+                "+Inf" | "Inf" => f64::INFINITY,
+                bound => bound.parse().ok()?,
+            };
+            series.labels.remove(METRIC_NAME_LABEL);
+            Some((bound, series))
+        })
+        .collect();
+    // So the buckets of a group come in this order at each step.
+    buckets.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (bounds, series): (Vec<f64>, Vec<EvalSeries>) = buckets.into_iter().unzip();
 
-    for mut series in input {
-        let Some(le_str) = series.labels.remove("le") else {
-            continue;
-        };
-        let bound = match le_str.as_str() {
-            "+Inf" | "Inf" => f64::INFINITY,
-            other => match other.parse::<f64>() {
-                Ok(v) => v,
-                Err(_) => continue,
-            },
-        };
-        series.labels.remove("__name__");
-        let sig = labels_signature(&series.labels);
-        let entry = groups
-            .entry(sig)
-            .or_insert_with(|| (series.labels, BTreeMap::new()));
-        for pt in series.samples {
-            entry.1.entry(pt.ts_ms).or_default().push((bound, pt.value));
-        }
-    }
-
-    let mut out = Vec::new();
-    for (_, (labels, by_ts)) in groups {
+    let steps: Vec<i64> = phi.iter().map(|sample| sample.ts_ms).collect();
+    let mut answers = Vec::new();
+    GroupedSeries::of(&series, &steps, LabelMap::clone).for_each(|labels, at_steps| {
         let mut samples = Vec::new();
-        for (ts_ms, mut buckets) in by_ts {
-            buckets.sort_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some(q) = interpolate_buckets(phi, &buckets) {
-                samples.push(SamplePoint { ts_ms, value: q });
+        for (phi, counts) in phi.iter().zip(at_steps) {
+            if counts.is_empty() {
+                continue;
+            }
+            let buckets: Vec<(f64, f64)> = counts
+                .iter()
+                .map(|(place, count)| (bounds[*place], *count))
+                .collect();
+            if let Some(value) = interpolate_buckets(phi.value, &buckets) {
+                let ts_ms = phi.ts_ms;
+                samples.push(SamplePoint { ts_ms, value });
             }
         }
         if !samples.is_empty() {
-            out.push(EvalSeries { labels, samples });
+            answers.push(EvalSeries { labels, samples });
         }
-    }
-    out
+    });
+    answers
 }
 
 pub(super) fn interpolate_buckets(phi: f64, buckets: &[(f64, f64)]) -> Option<f64> {
@@ -970,7 +1026,7 @@ pub(super) fn interpolate_buckets(phi: f64, buckets: &[(f64, f64)]) -> Option<f6
 /// Prometheus `holt_winters` / `double_exponential_smoothing` recurrence
 /// (`PromQLFunctionEvaluators.ts:1032-1046`).
 pub(super) fn compute_holt_winters(
-    window: &[&SamplePoint],
+    window: &[SamplePoint],
     smoothing: f64,
     trend: f64,
 ) -> Option<f64> {
@@ -1053,13 +1109,13 @@ pub(super) fn compare_label_maps(a: &LabelMap, b: &LabelMap) -> std::cmp::Orderi
 /// to full label-set order), matching Prometheus `sort_by_label` / `sort_by_label_desc`.
 pub(super) fn sort_series_by_labels(
     series: &mut [EvalSeries],
-    label_names: &[String],
+    label_names: &[&str],
     descending: bool,
 ) {
     series.sort_by(|a, b| {
         for lbl in label_names {
-            let va = a.labels.get(lbl).map(String::as_str).unwrap_or("");
-            let vb = b.labels.get(lbl).map(String::as_str).unwrap_or("");
+            let va = a.labels.get(*lbl).map(String::as_str).unwrap_or("");
+            let vb = b.labels.get(*lbl).map(String::as_str).unwrap_or("");
             let ord = compare_natural_label_values(va, vb);
             if ord != std::cmp::Ordering::Equal {
                 return if descending { ord.reverse() } else { ord };
@@ -1078,10 +1134,7 @@ pub(super) fn sort_series_by_labels(
 /// execution error (`422`) when two series collide (`assertUniqueLabelSets`).
 pub(super) fn assert_unique_series_labels(series: &[EvalSeries]) -> Result<(), PromEvalError> {
     if let Some(twice) = first_twice_at_one_time(series, |s| labels_signature(&s.labels)) {
-        return Err(PromEvalError::Execution(format!(
-            "two series in the result have the same labels ({})",
-            format_labels_brief(&twice.labels)
-        )));
+        return Err(same_labels(&twice.labels));
     }
     Ok(())
 }
@@ -1099,9 +1152,13 @@ fn first_twice_at_one_time(
     })
 }
 
-fn format_labels_brief(labels: &LabelMap) -> String {
+/// The refusal of a result in which two series have these labels at one time.
+pub(super) fn same_labels(labels: &LabelMap) -> PromEvalError {
     let parts: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v:?}")).collect();
-    format!("{{{}}}", parts.join(", "))
+    PromEvalError::Execution(format!(
+        "two series in the result have the same labels ({{{}}})",
+        parts.join(", ")
+    ))
 }
 
 /// Checked binary operation wrapper raising `PromEvalError::Execution` (HTTP 422) on
@@ -1184,15 +1241,10 @@ mod tests {
         }
     }
 
-    /// [`eval_aggregation`] with room for a few labels.
-    fn aggregated(
-        op: PromAggOp,
-        grouping: Option<&Grouping>,
-        param: Option<PromExpr>,
-        input: &[EvalSeries],
-    ) -> Result<Vec<EvalSeries>, PromEvalError> {
+    fn replaced(value: &str, pattern: &str, replacement: &str) -> Option<String> {
+        let regex = compile_anchored_prom_regex(pattern)?;
         let room = TextRoom::of_megabytes(1);
-        eval_aggregation(op, grouping, param.as_ref(), input.to_vec(), &room)
+        apply_simple_label_replace(value, &regex, replacement, &room).ok()?
     }
 
     #[test]
@@ -1224,22 +1276,16 @@ mod tests {
         assert!(!absent_lbls.contains_key("env"));
 
         // apply_simple_label_replace: $0, $1, ${1}, named group, $$, trailing $, unclosed ${, non-match
-        let room = TextRoom::of_megabytes(1);
-        for (value, pattern, replacement, replaced) in [
-            (
+        assert_eq!(
+            replaced(
                 "prod-api-01",
                 r"(?P<env>[a-z]+)-([a-z]+)-(\d+)",
-                "${env}:$2:$$:$0:$!:${unclosed",
-                Some("prod:api:$:prod-api-01:$!:${unclosed"),
+                "${env}:$2:$$:$0:$!:${unclosed"
             ),
-            ("abc", r"(.*)", "$1$", Some("abc$")),
-            ("nope", r"\d+", "$0", None),
-        ] {
-            assert_eq!(
-                apply_simple_label_replace(value, pattern, replacement, &room),
-                Ok(replaced.map(str::to_string))
-            );
-        }
+            Some("prod:api:$:prod-api-01:$!:${unclosed".to_string())
+        );
+        assert_eq!(replaced("abc", r"(.*)", "$1$"), Some("abc$".to_string()));
+        assert_eq!(replaced("nope", r"\d+", "$0"), None);
 
         // sample_quantile: empty, NaN, <0, >1, single, interpolated
         assert_eq!(sample_quantile(0.5, &mut []), None);
@@ -1253,9 +1299,9 @@ mod tests {
         let p0 = pt(1000, 10.0);
         let p1 = pt(2000, 20.0);
         let p_same = pt(1000, 30.0);
-        assert!(linear_regression(&[&p0], 2000).is_none());
-        assert!(linear_regression(&[&p0, &p_same], 2000).is_none());
-        let reg = linear_regression(&[&p0, &p1], 2000);
+        assert!(linear_regression(&[p0], 2000).is_none());
+        assert!(linear_regression(&[p0, p_same], 2000).is_none());
+        let reg = linear_regression(&[p0, p1], 2000);
         assert!(reg.is_some());
         if let Some((slope, intercept)) = reg {
             assert!((slope - 10.0).abs() < 1e-6);
@@ -1289,15 +1335,24 @@ mod tests {
                 eval_binary_op_checked(op, false, None, thousand(), false, thousand(), false)?;
             assert_eq!(both.len(), found, "{op:?}");
         }
-        for (op, param, found) in [
-            (PromAggOp::Topk, PromExpr::Number(5.0), 5),
-            (PromAggOp::Bottomk, PromExpr::Number(5.0), 5),
-            (PromAggOp::CountValues, PromExpr::String("n".into()), 1_000),
+        let steps: Vec<i64> = (0..1_000).collect();
+        let five: Vec<SamplePoint> = steps.iter().map(|ts_ms| pt(*ts_ms, 5.0)).collect();
+        for (picked, found) in [
+            (
+                eval_aggregation(PromAggOp::Topk, None, &five, &thousand(), &steps),
+                5,
+            ),
+            (
+                eval_aggregation(PromAggOp::Bottomk, None, &five, &thousand(), &steps),
+                5,
+            ),
+            (
+                count_values("n", Some(&by_path), &thousand(), &steps, &room)?,
+                1_000,
+            ),
         ] {
-            let grouping = (op == PromAggOp::CountValues).then_some(&by_path);
-            let picked = eval_aggregation(op, grouping, Some(&param), thousand(), &room)?;
-            assert_eq!(picked.len(), found, "{op:?}");
-            assert!(picked.iter().all(|s| s.samples.len() == 1_000), "{op:?}");
+            assert_eq!(picked.len(), found);
+            assert!(picked.iter().all(|s| s.samples.len() == 1_000));
         }
         let taken = ou_testkit::most_memory_kb()? - before;
         assert!(taken < 300_000, "{taken} kB");
@@ -1311,45 +1366,41 @@ mod tests {
         let p2 = pt(20_000, 20.0);
         let p3 = pt(30_000, 5.0); // counter reset
         let p4 = pt(40_000, 15.0);
-        let win = [&p1, &p2, &p3, &p4];
+        let win = [p1, p2, p3, p4];
         let edges = (0, 60_000);
-        assert!(compute_range_fn("rate", &[], edges, false).is_none());
-        for func in [
-            "count_over_time",
-            "sum_over_time",
-            "avg_over_time",
-            "min_over_time",
-            "max_over_time",
-            "last_over_time",
-            "stdvar_over_time",
-            "stddev_over_time",
-            "changes",
-            "resets",
-            "delta",
-            "idelta",
-            "deriv",
-            "irate",
-            "rate",
-            "increase",
+        let answer = |func: &str, window: &[SamplePoint]| {
+            RangeFunction::of(func).and_then(|function| function.answer(window, edges))
+        };
+        assert!(answer("rate", &[]).is_none());
+        for (func, expected) in [
+            ("count_over_time", 4.0),
+            ("sum_over_time", 50.0),
+            ("avg_over_time", 12.5),
+            ("min_over_time", 5.0),
+            ("max_over_time", 20.0),
+            ("last_over_time", 15.0),
+            ("mad_over_time", 5.0),
+            ("present_over_time", 1.0),
+            ("stdvar_over_time", 31.25),
+            ("stddev_over_time", 31.25_f64.sqrt()),
+            ("changes", 3.0),
+            ("resets", 1.0),
+            ("idelta", 10.0),
+            ("irate", 1.0),
         ] {
-            assert!(
-                compute_range_fn(func, &win, edges, false).is_some(),
-                "cum {func}"
-            );
+            assert_eq!(answer(func, &win), Some(expected), "{func}");
         }
-        // Delta counter & edge <2 / dt<=0 cases
-        assert!(compute_range_fn("irate", &[&p1], edges, true).is_some());
-        assert!(compute_range_fn("irate", &[&p1, &p2], edges, true).is_some());
-        assert!(compute_range_fn("rate", &[&p1, &p2], edges, true).is_some());
-        assert!(compute_range_fn("increase", &[&p1, &p2], edges, true).is_some());
-        assert!(compute_range_fn("delta", &[&p1], edges, false).is_none());
-        assert!(compute_range_fn("idelta", &[&p1], edges, false).is_none());
-        assert!(compute_range_fn("irate", &[&p1], edges, false).is_none());
-        assert!(compute_range_fn("rate", &[&p1], edges, false).is_none());
+        for func in ["delta", "deriv", "rate", "increase"] {
+            assert!(answer(func, &win).is_some(), "{func}");
+        }
+        // One sample, or two at one time, tell of no change.
         let p_dup = pt(10_000, 12.0);
-        assert!(compute_range_fn("delta", &[&p1, &p_dup], edges, false).is_none());
-        assert!(compute_range_fn("irate", &[&p1, &p_dup], edges, false).is_none());
-        assert!(compute_range_fn("rate", &[&p1, &p_dup], edges, false).is_none());
+        for func in ["delta", "idelta", "irate", "rate", "increase", "deriv"] {
+            assert!(answer(func, &[p1]).is_none(), "{func}");
+        }
+        for func in ["delta", "irate", "rate", "increase"] {
+            assert!(answer(func, &[p1, p_dup]).is_none(), "{func}");
+        }
 
         // Aggregations: Topk, Bottomk, CountValues, Sum/Avg/Min/Max/Count/Group/Stdvar/Stddev/Quantile with By/Without
         let s1 = series(
@@ -1366,16 +1417,25 @@ mod tests {
         );
         let input = vec![s1.clone(), s2.clone(), s3.clone()];
 
+        let steps = [1000];
         let by_job = Grouping::By(vec!["job".into()]);
-        let number = |n: f64| Some(PromExpr::Number(n));
-        let top = aggregated(PromAggOp::Topk, None, number(2.0), &input)?;
-        assert_eq!(top.len(), 2);
-        let bottom = aggregated(PromAggOp::Bottomk, Some(&by_job), number(1.0), &input)?;
-        assert_eq!(bottom.len(), 2);
-        assert!(aggregated(PromAggOp::Topk, None, None, &input)?.is_empty());
-        let named = Some(PromExpr::String("val".into()));
-        let counted = aggregated(PromAggOp::CountValues, None, named, &input)?;
-        assert!(!counted.is_empty());
+        for (op, grouping, count, series) in [
+            (PromAggOp::Topk, None, 2.0, 2),
+            (PromAggOp::Bottomk, Some(&by_job), 1.0, 2),
+            (PromAggOp::Topk, None, f64::NAN, 0),
+            (PromAggOp::Topk, None, 0.9, 0),
+        ] {
+            let answers = eval_aggregation(op, grouping, &[pt(1000, count)], &input, &steps);
+            assert_eq!(answers.len(), series, "{op:?} of {count}");
+        }
+        let room = TextRoom::of_megabytes(1);
+        let counted = count_values("val", None, &input, &steps, &room)?;
+        let counted: Vec<_> = counted
+            .iter()
+            .map(|series| (series.labels.get("val"), series.samples[0].value))
+            .collect();
+        let (ten, thirty) = ("10".to_string(), "30".to_string());
+        assert_eq!(counted, [(Some(&ten), 2.0), (Some(&thirty), 1.0)]);
         for op in [
             PromAggOp::Sum,
             PromAggOp::Avg,
@@ -1387,9 +1447,9 @@ mod tests {
             PromAggOp::Stddev,
             PromAggOp::Quantile,
         ] {
-            let without_inst = Grouping::Without(vec!["inst".into()]);
-            let res = aggregated(op, Some(&without_inst), number(0.5), &input)?;
-            assert_eq!(res.len(), 2, "agg {op:?}");
+            let without = Grouping::Without(vec!["inst".into()]);
+            let answers = eval_aggregation(op, Some(&without), &[pt(1000, 0.5)], &input, &steps);
+            assert_eq!(answers.len(), 2, "agg {op:?}");
         }
 
         // Binary ops: set And/Or/Unless, scalar-scalar, scalar-vector (with & without bool), OneToOne (on & ignoring), ManyToOne (group_left), OneToMany (group_right), all arith & cmp ops
