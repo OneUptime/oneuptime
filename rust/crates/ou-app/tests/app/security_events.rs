@@ -137,6 +137,14 @@ async fn the_guides_request_is_found_on_its_stack() -> TestResult {
     .bind(rule)
     .execute(&pool)
     .await?;
+    // The feed they are of, as the server's jobs let go of the indicators of a feed that is gone.
+    sqlx::query(
+        r#"INSERT INTO "ThreatIntelFeed" ("_id", "version", "projectId", "name", "isEnabled")
+           VALUES ($1, 1, $1, 'Known bad', false)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     indicators(
         &clickhouse,
         project_id,

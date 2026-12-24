@@ -8,17 +8,22 @@
 //! quarter hour, so a match Google SecOps records late is not missed) to now, at most
 //! [`GOOGLE_SECOPS_MAX_WINDOW_IN_DAYS`] back. A matched artifact stays an active indicator for
 //! [`GOOGLE_SECOPS_VALID_DAYS`] after Google SecOps last saw it, or until its feed says it stops
-//! being active. One an analyst muted in Google SecOps is let go here too.
+//! being active. One an analyst muted in Google SecOps is let go here too, and so is one the feed
+//! holds that Google SecOps now scores below the feed's minimum confidence.
 
-use super::google_secops_ioc::{merge_google_secops_iocs, read_google_secops_ioc_match};
+use super::google_secops_ioc::{
+    merge_google_secops_iocs, read_google_secops_ioc_match, GoogleSecOpsIoc,
+};
 use super::indicator_rows::{indicator_row, insert_indicator_rows, IndicatorRow};
 use crate::security_connections::connection::Connection;
+use crate::security_threat_intel_lookup::active_by_own_values;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PgService;
 use ou_security::log_parsers::js::js_date_parse;
 use ou_security_connectors::google_secops::search_enterprise_ioc_matches;
 use ou_security_connectors::{ConnectorTransport, FetchWindow, Provider};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -63,6 +68,8 @@ pub struct GoogleSecOpsPoll {
     pub muted: usize,
     /// Below the feed's minimum confidence: left out.
     pub filtered: usize,
+    /// Indicators the feed held that are below its minimum confidence now: let go.
+    pub let_go: usize,
     /// About something OneUptime cannot match (an asset, a URL path).
     pub unsupported: usize,
     /// Google SecOps had more matches in the window than one poll reads.
@@ -158,6 +165,7 @@ pub async fn poll_google_secops(
         indicators: 0,
         muted: 0,
         filtered: 0,
+        let_go: 0,
         unsupported: 0,
         more_available: answer.more_data_available,
         window_start: window.start,
@@ -177,6 +185,7 @@ pub async fn poll_google_secops(
     let minimum_confidence = feed.minimum_confidence.max(0);
     let retention_date = now + Duration::days(GOOGLE_SECOPS_VALID_DAYS + 1);
     let mut rows = Vec::new();
+    let mut below: BTreeMap<String, GoogleSecOpsIoc> = BTreeMap::new();
 
     for ioc in merge_google_secops_iocs(read) {
         if !ioc.muted
@@ -185,6 +194,7 @@ pub async fn poll_google_secops(
             && ioc.confidence < minimum_confidence
         {
             result.filtered += 1;
+            below.insert(ioc.value.clone(), ioc);
             continue;
         }
         let last_seen = ioc.last_seen.filter(|at| *at <= now).unwrap_or(now);
@@ -219,6 +229,36 @@ pub async fn poll_google_secops(
         }));
     }
 
+    if !below.is_empty() {
+        let values: Vec<String> = below.keys().cloned().collect();
+        let project = feed.project_id.to_string();
+        let held: HashSet<String> = active_by_own_values(ch, &project, Some(feed.id), &values, now)
+            .await?
+            .into_iter()
+            .map(|indicator| indicator.indicator_value)
+            .collect();
+        for ioc in below.values().filter(|ioc| held.contains(&ioc.value)) {
+            result.let_go += 1;
+            rows.push(indicator_row(&IndicatorRow {
+                project_id: feed.project_id,
+                feed_id: feed.id,
+                feed_name: feed.name,
+                stix_id: GOOGLE_SECOPS_INDICATOR_ID,
+                indicator_type: ioc.indicator_type,
+                indicator_value: &ioc.value,
+                indicator_name: &ioc.name,
+                confidence: ioc.confidence,
+                labels: &ioc.labels,
+                valid_from: ioc.first_seen.filter(|at| *at <= now).unwrap_or(now),
+                valid_until: now,
+                revoked: false,
+                version,
+                retention_date,
+                now,
+            }));
+        }
+    }
+
     if !rows.is_empty() {
         insert_indicator_rows(ch, &rows).await?;
     }
@@ -241,6 +281,12 @@ pub fn describe_google_secops_poll(result: &GoogleSecOpsPoll) -> String {
     }
     if result.filtered > 0 {
         parts.push(format!("{} below the minimum confidence", result.filtered));
+    }
+    if result.let_go > 0 {
+        parts.push(format!(
+            "let go {} below the minimum confidence",
+            plural(result.let_go, "stored indicator", "stored indicators")
+        ));
     }
     if result.unsupported > 0 {
         parts.push(format!(
@@ -313,6 +359,7 @@ mod tests {
             indicators: 9,
             muted: 0,
             filtered: 0,
+            let_go: 0,
             unsupported: 0,
             more_available: false,
             window_start: now,
@@ -335,11 +382,12 @@ mod tests {
             describe_google_secops_poll(&GoogleSecOpsPoll {
                 muted: 2,
                 filtered: 3,
+                let_go: 1,
                 unsupported: 1,
                 more_available: true,
                 ..base
             }),
-            "Read 9 indicators Google SecOps found in your events (12 matches), revoked 2 indicators muted in Google SecOps, 3 below the minimum confidence, skipped 1 match OneUptime cannot read, Google SecOps had more than 10,000 matches, so the most recent were read."
+            "Read 9 indicators Google SecOps found in your events (12 matches), revoked 2 indicators muted in Google SecOps, 3 below the minimum confidence, let go 1 stored indicator below the minimum confidence, skipped 1 match OneUptime cannot read, Google SecOps had more than 10,000 matches, so the most recent were read."
         );
     }
 }
