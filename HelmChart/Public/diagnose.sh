@@ -2909,13 +2909,14 @@ check_storage() {
 # 7. Logs scan (a ready pod of each component)
 # ---------------------------------------------------------------------------
 
-# As it starts, a pod waits for PostgreSQL, Valkey and ClickHouse, and its log
-# says each round which one, why, and what to check (#12920):
+# As it starts, a pod waits for PostgreSQL, and goes on without Valkey and
+# ClickHouse while they are away (#17777). Its log says each round which one it
+# waits for, why, and what to check (#12920):
 #   Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: ...). Trying again in 20 s.
 # The cause ends at the first ". "; what to check starts with "Check".
 # Adds a finding for the last such line of the log it is given.
 datastore_wait_finding() {
-  local comp="$1" log="$2" line datastore address cause check
+  local comp="$1" log="$2" line datastore address cause check meanwhile
   line=$(printf '%s\n' "$log" \
     | grep -oE "Waiting for (PostgreSQL|Valkey|ClickHouse) at [^ ]+: .* Trying again in [0-9]+ s\." \
     | tail -n 1 || true)
@@ -2926,9 +2927,14 @@ datastore_wait_finding() {
   cause=$(printf '%s' "$line" | sed -E 's/^Waiting for [A-Za-z]+ at [^ ]+: //; s/\. .*$//')
   check=$(printf '%s' "$line" | sed -nE 's/.*\. (Check .*\.) Trying again in [0-9]+ s\.$/\1/p')
 
+  meanwhile="The pod goes on without it until it connects: checks, incidents and paging go on."
+  if [ "$datastore" = "PostgreSQL" ]; then
+    meanwhile="The pod is live and not ready until it connects."
+  fi
+
   add_finding "CRIT" "service-waiting-for-datastore" "$comp" \
     "$comp is waiting for $datastore at $address: $cause" \
-    "${check:-Check that $datastore is running, and read its log.} The pod is live and not ready until it connects."
+    "${check:-Check that $datastore is running, and read its log.} $meanwhile"
 }
 
 # A OneUptime log line without what makes each one unique (#12829): the time

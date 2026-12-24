@@ -88,6 +88,7 @@ use std::time::Duration;
 use axum::Router;
 use ou_admin::process_registry;
 use ou_config::{AppConfig, DatastoreConfig, EnvSource};
+use ou_db_ch::ReleaseTables;
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::custom_channel::webhook_allowlist_warning;
@@ -190,8 +191,12 @@ pub struct ServerInputs<'a> {
     pub boot_steps: Vec<BootStep>,
     /// How a boot step that fails is tried again.
     pub boot_policy: BootPolicy,
-    /// How long to wait for Valkey as the server starts, as Node's boot waits.
+    /// How long Valkey may take to answer as the server starts: it goes on without one that
+    /// takes longer.
     pub datastore_wait: Duration,
+    /// Whether ClickHouse's tables are this release's: until they are, nothing is written to
+    /// them, or read. Whoever brings them there says so.
+    pub clickhouse_tables: ReleaseTables,
     /// How often the datastores are checked for `/status/ready`.
     pub health_interval: Duration,
     /// The Enterprise Edition's module, which an Enterprise build of the
@@ -288,7 +293,8 @@ pub fn apply_process_settings(env: &EnvSource) {
 pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
     let edition = edition::decide(inputs.env, inputs.enterprise)?;
     apply_process_settings(inputs.env);
-    let datastores = Datastores::connect(inputs.env, inputs.datastore_wait).await?;
+    let mut datastores = Datastores::connect(inputs.env, inputs.datastore_wait).await?;
+    datastores.clickhouse = datastores.clickhouse.needing(inputs.clickhouse_tables);
     // How the server's own Slack and Microsoft Teams apps fare, as the code
     // that uses them tells it, is written down for OneUptime Health (#12944).
     ou_notifications::workspace_app_recorder::start_recording_outcomes(
@@ -328,7 +334,10 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
         inputs.config.product_name.clone(),
     );
     health.watch(inputs.health_interval);
-    let runtime = inputs.runtime.with_ready_check(health.ready_check(&boot));
+    let runtime = inputs
+        .runtime
+        .with_ready_check(health.ready_check(&boot))
+        .with_goes_on_without(health.goes_on_without());
 
     // The app's routes wait for the boot, as Node's StartupGate holds them;
     // the datastore checks and the runtime info answer meanwhile.

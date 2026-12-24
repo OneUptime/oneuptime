@@ -494,11 +494,12 @@ you are still on 16, do 16 → 17 first.
    starts up to 10 seconds late.
 6. **If the certificate of PostgreSQL, Valkey or ClickHouse stops the
    upgrade, change what the message names.** OneUptime checks the
-   certificate of a datastore it reaches over TLS, as before, and does not
-   start while it refuses one. So `npm start` and `npm run update` ask each
-   datastore before they replace the release that runs, and on Kubernetes
-   the migrate Job stops and the old pods serve. The message says what is
-   wrong and which setting to change. A certificate passes when it is for a
+   certificate of a datastore it reaches over TLS, as before. It does not
+   start while it refuses PostgreSQL's, and goes on without a Valkey or a
+   ClickHouse whose certificate it refuses. So `npm start` and
+   `npm run update` ask each datastore before they replace the release that
+   runs, and on Kubernetes the migrate Job stops and the old pods serve. The
+   message says what is wrong and which setting to change. A certificate passes when it is for a
    server and names the host OneUptime connects to, when neither it nor the
    CA that signed it has expired, and when the setting for the CA holds
    that CA, marked as one (`CA:TRUE`), or the certificate itself. Leave the

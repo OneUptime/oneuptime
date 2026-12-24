@@ -661,7 +661,7 @@ describe("the card", () => {
     expect(
       within(rows[0]!).getByTestId("installation-health-finding-words"),
     ).toHaveTextContent(
-      "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves.",
+      "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves. Checks, incidents and paging go on without it.",
     );
     expect(rows[0]).toHaveTextContent(
       "Check that Valkey is running, and read its log for the reason.",
