@@ -99,11 +99,11 @@ fn holdable(text: &str) -> String {
 /// When a table's rows whose time is over are deleted: at the first write, and once an hour from
 /// then on.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CleanUps(Arc<Mutex<Option<Instant>>>);
+pub struct CleanUps(Arc<Mutex<Option<Instant>>>);
 
 impl CleanUps {
     /// Whether they are due, which they are once.
-    pub(crate) fn are_due(&self) -> bool {
+    pub fn are_due(&self) -> bool {
         let mut last = self.0.lock();
         let are_due = last.is_none_or(|last| last.elapsed() >= CLEAN_UP_EVERY);
         if are_due {
