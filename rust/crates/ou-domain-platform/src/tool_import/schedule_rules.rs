@@ -13,6 +13,7 @@ use chrono::{
 };
 use ou_tz::Tz;
 use serde_json::{json, Value};
+use std::cmp::Reverse;
 
 /// Minutes in a day.
 pub const MINUTES_PER_DAY: i64 = 24 * 60;
@@ -448,6 +449,38 @@ pub fn parts_with_rotations<'p>(
         .collect()
 }
 
+/// Which of the schedules that earlier imports made of a schedule each of its
+/// groups of rotations is now: the one that has the most of them, else the one
+/// of its number. `made`: the number each has in its record, and what is on it.
+pub fn made_for_groups(
+    groups: &[Vec<ImportedRotation>],
+    made: &[(usize, SchedulePart)],
+) -> Vec<Option<usize>> {
+    let mut pairs = Vec::new();
+    for (group_index, group) in groups.iter().enumerate() {
+        for (made_index, (number, part)) in made.iter().enumerate() {
+            let is_on_it =
+                |rotation: &&ImportedRotation| part.rotation_keys.contains(&rotation.key);
+            let shared = group.iter().filter(is_on_it).count();
+            let has_its_number = *number == group_index;
+            if shared > 0 || has_its_number {
+                pairs.push((Reverse(shared), !has_its_number, group_index, made_index));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    let mut of_groups: Vec<Option<usize>> = vec![None; groups.len()];
+    for (_, _, group_index, made_index) in pairs {
+        if of_groups.contains(&Some(made_index)) {
+            continue;
+        }
+        if let Some(of_group) = of_groups.get_mut(group_index) {
+            of_group.get_or_insert(made_index);
+        }
+    }
+    of_groups
+}
+
 /// A local time in `tz`, moved past a gap the clocks jump over, as moment does.
 pub fn local_to_utc(tz: Tz, local: NaiveDateTime) -> DateTime<Utc> {
     let mut candidate = local;
@@ -625,7 +658,7 @@ fn add_months(local: NaiveDateTime, months: i64) -> Option<NaiveDateTime> {
 pub fn layer_columns(
     rotation: &ImportedRotation,
     name: &str,
-    order: usize,
+    order: i64,
     timezone: &str,
     reference: DateTime<Utc>,
 ) -> serde_json::Map<String, Value> {
@@ -1042,6 +1075,40 @@ mod tests {
 
         assert_eq!(group_index(&group_source_id("s1", 0)), 0);
         assert_eq!(group_index(&group_source_id("s1", 2)), 2);
+    }
+
+    #[test]
+    fn a_group_is_the_schedule_that_has_the_most_of_its_rotations() {
+        let named = |keys: &[&str]| -> Vec<ImportedRotation> {
+            keys.iter().map(|key| rotation(key, None, None)).collect()
+        };
+        let made = |number: usize, keys: &[&str]| {
+            let part = SchedulePart {
+                known_by: number.to_string(),
+                rotation_keys: keys.iter().map(|key| (*key).to_string()).collect(),
+                layer_count: keys.len(),
+            };
+            (number, part)
+        };
+        let groups = [named(&["override", "day"]), named(&["override", "night"])];
+        // Nothing was made, or the first alone, or the second without its own rotation.
+        assert_eq!(made_for_groups(&groups, &[]), vec![None, None]);
+        assert_eq!(
+            made_for_groups(&groups, &[made(0, &["override", "day"])]),
+            vec![Some(0), None]
+        );
+        assert_eq!(
+            made_for_groups(&groups, &[made(0, &["override", "day"]), made(1, &[])]),
+            vec![Some(0), Some(1)]
+        );
+        // The tool has had another rotation since, which comes first now.
+        assert_eq!(
+            made_for_groups(
+                &[named(&["early"]), named(&["day"]), named(&["night"])],
+                &[made(0, &["day"]), made(1, &["night"])]
+            ),
+            vec![None, Some(0), Some(1)]
+        );
     }
 
     #[test]

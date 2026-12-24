@@ -183,10 +183,9 @@ const ReportItem: FunctionComponent<{
   const translator: Translator = useTranslator();
   const item: ToolImportReportItem = props.item;
   const firstRecordId: string | undefined = item.recordIds[0];
-  const route: Route | null =
-    firstRecordId && item.outcome !== ToolImportOutcome.Failed
-      ? getRecordRoute(item.kind, firstRecordId)
-      : null;
+  const route: Route | null = firstRecordId
+    ? getRecordRoute(item.kind, firstRecordId)
+    : null;
   const reason: string = item.reason
     ? describeToolImportNote(item.reason, translator, props.toolTitle)
     : "";

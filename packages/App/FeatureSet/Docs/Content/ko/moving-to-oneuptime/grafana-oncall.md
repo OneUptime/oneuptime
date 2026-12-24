@@ -22,7 +22,7 @@ flowchart TB
 - **OneUptime은 입력한 주소에서 읽기만 합니다.** 붙여 넣은 OnCall API URL만 호출하며, 최대 초당 한 번입니다. 이는 토큰당 5분에 300건이라는 Grafana OnCall의 한도 안에 들어갑니다. Grafana OnCall이 속도를 줄이라고 요청하면 기다렸다가 다시 시도합니다.
 - **주소는 요청할 때마다 확인됩니다.** OneUptime은 자신이 실행 중인 머신이나 클라우드 메타데이터 서비스를 호출하지 않으며, 리디렉션을 따르지 않습니다. OneUptime Cloud에서는 주소가 공개 주소여야 하고 `https://`로 시작해야 합니다. 자체 호스팅 OneUptime은 관리자가 끄지 않았다면 내부 네트워크의 Grafana OnCall도 읽을 수 있습니다. [Private Network Access](/docs/self-hosted/private-network-access)를 참고하세요.
 - **가져오기를 시작하기 전에는 아무것도 만들어지지 않습니다.** 미리 보기는 항목마다 새 항목인지, 이미 OneUptime에 있는지(그대로 사용됨), 이전 가져오기에서 가져왔는지, 또는 가져올 수 없는 이유가 무엇인지 보여 줍니다.
-- **다시 실행해도 같은 것을 두 번 만들지 않습니다.** OneUptime은 각 가져오기가 가져온 것을 Grafana OnCall ID로 기억합니다. Grafana OnCall에 사람이나 스케줄을 추가한 뒤 다시 실행하면 새로운 것만 만들어집니다.
+- **다시 실행해도 같은 것을 두 번 만들지 않습니다.** OneUptime은 각 가져오기가 가져온 것을 Grafana OnCall ID로 기억합니다. Grafana OnCall에 사람이나 스케줄을 추가한 뒤 다시 실행하면 새로운 것만 만들어집니다. 이전 가져오기에서 완료하지 못한 항목은 다시 제공되며, 가져오기가 빠진 부분을 추가합니다.
 
 ## 시작하기 전에
 
