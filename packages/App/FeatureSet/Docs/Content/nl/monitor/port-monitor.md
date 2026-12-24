@@ -87,7 +87,7 @@ Veelgebruikte poorten:
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Veel hostingproviders blokkeren uitgaande SMTP. Op een sonde die geen pings kan versturen, en zo merkt een sonde dat ze bij zo'n provider draait, telt een controle van poort `25` die een time-out bereikt als online. Om poort `25` van een mailserver betrouwbaar te controleren, draait u de monitor op een [aangepaste sonde](/docs/probe/custom-probe) die ermee mag verbinden.
+> Veel hostingproviders blokkeren uitgaande SMTP, en achter zo'n blokkade lijkt elke mailserver uitgevallen. Als een controle van poort `25` van een openbaar adres een time-out bereikt op een sonde die geen pings kan versturen, probeert de sonde daarom de mailservers van Google, Microsoft en Apple. De controle telt alleen als online als ook daarvan geen enkele antwoordt en de sonde sinds haar start geen openbare mailserver heeft bereikt. Om poort `25` van een mailserver betrouwbaar te controleren, draait u de monitor op een [aangepaste sonde](/docs/probe/custom-probe) die ermee mag verbinden.
 
 ## Verbindingstijden
 

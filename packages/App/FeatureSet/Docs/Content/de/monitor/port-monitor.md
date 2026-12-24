@@ -87,7 +87,7 @@ Gängige Ports:
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Viele Hosting-Anbieter blockieren ausgehendes SMTP. Auf einer Sonde, die keine Pings senden kann (daran erkennt eine Sonde, dass sie bei einem solchen Anbieter läuft), zählt eine Prüfung von Port `25`, die in ein Zeitlimit läuft, als online. Um Port `25` eines Mailservers zuverlässig zu prüfen, führen Sie den Monitor auf einer [benutzerdefinierten Sonde](/docs/probe/custom-probe) aus, die sich damit verbinden darf.
+> Viele Hosting-Anbieter blockieren ausgehendes SMTP, und hinter einer solchen Sperre sieht jeder Mailserver aus, als wäre er ausgefallen. Läuft eine Prüfung von Port `25` einer öffentlichen Adresse auf einer Sonde, die keine Pings senden kann, in ein Zeitlimit, versucht die Sonde deshalb, die Mailserver von Google, Microsoft und Apple zu erreichen. Die Prüfung zählt nur dann als online, wenn auch von diesen keiner antwortet und die Sonde seit ihrem Start keinen öffentlichen Mailserver erreicht hat. Um Port `25` eines Mailservers zuverlässig zu prüfen, führen Sie den Monitor auf einer [benutzerdefinierten Sonde](/docs/probe/custom-probe) aus, die sich damit verbinden darf.
 
 ## Verbindungszeiten
 

@@ -111,6 +111,12 @@ impl MonitorExecutor {
         Some(())
     }
 
+    /// What a check of `port` asks when the server does not answer: a probe that cannot ping may
+    /// be at a provider that blocks port 25.
+    pub(super) fn smtp_egress_of(&self, port: u16) -> Option<&SmtpEgress> {
+        (port == SMTP_PORT && self.icmp.is_fallback_active()).then_some(&self.smtp_egress)
+    }
+
     pub(super) async fn execute_port_step(
         &self,
         ctx: &StepExecCtx<'_>,
@@ -150,14 +156,13 @@ impl MonitorExecutor {
                 return Some(());
             }
         };
-        let treat_port_25_timeout_as_online = port == 25 && self.icmp.is_fallback_active();
         let out = check_port_with_resolver(
             self.target_resolver(approved_ips.as_deref()).as_ref(),
             &host,
             port,
             ctx.request_timeout,
             ctx.retries,
-            treat_port_25_timeout_as_online,
+            self.smtp_egress_of(port),
         )
         .await;
         // A probe that cannot connect anywhere says nothing about the port.
@@ -234,7 +239,7 @@ impl MonitorExecutor {
                 self.icmp.fallback_port(),
                 ping_timeout,
                 ctx.retries,
-                false,
+                None,
             )
             .await;
             if !out.is_online && !self.online_check.can_probe_port_monitors().await {
