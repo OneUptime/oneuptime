@@ -385,7 +385,7 @@ pub(crate) async fn load_user_locale_prefs(pool: &PgPool, user_id: Uuid) -> User
 }
 
 /// The language `user_id` reads OneUptime in, when they chose one.
-pub(crate) async fn load_user_language(pool: &PgPool, user_id: Uuid) -> Option<String> {
+pub async fn load_user_language(pool: &PgPool, user_id: Uuid) -> Option<String> {
     load_user_locale_prefs(pool, user_id).await.language
 }
 

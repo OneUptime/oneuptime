@@ -48,6 +48,10 @@ pub const EXPO_DIRECT_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getR
 /// that what is open at an update is still read.
 pub const EXPO_PUSH_PENDING_KEY: &str = "expo-push-receipts:pending";
 
+/// What a page's notification says once a push service took it (`OnCallSentLine.ts`): the
+/// Dashboard reads the line back to say it in the reader's language.
+const PUSH_NOTIFICATION_SENT_MESSAGE: &str = "Push notification sent successfully";
+
 /// Default VAPID contact subject when `VAPID_SUBJECT` is not configured.
 pub const DEFAULT_VAPID_SUBJECT: &str = "mailto:notifications@oneuptime.com";
 
@@ -678,7 +682,7 @@ pub async fn send_push_to_device(
             .await
             {
                 Ok(PushEndpointOutcome::Delivered) => {
-                    SinglePushDispatchResult::taken("Web Push", "Browser push notification sent.")
+                    SinglePushDispatchResult::taken("Web Push", PUSH_NOTIFICATION_SENT_MESSAGE)
                 }
                 Ok(PushEndpointOutcome::UnverifySubscription(status)) => SinglePushDispatchResult::device_is_gone(
                     "Web Push",
@@ -761,7 +765,7 @@ async fn send_expo_push_to_device(
     result.ticket_id = ticket.id;
     if ticket.status.eq_ignore_ascii_case("ok") {
         result.accepted = true;
-        result.status_message = "Push notification sent.".to_owned();
+        result.status_message = PUSH_NOTIFICATION_SENT_MESSAGE.to_owned();
         return result;
     }
     let code = ticket.error_code.filter(|code| !code.is_empty());
@@ -852,7 +856,7 @@ async fn send_unified_push_to_device(
     .await
     {
         Ok(PushEndpointOutcome::Delivered) => {
-            SinglePushDispatchResult::taken("UnifiedPush", "UnifiedPush notification sent.")
+            SinglePushDispatchResult::taken("UnifiedPush", PUSH_NOTIFICATION_SENT_MESSAGE)
         }
         Ok(PushEndpointOutcome::UnverifySubscription(status)) => SinglePushDispatchResult::device_is_gone(
             "UnifiedPush",
