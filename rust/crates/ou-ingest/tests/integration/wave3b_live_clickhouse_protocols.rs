@@ -426,7 +426,7 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
         100,
     ));
     let compat_app = compatible::router(state.clone());
-    let sec_app = secondary::router_with_mqtt(state.clone(), Arc::clone(&mqtt_broker));
+    let sec_app = secondary::router_with_mqtt(state.clone(), Some(Arc::clone(&mqtt_broker)));
 
     let (mut probe_state, _, _) = ProbeIngestState::in_memory();
     probe_state.ingest_buffer = Arc::clone(&wal) as Arc<dyn ou_db_ch::IngestBuffer>;

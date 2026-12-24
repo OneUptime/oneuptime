@@ -488,7 +488,7 @@ async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scop
     // 4. WebSocket `/mqtt` upgrade over live Axum server
     let ws_app = secondary::router_with_mqtt(
         state,
-        Arc::new(MqttBroker::new(store.clone(), buffer.clone(), 16)),
+        Some(Arc::new(MqttBroker::new(store.clone(), buffer.clone(), 16))),
     );
     let ws_listener = TcpListener::bind("127.0.0.1:0").await?;
     let ws_addr = ws_listener.local_addr()?;
@@ -3422,7 +3422,7 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
 
     // Over WebSocket, a message past the size limit ends the session, with
     // no will to publish.
-    let ws_app = secondary::router_with_mqtt(state, Arc::clone(&broker));
+    let ws_app = secondary::router_with_mqtt(state, Some(Arc::clone(&broker)));
     let ws_listener = TcpListener::bind("127.0.0.1:0").await?;
     let ws_addr = ws_listener.local_addr()?;
     let ws_task = tokio::spawn(async move { axum::serve(ws_listener, ws_app).await });
@@ -4796,10 +4796,10 @@ async fn mqtt_hardening_slowloris_timeout_over_limit_ws_malformed_and_unavailabl
     // 3. WebSocket `/mqtt`: malformed MQTT frame disconnects immediately (no decode stall).
     let ws_app = secondary::router_with_mqtt(
         state,
-        Arc::new(
+        Some(Arc::new(
             MqttBroker::new(store.clone(), buffer.clone(), 4)
                 .with_connect_timeout(Duration::from_secs(10)),
-        ),
+        )),
     );
     let ws_listener = TcpListener::bind("127.0.0.1:0").await?;
     let ws_addr = ws_listener.local_addr()?;
