@@ -1,7 +1,8 @@
 //! What every test here runs on: a project in a database of its own, and the ingest.
 
 use chrono::{DateTime, Duration, Utc};
-use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_db_ch::WalConfig;
 use ou_telemetry::auth::{
     AuthorizedIngest, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
@@ -33,21 +34,33 @@ pub struct Harness {
     wal_path: std::path::PathBuf,
     service: OtlpIngestService,
     auth: AuthorizedIngest,
-    valkey: Arc<ValkeyCacheBackend>,
+    /// Where a batch leaves what it says for those after it.
+    pub cache: Arc<dyn ServerCache>,
 }
 
-/// None where the test Postgres or Valkey is not there.
+/// Runs `test` on a server without Valkey, whose own process is its cache, and on one with it.
+/// A part whose batches leave something for those after them does the same on both.
+pub async fn on_each_server(test: impl AsyncFn(Harness) -> TestResult) -> TestResult {
+    for cache in each_server_cache().await? {
+        eprintln!("on a server with {cache:?}");
+        test(ou_testkit::or_skip!(harness_with(cache).await?)).await?;
+    }
+    Ok(())
+}
+
+/// A server without Valkey. None where the test Postgres is not there.
 pub async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(None);
-    };
+    harness_with(Arc::new(LocalCacheBackend::new(10_000))).await
+}
+
+/// A server whose cache is `cache`.
+async fn harness_with(
+    cache: Arc<dyn ServerCache>,
+) -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
-    // What an inventory says of its parent is written once a window across every process,
-    // which Valkey keeps.
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    heartbeat::configure(Some(Arc::clone(&valkey)));
+    ou_telemetry::server_cache::configure(Arc::clone(&cache));
     let project_id = Uuid::new_v4().to_string();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1::uuid, 'Inventories', $1, 1)"#,
@@ -80,7 +93,7 @@ pub async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         wal_path,
         service,
         auth,
-        valkey,
+        cache,
     }))
 }
 
@@ -274,10 +287,10 @@ impl Harness {
         Ok(rows)
     }
 
-    /// Deletes Valkey keys a test made, best effort.
+    /// Deletes keys a test made in the server's cache, best effort.
     pub async fn forget_keys(&self, keys: &[String]) {
         for key in keys {
-            let _ = self.valkey.delete(key).await;
+            let _ = self.cache.delete(key).await;
         }
     }
 
@@ -286,7 +299,7 @@ impl Harness {
     pub async fn open_gates(&self, namespace: &str, id: &str) {
         for suffix in ["", "-fingerprint", "-write-window"] {
             let key = format!("{namespace}{suffix}-{id}");
-            let _ = self.valkey.delete(&key).await;
+            let _ = self.cache.delete(&key).await;
         }
         heartbeat::clear_memo();
     }

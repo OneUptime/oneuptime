@@ -328,7 +328,7 @@ fn build_otlp_runtime_parts(
     let wal_config = WalBatcherConfig::new(WalConfig::new(telemetry_wal_dir(env)));
     let mut config = ProductionOtlpConfig::new(
         datastores.postgres.clone(),
-        datastores.cache.clone(),
+        datastores.server_cache(),
         wal_config,
         db_config.encryption_secret,
         db_config.previous_encryption_secret,

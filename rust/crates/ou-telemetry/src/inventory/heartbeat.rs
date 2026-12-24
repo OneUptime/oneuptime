@@ -2,61 +2,49 @@
 //! (a Swarm cluster's counts, a Proxmox cluster's version): the row seen alive, and what
 //! changed of it written at most once a window across every process.
 //!
-//! Three Valkey keys gate a write, shared with Node's servers: `<namespace>-<id>`
-//! (the row's liveness, held a minute), `<namespace>-fingerprint-<id>` (what the
-//! metadata last written was) and `<namespace>-write-window-<id>` (one metadata write
-//! a window). The liveness gate fails open; the metadata gates fail closed, so
-//! without Valkey only the liveness is written. A write this process made, or saw
-//! another make, is not tried again here for a minute.
+//! Three keys of the server's cache ([`crate::server_cache`]) gate a write, shared with
+//! Node's servers in Valkey: `<namespace>-<id>` (the row's liveness, held a minute),
+//! `<namespace>-fingerprint-<id>` (what the metadata last written was) and
+//! `<namespace>-write-window-<id>` (one metadata write a window). The liveness gate fails
+//! open; the metadata gates fail closed, so while Valkey is away only the liveness is
+//! written. A write this process made, or saw another make, is not tried again here for a
+//! minute.
 
+use crate::server_cache::server_cache;
 use crate::ttl_cache::TtlCache;
 use chrono::{DateTime, SubsecRound, Utc};
-use fred::prelude::{ClientLike, LuaInterface};
-use ou_cache::{AtomicCacheBackend, CacheBackend, ValkeyCacheBackend};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::HashSet;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use super::js::{js_number_to_json, js_number_to_string};
 use super::snapshot_throttle::with_jitter;
 use sha1::{Digest, Sha1};
 
-/// `SET_STRING_IF_CHANGED_SCRIPT`.
-const SET_STRING_IF_CHANGED_SCRIPT: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 else redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1 end";
-
 const MEMO_MAX_ENTRIES: usize = 10_000;
 
-static VALKEY: LazyLock<RwLock<Option<Arc<ValkeyCacheBackend>>>> =
-    LazyLock::new(|| RwLock::new(None));
 static MEMO: LazyLock<Mutex<TtlCache<bool>>> =
     LazyLock::new(|| Mutex::new(TtlCache::new(MEMO_MAX_ENTRIES)));
 static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
-/// Sets the Valkey this process's heartbeats are gated through (none: liveness only).
-pub fn configure(valkey: Option<Arc<ValkeyCacheBackend>>) {
-    *VALKEY.write() = valkey;
-}
-
-/// The Valkey the inventories' gates are kept in, when there is one.
-pub(crate) fn valkey() -> Option<Arc<ValkeyCacheBackend>> {
-    VALKEY.read().clone()
-}
-
 /// `GlobalCache.setStringIfNotExists` as a fence: whether this process claimed `key` for
-/// `ttl`; `None` when Valkey is not there or does not answer, which every caller takes for
-/// a claim.
+/// `ttl`; `None` when the server's cache does not answer, which most callers take for a claim.
 pub(crate) async fn claim_once(key: &str, ttl: Duration) -> Option<bool> {
-    valkey()?
+    server_cache()
         .set_if_absent(key, "1".to_string(), ttl)
         .await
         .ok()
 }
 
-/// Lets go of a claim, so the next batch makes it again. Best effort.
-pub(crate) async fn release_claim(key: &str) {
-    release(valkey().as_deref(), &[key]).await;
+/// Lets go of claims, so the next batch makes them again. Best effort.
+pub(crate) async fn release_claims(keys: &[&str]) {
+    let cache = server_cache();
+    for key in keys {
+        // The retry is what matters.
+        let _ = cache.delete(key).await;
+    }
 }
 
 /// A parent table written by heartbeats.
@@ -273,10 +261,8 @@ pub async fn write_heartbeat(
     if !IN_FLIGHT.lock().insert(memo_key.clone()) {
         return;
     }
-    let valkey = VALKEY.read().clone();
     write_once(
         pool,
-        valkey.as_deref(),
         target,
         &namespace,
         id,
@@ -291,11 +277,10 @@ pub async fn write_heartbeat(
 
 /// `ResourceHeartbeat.write` of a row whose liveness is columns of its own rather than a
 /// collector's status (a queue's `lastSeenAt`, and `brokerMetricsLastSeenAt` when its broker
-/// reported it), gated through the caller's `valkey`: the liveness once a window, `metadata`
-/// when it changed (by `fingerprint`) and the window allows. Never fails: a failure is logged.
+/// reported it): the liveness once a window, `metadata` when it changed (by `fingerprint`) and
+/// the window allows. Never fails: a failure is logged.
 pub async fn write_sighting(
     pool: &PgPool,
-    valkey: Option<&ValkeyCacheBackend>,
     target: &HeartbeatTarget,
     id: &str,
     liveness: &[(&'static str, DateTime<Utc>)],
@@ -312,7 +297,6 @@ pub async fn write_sighting(
     }
     write_once(
         pool,
-        valkey,
         target,
         &namespace,
         id,
@@ -342,7 +326,6 @@ fn remember(memo_key: &str, target: &HeartbeatTarget) {
 #[allow(clippy::too_many_arguments)]
 async fn write_once(
     pool: &PgPool,
-    valkey: Option<&ValkeyCacheBackend>,
     target: &HeartbeatTarget,
     namespace: &str,
     id: &str,
@@ -354,67 +337,18 @@ async fn write_once(
     let liveness_key = format!("{namespace}-{id}");
     let fingerprint_key = format!("{namespace}-fingerprint-{id}");
     let window_key = format!("{namespace}-write-window-{id}");
-    let mut gates_answered = true;
+    let window = || Duration::from_secs(with_jitter(target.throttle_seconds));
 
-    let write_liveness = match valkey {
-        Some(valkey) => match valkey
-            .set_if_absent(
-                &liveness_key,
-                "1".to_string(),
-                Duration::from_secs(with_jitter(target.throttle_seconds)),
-            )
-            .await
-        {
-            Ok(set) => set,
-            Err(_) => {
-                gates_answered = false;
-                true
-            }
-        },
-        None => {
-            gates_answered = false;
-            true
-        }
+    let live = claim_once(&liveness_key, window()).await;
+    let write_liveness = live.unwrap_or(true);
+    let described = if metadata.is_empty() {
+        Some(false)
+    } else {
+        claim_metadata(&fingerprint_key, fingerprint, &window_key, window).await
     };
-
-    let mut write_metadata = false;
-    if !metadata.is_empty() {
-        let changed = match valkey {
-            Some(valkey) => match set_string_if_changed(
-                valkey,
-                &fingerprint_key,
-                fingerprint,
-                with_jitter(target.throttle_seconds),
-            )
-            .await
-            {
-                Some(changed) => changed,
-                None => {
-                    gates_answered = false;
-                    false
-                }
-            },
-            None => {
-                gates_answered = false;
-                false
-            }
-        };
-        if changed {
-            if let Some(valkey) = valkey {
-                match valkey
-                    .set_if_absent(
-                        &window_key,
-                        "1".to_string(),
-                        Duration::from_secs(with_jitter(target.throttle_seconds)),
-                    )
-                    .await
-                {
-                    Ok(set) => write_metadata = set,
-                    Err(_) => gates_answered = false,
-                }
-            }
-        }
-    }
+    let write_metadata = described.unwrap_or(false);
+    // What the cache did not answer is asked again with the next batch.
+    let gates_answered = live.is_some() && described.is_some();
 
     if !write_liveness && !write_metadata {
         if gates_answered {
@@ -440,7 +374,7 @@ async fn write_once(
         Ok(false) => {
             // The row is gone or another writer holds it: its gates are let go.
             if write_metadata {
-                release(valkey, &[&fingerprint_key, &window_key]).await;
+                release_claims(&[&fingerprint_key, &window_key]).await;
             }
         }
         Err(err) => {
@@ -449,9 +383,9 @@ async fn write_once(
                 target.describe
             );
             if write_metadata {
-                release(valkey, &[&fingerprint_key, &window_key]).await;
+                release_claims(&[&fingerprint_key, &window_key]).await;
             } else {
-                release(valkey, &[&liveness_key]).await;
+                release_claims(&[&liveness_key]).await;
             }
             if let Err(err) = update_row(pool, target, id, liveness, &[]).await {
                 tracing::warn!(
@@ -463,36 +397,22 @@ async fn write_once(
     }
 }
 
-// `GlobalCache.setStringIfChanged`: `None` when Valkey does not answer.
-async fn set_string_if_changed(
-    valkey: &ValkeyCacheBackend,
-    key: &str,
-    value: &str,
-    ttl_seconds: u64,
+/// Whether what a batch says of a row is written now: it changed (by `fingerprint`), and nothing
+/// was written in this window. `None` when the server's cache does not answer.
+async fn claim_metadata(
+    fingerprint_key: &str,
+    fingerprint: &str,
+    window_key: &str,
+    window: impl Fn() -> Duration,
 ) -> Option<bool> {
-    let client = valkey.client();
-    if !client.is_connected() {
-        return None;
-    }
-    let set: i64 = client
-        .eval(
-            SET_STRING_IF_CHANGED_SCRIPT,
-            vec![key.to_string()],
-            vec![value.to_string(), ttl_seconds.to_string()],
-        )
+    let changed = server_cache()
+        .set_if_changed(fingerprint_key, fingerprint.to_string(), window())
         .await
         .ok()?;
-    Some(set == 1)
-}
-
-async fn release(valkey: Option<&ValkeyCacheBackend>, keys: &[&str]) {
-    let Some(valkey) = valkey else {
-        return;
-    };
-    for key in keys {
-        // Best effort: the retry is what matters.
-        let _ = valkey.delete(key).await;
+    if !changed {
+        return Some(false);
     }
+    claim_once(window_key, window()).await
 }
 
 /// `updateColumnsByIdIfUnlockedWithoutHooks`: the row's liveness and `metadata`,
@@ -553,4 +473,146 @@ async fn update_row(
 /// Forgets what this process wrote, for tests.
 pub fn clear_memo() {
     MEMO.lock().clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server_cache;
+    use ou_cache::testing::{each_server_cache, ValkeyAway};
+    use ou_cache::LocalCacheBackend;
+    use ou_model_hooks::resource_rules::testing::seed;
+    use serde_json::json;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// What has a heartbeat, and one of the columns its batches fill.
+    const KINDS: [(&HeartbeatTarget, &str); 10] = [
+        (&DOCKER_SWARM_CLUSTER, "nodeCount"),
+        (&PROXMOX_CLUSTER, "nodeCount"),
+        (&CEPH_CLUSTER, "osdCount"),
+        (&VMWARE_VCENTER, "vmCount"),
+        (&IOT_FLEET, "deviceCount"),
+        (&XCP_NG_POOL, "vmCount"),
+        (&OPENSTACK_CLOUD, "instanceCount"),
+        (&STORAGE_ARRAY, "volumeCount"),
+        (&HOST, "cpuCores"),
+        (&CLOUD_MONITORED_RESOURCE, "cloudRegion"),
+    ];
+
+    async fn project(pool: &PgPool) -> Result<String, sqlx::Error> {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1::uuid, 'Heartbeats', $1, 1)"#,
+        )
+        .bind(&id)
+        .execute(pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// A row of `target`'s nothing was heard of yet.
+    async fn new_row(
+        pool: &PgPool,
+        project: &str,
+        target: &HeartbeatTarget,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let mut row = json!({ "name": format!("lab {}", Uuid::new_v4()) });
+        let identifier = match target.table {
+            "XcpNgPool" => Some("poolIdentifier"),
+            "Host" => Some("hostIdentifier"),
+            "CloudResource" => Some("resourceIdentifier"),
+            _ => None,
+        };
+        if let Some(column) = identifier {
+            row[column] = json!(Uuid::new_v4().to_string());
+        }
+        Ok(seed(pool, project, target.table, row).await?)
+    }
+
+    /// What a batch says that counted `number` (or was read in a region of that number).
+    fn said(column: &'static str, number: i32) -> Extras {
+        let value = if column == "cloudRegion" {
+            MetadataValue::Text(number.to_string())
+        } else {
+            MetadataValue::Integer(number)
+        };
+        vec![(column, Some(value))]
+    }
+
+    /// What the row holds in `column`, and when it was seen last.
+    async fn held(
+        pool: &PgPool,
+        target: &HeartbeatTarget,
+        id: &str,
+        column: &str,
+    ) -> Result<(Option<String>, Option<DateTime<Utc>>), sqlx::Error> {
+        let sql = format!(
+            r#"SELECT "{column}"::text, "lastSeenAt" FROM "{}" WHERE "_id" = $1::uuid"#,
+            target.table
+        );
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_one(pool)
+            .await
+    }
+
+    #[tokio::test]
+    async fn what_a_batch_says_of_its_parent_is_written_once_a_minute_with_valkey_and_without(
+    ) -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = project(&pool).await?;
+        for cache in each_server_cache().await? {
+            server_cache::configure(Arc::clone(&cache));
+            for (target, column) in KINDS {
+                let kind = format!("{} on {cache:?}", target.describe);
+                let id = new_row(&pool, &project, target).await?;
+                write_extras(&pool, target, &id, &said(column, 3)).await;
+                let first = held(&pool, target, &id, column).await?;
+                assert_eq!(first.0.as_deref(), Some("3"), "{kind}");
+                assert!(first.1.is_some(), "{kind}");
+
+                // The next batches of the minute write nothing, whatever they say.
+                write_extras(&pool, target, &id, &said(column, 4)).await;
+                assert_eq!(held(&pool, target, &id, column).await?, first, "{kind}");
+
+                // The first one after it is written, with all it says.
+                let columns = [(column, MetadataValue::Integer(0))];
+                let namespace = target.namespace(&columns);
+                for gate in ["", "-fingerprint", "-write-window"] {
+                    cache.delete(&format!("{namespace}{gate}-{id}")).await?;
+                }
+                write_extras(&pool, target, &id, &said(column, 5)).await;
+                let next = held(&pool, target, &id, column).await?;
+                assert_eq!(next.0.as_deref(), Some("5"), "{kind}");
+                assert!(next.1 > first.1, "{kind}: {first:?}, then {next:?}");
+                for gate in ["", "-fingerprint", "-write-window"] {
+                    cache.delete(&format!("{namespace}{gate}-{id}")).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_row_is_seen_alive_while_valkey_does_not_answer_and_described_once_it_does(
+    ) -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = project(&pool).await?;
+        let id = new_row(&pool, &project, &HOST).await?;
+        server_cache::configure(Arc::new(ValkeyAway));
+        write_extras(&pool, &HOST, &id, &said("cpuCores", 8)).await;
+        let away = held(&pool, &HOST, &id, "cpuCores").await?;
+        assert_eq!(away.0, None);
+        assert!(away.1.is_some());
+
+        // What it did not answer is asked again with the next batch.
+        server_cache::configure(Arc::new(LocalCacheBackend::new(100)));
+        write_extras(&pool, &HOST, &id, &said("cpuCores", 8)).await;
+        let back = held(&pool, &HOST, &id, "cpuCores").await?;
+        assert_eq!(back.0.as_deref(), Some("8"));
+        Ok(())
+    }
 }

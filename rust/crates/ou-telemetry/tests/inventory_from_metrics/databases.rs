@@ -5,7 +5,9 @@
 //! the rows are the database's, stamped and keyed for its pages, and the collector's machine
 //! is not what they describe.
 
-use crate::harness::{attributes, harness, nanos, says, text, Harness, Reading, TestResult};
+use crate::harness::{
+    attributes, harness, nanos, on_each_server, says, text, Harness, Reading, TestResult,
+};
 use chrono::Utc;
 use ou_telemetry::correlation::{
     entity_key, key_for_database_endpoint, key_for_database_server_row, EntityType,
@@ -604,7 +606,10 @@ async fn a_database_discovery_archived_is_restored_when_its_collector_reports() 
 
 #[tokio::test]
 async fn a_database_s_engine_readings_are_kept_with_the_health_its_templates_give() -> TestResult {
-    let h = ou_testkit::or_skip!(harness().await?);
+    on_each_server(engine_readings_and_their_health).await
+}
+
+async fn engine_readings_and_their_health(h: Harness) -> TestResult {
     let batch = |backends: f64| {
         scoped_metrics(
             POSTGRES_RECEIVER,

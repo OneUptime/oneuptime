@@ -1,4 +1,4 @@
-//! Wave 4D live PostgreSQL + Valkey regression tests for `ou-telemetry`:
+//! Wave 4D live PostgreSQL regression tests for `ou-telemetry`:
 //! - Issue #14436: 9-language stack trace parser (`parsedFrames`, `isAppCode`),
 //!   MetricKit call stack tree, ANR/Hang mobile fault detection, log body extraction,
 //!   live OTLP traces & logs ingest -> PostgreSQL `"TelemetryException"` upsert,
@@ -11,7 +11,7 @@
 //!   `"InventoryItem"` rows & `"InventoryItemRelationship"` co-occurrence edges.
 
 use chrono::Utc;
-use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::LocalCacheBackend;
 use ou_db_ch::WalConfig;
 use ou_telemetry::auth::{
     AuthorizedIngest, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
@@ -28,7 +28,6 @@ use ou_telemetry::exception_store::{
     TelemetryExceptionPayload,
 };
 use ou_telemetry::host_readings::{scan_host_infra_stats_from_metrics, scan_host_readings};
-use ou_telemetry::inventory::heartbeat;
 use ou_telemetry::otlp_codec::{
     AnyValue, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric,
     OtlpMetricData, OtlpMetricsRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpTracesRequest,
@@ -494,12 +493,6 @@ async fn live_otlp_exceptions_upsert_reopen_archive_merge_and_former_redirect() 
 #[tokio::test]
 async fn live_multi_kind_discovery_host_readings_and_entity_registry() -> TestResult {
     let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    // A host's row is written through its heartbeat, whose gates every process shares in
-    // Valkey: without them only its liveness is written (`ResourceHeartbeat`).
-    let valkey_url = ou_testkit::or_skip!(ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?);
-    heartbeat::configure(Some(Arc::new(
-        ValkeyCacheBackend::connect(&valkey_url).await?,
-    )));
     let project_id = seed_project(&pool).await?;
     let wal_dir = tempdir()?;
     let svc = make_ingest_service(pool.clone(), wal_dir.path())?;
