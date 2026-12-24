@@ -459,7 +459,7 @@ pub(super) async fn notify_probe_owners_on_status_change(
                 ..NotificationAbout::default()
             },
         };
-        if let Err(err) = notif_service.send_user_notification(&req).await {
+        if let Err(err) = notif_service.start_user_notification(&req).await {
             tracing::warn!(
                 probe_id = %probe.id,
                 user_id = %user_id,

@@ -8,13 +8,24 @@ use ou_jobs::EnqueueJob;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::monitors::{checked_again_job, no_probe_can_check_job};
-use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
+use ou_workers::{notices_on_their_way, register_executors, ExecutorDeps, WorkerRuntime};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Runs a queued job as the worker does, and answers how many monitors it changed.
+/// Runs a queued job as the worker does, until what it tells people is sent, and answers how many
+/// monitors it changed.
 pub(super) async fn run(
+    deps: &ExecutorDeps,
+    job: EnqueueJob,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let changed = start(deps, job).await?;
+    notices_on_their_way::finish().await;
+    Ok(changed)
+}
+
+/// [`run`], with what it tells people still on its way.
+pub(super) async fn start(
     deps: &ExecutorDeps,
     job: EnqueueJob,
 ) -> Result<u64, Box<dyn std::error::Error>> {
@@ -27,11 +38,8 @@ pub(super) async fn run(
         .find(|spec| spec.name == name)
         .ok_or("the worker knows the job")?;
     let ctx = WorkerJobContext::new(name, spec.queue, job.payload.clone(), JobDeadline::none());
-    Ok(registry
-        .resolve(spec)
-        .execute(spec, &ctx)
-        .await?
-        .records_processed)
+    let result = registry.resolve(spec).execute(spec, &ctx).await?;
+    Ok(result.records_processed)
 }
 
 /// Someone in a team of the project, whose verified address is `email` and who has the emails

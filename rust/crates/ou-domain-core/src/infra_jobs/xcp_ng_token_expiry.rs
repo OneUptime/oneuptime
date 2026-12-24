@@ -741,7 +741,7 @@ async fn send_notice(
     .await?;
     let recipient = recipient_of(pool, user_id, !delivery.is_project_owners).await?;
     service
-        .send_user_notification(&notice_request(facts, &recipient, user_id))
+        .start_user_notification(&notice_request(facts, &recipient, user_id))
         .await?;
     Ok(())
 }

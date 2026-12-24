@@ -111,7 +111,7 @@ pub(super) async fn send_assigned_exception_notifications(
                     continue;
                 }
                 taken += 1;
-                notifications.send_each(&messages).await.map_err(failed)
+                notifications.start_each(&messages).await.map_err(failed)
             }
             Err(error) => Err(error),
         };
