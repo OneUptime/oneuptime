@@ -1,4 +1,5 @@
 use super::*;
+use ou_domain_core::probe_valkey::count_claimed_device_polls;
 
 // ============================================================================
 // 4. Route Handlers
@@ -762,6 +763,7 @@ pub(super) async fn network_device_list(
             None,
         )
         .await;
+        count_claimed_devices(&state, &probe.id, claimed.claimed, poll_started_at);
     }
 
     Ok((
@@ -769,6 +771,27 @@ pub(super) async fn network_device_list(
         Json(json!({ "devices": claimed.devices, "isFullBatch": is_full_batch })),
     )
         .into_response())
+}
+
+/// Adds the devices that a probe claimed `at` to its count of that minute: the page of a probe
+/// that is behind says from it how many more copies the probe needs. The probe does not wait.
+fn count_claimed_devices(
+    state: &ProbeIngestState,
+    probe_id: &str,
+    claimed: usize,
+    at: DateTime<Utc>,
+) {
+    let Some(cache) = state.device_poll_counts.clone() else {
+        return;
+    };
+    let probe_id = probe_id.to_string();
+    ou_runtime::requests::spawn(async move {
+        let at = at.timestamp_millis();
+        let counted = count_claimed_device_polls(cache.as_ref(), &probe_id, claimed as u64, at);
+        if let Err(error) = counted.await {
+            tracing::debug!(%error, "The devices that probe {probe_id} claimed are not counted.");
+        }
+    });
 }
 
 pub(super) fn extract_probe_capabilities_list(val: Option<&Value>) -> Vec<Value> {
