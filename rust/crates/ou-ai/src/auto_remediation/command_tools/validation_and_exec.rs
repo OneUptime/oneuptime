@@ -11,9 +11,7 @@ use super::super::command_plan::{
     PlanExecutionStatus, PolicyVerdict, DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_LENGTH_CHARS,
     MAX_COMMAND_TIMEOUT_MS, MAX_PLAN_COMMANDS, MIN_COMMAND_TIMEOUT_MS,
 };
-use super::super::command_policy::{
-    evaluate_bash_command, get_auto_execution_disqualifier, get_deny_reason, BashPolicyVerdict,
-};
+use super::super::command_policy::{evaluate_bash_command, BashPolicyVerdict};
 use super::super::git_ops_inspector;
 use super::super::iso_time;
 use super::super::resource_type::AiResourceType;
@@ -21,6 +19,10 @@ use super::super::stored_plan;
 use super::super::suggestion::SuggestionStatus;
 use super::super::target_access::{
     get_status_for_cluster, get_status_for_resource, TargetRemediationMode,
+};
+use super::rollback_rules::{
+    kubectl_rollback_out_of_scope, refuse_kubectl_rollback, refuse_resource_rollback,
+    refuse_shell_rollback, resource_rollback_out_of_scope,
 };
 use super::*;
 use crate::investigation_engine::RunToolOutcome;
@@ -110,17 +112,12 @@ impl RemediationCommandToolkit {
         if eval.verdict == BashPolicyVerdict::Denied {
             return Err(eval.reason);
         }
-        if let Some(undo) = &common.rollback_command {
-            if let Some((rule, reason)) = get_deny_reason(undo) {
-                return Err(format!("rollbackCommand denied ({rule}): {reason}"));
-            }
-            if is_full_auto {
-                if let Some((rule, reason)) = get_auto_execution_disqualifier(undo) {
-                    return Err(format!(
-                        "rollbackCommand cannot run unattended ({rule}): {reason}"
-                    ));
-                }
-            }
+        if let Some(refusal) = common
+            .rollback_command
+            .as_deref()
+            .and_then(refuse_shell_rollback)
+        {
+            return Err(refusal);
         }
 
         let policy_verdict = match eval.verdict {
@@ -208,28 +205,12 @@ impl RemediationCommandToolkit {
             }
         }
 
-        // Validate rollbackCommand if present.
-        if let Some(undo) = &common.rollback_command {
-            let undo_eval = ou_kubectl_policy::evaluate_command(undo);
-            if undo_eval.tier == KubectlCommandTier::Denied {
-                return Err(format!("rollbackCommand denied: {}", undo_eval.reason));
-            }
-            if let Some(posture) = &cluster.posture {
-                if let Some(scope_refusal) =
-                    get_kubectl_write_scope_refusal(&KubectlWriteScopeInput {
-                        command: &undo_eval,
-                        write_namespaces: &posture.write_namespaces,
-                        pod_namespace: posture.pod_namespace.as_deref(),
-                        allow_node_operations: posture.allow_node_operations,
-                        uses_credential: false,
-                    })
-                {
-                    return Err(format!(
-                        "rollbackCommand outside write scope: {}",
-                        scope_refusal.reason
-                    ));
-                }
-            }
+        if let Some(refusal) = common
+            .rollback_command
+            .as_deref()
+            .and_then(|undo| refuse_kubectl_rollback(&cluster, undo))
+        {
+            return Err(refusal);
         }
 
         let bypasses = cluster.mode == TargetRemediationMode::BypassApproval;
@@ -348,25 +329,16 @@ impl RemediationCommandToolkit {
             }
         }
 
-        // Validate rollbackCommand if present.
-        if let Some(undo) = &common.rollback_command {
-            let undo_eval = evaluate_resource_command(policy_kind, undo);
-            if undo_eval.tier == ResourceCommandTier::Denied {
-                return Err(format!("rollbackCommand denied: {}", undo_eval.reason));
-            }
-            if let Some(posture) = &resource.posture {
-                if let Some(scope_refusal) = get_write_scope_refusal(
-                    &undo_eval,
-                    posture.allow_writes,
-                    &posture.write_targets,
-                    &posture.protected_targets,
-                    policy_kind,
-                ) {
-                    return Err(format!(
-                        "rollbackCommand outside write scope: {scope_refusal}"
-                    ));
-                }
-            }
+        // The undo of a cloud change is OneUptime's to write, from the value the change replaced
+        // (`undo_of_cloud_change`): one the model wrote is not kept.
+        let rollback_command = common
+            .rollback_command
+            .filter(|_| !resource_type.is_cloud());
+        if let Some(refusal) = rollback_command
+            .as_deref()
+            .and_then(|undo| refuse_resource_rollback(&resource, undo))
+        {
+            return Err(refusal);
         }
 
         // Detect Cloud managedAsCode from linked CloudResources.
@@ -419,7 +391,7 @@ impl RemediationCommandToolkit {
             timeout_in_ms: common.timeout_in_ms,
             rationale: common.rationale,
             expected_effect: common.expected_effect,
-            rollback_command: common.rollback_command,
+            rollback_command,
             policy_verdict,
             rolled_back_change_id: common.rolled_back_change_id,
             was_auto_executed: false,
@@ -598,6 +570,13 @@ impl RemediationCommandToolkit {
                         return Err(refusal.reason);
                     }
                 }
+                if let Some(refusal) = cmd
+                    .rollback_command
+                    .as_deref()
+                    .and_then(|undo| kubectl_rollback_out_of_scope(runner.posture.as_ref(), undo))
+                {
+                    return Err(refusal);
+                }
                 let bypasses = live.remediation_mode == TargetRemediationMode::BypassApproval;
                 let unattended_refusal = if live.remediation_mode.runs_round_unattended() {
                     ou_kubectl_policy::refusal_unattended(
@@ -676,6 +655,11 @@ impl RemediationCommandToolkit {
                     ) {
                         return Err(refusal);
                     }
+                }
+                if let Some(refusal) = cmd.rollback_command.as_deref().and_then(|undo| {
+                    resource_rollback_out_of_scope(kind, agent.posture.as_ref(), undo)
+                }) {
+                    return Err(refusal);
                 }
                 let bypasses = live.ai_remediation_mode == TargetRemediationMode::BypassApproval;
                 let verdict = if live.ai_remediation_mode.runs_round_unattended() {
@@ -1271,16 +1255,10 @@ impl RemediationCommandToolkit {
             _ => None,
         };
 
-        // Apply deterministic Cloud undo command from the agent's replaced-value output.
-        let cloud_undo = if cmd.step_type == CommandStepType::ResourceCommand
-            && job.succeeded()
-            && cmd.resource_type.is_some_and(AiResourceType::is_cloud)
-        {
-            derive_cloud_undo_command(
-                cmd.resource_type,
-                &cmd.command,
-                job.output.as_deref().unwrap_or_default(),
-            )
+        // A cloud change's undo comes from what its agent says it replaced.
+        let cloud_undo = if job.succeeded() {
+            self.undo_of_change_made(&cmd, job.output.as_deref().unwrap_or_default())
+                .await
         } else {
             None
         };

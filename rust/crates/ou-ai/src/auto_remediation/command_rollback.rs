@@ -468,11 +468,12 @@ async fn tell(services: &RemediationServices, fix: &Suggestion, plan: &CommandPl
     let left: Vec<&PlanCommand> = with(CommandRunStatus::Skipped).collect();
     let has_completed = plan.rollback_status == Some(RollbackStatus::Completed);
     let markdown = if let Some(first) = left.first() {
-        let are_all_on_resources = left
-            .iter()
-            .all(|command| command.step_type == CommandStepType::ResourceCommand);
-        let place = if are_all_on_resources {
+        let are_all = |kind: CommandStepType| left.iter().all(|command| command.step_type == kind);
+        let place = if are_all(CommandStepType::ResourceCommand) {
             first.resource_type.map_or("resource", |kind| kind.noun())
+        } else if are_all(CommandStepType::Bash) {
+            // What may run on a Runner without asking is what the rule's allowlist names.
+            "rule"
         } else {
             "cluster"
         };
