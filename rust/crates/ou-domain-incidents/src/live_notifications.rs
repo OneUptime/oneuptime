@@ -29,6 +29,7 @@ use crate::page_links::short_link_url;
 use crate::paging_feed::text::STEP_NOTIFICATION_SENT;
 use crate::paging_feed::PagingFeed;
 use crate::pg::pg_err;
+use crate::readiness::{PersonReadiness, SetupReminder};
 use crate::schedule_math::HolidayDates;
 use crate::state::{
     DispatchPageOutcome, DomainError, HolidayCalendarRecord, NotificationDispatcher,
@@ -112,9 +113,6 @@ struct PushLogEntry<'a> {
     status_message: &'a str,
     about: &'a NotificationAbout,
 }
-
-/// Subject used when sending an on-call setup reminder email.
-pub const SETUP_REMINDER_SUBJECT: &str = "Finish setting up your on-call notifications";
 
 /// Default Slack Web API base URL.
 const DEFAULT_SLACK_API_BASE_URL: &str = "https://slack.com/api";
@@ -952,7 +950,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
     async fn dispatch_setup_reminder(
         &self,
         project_id: &str,
-        user_id: &str,
+        person: &PersonReadiness,
     ) -> Result<(), DomainError> {
         let Some(mail) = &self.mail_service else {
             return Err(DomainError::ServiceUnavailable(
@@ -961,60 +959,28 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         };
         let project_uuid = Uuid::parse_str(project_id.trim())
             .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
-        let user_uuid = Uuid::parse_str(user_id.trim())
-            .map_err(|_| DomainError::BadData("Invalid user ID.".to_string()))?;
-
-        let user_row: Option<(Option<String>, String)> = sqlx::query_as(
-            r#"SELECT "name", "email" FROM "User"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(user_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications"))?;
-        let Some((user_name, user_email)) = user_row else {
-            return Err(DomainError::NotFound("User not found.".to_string()));
-        };
-        let user_email = user_email.trim().to_string();
-        if user_email.is_empty() {
-            return Err(DomainError::BadData(
-                "This responder has no usable account email address.".to_string(),
-            ));
-        }
-
-        let project_name: String = sqlx::query_scalar(
+        let project_name: Option<String> = sqlx::query_scalar(
             r#"SELECT "name" FROM "Project"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_uuid)
         .fetch_optional(&self.pool)
         .await
-        .map_err(pg_err("live_notifications"))?
-        .unwrap_or_else(|| "your project".to_string());
-
-        let greeting = user_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("there");
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), json!(SETUP_REMINDER_SUBJECT));
-        vars.insert(
-            "message".to_string(),
-            json!(format!(
-                "<p>Hi {},</p><p>Please finish setting up your on-call notification methods and rules in {} so on-call pages can reach you.</p>",
-                escape_html(greeting),
-                escape_html(&project_name),
-            )),
-        );
+        .map_err(pg_err("live_notifications"))?;
+        let project = (project_id, project_name.as_deref().unwrap_or_default());
+        let dashboard = format!("{}/dashboard", self.public_base_url);
+        let SetupReminder { subject, message } = SetupReminder::to(person, project, &dashboard);
 
         let email = OutgoingEmail {
-            to_email: user_email,
+            to_email: person.user_email.trim().to_string(),
             envelope: EmailEnvelope {
-                subject: SETUP_REMINDER_SUBJECT.to_string(),
+                subject: subject.clone(),
                 is_subject_literal: true,
                 template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
+                vars: Map::from_iter([
+                    ("subject".to_string(), json!(subject)),
+                    ("message".to_string(), json!(message)),
+                ]),
                 ..EmailEnvelope::default()
             },
             ..OutgoingEmail::default()
@@ -1022,7 +988,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         let options = EmailSendOptions {
             project_id: Some(project_uuid.to_string()),
             about: EmailAbout {
-                user_id: Some(user_uuid.to_string()),
+                user_id: Some(person.user_id.clone()),
                 ..EmailAbout::default()
             },
             ..EmailSendOptions::default()
@@ -1031,7 +997,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         mail.send(&email, &options).await.map_err(|err| match err {
             EmailSendError::BadData(m) | EmailSendError::NotNow(m) => DomainError::BadData(m),
             EmailSendError::ProjectBlocked(m) => DomainError::Forbidden(m),
-            _ => DomainError::ServiceUnavailable(SETUP_REMINDER_NOT_SENT_MESSAGE.to_string()),
+            other => DomainError::ServiceUnavailable(other.to_string()),
         })
     }
 
