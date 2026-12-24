@@ -929,11 +929,14 @@ impl PlatformStore for PgPlatformStore {
         self.pg_get_subscriber_full(subscriber_id).await
     }
 
-    async fn list_subscribers_full(
+    async fn list_subscribers_with(
         &self,
         status_page_id: &str,
+        column: &str,
+        contact: &str,
     ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
-        self.pg_list_subscribers_full(status_page_id).await
+        self.pg_list_subscribers_with(status_page_id, column, contact)
+            .await
     }
 
     async fn upsert_subscriber_full(
