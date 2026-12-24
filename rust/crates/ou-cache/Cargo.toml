@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test fixtures (`ou_cache::testing`) for the crates above this one.
+testing = ["dep:ou-testkit"]
+
 [dependencies]
 async-trait.workspace = true
 # `subscriber-client`: a subscriber that subscribes its channels again after a reconnection.
@@ -19,6 +23,7 @@ ou-config.workspace = true
 ou-http-kit.workspace = true
 # The metrics of Valkey, its lookups and its locks (the Monitor OneUptime page's).
 ou-runtime.workspace = true
+ou-testkit = { workspace = true, optional = true }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
@@ -29,6 +34,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+ou-cache = { workspace = true, features = ["testing"] }
 # The child processes of the tests of what TLS trusts without VALKEY_TLS_CA.
 ou-http-kit = { workspace = true, features = ["testing"] }
 # Certificates for the TLS tests are made when they run: no key is committed.

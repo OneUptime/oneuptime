@@ -59,6 +59,7 @@ uuid.workspace = true
 [dev-dependencies]
 # Node's own expressions for an Apple crash report, which the reader here is held to.
 fancy-regex.workspace = true
+ou-cache = { workspace = true, features = ["testing"] }
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 # The Postgres-backed tests use the baseline fixtures, which only the feature builds.
