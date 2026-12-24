@@ -165,11 +165,11 @@ async fn proxmox_api_executor_and_resource_dispatch_cover_all_branches() -> Test
         .contains("worker node"));
 
     // CephCluster with CEPH_CONF / CEPH_KEYRING / CEPH_CLIENT_ID
-    let ceph_env = EnvSource::from_pairs([
-        ("CEPH_CONF", "/etc/ceph/ceph.conf"),
-        ("CEPH_KEYRING", "/etc/ceph/keyring"),
-        ("CEPH_CLIENT_ID", "admin"),
-    ]);
+    let ceph_dir = tempfile::tempdir()?;
+    let ceph_files = crate::ceph_ai::tests::settings_in(ceph_dir.path())?;
+    let [(_, ceph_conf), (_, ceph_keyring)] = ceph_files.clone();
+    let ceph_client = ("CEPH_CLIENT_ID", "reader".to_string());
+    let ceph_env = EnvSource::from_pairs(ceph_files.into_iter().chain([ceph_client]));
     let g_ceph = mk_guarded(AiResourceType::CephCluster, "ceph status")?;
     let r_ceph = execute_resource_guarded_command(
         &cfg,
@@ -180,9 +180,10 @@ async fn proxmox_api_executor_and_resource_dispatch_cover_all_branches() -> Test
     )
     .await;
     assert!(r_ceph.success, "{r_ceph:?}");
-    assert!(r_ceph.stdout.contains("--conf /etc/ceph/ceph.conf"));
-    assert!(r_ceph.stdout.contains("--keyring /etc/ceph/keyring"));
-    assert!(r_ceph.stdout.contains("--id admin"));
+    let ran = format!(
+        "--conf {ceph_conf} --keyring {ceph_keyring} --id reader --connect-timeout 2 status\n"
+    );
+    assert_eq!(r_ceph.stdout, ran);
 
     // PodmanHost with PODMAN_HOST and DOCKER_API_VERSION
     let podman_env = EnvSource::from_pairs([
