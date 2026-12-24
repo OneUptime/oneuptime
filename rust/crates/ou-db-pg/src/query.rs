@@ -2589,7 +2589,7 @@ mod tests {
         // A plain object under the key is no filter: a column no table holds.
         for key in ["owners", "linkedTo", "filterGroups"] {
             let plain = json!({key: {"groups": [{"title": "x"}], "me": true}});
-            let refused = format!("Unknown query column '{key}' on 'Incident'.");
+            let refused = format!("Invalid column on Incident - {key}. Column does not exist.");
             assert_eq!(where_sql(incident, plain, &props), bad(&refused));
         }
 
