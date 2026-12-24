@@ -237,6 +237,8 @@ impl PgService {
             .await?;
             // And the records the hooks named besides.
             boxed(|| self.check_records_named_by_update(table, update_by, named.as_ref())).await?;
+            // And a part it names is one of the parent each row has.
+            boxed(|| self.check_parts_named_by_update(table, update_by, &checked.branches)).await?;
             (on_update, checked)
         } else {
             read_emptied_settings(table, &mut update_by.data);
@@ -260,6 +262,8 @@ impl PgService {
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
             boxed(|| self.check_owned_update(table, &update_by.data, &update_by.props)).await?;
             boxed(|| self.check_records_named_by_update(table, &update_by, None)).await?;
+            boxed(|| self.check_parts_named_by_update(table, &update_by, &checked.branches))
+                .await?;
             (handed_back.insert(OnUpdate::new(update_by)), checked)
         };
         on_update.update_by.data = checked.data;
