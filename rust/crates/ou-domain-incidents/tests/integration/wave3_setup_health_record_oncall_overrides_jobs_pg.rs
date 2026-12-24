@@ -1265,6 +1265,7 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
         .is_some_and(|s| s.contains("Legacy Match")));
 
     // Exercise on_record_state_changed: Acknowledged -> Reopened (Open) -> Resolved
+    let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
     on_record_state_changed(
         &pool,
         Some(feed_deps),
@@ -1325,6 +1326,15 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
         now + Duration::minutes(2),
     )
     .await?;
+    // The workflows that wait for a run hear that it ended, but not of one that only waited.
+    let told = told.updated("OnCallDutyPolicyExecutionLog");
+    let has_ended = |run: Uuid| {
+        (told.iter()).any(|(id, columns)| {
+            *id == run.to_string() && columns["status"] == "Execution Completed"
+        })
+    };
+    assert!(has_ended(released[0]), "{told:?}");
+    assert!(!has_ended(waiting_hours_log), "{told:?}");
 
     // Also exercise Alert, IncidentEpisode, AlertEpisode scheduling paths (and TestPage no-op)
     let alert_id = Uuid::new_v4();
