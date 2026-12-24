@@ -26,7 +26,7 @@ use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
-use ou_jobs::PgJobQueue;
+use ou_jobs::{ClaimedJob, PgJobQueue};
 use ou_workers::catalog::DomainJobExecutor;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -355,6 +355,91 @@ async fn a_membership_change_syncs_the_seats_of_its_own_project_and_no_other() -
     assert!(nothing.summary.contains("billing is not enabled"));
     assert!(mock.calls().is_empty());
     assert_eq!(seats_of(&pool, joined).await?, None);
+    Ok(())
+}
+
+/// Both jobs count what there is when they run, so a change made while one runs, which may have
+/// counted already, is counted by one more after it.
+#[tokio::test]
+async fn a_change_made_while_its_project_is_counted_is_counted_right_after() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+    let project = insert_paid_project(&pool, "Growing").await?;
+    let mock = MockStripe::default();
+    let base = mock.serve().await?;
+    let stripe = StripeBillingProvider::new("sk_test_seats", Some(base))?;
+    let svc = billing_service(&pool, Arc::new(stripe));
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(project.to_string());
+    let everybody = insert_team(&pool, project).await?;
+    let somebody_joins_a_team = async || -> TestResult {
+        let person = insert_user(&pool).await?;
+        insert_member(&pool, project, everybody, person).await?;
+        let mut data = Map::new();
+        data.insert("projectId".into(), json!(project));
+        data.insert("teamId".into(), json!(insert_team(&pool, project).await?));
+        data.insert("userId".into(), json!(person));
+        let team_member = find_table(TEAM_MEMBER_TABLE).ok_or("no TeamMember table")?;
+        svc.create(team_member, data, &props, Vec::new()).await?;
+        Ok(())
+    };
+    let a_monitor_is_archived = async || -> TestResult {
+        let monitor = insert_monitor(&pool, project).await?;
+        let query = Map::from_iter([("_id".to_string(), json!(monitor))]);
+        let data = Map::from_iter([("isArchived".to_string(), json!(true))]);
+        let mut update = UpdateBy::new(query, data, props.clone());
+        update.limit = 1;
+        let monitors = find_table(MONITOR_TABLE).ok_or("no Monitor table")?;
+        svc.update_by(monitors, update).await?;
+        Ok(())
+    };
+    let next = async || {
+        // Both wait a little before they are due.
+        sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = NOW()"#)
+            .execute(&pool)
+            .await?;
+        queue
+            .claim_next("Worker", "a-worker", Duration::from_secs(600))
+            .await
+    };
+
+    // Two people join a team, and two monitors are archived, before a worker comes: it counts once.
+    for _ in 0..2 {
+        somebody_joins_a_team().await?;
+        a_monitor_is_archived().await?;
+    }
+    let mut running = Vec::new();
+    while let Some(job) = next().await? {
+        running.push(job);
+    }
+    let names = |jobs: &[ClaimedJob]| -> Vec<Value> {
+        let mut names: Vec<Value> = jobs
+            .iter()
+            .map(|job| job.payload["jobName"].clone())
+            .collect();
+        names.sort_by_key(Value::to_string);
+        names
+    };
+    let both = [
+        json!(ACTIVE_MONITOR_USAGE_REPORT_JOB),
+        json!(TEAM_MEMBER_SEAT_SYNC_JOB),
+    ];
+    assert_eq!(names(&running), both);
+
+    // While it counts, there is one more of each.
+    somebody_joins_a_team().await?;
+    a_monitor_is_archived().await?;
+    assert!(next().await?.is_none(), "two at a time");
+    let mut after = Vec::new();
+    for job in &running {
+        assert!(queue.ack(job.id, "a-worker").await?);
+        after.push(next().await?.ok_or("nothing counts the change")?);
+    }
+    assert_eq!(names(&after), both);
+    assert!(next().await?.is_none());
     Ok(())
 }
 

@@ -4,7 +4,7 @@ use super::*;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::security_data_hooks::security_block::find_covering_block_row;
 use crate::security_data_hooks::security_block_rules::{read_indicator, Reach};
-use crate::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
+use crate::security_data_hooks::security_blocklist_jobs::queue_reconcile;
 use crate::security_data_hooks::security_case_step_checks::request_check as request_case_step_check;
 use crate::security_playbook_containment::{undo_containment_target, ContainmentAction};
 use crate::security_playbook_decision::{
@@ -1056,13 +1056,7 @@ async fn execute_pg_playbook_undo_release(
                 .await
                 .map_err(|e| PlatformError::Internal(e.to_string()))?;
                 if fallback.rows_affected() > 0 {
-                    enqueue_platform_worker_job(
-                        req.pool,
-                        SECURITY_BLOCKLIST_RECONCILE_JOB,
-                        json!({ "projectId": req.project_id }),
-                        Some(format!("security-blocklist-reconcile-{}", req.project_id)),
-                    )
-                    .await;
+                    queue_reconcile(Some(req.pool), None, req.project_id).await;
                 }
                 "lifted".to_owned()
             } else {
