@@ -120,7 +120,6 @@ use ou_code_host::hosts::http::{
 };
 use ou_code_host::hosts::types::{CodeHostLineComment, CodeHostPullRequestDetails};
 use ou_code_host::pull_request_state::PullRequestState;
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
@@ -3892,7 +3891,6 @@ async fn int_batch_12b_covers_ask_ai_turn_approvals_and_exception_insight_fix() 
         products: Some(ServerProducts::new(Arc::clone(&db), "incidents", false)),
         public_origin: Some("https://app.example.com".to_string()),
         plan_limits: PlanLimits::default(),
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
     };
