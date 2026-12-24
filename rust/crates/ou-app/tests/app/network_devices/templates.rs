@@ -25,15 +25,15 @@ fn runs(template: Option<Uuid>, criterion: &str, more: Option<(&str, i32)>) -> R
 }
 
 /// The API as the owner of a network's project uses it, signed in.
-struct Api {
-    network: Network,
+pub(super) struct Api {
+    pub(super) network: Network,
     routes: Router,
     authorization: String,
     project: String,
 }
 
 impl Api {
-    async fn open() -> TestResult<Option<Self>> {
+    pub(super) async fn open() -> TestResult<Option<Self>> {
         let Some(network) = Network::open().await? else {
             return Ok(None);
         };
@@ -99,7 +99,7 @@ impl Api {
         Ok(serde_json::from_str(&answer.body)?)
     }
 
-    async fn post(&self, path: &str, body: Value) -> TestResult<Value> {
+    pub(super) async fn post(&self, path: &str, body: Value) -> TestResult<Value> {
         let url = format!("/api{path}");
         let answer = post_json(&self.routes, &url, &body, &self.headers()).await?;
         Self::answered(path, &answer)

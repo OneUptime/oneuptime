@@ -156,7 +156,7 @@ async fn every_job_the_routes_queue_is_on_a_queue_the_backlog_counts() -> TestRe
         ("/probe/network-device/response/ingest", json!({})),
         (
             "/probe/network-device/response/ingest-batch",
-            json!({"responses": []}),
+            json!({"responses": [{}]}),
         ),
         (
             "/probe/network-device-diagnostic/response/ingest",
