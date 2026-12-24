@@ -3,6 +3,8 @@
 //!   a step it sent before.
 //! - #17240: what an administrator changes of somebody else's ladder goes to the audit log rule
 //!   by rule; what people change of their own does not.
+//! - #17466: the default ladder is applied to each person on their own, so one it cannot be
+//!   applied to stops nobody else.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -29,7 +31,7 @@ use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, LiveNotificationDispatcher};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email_service::MailService;
-use ou_testkit::TestPgDatabase;
+use ou_testkit::{CapturedLog, TestPgDatabase};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::collections::BTreeSet;
@@ -53,6 +55,9 @@ const BOB_EMAIL: Uuid = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_333
 const BOB_SMS: Uuid = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3333);
 const CY_EMAIL: Uuid = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3334);
 const CY_PHONE: Uuid = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3335);
+const ADA_EMAIL: Uuid = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3336);
+/// A custom channel of the server's.
+const PAGER: Uuid = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3337);
 /// Incident severities, the last one archived, and an alert severity.
 const CRITICAL: Uuid = Uuid::from_u128(0x4444_4444_4444_4444_8444_4444_4444_4441);
 const MINOR: Uuid = Uuid::from_u128(0x4444_4444_4444_4444_8444_4444_4444_4442);
@@ -227,19 +232,38 @@ impl World {
 
     /// Ada applies the project's default ladder to `members`: how many rules of each changed.
     async fn apply_default(&self, members: &[Uuid]) -> TestResult<Vec<Value>> {
-        let body = json!({ "userIds": members });
-        let answer = self.post(ADA, "/paging-ladder/apply-default", body).await?;
-        let results = answer["results"].as_array().cloned().unwrap_or_default();
+        let results = self.answers_to_default(members).await?;
         Ok(results
             .into_iter()
             .map(|result| result["changedRuleCount"].clone())
             .collect())
     }
 
+    /// The same: what she is answered about each of them.
+    async fn answers_to_default(&self, members: &[Uuid]) -> TestResult<Vec<Value>> {
+        let body = json!({ "userIds": members });
+        let answer = self.post(ADA, "/paging-ladder/apply-default", body).await?;
+        let results = answer["results"].as_array().cloned().unwrap_or_default();
+        let about: Vec<&Value> = results.iter().map(|result| &result["userId"]).collect();
+        assert_eq!(json!(about), json!(members));
+        Ok(results)
+    }
+
+    /// The project's default ladder is an email after `minutes`.
+    async fn default_to_email_after(&self, minutes: u32) -> TestResult {
+        self.sql(format!(
+            r#"UPDATE "Project" SET "defaultPagingLadder" =
+                 '[{{"channel": "Email", "notifyAfterMinutes": {minutes}}}]'::jsonb
+               WHERE "_id" = '{PROJ}'"#
+        ))
+        .await
+    }
+
     async fn rules(&self, of: Uuid) -> TestResult<Vec<Rule>> {
         Ok(sqlx::query_as(
             r#"SELECT "_id", "ruleType", COALESCE("incidentSeverityId", "alertSeverityId"),
-                   COALESCE("userWebhookId", "userEmailId", "userSmsId", "userPushId"),
+                   COALESCE("userWebhookId", "userEmailId", "userSmsId", "userPushId",
+                            "customNotificationChannelId"),
                    "notifyAfterMinutes", "pushNotificationLevel", "repeatEveryMinutes"
                FROM "UserNotificationRule" WHERE "userId" = $1 AND "deletedAt" IS NULL
                ORDER BY "_id""#,
@@ -608,5 +632,113 @@ async fn an_administrators_ladder_change_is_told_rule_by_rule_pg() -> TestResult
         ids_of(&world.rules(CY).await?, CY_EMAIL)
     );
     assert_eq!(audit.updates().len(), 6);
+    Ok(())
+}
+
+/// #17466: an administrator applies the default ladder to many people at a time. Somebody whose
+/// ladder names a custom channel that was switched off since is refused, and those after them get
+/// the ladder all the same.
+#[tokio::test]
+async fn a_member_the_default_is_refused_for_stops_nobody_else_pg() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let email = [("Email", BOB_EMAIL, 0)];
+    world.save(BOB, BOB, &email, &[]).await?;
+    world
+        .sql(format!(
+            r#"INSERT INTO "UserEmail" ("_id", "version", "projectId", "userId", "email", "isVerified", "verificationCode")
+               VALUES ('{ADA_EMAIL}', 1, '{PROJ}', '{ADA}', 'ada@example.com', TRUE, '000000');
+               INSERT INTO "CustomNotificationChannel" ("_id", "version", "name", "secret", "isEnabled")
+               VALUES ('{PAGER}', 1, 'Old pager', 'secret', FALSE);
+               INSERT INTO "UserNotificationRule" ("version", "projectId", "userId", "ruleType",
+                   "incidentSeverityId", "alertSeverityId", "customNotificationChannelId", "notifyAfterMinutes")
+               SELECT 1, "projectId", "userId", "ruleType", "incidentSeverityId", "alertSeverityId", '{PAGER}', 10
+               FROM "UserNotificationRule" WHERE "userId" = '{BOB}'"#
+        ))
+        .await?;
+    world.default_to_email_after(30).await?;
+    let of_bob = world.rules(BOB).await?;
+    assert_eq!(of_bob.len(), 2 * CARDS);
+
+    let answers = world.answers_to_default(&[CY, BOB, ADA]).await?;
+    assert_eq!(answers[0]["outcome"], "Applied");
+    assert_eq!(
+        answers[1],
+        json!({
+            "userId": BOB, "outcome": "Failed", "appliedSteps": [], "leftOutChannels": [],
+            "keptChannels": [], "changedRuleCount": 0,
+            "message": "A step names a notification method that is not verified, or is not theirs in this project. Verify it in Notification Methods, or choose another method, then save.",
+        })
+    );
+    assert_eq!(answers[2]["outcome"], "Applied");
+    for (person, method) in [(CY, CY_EMAIL), (ADA, ADA_EMAIL)] {
+        let rules = world.rules(person).await?;
+        assert_eq!(rules.len(), CARDS);
+        assert!(rules.iter().all(|rule| (rule.3, rule.4) == (method, 30)));
+    }
+    assert_eq!(world.rules(BOB).await?, of_bob);
+    assert_eq!((world.emails_to(CY), world.emails_to(BOB)), (1, 0));
+    Ok(())
+}
+
+/// #17466: what went wrong at the server is for its log. The administrator reads for whom it
+/// failed, and the next person gets the ladder.
+#[tokio::test]
+async fn a_member_the_database_fails_for_stops_nobody_else_pg() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.default_to_email_after(30).await?;
+    world
+        .sql(format!(
+            r#"CREATE FUNCTION refuse_bob() RETURNS trigger LANGUAGE plpgsql AS
+                 $$ BEGIN RAISE EXCEPTION 'the disk is full'; END $$;
+               CREATE TRIGGER refuse_bob BEFORE INSERT ON "UserNotificationRule" FOR EACH ROW
+               WHEN (NEW."userId" = '{BOB}') EXECUTE FUNCTION refuse_bob()"#
+        ))
+        .await?;
+
+    let log = CapturedLog::default();
+    let answers = {
+        let _listening = log.listen();
+        world.answers_to_default(&[BOB, CY]).await?
+    };
+    assert_eq!(answers[0]["outcome"], "Failed");
+    assert_eq!(
+        answers[0]["message"],
+        "The default ladder could not be applied to this member. Try again, or open their How to Reach Me."
+    );
+    assert_eq!(answers[1]["outcome"], "Applied");
+    assert!(world.rules(BOB).await?.is_empty());
+    assert_eq!(world.rules(CY).await?.len(), CARDS);
+    let errors: Vec<String> = log
+        .lines()
+        .into_iter()
+        .filter(|line| line.starts_with("ERROR"))
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("the disk is full") && errors[0].contains(&BOB.to_string()),
+        "{errors:?}"
+    );
+    Ok(())
+}
+
+/// #17466: an API client names people who are no members, some of them or all.
+#[tokio::test]
+async fn the_default_fails_for_whoever_is_not_a_member_pg() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.default_to_email_after(30).await?;
+    let [dee, eve] = [Uuid::from_u128(1), Uuid::from_u128(2)];
+    for people in [vec![dee, eve], vec![dee, CY]] {
+        for answer in world.answers_to_default(&people).await? {
+            if answer["userId"] == json!(CY) {
+                assert_eq!(answer["outcome"], "Applied");
+                continue;
+            }
+            assert_eq!(answer["outcome"], "Failed");
+            assert_eq!(
+                answer["message"],
+                "This person is not a member of this project."
+            );
+        }
+    }
     Ok(())
 }
