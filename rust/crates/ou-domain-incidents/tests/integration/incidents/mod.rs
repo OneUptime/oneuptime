@@ -1,7 +1,6 @@
-//! The Wave 3 HTTP routes (`incidents_api`) and the postmortem and public note
-//! approval engines (`postmortem`), route by route: what each answers, who it
-//! refuses, and what it stores, pinned to what Node's `packages/Common/Server`
-//! does.
+//! The Wave 3 HTTP routes (`incidents_api`), the postmortem engine (`postmortem`) and the
+//! approval of public notes (`public_note_approvals`), route by route: what each answers, who
+//! it refuses, and what it stores, pinned to what Node's `packages/Common/Server` does.
 
 mod ai_attachments_and_reach;
 mod calls_activity_and_action_items;
@@ -9,6 +8,7 @@ mod drafts_audience_and_active;
 mod public_note_approvals;
 mod who_is_told_and_affected_resources;
 
+use crate::public_note_approvers_pg::approvals_over;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use chrono::{DateTime, TimeZone, Utc};
@@ -30,11 +30,10 @@ use ou_domain_incidents::state::{
     IncidentVideoCallRecord, IncidentsDomainState, IncidentsSharedParts, IncidentsStore,
     MonitorSummary, NoteKind, NoteRecord, OnCallPolicyRecord, OnCallStore,
     PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
-    PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord,
-    PublicNoteApprovalStatus, PublicNoteApprovalStepRecord, ReferenceTranscriptProvider,
-    RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind, StatusPageSummary,
-    UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher,
-    WhoWasToldEntry, CODE_TASK_NO_LLM_PROVIDER_MESSAGE, NO_LLM_PROVIDER_MESSAGE,
+    ReferenceTranscriptProvider, RootCauseSuggestionStatus, StateDefinition,
+    StateTimelineRecordKind, StatusPageSummary, UnconfiguredAiDraftProvider,
+    UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher, WhoWasToldEntry,
+    CODE_TASK_NO_LLM_PROVIDER_MESSAGE, NO_LLM_PROVIDER_MESSAGE,
 };
 use ou_domain_incidents::who_is_told::for_model::describe_for_model;
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
@@ -320,43 +319,6 @@ fn action_item(id: &str, incident_id: &str, title: &str) -> PostmortemActionItem
     }
 }
 
-/// A project's approval steps for one kind of public note, approval switched on:
-/// `(order, name, approver users, approver teams)` each.
-fn approval_steps(steps: &[(u32, &str, &[&str], &[&str])]) -> PublicNoteApprovalPolicy {
-    PublicNoteApprovalPolicy {
-        project_id: PROJ.to_string(),
-        is_enabled: true,
-        steps: steps
-            .iter()
-            .map(|(order, name, users, teams)| PublicNoteApprovalPolicyStep {
-                id: None,
-                order: *order,
-                name: (*name).to_string(),
-                approver_user_ids: users.iter().map(ToString::to_string).collect(),
-                approver_team_ids: teams.iter().map(ToString::to_string).collect(),
-            })
-            .collect(),
-    }
-}
-
-/// A note's approval request, waiting for the step at `current_step_order`.
-fn waiting_request(
-    note_id: &str,
-    kind: NoteKind,
-    current_step_order: u32,
-) -> PublicNoteApprovalRequestRecord {
-    PublicNoteApprovalRequestRecord {
-        id: format!("request-{note_id}"),
-        project_id: PROJ.to_string(),
-        note_kind: kind,
-        note_id: note_id.to_string(),
-        status: PublicNoteApprovalStatus::PendingApproval,
-        current_step_order,
-        step_records: Vec::new(),
-        submitted_by_user_id: None,
-    }
-}
-
 /// A project's incident states, in order: Created (1), Acknowledged (2), Resolved (3) and
 /// Postmortem (4, after resolved). Answers the Created state's ID.
 async fn incident_states(w: &World, project_id: &str) -> Result<String, Box<dyn Error>> {
@@ -464,6 +426,18 @@ impl World {
             transcripts,
             auth,
         })
+    }
+
+    /// [`World::new`] over Node's tables, with what takes the approval of public notes, which
+    /// `PROJ` asks for. Approval has no stores in memory.
+    async fn approving() -> Result<Self, Box<dyn Error>> {
+        let w = Self::new().await?;
+        let pool = ou_domain_incidents::testing::pool().ok_or("no database")?;
+        let (service, teller) = approvals_over(&pool).map_err(|error| error.to_string())?;
+        w.state.set_record_service(service);
+        w.state.set_schedule_change_teller(teller);
+        public_note_approvals::ask_for_approval(true).await?;
+        Ok(w)
     }
 
     /// [`World::new`] on a server with no LLM provider, no meeting provider to ask and no

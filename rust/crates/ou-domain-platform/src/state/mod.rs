@@ -638,6 +638,10 @@ pub struct PlatformDomainState {
     /// Where a decided playbook step's approval messages are drawn again, in Slack and Microsoft
     /// Teams; `None` where no server composed it, whose copies then stay as they were.
     pub workspace_messaging: Option<Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>>,
+    /// What decides a press of a public note's Approve or Reject in Mattermost: what its page
+    /// decides with. `None` where no server composed it, which answers to try again.
+    pub public_note_approvals:
+        Option<Arc<dyn ou_notifications::public_note_approval::PublicNoteApprovalPresses>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -797,6 +801,7 @@ impl PlatformDomainState {
             one_step_block_run_starter: None,
             bi_transport: None,
             workspace_messaging: None,
+            public_note_approvals: None,
             receiving_coverage,
             import_query_converter: None,
             form_automations: Default::default(),
@@ -1057,6 +1062,16 @@ impl PlatformDomainState {
         transport: Arc<dyn ou_security_connectors::ConnectorTransport>,
     ) -> Self {
         self.bi_transport = Some(transport);
+        self
+    }
+
+    /// Sets what decides public notes for whoever presses Approve or Reject in Mattermost.
+    #[must_use]
+    pub fn with_public_note_approvals(
+        mut self,
+        presses: Arc<dyn ou_notifications::public_note_approval::PublicNoteApprovalPresses>,
+    ) -> Self {
+        self.public_note_approvals = Some(presses);
         self
     }
 

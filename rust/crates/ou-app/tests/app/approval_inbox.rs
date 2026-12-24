@@ -1,7 +1,8 @@
-//! The approval inbox's runbook steps and workflow approvals (#14411), decided through their
-//! own engines: a runbook step waiting for approval is approved and its run queued to go on,
-//! and a workflow's Request Approval step is approved and its run queued to resume on its
-//! Approved port. Another project's runs are not this project's.
+//! The approval inbox's runbook steps, workflow approvals (#14411) and public notes, decided
+//! through their own engines: a runbook step waiting for approval is approved and its run queued
+//! to go on, a workflow's Request Approval step is approved and its run queued to resume on its
+//! Approved port, and a public note is published by its last approver. Another project's runs
+//! are not this project's.
 
 mod workflow_requests;
 
@@ -24,18 +25,29 @@ use ou_ai::usage::AiUsage;
 use ou_ai::{AiState, LLMProviderConfig, LlmType, PgAiPipelinesStore};
 use ou_app::approval_inbox::{approval_inbox_state, ApprovalInboxParts};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_incidents::hooks::{
+    register_model_hooks as register_incident_hooks, IncidentsHookDeps,
+};
+use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
+use ou_domain_incidents::policy_runs::schedule_roster::{
+    ScheduleChangeTeller, ScheduleChangeTellerRelay,
+};
+use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_runbook::{
     InMemoryRunbookQueue, PgRunbookStore, RunbookExecutionEngine, RunbookExecutionStatus,
     RunbookStepExecutionStatus,
 };
 use ou_testkit::TestPgDatabase;
+use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
+use ou_workers::ExecutorDeps;
 use ou_workflow::{
     ApprovalRecord, ApprovalStatus, ApprovalStore, InMemoryApprovalStorage, InMemoryWorkflowQueue,
     PgWorkflowStore, WorkflowEngine,
@@ -53,14 +65,16 @@ struct Inbox {
     _db: TestPgDatabase,
     pool: PgPool,
     auth: Arc<InMemoryAuthResolver>,
+    service: Arc<PgService>,
     /// The inbox's routes, and the overview of OneUptime AI over the same inbox.
     app: Router,
     project: Uuid,
     owner: Uuid,
     second_owner: Uuid,
-    viewer: Uuid,
+    third_owner: Uuid,
     token: String,
     second_token: String,
+    third_token: String,
     viewer_token: String,
     runbook_store: Arc<PgRunbookStore>,
     runbook_queue: Arc<InMemoryRunbookQueue>,
@@ -240,17 +254,71 @@ fn overview(
     )))
 }
 
+/// The service the Dashboard writes through, over `pool`, and what takes the approval of its
+/// public notes.
+fn service_with_note_approvals(
+    pool: &PgPool,
+) -> Result<(Arc<PgService>, Arc<ScheduleChangeTeller>), Box<dyn std::error::Error + Send + Sync>> {
+    let relay = ScheduleChangeTellerRelay::default();
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    register_incident_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false)
+            .with_postgres(pool.clone())
+            .with_schedule_change_teller(relay.clone()),
+    )?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    let teller = Arc::new(ScheduleChangeTeller::new(
+        pool.clone(),
+        UserNotificationService::new(ChannelDispatcher::from_executor_deps(&deps)),
+        Semaphore::in_process(),
+        PolicyChannels {
+            service: Arc::clone(&service),
+            workspaces: Arc::new(WorkspaceMessagingRelay::new()),
+            dashboard_url: DashboardUrl::new(true, "oneuptime.example"),
+        },
+    ));
+    if !relay.fill(Arc::clone(&teller)) {
+        return Err("the hooks have what tells people already".into());
+    }
+    Ok((service, teller))
+}
+
 async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Sync>> {
+    inbox_with_products("").await
+}
+
+/// The inbox of a server started with `products` as its `SERVER_PRODUCTS`.
+async fn inbox_with_products(
+    products: &str,
+) -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Sync>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
     let project = seed_project(&pool).await?;
     let owner = Uuid::new_v4();
     let second_owner = Uuid::new_v4();
+    let third_owner = Uuid::new_v4();
     let viewer = Uuid::new_v4();
     for (uid, tag) in [
         (owner, "owner"),
         (second_owner, "second-owner"),
+        (third_owner, "third-owner"),
         (viewer, "viewer"),
     ] {
         sqlx::query(
@@ -273,6 +341,7 @@ async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Syn
     for (uid, role) in [
         (owner, "ProjectOwner"),
         (second_owner, "ProjectOwner"),
+        (third_owner, "ProjectOwner"),
         (viewer, "SecurityViewer"),
     ] {
         auth.set_user_global_permissions(
@@ -302,12 +371,10 @@ async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Syn
     };
     let token = sign(owner)?;
     let second_token = sign(second_owner)?;
+    let third_token = sign(third_owner)?;
     let viewer_token = sign(viewer)?;
 
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
+    let (service, note_approvals) = service_with_note_approvals(&pool)?;
     let runbook_store = Arc::new(PgRunbookStore::new(pool.clone()));
     let (engine, runbook_queue) = RunbookExecutionEngine::in_memory();
     let runbook_engine = Arc::new(engine.with_pg_store(Arc::clone(&runbook_store)));
@@ -355,7 +422,8 @@ async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Syn
             runbook_store: Arc::clone(&runbook_store),
             runbook_engine,
             workflow_engine: Arc::clone(&workflow_engine),
-            products: ServerProducts::new(Arc::clone(&service), "", false),
+            public_note_asks: note_approvals.public_note_asks().clone(),
+            products: ServerProducts::new(Arc::clone(&service), products, false),
             workspace_messaging: Arc::new(WorkspaceMessagingRelay::new()),
             dashboard_url: Some("https://oneuptime.example".to_string()),
             product_name: None,
@@ -372,13 +440,15 @@ async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Syn
         _db: db,
         pool,
         auth,
+        service,
         app,
         project,
         owner,
         second_owner,
-        viewer,
+        third_owner,
         token,
         second_token,
+        third_token,
         viewer_token,
         runbook_store,
         runbook_queue,
@@ -815,242 +885,308 @@ async fn full_inbox_reports_zero_degraded_engines_and_decides_security_playbooks
     Ok(())
 }
 
+impl Inbox {
+    /// The project asks for its public notes to be approved: an incident's by the second owner
+    /// and then the third, a maintenance event's by the second. It has one of each record, and
+    /// both have the ID this answers.
+    async fn ask_for_note_approvals(
+        &self,
+    ) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
+        let [state, record, team] = [(); 3].map(|()| Uuid::new_v4());
+        let project = self.project;
+        let sql = format!(
+            r##"UPDATE "Project" SET "requireApprovalForIncidentPublicNotes" = TRUE,
+                    "requireApprovalForScheduledMaintenancePublicNotes" = TRUE;
+                INSERT INTO "Team" ("_id", version, "projectId", name, slug)
+                VALUES ('{team}', 1, '{project}', 'Owners', 'owners');
+                INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+                SELECT 1, '{project}', '{team}', "_id", TRUE FROM "User";
+                INSERT INTO "IncidentState" ("_id", version, "projectId", name, slug, color, "order", "isCreatedState")
+                VALUES ('{state}', 1, '{project}', 'Investigating', 'investigating', '#dc2626', 1, TRUE);
+                INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, color, "order")
+                VALUES ('{state}', 1, '{project}', 'SEV1', 'sev1', '#dc2626', 1);
+                INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId",
+                    "incidentSeverityId", "declaredAt")
+                VALUES ('{record}', 1, '{project}', 'API Latency', 'api-latency', '{state}', '{state}', NOW());
+                INSERT INTO "ScheduledMaintenanceState" ("_id", version, "projectId", name, slug, color, "order",
+                    "isScheduledState")
+                VALUES ('{state}', 1, '{project}', 'Scheduled', 'scheduled', '#3b82f6', 1, TRUE);
+                INSERT INTO "ScheduledMaintenance" ("_id", version, "projectId", title, slug,
+                    "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+                VALUES ('{record}', 1, '{project}', 'DB Upgrade', 'db-upgrade', '{state}',
+                    NOW() + INTERVAL '1 hour', NOW() + INTERVAL '2 hours');"##
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&self.pool)
+            .await?;
+        for (event_type, name, order, approver) in [
+            ("Incident", "Comms Review", 1, self.second_owner),
+            ("Incident", "Legal", 2, self.third_owner),
+            ("ScheduledMaintenance", "Ops Review", 1, self.second_owner),
+        ] {
+            let step = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "PublicNoteApprovalStep" ("_id", version, "projectId", "eventType", name, "order")
+                   VALUES ($1, 1, $2, $3, $4, $5)"#,
+            )
+            .bind(step)
+            .bind(project)
+            .bind(event_type)
+            .bind(name)
+            .bind(order)
+            .execute(&self.pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "PublicNoteApprovalStepUser" ("publicNoteApprovalStepId", "userId")
+                   VALUES ($1, $2)"#,
+            )
+            .bind(step)
+            .bind(approver)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(record)
+    }
+
+    /// Adds a public note as the first owner does on its record's page.
+    async fn write_note(
+        &self,
+        table: &str,
+        note: Value,
+    ) -> Result<Uuid, Box<dyn std::error::Error + Send + Sync>> {
+        let created = self
+            .service
+            .create(
+                find_table(table).ok_or("no such table")?,
+                note.as_object().cloned().ok_or("not a row")?,
+                &self.as_owner(),
+                Vec::new(),
+            )
+            .await?;
+        let id = created.record.get("_id").and_then(Value::as_str);
+        Ok(id.ok_or("no id")?.parse()?)
+    }
+
+    fn as_owner(&self) -> InteractionProps {
+        let project = self.project.to_string();
+        let mut props = InteractionProps::for_user(self.owner.to_string(), Some(&project));
+        props.user_tenant_access_permission.insert(
+            project,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    }
+
+    /// The note `source` as `token` finds it in the inbox, with every engine answering.
+    async fn listed_note(
+        &self,
+        token: &str,
+        source: &str,
+    ) -> Result<Option<Value>, Box<dyn std::error::Error + Send + Sync>> {
+        let path = "/api/unified-approval/list";
+        let (status, listed) = self.post_as(token, path, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        assert_eq!(listed["degradedEngines"], json!([]));
+        Ok(item(&listed, source).cloned())
+    }
+
+    async fn decide_note(
+        &self,
+        token: &str,
+        source: &str,
+        action: &str,
+        reason: Option<&str>,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error + Send + Sync>> {
+        let decision = json!({
+            "engine": "PublicNote", "sourceRecordId": source, "action": action, "reason": reason,
+        });
+        self.post_as(token, "/api/unified-approval/decide", decision)
+            .await
+    }
+
+    /// The note's text, its edit that waits, whether it is published, and its status.
+    async fn kept_note(
+        &self,
+        table: &str,
+        note: Uuid,
+    ) -> Result<(String, Option<String>, bool, String), sqlx::Error> {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "note", "pendingNote", "isPublished", "approvalStatus" FROM "{table}" WHERE "_id" = $1"#
+        )))
+        .bind(note)
+        .fetch_one(&self.pool)
+        .await
+    }
+}
+
 #[tokio::test]
 async fn public_note_approvals_list_progress_publish_and_reject_through_inbox() -> TestResult {
     let inbox = ou_testkit::or_skip!(inbox().await?);
+    let record = inbox.ask_for_note_approvals().await?;
 
-    // Seed a third owner so a 2-step public note approval has 2 distinct approvers + 1 author!
-    let third_owner = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1, 1, $2, $2)"#)
-        .bind(third_owner)
-        .bind(format!("third-owner-{third_owner}@example.test"))
-        .execute(&inbox.pool)
-        .await?;
-
-    // Seed 2 PublicNoteApprovalSteps for Incident:
-    // Step 1: second_owner, Step 2: viewer (Wait - let's use a step team or third_owner? No, we need
-    // JWT for the step 2 approver; let's test 1-step Incident approval with second_owner +
-    // ScheduledMaintenance rejection with second_owner, AND verify RBAC/separation-of-duties/reason!)
-    let step_inc = Uuid::new_v4();
-    let step_sm = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "PublicNoteApprovalStep" ("_id", version, "projectId", "eventType", name, "order")
-           VALUES ($1, 1, $2, 'Incident', 'Comms Review', 1),
-                  ($3, 1, $2, 'ScheduledMaintenance', 'Ops Review', 1)"#,
-    )
-    .bind(step_inc)
-    .bind(inbox.project)
-    .bind(step_sm)
-    .execute(&inbox.pool)
-    .await?;
-    for step_id in [step_inc, step_sm] {
-        sqlx::query(
-            r#"INSERT INTO "PublicNoteApprovalStepUser" ("publicNoteApprovalStepId", "userId")
-               VALUES ($1, $2)"#,
+    // Two people approve an incident's note, in turn. It is held until the second one did.
+    let table = "IncidentPublicNote";
+    let text = "We are investigating elevated API latency.";
+    let note = inbox
+        .write_note(
+            table,
+            json!({ "projectId": inbox.project, "incidentId": record, "note": text }),
         )
-        .bind(step_id)
-        .bind(inbox.second_owner)
-        .execute(&inbox.pool)
         .await?;
+    let source = format!("Incident:{note}");
+    let waiting = |text: &str, pending: Option<&str>, is_published: bool| {
+        let pending = pending.map(String::from);
+        let status = "WaitingForApproval".to_string();
+        (text.to_string(), pending, is_published, status)
+    };
+    assert_eq!(
+        inbox.kept_note(table, note).await?,
+        waiting(text, None, false)
+    );
+    let listed = inbox.listed_note(&inbox.second_token, &source).await?;
+    let listed = listed.ok_or("the note is not in the inbox")?;
+    assert_eq!(
+        listed["title"],
+        "Incident public note (Step 1 of 2: Comms Review)"
+    );
+    assert_eq!(listed["riskLevel"], "Medium");
+    assert_eq!(listed["canCurrentUserApprove"], true);
+    let page = format!(
+        "/dashboard/{}/incidents/{record}/public-notes",
+        inbox.project
+    );
+    assert_eq!(listed["deepLinkPath"], page);
+    // Its writer approves no note of their own, nor whoever is asked after somebody else.
+    for token in [&inbox.token, &inbox.third_token] {
+        let listed = inbox.listed_note(token, &source).await?;
+        let listed = listed.ok_or("the note is not in the inbox")?;
+        assert_eq!(listed["canCurrentUserApprove"], false, "{listed}");
+        let (status, refused) = inbox.decide_note(token, &source, "Approve", None).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     }
 
-    // Seed Incident + waiting IncidentPublicNote authored by `owner`.
-    let state_id = Uuid::new_v4();
-    let sev_id = Uuid::new_v4();
-    let incident_id = Uuid::new_v4();
-    let inc_note_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncidentState" ("_id", version, "projectId", name, slug, color, "order", "isCreatedState", "isArchived")
-           VALUES ($1, 1, $2, 'Investigating', $3, '#dc2626', 1, TRUE, FALSE)"#,
-    )
-    .bind(state_id)
-    .bind(inbox.project)
-    .bind(format!("open-{state_id}"))
-    .execute(&inbox.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, color, "order", "isArchived")
-           VALUES ($1, 1, $2, 'SEV1', $3, '#dc2626', 1, FALSE)"#,
-    )
-    .bind(sev_id)
-    .bind(inbox.project)
-    .bind(format!("sev1-{sev_id}"))
-    .execute(&inbox.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "declaredAt")
-           VALUES ($1, 1, $2, 'API Latency', $3, $4, $5, NOW())"#,
-    )
-    .bind(incident_id)
-    .bind(inbox.project)
-    .bind(format!("inc-{incident_id}"))
-    .bind(state_id)
-    .bind(sev_id)
-    .execute(&inbox.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentPublicNote"
-           ("_id", version, "projectId", "incidentId", note, "isPublished",
-            "approvalStatus", approval, "createdByUserId", "postedAt")
-           VALUES ($1, 1, $2, $3, 'We are investigating elevated API latency.', FALSE,
-                   'WaitingForApproval', $4, $5, NOW())"#,
-    )
-    .bind(inc_note_id)
-    .bind(inbox.project)
-    .bind(incident_id)
-    .bind(json!({ "submittedByUserId": inbox.owner.to_string(), "isEdit": false, "approvals": [] }))
-    .bind(inbox.owner)
-    .execute(&inbox.pool)
-    .await?;
+    // Somebody who may not read incidents finds no note.
+    let nobody = &inbox.viewer_token;
+    assert_eq!(inbox.listed_note(nobody, &source).await?, None);
+    let (status, refused) = inbox.decide_note(nobody, &source, "Approve", None).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
 
-    // Seed ScheduledMaintenance + waiting ScheduledMaintenancePublicNote authored by `owner`.
-    let sm_state_id = Uuid::new_v4();
-    let sm_id = Uuid::new_v4();
-    let sm_note_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "ScheduledMaintenanceState" ("_id", version, "projectId", name, slug, color, "order", "isScheduledState", "isArchived")
-           VALUES ($1, 1, $2, 'Scheduled', $3, '#3b82f6', 1, TRUE, FALSE)"#,
-    )
-    .bind(sm_state_id)
-    .bind(inbox.project)
-    .bind(format!("sched-{sm_state_id}"))
-    .execute(&inbox.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "ScheduledMaintenance" ("_id", version, "projectId", title, slug, "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
-           VALUES ($1, 1, $2, 'DB Upgrade', $3, $4, NOW() + INTERVAL '1 hour', NOW() + INTERVAL '2 hours')"#,
-    )
-    .bind(sm_id)
-    .bind(inbox.project)
-    .bind(format!("sm-{sm_id}"))
-    .bind(sm_state_id)
-    .execute(&inbox.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "ScheduledMaintenancePublicNote"
-           ("_id", version, "projectId", "scheduledMaintenanceId", note, "isPublished",
-            "approvalStatus", approval, "createdByUserId", "postedAt")
-           VALUES ($1, 1, $2, $3, 'Maintenance will begin shortly.', FALSE,
-                   'WaitingForApproval', $4, $5, NOW())"#,
-    )
-    .bind(sm_note_id)
-    .bind(inbox.project)
-    .bind(sm_id)
-    .bind(json!({ "submittedByUserId": inbox.owner.to_string(), "isEdit": false, "approvals": [] }))
-    .bind(inbox.owner)
-    .execute(&inbox.pool)
-    .await?;
-
-    let inc_source = format!("Incident:{inc_note_id}");
-    let sm_source = format!("ScheduledMaintenance:{sm_note_id}");
-
-    // List pending as second_owner -> both public notes appear with zero degradedEngines!
-    let (status, listed) = inbox
-        .post_as(&inbox.second_token, "/api/unified-approval/list", json!({}))
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed["degradedEngines"], json!([]));
-    let inc_item = item(&listed, &inc_source).ok_or("Incident public note must be listed")?;
-    assert_eq!(inc_item["engine"], json!("PublicNote"));
-    assert_eq!(inc_item["title"], json!("Incident public note"));
-    assert_eq!(inc_item["riskLevel"], json!("High"));
-    assert_eq!(inc_item["canCurrentUserApprove"], json!(true));
-    let inc_fp = inc_item["planFingerprint"]
-        .as_str()
-        .ok_or("planFingerprint missing")?
-        .to_string();
-
-    let sm_item =
-        item(&listed, &sm_source).ok_or("ScheduledMaintenance public note must be listed")?;
-    assert_eq!(sm_item["title"], json!("Scheduled Maintenance public note"));
-    assert_eq!(sm_item["canCurrentUserApprove"], json!(true));
-
-    // Separation of duties: author (`owner`) cannot approve their own note.
-    let (status, author_err) = inbox
-        .post_as(
-            &inbox.token,
-            "/api/unified-approval/decide",
-            json!({
-                "engine": "PublicNote",
-                "sourceRecordId": inc_source,
-                "action": "Approve",
-                "planFingerprint": inc_fp,
-            }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{author_err}");
-
-    // Second owner approves Incident public note -> Approved & published in PG!
     let (status, approved) = inbox
-        .post_as(
-            &inbox.second_token,
-            "/api/unified-approval/decide",
-            json!({
-                "engine": "PublicNote",
-                "sourceRecordId": inc_source,
-                "action": "Approve",
-                "planFingerprint": inc_fp,
-                "reason": "LGTM",
-            }),
-        )
+        .decide_note(&inbox.second_token, &source, "Approve", Some("LGTM"))
         .await?;
     assert_eq!(status, StatusCode::OK, "{approved}");
-    assert_eq!(approved["status"], json!("Approved"));
+    assert_eq!(approved["status"], "AwaitingSecondApproval");
     assert_eq!(
         approved["message"],
-        json!("Public note approved and published.")
+        "Public note step approved. Waiting for the next approval step."
     );
-    let (published, approval_status): (bool, String) = sqlx::query_as(
-        r#"SELECT "isPublished", "approvalStatus" FROM "IncidentPublicNote" WHERE "_id" = $1"#,
-    )
-    .bind(inc_note_id)
-    .fetch_one(&inbox.pool)
-    .await?;
-    assert!(published, "approved public note must be published");
-    assert_eq!(approval_status, "Approved");
+    assert_eq!(
+        inbox.kept_note(table, note).await?,
+        waiting(text, None, false)
+    );
+    let listed = inbox.listed_note(&inbox.third_token, &source).await?;
+    let listed = listed.ok_or("the note is not in the inbox")?;
+    assert_eq!(listed["title"], "Incident public note (Step 2 of 2: Legal)");
+    assert_eq!(listed["riskLevel"], "High");
+    assert_eq!(listed["canCurrentUserApprove"], true);
 
-    // Reject without reason is refused (`requiresDismissReason: true`).
-    let (status, no_reason) = inbox
-        .post_as(
-            &inbox.second_token,
-            "/api/unified-approval/decide",
-            json!({
-                "engine": "PublicNote",
-                "sourceRecordId": sm_source,
-                "action": "Dismiss",
-            }),
+    let (status, approved) = inbox
+        .decide_note(&inbox.third_token, &source, "Approve", None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["status"], "Approved");
+    assert_eq!(approved["message"], "Public note approved and published.");
+    let published = (text.to_string(), None, true, "Approved".to_string());
+    assert_eq!(inbox.kept_note(table, note).await?, published);
+    assert_eq!(inbox.listed_note(&inbox.token, &source).await?, None);
+
+    // An edit waits beside the text that is published, which stays when the edit is rejected.
+    let edited = "We are investigating elevated API latency in Europe.";
+    let edit = json!({ "note": edited });
+    inbox
+        .service
+        .update_one_by_id(
+            find_table(table).ok_or("no such table")?,
+            note,
+            edit.as_object().cloned().ok_or("not a row")?,
+            None,
+            &inbox.as_owner(),
         )
         .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{no_reason}");
-
-    // Reject ScheduledMaintenance public note with reason -> Dismissed & Rejected in PG!
+    assert_eq!(
+        inbox.kept_note(table, note).await?,
+        waiting(text, Some(edited), true)
+    );
+    let listed = inbox.listed_note(&inbox.second_token, &source).await?;
+    let listed = listed.ok_or("the edit is not in the inbox")?;
+    assert_eq!(
+        listed["title"],
+        "Edit to Incident public note (Step 1 of 2: Comms Review)"
+    );
+    assert_eq!(listed["actionPreview"], edited);
+    let (status, refused) = inbox
+        .decide_note(&inbox.second_token, &source, "Dismiss", None)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let reason = Some("Name no region");
     let (status, rejected) = inbox
-        .post_as(
-            &inbox.second_token,
-            "/api/unified-approval/decide",
-            json!({
-                "engine": "PublicNote",
-                "sourceRecordId": sm_source,
-                "action": "Dismiss",
-                "reason": "Needs exact maintenance window timestamp",
-            }),
-        )
+        .decide_note(&inbox.second_token, &source, "Dismiss", reason)
         .await?;
     assert_eq!(status, StatusCode::OK, "{rejected}");
-    assert_eq!(rejected["status"], json!("Dismissed"));
-    assert_eq!(rejected["message"], json!("Public note rejected."));
-    let (sm_published, sm_status): (bool, String) = sqlx::query_as(
-        r#"SELECT "isPublished", "approvalStatus" FROM "ScheduledMaintenancePublicNote" WHERE "_id" = $1"#,
-    )
-    .bind(sm_note_id)
-    .fetch_one(&inbox.pool)
-    .await?;
-    assert!(
-        !sm_published,
-        "rejected public note must remain unpublished"
+    assert_eq!(rejected["status"], "Dismissed");
+    assert_eq!(rejected["message"], "Public note rejected.");
+    let (kept_text, _, is_published, kept_status) = inbox.kept_note(table, note).await?;
+    assert_eq!(
+        (kept_text.as_str(), is_published, kept_status.as_str()),
+        (text, true, "Rejected")
     );
-    assert_eq!(sm_status, "Rejected");
 
-    let _ = inbox.viewer;
+    // One person approves the notes of a maintenance event.
+    let table = "ScheduledMaintenancePublicNote";
+    let note = json!({
+        "projectId": inbox.project, "scheduledMaintenanceId": record,
+        "note": "Maintenance will begin shortly.",
+    });
+    let note = inbox.write_note(table, note).await?;
+    let source = format!("ScheduledMaintenance:{note}");
+    let listed = inbox.listed_note(&inbox.second_token, &source).await?;
+    let listed = listed.ok_or("the note is not in the inbox")?;
+    assert_eq!(listed["title"], "Scheduled Maintenance public note");
+    assert_eq!(listed["riskLevel"], "High");
+    let reason = Some("Needs exact maintenance window timestamp");
+    let (status, rejected) = inbox
+        .decide_note(&inbox.second_token, &source, "Dismiss", reason)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    let (_, _, is_published, kept_status) = inbox.kept_note(table, note).await?;
+    assert_eq!((is_published, kept_status.as_str()), (false, "Rejected"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_public_note_is_not_decided_on_while_its_product_is_off() -> TestResult {
+    let inbox = ou_testkit::or_skip!(inbox_with_products("monitors").await?);
+    let record = inbox.ask_for_note_approvals().await?;
+    let table = "IncidentPublicNote";
+    let text = "We are investigating elevated API latency.";
+    let note = json!({ "projectId": inbox.project, "incidentId": record, "note": text });
+    let note = inbox.write_note(table, note).await?;
+    let (status, refused) = inbox
+        .decide_note(
+            &inbox.second_token,
+            &format!("Incident:{note}"),
+            "Approve",
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let (_, _, is_published, kept_status) = inbox.kept_note(table, note).await?;
+    assert_eq!(
+        (is_published, kept_status.as_str()),
+        (false, "WaitingForApproval")
+    );
     Ok(())
 }
