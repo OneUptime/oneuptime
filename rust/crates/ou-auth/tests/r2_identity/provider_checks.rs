@@ -1,7 +1,8 @@
 //! What a provider must be before anybody is sent to it or let in by it, and what its visitors
 //! read when it is not.
 
-use crate::common::{App, Idp, Logs, TestResult, HOST, PROJECT, SECRET, TEAM};
+use crate::common::{query_value, App, Idp, Logs, TestResult, HOST, PROJECT, SECRET, TEAM};
+use crate::first_sign_ins::oidc_sign_in;
 use crate::oidc_checks::{
     finish_on_page, project_provider, start, Es256, Fallible, Provider, DISCOVERY, TOKEN,
 };
@@ -129,6 +130,32 @@ async fn nobody_is_sent_to_a_provider_whose_tokens_could_not_be_checked() -> Tes
                 assert_eq!(answer, "OIDC provider does not advertise any supported asymmetric ID token signing algorithm.");
             }
         }
+    }
+    Ok(())
+}
+
+/// The form of a provider shows the usual scopes and the usual claim in place of ones left empty:
+/// its sign-ins ask for those scopes, and find the address in that claim.
+async fn a_provider_without_scopes_or_a_claim_signs_people_in_with_the_usual_ones() -> TestResult {
+    let idp = Arc::new(Provider::default());
+    let es256 = Es256::new(&idp)?;
+    let app = app_with(idp.clone())?;
+    for (empty, person) in [
+        ("", ("ada@example.com", "Ada")),
+        ("  ", ("bo@example.com", "Bo")),
+    ] {
+        let starts = seed_oidc_of_every_kind(&app, |provider| provider.scopes = empty.to_string());
+        for uri in starts {
+            let (status, location) = get(&app, &uri).await?;
+            assert_eq!(status, StatusCode::FOUND, "{uri}: {location}");
+            let asked = query_value(&location, "scope")?;
+            assert_eq!(asked, "openid email profile", "{uri}");
+        }
+        let mut provider = project_provider("https://idp.example.com");
+        provider.email_claim = empty.to_string();
+        app.store.seed_oidc_provider(provider.clone());
+        let (status, page) = oidc_sign_in(&app, &idp, &es256, &provider, person).await?;
+        assert_eq!(status, StatusCode::FOUND, "{page}");
     }
     Ok(())
 }
@@ -426,7 +453,7 @@ async fn a_provider_without_teams_is_named_by_its_kind() -> TestResult {
     provider.default_team_ids.clear();
     app.store.seed_oidc_provider(provider.clone());
     let person = ("ada@example.com", "Ada");
-    let answer = crate::first_sign_ins::oidc_sign_in(&app, &idp, &es256, &provider, person).await?;
+    let answer = oidc_sign_in(&app, &idp, &es256, &provider, person).await?;
     let page = message_page::render(
         "No teams added.",
         "No teams have been added to this OIDC config. Please contact your admin and have default teams added.",
@@ -516,6 +543,7 @@ async fn a_used_sign_in_code_is_refused_in_the_words_of_its_page() -> TestResult
 ou_auth::twin_tests!(
     a_used_sign_in_code_is_refused_in_the_words_of_its_page,
     nobody_is_sent_to_a_provider_whose_tokens_could_not_be_checked,
+    a_provider_without_scopes_or_a_claim_signs_people_in_with_the_usual_ones,
     a_provider_that_cannot_be_reached_is_told_without_its_address,
     a_token_is_taken_as_its_header_and_its_key_say,
     an_id_in_capital_letters_names_the_same_provider,

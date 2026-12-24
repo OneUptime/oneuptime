@@ -206,6 +206,15 @@ impl World {
     /// What a new `record` with `more` is answered. It has every field a create must give, and
     /// other names than the stored one.
     async fn create(&self, record: &str, more: PgRow) -> TestResult<String> {
+        self.create_as(&self.owner(), record, more).await
+    }
+
+    async fn create_as(
+        &self,
+        by: &InteractionProps,
+        record: &str,
+        more: PgRow,
+    ) -> TestResult<String> {
         let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
         let mut data = PgRow::new();
         for column in table.columns() {
@@ -227,10 +236,7 @@ impl World {
             data.insert(column, value);
         }
         data.retain(|_, value| value != &json!({ "leave": "out" }));
-        let created = self
-            .svc
-            .create(table, data, &self.owner(), Vec::new())
-            .await;
+        let created = self.svc.create(table, data, by, Vec::new()).await;
         Ok(answer(created))
     }
 
@@ -239,19 +245,34 @@ impl World {
         if !has.is_empty() {
             self.give(record, has.clone()).await?;
         }
+        self.update_as(self.owner(), record, written).await
+    }
+
+    async fn update_as(
+        &self,
+        by: InteractionProps,
+        record: &str,
+        written: PgRow,
+    ) -> TestResult<String> {
         let query = json!({ "_id": self.id(record) });
-        self.update_of(record, query, written).await
+        self.update_of(by, record, query, written).await
     }
 
     /// What an update of the `record` called `name` is answered.
     async fn update_called(&self, record: &str, name: &str, written: PgRow) -> TestResult<String> {
         let query = json!({ "projectId": self.id("Project"), "name": name });
-        self.update_of(record, query, written).await
+        self.update_of(self.owner(), record, query, written).await
     }
 
-    async fn update_of(&self, record: &str, query: Value, written: PgRow) -> TestResult<String> {
+    async fn update_of(
+        &self,
+        by: InteractionProps,
+        record: &str,
+        query: Value,
+        written: PgRow,
+    ) -> TestResult<String> {
         let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
-        let update = UpdateBy::new(object(query), written, self.owner());
+        let update = UpdateBy::new(object(query), written, by);
         Ok(match self.svc.update_by(table, update).await {
             Ok(0) => "no such record".to_string(),
             updated => answer(updated),
@@ -300,6 +321,8 @@ fn a_value(table: &str, column: &str, sql_type: &str, age: &str) -> Value {
         ) => json!(1),
         (_, "timestamptz" | "timestamp" | "date") => json!("2026-03-01T10:00:00.000Z"),
         (_, "jsonb" | "json") => json!({}),
+        // An OpenID Connect provider's: refused without that word.
+        _ if column == "scopes" => json!("openid email"),
         _ => json!(format!("{age} {column}")),
     }
 }
@@ -737,5 +760,82 @@ async fn a_list_keeps_one_entry_of_each_built_in_kind() -> TestResult {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert_eq!(kinds, 24);
+    Ok(())
+}
+
+/// Every kind of OpenID Connect provider is saved only with scopes that name `openid`, without
+/// which it signs nobody in (#20585). Scopes left out are the usual ones, and a provider that has
+/// others from before can still be changed.
+#[tokio::test]
+async fn no_openid_connect_provider_is_saved_without_openid() -> TestResult {
+    const REFUSED: &str = "The scopes must include openid: without it, an OpenID Connect provider signs nobody in. Separate them with spaces, for example \"openid email profile\".";
+    const SAVED: &str = "saved";
+    const LEFT_OUT: &str = "Scopes left out";
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let root = InteractionProps::root();
+    let mut kinds = Vec::new();
+    let mut wrong = Vec::new();
+    for kind in world.ids.keys() {
+        let table = find_table(kind).ok_or_else(|| format!("no table {kind}"))?;
+        if find_column(table, "emailClaimName").is_none() {
+            continue;
+        }
+        kinds.push(kind.as_str());
+        // The server's own are no project's to save.
+        let by = match find_column(table, "projectId") {
+            Some(_) => world.owner(),
+            None => root.clone(),
+        };
+        let provider = |name: &str, scopes: Value| {
+            object(json!({
+                "name": name,
+                "issuerURL": "https://idp.example.com",
+                "clientId": "client",
+                "clientSecret": "secret",
+                "scopes": scopes,
+            }))
+        };
+
+        let mut answers = Vec::new();
+        for (scopes, expected) in [
+            ("email profile", REFUSED),
+            ("OpenID email", REFUSED),
+            ("email openid", SAVED),
+            ("", SAVED),
+        ] {
+            let new = provider(&format!("Asks for {scopes}"), json!(scopes));
+            answers.push((world.create_as(&by, kind, new).await?, expected));
+            let written = object(json!({ "scopes": scopes }));
+            let updated = world.update_as(by.clone(), kind, written).await?;
+            answers.push((updated, expected));
+        }
+        let new = provider(LEFT_OUT, json!({ "leave": "out" }));
+        answers.push((world.create_as(&by, kind, new).await?, SAVED));
+        let from_before = object(json!({ "scopes": "email profile" }));
+        world.give(kind, from_before).await?;
+        let renamed = object(json!({ "name": "Renamed" }));
+        answers.push((world.update_as(by, kind, renamed).await?, SAVED));
+        for (at, (answer, expected)) in (1..).zip(answers) {
+            if answer != expected {
+                wrong.push(format!("{kind}, write {at}: {answer}"));
+            }
+        }
+        let usual = object(json!({ "name": LEFT_OUT, "scopes": "openid email profile" }));
+        let kept = world.svc.count_by(table, usual, None, &root, true).await?;
+        if kept.count != 1 {
+            wrong.push(format!("{kind}: {} have the usual scopes", kept.count));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(
+        kinds,
+        [
+            "DashboardOIDC",
+            "FormOIDC",
+            "GlobalOIDC",
+            "ProjectOIDC",
+            "StatusPageOIDC"
+        ]
+    );
     Ok(())
 }
