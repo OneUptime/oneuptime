@@ -85,9 +85,11 @@ pub(super) async fn reason_to_skip(
                 "Notifications skipped as scheduled maintenance is not published on status pages yet.",
             )
         }
-        Kind::AnnouncementCreated | Kind::AnnouncementUpdated => {
-            return about_announcement(pool, id, now).await;
-        }
+        Kind::AnnouncementCreated => return about_announcement(pool, id, now).await,
+        // Its subscribers read of it as it is then, once it is shown.
+        Kind::AnnouncementUpdated => about_announcement(pool, id, now).await?.unwrap_or(
+            "This announcement is not shown on status pages yet, so subscribers were not notified about this update.",
+        ),
     };
     Ok(Some(reason))
 }

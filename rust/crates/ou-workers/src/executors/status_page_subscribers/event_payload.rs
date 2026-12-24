@@ -12,15 +12,18 @@ use crate::executors::incident_custom_fields::IncidentCustomFields;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::ChannelDispatcher;
 use chrono::{DateTime, Utc};
-use futures::stream::{self, StreamExt};
+use futures::stream::{self, Stream, StreamExt, TryStreamExt};
 use ou_cache::redis_semaphore::Semaphore;
+use ou_db_pg::heap_future::boxed;
 use ou_markdown::remove_openstack_reach_from_description;
+use parking_lot::Mutex;
 use serde_json::Value;
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::Mutex as TokioMutex;
+use tokio::sync::{Mutex as TokioMutex, Semaphore as Places};
 use uuid::Uuid;
 
 /// Runs one of the 15 event/update/note/timeline/postmortem/announcement/maintenance
@@ -38,11 +41,8 @@ pub async fn run_subscriber_notification_job(
     let meta = kind.meta();
     let now = Utc::now();
 
-    // 1. Mark rows with shouldNotify = FALSE directly as Skipped (unless explicit update job).
-    skip_disabled_pending_rows(&deps.pool, kind, meta, now).await;
-
-    // 2. Select pending rows to process.
-    let pending_rows = select_pending_subscriber_event_rows(&deps.pool, meta).await?;
+    // Rows with shouldNotify = FALSE are skipped directly.
+    skip_disabled_pending_rows(&deps.pool, kind, now).await;
 
     let processed = Arc::new(AtomicU64::new(0));
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
@@ -65,15 +65,19 @@ pub async fn run_subscriber_notification_job(
         processed: &processed,
     };
 
-    stream::iter(pending_rows)
-        .for_each_concurrent(batch_concurrency, |row| {
-            let run_ctx = &run_ctx;
+    // Every row waits for its turn: so many of one project are sent at once, and so many in all.
+    // One that waits holds up no other project's.
+    let turns = Turns {
+        of_projects: Mutex::default(),
+        of_one_project: max_per_project,
+        of_all: Places::new(batch_concurrency),
+    };
+    pending_rows(&run_ctx)
+        .for_each_concurrent(None, |row| {
+            let (run_ctx, turns) = (&run_ctx, &turns);
             let first_error = Arc::clone(&first_error);
             async move {
-                if run_ctx.deadline.has_passed() {
-                    return;
-                }
-                if let Err(err) = process_pending_subscriber_event_row(run_ctx, row).await {
+                if let Err(err) = turns.tell(run_ctx, row).await {
                     let mut slot = first_error.lock().await;
                     if slot.is_none() {
                         *slot = Some(err);
@@ -90,12 +94,26 @@ pub async fn run_subscriber_notification_job(
     Ok(processed.load(Ordering::Relaxed))
 }
 
+/// The condition that the time of a row of `kind` has come, which the parameter `now` gives: an
+/// announcement waits until it is shown, a maintenance event until its status pages show it. No
+/// other row waits for a time.
+fn is_due(kind: SubscriberNotificationJobKind, now: &str) -> Option<String> {
+    let column = match kind {
+        SubscriberNotificationJobKind::AnnouncementCreated => "showAnnouncementAt",
+        SubscriberNotificationJobKind::ScheduledMaintenanceCreated => "publishOnStatusPageAt",
+        _ => return None,
+    };
+    Some(format!(
+        r#"AND ("{column}" IS NULL OR "{column}" <= {now})"#
+    ))
+}
+
 async fn skip_disabled_pending_rows(
     pool: &PgPool,
     kind: SubscriberNotificationJobKind,
-    meta: JobMetadata,
     now: DateTime<Utc>,
 ) {
+    let meta = kind.meta();
     let Some(should_col) = meta.should_notify_col else {
         return;
     };
@@ -104,70 +122,46 @@ async fn skip_disabled_pending_rows(
     } else {
         ""
     };
-    let extra_time_pred = match kind {
-        SubscriberNotificationJobKind::AnnouncementCreated => {
-            r#"AND ("showAnnouncementAt" IS NULL OR "showAnnouncementAt" <= $1)"#
-        }
-        SubscriberNotificationJobKind::ScheduledMaintenanceCreated => {
-            r#"AND ("publishOnStatusPageAt" IS NULL OR "publishOnStatusPageAt" <= $1)"#
-        }
-        _ => "",
-    };
-    if !extra_time_pred.is_empty() {
-        let skip_sql = format!(
-            r#"UPDATE "{table}"
-               SET "{status}" = 'Skipped',
-                   "{msg}" = 'Notifications are disabled for this event.',
-                   "updatedAt" = NOW()
-               WHERE "_id" IN (
-                   SELECT "_id" FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND "{status}" = 'Pending'
-                     AND COALESCE("{should_col}", FALSE) = FALSE
-                     {published_pred}
-                     {extra_time_pred}
-                   ORDER BY "_id" ASC
-                   LIMIT $2
-               )"#,
-            table = meta.table,
-            status = meta.status_col,
-            msg = meta.msg_col,
-        );
-        let _ = sqlx::query(sqlx::AssertSqlSafe(skip_sql.as_str()))
-            .bind(now)
-            .bind(BATCH_LIMIT)
-            .execute(pool)
-            .await;
-    } else {
-        let skip_no_time = format!(
-            r#"UPDATE "{table}"
-               SET "{status}" = 'Skipped',
-                   "{msg}" = 'Notifications are disabled for this event.',
-                   "updatedAt" = NOW()
-               WHERE "_id" IN (
-                   SELECT "_id" FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND "{status}" = 'Pending'
-                     AND COALESCE("{should_col}", FALSE) = FALSE
-                     {published_pred}
-                   ORDER BY "_id" ASC
-                   LIMIT $1
-               )"#,
-            table = meta.table,
-            status = meta.status_col,
-            msg = meta.msg_col,
-        );
-        let _ = sqlx::query(sqlx::AssertSqlSafe(skip_no_time.as_str()))
-            .bind(BATCH_LIMIT)
-            .execute(pool)
-            .await;
+    let is_due = is_due(kind, "$2");
+    let skip_sql = format!(
+        r#"UPDATE "{table}"
+           SET "{status}" = 'Skipped',
+               "{msg}" = 'Notifications are disabled for this event.',
+               "updatedAt" = NOW()
+           WHERE "_id" IN (
+               SELECT "_id" FROM "{table}"
+               WHERE "deletedAt" IS NULL
+                 AND "{status}" = 'Pending'
+                 AND COALESCE("{should_col}", FALSE) = FALSE
+                 {published_pred}
+                 {due_pred}
+               ORDER BY "_id" ASC
+               LIMIT $1
+           )"#,
+        table = meta.table,
+        status = meta.status_col,
+        msg = meta.msg_col,
+        due_pred = is_due.as_deref().unwrap_or_default(),
+    );
+    let mut skip = sqlx::query(sqlx::AssertSqlSafe(skip_sql.as_str())).bind(BATCH_LIMIT);
+    if is_due.is_some() {
+        skip = skip.bind(now);
     }
+    let _ = skip.execute(pool).await;
 }
 
+/// The row a page of rows ended with: when it was made, and its id.
+type LastRead = (DateTime<Utc>, Uuid);
+
+/// The next rows that wait to be told and are due, the oldest first, those after `after`. One
+/// that is due later is not among them, and takes the place of none that is due now.
 async fn select_pending_subscriber_event_rows(
     pool: &PgPool,
-    meta: JobMetadata,
-) -> Result<Vec<sqlx::postgres::PgRow>, HandlerError> {
+    kind: SubscriberNotificationJobKind,
+    now: DateTime<Utc>,
+    after: Option<LastRead>,
+) -> Result<Vec<PgRow>, HandlerError> {
+    let meta = kind.meta();
     let published_pred = if meta.requires_published {
         r#"AND "isPublished" = TRUE"#
     } else {
@@ -181,24 +175,89 @@ async fn select_pending_subscriber_event_rows(
         Some(col) => format!(r#", "{col}" AS "createStatus""#),
         None => r#", NULL::text AS "createStatus""#.to_string(),
     };
+    let is_due = is_due(kind, "$4");
     let select_sql = format!(
-        r#"SELECT "_id", "projectId", "version"{create_col_select}
+        r#"SELECT "_id", "projectId", "version", "createdAt"{create_col_select}
            FROM "{table}"
            WHERE "deletedAt" IS NULL
              AND "{status}" = 'Pending'
              {should_pred}
              {published_pred}
+             {due_pred}
+             AND ($2::timestamptz IS NULL OR ("createdAt", "_id") > ($2, $3))
            ORDER BY "createdAt" ASC, "_id" ASC
            LIMIT $1"#,
         table = meta.table,
         status = meta.status_col,
+        due_pred = is_due.as_deref().unwrap_or_default(),
     );
 
-    sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+    let mut select = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
         .bind(BATCH_LIMIT)
-        .fetch_all(pool)
-        .await
-        .map_err(failed)
+        .bind(after.map(|(created_at, _)| created_at))
+        .bind(after.map(|(_, id)| id));
+    if is_due.is_some() {
+        select = select.bind(now);
+    }
+    select.fetch_all(pool).await.map_err(failed)
+}
+
+/// Everything that waits to be told and is due, the oldest first, read a page at a time.
+fn pending_rows<'a>(
+    ctx: &'a PendingSubscriberEventRunContext<'a>,
+) -> impl Stream<Item = Result<PgRow, HandlerError>> + 'a {
+    // What the next page comes after: nothing for the first one, and none after the last one.
+    let first: Option<Option<LastRead>> = Some(None);
+    stream::try_unfold(first, move |next| async move {
+        let Some(after) = next else {
+            return Ok(None);
+        };
+        let rows =
+            select_pending_subscriber_event_rows(&ctx.deps.pool, ctx.kind, ctx.now, after).await?;
+        let last = match rows.last() {
+            Some(row) => Some((
+                row.try_get("createdAt").map_err(failed)?,
+                row.try_get("_id").map_err(failed)?,
+            )),
+            None => None,
+        };
+        let is_full = i64::try_from(rows.len()).is_ok_and(|rows| rows >= BATCH_LIMIT);
+        let next = is_full.then_some(last);
+        Ok(Some((stream::iter(rows).map(Ok), next)))
+    })
+    .try_flatten()
+}
+
+/// How many rows of a run are sent at once.
+struct Turns {
+    of_projects: Mutex<HashMap<Uuid, Arc<Places>>>,
+    of_one_project: usize,
+    of_all: Places,
+}
+
+impl Turns {
+    /// Tells of `row` when its turn comes, unless the run's time is up by then.
+    async fn tell(
+        &self,
+        ctx: &PendingSubscriberEventRunContext<'_>,
+        row: Result<PgRow, HandlerError>,
+    ) -> Result<(), HandlerError> {
+        let row = row?;
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let of_project = {
+            let mut of_projects = self.of_projects.lock();
+            let places = of_projects
+                .entry(project_id)
+                .or_insert_with(|| Arc::new(Places::new(self.of_one_project)));
+            Arc::clone(places)
+        };
+        let _of_project = of_project.acquire().await.map_err(failed)?;
+        let _of_all = self.of_all.acquire().await.map_err(failed)?;
+        if ctx.deadline.has_passed() {
+            return Ok(());
+        }
+        boxed(|| process_pending_subscriber_event_row(ctx, row)).await
+    }
 }
 
 struct PendingSubscriberEventRunContext<'a> {
@@ -216,7 +275,7 @@ struct PendingSubscriberEventRunContext<'a> {
 
 async fn process_pending_subscriber_event_row(
     ctx: &PendingSubscriberEventRunContext<'_>,
-    row: sqlx::postgres::PgRow,
+    row: PgRow,
 ) -> Result<(), HandlerError> {
     let PendingSubscriberEventRunContext {
         deps,
