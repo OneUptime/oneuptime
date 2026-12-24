@@ -44,8 +44,9 @@ mod direct_page_and_exec_tests;
 mod targets;
 
 pub use direct_page::{
-    DirectPageAbout, DirectPageNotPaged, DirectPageNotPagedReason, DirectPageOutcome,
-    DirectPagePaged, DirectPageRequest, DirectPageRun, DirectPageTargets, DirectPageWorkflow,
+    DirectPageAbout, DirectPageAsk, DirectPageNotPaged, DirectPageNotPagedReason,
+    DirectPageOutcome, DirectPagePaged, DirectPageRequest, DirectPageRun, DirectPageTargets,
+    DirectPageWorkflow,
 };
 
 /// Triggered record kind for an escalation execution run.
@@ -936,4 +937,5 @@ mod level_wait;
 
 use actions::*;
 pub(crate) use level_wait::LevelWait;
+pub(crate) use targets::NOT_A_PROJECT_MEMBER_LINE;
 use targets::{NamedTargets, PagedThrough, SkipReason, SkippedTarget, TargetPerson, TargetStep};
