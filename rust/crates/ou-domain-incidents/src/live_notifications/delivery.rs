@@ -15,10 +15,8 @@ use crate::page_links::{
     acknowledge_page_url, call_gather_input_url, pass_on_page_url, sign_page_link_token,
     PAGE_LINK_TOKEN_EXPIRES_IN_SECONDS,
 };
-use crate::pg::pg_err;
 use crate::policy_runs::in_flight::level_in_flight;
 use crate::policy_runs::user_on_call_pending::atomic_claim_notification_rule;
-use crate::state::DomainError;
 use chrono::{DateTime, Utc};
 use ou_config::escape::escape_html;
 use ou_config::EnvSource;
@@ -49,7 +47,7 @@ use ou_workers::user_notifications::{
     record_timeline_send_result_from, ChannelDispatcher, NotificationAbout,
 };
 use serde_json::{json, Map};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -58,7 +56,7 @@ struct MethodDeliveryContext<'a> {
     page: &'a LoadedPageRow,
     content: &'a PageContent,
     timeline_id_str: String,
-    signing_key: String,
+    signing_key: &'a str,
     base_url: &'a str,
     now: DateTime<Utc>,
     ack_link: String,
@@ -76,6 +74,7 @@ pub(super) struct PageToSend {
     content: PageContent,
     message: String,
     channel_dispatcher: ChannelDispatcher,
+    signing_key: String,
     page_start: Option<PageStartMoment>,
     scheduled_send: Option<ScheduledSendMoment>,
 }
@@ -87,6 +86,16 @@ pub(super) struct NotificationToSend {
     target: DispatchTargetMethod,
     push_level: Option<String>,
     repeat_number: u32,
+}
+
+/// A rule of a person that comes due after their page started.
+pub(crate) struct LaterRule<'a> {
+    /// What the page notes that it ran by.
+    pub(crate) claim: &'a str,
+    pub(crate) rule_id: Uuid,
+    pub(crate) methods: &'a [(DispatchChannel, Uuid)],
+    /// 0 for its first run, 1 for the first repeat.
+    pub(crate) repeat_number: u32,
 }
 
 impl NotificationToSend {
@@ -449,7 +458,7 @@ impl LiveNotificationDispatcher {
         };
         let keypad_token = if !ctx.signing_key.is_empty() {
             sign_on_call_keypad_jwt(
-                &ctx.signing_key,
+                ctx.signing_key,
                 Some(&ctx.timeline_id_str),
                 &answers,
                 Some(&prompt),
@@ -1121,12 +1130,8 @@ impl LiveNotificationDispatcher {
                 None => None,
             };
 
-            let links = page_action_links(
-                &ctx.signing_key,
-                ctx.base_url,
-                &ctx.timeline_id_str,
-                ctx.now,
-            );
+            let links =
+                page_action_links(ctx.signing_key, ctx.base_url, &ctx.timeline_id_str, ctx.now);
             let payload = build_custom_channel_page_payload(&CustomChannelPageInput {
                 event: event.to_string(),
                 notification_id: ctx.timeline_id_str.clone(),
@@ -1212,14 +1217,14 @@ impl LiveNotificationDispatcher {
             content,
             message,
             channel_dispatcher,
+            signing_key,
             ..
         } = of;
         let target = &notification.target;
         let now = Utc::now();
-        let signing_key = self.resolve_signing_key().await;
         let timeline_id_str = notification.id.to_string();
         let page_token = if !signing_key.is_empty() {
-            sign_page_link_token(&signing_key, &timeline_id_str, now)
+            sign_page_link_token(signing_key, &timeline_id_str, now)
         } else {
             None
         };
@@ -1266,7 +1271,7 @@ impl LiveNotificationDispatcher {
             user_on_call_log_timeline_id: Some(notification.id),
             custom_channel: target.custom_channel_identity(),
             page_links: Some(page_action_links(
-                &signing_key,
+                signing_key,
                 base_url,
                 &timeline_id_str,
                 now,
@@ -1322,40 +1327,37 @@ impl LiveNotificationDispatcher {
         page: &LoadedPageRow,
         message: &str,
         is_level_delivery: bool,
-    ) -> PageToSend {
+    ) -> Result<PageToSend, sqlx::Error> {
         let (page_start, scheduled_send) = self
             .resolve_initial_notification_timing(page, is_level_delivery)
             .await;
-        PageToSend {
+        Ok(PageToSend {
             page: page.clone(),
-            content: self.load_page_content(page, message).await,
+            content: self.load_page_content(page, message).await?,
             message: message.to_string(),
-            channel_dispatcher: self.build_channel_dispatcher().await,
+            channel_dispatcher: self.build_channel_dispatcher().await?,
+            signing_key: self.resolve_signing_key().await?,
             page_start,
             scheduled_send,
-        }
+        })
     }
 
-    /// Writes the notifications of one rule as "Sending", all of them or none. With `claim`
-    /// the page notes with them that the rule ran, so no rule runs twice and none is lost by a
-    /// server that stops in between; `false`, and nothing is written, when it ran already.
+    /// Writes the notifications of one rule as "Sending", all of them or none. The page notes
+    /// with them that the rule ran (`claim`), so no rule runs twice and none is lost by a
+    /// failure or a server that stops in between; `false`, and nothing is written, when it ran
+    /// already.
     pub(super) async fn write_notifications(
         &self,
         page: &LoadedPageRow,
-        claim: Option<&str>,
+        claim: &str,
         notifications: &[NotificationToSend],
-    ) -> Result<bool, DomainError> {
-        const CONTEXT: &str = "live_notifications.delivery";
-        let mut tx = self.pool.begin().await.map_err(pg_err(CONTEXT))?;
-        if let Some(claim) = claim {
-            let claimed_at = Utc::now().to_rfc3339();
-            let page_id = page.user_on_call_log_id;
-            if !atomic_claim_notification_rule(&mut *tx, page_id, claim, &claimed_at)
-                .await
-                .map_err(pg_err(CONTEXT))?
-            {
-                return Ok(false);
-            }
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let claimed_at = Utc::now().to_rfc3339();
+        if !atomic_claim_notification_rule(&mut *tx, page.user_on_call_log_id, claim, &claimed_at)
+            .await?
+        {
+            return Ok(false);
         }
         for notification in notifications {
             let target = &notification.target;
@@ -1397,10 +1399,9 @@ impl LiveNotificationDispatcher {
             .bind(target.method_id)
             .bind(page.team_id)
             .execute(&mut *tx)
-            .await
-            .map_err(pg_err(CONTEXT))?;
+            .await?;
         }
-        tx.commit().await.map_err(pg_err(CONTEXT))?;
+        tx.commit().await?;
         Ok(true)
     }
 
@@ -1575,46 +1576,31 @@ impl LiveNotificationDispatcher {
         }
     }
 
-    /// Notes on `page` that what was due of it is on its way, and on the run's line that paged
-    /// the person that their page went out.
-    pub(super) async fn note_page_sent(
+    /// Notes on `page` where it stands once what was due of it is on its way, and on the run's
+    /// line that paged the person that their page went out (`Notification Sent`) - only while
+    /// it still says it is paging them, as `UserOnCallLogService` marks it. Tells the feed of
+    /// the run's pages.
+    pub(super) async fn note_page(
         &self,
         page: &LoadedPageRow,
-        has_rules_left: bool,
-    ) -> Result<(), DomainError> {
-        let (status, message) = if has_rules_left {
-            (
-                UserOnCallPageStatus::Executing,
-                "Immediate notification rules executed; delayed rules pending.",
-            )
-        } else {
-            (
-                UserOnCallPageStatus::Completed,
-                "All notification rules executed.",
-            )
-        };
+        status: UserOnCallPageStatus,
+        message: &str,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             r#"UPDATE "UserOnCallLog"
                SET "status" = $2,
                    "statusMessage" = $3,
                    "updatedAt" = NOW()
                WHERE "_id" = $1
-                 AND "status" IN ('Scheduled', 'Started')
+                 AND "status" IN ('Scheduled', 'Started', 'Executing')
                  AND "deletedAt" IS NULL"#,
         )
         .bind(page.user_on_call_log_id)
         .bind(status.as_str())
         .bind(message)
-        .execute(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications.delivery"))?;
-        self.mark_step_sent(page.execution_log_timeline_id).await
-    }
-
-    /// Marks the run's line that paged the person as sent, once its page went out - only
-    /// while it still says it is paging them (`Executing`), as `UserOnCallLogService` marks it
-    /// - and tells the feed of the run's pages.
-    pub(super) async fn mark_step_sent(&self, step_id: Uuid) -> Result<(), DomainError> {
+        .execute(&mut *tx)
+        .await?;
         let marked: Option<Uuid> = sqlx::query_scalar(
             r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
                SET "status" = 'Notification Sent',
@@ -1626,99 +1612,83 @@ impl LiveNotificationDispatcher {
                  AND "deletedAt" IS NULL
                RETURNING "_id""#,
         )
-        .bind(step_id)
+        .bind(page.execution_log_timeline_id)
         .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications.delivery"))?;
-        if let (Some(feed), Some(step_id)) = (&self.paging_feed, marked) {
-            feed.step_status_written(step_id, Some("Executing")).await;
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if let (Some(feed), Some(line_id)) = (&self.paging_feed, marked) {
+            feed.step_status_written(line_id, Some("Executing")).await;
         }
         Ok(())
     }
 
-    /// Loads eligible methods and delivers a single due rule or fallback execution
-    /// on behalf of `UserOnCallLog:ExecutePendingExecutions` (`#14107`).
-    pub(crate) async fn execute_rule_delivery_for_pending_log(
+    /// Whom the rules of a page may reach (`GlobalConfig`).
+    pub(super) async fn rule_evaluation_policy(
         &self,
-        page: &LoadedPageRow,
-        rule_id: Option<Uuid>,
-        rule_method_ids: &[(DispatchChannel, Uuid)],
-        push_only_repeat: u32,
-        is_fallback: bool,
-        message: &str,
-    ) -> Result<bool, DomainError> {
-        let allow_unverified_admin_phone: bool = sqlx::query_scalar(
+    ) -> Result<UserRuleEvaluationPolicy, sqlx::Error> {
+        let allow_unverified_admin_added_phone = sqlx::query_scalar(
             r#"SELECT COALESCE("allowUnverifiedAdminPhoneNotifications", FALSE)
                FROM "GlobalConfig"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications.delivery"))?
+        .await?
         .unwrap_or(false);
+        Ok(UserRuleEvaluationPolicy {
+            allow_unverified_admin_added_phone,
+        })
+    }
 
-        let eval_policy = UserRuleEvaluationPolicy {
-            allow_unverified_admin_added_phone: allow_unverified_admin_phone,
-        };
+    /// Runs a rule of `page` that came due after the page started, or its next repeat: writes
+    /// that it ran with its notifications, and sends them behind the job. `false` when it ran
+    /// already; after an error it did not run.
+    pub(crate) async fn run_later_rule(
+        &self,
+        page: &LoadedPageRow,
+        rule: &LaterRule<'_>,
+        message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let eval_policy = self.rule_evaluation_policy().await?;
         let available_methods = self
             .load_user_methods(page.project_id, page.user_id, eval_policy)
             .await?;
-
-        let selected: Vec<&DispatchTargetMethod> = if is_fallback {
-            self.select_zero_rule_fallback(
-                page.project_id,
-                page.user_id,
-                &available_methods,
-                eval_policy,
-            )
-            .await?
-        } else {
-            let lookup: HashMap<(DispatchChannel, Uuid), &DispatchTargetMethod> = available_methods
-                .iter()
-                .map(|m| ((m.channel, m.method_id), m))
-                .collect();
-            let mut out = Vec::new();
-            for (ch, mid) in rule_method_ids {
-                if push_only_repeat > 0 && *ch != DispatchChannel::Push {
-                    continue;
-                }
-                if let Some(&target) = lookup.get(&(*ch, *mid)) {
-                    out.push(target);
-                }
-            }
-            out
-        };
-
-        if selected.is_empty() {
-            return Ok(false);
-        }
-
-        let push_level: Option<String> = match rule_id {
-            Some(rule_id) => sqlx::query_scalar::<_, Option<String>>(
-                r#"SELECT "pushNotificationLevel" FROM "UserNotificationRule"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(rule_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(pg_err("live_notifications.delivery"))?
-            .flatten(),
-            None => None,
-        };
-        let notifications: Vec<NotificationToSend> = selected
-            .into_iter()
-            .map(|target| {
-                NotificationToSend::new(rule_id, target, push_level.as_deref(), push_only_repeat)
+        let push_level: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "pushNotificationLevel" FROM "UserNotificationRule"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(rule.rule_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        let notifications: Vec<NotificationToSend> = rule
+            .methods
+            .iter()
+            // Only a push repeats.
+            .filter(|(channel, _)| rule.repeat_number == 0 || *channel == DispatchChannel::Push)
+            .filter_map(|(channel, method_id)| {
+                available_methods
+                    .iter()
+                    .find(|method| method.channel == *channel && method.method_id == *method_id)
+            })
+            .map(|method| {
+                NotificationToSend::new(
+                    Some(rule.rule_id),
+                    method,
+                    push_level.as_deref(),
+                    rule.repeat_number,
+                )
             })
             .collect();
-        let to_send = self.page_to_send(page, message, false).await;
-        self.write_notifications(page, None, &notifications).await?;
+        let to_send = self.page_to_send(page, message, false).await?;
+        if !self
+            .write_notifications(page, rule.claim, &notifications)
+            .await?
+        {
+            return Ok(false);
+        }
         self.send_behind(to_send, notifications).await;
-        // At least one verified/eligible channel was selected and its notification is on its
-        // way; what its transport answers is written to `UserOnCallLogTimeline` / `EmailLog`,
-        // matching Node.
         Ok(true)
     }
 

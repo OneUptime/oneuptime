@@ -237,13 +237,25 @@ pub(crate) enum RecordLifecycleState {
     Open,
 }
 
-/// Reads the current lifecycle state of a record directly from PostgreSQL.
+/// [`record_lifecycle_state`], for whoever answers a request or runs a policy.
 pub(crate) async fn read_record_lifecycle_state(
     pool: &PgPool,
     project_id: Uuid,
     kind: PendingRecordKind,
     record_id: Uuid,
 ) -> Result<RecordLifecycleState, DomainError> {
+    record_lifecycle_state(pool, project_id, kind, record_id)
+        .await
+        .map_err(pg_err("execute_pending_runs"))
+}
+
+/// Reads the current lifecycle state of a record directly from PostgreSQL.
+pub(crate) async fn record_lifecycle_state(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: PendingRecordKind,
+    record_id: Uuid,
+) -> Result<RecordLifecycleState, sqlx::Error> {
     let (record_sql, state_table) = match kind {
         PendingRecordKind::Incident => (
             r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -267,8 +279,7 @@ pub(crate) async fn read_record_lifecycle_state(
         sqlx::query_scalar(sqlx::AssertSqlSafe(record_sql))
             .bind(record_id)
             .fetch_optional(pool)
-            .await
-            .map_err(pg_err("execute_pending_runs"))?;
+            .await?;
 
     let Some(state_id_opt) = current_state_opt else {
         return Ok(RecordLifecycleState::Deleted);
@@ -287,8 +298,7 @@ pub(crate) async fn read_record_lifecycle_state(
     let rows = sqlx::query(sqlx::AssertSqlSafe(state_sql.as_str()))
         .bind(project_id)
         .fetch_all(pool)
-        .await
-        .map_err(pg_err("execute_pending_runs"))?;
+        .await?;
 
     let mut current_order: Option<i32> = None;
     let mut current_is_ack = false;
@@ -297,14 +307,10 @@ pub(crate) async fn read_record_lifecycle_state(
     let mut res_order: Option<i32> = None;
 
     for row in rows {
-        let sid: Uuid = row.try_get("_id").map_err(pg_err("execute_pending_runs"))?;
-        let ord: i32 = row.try_get("ord").map_err(pg_err("execute_pending_runs"))?;
-        let is_ack: bool = row
-            .try_get("is_ack")
-            .map_err(pg_err("execute_pending_runs"))?;
-        let is_res: bool = row
-            .try_get("is_res")
-            .map_err(pg_err("execute_pending_runs"))?;
+        let sid: Uuid = row.try_get("_id")?;
+        let ord: i32 = row.try_get("ord")?;
+        let is_ack: bool = row.try_get("is_ack")?;
+        let is_res: bool = row.try_get("is_res")?;
         if is_ack {
             ack_order = Some(ack_order.map_or(ord, |prev| prev.min(ord)));
         }

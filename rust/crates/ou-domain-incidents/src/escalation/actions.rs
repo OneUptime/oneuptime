@@ -597,7 +597,7 @@ impl EscalationEngine {
                     .upsert_user_on_call_log(ul.clone())
                     .await?;
 
-                let _ = self
+                let started = self
                     .dispatcher
                     .dispatch_page(
                         project_id,
@@ -609,7 +609,10 @@ impl EscalationEngine {
                             ul.record_id
                         ),
                     )
-                    .await?;
+                    .await;
+                if let Err(error) = started {
+                    tracing::error!(user_on_call_log_id = %ul.id, %error, "Could not start a page that takes over from another; it is started again");
+                }
                 promoted.push(ul.id);
             }
         }

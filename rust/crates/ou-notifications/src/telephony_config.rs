@@ -417,8 +417,8 @@ pub(crate) async fn read_server_telephony_config(
     Ok(cfg)
 }
 
-/// Loads [`ServerTelephonyConfig`] from environment first, else `GlobalConfig` via raw `PgPool`
-/// and a caller-provided decryption closure (for `ou-workers` / `ou-domain-incidents`).
+/// [`read_server_telephony_config_with_pool`], with the environment alone when `GlobalConfig`
+/// cannot be read.
 pub async fn load_server_telephony_config_with_pool<F>(
     pool: &PgPool,
     get_env: &(dyn Fn(&str) -> Option<String> + Sync),
@@ -427,9 +427,28 @@ pub async fn load_server_telephony_config_with_pool<F>(
 where
     F: Fn(Option<String>) -> Option<String> + Send + Sync,
 {
+    match read_server_telephony_config_with_pool(pool, get_env, decrypt).await {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            tracing::error!(%error, "Could not read the server's calling and messaging settings; what its environment sets counts alone");
+            load_env_telephony_portion(get_env)
+        }
+    }
+}
+
+/// Reads [`ServerTelephonyConfig`] from environment first, else `GlobalConfig` via raw `PgPool`
+/// and a caller-provided decryption closure (for `ou-workers` / `ou-domain-incidents`).
+pub async fn read_server_telephony_config_with_pool<F>(
+    pool: &PgPool,
+    get_env: &(dyn Fn(&str) -> Option<String> + Sync),
+    decrypt: F,
+) -> Result<ServerTelephonyConfig, sqlx::Error>
+where
+    F: Fn(Option<String>) -> Option<String> + Send + Sync,
+{
     let mut cfg = load_env_telephony_portion(get_env);
 
-    let row = match sqlx::query(
+    let Some(row) = sqlx::query(
         r#"SELECT "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
                   "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioUsedFor",
                   "twilioCallVoice", "callAndSmsProvider", "callAndSmsGatewayUrl",
@@ -444,10 +463,9 @@ where
     )
     .bind(GLOBAL_CONFIG_ID)
     .fetch_optional(pool)
-    .await
-    {
-        Ok(Some(row)) => row,
-        _ => return cfg,
+    .await?
+    else {
+        return Ok(cfg);
     };
 
     let str_col = |col: &str| -> Option<String> {
@@ -521,7 +539,7 @@ where
             .unwrap_or(false),
     };
 
-    cfg
+    Ok(cfg)
 }
 
 fn load_env_telephony_portion(get_env: &dyn Fn(&str) -> Option<String>) -> ServerTelephonyConfig {
