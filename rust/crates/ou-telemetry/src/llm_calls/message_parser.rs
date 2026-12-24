@@ -46,6 +46,8 @@ const REFUSAL_OPENING_LENGTH: usize = 160;
 /// How deep lists, and JSON texts of lists, are looked into for finish reasons. A text in a list
 /// may be such a text again, so JSON's own limit does not end it.
 const MAX_FINISH_REASON_DEPTH: usize = 16;
+/// How many different reasons an answer may have: one for each choice a model was asked for.
+const MAX_FINISH_REASONS: usize = 128;
 
 /// The fields that hold what a message says.
 const CONTENT_FIELDS: [&str; 3] = ["content", "tool_calls", "refusal"];
@@ -450,6 +452,9 @@ fn add_finish_reasons(value: &Value, depth: usize, reasons: &mut Vec<String>) {
         }
     }
     for piece in text.split(',') {
+        if reasons.len() == MAX_FINISH_REASONS {
+            return;
+        }
         let reason = trim(piece).trim_matches('"').to_lowercase();
         if !reason.is_empty() && !reasons.contains(&reason) {
             reasons.push(reason);

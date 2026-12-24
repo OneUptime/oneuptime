@@ -4,6 +4,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 use super::js::{date_from_millis, js_date_parse, js_len, js_lower, js_string_to_number, js_trim};
 use super::json::{js_to_string, stringify, write_string, JsObject, JsValue};
@@ -337,16 +338,16 @@ pub fn get_resource_id_match_key(value: &str) -> String {
 /// `foldResourceIdObservables`: the observables with each Azure resource ID once, by its key.
 pub fn fold_resource_id_observables<S: AsRef<str>>(observables: &[S]) -> Vec<String> {
     let mut kept: Vec<String> = Vec::new();
-    let mut keys: Vec<String> = Vec::new();
+    let mut keys: HashSet<String> = HashSet::new();
 
     for observable in observables {
         let observable = observable.as_ref();
         match get_azure_resource_id_key(observable) {
             None => kept.push(observable.to_owned()),
-            Some(key) if keys.contains(&key) => {}
             Some(key) => {
-                keys.push(key.clone());
-                kept.push(key);
+                if keys.insert(key.clone()) {
+                    kept.push(key);
+                }
             }
         }
     }
@@ -370,7 +371,7 @@ pub fn get_resource_id_observables(resource_ids: &[String]) -> Vec<String> {
 /// `buildObservables`: each value once, compared without case, an Azure resource ID by its
 /// key and any other cloud resource ID as written.
 pub fn build_observables<S: AsRef<str>>(values: &[S]) -> Vec<String> {
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut observables: Vec<String> = Vec::new();
 
     for value in values {
@@ -387,12 +388,9 @@ pub fn build_observables<S: AsRef<str>>(values: &[S]) -> Vec<String> {
             js_lower(&kept)
         };
 
-        if seen.contains(&canonical) {
-            continue;
+        if seen.insert(canonical) {
+            observables.push(kept);
         }
-
-        seen.push(canonical);
-        observables.push(kept);
     }
 
     observables
@@ -626,6 +624,18 @@ mod tests {
                 "arn:aws:s3:::orders".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn many_observables_are_read_in_a_time_in_line_with_their_number() {
+        let of = |n: usize| {
+            let group = format!("/subscriptions/{n}/resourcegroups/shop");
+            [format!("Host-{n}"), format!("host-{n}"), group]
+        };
+        let values: Vec<String> = (0..150_000).flat_map(of).collect();
+        let kept = build_observables(&values);
+        assert_eq!(kept.len(), 300_000);
+        assert!(fold_resource_id_observables(&values).len() == 450_000);
     }
 
     #[test]

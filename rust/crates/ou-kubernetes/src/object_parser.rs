@@ -14,6 +14,7 @@ use crate::otlp_kv::{
 };
 use crate::plain::kv_list_to_plain;
 use crate::pod_security::read_pod_security;
+use ou_config::each_once;
 use serde_json::{json, Map, Value};
 
 /// `KubernetesObjectMetadata`.
@@ -788,15 +789,11 @@ pub fn parse_namespace_object(object: &Value) -> Option<ParsedObject> {
     let spec = kv_node(Some(object), "spec");
     let status = kv_node(Some(object), "status");
     // The controller's own first, then an operator's, each once.
-    let mut finalizers: Vec<String> = Vec::new();
-    for finalizer in kv_string_list(spec, "finalizers")
-        .into_iter()
-        .chain(kv_string_list(Some(metadata_kv), "finalizers"))
-    {
-        if !finalizers.contains(&finalizer) {
-            finalizers.push(finalizer);
-        }
-    }
+    let finalizers = each_once(
+        kv_string_list(spec, "finalizers")
+            .into_iter()
+            .chain(kv_string_list(Some(metadata_kv), "finalizers")),
+    );
     Some(ParsedObject {
         metadata: parse_metadata(metadata_kv),
         spec: Some(json!({ "finalizers": finalizers })),
