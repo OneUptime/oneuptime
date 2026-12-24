@@ -839,6 +839,18 @@ pub trait ModelHooks: Send + Sync {
         Ok(())
     }
 
+    /// OneUptime wrote `columns` of the rows `ids` of `project_id` with SQL of its own, as
+    /// bookkeeping nobody hears of ([`PgService::follow_bookkeeping`]): what is worked out from
+    /// them is worked out again. The write stands whatever comes of it, so what fails is logged.
+    async fn on_bookkeeping_written(
+        &self,
+        _ctx: HookContext<'_>,
+        _project_id: Uuid,
+        _ids: &[Uuid],
+        _columns: &[&str],
+    ) {
+    }
+
     /// The record that stands already for what a create asks for, on a table whose Node service
     /// answers such a create with it instead of refusing it (`RumSessionPinService.create`: a
     /// recording pinned twice is pinned). Asked once the create's permission checks have passed,
@@ -1488,6 +1500,20 @@ impl ModelHooks for Layered {
         self.own
             .on_move_in_list_success(ctx, row, changed_rows, props)
             .await
+    }
+
+    async fn on_bookkeeping_written(
+        &self,
+        ctx: HookContext<'_>,
+        project_id: Uuid,
+        ids: &[Uuid],
+        columns: &[&str],
+    ) {
+        for hooks in [&self.base, &self.own] {
+            hooks
+                .on_bookkeeping_written(ctx, project_id, ids, columns)
+                .await;
+        }
     }
 
     async fn check_create_before_references(
