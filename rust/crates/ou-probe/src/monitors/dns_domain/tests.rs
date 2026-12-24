@@ -1823,6 +1823,64 @@ async fn check_dnssec_verifies_authoritative_nameserver_consistency_and_overall_
     Ok(())
 }
 
+/// Answers every query with `respond`, `delay` after it came.
+async fn start_slow_dns(
+    delay: Duration,
+    respond: fn(&[u8]) -> Vec<u8>,
+) -> std::io::Result<SocketAddr> {
+    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+    let address = socket.local_addr()?;
+    tokio::spawn(async move {
+        let mut query = [0u8; 4096];
+        while let Ok((length, client)) = socket.recv_from(&mut query).await {
+            tokio::time::sleep(delay).await;
+            let answer = respond(&query[..length]);
+            if socket.send_to(&answer, client).await.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(address)
+}
+
+/// The zone is sound. Who answers for it is slow.
+#[tokio::test]
+async fn an_attempt_that_runs_out_of_time_is_a_timeout_and_is_tried_again() -> TestResult {
+    const NAMES: [&str; 4] = ["ns1.test", "ns2.test", "ns3.test", "ns4.test"];
+    // An attempt takes three times this at most: three slow answers fit in, and no fourth.
+    let timeout = Duration::from_millis(400);
+    let slow = start_slow_dns(Duration::from_millis(320), respond_signed_zone).await?;
+    let quick = start_slow_dns(Duration::ZERO, |query| {
+        if query_type(query) == DnsRecordType::NS.wire_code() {
+            let id = u16::from_be_bytes([query[0], query[1]]);
+            build_ns_list_response(id, "example.com", &NAMES)
+        } else {
+            respond_signed_zone(query)
+        }
+    })
+    .await?;
+    let slow_nameservers = MapNsResolver(NAMES.map(|name| (name.to_string(), slow)).into());
+
+    let enough = Duration::from_secs(10);
+    let sound = query_dnssec("example.com", &[quick], enough, 0, None).await;
+    assert!(sound.is_chain_valid && sound.is_online);
+
+    // The first resolver takes the time of the second, and the nameservers that of the last.
+    let first_is_slow = query_dnssec("example.com", &[slow, quick], timeout, 1, None).await;
+    let nameservers = Some(&slow_nameservers as &dyn HostResolver);
+    let nameservers_are_slow = query_dnssec("example.com", &[quick], timeout, 0, nameservers).await;
+    for (checked, attempts) in [(first_is_slow, 2), (nameservers_are_slow, 1)] {
+        let cause = "DNSSEC check did not finish within its overall budget of 1200ms.";
+        assert_eq!(checked.failure_cause, cause);
+        assert_eq!((checked.is_online, checked.is_timeout), (false, Some(true)));
+        assert!(checked.dnskeys.is_empty() && checked.parent_ds_records.is_empty());
+        assert_eq!(checked.total_attempts, Some(attempts));
+        let mut attempts = checked.probe_attempts.unwrap_or_default().into_iter();
+        assert!(attempts.all(|attempt| attempt.failure_cause.as_deref() == Some(cause)));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_sweep_that_cannot_read_an_answer_is_tried_again_and_has_failed() -> TestResult {
     let (primary, server) = start_udp_dns(10, |q| {
