@@ -1,3 +1,4 @@
+#![allow(unused, dead_code)]
 //! The hooks of the models no domain crate owns (`ou-model-hooks`): what Node's
 //! `DatabaseService` subclasses for them override, run by `PgService` where Node runs it.
 //!

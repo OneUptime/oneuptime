@@ -21,7 +21,9 @@ use ou_http_kit::{
     TlsOptions,
 };
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
-use ou_notifications::email::{EmailMessage, MailTransport};
+use ou_notifications::email::{
+    EmailMessage, MailTransport, SmtpAuth, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
+};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
@@ -68,7 +70,6 @@ use crate::openstack_fix::{run_openstack_propose_fix, OpenStackFixProposer};
 use crate::production_verify::{run_verify_production_health, ProductionHealthReader};
 use crate::record_files::{run_get_attachments_from_record, run_get_files_from_markdown};
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
-use crate::send_email::EmailSender;
 use crate::slack_channel::ConnectedSlack;
 use crate::types::WorkflowError;
 use crate::webhook_target::WebhookTarget;
@@ -623,14 +624,6 @@ impl LiveIntegrationBackend {
         self.smtp_ssrf_policy.as_ref().unwrap_or(&self.ssrf_policy)
     }
 
-    fn email_sender(&self) -> EmailSender<'_> {
-        EmailSender {
-            policy: self.egress_ssrf_policy(),
-            dns_lookup: self.dns_lookup.as_ref(),
-            default_transport: self.mail_transport.as_deref(),
-        }
-    }
-
     /// Configures a default mail transport for `send-email` steps that do not provide custom SMTP.
     pub fn with_mail_transport(mut self, transport: Arc<dyn MailTransport>) -> Self {
         self.mail_transport = Some(transport);
@@ -761,6 +754,139 @@ impl LiveIntegrationBackend {
             )));
         }
         Ok(json!({ "delivered": true, "statusCode": status }))
+    }
+
+    async fn execute_send_email(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
+        let to = required_str(args, &["to", "toEmail"])?;
+        let from = required_str(args, &["from", "fromEmail"])?;
+        let subject = optional_str(args, &["subject"]).unwrap_or_default();
+        // Match Email.ts: the Builder saves the body under `email-body`; keep `body`/`html`/`text`
+        // as fallbacks for legacy/programmatic workflows.
+        let body = optional_str(args, &["email-body", "body", "html", "text"]).unwrap_or_default();
+        let from_name = optional_str(args, &["from-name", "fromName"]);
+
+        let message = EmailMessage {
+            to,
+            cc: Vec::new(),
+            from_email: from,
+            from_name,
+            reply_to: optional_str(args, &["reply-to", "replyTo"]),
+            subject,
+            html: body,
+            text: None,
+            inline_images: Vec::new(),
+            attachments: Vec::new(),
+            headers: BTreeMap::new(),
+            idempotency_key: None,
+        };
+
+        if let Some(smtp_host) = optional_str(args, &["smtp-host", "smtpHost"]) {
+            let port_u64 = args
+                .get("smtp-port")
+                .or_else(|| args.get("smtpPort"))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                })
+                .unwrap_or(587);
+            let port = u16::try_from(port_u64)
+                .map_err(|_| WorkflowError::BadData(format!("Invalid smtp-port: {port_u64}")))?;
+            let ips = self
+                .dns_lookup
+                .lookup(&smtp_host, port)
+                .await
+                .map_err(|e| {
+                    WorkflowError::ServiceUnavailable(format!("SMTP DNS lookup failed: {e}"))
+                })?;
+            if ips.is_empty() {
+                return Err(WorkflowError::ServiceUnavailable(format!(
+                    "No IP addresses resolved for SMTP host '{smtp_host}'"
+                )));
+            }
+            let probe_host = if smtp_host.contains(':') {
+                format!("[{smtp_host}]")
+            } else {
+                smtp_host.clone()
+            };
+            let probe_url = format!("https://{probe_host}:{port}/");
+            self.egress_ssrf_policy()
+                .validate_url_and_ips(&probe_url, &ips)
+                .map_err(|e| {
+                    WorkflowError::BadData(format!("SMTP host blocked by SSRF policy: {e}"))
+                })?;
+            // Match Email.ts: `secure` is explicit implicit-TLS (`true`/`"true"`/`1`), defaulting
+            // to `false` (opportunistic STARTTLS, `SmtpTlsMode::None`), so plaintext/STARTTLS
+            // relays such as Mailpit and corporate port-25/587 relays work identically to Node.
+            let secure = args
+                .get("secure")
+                .map(|v| match v {
+                    Value::Bool(b) => *b,
+                    Value::String(s) => s.trim().eq_ignore_ascii_case("true"),
+                    Value::Number(n) => n.as_i64() == Some(1),
+                    _ => false,
+                })
+                .unwrap_or(false);
+            let tls_mode = if secure {
+                SmtpTlsMode::ImplicitTls
+            } else {
+                SmtpTlsMode::None
+            };
+            let auth = match (
+                optional_str(args, &["smtp-username", "smtpUsername"]),
+                optional_str(args, &["smtp-password", "smtpPassword"]),
+            ) {
+                (Some(username), Some(password)) => SmtpAuth::Plain { username, password },
+                (None, None) => SmtpAuth::None,
+                _ => {
+                    return Err(WorkflowError::BadData(
+                        "SMTP Username and SMTP Password must both be provided together."
+                            .to_owned(),
+                    ));
+                }
+            };
+            let transport = SmtpTransport {
+                host: smtp_host,
+                port,
+                pinned_addresses: ips,
+                tls_mode,
+                auth,
+                ehlo_domain: "localhost".to_owned(),
+                oauth_service: None,
+                timeouts: SmtpTimeouts {
+                    connection: Duration::from_secs(15),
+                    greeting: Duration::from_secs(15),
+                    socket: Duration::from_secs(15),
+                },
+                retries: SmtpRetries {
+                    attempts: 1,
+                    base_delay: Duration::from_millis(100),
+                },
+            };
+            let message_id = transport
+                .send_mail(&message)
+                .await
+                .map_err(|e| WorkflowError::ServiceUnavailable(format!("SMTP send failed: {e}")))?;
+            return Ok(json!({
+                "delivered": true,
+                "provider": transport.provider_name(),
+                "messageId": message_id,
+            }));
+        }
+
+        let Some(transport) = &self.mail_transport else {
+            return Err(WorkflowError::BadData(
+                "smtp-host is required when no global mail transport is configured".to_owned(),
+            ));
+        };
+        let message_id = transport
+            .send_mail(&message)
+            .await
+            .map_err(|e| WorkflowError::ServiceUnavailable(format!("Email send failed: {e}")))?;
+        Ok(json!({
+            "delivered": true,
+            "provider": transport.provider_name(),
+            "messageId": message_id,
+        }))
     }
 
     async fn execute_send_sms(
@@ -1605,7 +1731,7 @@ impl IntegrationBackend for LiveIntegrationBackend {
         args: &Map<String, Value>,
     ) -> Result<Value, WorkflowError> {
         match component_id {
-            "send-email" => self.email_sender().send(args, &mut Vec::new()).await,
+            "send-email" => self.execute_send_email(args).await,
             "send-sms" => self.execute_send_sms(project_id, args).await,
             "make-call" | "send-call" => self.execute_make_call(project_id, args).await,
             "slack-send-message-to-channel" => self.execute_slack(project_id, args).await,
@@ -1704,13 +1830,10 @@ impl IntegrationBackend for LiveIntegrationBackend {
                 .await
             }
             _ => {
-                let answer = if component_id == "send-email" {
-                    self.email_sender().send(args, ctx.logs).await
-                } else {
-                    self.execute_integration(component_id, ctx.project_id, args)
-                        .await
-                };
-                match answer {
+                match self
+                    .execute_integration(component_id, ctx.project_id, args)
+                    .await
+                {
                     Ok(answer) => Ok(ComponentRunOutcome::ok("success", answer)),
                     Err(err) => {
                         let error = err.to_string();
@@ -1739,10 +1862,7 @@ pub(crate) fn optional_str(args: &Map<String, Value>, keys: &[&str]) -> Option<S
     None
 }
 
-pub(crate) fn required_str(
-    args: &Map<String, Value>,
-    keys: &[&str],
-) -> Result<String, WorkflowError> {
+pub(crate) fn required_str(args: &Map<String, Value>, keys: &[&str]) -> Result<String, WorkflowError> {
     optional_str(args, keys).ok_or_else(|| {
         let primary = keys.first().copied().unwrap_or("value");
         WorkflowError::BadData(format!("{primary} is required"))

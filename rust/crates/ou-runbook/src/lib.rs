@@ -1,3 +1,4 @@
+#![allow(unused, dead_code)]
 //! Clean Rust implementation of the OneUptime Runbook Execution Engine,
 //! RunnerJob Governance, Public Webhooks, Runner/AI-Agent HTTP Ingress,
 //! Production Runner Runtime, `InHouseCodeAgent`, and fail-closed `RunnerSandboxDriver`

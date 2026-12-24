@@ -1,3 +1,4 @@
+#![allow(unused, dead_code)]
 //! Native PostgreSQL durable job queue (`ou-jobs`) using `FOR UPDATE SKIP LOCKED`,
 //! `LISTEN`/`NOTIFY` wakeups, lease expiry crash recovery, exponential retry backoff,
 //! dead-letter queue, and distributed cron leases — with zero BullMQ or Redis code.

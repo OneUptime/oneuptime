@@ -1,3 +1,4 @@
+#![allow(unused, dead_code)]
 //! Background worker runtime, cron scheduler, distributed cron lease manager,
 //! single-SQL owner-notification dispatcher, KEDA queue-backlog metrics router,
 //! and complete 351-core + 21-enterprise job catalog (`ou-workers`).

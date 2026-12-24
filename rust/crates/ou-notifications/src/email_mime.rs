@@ -4,13 +4,12 @@
 //! `messages.mime` get from Rust what they get from Node.
 
 use crate::email::EmailFileAttachment;
-use crate::email_address_list::{parse_address_list, AddressEntry};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_markdown::EmailInlineImage;
 use rand::RngCore as _;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 /// What nodemailer is handed for one email, as MailService and `MimeMessage.compose`
 /// hand it: the sender as `{ name, address }`, the recipient, those copied and where a
@@ -19,9 +18,9 @@ use std::collections::{BTreeMap, HashSet};
 pub struct MimeMail<'a> {
     /// The sender's display name, already on one line; empty for none.
     pub from_name: &'a str,
-    /// The sender's address, or, without a name, a `From` as [`parse_address_list`] reads one.
+    /// The sender's address.
     pub from_address: &'a str,
-    /// Who the email goes to, as [`parse_address_list`] reads a `To`.
+    /// The recipient's address.
     pub to: &'a str,
     /// The addresses copied (`Cc`), each once.
     pub cc: &'a [String],
@@ -100,38 +99,36 @@ pub fn compose_mime(mail: &MimeMail<'_>, now: DateTime<Utc>, ids: &MimeIds) -> C
         }
     }
 
-    let sender = if mail.from_name.is_empty() {
-        parse_address_list(mail.from_address)
-    } else {
-        vec![AddressEntry {
-            name: mail.from_name.to_owned(),
-            address: mail.from_address.to_owned(),
-            group: None,
-        }]
-    };
-    let copied: Vec<AddressEntry> = mail
+    let from_address = normalize_address(mail.from_address);
+    // An address that is nothing once normalized goes nowhere, as nodemailer
+    // leaves it out of the headers and the envelope alike.
+    let to: Vec<String> = Some(normalize_address(mail.to))
+        .into_iter()
+        .filter(|a| !a.is_empty())
+        .collect();
+    let cc: Vec<String> = mail
         .cc
         .iter()
-        .map(|address| AddressEntry {
-            address: address.clone(),
-            ..AddressEntry::default()
-        })
+        .map(|cc| normalize_address(cc))
+        .filter(|a| !a.is_empty())
         .collect();
-    let mut senders = Mailboxes::default();
-    let mut recipients = Mailboxes::default();
-    for (key, value) in [
-        ("From", address_header(&sender, &mut senders)),
-        (
-            "To",
-            address_header(&parse_address_list(mail.to), &mut recipients),
-        ),
-        ("Cc", address_header(&copied, &mut recipients)),
-    ] {
-        if !value.is_empty() {
-            root.set_header(Header::prepared(key, value));
+    let mut envelope_to: Vec<String> = Vec::new();
+    for address in to.iter().chain(&cc) {
+        if !envelope_to.contains(address) {
+            envelope_to.push(address.clone());
         }
     }
-    let from_address = senders.addresses.into_iter().next().unwrap_or_default();
+
+    root.set_header(Header::prepared(
+        "From",
+        mailbox(mail.from_name, &from_address),
+    ));
+    for (key, list) in [("To", &to), ("Cc", &cc)] {
+        if !list.is_empty() {
+            let list: Vec<String> = list.iter().map(|a| mailbox("", a)).collect();
+            root.set_header(Header::prepared(key, list.join(", ")));
+        }
+    }
     let reply_to = mail
         .reply_to
         .map(normalize_address)
@@ -165,7 +162,7 @@ pub fn compose_mime(mail: &MimeMail<'_>, now: DateTime<Utc>, ids: &MimeIds) -> C
         message,
         message_id,
         envelope_from: from_address,
-        envelope_to: recipients.addresses,
+        envelope_to,
     }
 }
 
@@ -939,34 +936,6 @@ fn mailbox(name: &str, address: &str) -> String {
         Some((user, domain)) if plain(user) && plain(domain) => address.to_owned(),
         _ => format!("<{address}>"),
     }
-}
-
-/// The addresses of a header or an envelope, each once.
-#[derive(Debug, Default)]
-struct Mailboxes {
-    addresses: Vec<String>,
-    seen: HashSet<String>,
-}
-
-/// `entries` as an address header holds them (`_convertAddresses`), their addresses added to
-/// `mailboxes`. An entry with no address is left out of the header and the envelope alike.
-fn address_header(entries: &[AddressEntry], mailboxes: &mut Mailboxes) -> String {
-    let mut values = Vec::new();
-    for entry in entries {
-        if let Some(members) = &entry.group {
-            let name = address_header_name(&entry.name);
-            values.push(format!("{name}:{};", address_header(members, mailboxes)));
-            continue;
-        }
-        let address = normalize_address(&entry.address);
-        if !address.is_empty() {
-            values.push(mailbox(&entry.name, &address));
-            if mailboxes.seen.insert(address.clone()) {
-                mailboxes.addresses.push(address);
-            }
-        }
-    }
-    values.join(", ")
 }
 
 /// An address as nodemailer writes it (`_normalizeAddress`): controls and angle

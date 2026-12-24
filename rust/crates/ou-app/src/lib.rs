@@ -1,3 +1,4 @@
+#![allow(unused, dead_code)]
 //! `ou-app`: the `oneuptime` binary's server roles, composed as
 //! `packages/App/Index.ts` composes the Node app.
 //!

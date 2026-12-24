@@ -1,3 +1,4 @@
+#![allow(unused, dead_code)]
 //! OneUptime Notification Delivery Engine, Channel Transports, Rules, and Routers (`ou-notifications`).
 
 pub mod account_mailer;

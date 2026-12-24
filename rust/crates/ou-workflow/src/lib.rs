@@ -1,3 +1,4 @@
+#![allow(unused, dead_code)]
 //! OneUptime DAG Workflow Engine, Single-Pass Template Engine, Built-In &
 //! Schema-IR BaseModel Components, Secret Redaction, Timeout Sweeper, and
 //! `/workflow/*` HTTP API (`ou-workflow`).
