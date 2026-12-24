@@ -1,7 +1,7 @@
 //! Pyroscope's profiles (`pprof` protobuf and folded stacks) as OTLP profiles.
 
 use crate::otlp_bridge::{datetime_to_unix_nano, kv_str};
-use crate::wire::{gunzip_bounded, is_gzip_magic, ProtoReader, WireCodecError};
+use crate::wire::{gunzip_bounded, is_gzip_magic, text_of_bytes, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
 use ou_telemetry::otlp_codec::{
     AnyValue, InstrumentationScope, KeyValue, OtlpProfile, OtlpProfileSample, OtlpProfilesRequest,
@@ -301,11 +301,9 @@ const FOLDED_FUNCTION_BYTES: usize = 512;
 
 /// Folded text, a stack a line: `main;handle;query 42`. `None` for anything else.
 fn folded_stacks<'a>(
-    bytes: &'a [u8],
+    text: &'a str,
     unpacked: &mut Unpacked,
 ) -> Result<Option<Vec<FoldedStack<'a>>>, UnpackedTooLarge> {
-    let text = std::str::from_utf8(bytes).ok();
-    let text = text.filter(|text| !text.contains('\0')).unwrap_or("");
     let mut stacks = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let Some((frames, count)) = folded_stack(line) else {
@@ -492,7 +490,8 @@ pub fn decode_pyroscope_profile(
         }
     }
 
-    if let Some(stacks) = folded_stacks(profile, unpacked)? {
+    let text = text_of_bytes(profile).filter(|text| !text.contains('\0'));
+    if let Some(stacks) = folded_stacks(&text.unwrap_or_default(), unpacked)? {
         return decode_pyroscope_folded(input, &stacks, res_attrs, unpacked);
     }
     let is_folded = matches!(
