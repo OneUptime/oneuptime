@@ -517,7 +517,7 @@ async fn ssrf_and_error_classification_cover_all_ipv4_ipv6_proxy_io_and_tls_bran
     );
     let _ = srv.await;
 
-    // 5. Proxy tunnel refusals, probe network failures, IO errors, TLS failures, error text!
+    // 5. Proxy tunnel refusals, probe network failures, IO errors, error text!
     assert!(
         format_proxy_tunnel_refusal("h:443", Some("HTTP/1.1 407"), Some(407)).contains("user name")
     );
@@ -551,16 +551,6 @@ async fn ssrf_and_error_classification_cover_all_ipv4_ipv6_proxy_io_and_tls_bran
     ] {
         let f = classify_io_error(&io_err, "example.com", true, Some(443));
         assert!(!f.failure_cause.is_empty());
-    }
-    for tls in [
-        TlsVerifyFailure::Expired,
-        TlsVerifyFailure::SelfSigned,
-        TlsVerifyFailure::UnknownAuthority,
-        TlsVerifyFailure::Revoked,
-        TlsVerifyFailure::Handshake("bad protocol".into()),
-    ] {
-        let f = classify_tls_failure(tls);
-        assert!(f.error_code.is_some());
     }
     for text in [
         "network error",
@@ -630,7 +620,7 @@ async fn ssrf_and_error_classification_cover_all_ipv4_ipv6_proxy_io_and_tls_bran
         .err()
         .ok_or("expected self-signed err")?;
     let classified = classify_reqwest_error(
-        err,
+        &err,
         "localhost",
         false,
         Duration::from_secs(5),

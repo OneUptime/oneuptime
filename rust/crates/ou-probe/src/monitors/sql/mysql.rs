@@ -84,7 +84,7 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession
                         break;
                     }
                     Ok(Err(error)) => {
-                        last_err = Some(mysql_error(error, &config.host, port));
+                        last_err = Some(mysql_error(error, &ip.to_string(), port));
                     }
                     Err(_) => {
                         return Err(DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"));

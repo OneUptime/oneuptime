@@ -306,14 +306,13 @@ impl MonitorExecutor {
                 }
                 resp.is_online = Some(false);
                 resp.is_timeout = Some(refusal.is_timeout);
-                resp.failure_cause = refusal.failure_cause;
                 resp.ssl_response = Some(SslMonitorResponse {
-                    is_valid_certificate: Some(false),
-                    is_self_signed: Some(false),
-                    certificate_validation_error: Some(String::new()),
-                    certificate_validation_error_code: Some(String::new()),
-                    ..SslMonitorResponse::default()
+                    is_online: Some(false),
+                    is_timeout: Some(refusal.is_timeout),
+                    failure_cause: Some(refusal.failure_cause.clone()),
+                    ..no_certificate_seen()
                 });
+                resp.failure_cause = refusal.failure_cause;
                 return Some(());
             }
         };

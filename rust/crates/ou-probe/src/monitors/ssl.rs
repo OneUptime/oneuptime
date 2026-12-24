@@ -7,14 +7,16 @@
 
 use crate::monitors::check_budget::{cap_attempt_timeout, cap_to_time_left};
 use crate::monitors::network::{
-    addresses_of, connect_host, describe_attempts, strip_ipv6_brackets, HostConnectError,
-    HostResolver, SystemResolver,
+    addresses_of, connect_host, describe_attempts, probe_side_failure, strip_ipv6_brackets,
+    HostConnectError, HostResolver, SystemResolver,
 };
 use crate::monitors::revocation::{
     check_certificate_revocation, describe_revocation, RevocationEgress,
     DEFAULT_REVOCATION_CHECK_TIMEOUT,
 };
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
+use crate::monitors::tls_failures::{broken_handshake_words, CertificateFault};
+use crate::monitors::website_api::friendly_error_message;
 use crate::outbound_proxy::ProbeProxy;
 use crate::proxy_tunnel::{authority, open_tunnel, Tunnel};
 use crate::trusted_ca::TrustedCas;
@@ -32,6 +34,8 @@ use rustls::{
 };
 use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::Sha256;
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -65,7 +69,7 @@ pub struct ParsedX509Certificate {
     pub state: Option<String>,
     /// Subject Country (`C`).
     pub country: Option<String>,
-    /// Issuer summary string (`O` or `CN` or formatted DN).
+    /// The issuer's attributes in the order of their names (`C=..., CN=..., O=...`).
     pub issuer: Option<String>,
     /// Uppercase hexadecimal serial number.
     pub serial_number: Option<String>,
@@ -79,7 +83,7 @@ pub struct ParsedX509Certificate {
     pub created_at: Option<DateTime<Utc>>,
     /// Certificate NotAfter UTC timestamp.
     pub expires_at: Option<DateTime<Utc>>,
-    /// Public key algorithm summary (e.g. `"RSA"`, `"ECDSA (P-256)"`, `"Ed25519"`).
+    /// Public key algorithm summary (e.g. `"RSA (2048-bit)"`, `"ECDSA (P-256)"`, `"Ed25519"`).
     pub public_key_algorithm: Option<String>,
     /// True iff leaf subject DER equals issuer DER.
     pub is_self_signed: bool,
@@ -205,35 +209,54 @@ fn decode_oid(bytes: &[u8]) -> Result<String, X509Error> {
         .join("."))
 }
 
-#[derive(Default)]
-struct NameFields {
-    cn: Option<String>,
-    o: Option<String>,
-    ou: Option<String>,
-    l: Option<String>,
-    st: Option<String>,
-    c: Option<String>,
-}
-
-fn parse_name_fields(name_value: &[u8]) -> NameFields {
-    let mut fields = NameFields::default();
+/// The attributes of a certificate's subject or issuer by their short names (`CN`, `O`), as
+/// Node gives them. Several of one kind are joined with a comma.
+fn parse_name(name_value: &[u8]) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::<String, String>::new();
     // Name ::= SEQUENCE OF RelativeDistinguishedName ::= SET OF AttributeTypeAndValue
     for atv in tlv_iter(name_value).flat_map(|rdn| tlv_iter(rdn.value)) {
         let Some((oid, text)) = parse_attribute(atv.value) else {
             continue;
         };
-        let field = match oid.as_str() {
-            "2.5.4.3" => &mut fields.cn,
-            "2.5.4.10" => &mut fields.o,
-            "2.5.4.11" => &mut fields.ou,
-            "2.5.4.7" => &mut fields.l,
-            "2.5.4.8" => &mut fields.st,
-            "2.5.4.6" => &mut fields.c,
-            _ => continue,
-        };
-        *field = Some(text);
+        attributes
+            .entry(attribute_name(&oid).to_string())
+            .and_modify(|texts| {
+                texts.push_str(", ");
+                texts.push_str(&text);
+            })
+            .or_insert(text);
     }
-    fields
+    attributes
+}
+
+/// OpenSSL's short name of a kind of attribute, which Node uses, or its OID when it has none.
+fn attribute_name(oid: &str) -> &str {
+    match oid {
+        "2.5.4.3" => "CN",
+        "2.5.4.4" => "SN",
+        "2.5.4.5" => "serialNumber",
+        "2.5.4.6" => "C",
+        "2.5.4.7" => "L",
+        "2.5.4.8" => "ST",
+        "2.5.4.9" => "street",
+        "2.5.4.10" => "O",
+        "2.5.4.11" => "OU",
+        "2.5.4.12" => "title",
+        "2.5.4.13" => "description",
+        "2.5.4.15" => "businessCategory",
+        "2.5.4.17" => "postalCode",
+        "2.5.4.42" => "GN",
+        "2.5.4.43" => "initials",
+        "2.5.4.46" => "dnQualifier",
+        "2.5.4.97" => "organizationIdentifier",
+        "1.2.840.113549.1.9.1" => "emailAddress",
+        "0.9.2342.19200300.100.1.1" => "UID",
+        "0.9.2342.19200300.100.1.25" => "DC",
+        "1.3.6.1.4.1.311.60.2.1.1" => "jurisdictionL",
+        "1.3.6.1.4.1.311.60.2.1.2" => "jurisdictionST",
+        "1.3.6.1.4.1.311.60.2.1.3" => "jurisdictionC",
+        other => other,
+    }
 }
 
 /// The OID and trimmed, non-empty text of an `AttributeTypeAndValue` SEQUENCE body.
@@ -241,7 +264,19 @@ fn parse_attribute(atv: &[u8]) -> Option<(String, String)> {
     let oid_tlv = read_tlv(atv).ok().filter(|t| t.tag == 0x06)?;
     let value = read_tlv(oid_tlv.rest).ok()?;
     let oid = decode_oid(oid_tlv.value).ok()?;
-    let text = String::from_utf8_lossy(value.value).trim().to_string();
+    let text = match value.tag {
+        // BMPString: UTF-16, the high byte first.
+        0x1e => {
+            let units = value.value.as_chunks::<2>().0.iter();
+            String::from_utf16_lossy(
+                &units
+                    .map(|unit| u16::from_be_bytes(*unit))
+                    .collect::<Vec<_>>(),
+            )
+        }
+        _ => String::from_utf8_lossy(value.value).into_owned(),
+    };
+    let text = text.trim().to_string();
     (!text.is_empty()).then_some((oid, text))
 }
 
@@ -292,7 +327,10 @@ fn parse_spki_algorithm(spki_value: &[u8]) -> Option<String> {
     let alg_oid_tlv = read_tlv(alg_seq.value).ok()?;
     let alg_oid = decode_oid(alg_oid_tlv.value).ok()?;
     match alg_oid.as_str() {
-        "1.2.840.113549.1.1.1" => Some("RSA".to_string()),
+        "1.2.840.113549.1.1.1" => Some(match rsa_key_length(alg_seq.rest) {
+            Some(bits) => format!("RSA ({bits}-bit)"),
+            None => "RSA".to_string(),
+        }),
         "1.2.840.10045.2.1" => {
             let curve = read_tlv(alg_oid_tlv.rest)
                 .ok()
@@ -308,6 +346,19 @@ fn parse_spki_algorithm(spki_value: &[u8]) -> Option<String> {
         "1.3.101.113" => Some("Ed448".to_string()),
         other => Some(other.to_string()),
     }
+}
+
+/// The length in bits of the RSA key in `subject_public_key`, the BIT STRING after a key's
+/// algorithm: that of its modulus.
+fn rsa_key_length(subject_public_key: &[u8]) -> Option<usize> {
+    let bits = read_tlv(subject_public_key).ok()?;
+    // RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }, after the count of
+    // unused bits.
+    let (_, key) = bits.value.split_first()?;
+    let modulus = read_tlv(read_tlv(key).ok()?.value).ok()?.value;
+    let leading = modulus.iter().position(|&byte| byte != 0)?;
+    let digits = &modulus[leading..];
+    Some(digits.len() * 8 - digits.first()?.leading_zeros() as usize)
 }
 
 fn parse_san_extension(extn_val_bytes: &[u8]) -> Vec<String> {
@@ -377,14 +428,22 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Certificate, X509Error> {
     } else {
         first
     };
-    let serial_number = Some(hex::encode_upper(serial_tlv.value));
+    // A serial number that starts with a high bit has a zero byte before it, which only says
+    // that it is not negative.
+    let serial_number = Some(hex::encode_upper(match serial_tlv.value {
+        [0, digits @ ..] if !digits.is_empty() => digits,
+        digits => digits,
+    }));
 
     // signature AlgorithmIdentifier
     let sig_alg = read_tlv(serial_tlv.rest)?;
     // issuer Name
     let issuer_tlv = read_tlv(sig_alg.rest)?;
-    let issuer_fields = parse_name_fields(issuer_tlv.value);
-    let issuer = issuer_fields.o.clone().or_else(|| issuer_fields.cn.clone());
+    let issuer = parse_name(issuer_tlv.value)
+        .iter()
+        .map(|(name, text)| format!("{name}={text}"))
+        .collect::<Vec<_>>()
+        .join(", ");
 
     // validity SEQUENCE { notBefore, notAfter }
     let validity_tlv = read_tlv(issuer_tlv.rest)?;
@@ -395,7 +454,7 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Certificate, X509Error> {
 
     // subject Name
     let subject_tlv = read_tlv(validity_tlv.rest)?;
-    let subject_fields = parse_name_fields(subject_tlv.value);
+    let mut subject = parse_name(subject_tlv.value);
     let is_self_signed = subject_tlv.raw == issuer_tlv.raw;
 
     // subjectPublicKeyInfo
@@ -417,13 +476,13 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Certificate, X509Error> {
     let sha256_hash = Sha256::digest(der);
 
     Ok(ParsedX509Certificate {
-        common_name: subject_fields.cn,
-        organization: subject_fields.o,
-        organizational_unit: subject_fields.ou,
-        locality: subject_fields.l,
-        state: subject_fields.st,
-        country: subject_fields.c,
-        issuer,
+        common_name: subject.remove("CN"),
+        organization: subject.remove("O"),
+        organizational_unit: subject.remove("OU"),
+        locality: subject.remove("L"),
+        state: subject.remove("ST"),
+        country: subject.remove("C"),
+        issuer: (!issuer.is_empty()).then_some(issuer),
         serial_number,
         fingerprint: format_colon_hex(&sha1_hash),
         fingerprint256: format_colon_hex(&sha256_hash),
@@ -444,7 +503,7 @@ struct CapturedTlsState {
     leaf_der: Option<Vec<u8>>,
     intermediates_der: Vec<Vec<u8>>,
     stapled_ocsp: Vec<u8>,
-    validation_error: Option<(String, String)>,
+    fault: Option<CertificateFault>,
 }
 
 /// Pass-1 strict certificate verifier: validates against WebPKI + extra CAs, records the
@@ -480,9 +539,11 @@ impl ServerCertVerifier for StrictCapturingVerifier {
         match strict_res {
             Ok(verified) => Ok(verified),
             Err(err) => {
-                let code =
-                    map_rustls_error_code_with_chain(&err, end_entity.as_ref(), intermediates);
-                guard.validation_error = Some((code, err.to_string()));
+                if let RustlsError::InvalidCertificate(why) = &err {
+                    let name = server_name.to_str();
+                    let fault = CertificateFault::of(why, &name, Some(end_entity), intermediates);
+                    guard.fault = Some(fault);
+                }
                 Err(err)
             }
         }
@@ -591,45 +652,10 @@ fn ssl_timeout_message(timeout: Duration) -> String {
     )
 }
 
-/// Maps a rustls verification error to the Node.js TLS error code the platform keys off.
-#[cfg(test)]
-fn map_rustls_error_code(err: &RustlsError, leaf_der: &[u8]) -> String {
-    map_rustls_error_code_with_chain(err, leaf_der, &[])
-}
-
-/// Maps a rustls verification error to Node/OpenSSL's error code, distinguishing a self-signed
-/// leaf (`DEPTH_ZERO_SELF_SIGNED_CERT`) from an untrusted self-signed CA root presented in the
-/// certificate chain (`SELF_SIGNED_CERT_IN_CHAIN`).
-fn map_rustls_error_code_with_chain(
-    err: &RustlsError,
-    leaf_der: &[u8],
-    intermediates: &[CertificateDer<'_>],
-) -> String {
-    use rustls::CertificateError as Cert;
-    // WebPKI failures arrive as the `*Context` variants, whose messages differ from the
-    // variant names.
-    let code = match err {
-        RustlsError::InvalidCertificate(Cert::Expired | Cert::ExpiredContext { .. }) => {
-            "CERT_HAS_EXPIRED"
-        }
-        RustlsError::InvalidCertificate(Cert::NotValidYet | Cert::NotValidYetContext { .. }) => {
-            "CERT_NOT_YET_VALID"
-        }
-        RustlsError::InvalidCertificate(
-            Cert::NotValidForName | Cert::NotValidForNameContext { .. },
-        ) => "ERR_TLS_CERT_ALTNAME_INVALID",
-        _ if parse_x509_der(leaf_der).is_ok_and(|c| c.is_self_signed) => {
-            "DEPTH_ZERO_SELF_SIGNED_CERT"
-        }
-        _ if intermediates
-            .iter()
-            .any(|cert| parse_x509_der(cert.as_ref()).is_ok_and(|c| c.is_self_signed)) =>
-        {
-            "SELF_SIGNED_CERT_IN_CHAIN"
-        }
-        _ => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-    };
-    code.to_string()
+/// The registered name of `suite`, which rustls writes with a `13` of its own:
+/// `TLS_AES_256_GCM_SHA384`.
+fn cipher_name(suite: rustls::CipherSuite) -> String {
+    format!("{suite:?}").replacen("TLS13_", "TLS_", 1)
 }
 
 /// Maps a negotiated rustls `NamedGroup` to Node's post-quantum hybrid group label
@@ -896,15 +922,7 @@ async fn check_certificate_with(
                 is_timeout: Some(failure.is_timeout),
                 failure_cause: failure.message,
                 response_time_in_ms: None,
-                // No certificate was seen: not one signed by a CA either, and the validation
-                // fields stay empty, as no certificate failed them.
-                ssl_response: SslMonitorResponse {
-                    is_valid_certificate: Some(false),
-                    is_self_signed: Some(false),
-                    certificate_validation_error: Some(String::new()),
-                    certificate_validation_error_code: Some(String::new()),
-                    ..SslMonitorResponse::default()
-                },
+                ssl_response: no_certificate_seen(),
                 probe_attempts: Vec::new(),
             },
         };
@@ -946,6 +964,12 @@ async fn check_certificate_with(
                 final_outcome.ssl_response.post_quantum_key_exchange_group = pqc_group;
             }
         }
+        let certificate = &mut final_outcome.ssl_response;
+        certificate.is_online = Some(final_outcome.is_online);
+        certificate.is_timeout = final_outcome.is_timeout;
+        certificate.failure_cause = Some(final_outcome.failure_cause.clone());
+        certificate.probe_attempts = Some(final_outcome.probe_attempts.clone());
+        certificate.total_attempts = Some(attempt_number);
         return final_outcome;
     }
 }
@@ -963,25 +987,41 @@ pub async fn check_ssl(
     check_ssl_with(&SystemResolver, host, port, timeout, extra_roots).await
 }
 
-/// The failure for connecting to `host:port` failing with `error`.
-fn connect_failure(
-    host: &str,
-    port: u16,
-    timeout: Duration,
-    error: HostConnectError,
-) -> SslCheckFailure {
-    let why = match error {
+/// The answer of a check that saw no certificate: not one signed by a CA either, and what failed
+/// is not the certificate.
+pub(crate) fn no_certificate_seen() -> SslMonitorResponse {
+    SslMonitorResponse {
+        is_valid_certificate: Some(false),
+        is_self_signed: Some(false),
+        certificate_validation_error: Some(String::new()),
+        certificate_validation_error_code: Some(String::new()),
+        ..SslMonitorResponse::default()
+    }
+}
+
+/// The failure for connecting to `host` failing with `error`.
+fn connect_failure(host: &str, timeout: Duration, error: &HostConnectError) -> SslCheckFailure {
+    SslCheckFailure::new(match error {
         HostConnectError::LookupTimedOut | HostConnectError::TimedOut { .. } => {
             return SslCheckFailure::timed_out(ssl_timeout_message(timeout));
         }
-        HostConnectError::Lookup(e) => e.to_string(),
-        HostConnectError::NoAddresses => "could not resolve to any address".to_string(),
-        HostConnectError::Refused(errors) => match errors.as_slice() {
-            [only] => only.error.to_string(),
-            _ => describe_attempts(&errors),
+        // An address the probe may not connect to says so itself.
+        HostConnectError::Lookup(refusal)
+            if matches!(
+                refusal.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::HostUnreachable
+            ) =>
+        {
+            refusal.to_string()
+        }
+        HostConnectError::Lookup(_) | HostConnectError::NoAddresses => {
+            "Cannot Find Host.".to_string()
+        }
+        HostConnectError::Refused(errors) => match probe_side_failure(host, errors) {
+            Some((sentence, _)) => sentence,
+            None => friendly_error_message(&describe_attempts(errors)),
         },
-    };
-    SslCheckFailure::new(format!("TCP connect to {host}:{port} failed: {why}"))
+    })
 }
 
 /// [`check_ssl`] resolving `host` through `resolver`. The connect tries the host's addresses as
@@ -1017,15 +1057,15 @@ async fn open_ssl_transport(
         Route::Direct(resolver) => {
             return match connect_host(resolver, host, port, deadline).await {
                 Ok(connection) => Ok(Box::new(connection.stream)),
-                Err(error) => Err(connect_failure(host, port, timeout, error)),
+                Err(error) => Err(connect_failure(host, timeout, &error)),
             };
         }
         Route::Tunnel { proxy, resolver } => (proxy, resolver),
     };
     let (addrs, _) = addresses_of(resolver, host, port, deadline)
         .await
-        .map_err(|error| connect_failure(host, port, timeout, error))?;
-    let mut failure = connect_failure(host, port, timeout, HostConnectError::NoAddresses);
+        .map_err(|error| connect_failure(host, timeout, &error))?;
+    let mut failure = connect_failure(host, timeout, &HostConnectError::NoAddresses);
     for (tried, addr) in addrs.iter().enumerate() {
         // An address the proxy never gets an answer from leaves their share of the time to
         // the addresses after it.
@@ -1104,7 +1144,7 @@ async fn check_ssl_via_opts(
         leaf_der,
         intermediates_der,
         stapled_ocsp,
-        validation_error,
+        fault,
     ) = match strict_handshake {
         Ok(tls_stream) => {
             let (_, conn) = tls_stream.get_ref();
@@ -1116,7 +1156,7 @@ async fn check_ssl_via_opts(
                 }
                 .to_string()
             });
-            let tls_cipher = suite.map(|cs| format!("{:?}", cs.suite()));
+            let tls_cipher = suite.map(|cs| cipher_name(cs.suite()));
             let negotiated_pqc_group = conn
                 .negotiated_key_exchange_group()
                 .and_then(|g| pqc_group_name(g.name()))
@@ -1137,13 +1177,11 @@ async fn check_ssl_via_opts(
             )
         }
         Err(strict_err) => {
-            let captured_err = strict_captured.lock().validation_error.clone();
-            let Some((code, msg)) = captured_err else {
+            let fault = strict_captured.lock().fault.clone();
+            let Some(fault) = fault else {
                 // Non-certificate handshake failure (e.g. plaintext server, EOF, protocol error):
                 // do NOT perform a lenient second pass.
-                return Err(SslCheckFailure::new(format!(
-                    "TLS handshake with {clean_host}:{port} failed: {strict_err}"
-                )));
+                return Err(SslCheckFailure::new(broken_handshake_words(&strict_err)));
             };
 
             // Pass 2: Lenient handshake (`rejectUnauthorized: false`) to inspect cert details,
@@ -1179,11 +1217,7 @@ async fn check_ssl_via_opts(
                 tokio::time::timeout(timeout, lenient_connector.connect(server_name, lenient_tcp))
                     .await
                     .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?
-                    .map_err(|e| {
-                        SslCheckFailure::new(format!(
-                            "TLS handshake with {clean_host}:{port} failed: {e}"
-                        ))
-                    })?;
+                    .map_err(|error| SslCheckFailure::new(broken_handshake_words(&error)))?;
 
             let (_, conn) = lenient_stream.get_ref();
             let suite = conn.negotiated_cipher_suite();
@@ -1194,7 +1228,7 @@ async fn check_ssl_via_opts(
                 }
                 .to_string()
             });
-            let tls_cipher = suite.map(|cs| format!("{:?}", cs.suite()));
+            let tls_cipher = suite.map(|cs| cipher_name(cs.suite()));
             let negotiated_pqc_group = conn
                 .negotiated_key_exchange_group()
                 .and_then(|g| pqc_group_name(g.name()))
@@ -1211,7 +1245,7 @@ async fn check_ssl_via_opts(
                 leaf,
                 state.intermediates_der.clone(),
                 state.stapled_ocsp.clone(),
-                Some((code, msg)),
+                Some(fault),
             )
         }
     };
@@ -1219,17 +1253,18 @@ async fn check_ssl_via_opts(
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let parsed = parse_x509_der(&leaf_der).map_err(|e| SslCheckFailure::new(e.to_string()))?;
 
-    let (mut is_valid, mut err_code, mut err_msg) = match validation_error {
-        None => (true, None, None),
-        Some((code, msg)) => (false, Some(code), Some(msg)),
-    };
+    let mut is_valid = fault.is_none();
+    // Empty for a valid certificate.
+    let (mut err_code, mut err_msg) = fault
+        .map(|fault| (fault.code, fault.words))
+        .unwrap_or_default();
 
     // Matches `SslMonitor.ts`: self-signed covers both DEPTH_ZERO_SELF_SIGNED_CERT and
     // SELF_SIGNED_CERT_IN_CHAIN (private CA root presented in the chain).
     let is_self_signed = parsed.is_self_signed
         || matches!(
-            err_code.as_deref(),
-            Some("DEPTH_ZERO_SELF_SIGNED_CERT" | "SELF_SIGNED_CERT_IN_CHAIN")
+            err_code,
+            "DEPTH_ZERO_SELF_SIGNED_CERT" | "SELF_SIGNED_CERT_IN_CHAIN"
         );
 
     let (supports_post_quantum_key_exchange, post_quantum_key_exchange_group) =
@@ -1255,8 +1290,8 @@ async fn check_ssl_via_opts(
             .await;
             if rev.status == "Revoked" {
                 is_valid = false;
-                err_code = Some("CERT_REVOKED".to_string());
-                err_msg = Some(describe_revocation(&rev));
+                err_code = "CERT_REVOKED";
+                err_msg = describe_revocation(&rev);
             }
             Some(rev)
         }
@@ -1265,8 +1300,8 @@ async fn check_ssl_via_opts(
 
     Ok(SslMonitorResponse {
         is_valid_certificate: Some(is_valid),
-        certificate_validation_error: err_msg,
-        certificate_validation_error_code: err_code,
+        certificate_validation_error: Some(err_msg),
+        certificate_validation_error_code: Some(err_code.to_string()),
         is_self_signed: Some(is_self_signed),
         revocation_status: revocation.as_ref().map(|r| r.status.clone()),
         revocation_check_method: revocation.as_ref().and_then(|r| r.method.clone()),
@@ -1296,6 +1331,8 @@ async fn check_ssl_via_opts(
         supports_post_quantum_key_exchange,
         post_quantum_key_exchange_group,
         response_time_in_ms: Some(elapsed_ms),
+        // What the whole check adds.
+        ..SslMonitorResponse::default()
     })
 }
 
@@ -1303,13 +1340,12 @@ async fn check_ssl_via_opts(
 mod tests {
     use super::*;
     use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
-    use crate::test_support::{joined, localhost_leaf, FakeResolver, TestCa};
+    use crate::test_support::{joined, localhost_leaf, serve_raw_http, FakeResolver, TestCa};
     use rustls::pki_types::PrivateKeyDer;
     use rustls::ServerConfig;
     use std::error::Error;
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::AsyncWriteExt;
     use tokio::net::{TcpListener, TcpSocket, TcpStream};
     use tokio::task::JoinHandle;
     use tokio_rustls::server::TlsStream;
@@ -1320,6 +1356,7 @@ mod tests {
 
     const CN_OID: &[u8] = &[0x55, 0x04, 0x03];
     const ORG_OID: &[u8] = &[0x55, 0x04, 0x0a];
+    const UNIT_OID: &[u8] = &[0x55, 0x04, 0x0b];
     const SAN_OID: &[u8] = &[0x55, 0x1d, 0x11];
     const ED25519_OID: &[u8] = &[0x2b, 0x65, 0x70];
 
@@ -1559,6 +1596,18 @@ mod tests {
             &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01],
         );
         assert_eq!(spki(&rsa).as_deref(), Some("RSA"));
+        // The key follows its algorithm: a modulus, whose high bit has a zero byte before it, and
+        // an exponent.
+        for (modulus, name) in [
+            ([&[0x00, 0x80][..], &[0; 255]].concat(), "RSA (2048-bit)"),
+            ([&[0x7f][..], &[0; 255]].concat(), "RSA (2047-bit)"),
+        ] {
+            let exponent = der_tlv(0x02, &[1, 0, 1]);
+            let key = der_tlv(0x30, &[der_tlv(0x02, &modulus), exponent].concat());
+            let key = der_tlv(0x03, &[vec![0], key].concat());
+            let spki = [der_tlv(0x30, &rsa), key].concat();
+            assert_eq!(parse_spki_algorithm(&spki).as_deref(), Some(name));
+        }
         for (curve, name) in [
             (
                 &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07][..],
@@ -1607,7 +1656,7 @@ mod tests {
     }
 
     #[test]
-    fn names_skip_malformed_and_unknown_attributes() {
+    fn names_are_read_in_node_s_order_without_their_malformed_attributes() {
         let rdn = |atv: Vec<u8>| der_tlv(0x31, &der_tlv(0x30, &atv));
         let name = [
             rdn(der_tlv(0x04, b"not-an-oid")),
@@ -1617,17 +1666,27 @@ mod tests {
             rdn([der_tlv(0x06, CN_OID), der_tlv(0x0c, b"   ")].concat()), // blank value
             rdn([der_tlv(0x06, &[0x55, 0x04, 0x05]), der_tlv(0x13, b"SN-1")].concat()), // serialNumber
             rdn([der_tlv(0x06, ORG_OID), der_tlv(0x0c, b" Acme ")].concat()),
+            rdn([der_tlv(0x06, UNIT_OID), der_tlv(0x0c, b"Web")].concat()),
+            rdn([der_tlv(0x06, UNIT_OID), der_tlv(0x1e, b"\0O\0p\0s")].concat()), // BMPString
+            rdn([der_tlv(0x06, &[0x2a, 0x03]), der_tlv(0x0c, b"own")].concat()), // of nobody's list
             der_tlv(0x31, &[0x30, 0x09]), // truncated attribute
             rdn([der_tlv(0x06, &[0x55, 0x04, 0x06]), der_tlv(0x13, b"US")].concat()),
             vec![0x31, 0x7f], // truncated RDN: stops
             rdn([der_tlv(0x06, &[0x55, 0x04, 0x07]), der_tlv(0x0c, b"Lost")].concat()),
         ]
         .concat();
-        let fields = parse_name_fields(&name);
-        assert_eq!(fields.cn, None);
-        assert_eq!(fields.o.as_deref(), Some("Acme"));
-        assert_eq!(fields.c.as_deref(), Some("US"));
-        assert_eq!(fields.l, None);
+        let attributes = parse_name(&name).into_iter();
+        let attributes: Vec<String> = attributes.map(|(name, text)| name + "=" + &text).collect();
+        assert_eq!(
+            attributes,
+            [
+                "1.2.3=own",
+                "C=US",
+                "O=Acme",
+                "OU=Web, Ops",
+                "serialNumber=SN-1"
+            ]
+        );
     }
 
     #[test]
@@ -1635,7 +1694,7 @@ mod tests {
         let subject = der_name(&[
             (CN_OID, "status.example.com"),
             (ORG_OID, "OneUptime Org"),
-            (&[0x55, 0x04, 0x0b], "Platform"),
+            (UNIT_OID, "Platform"),
             (&[0x55, 0x04, 0x07], "San Francisco"),
             (&[0x55, 0x04, 0x08], "CA"),
             (&[0x55, 0x04, 0x06], "US"),
@@ -1662,7 +1721,12 @@ mod tests {
         assert_eq!(parsed.locality.as_deref(), Some("San Francisco"));
         assert_eq!(parsed.state.as_deref(), Some("CA"));
         assert_eq!(parsed.country.as_deref(), Some("US"));
-        assert_eq!(parsed.issuer.as_deref(), Some("OneUptime Org"));
+        assert_eq!(
+            parsed.issuer.as_deref(),
+            Some(
+                "C=US, CN=status.example.com, L=San Francisco, O=OneUptime Org, OU=Platform, ST=CA"
+            )
+        );
         assert_eq!(parsed.serial_number.as_deref(), Some("012345"));
         assert_eq!(parsed.public_key_algorithm.as_deref(), Some("Ed25519"));
         assert!(parsed.is_self_signed);
@@ -1724,7 +1788,8 @@ mod tests {
         ]
         .concat();
         let tbs = [
-            der_tlv(0x02, &[0x07]),
+            // The zero byte before a high bit is not part of the number.
+            der_tlv(0x02, &[0x00, 0xf3, 0xa4]),
             sig_alg.clone(),
             issuer,
             der_tlv(0x30, &validity),
@@ -1742,9 +1807,9 @@ mod tests {
 
         let parsed = parse_x509_der(&der)?;
 
-        assert_eq!(parsed.serial_number.as_deref(), Some("07"));
+        assert_eq!(parsed.serial_number.as_deref(), Some("F3A4"));
         assert_eq!(parsed.common_name.as_deref(), Some("v1.test"));
-        assert_eq!(parsed.issuer.as_deref(), Some("v1 issuer"));
+        assert_eq!(parsed.issuer.as_deref(), Some("CN=v1 issuer"));
         assert!(!parsed.is_self_signed);
         assert!(parsed.subject_alt_names.is_empty());
         Ok(())
@@ -1768,55 +1833,6 @@ mod tests {
         // A TBS that ends after the serial number.
         let truncated = der_tlv(0x30, &der_tlv(0x30, &der_tlv(0x02, &[0x01])));
         assert!(parse_x509_der(&truncated).is_err());
-    }
-
-    #[test]
-    fn rustls_errors_map_to_node_style_codes() -> TestResult {
-        use rustls::CertificateError as Cert;
-        let self_signed = synthetic_certificate(&der_name(&[(CN_OID, "ss.example")]), &[]);
-        let at = |secs| UnixTime::since_unix_epoch(Duration::from_secs(secs));
-        // Regression: rustls reports WebPKI failures with the `*Context` variants, which
-        // used to fall through to the generic code.
-        for (err, expected) in [
-            (Cert::Expired, "CERT_HAS_EXPIRED"),
-            (
-                Cert::ExpiredContext {
-                    time: at(2),
-                    not_after: at(1),
-                },
-                "CERT_HAS_EXPIRED",
-            ),
-            (Cert::NotValidYet, "CERT_NOT_YET_VALID"),
-            (
-                Cert::NotValidYetContext {
-                    time: at(1),
-                    not_before: at(2),
-                },
-                "CERT_NOT_YET_VALID",
-            ),
-            (Cert::NotValidForName, "ERR_TLS_CERT_ALTNAME_INVALID"),
-            (
-                Cert::NotValidForNameContext {
-                    expected: ServerName::try_from("a.example")?.to_owned(),
-                    presented: vec!["DnsName(\"b.example\")".to_string()],
-                },
-                "ERR_TLS_CERT_ALTNAME_INVALID",
-            ),
-            (Cert::UnknownIssuer, "DEPTH_ZERO_SELF_SIGNED_CERT"),
-        ] {
-            let error = RustlsError::InvalidCertificate(err);
-            assert_eq!(
-                map_rustls_error_code(&error, &self_signed),
-                expected,
-                "{error}"
-            );
-        }
-        let unknown_issuer = RustlsError::InvalidCertificate(Cert::UnknownIssuer);
-        assert_eq!(
-            map_rustls_error_code(&unknown_issuer, &[]),
-            "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
-        );
-        Ok(())
     }
 
     // -- Live TLS handshakes ------------------------------------------------------------------
@@ -2012,17 +2028,13 @@ mod tests {
 
         // A name without an address is not the proxy's to look up.
         let proxy = FakeProxy::start(upstream, ProxyAnswer::Opens, None).await?;
-        for (resolver, why) in [
-            (FakeResolver::failing("no such host"), "no such host"),
-            (
-                FakeResolver::answering(&[]),
-                "could not resolve to any address",
-            ),
+        for resolver in [
+            FakeResolver::failing("no such host"),
+            FakeResolver::answering(&[]),
         ] {
             let out = check_through(&proxy, &resolver, ("localhost", port), &trusted).await?;
             assert!(!out.is_online);
-            let expected = format!("TCP connect to localhost:{port} failed: {why}");
-            assert_eq!(out.failure_cause, expected);
+            assert_eq!(out.failure_cause, "Cannot Find Host.");
         }
         assert_eq!(asked_for(&proxy), Vec::<String>::new());
         Ok(())
@@ -2101,19 +2113,25 @@ mod tests {
             res.certificate_validation_error_code.as_deref(),
             Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE")
         );
-        assert!(res.certificate_validation_error.is_some());
+        assert_eq!(
+            res.certificate_validation_error.as_deref(),
+            Some("SSL Certificate Signed By Unknown Authority.")
+        );
         assert_eq!(res.is_self_signed, Some(false));
         assert_eq!(res.common_name.as_deref(), Some("localhost"));
         assert_eq!(res.organization.as_deref(), Some("OneUptime Test"));
         assert_eq!(res.organizational_unit.as_deref(), Some("Probe"));
-        assert_eq!(res.issuer.as_deref(), Some("OneUptime Test"));
+        assert_eq!(
+            res.issuer.as_deref(),
+            Some("CN=OneUptime Test CA, O=OneUptime Test")
+        );
         assert_eq!(res.public_key_algorithm.as_deref(), Some("ECDSA (P-256)"));
         assert_eq!(
             res.subject_alt_names,
             Some(vec!["localhost".to_string(), "127.0.0.1".to_string()])
         );
         assert_eq!(res.tls_protocol.as_deref(), Some("TLSv1.3"));
-        assert!(res.tls_cipher.is_some_and(|c| c.starts_with("TLS13_")));
+        assert_eq!(res.tls_cipher.as_deref(), Some("TLS_AES_256_GCM_SHA384"));
         assert!(res.created_at.is_some() && res.expires_at.is_some());
         assert!(res.response_time_in_ms.is_some());
         Ok(())
@@ -2135,8 +2153,9 @@ mod tests {
 
         joined(server).await??;
         assert_eq!(res.is_valid_certificate, Some(true));
-        assert_eq!(res.certificate_validation_error, None);
-        assert_eq!(res.certificate_validation_error_code, None);
+        // Looked at, and without a fault.
+        assert_eq!(res.certificate_validation_error.as_deref(), Some(""));
+        assert_eq!(res.certificate_validation_error_code.as_deref(), Some(""));
         Ok(())
     }
 
@@ -2445,54 +2464,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connect_failures_name_the_host_and_say_why() -> TestResult {
+    async fn a_failed_connection_says_why_in_plain_words() -> TestResult {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         drop(listener);
         let both_closed =
             FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::LOCALHOST), "127.0.0.2".parse()?]);
+        let (second, instant) = (Duration::from_secs(5), Duration::from_millis(50));
         for (resolver, timeout, cause) in [
             (
                 FakeResolver::failing("Name or service not known"),
-                Duration::from_secs(5),
-                format!("TCP connect to tls.example:{port} failed: Name or service not known"),
+                second,
+                "Cannot Find Host.",
             ),
-            (
-                FakeResolver::answering(&[]),
-                Duration::from_secs(5),
-                format!(
-                    "TCP connect to tls.example:{port} failed: could not resolve to any address"
-                ),
-            ),
+            (FakeResolver::answering(&[]), second, "Cannot Find Host."),
             (
                 FakeResolver::hanging(),
-                Duration::from_millis(50),
-                "SSL Certificate Monitor - the connection timed out after 50ms.".to_string(),
+                instant,
+                "SSL Certificate Monitor - the connection timed out after 50ms.",
             ),
-            (
-                both_closed,
-                Duration::from_secs(5),
-                format!(
-                    "TCP connect to tls.example:{port} failed: \
-                     127.0.0.1:{port}: Connection refused (os error 111); \
-                     127.0.0.2:{port}: Connection refused (os error 111)"
-                ),
-            ),
+            (both_closed, second, "Connection Refused."),
         ] {
             let res = check_ssl_with(&resolver, "tls.example", port, timeout, &[]).await;
-            assert_eq!(res.err().map(|f| f.message), Some(cause));
+            assert_eq!(res.err().map(|f| f.message).as_deref(), Some(cause));
         }
         Ok(())
-    }
-
-    #[tokio::test]
-    async fn refused_connections_are_reported() {
-        let res = check_ssl("127.0.0.1", 1, Duration::from_secs(5), &[]).await;
-        assert!(
-            res.as_ref()
-                .is_err_and(|e| e.message.starts_with("TCP connect to 127.0.0.1:1 failed: ")),
-            "{res:?}"
-        );
     }
 
     #[tokio::test]
@@ -2536,27 +2532,25 @@ mod tests {
         Ok(())
     }
 
-    /// Answers one connection with plain text and hands back the open socket.
-    async fn serve_plain_text(listener: TcpListener) -> std::io::Result<TcpStream> {
-        let (mut stream, _) = listener.accept().await?;
-        stream.write_all(b"NOT TLS\r\n").await?;
-        Ok(stream)
-    }
-
     #[tokio::test]
-    async fn non_tls_servers_fail_the_handshake() -> TestResult {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        let server = tokio::spawn(serve_plain_text(listener));
+    async fn a_server_that_does_not_speak_tls_is_told_from_one_that_hangs_up() -> TestResult {
+        for (answer, cause) in [
+            (
+                "NOT TLS\r\n",
+                "The server did not answer in TLS. The port may be one for plain HTTP or another protocol.",
+            ),
+            (
+                "",
+                "The server closed the connection before the TLS handshake was done.",
+            ),
+        ] {
+            let (addr, server) = serve_raw_http(answer.as_bytes()).await?;
 
-        let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await;
+            let res = check_ssl("127.0.0.1", addr.port(), Duration::from_secs(5), &[]).await;
 
-        joined(server).await??;
-        let prefix = format!("TLS handshake with 127.0.0.1:{port} failed: ");
-        assert!(
-            res.as_ref().is_err_and(|e| e.message.starts_with(&prefix)),
-            "{res:?}"
-        );
+            joined(server).await??;
+            assert_eq!(res.err().map(|f| f.message).as_deref(), Some(cause));
+        }
         Ok(())
     }
 
@@ -2657,7 +2651,7 @@ mod tests {
     #[tokio::test]
     async fn pqc_secondary_probe_covers_classical_tls13_rejection_mlkem_and_error_helpers(
     ) -> TestResult {
-        // 1. pqc_group_name all arms + ssl_timeout_message + map_rustls_error_code_with_chain all arms
+        // 1. pqc_group_name all arms + ssl_timeout_message
         assert_eq!(
             pqc_group_name(NamedGroup::X25519MLKEM768),
             Some("X25519MLKEM768")
@@ -2675,34 +2669,6 @@ mod tests {
 
         let ca = TestCa::new()?;
         let (leaf_cert, leaf_key) = localhost_leaf(&ca)?;
-        assert_eq!(
-            map_rustls_error_code(
-                &RustlsError::InvalidCertificate(rustls::CertificateError::Expired),
-                &leaf_cert
-            ),
-            "CERT_HAS_EXPIRED"
-        );
-        assert_eq!(
-            map_rustls_error_code(
-                &RustlsError::InvalidCertificate(rustls::CertificateError::NotValidYet),
-                &leaf_cert
-            ),
-            "CERT_NOT_YET_VALID"
-        );
-        assert_eq!(
-            map_rustls_error_code(
-                &RustlsError::InvalidCertificate(rustls::CertificateError::NotValidForName),
-                &leaf_cert
-            ),
-            "ERR_TLS_CERT_ALTNAME_INVALID"
-        );
-        assert_eq!(
-            map_rustls_error_code(
-                &RustlsError::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
-                &leaf_cert
-            ),
-            "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
-        );
 
         // 2. TLS 1.3 server offering ONLY classical X25519 -> primary handshake succeeds with TLSv1.3
         //    classical group, triggering `probe_post_quantum_key_exchange` which gets a TLS alert rejection -> Some(false)!

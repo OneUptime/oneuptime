@@ -1,0 +1,507 @@
+//! What a check that failed says of it, which goes to the monitor's page and log, and to the
+//! incident and its email (issue #17153): the words of the Node probe, or words as plain. And how
+//! often it was tried, and how long its phases took.
+
+use super::*;
+use crate::monitors::website_api::resolve_and_validate_ssrf_with_resolver;
+use crate::test_support::{
+    expired_localhost_leaf, localhost_leaf, self_signed_localhost_leaf, serve_https_with_cert,
+    BoxError,
+};
+use crate::wire::RequestFailedPhase::{self, *};
+use axum::extract::Path;
+use axum::http::StatusCode;
+use axum::response::Redirect;
+use flate2::{write::GzEncoder, Compression};
+use std::io::Write;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const HTTP_CHECKS: [&str; 2] = ["Website", "API"];
+
+const NOT_TLS: &str =
+    "The server did not answer in TLS. The port may be one for plain HTTP or another protocol.";
+const UNKNOWN_AUTHORITY: &str = "SSL Certificate Signed By Unknown Authority.";
+
+/// A server that answers every connection with `answer`, whatever it is asked, and hangs up.
+async fn answering(answer: impl Into<Vec<u8>>) -> std::io::Result<SocketAddr> {
+    let answer = answer.into();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        while let Ok((mut connection, _)) = listener.accept().await {
+            let _ = connection.read(&mut [0; 4096]).await;
+            let _ = connection.write_all(&answer).await;
+            let _ = connection.shutdown().await;
+            // To close with something unread would be a reset.
+            let _ = connection.read_to_end(&mut Vec::new()).await;
+        }
+    });
+    Ok(address)
+}
+
+/// An answer of 200 whose body is `body`, sent with `headers`.
+fn answer_of(headers: &str, body: &[u8]) -> Vec<u8> {
+    [format!("HTTP/1.1 200 OK\r\n{headers}\r\n").as_bytes(), body].concat()
+}
+
+fn gzipped(text: &str) -> std::io::Result<Vec<u8>> {
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    gzip.write_all(text.as_bytes())?;
+    gzip.finish()
+}
+
+/// A port nobody listens on.
+fn closed_port() -> std::io::Result<SocketAddr> {
+    std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()
+}
+
+/// A server for HTTPS with the certificate and key `leaf`.
+async fn https(leaf: (Vec<u8>, PrivateKeyDer<'static>)) -> Result<SocketAddr, BoxError> {
+    Ok(serve_https_with_cert(leaf.0, leaf.1, "{}").await?.0)
+}
+
+/// An executor whose probe trusts the certificates of `ca`.
+fn trusting(ca: &TestCa) -> Result<MonitorExecutor, BoxError> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("trusted.pem");
+    std::fs::write(&file, ca.pem())?;
+    executor_with(&[("NODE_EXTRA_CA_CERTS", &file.display().to_string())])
+}
+
+#[tokio::test]
+async fn a_request_that_failed_says_why_in_plain_words() -> TestResult {
+    let ca = TestCa::new()?;
+    let two_hundred_headers = "X-Shop: open\r\n".repeat(200);
+    let exec = executor()?;
+    for kind in HTTP_CHECKS {
+        // `openssl req -x509` makes a certificate of a CA, which is refused for that first.
+        let (of_a_ca, server) = start_self_signed_tls().await?;
+        let expired = https(expired_localhost_leaf(&ca)?).await?;
+        let self_signed = https(self_signed_localhost_leaf()?).await?;
+        let unknown = https(localhost_leaf(&ca)?).await?;
+        let closed = closed_port()?;
+        let plain = serve(Router::new()).await?;
+        let not_gzip = answer_of(
+            "Content-Encoding: gzip\r\nContent-Length: 9\r\n",
+            b"not gzip!",
+        );
+        let cut = answer_of("Content-Length: 100\r\n", b"cut");
+        let garbled = answer_of("Transfer-Encoding: chunked\r\n", b"zz\r\nup\r\n0\r\n\r\n");
+        let huge = answer_of("Content-Length: 99999999999\r\n", b"");
+        let rows: [(String, RequestFailedPhase, &str, &str); 14] = [
+            (
+                format!("https://{of_a_ca}/"),
+                CertificateError,
+                "SELF_SIGNED_CERT",
+                "Self Signed Certificate.",
+            ),
+            (
+                format!("https://{self_signed}/"),
+                CertificateError,
+                "SELF_SIGNED_CERT",
+                "Self Signed Certificate.",
+            ),
+            (
+                format!("https://{expired}/"),
+                CertificateError,
+                "CERT_HAS_EXPIRED",
+                "SSL Certificate Expired.",
+            ),
+            (
+                format!("https://{unknown}/"),
+                CertificateError,
+                "CERT_UNKNOWN_AUTHORITY",
+                UNKNOWN_AUTHORITY,
+            ),
+            (
+                format!("https://{plain}/"),
+                TlsHandshake,
+                "TLS_ERROR",
+                NOT_TLS,
+            ),
+            (
+                format!("https://{}/", answering("").await?),
+                TcpConnection,
+                "ECONNRESET",
+                "The server closed the connection before the TLS handshake was done.",
+            ),
+            (
+                format!("http://{closed}/"),
+                TcpConnection,
+                "ECONNREFUSED",
+                "Connection Refused.",
+            ),
+            (
+                format!("http://{}/", answering("").await?),
+                TcpConnection,
+                "ECONNRESET",
+                "socket hang up",
+            ),
+            (
+                format!("http://{}/", answering("220 mail.example.com ESMTP\r\n").await?),
+                ServerResponse,
+                "INVALID_HTTP_RESPONSE",
+                "The server did not answer in HTTP/1.1. The port may be one for HTTPS or another protocol.",
+            ),
+            (
+                format!("http://{}/", answering(answer_of(&two_hundred_headers, b"")).await?),
+                ServerResponse,
+                "INVALID_HTTP_RESPONSE",
+                "The server's answer has more headers than the probe reads.",
+            ),
+            (
+                format!("http://{}/", answering(garbled).await?),
+                ServerResponse,
+                "INVALID_HTTP_RESPONSE",
+                "The server's answer is not valid HTTP/1.1.",
+            ),
+            (
+                format!("http://{}/", answering(cut).await?),
+                TcpConnection,
+                "ECONNRESET",
+                "The connection closed before the whole response arrived.",
+            ),
+            (
+                format!("http://{}/", answering(not_gzip).await?),
+                ServerResponse,
+                "Z_DATA_ERROR",
+                "The response could not be decompressed. It is not compressed as its Content-Encoding header says.",
+            ),
+            (
+                format!("http://{}/", answering(huge).await?),
+                ServerResponse,
+                "RESPONSE_TOO_LARGE",
+                "Remote response exceeded the allowed size.",
+            ),
+        ];
+        for (url, phase, code, cause) in rows {
+            let step = json!({ "monitorDestination": url, "useHeadRequest": false });
+            let res = run_step(&exec, kind, step).await?;
+            assert_eq!(res.failure_cause, cause, "{kind}");
+            assert_eq!(res.is_online, Some(false), "{kind}: {cause}");
+            assert_eq!(res.is_timeout, Some(false), "{kind}: {cause}");
+            let details = res.request_failed_details.ok_or("no details")?;
+            assert_eq!(details.failed_phase, phase, "{cause}");
+            assert_eq!(details.error_code.as_deref(), Some(code), "{cause}");
+            // Neither the client's words, which name the URL, nor the number of an error.
+            let said = serde_json::to_string(&details)?;
+            for not_plain in [
+                "error sending request",
+                "error decoding",
+                "os error",
+                "http://",
+            ] {
+                assert!(!said.contains(not_plain), "{said}");
+            }
+            let attempts = res.probe_attempts.ok_or("no attempts")?;
+            let said = attempts
+                .iter()
+                .map(|attempt| attempt.failure_cause.as_deref());
+            assert!(said.eq([Some(cause)]), "{kind}: {cause}");
+        }
+        server.abort();
+    }
+    Ok(())
+}
+
+/// The words name what the certificate is for: a server often answers with that of another site.
+#[tokio::test]
+async fn a_certificate_for_another_name_says_so() -> TestResult {
+    let ca = TestCa::new()?;
+    let extensions =
+        "basicConstraints=CA:FALSE\nsubjectAltName=DNS:shop.example.com,IP:192.0.2.7\n";
+    let address = https(ca.issue("shop", "/CN=shop.example.com", extensions)?).await?;
+    for kind in ["Website", "API", "SSL Certificate"] {
+        let step = json!({ "monitorDestination": format!("https://{address}/") });
+        let res = run_step(&trusting(&ca)?, kind, step).await?;
+        assert_eq!(
+            res.failure_cause,
+            "Hostname/IP does not match certificate's altnames: IP: 127.0.0.1 is not in the cert's list: 192.0.2.7",
+            "{kind}"
+        );
+    }
+    Ok(())
+}
+
+/// The status is why a website is down. An API's check says it of its attempt only: what is wrong
+/// with it is for the criteria to say.
+#[tokio::test]
+async fn an_error_status_is_why_a_website_failed() -> TestResult {
+    let status = |Path(status): Path<u16>| async move {
+        StatusCode::from_u16(status).map_err(|error| error.to_string())
+    };
+    let address = serve(Router::new().route("/{status}", get(status))).await?;
+    let exec = executor()?;
+    for (status, meaning) in [
+        (400, "The request was malformed or invalid."),
+        (401, "Authentication is required or has failed."),
+        (403, "Access to the resource is forbidden."),
+        (404, "The requested resource was not found."),
+        (429, "This indicates a client-side error."),
+        (503, "This indicates a server-side error."),
+    ] {
+        let step = json!({
+            "monitorDestination": format!("http://{address}/{status}"),
+            "useHeadRequest": false,
+        });
+        let website = run_step(&exec, "Website", step.clone()).await?;
+        // It answered: only the criteria take the status for what it is.
+        assert_eq!(website.is_online, Some(true));
+        assert_eq!(website.response_code, Some(status));
+        let cause = format!("Request failed with status code {status}");
+        assert_eq!(website.failure_cause, cause);
+        let details = website.request_failed_details.ok_or("no details")?;
+        assert_eq!(details.failed_phase, ServerResponse);
+        assert_eq!(details.error_code, Some(format!("HTTP_{status}")));
+        assert_eq!(
+            details.error_description,
+            format!("Server responded with HTTP status {status}. {meaning}")
+        );
+        let attempts = website.probe_attempts.ok_or("no attempts")?;
+        assert!(!attempts[0].is_online);
+        assert_eq!(attempts[0].failure_cause, Some(cause));
+
+        let api = run_step(&exec, "API", step).await?;
+        assert_eq!(api.is_online, Some(true));
+        assert_eq!(api.failure_cause, "");
+        assert_eq!(api.request_failed_details, None);
+        let attempts = api.probe_attempts.ok_or("no attempts")?;
+        assert!(attempts[0].is_online);
+        let returned = format!("Server returned {status}");
+        assert_eq!(attempts[0].failure_cause, Some(returned));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_check_that_ran_out_of_time_says_how_often_it_was_tried() -> TestResult {
+    // It takes connections, and never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").await?;
+    for kind in HTTP_CHECKS {
+        let step = json!({
+            "monitorDestination": format!("http://{}/", silent.local_addr()?),
+            "useHeadRequest": false,
+            "requestTimeoutInMs": 100,
+            "retryCount": 1,
+        });
+        let res = run_step(&executor()?, kind, step).await?;
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(
+            res.failure_cause,
+            "Request was tried 2 times and it timed out."
+        );
+        let attempts = res.probe_attempts.ok_or("no attempts")?;
+        let said = attempts.iter().map(|a| a.failure_cause.as_deref());
+        assert!(said.eq([Some("Timeout Error."); 2]));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_port_and_a_certificate_check_say_why_they_failed() -> TestResult {
+    let ca = TestCa::new()?;
+    let exec = executor()?;
+    let closed = closed_port()?;
+    for (address, is_online, cause) in [
+        (closed, false, "Connection Refused."),
+        (serve(Router::new()).await?, false, NOT_TLS),
+        (
+            https(expired_localhost_leaf(&ca)?).await?,
+            true,
+            "SSL Certificate Expired.",
+        ),
+        (
+            https(self_signed_localhost_leaf()?).await?,
+            true,
+            "Self Signed Certificate.",
+        ),
+        (https(localhost_leaf(&ca)?).await?, true, UNKNOWN_AUTHORITY),
+    ] {
+        let step = json!({ "monitorDestination": format!("https://{address}") });
+        let res = run_step(&exec, "SSL Certificate", step).await?;
+        assert_eq!(res.failure_cause, cause);
+        assert_eq!(res.is_online, Some(is_online), "{cause}");
+    }
+    let step = json!({
+        "monitorDestination": closed.ip(),
+        "monitorDestinationPort": closed.port(),
+    });
+    let res = run_step(&exec, "Port", step).await?;
+    let refused = format!("Error: connect ECONNREFUSED {closed}");
+    assert_eq!(res.failure_cause, refused);
+    let details = res.request_failed_details.ok_or("no details")?;
+    assert_eq!(details.error_code.as_deref(), Some("ECONNREFUSED"));
+    assert_eq!(details.raw_error_message, Some(refused));
+    Ok(())
+}
+
+/// Browsers show a compressed page that lacks its end, or has something after it. So did the
+/// Node probe.
+#[tokio::test]
+async fn a_compressed_answer_is_read_without_its_end_and_with_more_after_it() -> TestResult {
+    let whole = gzipped("all healthy")?;
+    let headers = "Content-Encoding: gzip\r\nConnection: close\r\n";
+    for body in [
+        whole.clone(),
+        whole[..whole.len() - 8].to_vec(),
+        [whole.as_slice(), b"<!-- cached -->"].concat(),
+    ] {
+        let address = answering(answer_of(headers, &body)).await?;
+        for kind in HTTP_CHECKS {
+            let step = json!({
+                "monitorDestination": format!("http://{address}/"),
+                "useHeadRequest": false,
+            });
+            let res = run_step(&executor()?, kind, step).await?;
+            assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+            assert_eq!(res.response_body, Some(json!("all healthy")));
+        }
+    }
+    Ok(())
+}
+
+/// Trying again changes neither, and holds back the news of the outage.
+#[tokio::test]
+async fn a_redirect_loop_and_an_unknown_name_are_not_tried_again() -> TestResult {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let circle = move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async { Redirect::temporary("/") }
+    };
+    let circle = serve(Router::new().route("/", get(circle))).await?;
+    for (url, cause) in [
+        (
+            format!("http://{circle}/"),
+            "Monitor target exceeded 10 redirects.",
+        ),
+        ("http://nowhere.invalid/".to_string(), "Cannot Find Host."),
+    ] {
+        let step = json!({
+            "monitorDestination": url,
+            "useHeadRequest": false,
+            "retryCount": 3,
+        });
+        let res = run_step(&executor()?, "Website", step).await?;
+        assert_eq!(res.failure_cause, cause);
+        assert_eq!(res.total_attempts, Some(1), "{cause}");
+        assert_eq!(res.probe_attempts.map(|tries| tries.len()), Some(1));
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 11);
+    Ok(())
+}
+
+/// One lookup that failed is no outage.
+#[tokio::test(start_paused = true)]
+async fn a_name_is_looked_up_again_before_it_counts_as_unknown() {
+    for (failures, is_found) in [(2, true), (3, false)] {
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let resolver = AnsweringLate {
+            failures,
+            answer: [93, 184, 216, 34].into(),
+            lookups: Arc::clone(&lookups),
+        };
+        let found = resolve_and_validate_ssrf_with_resolver(
+            "http://shop.example.com/",
+            &SsrfPolicy::default(),
+            None,
+            MONITOR_TARGET_LABEL,
+            &resolver,
+        )
+        .await;
+        assert_eq!(found.is_ok(), is_found);
+        assert_eq!(lookups.load(Ordering::SeqCst), 3);
+    }
+}
+
+/// The waterfall of a check, and the metrics of the connect and of the handshake.
+#[tokio::test]
+async fn the_phases_of_the_first_connection_are_timed() -> TestResult {
+    const LATE: Duration = Duration::from_millis(100);
+    let ca = TestCa::new()?;
+    let (cert, key) = localhost_leaf(&ca)?;
+    let tls = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![CertificateDer::from(cert)], key)?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    // It is late to the handshake, and with its answer.
+    let server = tokio::spawn(async move {
+        let (connection, _) = listener.accept().await?;
+        tokio::time::sleep(LATE).await;
+        let acceptor = TlsAcceptor::from(Arc::new(tls));
+        let mut connection = acceptor.accept(connection).await?;
+        let _ = connection.read(&mut [0; 4096]).await?;
+        tokio::time::sleep(LATE).await;
+        let answer = answer_of("Content-Length: 2\r\n", b"up");
+        connection.write_all(&answer).await?;
+        connection.shutdown().await
+    });
+    let step = json!({
+        "monitorDestination": format!("https://{address}/"),
+        "useHeadRequest": false,
+    });
+    let res = run_step(&trusting(&ca)?, "Website", step).await?;
+    joined(server).await??;
+    assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+    let timings = serde_json::to_value(res.http_timings)?;
+    let phase = |name: &str| {
+        timings[name]
+            .as_f64()
+            .ok_or(format!("no {name}: {timings}"))
+    };
+    let [connect, handshake] = [phase("tcpConnectInMs")?, phase("tlsHandshakeInMs")?];
+    let [first_byte, download] = [phase("timeToFirstByteInMs")?, phase("downloadInMs")?];
+    let late = LATE.as_secs_f64() * 1000.0;
+    assert!(handshake >= late && first_byte >= late, "{timings}");
+    // An address is not looked up.
+    assert_eq!(timings.get("dnsLookupInMs"), None);
+    // None of them holds the time of another.
+    let all = connect + handshake + first_byte + download;
+    let took = res.response_time_in_ms.ok_or("no time")?;
+    assert!(all <= took + 0.1, "{all} of {took} ms: {timings}");
+
+    // What a page redirects to is part of its download.
+    let slow = || async {
+        tokio::time::sleep(LATE).await;
+        "up"
+    };
+    let pages = Router::new()
+        .route("/", get(|| async { Redirect::temporary("/slow") }))
+        .route("/slow", get(slow));
+    let step = json!({
+        "monitorDestination": format!("http://{}/", serve(pages).await?),
+        "useHeadRequest": false,
+    });
+    let res = run_step(&executor()?, "Website", step).await?;
+    let timings = res.http_timings.ok_or("no timings")?;
+    assert!(timings
+        .download_in_ms
+        .is_some_and(|download| download >= late));
+    assert_eq!(timings.tls_handshake_in_ms, None);
+    Ok(())
+}
+
+/// What a server compresses with a coding the probe did not name, the probe cannot read.
+#[tokio::test]
+async fn an_answer_is_asked_for_in_the_codings_the_probe_reads() -> TestResult {
+    let address = start_http_target().await?;
+    let step = json!({ "monitorDestination": format!("http://{address}/echo") });
+    let res = run_step(&executor()?, "API", step).await?;
+    let echoed = answered(&res).ok_or("no body")?;
+    let asked = echoed["headers"]["accept-encoding"]
+        .as_str()
+        .unwrap_or_default();
+    let mut codings: Vec<&str> = asked.split(',').map(str::trim).collect();
+    codings.sort_unstable();
+    assert_eq!(codings, ["br", "deflate", "gzip"]);
+
+    // JSON that begins with a byte order mark is JSON.
+    let marked = || async { "\u{feff}{\"status\":\"ok\"}" };
+    let address = serve(Router::new().route("/", get(marked))).await?;
+    let step = json!({ "monitorDestination": format!("http://{address}/") });
+    let res = run_step(&executor()?, "API", step).await?;
+    assert_eq!(answered(&res), Some(json!({ "status": "ok" })));
+    Ok(())
+}

@@ -514,7 +514,9 @@ fn map_ssrf_validation_error(
                 "The monitor's target is not a valid HTTP or HTTPS destination, so no request was attempted. {msg}"
             ),
         ),
-        Refusal::Unreachable => ("TARGET_UNREACHABLE", DESC_TARGET_UNREACHABLE.to_string()),
+        Refusal::Unreachable | Refusal::Unresolved => {
+            ("TARGET_UNREACHABLE", DESC_TARGET_UNREACHABLE.to_string())
+        }
     };
     AttemptFailure {
         phase: RequestFailedPhase::TargetResolution,
@@ -527,6 +529,37 @@ fn map_ssrf_validation_error(
     }
 }
 
+/// How often the host of a request is looked up before its name counts as one that does not
+/// resolve, how long apart, and how long all of it may take (`EgressGuard.defaultResolve`): one
+/// failed lookup is not to be an incident, and a request whose host was not found is not tried
+/// again.
+const LOOKUP_ATTEMPTS: u32 = 3;
+const LOOKUP_RETRY_PAUSE: Duration = Duration::from_millis(150);
+const LOOKUP_BUDGET: Duration = Duration::from_secs(15);
+
+/// The addresses `resolver` gives for the host of a request, or `None` when it gave none.
+async fn look_up_request_host(
+    host: &str,
+    port: u16,
+    resolver: &dyn HostResolver,
+) -> Option<Vec<SocketAddr>> {
+    let lookups = async {
+        let mut attempt = 1;
+        loop {
+            let looked_up = resolver.lookup(host, port).await;
+            if looked_up.is_ok() || attempt == LOOKUP_ATTEMPTS {
+                return looked_up.ok();
+            }
+            attempt += 1;
+            tokio::time::sleep(LOOKUP_RETRY_PAUSE).await;
+        }
+    };
+    tokio::time::timeout(LOOKUP_BUDGET, lookups)
+        .await
+        .ok()
+        .flatten()
+}
+
 /// Resolves `raw_url`'s host and holds its addresses to `policy`, which a refusal names
 /// `target_label`. Answers the URL, the addresses approved, and how long the lookup took.
 pub(crate) async fn resolve_and_validate_ssrf(
@@ -534,7 +567,7 @@ pub(crate) async fn resolve_and_validate_ssrf(
     policy: &SsrfPolicy,
     private_network_hint: Option<&str>,
     target_label: &str,
-) -> Result<(Url, Vec<IpAddr>, Option<f64>), AttemptFailure> {
+) -> Result<(Url, Vec<IpAddr>, Option<Duration>), AttemptFailure> {
     resolve_and_validate_ssrf_with_resolver(
         raw_url,
         policy,
@@ -552,7 +585,7 @@ pub(crate) async fn resolve_and_validate_ssrf_with_resolver(
     private_network_hint: Option<&str>,
     target_label: &str,
     resolver: &dyn HostResolver,
-) -> Result<(Url, Vec<IpAddr>, Option<f64>), AttemptFailure> {
+) -> Result<(Url, Vec<IpAddr>, Option<Duration>), AttemptFailure> {
     let parsed = Url::parse(raw_url).map_err(|e| {
         let msg = format!("invalid URL '{raw_url}': {e}");
         AttemptFailure {
@@ -603,7 +636,8 @@ pub(crate) async fn resolve_and_validate_ssrf_with_resolver(
 
     let port = validated.port_or_known_default().unwrap_or(80);
     let dns_start = Instant::now();
-    let addrs = resolver.lookup(bare_host, port).await.map_err(|_| {
+    let looked_up = look_up_request_host(bare_host, port, resolver).await;
+    let addrs = looked_up.ok_or_else(|| {
         if policy.opaque_errors {
             let msg = "Target could not be reached.".to_string();
             AttemptFailure {
@@ -626,11 +660,11 @@ pub(crate) async fn resolve_and_validate_ssrf_with_resolver(
                 error_description: DESC_DNS_RESOLUTION_FAILED.to_string(),
                 raw_error_message: Some(raw),
                 is_timeout: false,
-                refusal: None,
+                refusal: Some(Refusal::Unresolved),
             }
         }
     })?;
-    let elapsed = dns_start.elapsed().as_secs_f64() * 1000.0;
+    let elapsed = dns_start.elapsed();
     let resolved_ips: Vec<IpAddr> = addrs.into_iter().map(|sa| sa.ip()).collect();
 
     let validated = policy
@@ -654,60 +688,68 @@ pub(crate) async fn read_bounded_bytes(
     mut resp: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Bytes, AttemptFailure> {
-    if let Some(len) = resp.content_length() {
-        if len > max_bytes as u64 {
-            let msg = format!("response exceeded {max_bytes} bytes limit");
-            return Err(AttemptFailure {
-                phase: RequestFailedPhase::ServerResponse,
-                error_code: Some(RESPONSE_TOO_LARGE.to_string()),
-                failure_cause: msg.clone(),
-                error_description: format!("Request failed: {msg}"),
-                raw_error_message: Some(msg),
-                is_timeout: false,
-                refusal: None,
-            });
+    let too_large = || {
+        let words = "Remote response exceeded the allowed size.";
+        answered_badly(RESPONSE_TOO_LARGE, words, words.to_string())
+    };
+    if resp
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) if body.len().saturating_add(chunk.len()) > max_bytes => {
+                return Err(too_large());
+            }
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break,
+            Err(error) => match classify_body_error(&error) {
+                Some(failure) => return Err(failure),
+                None => break,
+            },
         }
     }
-    let mut acc = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|err| {
-        let raw = err.to_string();
-        if err.is_timeout() {
-            AttemptFailure {
-                phase: RequestFailedPhase::RequestTimeout,
-                error_code: Some("ETIMEDOUT".to_string()),
-                failure_cause: "Timeout Error.".to_string(),
-                error_description: DESC_REQUEST_TIMED_OUT.to_string(),
-                raw_error_message: Some(raw),
-                is_timeout: true,
-                refusal: None,
-            }
-        } else {
-            AttemptFailure {
-                phase: RequestFailedPhase::NetworkError,
-                error_code: None,
-                failure_cause: raw.clone(),
-                error_description: DESC_NETWORK_ERROR.to_string(),
-                raw_error_message: Some(raw),
-                is_timeout: false,
-                refusal: None,
-            }
-        }
-    })? {
-        if acc.len().saturating_add(chunk.len()) > max_bytes {
-            let msg = format!("response exceeded {max_bytes} bytes limit");
-            return Err(AttemptFailure {
-                phase: RequestFailedPhase::ServerResponse,
-                error_code: Some(RESPONSE_TOO_LARGE.to_string()),
-                failure_cause: msg.clone(),
-                error_description: format!("Request failed: {msg}"),
-                raw_error_message: Some(msg),
-                is_timeout: false,
-                refusal: None,
-            });
-        }
-        acc.extend_from_slice(&chunk);
+    Ok(Bytes::from(body))
+}
+
+/// Why reading a body failed with `error`. `None` for a compressed one that only lacks its end, or
+/// has something after it: a browser shows it, and so did the Node probe.
+fn classify_body_error(error: &reqwest::Error) -> Option<AttemptFailure> {
+    use std::io::ErrorKind;
+    if error.is_timeout() {
+        return Some(attempt_timeout_failure());
     }
-    Ok(Bytes::from(acc))
+    let raw = innermost_words(error);
+    let kind = reasons_of(error)
+        .find_map(|reason| reason.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind);
+    let is_of_the_connection = reasons_of(error).any(|reason| reason.is::<hyper::Error>());
+    match kind {
+        None | Some(ErrorKind::UnexpectedEof) if !is_of_the_connection => None,
+        Some(ErrorKind::InvalidInput | ErrorKind::InvalidData) if is_of_the_connection => {
+            let words = "The server's answer is not valid HTTP/1.1.";
+            Some(answered_badly("INVALID_HTTP_RESPONSE", words, raw))
+        }
+        _ if is_of_the_connection => {
+            let words = "The connection closed before the whole response arrived.";
+            Some(AttemptFailure {
+                phase: RequestFailedPhase::TcpConnection,
+                error_code: Some("ECONNRESET".to_string()),
+                failure_cause: words.to_string(),
+                error_description: DESC_CONNECTION_RESET.to_string(),
+                raw_error_message: Some(raw),
+                is_timeout: false,
+                refusal: None,
+            })
+        }
+        _ => {
+            let words = "The response could not be decompressed. It is not compressed as its Content-Encoding header says.";
+            Some(answered_badly("Z_DATA_ERROR", words, raw))
+        }
+    }
 }
 
 /// Formats a proxy `CONNECT` tunnel refusal in `ProxyTunnelRefusal.ts`'s exact
@@ -893,6 +935,11 @@ pub(super) fn classify_io_error(
     is_ipv6_dest: bool,
     port: Option<u16>,
 ) -> AttemptFailure {
+    // As Node says it.
+    let connect = |code: &str| match port {
+        Some(port) => format!("connect {code} {host}:{port}"),
+        None => format!("connect {code} {host}"),
+    };
     let raw = io_err.to_string();
     if let Some(probe_kind) = probe_network_failure_kind(io_err) {
         let code = match probe_kind {
@@ -900,12 +947,8 @@ pub(super) fn classify_io_error(
             ProbeNetworkFailureKind::AddressFamilyNotSupported => "EAFNOSUPPORT",
             ProbeNetworkFailureKind::NetworkUnreachable => "ENETUNREACH",
         };
-        let detail = match port {
-            Some(p) => format!("connect {code} {host}:{p}"),
-            None => format!("connect {code} {host}"),
-        };
         let (cause, details) =
-            classify_probe_network_failure(probe_kind, host, is_ipv6_dest, &detail);
+            classify_probe_network_failure(probe_kind, host, is_ipv6_dest, &connect(code));
         return AttemptFailure {
             phase: details.failed_phase,
             error_code: details.error_code,
@@ -918,21 +961,15 @@ pub(super) fn classify_io_error(
     }
 
     match io_err.kind() {
-        std::io::ErrorKind::ConnectionRefused => {
-            let node_raw = match port {
-                Some(p) => format!("connect ECONNREFUSED {host}:{p}"),
-                None => format!("connect ECONNREFUSED {host}"),
-            };
-            AttemptFailure {
-                phase: RequestFailedPhase::TcpConnection,
-                error_code: Some("ECONNREFUSED".to_string()),
-                failure_cause: "Connection Refused.".to_string(),
-                error_description: DESC_CONNECTION_REFUSED.to_string(),
-                raw_error_message: Some(node_raw),
-                is_timeout: false,
-                refusal: None,
-            }
-        }
+        std::io::ErrorKind::ConnectionRefused => AttemptFailure {
+            phase: RequestFailedPhase::TcpConnection,
+            error_code: Some("ECONNREFUSED".to_string()),
+            failure_cause: "Connection Refused.".to_string(),
+            error_description: DESC_CONNECTION_REFUSED.to_string(),
+            raw_error_message: Some(connect("ECONNREFUSED")),
+            is_timeout: false,
+            refusal: None,
+        },
         std::io::ErrorKind::ConnectionReset => AttemptFailure {
             phase: RequestFailedPhase::TcpConnection,
             error_code: Some("ECONNRESET".to_string()),
@@ -954,7 +991,7 @@ pub(super) fn classify_io_error(
         std::io::ErrorKind::HostUnreachable => AttemptFailure {
             phase: RequestFailedPhase::TcpConnection,
             error_code: Some("EHOSTUNREACH".to_string()),
-            failure_cause: raw.clone(),
+            failure_cause: connect("EHOSTUNREACH"),
             error_description: DESC_HOST_UNREACHABLE.to_string(),
             raw_error_message: Some(raw),
             is_timeout: false,
@@ -978,57 +1015,38 @@ pub(super) fn classify_io_error(
             is_timeout: false,
             refusal: None,
         },
-        _ => classify_error_text(&raw, false),
+        _ => {
+            // The number of the system's error says nothing to a person.
+            let words = raw.split(" (os error ").next().unwrap_or(&raw);
+            classify_error_text(words, false)
+        }
     }
 }
 
-pub(super) fn classify_tls_failure(tls: TlsVerifyFailure) -> AttemptFailure {
-    match tls {
-        TlsVerifyFailure::Expired => AttemptFailure {
-            phase: RequestFailedPhase::CertificateError,
-            error_code: Some("CERT_HAS_EXPIRED".to_string()),
-            failure_cause: "SSL Certificate Expired.".to_string(),
-            error_description: DESC_CERTIFICATE_EXPIRED.to_string(),
-            raw_error_message: Some("certificate has expired".to_string()),
-            is_timeout: false,
-            refusal: None,
+/// Why a request failed over a certificate with `fault`.
+pub(super) fn classify_certificate_fault(fault: CertificateFault) -> AttemptFailure {
+    let (error_code, error_description) = match fault.code {
+        "CERT_HAS_EXPIRED" => (fault.code, DESC_CERTIFICATE_EXPIRED),
+        "DEPTH_ZERO_SELF_SIGNED_CERT" | "SELF_SIGNED_CERT_IN_CHAIN" => {
+            ("SELF_SIGNED_CERT", DESC_SELF_SIGNED_CERT)
+        }
+        "UNABLE_TO_VERIFY_LEAF_SIGNATURE" | "UNABLE_TO_GET_ISSUER_CERT_LOCALLY" => {
+            ("CERT_UNKNOWN_AUTHORITY", DESC_CERT_UNKNOWN_AUTHORITY)
+        }
+        code => (code, DESC_TLS_HANDSHAKE_FAILED),
+    };
+    AttemptFailure {
+        phase: if error_description == DESC_TLS_HANDSHAKE_FAILED {
+            RequestFailedPhase::TlsHandshake
+        } else {
+            RequestFailedPhase::CertificateError
         },
-        TlsVerifyFailure::SelfSigned => AttemptFailure {
-            phase: RequestFailedPhase::CertificateError,
-            error_code: Some("SELF_SIGNED_CERT".to_string()),
-            failure_cause: "Self Signed Certificate.".to_string(),
-            error_description: DESC_SELF_SIGNED_CERT.to_string(),
-            raw_error_message: Some("self-signed certificate".to_string()),
-            is_timeout: false,
-            refusal: None,
-        },
-        TlsVerifyFailure::UnknownAuthority => AttemptFailure {
-            phase: RequestFailedPhase::CertificateError,
-            error_code: Some("CERT_UNKNOWN_AUTHORITY".to_string()),
-            failure_cause: "SSL Certificate Signed By Unknown Authority.".to_string(),
-            error_description: DESC_CERT_UNKNOWN_AUTHORITY.to_string(),
-            raw_error_message: Some("certificate signed by unknown authority".to_string()),
-            is_timeout: false,
-            refusal: None,
-        },
-        TlsVerifyFailure::Revoked => AttemptFailure {
-            phase: RequestFailedPhase::CertificateError,
-            error_code: Some("CERT_REVOKED".to_string()),
-            failure_cause: "certificate has been revoked".to_string(),
-            error_description: DESC_CERTIFICATE_REVOKED.to_string(),
-            raw_error_message: Some("certificate has been revoked".to_string()),
-            is_timeout: false,
-            refusal: None,
-        },
-        TlsVerifyFailure::Handshake(detail) => AttemptFailure {
-            phase: RequestFailedPhase::TlsHandshake,
-            error_code: Some("TLS_ERROR".to_string()),
-            failure_cause: detail.clone(),
-            error_description: DESC_TLS_HANDSHAKE_FAILED.to_string(),
-            raw_error_message: Some(detail),
-            is_timeout: false,
-            refusal: None,
-        },
+        error_code: Some(error_code.to_string()),
+        failure_cause: fault.words,
+        error_description: error_description.to_string(),
+        raw_error_message: Some(fault.raw),
+        is_timeout: false,
+        refusal: None,
     }
 }
 
@@ -1235,15 +1253,17 @@ pub(super) fn classify_error_text(raw: &str, is_timeout: bool) -> AttemptFailure
     }
 }
 
+/// Why a request to `host` failed with `err`, given what is wrong with the server's certificate, if
+/// that is known.
 pub(super) fn classify_reqwest_error(
-    err: reqwest::Error,
+    err: &reqwest::Error,
     host: &str,
     is_ipv6_dest: bool,
     timeout: Duration,
-    tls_failure: Option<TlsVerifyFailure>,
+    fault: Option<CertificateFault>,
 ) -> AttemptFailure {
-    if let Some(tls) = tls_failure {
-        return classify_tls_failure(tls);
+    if let Some(fault) = fault {
+        return classify_certificate_fault(fault);
     }
 
     if err.is_timeout() {
@@ -1259,83 +1279,88 @@ pub(super) fn classify_reqwest_error(
         };
     }
 
-    // Walk the source chain to find the concrete rustls, std::io, or hyper error.
-    let mut cur: Option<&(dyn StdError + 'static)> = Some(&err);
-    let mut found_hyper_incomplete = false;
-    let mut found_rustls_detail: Option<String> = None;
-    let mut found_io: Option<&std::io::Error> = None;
-    let mut chain_text = String::new();
-
-    while let Some(e) = cur {
-        if !chain_text.is_empty() {
-            chain_text.push_str(": ");
+    match reasons_of(err).find_map(said_by_tls) {
+        Some(RustlsError::InvalidCertificate(why)) => {
+            return classify_certificate_fault(CertificateFault::of(why, host, None, &[]));
         }
-        chain_text.push_str(&e.to_string());
-
-        if let Some(rustls_err) = e.downcast_ref::<RustlsError>() {
-            match rustls_err {
-                RustlsError::InvalidCertificate(
-                    CertificateError::Expired | CertificateError::ExpiredContext { .. },
-                ) => return classify_tls_failure(TlsVerifyFailure::Expired),
-                RustlsError::InvalidCertificate(CertificateError::Revoked) => {
-                    return classify_tls_failure(TlsVerifyFailure::Revoked);
-                }
-                RustlsError::InvalidCertificate(CertificateError::UnknownIssuer) => {
-                    return classify_tls_failure(TlsVerifyFailure::UnknownAuthority);
-                }
-                other => {
-                    found_rustls_detail = Some(other.to_string());
-                }
-            }
+        Some(error) => {
+            return AttemptFailure {
+                phase: RequestFailedPhase::TlsHandshake,
+                error_code: Some("TLS_ERROR".to_string()),
+                failure_cause: handshake_words(error),
+                error_description: DESC_TLS_HANDSHAKE_FAILED.to_string(),
+                raw_error_message: Some(error.to_string()),
+                is_timeout: false,
+                refusal: None,
+            };
         }
-        if let Some(io_err) = e.downcast_ref::<std::io::Error>() {
-            // Check if the io::Error wraps a rustls::Error.
-            if let Some(inner_rustls) = io_err
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<RustlsError>())
-            {
-                match inner_rustls {
-                    RustlsError::InvalidCertificate(
-                        CertificateError::Expired | CertificateError::ExpiredContext { .. },
-                    ) => return classify_tls_failure(TlsVerifyFailure::Expired),
-                    RustlsError::InvalidCertificate(CertificateError::Revoked) => {
-                        return classify_tls_failure(TlsVerifyFailure::Revoked);
-                    }
-                    RustlsError::InvalidCertificate(CertificateError::UnknownIssuer) => {
-                        return classify_tls_failure(TlsVerifyFailure::UnknownAuthority);
-                    }
-                    other => {
-                        found_rustls_detail = Some(other.to_string());
-                    }
-                }
-            }
-            found_io = Some(io_err);
+        None => {}
+    }
+    let hung_up = |words: &str| AttemptFailure {
+        phase: RequestFailedPhase::TcpConnection,
+        error_code: Some("ECONNRESET".to_string()),
+        failure_cause: words.to_string(),
+        error_description: DESC_CONNECTION_RESET.to_string(),
+        raw_error_message: Some(words.to_string()),
+        is_timeout: false,
+        refusal: None,
+    };
+    if let Some(error) = reasons_of(err).find_map(|reason| reason.downcast_ref()) {
+        let error = first_given(error);
+        if err.is_connect() && error.kind() == std::io::ErrorKind::UnexpectedEof {
+            return hung_up(CLOSED_IN_HANDSHAKE);
         }
-        if let Some(hyper_err) = e.downcast_ref::<hyper::Error>() {
-            if hyper_err.is_incomplete_message() || hyper_err.is_closed() {
-                found_hyper_incomplete = true;
-            }
+        return classify_io_error(error, host, is_ipv6_dest, None);
+    }
+    match reasons_of(err).find_map(|reason| reason.downcast_ref::<hyper::Error>()) {
+        Some(error) if error.is_parse() => not_http(error),
+        Some(error)
+            if error.is_incomplete_message() || error.is_closed() || error.is_canceled() =>
+        {
+            hung_up("socket hang up")
         }
-        cur = e.source();
+        _ => classify_error_text(&innermost_words(err), false),
     }
+}
 
-    if let Some(detail) = found_rustls_detail {
-        return classify_tls_failure(TlsVerifyFailure::Handshake(detail));
-    }
-    if let Some(io_err) = found_io {
-        return classify_io_error(io_err, host, is_ipv6_dest, None);
-    }
-    if found_hyper_incomplete {
-        return AttemptFailure {
-            phase: RequestFailedPhase::TcpConnection,
-            error_code: Some("ECONNRESET".to_string()),
-            failure_cause: "socket hang up".to_string(),
-            error_description: DESC_CONNECTION_RESET.to_string(),
-            raw_error_message: Some("socket hang up".to_string()),
-            is_timeout: false,
-            refusal: None,
-        };
-    }
+/// What is behind `error`, one below the other.
+fn reasons_of(error: &reqwest::Error) -> impl Iterator<Item = &(dyn StdError + 'static)> {
+    let mut next = error.source();
+    std::iter::from_fn(move || {
+        let reason = next?;
+        next = reason.source();
+        Some(reason)
+    })
+}
 
-    classify_error_text(&chain_text, err.is_timeout())
+/// What the innermost reason of `error` says. The HTTP client's own words name the URL, and a
+/// monitor's secrets may be part of that.
+fn innermost_words(error: &reqwest::Error) -> String {
+    reasons_of(error)
+        .last()
+        .map_or_else(|| "Network Error.".to_string(), ToString::to_string)
+}
+
+/// The failure for an answer that `error` could not make out.
+fn not_http(error: &hyper::Error) -> AttemptFailure {
+    let words = if error.is_parse_too_large() {
+        "The server's answer has more headers than the probe reads."
+    } else {
+        "The server did not answer in HTTP/1.1. The port may be one for HTTPS or another protocol."
+    };
+    answered_badly("INVALID_HTTP_RESPONSE", words, error.to_string())
+}
+
+/// The failure for an answer the probe cannot use, `words` saying why, and `raw` what the reader of
+/// it said.
+pub(super) fn answered_badly(error_code: &str, words: &str, raw: String) -> AttemptFailure {
+    AttemptFailure {
+        phase: RequestFailedPhase::ServerResponse,
+        error_code: Some(error_code.to_string()),
+        failure_cause: words.to_string(),
+        error_description: format!("Request failed: {words}"),
+        raw_error_message: Some(raw),
+        is_timeout: false,
+        refusal: None,
+    }
 }

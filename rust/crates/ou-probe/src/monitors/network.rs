@@ -162,11 +162,17 @@ pub(crate) async fn connect_in_order(
     Err(errors)
 }
 
-/// Each failed attempt as `address: error`, in the order they were made.
+/// Each failed attempt as Node says it (`connect ECONNREFUSED 192.0.2.7:443`), in the order they
+/// were made.
 pub(crate) fn describe_attempts(errors: &[ConnectAttemptError]) -> String {
     errors
         .iter()
-        .map(|attempt| format!("{}: {}", attempt.addr, attempt.error))
+        .map(
+            |ConnectAttemptError { addr, error }| match io_error_code(error) {
+                Some(code) if !code.starts_with("OS_") => format!("connect {code} {addr}"),
+                _ => format!("connect {addr}: {error}"),
+            },
+        )
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -297,6 +303,50 @@ pub(crate) fn describe_probe_network_failure(
     ))
 }
 
+/// What the Port check says a failed connection means, word for word as the dashboard knows it
+/// (`RequestFailureDescriptions.ts`), which shows it in the reader's language.
+const PORT_NAME_NOT_RESOLVED: &str =
+    "DNS resolution failed before a TCP connection could be attempted.";
+const PORT_TIMED_OUT: &str =
+    "The DNS and TCP connection attempt did not finish before the deadline.";
+const PORT_NOT_CONNECTED: &str =
+    "TCP connection establishment failed before the port could be reached.";
+const PORT_PROBE_COULD_NOT_CONNECT: &str = "The probe could not open the TCP connection from its own side, so the destination port was never contacted. The failure is on the probe, not on the destination.";
+const PORT_PROBE_COULD_NOT_CONNECT_IPV6: &str = "The probe could not open the IPv6 connection from its own side, so the TCP connection was never attempted and the destination port was never contacted. The failure is on the probe, not on the destination.";
+const PORT_PROBE_CANNOT_SEND_IPV6: &str = "The probe cannot send IPv6 traffic, so the TCP connection was never attempted and the destination port was never contacted. The failure is on the probe, not on the destination.";
+const PORT_NO_IPV6_ROUTE: &str = "There was no IPv6 route for the TCP connection. Most likely the probe has no IPv6 route rather than the destination being down.";
+
+/// What a connect to `host` says when every address failed on the probe's own side, which tells
+/// nothing about the host: the sentence for a person, and what it means for the port checked.
+/// `None` when an address failed otherwise.
+pub(crate) fn probe_side_failure(
+    host: &str,
+    errors: &[ConnectAttemptError],
+) -> Option<(String, &'static str)> {
+    let kinds = errors
+        .iter()
+        .map(|attempt| classify_probe_side_io_error(&attempt.error))
+        .collect::<Option<Vec<_>>>()?;
+    // The least certain of them stands for all.
+    let least_certain = kinds
+        .iter()
+        .position(|kind| *kind == ProbeSideKind::NetworkUnreachable)
+        .unwrap_or(0);
+    let (kind, attempt) = (kinds.get(least_certain)?, errors.get(least_certain)?);
+    let is_ipv6 = attempt.addr.is_ipv6();
+    let is_one_family = errors.iter().all(|other| other.addr.is_ipv6() == is_ipv6);
+    let addr = is_one_family.then_some(attempt.addr);
+    let sentence = describe_probe_network_failure(host, &attempt.error, addr, true)?;
+    let meaning = match (kind, is_one_family && is_ipv6) {
+        (ProbeSideKind::NoSourceAddress, true) => PORT_PROBE_COULD_NOT_CONNECT_IPV6,
+        (ProbeSideKind::AddressFamilyNotSupported, true) => PORT_PROBE_CANNOT_SEND_IPV6,
+        (ProbeSideKind::NetworkUnreachable, true) => PORT_NO_IPV6_ROUTE,
+        (ProbeSideKind::NetworkUnreachable, false) => PORT_NOT_CONNECTED,
+        (_, false) => PORT_PROBE_COULD_NOT_CONNECT,
+    };
+    Some((sentence, meaning))
+}
+
 /// The addresses of `host` (an IP literal, or a name resolved through `resolver` by
 /// `deadline`), in the order Node's `net.connect` tries them, and when a lookup gave them.
 pub(crate) async fn addresses_of(
@@ -424,6 +474,8 @@ pub(crate) async fn check_port_with_resolver(
 /// Why one port-check attempt did not connect.
 struct PortFailure {
     cause: String,
+    /// What it means, in one of the sentences the dashboard knows.
+    meaning: &'static str,
     raw_error_message: Option<String>,
     is_timeout: bool,
     phase: RequestFailedPhase,
@@ -434,6 +486,7 @@ impl From<Unreadable> for PortFailure {
     fn from(unreadable: Unreadable) -> Self {
         Self {
             cause: unreadable.to_string(),
+            meaning: PORT_NOT_CONNECTED,
             raw_error_message: None,
             is_timeout: false,
             phase: RequestFailedPhase::Unknown,
@@ -447,6 +500,7 @@ impl PortFailure {
     fn new(host: &str, port: u16, error: HostConnectError) -> Self {
         let timed_out = |cause: String, raw: Option<String>| Self {
             cause,
+            meaning: PORT_TIMED_OUT,
             raw_error_message: raw,
             is_timeout: true,
             phase: RequestFailedPhase::RequestTimeout,
@@ -454,6 +508,7 @@ impl PortFailure {
         };
         let dns_failure = |cause: String, raw: Option<String>, code: Option<String>| Self {
             cause,
+            meaning: PORT_NAME_NOT_RESOLVED,
             raw_error_message: raw,
             is_timeout: false,
             phase: RequestFailedPhase::DnsResolution,
@@ -485,63 +540,22 @@ impl PortFailure {
                 timed_out(msg.clone(), Some(msg))
             }
             HostConnectError::Refused(errors) => {
-                let default_cause = match errors.as_slice() {
-                    [only] => format!("TCP connect to {} failed: {}", only.addr, only.error),
-                    _ => format!(
-                        "TCP connect to {host}:{port} failed on every address: {}",
-                        describe_attempts(&errors)
-                    ),
-                };
-                // Check if every attempt failed on the probe side (`ProbeNetworkFailureUtil`).
-                let all_probe_side = !errors.is_empty()
-                    && errors
-                        .iter()
-                        .all(|a| classify_probe_side_io_error(&a.error).is_some());
-                let probe_side_sentence = if all_probe_side {
-                    // Use the least-certain failure as representative (matching Node).
-                    let rep = errors
-                        .iter()
-                        .find(|a| {
-                            matches!(
-                                classify_probe_side_io_error(&a.error),
-                                Some(ProbeSideKind::NetworkUnreachable)
-                            )
-                        })
-                        .or_else(|| errors.first());
-                    let single_family = errors.first().is_some_and(|first| {
-                        errors
-                            .iter()
-                            .all(|a| a.addr.is_ipv6() == first.addr.is_ipv6())
-                    });
-                    rep.and_then(|a| {
-                        describe_probe_network_failure(
-                            host,
-                            &a.error,
-                            single_family.then_some(a.addr),
-                            true,
-                        )
-                    })
-                } else {
-                    None
-                };
-                let cause = probe_side_sentence.unwrap_or_else(|| default_cause.clone());
-                let raw = match errors.as_slice() {
-                    [only] => Some(only.error.to_string()),
-                    _ => Some(describe_attempts(&errors)),
-                };
+                let raw = format!("Error: {}", describe_attempts(&errors));
                 // The first attempt's error stands for them all, as Node's AggregateError
                 // classification takes its first child's.
                 let first = errors.first().map(|attempt| &attempt.error);
                 if first.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
-                    timed_out(cause, raw)
-                } else {
-                    Self {
-                        cause,
-                        raw_error_message: raw,
-                        is_timeout: false,
-                        phase: RequestFailedPhase::TcpConnection,
-                        error_code: first.and_then(io_error_code),
-                    }
+                    return timed_out(raw.clone(), Some(raw));
+                }
+                let (cause, meaning) = probe_side_failure(host, &errors)
+                    .unwrap_or_else(|| (raw.clone(), PORT_NOT_CONNECTED));
+                Self {
+                    cause,
+                    meaning,
+                    raw_error_message: Some(raw),
+                    is_timeout: false,
+                    phase: RequestFailedPhase::TcpConnection,
+                    error_code: first.and_then(io_error_code),
                 }
             }
         }
@@ -685,11 +699,11 @@ async fn check_port_with_flag(
                     is_timeout: failure.is_timeout,
                     response_time_in_ms: None,
                     port_timings: None,
-                    failure_cause: failure.cause.clone(),
+                    failure_cause: failure.cause,
                     request_failed_details: Some(RequestFailedDetails {
                         failed_phase: failure.phase,
                         error_code: failure.error_code,
-                        error_description: failure.cause,
+                        error_description: failure.meaning.to_string(),
                         raw_error_message: failure.raw_error_message,
                     }),
                     probe_attempts: attempts,
@@ -1973,9 +1987,7 @@ mod tests {
         assert_eq!(
             res.failure_cause,
             format!(
-                "TCP connect to db.internal:{port} failed on every address: \
-                 127.0.0.1:{port}: Connection refused (os error 111); \
-                 127.0.0.2:{port}: Connection refused (os error 111)"
+                "Error: connect ECONNREFUSED 127.0.0.1:{port}; connect ECONNREFUSED 127.0.0.2:{port}"
             )
         );
         let details = res
@@ -2005,9 +2017,7 @@ mod tests {
         assert_eq!(
             res.failure_cause,
             format!(
-                "TCP connect to db.internal:{port} failed on every address: \
-                 127.0.0.1:{port}: no answer within 500 ms; \
-                 127.0.0.2:{port}: Connection refused (os error 111)"
+                "Error: connect ETIMEDOUT 127.0.0.1:{port}; connect ECONNREFUSED 127.0.0.2:{port}"
             )
         );
         let details = res
@@ -2031,10 +2041,8 @@ mod tests {
         assert!(!closed.is_timeout);
         assert_eq!(closed.total_attempts, 2);
         assert_eq!(closed.probe_attempts.len(), 2);
-        assert_eq!(
-            closed.failure_cause,
-            "TCP connect to 127.0.0.1:1 failed: Connection refused (os error 111)"
-        );
+        let refused = "Error: connect ECONNREFUSED 127.0.0.1:1";
+        assert_eq!(closed.failure_cause, refused);
         // A port that did not connect has no response time or timings, as in the TS probe.
         assert_eq!(closed.response_time_in_ms, None);
         assert!(closed.port_timings.is_none());
@@ -2043,7 +2051,11 @@ mod tests {
             .ok_or("missing failure details")?;
         assert_eq!(details.failed_phase, RequestFailedPhase::TcpConnection);
         assert_eq!(details.error_code.as_deref(), Some("ECONNREFUSED"));
-        assert!(details.raw_error_message.is_some());
+        assert_eq!(
+            details.error_description,
+            "TCP connection establishment failed before the port could be reached."
+        );
+        assert_eq!(details.raw_error_message.as_deref(), Some(refused));
         Ok(())
     }
 

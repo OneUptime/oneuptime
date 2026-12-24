@@ -21,6 +21,7 @@ pub mod ssl;
 pub mod status_page;
 pub(crate) mod step_limits;
 pub mod synthetic;
+pub(crate) mod tls_failures;
 pub mod totp;
 pub mod website_api;
 
@@ -51,13 +52,13 @@ use crate::monitors::revocation::RevocationEgress;
 use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
-use crate::monitors::ssl::{check_certificate_with_resolver, SslCheckRequest};
+use crate::monitors::ssl::{check_certificate_with_resolver, no_certificate_seen, SslCheckRequest};
 use crate::monitors::status_page::{
     check_external_status_page, ExternalStatusPageConfig, PageScope,
 };
 use crate::monitors::step_limits::{
-    can_retry, resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS,
-    LOOKUP_REQUEST_TIMEOUT_MS, RETRY_PAUSE, SHORT_REQUEST_TIMEOUT_MS,
+    can_retry, probe_timeout_failure_cause, resolve_retry_count, resolve_timeout,
+    DEFAULT_REQUEST_TIMEOUT_MS, LOOKUP_REQUEST_TIMEOUT_MS, RETRY_PAUSE, SHORT_REQUEST_TIMEOUT_MS,
 };
 use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint, BrowserRunnerKey};
 use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
@@ -1155,7 +1156,11 @@ fn apply_http_outcome(resp: &mut ProbeMonitorResponse, out: website_api::HttpMon
     };
     resp.response_body = out.response_body.map(Value::String);
     resp.http_timings = out.http_timings;
-    resp.failure_cause = out.failure_cause;
+    resp.failure_cause = if out.is_timeout {
+        probe_timeout_failure_cause(out.total_attempts)
+    } else {
+        out.failure_cause
+    };
     resp.request_failed_details = out.request_failed_details;
     resp.probe_attempts = Some(out.probe_attempts);
     resp.total_attempts = Some(out.total_attempts);
@@ -1623,6 +1628,7 @@ mod tests {
 
     mod private_networks;
     mod unreadable_answers;
+    mod words_of_failures;
 
     type TestResult = Result<(), crate::test_support::BoxError>;
 
@@ -2666,9 +2672,13 @@ mod tests {
             Some(res.failure_cause.as_str()),
             ssl.certificate_validation_error.as_deref()
         );
+        assert_eq!(res.failure_cause, "Self Signed Certificate.");
         assert_eq!(res.is_timeout, None);
         assert!(res.response_time_in_ms.is_some());
         assert_eq!(res.total_attempts, Some(1));
+        assert_eq!(ssl.is_online, Some(true));
+        assert_eq!(ssl.failure_cause, Some(res.failure_cause));
+        assert_eq!(ssl.total_attempts, Some(1));
         joined(server).await??;
         Ok(())
     }
@@ -2686,12 +2696,7 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_secs(1));
         assert_eq!(res.is_online, Some(false));
         assert_eq!(res.is_timeout, Some(false));
-        let failed = format!("TCP connect to {closed} failed: ");
-        assert!(
-            res.failure_cause.starts_with(&failed),
-            "{}",
-            res.failure_cause
-        );
+        assert_eq!(res.failure_cause, "Connection Refused.");
         assert_eq!(res.response_time_in_ms, None);
         assert_eq!(res.total_attempts, Some(2));
         let attempts = res.probe_attempts.ok_or("missing attempts")?;
@@ -2706,6 +2711,12 @@ mod tests {
         assert_eq!(ssl.certificate_validation_error.as_deref(), Some(""));
         assert_eq!(ssl.certificate_validation_error_code.as_deref(), Some(""));
         assert_eq!(ssl.common_name, None);
+        // The answer tells of the check too, as the server's own API gives it to people (#17153).
+        assert_eq!(ssl.is_online, Some(false));
+        assert_eq!(ssl.is_timeout, Some(false));
+        assert_eq!(ssl.failure_cause.as_ref(), Some(&res.failure_cause));
+        assert_eq!(ssl.total_attempts, Some(2));
+        assert_eq!(ssl.probe_attempts, Some(attempts));
         Ok(())
     }
 
@@ -5027,7 +5038,7 @@ mod tests {
             let unresolved = match monitor_type {
                 "Port" => "no such host",
                 "Ping" => "This probe could not resolve db.corp.example: ping: db.corp.example: Name or service not known",
-                "SSL Certificate" => "TCP connect to db.corp.example:443 failed: no such host",
+                "SSL Certificate" => "Cannot Find Host.",
                 "NTP" => "DNS resolution failed for 'db.corp.example': no such host",
                 "DNS" => "Could not resolve DNS server 'db.corp.example'",
                 "DNSSEC" => "Could not resolve DNSSEC resolver 'db.corp.example'",

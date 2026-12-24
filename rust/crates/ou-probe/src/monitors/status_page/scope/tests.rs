@@ -437,6 +437,28 @@ fn feed() -> Router {
     Router::new().route("/feed.xml", get(move || async move { feed }))
 }
 
+/// The log keeps what was read beside what was made of it (#17153).
+#[tokio::test]
+async fn what_a_page_answered_goes_with_the_reading_of_it() -> TestResult {
+    let long = "é".repeat(120_000);
+    let long_feed = format!("<rss version=\"2.0\"><channel><title>{long}</title></channel></rss>");
+    let long_page = Router::new().route("/feed.xml", get(move || async move { long_feed }));
+    for (page, path, said) in [
+        (atlassian_page(), "/", "Partial System Outage"),
+        (incident_io_page(), "/", "ongoing_incidents"),
+        (oneuptime_page(), "/", "ongoingScheduledMaintenance"),
+        (feed(), "/feed.xml", "<title>Unresolved DNS errors</title>"),
+        (long_page, "/feed.xml", "<channel><title>éé"),
+    ] {
+        let url = format!("http://{}{path}", serve(page).await?);
+        let answer = answer_of(&watching(url, &json!({}))).await?;
+        let raw = answer.raw_body.ok_or("nothing of the page is kept")?;
+        assert!(raw.contains(said), "{said}");
+        assert!(raw.chars().count() <= 100_000, "{said}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_feed_item_counts_until_its_title_says_that_it_is_over() -> TestResult {
     let url = format!("http://{}/feed.xml", serve(feed()).await?);
