@@ -1,9 +1,10 @@
-//! SNMP trap 3-tier device lookup (`hostname`, `otherAddresses`, TTL-cached DNS),
+//! SNMP trap 3-tier device lookup (`hostname`, `otherAddresses`, DNS name),
 //! SNMPv3 context & `signedBy` device selection, interface name enrichment, and
 //! unmatched trap handling (`#14428` Finding 4, matching Node's `SnmpTrapDeviceSelection.ts`,
 //! `SnmpTrapContextRouting.ts`, `SnmpTrapInterfaceName.ts`, and `SnmpTrapUnmatchedHome.ts`).
 
 use crate::criteria::stored_id;
+use crate::device_names::DeviceNames;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::probe_store::{active_project_sql, active_statuses};
@@ -20,24 +21,17 @@ use ou_telemetry::otlp_codec::{
 };
 use ou_telemetry::pipelines::ScrubSidecars;
 use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
-use tokio::task::JoinSet;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
-const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
-const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
-/// The most names looked up at a time for one caller (`HOSTNAME_RESOLVE_CONCURRENCY`).
-const DNS_LOOKUPS_AT_ONCE: usize = 8;
-/// How long the names of a probe's devices are looked up to find the one a trap came from.
-const DNS_BUDGET_PER_SENDER: Duration = Duration::from_secs(5);
 /// The service of the traps whose sender is no device (`DEFAULT_SERVICE_NAME`).
 const SERVICE_OF_UNKNOWN_SENDERS: &str = "network-devices";
 /// The attribute of a trap's log with the name of the device that sent it.
@@ -191,142 +185,134 @@ pub fn parse_other_addresses(raw: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-type DnsCacheMap = HashMap<String, (Instant, Vec<String>)>;
+/// In SQL, where the probe of the device `nd` found it when it last polled it by its DNS name:
+/// what the name leads to in the network that the probe hears the device in.
+pub const POLLED_ADDRESS_SQL: &str = r#"CASE
+    WHEN nd."discoveredDetails" -> 'ipAddress' -> 'readBy' ->> 'id' = nd."probeId"::text
+    THEN nd."discoveredDetails" -> 'ipAddress' ->> 'value' END"#;
 
-fn dns_cache() -> &'static Mutex<DnsCacheMap> {
-    static CACHE: OnceLock<Mutex<DnsCacheMap>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+/// Finds the devices of a probe at the addresses that one batch of what it heard came from. For
+/// the DNS names of devices the whole batch waits once.
+#[derive(Debug)]
+pub(crate) struct SenderSearch<'a> {
+    pool: &'a PgPool,
+    names: Arc<DeviceNames>,
+    probe_id: Uuid,
+    until: Instant,
 }
 
-async fn resolve_hostname_ips_cached(hostname: &str) -> Vec<String> {
-    let key = hostname.trim().to_ascii_lowercase();
-    if key.is_empty() || key.parse::<IpAddr>().is_ok() {
-        return Vec::new();
-    }
-    {
-        let cache = dns_cache().lock();
-        if let Some((stored_at, ips)) = cache.get(&key) {
-            if stored_at.elapsed() < DNS_CACHE_TTL {
-                return ips.clone();
-            }
+/// The devices at an address.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Senders {
+    pub(crate) devices: DeviceTiers,
+    /// Whether another device may be there too: one whose DNS name nobody answered for yet.
+    pub(crate) may_be_more: bool,
+}
+
+/// A device that has neither the address of a message as its hostname nor among its other
+/// addresses, and was added by a DNS name.
+#[derive(Clone)]
+struct NamedDevice {
+    device: TrapCandidateDevice,
+    polled_at: Option<String>,
+}
+
+impl<'a> SenderSearch<'a> {
+    pub(crate) fn new(pool: &'a PgPool, names: Arc<DeviceNames>, probe_id: Uuid) -> Self {
+        Self {
+            pool,
+            until: Instant::now() + names.patience(),
+            names,
+            probe_id,
         }
     }
-    let resolved = match tokio::time::timeout(
-        DNS_LOOKUP_TIMEOUT,
-        tokio::net::lookup_host((key.as_str(), 0u16)),
-    )
-    .await
-    {
-        Ok(Ok(addrs)) => addrs
-            .map(|sa| canonicalize_ip_or_host(&sa.ip().to_string()))
-            .filter(|s| !s.is_empty())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect(),
-        _ => Vec::new(),
-    };
-    let mut cache = dns_cache().lock();
-    if cache.len() > 2048 {
-        cache.clear();
-    }
-    cache.insert(key, (Instant::now(), resolved.clone()));
-    resolved
-}
 
-/// The addresses that DNS names resolve to, by name in lower case, from the cache a trap's
-/// device is found with (`NetworkDeviceHydrationUtil.resolveHostnames`). A name not answered
-/// within `budget` is left out. What was asked by then still reaches the cache, for the next
-/// caller.
-pub async fn resolve_hostnames<'a>(
-    hostnames: impl Iterator<Item = &'a str>,
-    budget: Duration,
-) -> HashMap<String, Vec<String>> {
-    let names: HashSet<String> = hostnames.map(canonicalize_ip_or_host).collect();
-    let mut names = names.into_iter();
-    let mut lookups = JoinSet::new();
-    let mut resolved = HashMap::new();
-    let deadline = tokio::time::Instant::now() + budget;
-    loop {
-        for name in names.by_ref().take(DNS_LOOKUPS_AT_ONCE - lookups.len()) {
-            lookups.spawn(async move {
-                let addresses = resolve_hostname_ips_cached(&name).await;
-                (name, addresses)
+    /// The non-deleted `NetworkDevice`s assigned to the probe that `source_ip` is an address of:
+    /// Tier 1 `hostname`, Tier 2 `otherAddresses`, Tier 3 the address its DNS name leads to. An
+    /// archived one is off the list and goes on collecting, so it is among them.
+    pub(crate) async fn at(&self, source_ip: &str) -> Result<Senders, sqlx::Error> {
+        let target = canonicalize_ip_or_host(source_ip);
+        if target.is_empty() {
+            return Ok(Senders::default());
+        }
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            r#"SELECT nd."_id", nd."projectId", nd."name", nd."hostname", nd."otherAddresses",
+                      nd."snmpV3ContextName", nd."snmpEngineId", nd."vendor", nd."sysObjectId",
+                      nd."sysDescr", {POLLED_ADDRESS_SQL} AS "polledAddress"
+               FROM "NetworkDevice" nd
+               WHERE nd."probeId" = $1 AND nd."deletedAt" IS NULL"#
+        )))
+        .bind(self.probe_id)
+        .fetch_all(self.pool)
+        .await?;
+
+        let mut devices = DeviceTiers::default();
+        let mut named = Vec::new();
+        for row in &rows {
+            let device = candidate_device_from_row(row)?;
+            let hostname = canonicalize_ip_or_host(&device.hostname);
+            if hostname == target {
+                devices.by_hostname.push(device);
+                continue;
+            }
+            let others = parse_other_addresses(device.other_addresses.as_deref());
+            if others.contains(&target) {
+                devices.by_other_address.push(device);
+                continue;
+            }
+            if !hostname.is_empty() && hostname.parse::<IpAddr>().is_err() {
+                let polled_at = row.try_get("polledAddress")?;
+                named.push(NamedDevice { device, polled_at });
+            }
+        }
+        if !devices.is_empty() {
+            return Ok(Senders {
+                devices,
+                may_be_more: false,
             });
         }
-        match tokio::time::timeout_at(deadline, lookups.join_next()).await {
-            Ok(Some(answer)) => resolved.extend(answer.ok()),
-            Ok(None) => return resolved,
-            Err(_) => {
-                lookups.detach_all();
-                return resolved;
-            }
-        }
+        Ok(senders_by_name(&self.names, self.until, named, &target).await)
     }
 }
 
-/// Performs 3-tier lookup of the non-deleted `NetworkDevice`s assigned to `probe_id` matching
-/// `source_ip`: Tier 1 `hostname`, Tier 2 `otherAddresses`, Tier 3 cached DNS. An archived one is
-/// off the list and goes on collecting, so it is among them.
+/// Which of `named` have the address `target` by their DNS names: where their probe found them
+/// when it last polled them, and where the server's own resolver says that the names lead.
+async fn senders_by_name(
+    names: &Arc<DeviceNames>,
+    until: Instant,
+    named: Vec<NamedDevice>,
+    target: &str,
+) -> Senders {
+    let is_polled_there = |of: &NamedDevice| {
+        let polled_at = of.polled_at.as_deref().map(canonicalize_ip_or_host);
+        polled_at.as_deref() == Some(target)
+    };
+    // One that was found there needs to wait for nobody's name.
+    let is_found = named.iter().any(is_polled_there);
+    let until = if is_found { Instant::now() } else { until };
+    let hostnames = named.iter().map(|of| of.device.hostname.as_str());
+    let resolved = names.resolve(hostnames, until).await;
+    let mut senders = Senders::default();
+    for of in named {
+        let name = canonicalize_ip_or_host(&of.device.hostname);
+        let addresses = resolved.addresses.get(&name);
+        let leads_there = addresses.is_some_and(|known| known.iter().any(|ip| ip == target));
+        senders.may_be_more |= of.polled_at.is_none() && resolved.awaited.contains(&name);
+        if leads_there || is_polled_there(&of) {
+            senders.devices.by_dns.push(of.device);
+        }
+    }
+    senders
+}
+
+/// The devices of a probe at the address `source_ip`, as [`SenderSearch`] finds them.
 pub async fn lookup_device_tiers_by_probe_and_source(
     pool: &PgPool,
     probe_id: Uuid,
     source_ip: &str,
 ) -> Result<DeviceTiers, sqlx::Error> {
-    let target = canonicalize_ip_or_host(source_ip);
-    if target.is_empty() {
-        return Ok(DeviceTiers::default());
-    }
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "hostname", "otherAddresses",
-                  "snmpV3ContextName", "snmpEngineId", "vendor", "sysObjectId", "sysDescr"
-           FROM "NetworkDevice"
-           WHERE "probeId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(probe_id)
-    .fetch_all(pool)
-    .await?;
-
-    let devices = rows
-        .iter()
-        .map(candidate_device_from_row)
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(classify_device_tiers(devices, &target).await)
-}
-
-async fn classify_device_tiers(devices: Vec<TrapCandidateDevice>, target_ip: &str) -> DeviceTiers {
-    let mut tiers = DeviceTiers::default();
-    let mut dns_candidates = Vec::new();
-
-    for dev in devices {
-        let host_canon = canonicalize_ip_or_host(&dev.hostname);
-        if !host_canon.is_empty() && host_canon == target_ip {
-            tiers.by_hostname.push(dev);
-            continue;
-        }
-        let others = parse_other_addresses(dev.other_addresses.as_deref());
-        if others.iter().any(|o| o == target_ip) {
-            tiers.by_other_address.push(dev);
-            continue;
-        }
-        if !host_canon.is_empty() && host_canon.parse::<IpAddr>().is_err() {
-            dns_candidates.push(dev);
-        }
-    }
-
-    // As in Node, a name is only looked up when no device has the address itself.
-    if tiers.is_empty() {
-        let names = dns_candidates.iter().map(|dev| dev.hostname.as_str());
-        let addresses = resolve_hostnames(names, DNS_BUDGET_PER_SENDER).await;
-        tiers.by_dns = dns_candidates
-            .into_iter()
-            .filter(|dev| {
-                let addresses = addresses.get(&canonicalize_ip_or_host(&dev.hostname));
-                addresses.is_some_and(|ips| ips.iter().any(|ip| ip == target_ip))
-            })
-            .collect();
-    }
-    tiers
+    let search = SenderSearch::new(pool, DeviceNames::of_this_server(), probe_id);
+    Ok(search.at(source_ip).await?.devices)
 }
 
 /// A context as contexts are compared: whatever its case, and without spaces around it.
@@ -1274,6 +1260,7 @@ async fn find_monitors_for_network_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device_names::tests::{ScriptedDns, SILENCE};
 
     fn core_switch(project_id: Uuid) -> TrapCandidateDevice {
         TrapCandidateDevice {
@@ -1292,6 +1279,57 @@ mod tests {
 
     fn text<'a>(row: &'a LogItemV3, key: &str) -> Option<&'a str> {
         row.attributes.get(key).map(String::as_str)
+    }
+
+    /// A device with a DNS name keeps its traps while DNS is late and when it says nothing: by
+    /// where its probe found it, or by what its name led to the last time.
+    #[tokio::test(start_paused = true)]
+    async fn a_device_is_found_by_its_dns_name_while_dns_is_late_or_silent() {
+        let dns = Arc::new(ScriptedDns::default());
+        let names = DeviceNames::new(dns.clone(), Duration::from_secs(5));
+        let [soon, late] = [4, 9].map(Duration::from_secs);
+        dns.says("a.example.com", soon, Ok("10.0.0.1"));
+        dns.says("b.example.com", late, Ok("10.0.0.2"));
+        dns.says("c.example.com", late, Err(SILENCE));
+        let devices = [
+            ("A.example.com", None),
+            ("b.example.com", None),
+            ("c.example.com", Some("::ffff:10.0.0.3")),
+        ];
+        let senders_at = async |target: &str| {
+            let named = devices.map(|(name, polled_at)| NamedDevice {
+                device: TrapCandidateDevice {
+                    hostname: name.to_string(),
+                    ..core_switch(Uuid::nil())
+                },
+                polled_at: polled_at.map(str::to_string),
+            });
+            let until = Instant::now() + names.patience();
+            let found = senders_by_name(&names, until, named.to_vec(), target).await;
+            let devices = found.devices.first_non_empty().iter();
+            let hostnames: Vec<String> = devices.map(|device| device.hostname.clone()).collect();
+            (hostnames.join(" "), found.may_be_more)
+        };
+        // The third name is asked for when the first is answered: thirteen seconds from the start.
+        for (target, expected, waited) in [
+            ("10.0.0.3", ("c.example.com", true), 0),
+            ("10.0.0.1", ("A.example.com", true), 5),
+            ("10.0.0.2", ("b.example.com", false), 5),
+            ("10.0.0.9", ("", false), 3),
+        ] {
+            let asked_at = Instant::now();
+            let (devices, may_be_more) = senders_at(target).await;
+            assert_eq!((devices.as_str(), may_be_more), expected, "{target}");
+            assert_eq!(asked_at.elapsed(), Duration::from_secs(waited), "{target}");
+        }
+        for name in ["a.example.com", "b.example.com"] {
+            dns.says(name, late, Err(SILENCE));
+        }
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+            assert_eq!(senders_at("10.0.0.1").await.0, "A.example.com");
+            assert_eq!(senders_at("10.0.0.2").await.0, "b.example.com");
+        }
     }
 
     #[test]

@@ -6,15 +6,16 @@
 //! with the records that hold it, which the probe sends back with every trap it signed.
 
 use super::{active_statuses, PgProbeWorkStore};
+use ou_monitor::device_names::resolve_hostnames;
 use ou_monitor::network_device_hydration::{
     InheritedSnmpCredentials, SnmpCredentialCarrier, SnmpDevice, SnmpV3Login,
 };
 use ou_monitor::snmp_trap_routing::{
-    canonicalize_ip_or_host, parse_other_addresses, resolve_hostnames,
+    canonicalize_ip_or_host, parse_other_addresses, POLLED_ADDRESS_SQL,
 };
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
@@ -43,6 +44,8 @@ pub(super) struct AddressedDevice {
     pub(super) project_id: Uuid,
     pub(super) hostname: String,
     pub(super) other_addresses: Option<String>,
+    /// Where the probe found it when it last polled it by its DNS name.
+    pub(super) polled_address: Option<String>,
 }
 
 /// A device with the SNMPv3 logins it carries.
@@ -59,6 +62,7 @@ impl AddressedDevice {
             project_id: row.try_get("projectId")?,
             hostname: canonicalize_ip_or_host(hostname.as_deref().unwrap_or_default()),
             other_addresses: row.try_get("otherAddresses")?,
+            polled_address: row.try_get("polledAddress")?,
         })
     }
 
@@ -71,11 +75,13 @@ impl AddressedDevice {
     /// The addresses its traps come from, each once.
     pub(super) fn addresses(&self, resolved: &HashMap<String, Vec<String>>) -> Vec<String> {
         let of_name = self.dns_name().and_then(|name| resolved.get(name));
+        let polled = self.polled_address.as_deref();
         let own = self.dns_name().is_none().then(|| self.hostname.clone());
         let mut addresses: Vec<String> = Vec::new();
         for address in own
             .into_iter()
             .chain(parse_other_addresses(self.other_addresses.as_deref()))
+            .chain(polled.map(canonicalize_ip_or_host))
             .chain(of_name.into_iter().flatten().cloned())
         {
             if address.parse::<IpAddr>().is_ok() && !addresses.contains(&address) {
@@ -194,8 +200,9 @@ impl PgProbeWorkStore {
         &self,
         probe_id: Uuid,
     ) -> Result<Vec<Value>, sqlx::Error> {
-        let device_rows = sqlx::query(
-            r#"SELECT nd."_id", nd."projectId", nd."hostname", nd."otherAddresses", nd."siteId",
+        let device_rows = sqlx::query(AssertSqlSafe(format!(
+            r#"SELECT nd."_id", nd."projectId", nd."hostname", nd."otherAddresses",
+                      {POLLED_ADDRESS_SQL} AS "polledAddress", nd."siteId",
                       nd."snmpCredentialProfileId", nd."snmpVersion", nd."snmpCommunityString",
                       nd."snmpPort", nd."snmpV3SecurityLevel", nd."snmpV3Username",
                       nd."snmpV3AuthProtocol", nd."snmpV3AuthKey", nd."snmpV3PrivProtocol",
@@ -219,8 +226,8 @@ impl PgProbeWorkStore {
                       OR lower(btrim(coalesce(cp."snmpVersion", ''))) IN ('3', 'v3')
                       OR lower(btrim(coalesce(sp."snmpVersion", ''))) IN ('3', 'v3'))
                ORDER BY nd."_id"
-               LIMIT $3"#,
-        )
+               LIMIT $3"#
+        )))
         .bind(probe_id)
         .bind(active_statuses())
         .bind(MAX_DEVICES)

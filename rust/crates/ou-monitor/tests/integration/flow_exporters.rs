@@ -1,10 +1,12 @@
 //! Whose the traffic is that a router reports: every device's that has the router's address, on a
 //! project's own probe and on one that all projects share (#18187). An archived device is one of
-//! them, and what it logs is its own too (#18182).
+//! them, and what it logs is its own too (#18182). A device that was added by its DNS name has the
+//! address that its probe polls it at (#18717).
 
 use chrono::Utc;
 use ou_db_pg::testing::fresh_pool;
 use ou_monitor::probe_flow_syslog::{build_network_flow_v1_rows, build_probe_syslog_logs};
+use ou_monitor::snmp_trap_routing::lookup_device_tiers_by_probe_and_source;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -146,6 +148,57 @@ async fn a_flow_is_stored_for_every_device_that_has_the_address_it_came_from(
     Ok(())
 }
 
+/// Whose a syslog message from `address` is that `probe` heard, each as its project and its
+/// device.
+async fn owners_of_log(
+    pool: &PgPool,
+    probe: Uuid,
+    probe_project: Option<Uuid>,
+    address: &str,
+) -> Result<Vec<(Uuid, Option<Uuid>)>, sqlx::Error> {
+    let message = json!({
+        "sourceIpAddress": address, "facility": 23, "severity": 3,
+        "hostname": "edge", "message": "Power supply 2 failed",
+        "raw": "<187>Dec 25 04:00:00 edge: Power supply 2 failed",
+        "receivedAt": Utc::now().to_rfc3339(),
+    });
+    let logs = build_probe_syslog_logs(pool, probe, probe_project, &[message], Utc::now()).await?;
+    let owners = logs.iter().map(|log| (log.project_id, log.device_id));
+    Ok(owners.collect())
+}
+
+/// A name that this server's DNS does not know, or does not answer for just now: the probe looked
+/// it up when it last polled the device.
+#[tokio::test]
+async fn a_device_with_a_dns_name_has_the_address_its_probe_polls_it_at() -> Result<(), TestError> {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let acme = project(&pool, "acme").await?;
+    let shared = probe(&pool, None, "shared").await?;
+    let of_other_site = probe(&pool, Some(acme), "other-site").await?;
+    let named = |number: u8| format!("router-{number}.invalid");
+    let router = device(&pool, acme, shared, &named(1), None).await?;
+    // Another probe found it there, in a network of its own, before this one took it over.
+    let taken_over = device(&pool, acme, shared, &named(2), None).await?;
+    for (device, polled_by) in [(router, shared), (taken_over, of_other_site)] {
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "discoveredDetails" = $2 WHERE "_id" = $1"#)
+            .bind(device)
+            .bind(json!({ "ipAddress": {
+                "value": "10.90.0.7", "method": "dns", "readAt": Utc::now().to_rfc3339(),
+                "readBy": { "type": "probe", "id": polled_by.to_string() },
+            }}))
+            .execute(&pool)
+            .await?;
+    }
+    let of_flows = owners(&pool, shared, None, "10.90.0.7").await?;
+    assert_eq!(of_flows, [(acme.to_string(), router.to_string())]);
+    let of_logs = owners_of_log(&pool, shared, None, "10.90.0.7").await?;
+    assert_eq!(of_logs, [(acme, Some(router))]);
+    let of_traps = lookup_device_tiers_by_probe_and_source(&pool, shared, "10.90.0.7").await?;
+    let of_traps: Vec<Uuid> = of_traps.by_dns.iter().map(|device| device.id).collect();
+    assert_eq!(of_traps, [router]);
+    Ok(())
+}
+
 /// Archiving a device takes it off the list, and it goes on collecting.
 #[tokio::test]
 async fn the_flows_and_the_logs_of_an_archived_device_are_its_own() -> Result<(), TestError> {
@@ -162,18 +215,7 @@ async fn the_flows_and_the_logs_of_an_archived_device_are_its_own() -> Result<()
         let of_flows = owners(&pool, probe, probe_project, "10.90.0.1").await?;
         assert_eq!(of_flows, of_router, "{name}");
 
-        let message = json!({
-            "sourceIpAddress": "10.90.0.1", "facility": 23, "severity": 3,
-            "hostname": "edge", "message": "Power supply 2 failed",
-            "raw": "<187>Dec 25 04:00:00 edge: Power supply 2 failed",
-            "receivedAt": Utc::now().to_rfc3339(),
-        });
-        let logs =
-            build_probe_syslog_logs(&pool, probe, probe_project, &[message], Utc::now()).await?;
-        let of_logs: Vec<_> = logs
-            .iter()
-            .map(|log| (log.project_id, log.device_id))
-            .collect();
+        let of_logs = owners_of_log(&pool, probe, probe_project, "10.90.0.1").await?;
         assert_eq!(of_logs, [(acme, Some(router))], "{name}");
     }
     Ok(())
