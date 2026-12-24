@@ -458,6 +458,49 @@ fn a_push_says_how_bad_it_is_and_what_kind_of_record_it_is_about() {
     );
 }
 
+/// The service of a custom channel reads English, whatever language the person does, and gets the
+/// words that Node sent: `node_page_words.json` has them.
+#[test]
+fn a_custom_channel_gets_the_whole_push_message_in_english() -> TestResult {
+    let recorded: Map<String, Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/node_page_words.json"))?;
+    let german = ServerTranslator::for_reader(Some("de"));
+    let mut pages = 0;
+    for kind in PendingRecordKind::ALL {
+        let in_english = format!("en {kind:?} ");
+        for (key, recorded) in &recorded {
+            let page = key.strip_prefix(&in_english).and_then(Recorded::of);
+            let Some(page) = page else { continue };
+            let words = page.words(kind, german, "Hoch").custom_channel();
+            assert_eq!(json!([words.title, words.body]), recorded["push"], "{key}");
+            pages += 1;
+        }
+    }
+    assert_eq!(pages, 68);
+
+    let documented = PageWords {
+        title: "API latency high",
+        project: "Agency A",
+        ..page(PendingRecordKind::Incident, "de")
+    };
+    let words = documented.custom_channel();
+    let docs = include_str!(
+        "../../../../../packages/App/FeatureSet/Docs/Content/en/self-hosted/custom-notification-channels.md"
+    );
+    let shown = format!(
+        "\"title\": \"{}\",\n  \"message\": \"{}\",",
+        words.title, words.body
+    );
+    assert!(docs.contains(&shown), "{shown}");
+    let title = "Checkout API is down in eu-west-1. ".repeat(20);
+    let long = PageWords {
+        title: &title,
+        ..documented
+    };
+    assert!(long.custom_channel().title.ends_with(title.trim()));
+    Ok(())
+}
+
 /// A push service takes 4 KB, and refuses the whole message when it is longer.
 #[test]
 fn a_push_stays_short_enough_to_be_sent() {

@@ -3,7 +3,7 @@
 //! what the on-call log says of a message that went out (#17050). A local server stands in for
 //! the services that take the messages to phones and chats.
 
-use crate::blocked_project_pages_pg::written;
+use crate::blocked_project_pages_pg::{written, EveryFeature};
 use crate::on_call_world::{
     policies_json, run_sql, signed_in, Kind, OnCallWorld, Severity, TestResult, BOB, CAT, DAN,
     PROJECT,
@@ -26,7 +26,11 @@ pub(crate) const ANSWER: &str = "https://oneuptime.example.com/l/";
 
 /// What the services were sent: to whom, and the message.
 #[derive(Debug, Clone, Default)]
-struct Services(Arc<Mutex<Vec<(String, Value)>>>);
+struct Services {
+    sent: Arc<Mutex<Vec<(String, Value)>>>,
+    /// The company's own app, which a custom channel sends everybody's pages to.
+    app: Uuid,
+}
 
 /// What a Slack message says, as whoever reads it sees it: a link by its text, and nothing bold.
 fn said(body: &Value) -> String {
@@ -59,9 +63,10 @@ async fn take(State(services): State<Services>, body: Bytes) -> Json<Value> {
     let message = message.get(0).cloned().unwrap_or(message);
     let to = ["To", "to", "chat_id", "channel"]
         .into_iter()
-        .find_map(|name| message.get(name)?.as_str());
+        .find_map(|name| message.get(name)?.as_str())
+        .or_else(|| message["user"]["email"].as_str());
     let to = to.unwrap_or_default().to_string();
-    services.0.lock().push((to, message));
+    services.sent.lock().push((to, message));
     Json(json!({
         "channel": "D1", "data": [{ "status": "ok", "id": "ticket-1" }], "ok": true,
         "result": { "message_id": 7 }, "sid": "SM1", "ts": "1.1",
@@ -71,16 +76,22 @@ async fn take(State(services): State<Services>, body: Bytes) -> Json<Value> {
 impl Services {
     /// Has the job that sends people the later messages of a page send them here.
     async fn stand_in(world: &mut OnCallWorld) -> TestResult<Self> {
-        let services = Self::default();
+        let mut services = Self::default();
         let app = Router::new().fallback(take).with_state(services.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = format!("http://{}", listener.local_addr()?);
+        let channel = json!({
+            "name": "CorpoApp", "transport": "http", "secret": "channel-secret",
+            "webhookUrl": address, "isEnabled": true, "mqttRetain": false,
+        });
+        services.app = written(&world.pool, "CustomNotificationChannel", channel).await?;
         tokio::spawn(async move { axum::serve(listener, app).await });
         let live = LiveNotificationDispatcher::clone(&world.live)
             .with_twilio_base_url(address.clone())
             .with_telegram_client(TelegramClient::new(address.clone()))
             .with_slack_client(SlackClient::new(address.clone(), false))
-            .with_expo_push_client(ExpoPushClient::new(address.clone(), address, None));
+            .with_expo_push_client(ExpoPushClient::new(address.clone(), address, None))
+            .with_enterprise_features(Arc::new(EveryFeature));
         world.live = Arc::new(live);
         let settings = r#"
             UPDATE "GlobalConfig" SET
@@ -100,7 +111,7 @@ impl Services {
 
     /// The one message that was sent `to`.
     fn sent(&self, to: &str) -> TestResult<Value> {
-        let sent = self.0.lock();
+        let sent = self.sent.lock();
         let theirs: Vec<&Value> = sent
             .iter()
             .filter(|(address, _)| address == to)
@@ -123,8 +134,14 @@ pub(crate) fn without_ids(text: &Value) -> String {
 }
 
 /// Has `person` reached five minutes after a page about a critical incident by text message, on
-/// their phone, in Telegram and in Slack too.
-async fn reached_everywhere(world: &OnCallWorld, person: Uuid, name: &str) -> TestResult {
+/// their phone, in Telegram, in Slack and through the company's `app` too.
+async fn reached_everywhere(
+    world: &OnCallWorld,
+    person: Uuid,
+    name: &str,
+    app: Uuid,
+) -> TestResult {
+    let mut rules = vec![("customNotificationChannelId", app)];
     let methods = [
         (
             "UserSMS",
@@ -151,7 +168,9 @@ async fn reached_everywhere(world: &OnCallWorld, person: Uuid, name: &str) -> Te
         method["projectId"] = json!(PROJECT);
         method["userId"] = json!(person);
         method["isVerified"] = json!(true);
-        let method = written(&world.pool, table, method).await?;
+        rules.push((column, written(&world.pool, table, method).await?));
+    }
+    for (column, method) in rules {
         let rule = json!({
             "projectId": PROJECT, "userId": person, column: method,
             "ruleType": "When incident on-call policy is executed",
@@ -220,8 +239,8 @@ async fn everybody_is_paged_in_their_language_on_every_channel() -> TestResult {
            UPDATE "User" SET "language" = 'de' WHERE "_id" = '{BOB}';"#
     );
     run_sql(&world.pool, names).await?;
-    reached_everywhere(&world, BOB, "0001").await?;
-    reached_everywhere(&world, CAT, "0002").await?;
+    reached_everywhere(&world, BOB, "0001", services.app).await?;
+    reached_everywhere(&world, CAT, "0002", services.app).await?;
     let policy = world.policy("Primary", &[(&[BOB, CAT], 30)]).await?;
     let incident = world
         .open(Kind::Incident, Severity::Critical, &[policy])
@@ -311,10 +330,32 @@ async fn everybody_is_paged_in_their_language_on_every_channel() -> TestResult {
         );
     }
 
+    // The company's app reads the words of a push in English, whatever language the person does.
+    for person in ["bob", "cat"] {
+        let page = services.sent(&format!("{person}@oncall.example.com"))?;
+        assert_eq!(
+            [&page["title"], &page["message"]],
+            [
+                "New Incident #1: Checkout down",
+                "A new incident has been created: #1 (Checkout down) in Acme. Click to view details.",
+            ]
+        );
+        assert_eq!(
+            page["record"],
+            json!({
+                "id": incident, "number": "#1", "title": "Checkout down", "description": "",
+                "severity": "Critical Incident", "state": "Identified", "url": view,
+            })
+        );
+        let sent_at = page["sentAt"].as_str().unwrap_or_default();
+        assert!(sent_at.len() == 24 && sent_at.ends_with('Z'), "{sent_at}");
+    }
+
     // The Dashboard knows these lines and says them in the reader's language.
     let mut lines: Vec<(String, String)> = sqlx::query_as(
         r#"SELECT DISTINCT "status", "statusMessage" FROM "UserOnCallLogTimeline"
-           WHERE "userEmailId" IS NULL AND "userSmsId" IS NULL"#,
+           WHERE "userEmailId" IS NULL AND "userSmsId" IS NULL
+             AND "customNotificationChannelId" IS NULL"#,
     )
     .fetch_all(&world.pool)
     .await?;
