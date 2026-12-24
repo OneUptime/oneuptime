@@ -3,6 +3,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import URL from "Common/Types/API/URL";
+import { requireFacetCounts } from "Common/UI/Components/TelemetryViewer/FacetCountRequests";
 import { APP_API_URL } from "Common/UI/Config";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
@@ -136,6 +137,8 @@ export async function fetchScopeFacets(
     "/telemetry/logs/facets",
     buildScopeFacetsRequest(scope.timeRange),
   );
+
+  requireFacetCounts(response.data);
 
   return parseScopeFacets(response.data);
 }

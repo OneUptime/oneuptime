@@ -175,6 +175,23 @@ pub fn telemetry_row(at: DateTime<Utc>, more: Value) -> Value {
     row
 }
 
+/// The most rows ClickHouse read for one statement that begins with `start`, as its own log says.
+pub async fn most_rows_read(
+    clickhouse: &ClickHouseClient,
+    start: &str,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    clickhouse.execute("SYSTEM FLUSH LOGS query_log").await?;
+    let rows = clickhouse
+        .execute(&format!(
+            "SELECT max(read_rows) FROM system.query_log WHERE event_date >= yesterday() \
+             AND current_database = '{}' AND type = 'QueryFinish' AND is_initial_query \
+             AND startsWith(query, '{start}')",
+            clickhouse.database()
+        ))
+        .await?;
+    Ok(rows.trim().parse()?)
+}
+
 /// The smallest row that a create at `path` takes, with `more` of its table's columns.
 pub fn smallest_row(path: &str, more: Value) -> Value {
     let by_server = ["projectId", "_id", "createdAt", "retentionDate"];

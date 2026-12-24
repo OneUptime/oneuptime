@@ -145,10 +145,12 @@ export interface ComponentProps {
   histogramError?: TelemetryLoadError | undefined;
   onRetryHistogram?: (() => void) | undefined;
   /*
-   * Facets whose counts the server stopped at the time limit, and why the
-   * facets did not load at all: the sidebar says so.
+   * Facets whose counts the server stopped at the time limit, those it could
+   * not count for another reason, and why the facets did not load at all: the
+   * sidebar says so.
    */
   timedOutFacets?: Array<string> | undefined;
+  failedFacets?: Record<string, string> | undefined;
   facetError?: TelemetryLoadError | undefined;
   onRetryFacets?: (() => void) | undefined;
   showFilters?: boolean | undefined;
@@ -1955,6 +1957,7 @@ const LogsViewer: FunctionComponent<ComponentProps> = (
               facetData={props.facetData}
               isLoading={props.facetLoading || false}
               timedOutFacets={props.timedOutFacets}
+              failedFacets={props.failedFacets}
               facetError={props.facetError}
               onRetryFacets={props.onRetryFacets}
               showCountsNotice={!props.listError}

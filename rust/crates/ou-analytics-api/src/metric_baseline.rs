@@ -8,7 +8,8 @@
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, Timelike, Utc};
 use ou_db_ch::{
-    ChParamType, ClickHouseClient, ClickHouseError, ParamOptions, QuerySettings, Statement,
+    ChParamType, ClickHouseClient, ClickHouseError, ParamOptions, QueryGuardrailTier,
+    QuerySettings, Statement,
 };
 use ou_model_hooks::metric_name::stored_metric_name;
 use serde_json::{Map, Value};
@@ -149,7 +150,7 @@ pub async fn hour_baseline(
         hours.join(", ")
     ));
 
-    let settings = QuerySettings::interactive();
+    let settings = QuerySettings::interactive().with_tier(QueryGuardrailTier::Interactive);
     let (cell, days) = futures::try_join!(
         client.query_statement_json_values(&cell, &settings),
         client.query_statement_json_values(&days, &settings),
@@ -201,7 +202,10 @@ pub async fn coverage(
         " AND day >= today() - INTERVAL {MAX_WINDOW_DAYS} DAY"
     ));
     let rows = client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .query_statement_json_values(
+            &stmt,
+            &QuerySettings::interactive().with_tier(QueryGuardrailTier::Interactive),
+        )
         .await?;
     let row = rows.first().and_then(Value::as_object);
     let total = json_to_f64(row.and_then(|row| row.get("totalSamples")));

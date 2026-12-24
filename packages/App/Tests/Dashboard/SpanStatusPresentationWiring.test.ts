@@ -505,10 +505,14 @@ describe("the Rust server contract the Traces chart depends on (ou-analytics-api
       )[0] || "";
 
     // Each bar's count per status, the newest bars when there are too many.
-    expect(tracesHistogramBlock).toContain("AS {BUCKET}, statusCode AS series");
-    expect(tracesHistogramBlock).toContain(
-      'push_newest_points(&mut stmt, &["series"]);',
+    const barsStatement: string =
+      RUST_TELEMETRY_API.split("fn bars_statement(")[1]?.split("\n}\n")[0] ||
+      "";
+    expect(tracesHistogramBlock).toMatch(
+      /bars_statement\([^;]*\("statusCode", "series"\),\s*\)\?;/,
     );
+    expect(barsStatement).toContain("AS {BUCKET}, {column} AS {line}");
+    expect(barsStatement).toContain("push_newest_points(&mut stmt, &[line]);");
     expect(tracesHistogramBlock).toMatch(
       /\.get\("series"\)\s*\.map\(map_trace_status_series\)\s*\.unwrap_or\("unset"\);/,
     );

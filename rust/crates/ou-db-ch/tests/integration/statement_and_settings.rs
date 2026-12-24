@@ -7,6 +7,7 @@ use ou_db_ch::{
     ChParamType, ParamOptions, QualifiedColumn, QueryGuardrailTier, QuerySettings, SettingValue,
     Statement, TimeoutOverflowMode, DEFAULT_BACKGROUND_MAX_BYTES_TO_READ,
     DEFAULT_EXPORT_MAX_BYTES_TO_READ, DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ,
+    DEFAULT_INTERACTIVE_MAX_RESULT_ROWS, DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ,
     DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY, DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT,
     DEFAULT_MAX_MEMORY_USAGE_BYTES, DEFAULT_SUGGESTION_MAX_BYTES_TO_READ,
     DEFAULT_SUGGESTION_MAX_ROWS_TO_READ, INTERACTIVE_MAX_EXECUTION_TIME_SECS,
@@ -60,10 +61,26 @@ fn settings_tiers_presets_and_sql_formatting() {
     assert!(sql.contains(&format!(
         "max_bytes_before_external_sort = {DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT}"
     )));
-    assert!(sql.contains(&format!(
-        "max_bytes_to_read = {DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ}"
-    )));
     assert!(!sql.contains("read_overflow_mode"));
+    // A page and a job have the time alone. A read with a limit names it.
+    for (preset, sql) in [
+        ("interactive", &sql),
+        ("background", &QuerySettings::background().to_sql_clause()),
+    ] {
+        for limit in ["max_bytes_to_read", "max_rows_to_read", "max_result_rows"] {
+            assert!(!sql.contains(limit), "{preset} {limit}: {sql}");
+        }
+    }
+    let limited = QuerySettings::interactive()
+        .with_tier(QueryGuardrailTier::Interactive)
+        .to_sql_clause();
+    for limit in [
+        format!("max_bytes_to_read = {DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ}"),
+        format!("max_rows_to_read = {DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ}"),
+        format!("max_result_rows = {DEFAULT_INTERACTIVE_MAX_RESULT_ROWS}"),
+    ] {
+        assert!(limited.contains(&limit), "{limited}");
+    }
 
     let suggestion = QuerySettings::suggestion().to_sql_clause();
     assert!(suggestion.contains(&format!(
@@ -85,9 +102,13 @@ fn settings_tiers_presets_and_sql_formatting() {
     assert!(export.contains(&format!(
         "max_bytes_to_read = {DEFAULT_EXPORT_MAX_BYTES_TO_READ}"
     )));
+    // It stops at its LIMIT, whatever the range holds.
+    assert!(!export.contains("max_rows_to_read"), "{export}");
 
-    let bg = QuerySettings::background().to_sql_clause();
-    assert!(bg.contains(&format!(
+    let background = QuerySettings::background()
+        .with_tier(QueryGuardrailTier::Background)
+        .to_sql_clause();
+    assert!(background.contains(&format!(
         "max_bytes_to_read = {DEFAULT_BACKGROUND_MAX_BYTES_TO_READ}"
     )));
 
