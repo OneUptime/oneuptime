@@ -355,6 +355,7 @@ async fn run_home_cli(
 #[tokio::main]
 async fn main() -> ExitCode {
     ou_runtime::faults::stop_on_panic();
+    ou_runtime::open_files::raise_limit();
     let mut env = match EnvSource::from_process_env() {
         Ok(env) => env,
         Err(err) => {

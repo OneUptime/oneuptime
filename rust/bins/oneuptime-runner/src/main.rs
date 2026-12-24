@@ -290,6 +290,7 @@ fn main() -> ExitCode {
     {
         return run_javascript_step();
     }
+    ou_runtime::open_files::raise_limit();
     match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime.block_on(run_runner()),
         Err(err) => {

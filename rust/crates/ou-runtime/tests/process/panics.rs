@@ -11,10 +11,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// Set for the process a test starts: what it is to do.
 const ROLE: &str = "OU_TEST_PANIC_PROCESS";
 
-/// Runs `test` of this binary again, as `role`.
+/// Runs `test` of this module again, as `role`.
 fn run_as(test: &str, role: &str) -> std::io::Result<Output> {
     Command::new(std::env::current_exe()?)
-        .args(["--exact", test, "--nocapture"])
+        .args(["--exact", &format!("panics::{test}"), "--nocapture"])
         .env(ROLE, role)
         .output()
 }
