@@ -12,6 +12,7 @@ use crate::hooks::{
     id_query, DeleteBy, FailedStatement, HookContext, ModelHooks, OnDelete, OnUpdate, UpdateBy,
 };
 use crate::id_values::refuse_values_that_are_no_id;
+use crate::job_with_record::JobWithRecord;
 use crate::longest_texts::{cut_longer_texts, refuse_longer_texts};
 use crate::metadata::{find_column, list_order_spec};
 use crate::project_references::{self};
@@ -48,6 +49,8 @@ struct WrittenRow {
     report: Option<RowUpdateChange>,
     /// The same for the workflows, where one waits for it.
     awaited: Option<WorkflowChange>,
+    /// The job that stores the audit log's entry of it, queued with it.
+    owed: Option<JobWithRecord>,
 }
 
 struct UpdateRowEvents<'a> {
@@ -151,6 +154,7 @@ impl UpdateToWrite<'_> {
                 .map(|writes| (row.id, Arc::clone(writes)))
                 .collect(),
             awaited: row.awaited.clone(),
+            entries: row.owed.iter().cloned().collect(),
             props: update_by.props.clone(),
         })
     }
@@ -644,6 +648,19 @@ impl PgService {
             }
         }
 
+        if track_audit {
+            boxed(|| {
+                self.owe_entries_of_update(
+                    table,
+                    &update_by,
+                    &patch,
+                    &write_spec,
+                    &mut prepared_rows,
+                )
+            })
+            .await;
+        }
+
         // Who could read the changing rows before the write, while they still read as they were:
         // an update may take one away from someone, whose open page is then told too. A row the
         // write leaves as it is sends no update event and asks nobody (Node's
@@ -714,6 +731,7 @@ impl PgService {
             id: row.id,
             report,
             awaited: row.awaited.and_then(|awaited| awaited.take()),
+            owed: row.owed,
         });
     }
 
@@ -801,6 +819,7 @@ impl PgService {
                 before,
                 pre_write_changed,
                 awaited: None,
+                owed: None,
             });
         }
         prepared_rows
@@ -852,6 +871,7 @@ impl PgService {
             id,
             report,
             awaited,
+            owed,
         } in written
         {
             let record_id = id.to_string();
@@ -866,11 +886,13 @@ impl PgService {
                         table,
                         (&record_id, tenant_id.clone()),
                         props,
-                        change.audited,
-                        audit_log_include_columns.clone(),
+                        (change.audited, audit_log_include_columns.clone()),
+                        owed,
                     )
                 })
                 .await;
+            } else {
+                self.forget_entry(owed.as_ref()).await;
             }
             if let Some(change) = &awaited {
                 boxed(|| self.start_awaited_workflows(change)).await;
@@ -1134,6 +1156,12 @@ impl PgService {
             let jobs = awaited.values().map(WorkflowChange::job);
             delete_by.to_mut().jobs.extend(jobs);
         }
+        let told = if hard_delete {
+            Vec::new()
+        } else {
+            Self::told_deletes(table, &ids, props, &snapshots, told)
+        };
+        let told = boxed(|| self.owe_entries_of_delete(table, told)).await;
         *statement = FailedStatement::write(false);
         let deleted = self
             .executor
@@ -1145,6 +1173,7 @@ impl PgService {
                 props: props.clone(),
                 jobs: delete_by.jobs.clone(),
                 reads: delete_by.reads.clone(),
+                entries: told.iter().filter_map(|(_, owed)| owed.clone()).collect(),
             })
             .await;
         let affected = match deleted {
@@ -1178,9 +1207,7 @@ impl PgService {
 
         // In the audit log at once, so that nothing that comes after can leave rows gone that it
         // never saw go (Node's `recordDeleteInAuditLog`).
-        if !hard_delete {
-            boxed(|| self.record_each_delete(table, &ids, props, &snapshots, told)).await;
-        }
+        boxed(|| self.record_each_delete(table, told)).await;
 
         // Clean up unheld attached / custom-field files and unpublish images no
         // longer shown by any published surface (both best-effort).
@@ -1504,8 +1531,8 @@ impl PgService {
                     table,
                     (&row.id, tenant_id.clone()),
                     props,
-                    Some(change),
-                    Vec::new(),
+                    (Some(change), Vec::new()),
+                    None,
                 )
                 .await;
             }
@@ -1628,6 +1655,7 @@ impl PgService {
                 job: None,
                 writes: Vec::new(),
                 awaited: None,
+                entries: Vec::new(),
                 props,
             })
             .await?;

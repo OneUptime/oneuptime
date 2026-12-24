@@ -10,10 +10,11 @@ use super::read::ReadRowsRequest;
 use super::round_writes::ids_of_list;
 use super::{
     id_in, ids_condition, page_size, unhooked_root, AuditEmitter, AuditEvent, AuditUpdate, PgRow,
-    PgService,
+    PgService, ToldChange,
 };
 use crate::heap_future::boxed;
 use crate::hooks::{DeleteBy, UpdateBy};
+use crate::job_with_record::JobWithRecord;
 use crate::metadata::{find_column, find_relation, find_table, join_table_columns};
 use crate::pending_invitee_profiles::{ProfileReader, USER_TABLE_NAME};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -176,6 +177,24 @@ pub(super) fn audit_log_include_columns(
     included
 }
 
+/// The update `event` tells of, and what it changed. A row that could not be read before its write
+/// is told without its columns, so that the change is in the log all the same.
+pub(super) fn told_update(
+    event: AuditEvent,
+    change: Option<AuditedChange>,
+    include_columns: Vec<String>,
+) -> ToldChange {
+    match change {
+        Some(AuditedChange { before, after }) => ToldChange::Update(AuditUpdate {
+            event,
+            before,
+            after,
+            include_columns,
+        }),
+        None => ToldChange::Made(event),
+    }
+}
+
 impl PgService {
     /// Whether the audit log is told of the writes of `table`: only an edition with an audit log
     /// has an emitter for it.
@@ -192,13 +211,14 @@ impl PgService {
 
     /// Tells the audit log of a record `props` made, and of the lists it was made with (Node's
     /// `recordCreate`): `lists` as the create wrote them, or `None` of a record written round the
-    /// service, whose lists are read here.
+    /// service, whose lists are read here. `owed` is the job that was queued with the record.
     pub(super) async fn emit_audit_of_create(
         &self,
         table: &'static PgTableDescriptor,
         (record_id, tenant_id): (Uuid, Option<String>),
         props: &InteractionProps,
         lists: Option<&PgRow>,
+        owed: Option<JobWithRecord>,
     ) {
         let Some(emitter) = self.audit_emitter_of(table) else {
             return;
@@ -207,8 +227,21 @@ impl PgService {
             Some(lists) => lists.clone(),
             None => boxed(|| self.lists_held(table, record_id)).await,
         };
-        let project = tenant_id.as_deref();
-        let project = project.and_then(|id| Uuid::parse_str(id).ok());
+        let told = self.lists_told(table, tenant_id.as_deref(), lists).await;
+        let op = DatabaseRequestType::Create;
+        let event = AuditEvent::of_write(table, op, &record_id.to_string(), tenant_id, props);
+        emitter.record(ToldChange::Create(event, told), owed).await;
+    }
+
+    /// The `lists` a record of `table` is made with, each as the records it names, as the audit
+    /// log of the project `tenant_id` is told of them.
+    pub(super) async fn lists_told(
+        &self,
+        table: &'static PgTableDescriptor,
+        tenant_id: Option<&str>,
+        lists: PgRow,
+    ) -> PgRow {
+        let project = tenant_id.and_then(|id| Uuid::parse_str(id).ok());
         let mut lookups_left = MAX_RELATION_NAME_LOOKUPS;
         let mut told = PgRow::new();
         for (name, list) in lists {
@@ -223,9 +256,7 @@ impl PgService {
                 boxed(|| self.names_of_reference(&made_with, project, &mut lookups_left)).await;
             told.insert(name, made_with.told(&made_with.now, &names));
         }
-        let op = DatabaseRequestType::Create;
-        let event = AuditEvent::of_write(table, op, &record_id.to_string(), tenant_id, props);
-        emitter.record_create(event, told).await;
+        told
     }
 
     /// The lists the record `id` of `table` holds, each as the ids of its records, but for those
@@ -244,34 +275,24 @@ impl PgService {
     }
 
     /// Tells the audit log what an update by `props` changed in a row (Node's `recordUpdate`).
-    /// A row that could not be read before its write is told without its columns, so that the
-    /// change is in the log all the same.
+    /// `included` are the columns told even where the log leaves them out, and `owed` is the job
+    /// that was queued with the change.
     pub(super) async fn emit_audit_of_update(
         &self,
         table: &PgTableDescriptor,
         (record_id, tenant_id): (&str, Option<String>),
         props: &InteractionProps,
-        change: Option<AuditedChange>,
-        include_columns: Vec<String>,
+        (change, included): (Option<AuditedChange>, Vec<String>),
+        owed: Option<JobWithRecord>,
     ) {
         let Some(emitter) = self.audit_emitter_of(table) else {
             return;
         };
         let op = DatabaseRequestType::Update;
         let event = AuditEvent::of_write(table, op, record_id, tenant_id, props);
-        match change {
-            Some(AuditedChange { before, after }) => {
-                emitter
-                    .record_update(AuditUpdate {
-                        event,
-                        before,
-                        after,
-                        include_columns,
-                    })
-                    .await;
-            }
-            None => emitter.emit_audit(event).await,
-        }
+        emitter
+            .record(told_update(event, change, included), owed)
+            .await;
     }
 
     /// What a write changed in a row, for the audit log. `None` when the row, or a list it
@@ -535,34 +556,45 @@ impl PgService {
         Ok(())
     }
 
-    /// Tells the audit log of each of the rows `ids` a delete by `props` removed, as it was read
+    /// What the audit log is told of the rows `ids`, which `props` deletes, each as it was read
     /// before the `DELETE` (Node's `recordDeleteInAuditLog`): `told` holds the rows whole, and
     /// `snapshots` what every delete keeps of them. A row that read did not find is told as
     /// deleted alone, so that its delete is in the log all the same.
-    pub(super) async fn record_each_delete(
-        &self,
+    pub(super) fn told_deletes(
         table: &PgTableDescriptor,
         ids: &[Uuid],
         props: &InteractionProps,
         snapshots: &HashMap<Uuid, PgRow>,
         mut told: HashMap<Uuid, PgRow>,
+    ) -> Vec<ToldChange> {
+        let op = DatabaseRequestType::Delete;
+        let changes = ids.iter().map(|id| {
+            let held = told.remove(id);
+            let tenant_id = match snapshots.get(id).or(held.as_ref()) {
+                Some(row) => Self::event_tenant_id(table, row, props),
+                None => props.normalized_tenant_id(),
+            };
+            let event = AuditEvent::of_write(table, op, &id.to_string(), tenant_id, props);
+            match held {
+                Some(row) => ToldChange::Delete(event, row),
+                None => ToldChange::Made(event),
+            }
+        });
+        changes.collect()
+    }
+
+    /// Tells the audit log of rows of `table` that are deleted, each with the job that was queued
+    /// with the delete to store its entry.
+    pub(super) async fn record_each_delete(
+        &self,
+        table: &PgTableDescriptor,
+        deleted: Vec<(ToldChange, Option<JobWithRecord>)>,
     ) {
         let Some(emitter) = self.audit_emitter_of(table) else {
             return;
         };
-        for id in ids {
-            let row = snapshots.get(id).or_else(|| told.get(id));
-            let tenant_id = match row {
-                Some(row) => Self::event_tenant_id(table, row, props),
-                None => props.normalized_tenant_id(),
-            };
-            let record_id = id.to_string();
-            let op = DatabaseRequestType::Delete;
-            let event = AuditEvent::of_write(table, op, &record_id, tenant_id, props);
-            match told.remove(id) {
-                Some(row) => emitter.record_delete(event, row).await,
-                None => emitter.emit_audit(event).await,
-            }
+        for (change, owed) in deleted {
+            emitter.record(change, owed).await;
         }
     }
 }
