@@ -2502,7 +2502,7 @@ async fn the_worker_s_page_to_a_custom_channel_is_not_sent_while_custom_channels
         fallback,
         (
             "Error".to_string(),
-            "No verified notification methods available for fallback.".to_string()
+            "Ada Lovelace has no verified notification method, so this page could not be delivered. Ask them to add one in User Settings > Notification Methods.".to_string()
         )
     );
 

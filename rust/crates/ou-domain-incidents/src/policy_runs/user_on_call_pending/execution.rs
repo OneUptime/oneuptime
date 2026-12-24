@@ -308,16 +308,10 @@ async fn start_page(
     let started =
         timing::run_as_scheduled_send(due_as_written, deps.dispatcher.start_page(page, message))
             .await?;
-    match started {
-        DispatchPageOutcome::NotSent(why) => {
-            end_page_not_sent(deps, ctx, why, report).await?;
-            return Ok(None);
-        }
-        DispatchPageOutcome::Sent => {
-            report.rules_dispatched = report.rules_dispatched.saturating_add(1);
-        }
-        DispatchPageOutcome::WaitingForDelayedRules | DispatchPageOutcome::StartsLater => {}
+    if started == DispatchPageOutcome::Sent {
+        report.rules_dispatched = report.rules_dispatched.saturating_add(1);
     }
+    // What the start wrote of it.
     let stands: Option<(String, Option<Value>)> = sqlx::query_as(
         r#"SELECT "status", "executedNotificationRules" FROM "UserOnCallLog"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -330,49 +324,11 @@ async fn start_page(
     };
     if status == UserOnCallPageStatus::Completed.as_str() {
         report.completed = report.completed.saturating_add(1);
+    } else if status == UserOnCallPageStatus::Error.as_str() {
+        report.failed = report.failed.saturating_add(1);
     }
     Ok((status == UserOnCallPageStatus::Executing.as_str())
         .then(|| parse_executed_rules_map(ran.as_ref()).into_keys().collect()))
-}
-
-/// Ends a page that sends its person nothing.
-async fn end_page_not_sent(
-    deps: &UserOnCallPendingDeps<'_>,
-    ctx: &PendingLogCtx,
-    why: WhyNotSent,
-    report: &mut UserOnCallPendingReport,
-) -> Result<(), sqlx::Error> {
-    let message = match why {
-        WhyNotSent::OptedOut => {
-            let message = "User opted out of notifications for this severity.";
-            let mut tx = deps.pool.begin().await?;
-            sqlx::query(
-                r#"UPDATE "UserOnCallLog"
-                   SET "status" = $2,
-                       "statusMessage" = $3,
-                       "version" = "version" + 1,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(ctx.log_id)
-            .bind(UserOnCallPageStatus::Completed.as_str())
-            .bind(message)
-            .execute(&mut *tx)
-            .await?;
-            let before = write_line(&mut tx, ctx, "Skipped", Some(message), None).await?;
-            tx.commit().await?;
-            tell_line_written(deps, ctx, before).await;
-            report.completed = report.completed.saturating_add(1);
-            return Ok(());
-        }
-        WhyNotSent::NoRule => "No notification rules found for this user.",
-        WhyNotSent::NoMethod | WhyNotSent::NotDelivered => {
-            "No verified notification methods available for fallback."
-        }
-    };
-    update_user_on_call_log_status(deps, ctx.log_id, UserOnCallPageStatus::Error, message).await?;
-    report.failed = report.failed.saturating_add(1);
-    Ok(())
 }
 
 /// Runs the rules and repeats that are due, notes when the page's rules were looked at, and

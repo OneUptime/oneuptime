@@ -302,6 +302,11 @@ impl Mailbox {
             .collect()
     }
 
+    /// Every email, as it was sent.
+    pub(crate) fn letters(&self) -> Vec<EmailMessage> {
+        self.sent.lock().clone()
+    }
+
     /// How many messages the mail service was handed and has not answered yet.
     pub(crate) fn in_hand(&self) -> usize {
         self.in_hand.load(Ordering::SeqCst)
@@ -667,6 +672,7 @@ impl OnCallWorld {
                 )
                 .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>)
                 .with_paging_feed(feed.clone())
+                .with_public_base_url("https://oneuptime.example.com")
                 .with_webhook_ssrf_policy(SsrfPolicy {
                     allow_private_networks: true,
                     allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
