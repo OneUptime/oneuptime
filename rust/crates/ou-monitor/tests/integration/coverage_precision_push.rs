@@ -936,7 +936,8 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         now + ChronoDuration::seconds(30),
     )
     .await?;
-    assert!(r2.interfaces_upserted >= 2);
+    // Of the other port nothing changed.
+    assert_eq!(r2.interfaces_upserted, 1);
 
     // SNMP traps hitting DNS cache (`localhost` -> `127.0.0.1`), exact & non-conflicting engineId, AND monitorSteps fallback (no MonitorNetworkDevice row!)
     for (eng, oid) in [
