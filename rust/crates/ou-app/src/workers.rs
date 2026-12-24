@@ -112,6 +112,7 @@ use crate::{auth, core_domain, health};
 
 mod ai_executors;
 mod monitor_and_video;
+mod monitor_test_results;
 
 use ai_executors::{
     fix_production_verifier, pull_request_sync, AiRunQueueExecutor, GitHubRunOutcomesExecutor,

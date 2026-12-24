@@ -4099,6 +4099,7 @@ dependencies = [
  "ou-http-kit",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-monitor-text",
  "ou-resource-policy",
  "ou-runtime",
  "ou-sandbox",
@@ -4168,9 +4169,12 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "ou-config",
+ "ou-log-redaction",
  "ou-markdown",
+ "percent-encoding",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
