@@ -909,17 +909,22 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
         (host_a, "host-alpha", "host-alpha.local", label_a),
         (host_b, "host-beta", "host-beta.local", label_b),
     ] {
+        let cloud_id = if hid == host_a { os_a } else { os_b };
+        let instance_id = Uuid::new_v4().to_string();
         sqlx::query(
             r#"INSERT INTO "Host"
                ("_id", "version", "projectId", "name", "slug", "hostIdentifier",
-                "otelCollectorStatus", "lastSeenAt", "latestDiskPercent")
-               VALUES ($1, 1, $2, $3, $4, $5, 'connected', now(), 96.0)"#,
+                "otelCollectorStatus", "lastSeenAt", "latestDiskPercent", "hostId",
+                "openStackCloudId")
+               VALUES ($1, 1, $2, $3, $4, $5, 'connected', now(), 96.0, $6, $7)"#,
         )
         .bind(hid)
         .bind(project_id)
         .bind(name)
         .bind(format!("h-{}", hid.simple()))
         .bind(ident)
+        .bind(&instance_id)
+        .bind(cloud_id)
         .execute(&pool)
         .await?;
         sqlx::query(r#"INSERT INTO "HostLabel" ("hostId", "labelId") VALUES ($1, $2)"#)
@@ -935,8 +940,8 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
         )
         .bind(Uuid::new_v4())
         .bind(project_id)
-        .bind(if hid == host_a { os_a } else { os_b })
-        .bind(ident)
+        .bind(cloud_id)
+        .bind(&instance_id)
         .bind(name)
         .execute(&pool)
         .await?;
@@ -1143,7 +1148,7 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
             "{tag} must not turn-on notice_b: {resp}"
         );
 
-        // Placement-of-host says nothing at all (`placement: null`) when the caller cannot read the host or cloud.
+        // A host that the caller cannot read is none, and where it runs is not said.
         let (st, resp_a) = post_user(
             &h.app,
             &format!("/openstack-resource/placement-of-host/{host_a}"),
@@ -1154,7 +1159,7 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
         .await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(
-            resp_a["placement"]["cloudId"],
+            resp_a["placement"]["openStackCloudId"],
             os_a.to_string(),
             "{tag} should see placement of readable host_a: {resp_a}"
         );
@@ -1166,10 +1171,10 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
             json!({}),
         )
         .await?;
-        assert_eq!(st, StatusCode::OK);
-        assert!(
-            resp_b["placement"].is_null(),
-            "{tag} must receive placement: null for unreadable host_b: {resp_b}"
+        assert_eq!(
+            st,
+            StatusCode::NOT_FOUND,
+            "{tag} must not see where host_b runs: {resp_b}"
         );
     }
 
@@ -1183,7 +1188,10 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(owner_place_b["placement"]["cloudId"], os_b.to_string());
+    assert_eq!(
+        owner_place_b["placement"]["openStackCloudId"],
+        os_b.to_string()
+    );
 
     // 2. network-device/{id}/refresh requires per-record Update (NOT Read)!
     let (st, _) = post_user(
