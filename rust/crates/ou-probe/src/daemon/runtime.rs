@@ -338,11 +338,17 @@ impl ProbeDaemon {
         bg_tasks: &mut JoinSet<()>,
         shutdown: &ShutdownSignal,
     ) {
-        // Discover browser-runner concurrency early without blocking startup.
-        let runner_exec = self.executor.clone();
+        // Whether the browser runner answers: it may start after the probe does, and it restarts by
+        // itself.
+        let runner_executor = self.executor.clone();
+        let runner_shutdown = shutdown.clone();
+        let interval = self.poll_interval;
         bg_tasks.spawn(
             async move {
-                let _ = runner_exec.sync_browser_runner_concurrency().await;
+                tokio::select! {
+                    () = runner_shutdown.wait() => {}
+                    () = runner_executor.watch_browser_runner(interval) => {}
+                }
             }
             .with_current_subscriber(),
         );

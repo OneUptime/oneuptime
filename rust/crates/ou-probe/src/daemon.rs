@@ -3777,6 +3777,10 @@ mod tests {
             let app =
                 Router::new()
                     .route(
+                        "/probe-ingest/alive",
+                        post(|| async { Json(json!({ "status": "ok" })) }),
+                    )
+                    .route(
                         "/probe-ingest/monitor/list",
                         post(
                             |State(server): State<SyntheticMonitorServer>,
@@ -3846,6 +3850,40 @@ mod tests {
             ],
         )?;
         Ok(ProbeDaemon::new(config)?)
+    }
+
+    /// Issue #17784: a probe whose browser runner did not answer once, as while both start, took no
+    /// synthetic monitors for the next five minutes.
+    #[tokio::test]
+    async fn synthetic_monitors_are_taken_again_as_soon_as_the_browser_runner_is_back() -> TestResult
+    {
+        let dir = tempfile::tempdir()?;
+        let socket = dir.path().join("runner.sock");
+        let server = SyntheticMonitorServer::with_due(1, true);
+        let runner_url = format!("unix://{}", socket.display());
+        let daemon = synthetic_lane_daemon(&server.serve().await?, &runner_url)?
+            .with_intervals(Duration::from_millis(5), Duration::from_secs(60));
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let gate = runtime.gate().clone();
+        let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+        // Without its runner the probe has room for none.
+        wait_until(&|| server.synthetic_limits_sent.lock().last() == Some(&0)).await?;
+        assert_eq!(server.still_due(), 1);
+
+        let answers = Router::new()
+            .route(
+                "/healthz",
+                get(|| async { Json(json!({ "concurrency": 2 })) }),
+            )
+            .route("/run", post(|| async { Json(json!({ "result": "ok" })) }));
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        let runner = tokio::spawn(async move { axum::serve(listener, answers).await });
+        wait_until(&|| server.still_due() == 0).await?;
+
+        shutdown.trigger(&gate);
+        joined(run).await??;
+        runner.abort();
+        Ok(())
     }
 
     #[tokio::test]

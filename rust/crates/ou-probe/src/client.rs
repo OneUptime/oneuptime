@@ -1469,7 +1469,7 @@ fn transport_error(err: reqwest::Error) -> ProbeClientError {
 }
 
 /// `error` in its own words, then each cause's in turn: why a request got no answer.
-fn error_chain(error: &dyn std::error::Error) -> String {
+pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(source) = cause {
