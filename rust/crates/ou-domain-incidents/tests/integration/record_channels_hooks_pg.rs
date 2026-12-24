@@ -296,8 +296,11 @@ impl WorkspaceMessaging for InviteTrackingRelay {
     async fn render_playbook_approval(
         &self,
         approval: &PlaybookApproval,
+        languages: &[&str],
     ) -> Option<PlaybookApprovalRendered> {
-        self.inner.render_playbook_approval(approval).await
+        self.inner
+            .render_playbook_approval(approval, languages)
+            .await
     }
 
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {

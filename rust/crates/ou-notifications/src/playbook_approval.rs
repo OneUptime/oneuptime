@@ -22,14 +22,17 @@ use aws_lc_rs::hmac as lc_hmac;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use ou_markdown::{FeedMarkdown, MarkdownArg};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::chat_members::ChatMember;
-use crate::email_templates::ONEUPTIME_PRODUCT_NAME;
+
+pub(crate) mod message;
+mod words;
+
+pub use words::{ApprovalCase, ApprovalLine, ApprovalWords};
 
 /// Approve: decides at once.
 pub const APPROVE: &str = "ApproveSecurityPlaybookStep";
@@ -64,13 +67,13 @@ const MAX_STEP_INDEX: u64 = 1000;
 const SLACK_OPTION_TEXT_MAX_LENGTH: usize = 75;
 const SLACK_LABEL_MAX_LENGTH: usize = 2000;
 
-/// The buttons a waiting approval's message carries.
+/// The buttons a waiting approval's message carries, in English ([`ApprovalWords::label`]).
 pub const BUTTON_APPROVE: &str = "Approve";
 pub const BUTTON_APPROVE_SOME: &str = "Approve Some…";
 pub const BUTTON_REJECT: &str = "Reject";
 pub const BUTTON_OPEN_CASE: &str = "Open Case";
 
-/// Approve Some's form.
+/// Approve Some's form, in English ([`ApprovalWords::label`]).
 pub const FORM_TITLE: &str = "Approve Some";
 pub const FORM_INTRO: &str =
     "Untick anything the step should leave alone. It acts on the rest, as you.";
@@ -387,29 +390,6 @@ pub fn undo_action_of(action: &str) -> Option<&'static str> {
     }
 }
 
-/// Joins English items as `Intl.ListFormat('en', { style: 'long', type: 'conjunction' })` does.
-fn format_english_list(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [a] => a.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-    }
-}
-
-/// Formats an integer with ASCII comma thousands separators (English `formatNumber`).
-fn format_english_count(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (idx, ch) in digits.chars().enumerate() {
-        if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 /// Who or what asked for the approval (`SecurityPlaybookApprovalSource`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalSource {
@@ -461,404 +441,19 @@ pub struct ApprovalTargetView {
     pub undone_at: Option<DateTime<Utc>>,
 }
 
-/// Action line in Markdown (`wordAction`): `**Suspend the user in Okta**, through Okta`.
-pub fn word_action_markdown(action: &str, connection_name: Option<&str>) -> String {
-    let title = action_title(action);
-    match connection_name.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(connection) => FeedMarkdown::builder()
-            .lit("**")
-            .text(title)
-            .lit("**, through ")
-            .text(connection)
-            .build()
-            .into_string(),
-        None => FeedMarkdown::builder()
-            .lit("**")
-            .text(title)
-            .lit("**")
-            .build()
-            .into_string(),
-    }
-}
-
-/// Action line in plain text for emails (`wordAction.text`): `Suspend the user in Okta, through Okta`.
-pub fn word_action_text(action: &str, connection_name: Option<&str>) -> String {
-    let title = action_title(action);
-    match connection_name.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(connection) => format!("{title}, through {connection}"),
-        None => title.to_owned(),
-    }
-}
-
-/// Source sentence in Markdown (`wordSource`).
-pub fn word_source_markdown(source: &ApprovalSource) -> String {
-    let ai = format!("{ONEUPTIME_PRODUCT_NAME} AI");
-    match source {
-        ApprovalSource::OneUptimeAi => FeedMarkdown::builder()
-            .lit("Asked by ")
-            .text(&ai)
-            .lit(", which is working the case.")
-            .build()
-            .into_string(),
-        ApprovalSource::AutomaticResponse { policy_name } => FeedMarkdown::builder()
-            .lit("Asked by the automatic response policy **")
-            .text(policy_name)
-            .lit("**.")
-            .build()
-            .into_string(),
-        ApprovalSource::Person {
-            person_name,
-            playbook_name,
-        } => {
-            if playbook_name.is_empty() {
-                FeedMarkdown::builder()
-                    .lit("Asked by ")
-                    .text(person_name)
-                    .lit(", on the case.")
-                    .build()
-                    .into_string()
-            } else {
-                FeedMarkdown::builder()
-                    .lit("Asked by ")
-                    .text(person_name)
-                    .lit(", who started playbook **")
-                    .text(playbook_name)
-                    .lit("** by hand.")
-                    .build()
-                    .into_string()
-            }
-        }
-        ApprovalSource::Playbook {
-            playbook_name,
-            trigger,
-        } => match trigger.as_str() {
-            "Case Opened" => FeedMarkdown::builder()
-                .lit("Asked by playbook **")
-                .text(playbook_name)
-                .lit("**, which started when the case opened.")
-                .build()
-                .into_string(),
-            "Detection Added" => FeedMarkdown::builder()
-                .lit("Asked by playbook **")
-                .text(playbook_name)
-                .lit("**, which started for a new detection.")
-                .build()
-                .into_string(),
-            "Triaged as Likely Malicious" => FeedMarkdown::builder()
-                .lit("Asked by playbook **")
-                .text(playbook_name)
-                .lit("**, which started when ")
-                .text(&ai)
-                .lit(" triaged the case as likely malicious.")
-                .build()
-                .into_string(),
-            _ => FeedMarkdown::builder()
-                .lit("Asked by playbook **")
-                .text(playbook_name)
-                .lit("**, which was started by hand.")
-                .build()
-                .into_string(),
-        },
-    }
-}
-
-/// Evidence bullet lines in Markdown (`wordEvidence`).
-pub fn word_evidence_markdown(evidence: &[ApprovalEvidence]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for item in evidence {
-        match item {
-            ApprovalEvidence::Requests {
-                rejected,
-                reached_app,
-                errored,
-                reached_database,
-            } => {
-                let mut parts = Vec::new();
-                let mut total = 0_u64;
-                for (count, label) in [
-                    (*rejected, "Turned away"),
-                    (*reached_app, "Reached the app"),
-                    (*errored, "Errored"),
-                    (*reached_database, "Reached the database"),
-                ] {
-                    if count > 0 {
-                        total += count;
-                        parts.push(format!("{label}: {}", format_english_count(count)));
-                    }
-                }
-                if total > 0 {
-                    let noun = if total == 1 { "request" } else { "requests" };
-                    lines.push(format!(
-                        "{} {noun} behind the case: {}",
-                        format_english_count(total),
-                        format_english_list(&parts)
-                    ));
-                }
-            }
-            ApprovalEvidence::NotProtected => {
-                lines.push("Nothing it acts on is on your protected list.".to_owned());
-            }
-            ApprovalEvidence::ThreatIntel(values) if !values.is_empty() => {
-                let coded: Vec<String> = values
-                    .iter()
-                    .map(|v| FeedMarkdown::code(v).into_string())
-                    .collect();
-                lines.push(format!(
-                    "Known to threat intel: {}",
-                    format_english_list(&coded)
-                ));
-            }
-            ApprovalEvidence::NotOwnAddress(values) if !values.is_empty() => {
-                let coded: Vec<String> = values
-                    .iter()
-                    .map(|v| FeedMarkdown::code(v).into_string())
-                    .collect();
-                lines.push(format!(
-                    "Not one of your addresses: {}",
-                    format_english_list(&coded)
-                ));
-            }
-            ApprovalEvidence::NoSignedInUser(values) if !values.is_empty() => {
-                let coded: Vec<String> = values
-                    .iter()
-                    .map(|v| FeedMarkdown::code(v).into_string())
-                    .collect();
-                lines.push(format!(
-                    "No signed-in user used it: {}",
-                    format_english_list(&coded)
-                ));
-            }
-            _ => {}
+impl ApprovalTargetView {
+    /// One the step proposes to act on, and why.
+    pub fn proposed(value: &str, reason: &str) -> Self {
+        Self {
+            value: value.to_owned(),
+            reason: reason.to_owned(),
+            state: "Proposed".to_owned(),
+            detail: None,
+            protected_by: None,
+            undone_by_name: None,
+            undone_at: None,
         }
     }
-    lines
-}
-
-/// Evidence bullet lines in plain text for emails (`wordEvidence.text`).
-pub fn word_evidence_text(evidence: &[ApprovalEvidence]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for item in evidence {
-        match item {
-            ApprovalEvidence::Requests {
-                rejected,
-                reached_app,
-                errored,
-                reached_database,
-            } => {
-                let mut parts = Vec::new();
-                let mut total = 0_u64;
-                for (count, label) in [
-                    (*rejected, "Turned away"),
-                    (*reached_app, "Reached the app"),
-                    (*errored, "Errored"),
-                    (*reached_database, "Reached the database"),
-                ] {
-                    if count > 0 {
-                        total += count;
-                        parts.push(format!("{label}: {}", format_english_count(count)));
-                    }
-                }
-                if total > 0 {
-                    let noun = if total == 1 { "request" } else { "requests" };
-                    lines.push(format!(
-                        "{} {noun} behind the case: {}",
-                        format_english_count(total),
-                        format_english_list(&parts)
-                    ));
-                }
-            }
-            ApprovalEvidence::NotProtected => {
-                lines.push("Nothing it acts on is on your protected list.".to_owned());
-            }
-            ApprovalEvidence::ThreatIntel(values) if !values.is_empty() => {
-                lines.push(format!(
-                    "Known to threat intel: {}",
-                    format_english_list(values)
-                ));
-            }
-            ApprovalEvidence::NotOwnAddress(values) if !values.is_empty() => {
-                lines.push(format!(
-                    "Not one of your addresses: {}",
-                    format_english_list(values)
-                ));
-            }
-            ApprovalEvidence::NoSignedInUser(values) if !values.is_empty() => {
-                lines.push(format!(
-                    "No signed-in user used it: {}",
-                    format_english_list(values)
-                ));
-            }
-            _ => {}
-        }
-    }
-    lines
-}
-
-/// Undo instruction line in Markdown (`wordUndo`).
-pub fn word_undo_markdown(undo_action: Option<&str>) -> String {
-    match undo_action.filter(|a| !a.is_empty()) {
-        Some(undo) => FeedMarkdown::builder()
-            .lit("Can be undone: each one, with **")
-            .text(action_title(undo))
-            .lit("** on the case.")
-            .build()
-            .into_string(),
-        None => format!("Cannot be undone from {ONEUPTIME_PRODUCT_NAME}."),
-    }
-}
-
-/// Undo instruction line in plain text for emails (`wordUndo.text`).
-pub fn word_undo_text(undo_action: Option<&str>) -> String {
-    match undo_action.filter(|a| !a.is_empty()) {
-        Some(undo) => format!(
-            "Can be undone: each one, with {} on the case.",
-            action_title(undo)
-        ),
-        None => format!("Cannot be undone from {ONEUPTIME_PRODUCT_NAME}."),
-    }
-}
-
-/// Target line in plain text for emails (`wordTarget.text`).
-pub fn word_target_text(
-    target: &ApprovalTargetView,
-    format_time: &dyn Fn(DateTime<Utc>) -> String,
-) -> String {
-    let val = &target.value;
-    let detail = target.detail.as_deref().map(str::trim).unwrap_or_default();
-    let append_detail = |base: String| -> String {
-        if detail.is_empty() {
-            base
-        } else {
-            format!("{base} · {detail}")
-        }
-    };
-    match target.state.as_str() {
-        "Protected" => {
-            if !detail.is_empty() {
-                return append_detail(format!(
-                    "{val}: one of your own addresses, so it is never blocked"
-                ));
-            }
-            if let Some(entry) = target
-                .protected_by
-                .as_deref()
-                .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case(val))
-            {
-                format!("{val}: matches {entry} on your protected list, so it is never acted on")
-            } else {
-                format!("{val}: on your protected list, so it is never acted on")
-            }
-        }
-        "Left Out" => format!("{val}: left out by the approver"),
-        "Done" => append_detail(format!("{val}: done")),
-        "Already Done" => append_detail(format!("{val}: it already was, before the step ran")),
-        "Not Found" => append_detail(format!("{val}: not found")),
-        "Failed" => append_detail(format!("{val}: failed")),
-        "Undone" => {
-            let at = format_time(target.undone_at.unwrap_or_else(Utc::now));
-            match target
-                .undone_by_name
-                .as_deref()
-                .filter(|name| !name.is_empty())
-            {
-                Some(person) => format!("{val}: undone by {person} at {at}"),
-                None => format!("{val}: undone at {at}"),
-            }
-        }
-        _ => {
-            let reason = match target.reason.as_str() {
-                "Threat Intel" => "known to threat intel",
-                "On the Case" => "one of the case's addresses",
-                "In the Campaign" => {
-                    "sent the same requests with the same tools as the case's address"
-                }
-                _ => "the case is grouped on it",
-            };
-            format!("{val}: {reason}")
-        }
-    }
-}
-
-/// Target line in Markdown (`wordTarget`).
-pub fn word_target_markdown(
-    target: &ApprovalTargetView,
-    format_time: &dyn Fn(DateTime<Utc>) -> String,
-) -> String {
-    let code = FeedMarkdown::code(&target.value);
-    let detail = target.detail.as_deref().map(str::trim).unwrap_or_default();
-    let append_detail = |base: String| -> String {
-        if detail.is_empty() {
-            base
-        } else {
-            let escaped = FeedMarkdown::builder().text(detail).build();
-            format!("{base} · {escaped}")
-        }
-    };
-    match target.state.as_str() {
-        "Protected" => {
-            if !detail.is_empty() {
-                return append_detail(format!(
-                    "{code}: one of your own addresses, so it is never blocked"
-                ));
-            }
-            if let Some(entry) = target
-                .protected_by
-                .as_deref()
-                .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case(&target.value))
-            {
-                let entry_code = FeedMarkdown::code(entry);
-                format!(
-                    "{code}: matches {entry_code} on your protected list, so it is never acted on"
-                )
-            } else {
-                format!("{code}: on your protected list, so it is never acted on")
-            }
-        }
-        "Left Out" => format!("{code}: left out by the approver"),
-        "Done" => append_detail(format!("{code}: done")),
-        "Already Done" => append_detail(format!("{code}: it already was, before the step ran")),
-        "Not Found" => append_detail(format!("{code}: not found")),
-        "Failed" => append_detail(format!("{code}: failed")),
-        "Undone" => {
-            let at = format_time(target.undone_at.unwrap_or_else(Utc::now));
-            match target
-                .undone_by_name
-                .as_deref()
-                .filter(|name| !name.is_empty())
-            {
-                Some(person) => FeedMarkdown::template(
-                    &["", ": undone by ", " at ", ""],
-                    &[
-                        MarkdownArg::Markdown(&code),
-                        MarkdownArg::Text(person),
-                        MarkdownArg::Text(&at),
-                    ],
-                )
-                .into_string(),
-                None => format!("{code}: undone at {at}"),
-            }
-        }
-        _ => {
-            let reason = match target.reason.as_str() {
-                "Threat Intel" => "known to threat intel",
-                "On the Case" => "on the case",
-                "In the Campaign" => "in the attack campaign",
-                _ => "the case is grouped on it",
-            };
-            format!("{code}: {reason}")
-        }
-    }
-}
-
-/// Plain-text target label for Approve Some checkboxes (`wordTarget` plain text).
-pub fn word_proposed_target_label(value: &str, reason: Option<&str>) -> String {
-    let reason_text = match reason.unwrap_or_default() {
-        "Threat Intel" => "known to threat intel",
-        "On the Case" => "on the case",
-        "In the Campaign" => "in the attack campaign",
-        _ => "the case is grouped on it",
-    };
-    format!("{value}: {reason_text}")
 }
 
 /// A run's approval of one step, read from the run as it is stored (`SecurityPlaybookApprovalReader`
@@ -1089,6 +684,8 @@ pub struct FormTarget {
 pub struct ApproveSomeForm {
     /// The approval, which the form's submission carries.
     pub round: ApprovalRound,
+    /// The words of whoever opens it.
+    pub words: ApprovalWords,
     /// What the step does, in Markdown.
     pub action: String,
     pub targets: Vec<FormTarget>,
@@ -1098,9 +695,13 @@ pub struct ApproveSomeForm {
 /// own sentence, then a box for each proposed target, ticked. Its submission carries the
 /// button's value; the boxes left ticked are what the step acts on.
 pub fn approve_some_modal(form: &ApproveSomeForm, token_signing_key: &str) -> Value {
+    let label = |english: &str| form.words.label(english);
     let mut blocks = vec![json!({
         "type": "section",
-        "text": { "type": "mrkdwn", "text": format!("{}\n\n{FORM_INTRO}", form.action) }
+        "text": {
+            "type": "mrkdwn",
+            "text": format!("{}\n\n{}", form.action, label(FORM_INTRO))
+        }
     })];
     for (index, target) in form.targets.iter().enumerate() {
         let field = target_field(index);
@@ -1129,9 +730,9 @@ pub fn approve_some_modal(form: &ApproveSomeForm, token_signing_key: &str) -> Va
         "type": "modal",
         "callback_id": SUBMIT_APPROVE_SOME,
         "private_metadata": encode_value(&form.round, token_signing_key),
-        "title": { "type": "plain_text", "text": FORM_TITLE },
-        "submit": { "type": "plain_text", "text": BUTTON_APPROVE },
-        "close": { "type": "plain_text", "text": FORM_CANCEL },
+        "title": { "type": "plain_text", "text": label(FORM_TITLE) },
+        "submit": { "type": "plain_text", "text": label(BUTTON_APPROVE) },
+        "close": { "type": "plain_text", "text": label(FORM_CANCEL) },
         "blocks": blocks
     })
 }
@@ -1140,10 +741,11 @@ pub fn approve_some_modal(form: &ApproveSomeForm, token_signing_key: &str) -> Va
 /// step does and what the card asks, a box for each proposed target, ticked, and Approve, which
 /// carries the button's value.
 pub fn approve_some_card(form: &ApproveSomeForm, token_signing_key: &str) -> Value {
+    let label = |english: &str| form.words.label(english);
     let mut body = vec![
-        json!({ "type": "TextBlock", "text": FORM_TITLE, "size": "Large", "weight": "Bolder", "wrap": true }),
+        json!({ "type": "TextBlock", "text": label(FORM_TITLE), "size": "Large", "weight": "Bolder", "wrap": true }),
         json!({ "type": "TextBlock", "text": form.action, "wrap": true, "spacing": "Medium" }),
-        json!({ "type": "TextBlock", "text": FORM_INTRO, "wrap": true, "spacing": "Small" }),
+        json!({ "type": "TextBlock", "text": label(FORM_INTRO), "wrap": true, "spacing": "Small" }),
     ];
     for (index, target) in form.targets.iter().enumerate() {
         body.push(json!({
@@ -1163,7 +765,7 @@ pub fn approve_some_card(form: &ApproveSomeForm, token_signing_key: &str) -> Val
         "body": body,
         "actions": [{
             "type": "Action.Submit",
-            "title": BUTTON_APPROVE,
+            "title": label(BUTTON_APPROVE),
             "style": "positive",
             "data": {
                 "actionId": SUBMIT_APPROVE_SOME,
@@ -1180,17 +782,23 @@ pub fn decision_buttons(
     round: &ApprovalRound,
     proposed: usize,
     token_signing_key: &str,
-) -> Vec<(&'static str, &'static str, String)> {
+    words: ApprovalWords,
+) -> Vec<(String, &'static str, String)> {
     let value = encode_value(round, token_signing_key);
-    let mut buttons = vec![(BUTTON_APPROVE, APPROVE, value.clone())];
+    let mut buttons = vec![(words.label(BUTTON_APPROVE), APPROVE, value.clone())];
     if proposed > 1 {
-        buttons.push((BUTTON_APPROVE_SOME, VIEW_APPROVE_SOME, value.clone()));
+        buttons.push((
+            words.label(BUTTON_APPROVE_SOME),
+            VIEW_APPROVE_SOME,
+            value.clone(),
+        ));
     }
-    buttons.push((BUTTON_REJECT, REJECT, value));
+    buttons.push((words.label(BUTTON_REJECT), REJECT, value));
     buttons
 }
 
-/// What a press is answered with, only to whoever pressed (`SecurityPlaybookApprovalAnswerKind`).
+/// What a press is answered with, only to whoever pressed (`SecurityPlaybookApprovalAnswerKind`),
+/// as [`ApprovalWords::answer`] words it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalAnswer {
     Approved,
@@ -1210,41 +818,6 @@ pub enum ApprovalAnswer {
     NotReadable,
     CouldNotCheck,
     KeepAtLeastOne,
-}
-
-impl ApprovalAnswer {
-    /// The answer, in English (`wordSecurityPlaybookApprovalAnswer`).
-    pub fn text(&self) -> String {
-        let product = ONEUPTIME_PRODUCT_NAME;
-        match self {
-            Self::Approved => "You approved it. The step is running now, and this message shows how it goes.".to_owned(),
-            Self::Rejected => "You rejected it. The run has ended, and nothing was done.".to_owned(),
-            Self::AlreadyApproved { person, time } => format!(
-                "Already approved by {person} at {time}, so nothing more was done."
-            ),
-            Self::AlreadyRejected { person, time } => {
-                format!("Already rejected by {person} at {time}, so nothing was done.")
-            }
-            Self::NoLongerWaiting => format!(
-                "This step no longer waits for approval, so nothing was done. Open the case in {product} to see where its run is."
-            ),
-            Self::StartedTheRun => {
-                "You started this run, so someone else must approve its steps.".to_owned()
-            }
-            Self::Changed => format!(
-                "This approval changed after the message was sent, so nothing was done. Open the case in {product} to decide there."
-            ),
-            Self::NotReadable => format!(
-                "This button does not name an approval {product} can check, so nothing was done. Open the case in {product} to decide there."
-            ),
-            Self::CouldNotCheck => format!(
-                "{product} could not check this approval, so nothing was done. Open the case in {product} to decide there."
-            ),
-            Self::KeepAtLeastOne => {
-                "Keep at least one ticked to approve the step, or reject it.".to_owned()
-            }
-        }
-    }
 }
 
 /// What a press came to (`SecurityPlaybookApprovalPressOutcome`).
@@ -1524,12 +1097,16 @@ mod tests {
 
     #[test]
     fn approve_some_is_offered_for_two_targets_or_more() {
-        let one = decision_buttons(&round(), 1, KEY);
+        let titles = |buttons: &[(String, &'static str, String)]| -> Vec<String> {
+            buttons.iter().map(|(title, _, _)| title.clone()).collect()
+        };
+        let one = decision_buttons(&round(), 1, KEY, ApprovalWords::in_english());
+        assert_eq!(titles(&one), [BUTTON_APPROVE, BUTTON_REJECT]);
+        let two = decision_buttons(&round(), 2, KEY, ApprovalWords::in_language(Some("de")));
         assert_eq!(
-            one.iter().map(|(title, _, _)| *title).collect::<Vec<_>>(),
-            vec![BUTTON_APPROVE, BUTTON_REJECT]
+            titles(&two),
+            ["Genehmigen", "Teilweise genehmigen…", "Ablehnen"]
         );
-        let two = decision_buttons(&round(), 2, KEY);
         assert_eq!(
             two.iter().map(|(_, id, _)| *id).collect::<Vec<_>>(),
             vec![APPROVE, VIEW_APPROVE_SOME, REJECT]
@@ -1543,7 +1120,8 @@ mod tests {
     fn the_forms_tick_every_target_and_read_back_the_boxes_left_ticked() {
         let form = ApproveSomeForm {
             round: round(),
-            action: "**Suspend the user in Okta**".to_owned(),
+            words: ApprovalWords::in_language(Some("de")),
+            action: "**Benutzer in Okta sperren**".to_owned(),
             targets: vec![
                 FormTarget {
                     label: "alice@acme.com: the case is grouped on it".to_owned(),
@@ -1557,6 +1135,14 @@ mod tests {
         };
         let modal = approve_some_modal(&form, KEY);
         assert_eq!(modal["callback_id"], SUBMIT_APPROVE_SOME);
+        assert_eq!(modal["title"]["text"], "Teilweise genehmigen");
+        assert_eq!(modal["submit"]["text"], "Genehmigen");
+        assert_eq!(modal["close"]["text"], "Abbrechen");
+        let intro = "Entfernen Sie den Haken bei allem, was der Schritt nicht anrühren soll. Auf den Rest wirkt er, in Ihrem Namen.";
+        assert_eq!(
+            modal["blocks"][0]["text"]["text"],
+            format!("**Benutzer in Okta sperren**\n\n{intro}")
+        );
         assert_eq!(
             read_value(modal["private_metadata"].as_str().unwrap_or_default(), KEY),
             Some(round())
@@ -1584,6 +1170,9 @@ mod tests {
         );
 
         let card = approve_some_card(&form, KEY);
+        assert_eq!(card["body"][0]["text"], "Teilweise genehmigen");
+        assert_eq!(card["body"][2]["text"], intro);
+        assert_eq!(card["actions"][0]["title"], "Genehmigen");
         assert_eq!(card["body"][3]["type"], "Input.Toggle");
         assert_eq!(card["body"][3]["id"], "approveTarget0");
         assert_eq!(card["actions"][0]["data"]["actionId"], SUBMIT_APPROVE_SOME);
@@ -1595,57 +1184,12 @@ mod tests {
     }
 
     #[test]
-    fn answers_say_what_came_of_the_press() {
-        assert_eq!(
-            ApprovalAnswer::AlreadyRejected {
-                person: "Ana".to_owned(),
-                time: "10:00 UTC".to_owned()
-            }
-            .text(),
-            "Already rejected by Ana at 10:00 UTC, so nothing was done."
-        );
-        assert!(ApprovalAnswer::NotReadable
-            .text()
-            .contains("Open the case in OneUptime"));
+    fn a_run_is_read_however_its_steps_are_stored() {
         assert_eq!(action_of(REJECT), "reject this playbook step");
         assert_eq!(action_of(SUBMIT_APPROVE_SOME), "approve this playbook step");
         assert!(is_approval_action(VIEW_APPROVE_SOME));
         assert!(!is_approval_action("AcknowledgeIncident"));
 
-        // Cover every ApprovalAnswer::text variant, format_english_list, stored_list, and read_run_approval standings!
-        assert!(ApprovalAnswer::Approved.text().contains("approved"));
-        assert!(ApprovalAnswer::Rejected.text().contains("rejected"));
-        assert!(ApprovalAnswer::AlreadyApproved {
-            person: "Bob".to_owned(),
-            time: "11:00 UTC".to_owned()
-        }
-        .text()
-        .contains("Already approved by Bob"));
-        assert!(ApprovalAnswer::NoLongerWaiting
-            .text()
-            .contains("no longer waits"));
-        assert!(ApprovalAnswer::StartedTheRun
-            .text()
-            .contains("started this run"));
-        assert!(ApprovalAnswer::Changed.text().contains("changed after"));
-        assert!(ApprovalAnswer::CouldNotCheck
-            .text()
-            .contains("could not check"));
-        assert!(ApprovalAnswer::KeepAtLeastOne
-            .text()
-            .contains("Keep at least one"));
-
-        assert_eq!(format_english_list(&[]), "");
-        assert_eq!(format_english_list(&["A".to_owned()]), "A");
-        assert_eq!(
-            format_english_list(&["A".to_owned(), "B".to_owned()]),
-            "A and B"
-        );
-        assert_eq!(
-            format_english_list(&["A".to_owned(), "B".to_owned(), "C".to_owned()]),
-            "A, B, and C"
-        );
-        assert_eq!(format_english_count(1234567), "1,234,567");
         assert!(stored_list(&json!("[{\"id\":\"s1\"}]")).is_some());
         assert!(stored_list(&json!("not-array")).is_none());
         assert_eq!(stored_list(&Value::Null), Some(Vec::new()));
