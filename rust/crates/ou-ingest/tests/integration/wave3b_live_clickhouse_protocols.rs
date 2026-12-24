@@ -458,16 +458,11 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
     )
     .await?;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert_eq!(
-        hdrs.get("x-prometheus-remote-write-written-samples")
-            .and_then(|v| v.to_str().ok()),
-        Some("1")
-    );
-    assert_eq!(
-        hdrs.get("x-prometheus-remote-write-written-histograms")
-            .and_then(|v| v.to_str().ok()),
-        Some("1")
-    );
+    let written = ["samples", "histograms", "exemplars"].map(|what| {
+        let header = hdrs.get(format!("x-prometheus-remote-write-{what}-written"));
+        header.and_then(|v| v.to_str().ok()).unwrap_or("")
+    });
+    assert_eq!(written, ["1", "1", "0"]);
 
     // 2. Loki Push JSON (structured metadata 3rd tuple element + legacy entries)
     let loki_body = json!({
