@@ -560,6 +560,10 @@ mod tests {
             json!({ "b": [{}], "a": 1 }),
         );
         assert_eq!(same, Vec::<String>::new());
+        assert_eq!(
+            told_change("config", &json!({}), &json!({ "proxy": null })),
+            json!({ "field": "config", "oldValue": {}, "newValue": { "proxy": null } })
+        );
 
         // One changed deeper than is read is told by where the reading stopped.
         let deep = |leaf: i32| (0..40).fold(json!(leaf), |inner, _| json!({ "n": inner }));
@@ -597,6 +601,8 @@ mod tests {
             lines(json!([{ "_id": "a" }]), json!([{ "id": "a" }])),
             ["Removed 1 › _id", "Added 1 › id"]
         );
+        let without_id = |value: i32| json!([{ "id": null, "v": value }]);
+        assert_eq!(lines(without_id(1), without_id(2)), ["Changed 1 › v"]);
     }
 
     /// JSON that is large on either side is told by the size of both, with what changed in it.

@@ -418,9 +418,8 @@ async fn what_cannot_be_told_is_logged_and_never_fails_the_change() -> TestResul
     let mailbox = Mailbox::default();
     *mailbox.refuse.lock() = true;
     let slack_fake = FakeMarketplace::default();
-    slack_fake.answer(500, "no_service");
-    slack_fake.answer(500, "no_service");
-    slack_fake.answer(500, "no_service");
+    // A webhook that was taken away, which Slack's client does not try again.
+    slack_fake.answer(404, "no_service");
     let webhook = format!("{}/services/T/B/x", slack_fake.serve().await?);
     let slack = SlackClient::new("https://slack.test/api", false);
     let plans = plans();
@@ -474,9 +473,10 @@ async fn what_cannot_be_told_is_logged_and_never_fails_the_change() -> TestResul
             .await,
         PlanDowngradeNoticeOutcome::Failed
     );
-    // Slack refuses the post: logged, after its retries.
+    // Slack refuses the post: logged, in the background, once its answer is read.
     unknown_plans.after_plan_change(&downgrade).await;
-    let _ = slack_texts(&slack_fake, 3).await;
+    let _ = slack_texts(&slack_fake, 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     // A project gone before Slack is told: nothing posted.
     let gone = change(Uuid::new_v4(), Some("price_growth"), "price_free", &[]);
     unknown_plans.after_plan_change(&gone).await;
@@ -497,6 +497,7 @@ async fn what_cannot_be_told_is_logged_and_never_fails_the_change() -> TestResul
         BillingHookRuntime::default(),
     )));
     off.after_plan_change(&downgrade).await;
+    assert_eq!(slack_fake.seen().len(), 1, "Slack is asked once, in all");
     Ok(())
 }
 
