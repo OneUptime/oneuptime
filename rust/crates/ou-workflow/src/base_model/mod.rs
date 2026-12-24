@@ -45,6 +45,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use ou_base_api::wire_response::encode_row_for_wire;
+use ou_db_pg::rows_kept::rows_kept;
 use ou_db_pg::unwrap_typed_wire_scalar;
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use serde_json::{json, Map, Value};

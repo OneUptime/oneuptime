@@ -556,11 +556,12 @@ impl Session<'_> {
     /// hold the server's reason.
     async fn send(&mut self, line: &str) -> Result<(), String> {
         let line = format!("{line}\r\n");
+        let deadline = self.server.deadline;
         let written = async {
             self.stream.write_all(line.as_bytes()).await?;
             self.stream.flush().await
         };
-        match timeout_at(self.server.deadline, written).await {
+        match timeout_at(deadline, written).await {
             Ok(_) => Ok(()),
             Err(_) => Err(self.timed_out()),
         }
@@ -851,7 +852,7 @@ fn quotable(text: &str) -> String {
 
 /// `text` past a colour: up to `length` digits, then a comma and as many for the background.
 fn after_color(text: &str, length: usize, is_digit: fn(char) -> bool) -> &str {
-    let skip = |text: &'_ str| {
+    let skip = |text: &str| {
         text.chars()
             .take(length)
             .take_while(|digit| is_digit(*digit))

@@ -213,7 +213,12 @@ mod tests {
     fn every_status_timeline_says_how_long_its_history_is() {
         let days = format!("the last {KEPT_STATUS_HISTORY_DAYS} days");
         for kept in ROWS_KEPT {
-            assert_eq!(kept.what_stays.contains(&days), kept.keeps_history_in_effect, "{}", kept.table);
+            assert_eq!(
+                kept.what_stays.contains(&days),
+                kept.keeps_history_in_effect,
+                "{}",
+                kept.table
+            );
         }
     }
 }
