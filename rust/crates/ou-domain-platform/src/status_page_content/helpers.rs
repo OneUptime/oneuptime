@@ -8,12 +8,14 @@ use crate::status_pages_forms::{
     is_status_page_record_open_to_everyone, resolve_readable_status_page,
 };
 use crate::{PlatformError, RequestHeaders};
+use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ou_markdown::remove_openstack_reach_from_description;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 // ============================================================================
@@ -23,6 +25,7 @@ use uuid::Uuid;
 /// The page a list is read for, once its reader may read it.
 pub(crate) struct ReadablePage {
     pub id: Uuid,
+    pub project_id: String,
     /// Whether anybody may read it (`StatusPageAccessRulesUtil.isOpenToEveryone`).
     pub is_open_to_everyone: bool,
 }
@@ -40,30 +43,75 @@ pub(crate) async fn readable_page(
     Ok(ReadablePage {
         is_open_to_everyone: is_status_page_record_open_to_everyone(&record),
         id,
+        project_id: record.project_id,
     })
 }
 
-/// `sendPreEncodedStatusPageJson`: `body`, kept by a cache in front of
-/// OneUptime when it is a GET's of a page open to everyone, with an ETag of
-/// it; otherwise not kept.
+/// JSON as it is sent, with the ETag a reader is answered 304 by, worked out once it is needed.
+pub(crate) struct EncodedJson {
+    body: Bytes,
+    etag: OnceLock<String>,
+}
+
+impl EncodedJson {
+    pub(super) fn of(value: &Value) -> Self {
+        Self::written(value.to_string())
+    }
+
+    pub(super) fn written(json: String) -> Self {
+        Self {
+            body: Bytes::from(json),
+            etag: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.body.len()
+    }
+
+    fn etag(&self) -> &str {
+        self.etag.get_or_init(|| {
+            let digest = hex::encode(Sha256::digest(&self.body));
+            format!("\"{}\"", &digest[..32])
+        })
+    }
+}
+
+/// [`status_page_answer`] of `body`, written out for this one reader.
 pub(crate) fn status_page_json(
     method: &Method,
     request_headers: &HeaderMap,
     is_open_to_everyone: bool,
     body: &Value,
 ) -> Response {
-    let raw = body.to_string().into_bytes();
+    status_page_answer(
+        method,
+        request_headers,
+        is_open_to_everyone,
+        &EncodedJson::of(body),
+    )
+}
+
+/// `sendPreEncodedStatusPageJson`: `json`, kept by a cache in front of
+/// OneUptime when it is a GET's of a page open to everyone, with an ETag of
+/// it; otherwise not kept.
+pub(super) fn status_page_answer(
+    method: &Method,
+    request_headers: &HeaderMap,
+    is_open_to_everyone: bool,
+    json: &EncodedJson,
+) -> Response {
     let mut headers = HeaderMap::new();
     if *method == Method::GET && is_open_to_everyone {
-        let etag = format!("\"{}\"", &hex::encode(Sha256::digest(&raw))[..32]);
+        let etag = json.etag();
         headers.insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static(PUBLIC_STATUS_PAGE_CACHE_CONTROL),
         );
-        if let Ok(value) = HeaderValue::from_str(&etag) {
+        if let Ok(value) = HeaderValue::from_str(etag) {
             headers.insert(header::ETAG, value);
         }
-        if is_etag_matched(request_headers, &etag) {
+        if is_etag_matched(request_headers, etag) {
             return (StatusCode::NOT_MODIFIED, headers).into_response();
         }
     } else {
@@ -79,7 +127,7 @@ pub(crate) fn status_page_json(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
-    (StatusCode::OK, headers, raw).into_response()
+    (StatusCode::OK, headers, json.body.clone()).into_response()
 }
 
 /// `Response.isETagMatched`: whether the reader's `If-None-Match` names

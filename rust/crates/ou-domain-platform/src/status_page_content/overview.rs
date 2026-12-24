@@ -4,9 +4,10 @@ use crate::node_rows::{
     Selection, NEWEST_FIRST,
 };
 use crate::state::PlatformDomainState;
-use crate::status_page_uptime::{compute_uptime_history, UptimeHistoryQuery};
+use crate::status_page_uptime::{compute_uptime_history, UptimeHistoryJson, UptimeHistoryQuery};
 use crate::PlatformError;
 use axum::body::Bytes;
+use axum::http::Method;
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -17,9 +18,14 @@ use uuid::Uuid;
 // Overview (buildOverviewBase + buildUptimeHistory)
 // ============================================================================
 
+/// What a reader asks of the overview in its address.
 #[derive(Debug, Deserialize, Default)]
 pub(crate) struct OverviewQuery {
     pub timezone: Option<String>,
+    /// `false` leaves out the rows of the timeline, most of the answer of a page whose monitors
+    /// flap.
+    #[serde(rename = "monitorStatusTimelines")]
+    pub monitor_status_timelines: Option<String>,
 }
 
 /// What a page's resources are drawn from: its settings, groups and resources, the project's
@@ -245,9 +251,19 @@ pub(super) fn members_by_group(groups: &[(Uuid, Vec<NodeRow>)]) -> HashMap<Uuid,
         .collect()
 }
 
-struct OverviewUptimeData {
-    monitor_status_timelines: Vec<NodeRow>,
-    uptime: crate::status_page_uptime::UptimeHistoryJson,
+/// What the history of a page's uptime and the rows of its timeline are read from: the same for
+/// every reader of one overview.
+pub(super) struct UptimeInputs {
+    /// Each monitor whose history or uptime the page shows, on its own or in a group.
+    monitor_ids: Vec<Uuid>,
+    monitor_groups: Vec<(Uuid, Vec<Uuid>)>,
+    /// The groups whose uptime is shown as a percentage.
+    merged_downtime_group_ids: HashSet<Uuid>,
+    ranked_status_ids: Vec<Uuid>,
+    downtime_status_ids: HashSet<Uuid>,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    read_at: DateTime<Utc>,
 }
 
 struct OverviewPageContext<'a> {
@@ -263,27 +279,22 @@ struct OverviewPageContext<'a> {
     show_announcements: bool,
     page_monitors: &'a [Uuid],
     start_date: DateTime<Utc>,
-    uptime_end: DateTime<Utc>,
     now: DateTime<Utc>,
-    requested_timezone: Option<&'a str>,
 }
 
-async fn load_overview_uptime(
-    state: &PlatformDomainState,
-    ctx: &OverviewPageContext<'_>,
+/// Which monitors and groups the page draws a history or an uptime percentage of, and over what
+/// window.
+fn uptime_inputs(
     resources: &[NodeRow],
     group_members_map: &HashMap<Uuid, &[NodeRow]>,
-    ranked_status_ids: &[Uuid],
-    downtime_status_ids: &HashSet<Uuid>,
-) -> Result<OverviewUptimeData, PlatformError> {
-    let start_date = ctx.start_date;
-    let uptime_end = ctx.uptime_end;
-    let now = ctx.now;
-    let requested_timezone = ctx.requested_timezone;
-    let mut monitors_for_timeline: Vec<Uuid> = Vec::new();
-    let mut seen_tl = HashSet::new();
-    let mut groups_for_uptime: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
-    let mut seen_uptime_groups = HashSet::new();
+    statuses: &OverviewResourceStatusSummary,
+    (start, end): (DateTime<Utc>, DateTime<Utc>),
+    read_at: DateTime<Utc>,
+) -> UptimeInputs {
+    let mut monitor_ids: Vec<Uuid> = Vec::new();
+    let mut seen_monitors = HashSet::new();
+    let mut monitor_groups: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+    let mut seen_groups = HashSet::new();
     let mut merged_downtime_group_ids: HashSet<Uuid> = HashSet::new();
 
     for res in resources {
@@ -293,8 +304,8 @@ async fn load_overview_uptime(
             continue;
         }
         if let Some(mid) = id(res, "monitorId") {
-            if seen_tl.insert(mid) {
-                monitors_for_timeline.push(mid);
+            if seen_monitors.insert(mid) {
+                monitor_ids.push(mid);
             }
         }
         if let Some(gid) = id(res, "monitorGroupId") {
@@ -306,73 +317,88 @@ async fn load_overview_uptime(
                 .filter_map(|m| id(m, "monitorId"))
                 .collect();
             for mid in &member_ids {
-                if seen_tl.insert(*mid) {
-                    monitors_for_timeline.push(*mid);
+                if seen_monitors.insert(*mid) {
+                    monitor_ids.push(*mid);
                 }
             }
-            if seen_uptime_groups.insert(gid) {
-                groups_for_uptime.push((gid, member_ids));
+            if seen_groups.insert(gid) {
+                monitor_groups.push((gid, member_ids));
             }
             if wants_pct {
                 merged_downtime_group_ids.insert(gid);
             }
         }
     }
+    UptimeInputs {
+        monitor_ids,
+        monitor_groups,
+        merged_downtime_group_ids,
+        ranked_status_ids: statuses.ranked_status_ids.clone(),
+        downtime_status_ids: statuses.downtime_status_ids.clone(),
+        start,
+        end,
+        read_at,
+    }
+}
 
-    let monitor_status_timelines = if monitors_for_timeline.is_empty() {
-        Vec::new()
-    } else {
-        let mut rows = state
+impl UptimeInputs {
+    /// The history of the page's uptime, cut into the days of `timezone` (`buildUptimeHistory`).
+    pub(super) async fn history(
+        &self,
+        state: &PlatformDomainState,
+        timezone: &str,
+    ) -> Result<UptimeHistoryJson, PlatformError> {
+        let Some(pool) = state.store.pg_pool() else {
+            return Ok(UptimeHistoryJson {
+                uptime_daily_aggregate: json!({
+                    "monitors": [],
+                    "isComplete": true,
+                    "completeFrom": Value::Null,
+                    "timezone": "UTC",
+                }),
+                monitor_group_uptime_daily_aggregate: json!({
+                    "monitorGroups": [],
+                    "timezone": "UTC",
+                }),
+                monitor_group_merged_downtime: json!({}),
+            });
+        };
+        let query = UptimeHistoryQuery {
+            monitor_ids: &self.monitor_ids,
+            monitor_groups: &self.monitor_groups,
+            merged_downtime_group_ids: &self.merged_downtime_group_ids,
+            ranked_status_ids: &self.ranked_status_ids,
+            downtime_status_ids: &self.downtime_status_ids,
+            start: self.start,
+            end: self.end,
+            requested_timezone: Some(timezone),
+        };
+        compute_uptime_history(pool, &query).await
+    }
+
+    /// Every status change of the page's monitors in the window of its history, newest first
+    /// (`buildMonitorStatusTimelines`).
+    pub(super) async fn timeline_rows(
+        &self,
+        state: &PlatformDomainState,
+    ) -> Result<Value, PlatformError> {
+        if self.monitor_ids.is_empty() {
+            return Ok(json!([]));
+        }
+        let rows = state
             .store
             .read_content(&ContentRead::of(
                 &MONITOR_STATUS_TIMELINE_OVERVIEW,
                 vec![
-                    Filter::IsAnyOf("monitorId", monitors_for_timeline.clone()),
-                    Filter::AtOrBefore("startsAt", now),
-                    Filter::AtOrAfterOrUnset("endsAt", start_date),
+                    Filter::IsAnyOf("monitorId", self.monitor_ids.clone()),
+                    Filter::AtOrBefore("startsAt", self.read_at),
+                    Filter::AtOrAfterOrUnset("endsAt", self.start),
                 ],
                 STARTS_AT_DESC,
             ))
             .await?;
-        rows.sort_by(|a, b| text(a, "startsAt").cmp(text(b, "startsAt")));
-        rows
-    };
-
-    let uptime = if let Some(pool) = state.store.pg_pool() {
-        compute_uptime_history(
-            pool,
-            &UptimeHistoryQuery {
-                monitor_ids: &monitors_for_timeline,
-                monitor_groups: &groups_for_uptime,
-                merged_downtime_group_ids: &merged_downtime_group_ids,
-                ranked_status_ids,
-                downtime_status_ids,
-                start: start_date,
-                end: uptime_end,
-                requested_timezone,
-            },
-        )
-        .await?
-    } else {
-        crate::status_page_uptime::UptimeHistoryJson {
-            uptime_daily_aggregate: json!({
-                "monitors": [],
-                "isComplete": true,
-                "completeFrom": Value::Null,
-                "timezone": "UTC",
-            }),
-            monitor_group_uptime_daily_aggregate: json!({
-                "monitorGroups": [],
-                "timezone": "UTC",
-            }),
-            monitor_group_merged_downtime: json!({}),
-        }
-    };
-
-    Ok(OverviewUptimeData {
-        monitor_status_timelines,
-        uptime,
-    })
+        Ok(rows_json(&MONITOR_STATUS_TIMELINE_OVERVIEW, &rows))
+    }
 }
 
 struct OverviewActiveIncidentsAndEpisodes {
@@ -841,12 +867,12 @@ async fn load_overview_timeline_events(
     })
 }
 
-/// `buildOverviewBase` + `buildUptimeHistory`: full `StatusPageAPI` overview payload.
-pub(crate) async fn shown_overview(
+/// What a page shows but for the history of its uptime and the rows of its timeline, and what
+/// those two are read from (`buildOverviewBase`).
+pub(super) async fn read_overview(
     state: &PlatformDomainState,
     page_id: Uuid,
-    requested_timezone: Option<&str>,
-) -> Result<Value, PlatformError> {
+) -> Result<(Value, UptimeInputs), PlatformError> {
     // 1. Monitor statuses, resource groups, and status page resources.
     let PageResources {
         page,
@@ -890,21 +916,17 @@ pub(crate) async fn shown_overview(
         show_announcements,
         page_monitors: &page_monitors,
         start_date,
-        uptime_end,
         now,
-        requested_timezone,
     };
 
-    // 2. Uptime daily aggregates + monitor group merged downtime from PostgreSQL MonitorStatusTimeline.
-    let uptime_data = load_overview_uptime(
-        state,
-        &overview_ctx,
+    // 2. What the uptime history is cut from, for each reader in the days of their time zone.
+    let uptime = uptime_inputs(
         &resources,
         &group_members_map,
-        &status_summary.ranked_status_ids,
-        &status_summary.downtime_status_ids,
-    )
-    .await?;
+        &status_summary,
+        (start_date, uptime_end),
+        now,
+    );
 
     // 3. Active incidents, active episodes, scheduled maintenance, active announcements, bar color rules.
     let active_inc = load_overview_active_incidents_and_episodes(state, &overview_ctx).await?;
@@ -934,7 +956,7 @@ pub(crate) async fn shown_overview(
         obj.remove("onlyShowScopedIncidents");
     }
 
-    Ok(json!({
+    let overview = json!({
         "overallStatus": status_summary.overall_status_json,
         "scheduledMaintenanceEventsPublicNotes": rows_json(&MAINTENANCE_PUBLIC_NOTE, &maint_and_ann.maint_notes),
         "statusPageHistoryChartBarColorRules": rows_json(&BAR_COLOR_RULE, &maint_and_ann.bar_color_rules),
@@ -946,10 +968,6 @@ pub(crate) async fn shown_overview(
         "activeEpisodes": active_inc.active_episodes_json,
         "episodePublicNotes": rows_json(&EPISODE_PUBLIC_NOTE, &active_inc.episode_public_notes),
         "episodeStateTimelines": rows_json(&EPISODE_STATE_TIMELINE, &active_inc.episode_state_timelines),
-        "monitorGroupMergedDowntime": uptime_data.uptime.monitor_group_merged_downtime,
-        "monitorStatusTimelines": rows_json(&MONITOR_STATUS_TIMELINE_OVERVIEW, &uptime_data.monitor_status_timelines),
-        "uptimeDailyAggregate": uptime_data.uptime.uptime_daily_aggregate,
-        "monitorGroupUptimeDailyAggregate": uptime_data.uptime.monitor_group_uptime_daily_aggregate,
         "resourceGroups": rows_json(&OVERVIEW_RESOURCE_GROUP, &resource_groups),
         "monitorStatuses": rows_json(&MONITOR_STATUS_SELECT, &monitor_statuses),
         "statusPageResources": rows_json(&OVERVIEW_RESOURCE, &resources),
@@ -965,7 +983,8 @@ pub(crate) async fn shown_overview(
         "timelineEpisodes": timeline.timeline_episodes_json,
         "incidentListMode": mode,
         "timelineScheduledMaintenanceEvents": rows_json(maint_and_ann.maint_selection, &timeline.timeline_maintenance),
-    }))
+    });
+    Ok((overview, uptime))
 }
 
 /// The status of each monitor group something checks, by the group's id.
@@ -982,21 +1001,37 @@ fn monitor_group_statuses_json(
     Value::Object(written)
 }
 
-/// Extracts an optional `timezone` parameter from query string or POST JSON body.
-pub(crate) fn extract_overview_timezone(query: &OverviewQuery, body: &Bytes) -> Option<String> {
-    if let Some(ref tz) = query.timezone {
-        if !tz.trim().is_empty() {
-            return Some(tz.trim().to_string());
+/// What a reader asks of the overview: a `POST` in its body, and in its address where the body
+/// says nothing.
+pub(super) struct OverviewAsked {
+    pub(super) timezone: Option<String>,
+    /// Whether the rows of the timeline are in the answer: they are unless the reader says
+    /// `false` (`StatusPageOverviewTimelines.areAskedFor`).
+    pub(super) with_timeline_rows: bool,
+}
+
+impl OverviewAsked {
+    /// Reads both. The body of a `GET` counts for nothing, as a cache in front of OneUptime keeps
+    /// its answer by the address alone.
+    pub(super) fn read(method: &Method, query: &OverviewQuery, body: &Bytes) -> Self {
+        let sent = if method == Method::GET {
+            Value::Null
+        } else {
+            serde_json::from_slice(body).unwrap_or(Value::Null)
+        };
+        let asked = |name: &str, in_address: &Option<String>| match sent.get(name) {
+            None | Some(Value::Null) => in_address.clone().map(Value::String),
+            Some(in_body) => Some(in_body.clone()),
+        };
+        let timezone = asked("timezone", &query.timezone);
+        let rows = asked("monitorStatusTimelines", &query.monitor_status_timelines);
+        Self {
+            timezone: timezone.and_then(|zone| zone.as_str().map(str::to_owned)),
+            with_timeline_rows: match rows {
+                Some(Value::Bool(is_asked_for)) => is_asked_for,
+                Some(Value::String(text)) => !text.trim().eq_ignore_ascii_case("false"),
+                _ => true,
+            },
         }
     }
-    if !body.is_empty() {
-        if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(body) {
-            if let Some(tz) = map.get("timezone").and_then(Value::as_str) {
-                if !tz.trim().is_empty() {
-                    return Some(tz.trim().to_string());
-                }
-            }
-        }
-    }
-    None
 }
