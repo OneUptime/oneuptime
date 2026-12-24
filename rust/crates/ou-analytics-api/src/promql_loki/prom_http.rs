@@ -126,11 +126,8 @@ async fn authorize_compatible_read(
     Ok((caller, project_id, scope.to_service_filter(None, None)))
 }
 
-/// [`authorize_compatible_read`], then the project's rate: each request to the API is a query
-/// too, counted for the project it reads (`CompatibleQueryRateLimit.getMiddleware`, registered
-/// after the user middleware and before the handler, so a flood is refused before it reads a
-/// row).
-pub(super) async fn authorize_counted_reader(
+/// [`authorize_compatible_read`], and one of the requests of the project it reads.
+async fn authorize_request(
     state: &AnalyticsApiState,
     headers: &RequestCaller,
     api: CompatibleQueryApi,
@@ -139,14 +136,35 @@ pub(super) async fn authorize_counted_reader(
         CompatibleQueryApi::Prometheus => "MetricItemV3",
         CompatibleQueryApi::Loki => "LogItemV3",
     };
-    let (caller, project_id, filter) = authorize_compatible_read(headers, table).await?;
-    if let Some(limit) = state.compatible_query_limit() {
-        limit
-            .consume(api, &project_id)
-            .await
-            .map_err(|refusal| compatible_query_refusal(api, &refusal))?;
-    }
-    Ok((caller, project_id, filter))
+    let reader = authorize_compatible_read(headers, table).await?;
+    count_for_project(state, Counted::Request(api), &reader.1)
+        .await
+        .map_err(|refusal| compatible_query_refusal(api, &refusal))?;
+    Ok(reader)
+}
+
+/// The project a query reads, and the services the caller may read in it. Only the request is
+/// counted: the route counts the query, where it works one out.
+pub(super) async fn authorize_query(
+    state: &AnalyticsApiState,
+    headers: &RequestCaller,
+    api: CompatibleQueryApi,
+) -> Result<(String, TelemetryServiceFilter), Response> {
+    let (_caller, project_id, filter) = authorize_request(state, headers, api).await?;
+    Ok((project_id, filter))
+}
+
+/// Who asks for a list, which is a query each time, and what they may read.
+pub(super) async fn authorize_counted_reader(
+    state: &AnalyticsApiState,
+    headers: &RequestCaller,
+    api: CompatibleQueryApi,
+) -> Result<(CallerContext, String, TelemetryServiceFilter), Response> {
+    let reader = authorize_request(state, headers, api).await?;
+    count_for_project(state, Counted::Query(api), &reader.1)
+        .await
+        .map_err(|refusal| compatible_query_refusal(api, &refusal))?;
+    Ok(reader)
 }
 
 /// [`authorize_counted_reader`] for a read that needs no more of its caller than what they may
@@ -158,6 +176,23 @@ pub(super) async fn authorize_counted_read(
 ) -> Result<(String, TelemetryServiceFilter), Response> {
     let (_caller, project_id, filter) = authorize_counted_reader(state, headers, api).await?;
     Ok((project_id, filter))
+}
+
+/// What a query is answered with, in the API's own shape.
+pub(super) fn query_response(
+    api: CompatibleQueryApi,
+    answer: Result<Bytes, Unanswered>,
+) -> Response {
+    match (answer, api) {
+        (Ok(answer), _) => json_response(answer),
+        (Err(Unanswered::TooMany(refusal)), _) => compatible_query_refusal(api, &refusal),
+        (Err(Unanswered::Failed(error)), CompatibleQueryApi::Prometheus) => {
+            prom_eval_error_response(error)
+        }
+        (Err(Unanswered::Failed(error)), CompatibleQueryApi::Loki) => {
+            loki_eval_error_response(error)
+        }
+    }
 }
 
 /// A project over its rate: 429 with `Retry-After`, in the API's own shape - Prometheus' error
@@ -422,7 +457,8 @@ pub(super) async fn prom_query(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
+    let api = CompatibleQueryApi::Prometheus;
+    let (project_id, filter) = match authorize_query(&state, &headers, api).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -447,8 +483,8 @@ pub(super) async fn prom_query(
         Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
     };
 
-    let slot = compatible_answer_slot(&CompatibleAnswerKey {
-        api: CompatibleAnswerApi::Prometheus,
+    let asked = CompatibleAnswerKey {
+        api,
         route: CompatibleAnswerRoute::Query,
         project_id: &project_id,
         service_filter: &filter,
@@ -457,11 +493,7 @@ pub(super) async fn prom_query(
         now_ms,
         exact_window: None,
         parameters: json!({ "query": query_str }),
-    });
-    if let Some(answer) = get_cached_answer(&state.cache, &slot).await {
-        return json_response(answer);
-    }
-
+    };
     let source = MetricSource {
         store: state.as_ref().into(),
         project_id: &project_id,
@@ -469,13 +501,8 @@ pub(super) async fn prom_query(
         origins: None,
     };
     let query_ms = (eval_ms, eval_ms);
-    match answer_promql(source, expr, query_ms, vec![eval_ms], instant_answer).await {
-        Ok(answer) => {
-            set_cached_answer(&state.cache, &slot, &answer).await;
-            json_response(answer)
-        }
-        Err(error) => prom_eval_error_response(error),
-    }
+    let work = || answer_promql(source, expr, query_ms, vec![eval_ms], instant_answer);
+    query_response(api, kept_answer(&state, &asked, work).await)
 }
 
 /// When a range query is to be worked out: every `step_ms` from the first time to the last.
@@ -519,7 +546,8 @@ pub(super) async fn prom_query_range(
     body: Bytes,
 ) -> Response {
     let params = merge_query_and_body_params(query_params, &body);
-    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
+    let api = CompatibleQueryApi::Prometheus;
+    let (project_id, filter) = match authorize_query(&state, &headers, api).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -553,8 +581,8 @@ pub(super) async fn prom_query_range(
         return prom_eval_error_response(refusal);
     }
 
-    let slot = compatible_answer_slot(&CompatibleAnswerKey {
-        api: CompatibleAnswerApi::Prometheus,
+    let asked = CompatibleAnswerKey {
+        api,
         route: CompatibleAnswerRoute::QueryRange,
         project_id: &project_id,
         service_filter: &filter,
@@ -563,24 +591,15 @@ pub(super) async fn prom_query_range(
         now_ms,
         exact_window: None,
         parameters: json!({ "query": query_str, "stepMs": step_ms }),
-    });
-    if let Some(answer) = get_cached_answer(&state.cache, &slot).await {
-        return json_response(answer);
-    }
-
+    };
     let source = MetricSource {
         store: state.as_ref().into(),
         project_id: &project_id,
         service_filter: &filter,
         origins: None,
     };
-    match answer_promql(source, expr, (start_ms, end_ms), times_ms, range_answer).await {
-        Ok(answer) => {
-            set_cached_answer(&state.cache, &slot, &answer).await;
-            json_response(answer)
-        }
-        Err(error) => prom_eval_error_response(error),
-    }
+    let work = || answer_promql(source, expr, (start_ms, end_ms), times_ms, range_answer);
+    query_response(api, kept_answer(&state, &asked, work).await)
 }
 
 pub(super) async fn prom_query_exemplars(
