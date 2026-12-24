@@ -914,3 +914,72 @@ async fn rotated_encryption_secret_decrypts_oidc_slo_and_saml_signing_key() -> T
     );
     Ok(())
 }
+
+/// A provider's addresses kept as they were typed, without `https://`, are read completed: its
+/// people are sent there.
+#[tokio::test]
+async fn a_providers_address_saved_without_https_is_completed() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    // The server's, a project's, and those of a page people sign in to, which have no Sign Out URL.
+    let mut owners = vec![(None, true), (Some(Uuid::new_v4().to_string()), true)];
+    for kind in [
+        PrivateResourceKind::StatusPage,
+        PrivateResourceKind::Dashboard,
+        PrivateResourceKind::Form,
+    ] {
+        let id = Uuid::new_v4().to_string();
+        store.seed_private_resource(&page(kind, &id)).await?;
+        owners.push((Some(id), false));
+    }
+    for (owner, has_sign_out_url) in owners {
+        let saml = SamlProviderConfig {
+            id: Uuid::new_v4().to_string(),
+            owner_id: owner.clone(),
+            name: "Okta".to_string(),
+            description: "Our staff".to_string(),
+            is_enabled: true,
+            sign_on_url: "idp.example.com/sso?app=1".to_string(),
+            sign_out_url: Some("idp.example.com/slo".to_string()),
+            sign_out_of_identity_provider: true,
+            issuer_url: "https://idp.example.com".to_string(),
+            public_certificate_pem: "certificate".to_string(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            global_attachments: Vec::new(),
+        };
+        store.seed_saml_provider(&saml).await?;
+        let read = store.find_saml_provider(&saml.id).await?.ok_or("no SAML")?;
+        assert_eq!(read.sign_on_url, "https://idp.example.com/sso?app=1");
+        assert_eq!(
+            read.sign_out_url.as_deref(),
+            has_sign_out_url.then_some("https://idp.example.com/slo"),
+            "{owner:?}"
+        );
+        let oidc = OidcProviderConfig {
+            id: Uuid::new_v4().to_string(),
+            owner_id: owner,
+            name: "Entra".to_string(),
+            description: "Our staff".to_string(),
+            is_enabled: true,
+            discovery_url: "idp.example.com/.well-known/openid-configuration".to_string(),
+            issuer_url: "https://idp.example.com".to_string(),
+            authorization_endpoint: String::new(),
+            client_id: "client".to_string(),
+            client_secret: "secret".to_string(),
+            scopes: "openid email".to_string(),
+            email_claim: "email".to_string(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            sign_out_of_identity_provider: false,
+            global_attachments: Vec::new(),
+        };
+        store.seed_oidc_provider(&oidc).await?;
+        let read = store.find_oidc_provider(&oidc.id).await?.ok_or("no OIDC")?;
+        assert_eq!(
+            read.discovery_url,
+            "https://idp.example.com/.well-known/openid-configuration"
+        );
+    }
+    Ok(())
+}

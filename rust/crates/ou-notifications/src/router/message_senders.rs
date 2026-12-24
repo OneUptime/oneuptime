@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
+use ou_db_pg::typed_values::refused_value;
 use ou_db_pg::DbError;
-use ou_setup::node_values::refused_value;
 use serde_json::Value;
 
 use super::alt_callbacks::parse_custom_provider_config;
