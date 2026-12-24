@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::js;
 use crate::subscriber_messages::StatusPageSubscriberMessagesRelay;
+use crate::webhook_addresses::WebhookAddresses;
 use ou_db_pg::private_user_invitations::PrivateUserInvitationsRelay;
 
 /// The cache a hook keeps what it shares with the other servers in: the app's Valkey
@@ -161,6 +162,9 @@ pub struct ModelHookDeps {
     /// What sends a status page subscriber created through the API its confirmation or its
     /// welcome (`onCreateSuccess`): the app fills it once it has the status page domain.
     pub status_page_subscriber_messages: StatusPageSubscriberMessagesRelay,
+    /// Where the webhooks that a project's team writes may be: on the public internet only,
+    /// unless the app says what the server's administrator allows.
+    pub webhook_addresses: WebhookAddresses,
     /// Enterprise license seat-limit check invoked before creating any new `User` row
     /// (`AccountWriteHooks::on_before_create`, `#16133`). `None` on Community Edition and Cloud.
     pub seat_limit_checker: Option<Arc<dyn UserSeatLimitChecker>>,
@@ -280,6 +284,12 @@ impl ModelHookDeps {
         messages: StatusPageSubscriberMessagesRelay,
     ) -> Self {
         self.status_page_subscriber_messages = messages;
+        self
+    }
+
+    /// The same, holding the webhooks that a project's team writes to `webhook_addresses`.
+    pub fn with_webhook_addresses(mut self, webhook_addresses: WebhookAddresses) -> Self {
+        self.webhook_addresses = webhook_addresses;
         self
     }
 

@@ -81,6 +81,24 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_356_948_000,
+            name: "MarkStatusPageSubscribersAddedByTeam".to_string(),
+            sql: include_str!(
+                "../migrations/1809356948000-MarkStatusPageSubscribersAddedByTeam.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_357_012_000,
+            name: "ReadUploadedCertificateEndDatesAgain".to_string(),
+            sql: include_str!(
+                "../migrations/1809357012000-ReadUploadedCertificateEndDatesAgain.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

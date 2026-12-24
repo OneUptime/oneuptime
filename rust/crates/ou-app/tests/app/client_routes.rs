@@ -31,10 +31,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use futures::stream::{self, StreamExt};
 use http_body_util::BodyExt;
-use ou_app::keys::token_signing_key;
 use ou_app::BootStep;
-use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
-use ou_auth::store::{IdentityStore, UserRecord};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_testkit::{service_url, TestClickHouseDatabase};
 use ou_wire::HEADER_TENANT_ID;
@@ -42,7 +39,7 @@ use serde::Deserialize;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::support::{compose, get, identity_store, image, mounted, Services, TestResult, LIMIT};
+use crate::support::{compose, get, image, mounted, signed_in_owner, Services, TestResult, LIMIT};
 
 /// The routes the clients call, as `npm run generate-client-routes` wrote them.
 const CLIENT_ROUTES: &str = include_str!("client_routes.json");
@@ -345,91 +342,6 @@ async fn verdict(
 const OWNER: Uuid = Uuid::from_u128(0xc1e4_7a05_0001_4000_8000_0000_0000_0001);
 const PROJECT: Uuid = Uuid::from_u128(0xc1e4_7a05_0002_4000_8000_0000_0000_0002);
 
-/// A person, signed in, who owns a project of their own: the cookie and the
-/// project's id.
-async fn project_owner(
-    pool: &sqlx::PgPool,
-    env: &ou_config::EnvSource,
-) -> TestResult<(String, String)> {
-    let user = OWNER;
-    let project = PROJECT;
-    let team = Uuid::from_u128(0xc1e4_7a05_0003_4000_8000_0000_0000_0003);
-    let email = format!("client-routes-{}@example.com", user.simple());
-    let store = identity_store(pool.clone());
-    store
-        .upsert_user(UserRecord {
-            id: user.to_string(),
-            email: email.clone(),
-            name: "Client Routes".into(),
-            timezone: None,
-            clock_format: None,
-            profile_pic_id: None,
-            password_hash: String::new(),
-            password_salt: None,
-            is_password_generated: false,
-            is_email_verified: true,
-            is_blocked: false,
-            is_master_admin: false,
-            enable_two_factor_auth: false,
-            reset_password_token: None,
-            reset_password_expires_at: None,
-            magic_link_token: None,
-            magic_link_expires_at: None,
-        })
-        .await?;
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, $2, $3)"#,
-    )
-    .bind(project)
-    .bind("Client Routes")
-    .bind(format!("client-routes-{}", project.simple()))
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Owners', $3)"#,
-    )
-    .bind(team)
-    .bind(project)
-    .bind(format!("owners-{}", team.simple()))
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#,
-    )
-    .bind(Uuid::from_u128(0xc1e4_7a05_0004_4000_8000_0000_0000_0004))
-    .bind(project)
-    .bind(team)
-    .bind(user)
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission") VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#,
-    )
-    .bind(Uuid::from_u128(0xc1e4_7a05_0005_4000_8000_0000_0000_0005))
-    .bind(project)
-    .bind(team)
-    .execute(pool)
-    .await?;
-    let session = store
-        .create_session(&user.to_string(), true, None, None)
-        .await?
-        .id;
-    let claims = UserSessionClaims {
-        user_id: user.to_string(),
-        email,
-        name: "Client Routes".into(),
-        timezone: None,
-        is_master_admin: false,
-        is_global_login: true,
-        session_id: session,
-        signed_in_at: None,
-        last_active_at: None,
-    };
-    let key = token_signing_key(pool, env).await?;
-    let token = JsonWebToken::sign_user_login_token(&key, &claims, 3600, None)?;
-    Ok((format!("user-token={token}"), project.to_string()))
-}
-
 /// Removes what the server kept of the project owner in Valkey, which the
 /// tests share: the user and their permissions in the project, cached for a
 /// day. (The rate limits' counts of their requests go in minutes.)
@@ -608,7 +520,8 @@ async fn the_routes_the_clients_call_are_served() -> TestResult {
     })
     .await?;
 
-    let (cookie, project) = project_owner(&pool, &env).await?;
+    let cookie = signed_in_owner(&pool, &env, OWNER, PROJECT).await?;
+    let project = PROJECT.to_string();
     let anonymous = [("host", HOST)];
     let owner = [
         ("host", HOST),
