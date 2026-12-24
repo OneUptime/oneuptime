@@ -38,7 +38,7 @@ use crate::llm::LLMMessage;
 use crate::project_llm_backend::ProjectLlmBackend;
 use crate::prompt_text::PromptOmissions;
 use crate::report_text::with_ai_context;
-use crate::run_queue::QueuedAiRun;
+use crate::run_queue::{Heartbeat, QueuedAiRun};
 use crate::run_readers::RunReaders;
 
 /// What a security case's run is.
@@ -132,16 +132,6 @@ impl CaseAnswer {
     }
 }
 
-/// Says the run is alive until it is dropped, with whatever ends the run.
-#[derive(Debug)]
-struct Alive(tokio::task::JoinHandle<()>);
-
-impl Drop for Alive {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// One attempt at a security case's run.
 #[derive(Debug)]
 pub struct SecurityCaseAttempt {
@@ -149,7 +139,7 @@ pub struct SecurityCaseAttempt {
     run: SecurityCaseRun,
     attempt: Attempt,
     activity: Arc<RunActivity>,
-    _alive: Alive,
+    _heartbeat: Heartbeat,
 }
 
 /// What a run took, as its record keeps it.
@@ -190,7 +180,7 @@ impl SecurityCaseAttempt {
             run,
             attempt,
             activity,
-            _alive: Alive(attempt.keep_alive(pool.clone())),
+            _heartbeat: attempt.keep_alive(pool.clone()),
         })
     }
 
