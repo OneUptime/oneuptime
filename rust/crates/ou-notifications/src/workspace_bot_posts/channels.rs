@@ -4,7 +4,6 @@
 //! `archiveChannels` of each workspace).
 
 use ou_db_pg::workspace_messaging::WorkspaceType;
-use ou_runtime::job_places::WaitsOutside;
 use reqwest::Method;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -17,6 +16,7 @@ use super::{
 };
 use crate::slack::{build_slack_blocks, SlackError};
 use crate::teams::TeamsError;
+use crate::tries::WayOut;
 use crate::workspace_connection::ProjectAuth;
 use crate::workspace_refusal::{describe_slack_error, describe_teams_error};
 use crate::workspace_user_groups::organization;
@@ -237,17 +237,16 @@ impl WorkspaceBotPosts {
             .graph_token(project_id, auth)
             .await
             .map_err(ChannelRefused::because)?;
+        let url = self.graph_url(&format!("/teams/{}/channels", encode(team_id)));
+        let channel = json!({
+            "displayName": name,
+            "description": format!("OneUptime notifications for {name}"),
+            "membershipType": if is_private { "private" } else { "standard" },
+        });
         let response = self
-            .http
-            .post(self.graph_url(&format!("/teams/{}/channels", encode(team_id))))
-            .bearer_auth(token)
-            .json(&json!({
-                "displayName": name,
-                "description": format!("OneUptime notifications for {name}"),
-                "membershipType": if is_private { "private" } else { "standard" },
-            }))
-            .send()
-            .outside()
+            .teams
+            .tries(WayOut::ChatPost)
+            .response(|| self.http.post(&url).bearer_auth(&token).json(&channel))
             .await
             .map_err(|error| {
                 ChannelRefused::because(describe_teams_error(&TeamsError::Transport(

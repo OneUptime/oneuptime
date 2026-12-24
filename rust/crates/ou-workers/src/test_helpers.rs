@@ -21,9 +21,11 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
+use std::future::{ready, Future};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::Mutex as TokioMutex;
 use uuid::Uuid;
 
@@ -252,6 +254,31 @@ impl Endpoint {
     pub(crate) async fn answering(
         answer: impl Fn(&str, usize) -> Response + Clone + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        Ok(Self::at(url, ready(Ok(listener)), answer))
+    }
+
+    /// The same, but it refuses every connection until `away` has gone by.
+    pub(crate) fn starting_for(
+        away: Duration,
+        answer: impl Fn(&str, usize) -> Response + Clone + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        let socket = TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+        let url = format!("http://{}", socket.local_addr()?);
+        let listener = async move {
+            tokio::time::sleep(away).await;
+            socket.listen(16)
+        };
+        Ok(Self::at(url, listener, answer))
+    }
+
+    fn at(
+        url: String,
+        listener: impl Future<Output = std::io::Result<TcpListener>> + Send + 'static,
+        answer: impl Fn(&str, usize) -> Response + Clone + Send + Sync + 'static,
+    ) -> Self {
         let asked: Arc<Mutex<Vec<Asked>>> = Arc::default();
         let keep = {
             let asked = Arc::clone(&asked);
@@ -270,12 +297,12 @@ impl Endpoint {
                 answered
             }
         };
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move {
-            let _ = axum::serve(listener, Router::new().fallback(keep)).await;
+            if let Ok(listener) = listener.await {
+                let _ = axum::serve(listener, Router::new().fallback(keep)).await;
+            }
         });
-        Ok(Self { url, asked })
+        Self { url, asked }
     }
 
     /// Answers 503 until `away` has gone by, as an endpoint that restarts, and then 200.
