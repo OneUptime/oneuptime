@@ -153,7 +153,7 @@ curl https://oneuptime.com/telemetry/services/collector/event \
 
 ### یک رویداد به چه تبدیل می‌شود
 
-- **یک لاگ**، با `time` آن به‌عنوان مُهر زمانی. رویداد رشته‌ای خودش بدنه است؛ در رویداد شیء، `message`، `msg`، `log`، `line` یا `text` بدنه است و فیلدهای دیگرش attribute هستند.
+- **یک لاگ**، با `time` آن به‌عنوان مُهر زمانی. رویداد رشته‌ای خودش بدنه است؛ در رویداد شیء، `message`، `msg`، `log`، `line` یا `text` بدنه است و فیلدهای دیگرش attribute هستند. یک خط JSON از یک کانتینر، که درایور Docker آن را به‌صورت شیء در `line` می‌گذارد، همین‌گونه خوانده می‌شود: پیام خودش بدنه است، `level` آن سطح لاگ است و فیلدهای دیگرش attributeهایی مانند `line.order` هستند.
 - **فراداده‌اش می‌ماند:** `host` میزبان است، و `source`، `sourcetype` و `index` به‌صورت `com.splunk.source`، `com.splunk.sourcetype` و `com.splunk.index` نگه داشته می‌شوند. `host`، `source`، `sourcetype` و `index` در رشتهٔ پرس‌وجو، آنچه را رویداد نیاورده پر می‌کنند.
 - **فیلدهایش attribute هستند.** فیلد `service.name` سرویس را نام می‌برد، و فیلد `service` یک لاگ نیز همین‌طور.
 - **رویدادهای متریک** (`"event": "metric"`، با `metric_name` و `_value`، یا فیلدهای `metric_name:<name>`) به‌صورت متریک ذخیره می‌شوند، هرگز به‌صورت لاگ.
