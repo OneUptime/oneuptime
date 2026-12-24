@@ -368,13 +368,15 @@ impl MultiParams {
 
     /// The series selectors of `match[]`, or why one of them is none.
     pub(super) fn match_selectors(&self) -> Result<Vec<VectorSelector>, String> {
+        let mut patterns = QueryPatterns::default();
         self.matches
             .iter()
-            .map(|text| match parse_promql(text)? {
-                PromExpr::VectorSelector(selector) => Ok(selector),
-                _ => Err(format!(
-                    "match[] takes series selectors, such as up{{job=\"api\"}}, and \"{text}\" is not one."
-                )),
+            .map(|text| {
+                parse_series_selector(text, &mut patterns)?.ok_or_else(|| {
+                    format!(
+                        "match[] takes series selectors, such as up{{job=\"api\"}}, and \"{text}\" is not one."
+                    )
+                })
             })
             .collect()
     }
@@ -713,15 +715,24 @@ mod tests {
     #[test]
     fn promql_regex_and_label_replace_handle_leading_anchors_and_capture_groups() {
         // Leading `^` without trailing `$` previously reverted strip_suffix fallback back to raw pattern.
-        assert!(simple_regex_full_match("^api.*", "api-gateway"));
-        assert!(!simple_regex_full_match("^api", "api-gateway"));
-        assert!(simple_regex_full_match("err[0-9]+", "err500"));
-        assert!(!simple_regex_full_match("err[0-9]+", "errabc"));
+        for (pattern, value, is_match) in [
+            ("^api.*", "api-gateway", true),
+            ("^api", "api-gateway", false),
+            ("err[0-9]+", "err500", true),
+            ("err[0-9]+", "errabc", false),
+        ] {
+            let compiled = compile_label_pattern(pattern, 1_000_000);
+            assert_eq!(
+                compiled.map(|regex| regex.is_match(value)),
+                Some(is_match),
+                "{pattern} {value}"
+            );
+        }
 
         let room = TextRoom::of_megabytes(1);
         let replaced = |value: &str, pattern: &str, replacement: &str| {
-            let regex = compile_anchored_prom_regex(pattern)?;
-            apply_simple_label_replace(value, &regex, replacement, &room).ok()?
+            let pattern = GroupedPattern::of(pattern, 10).ok()?;
+            apply_simple_label_replace(value, &pattern, replacement, &room).ok()?
         };
         assert_eq!(
             replaced("prod-api-42", "^([a-z]+)-([a-z]+)-([0-9]+)", "$2:$3:$1"),

@@ -626,6 +626,8 @@ impl JsonRowStream {
     /// started, or a line that is no row, is an error: the rows before it
     /// are not the whole answer.
     pub async fn next_row(&mut self) -> Result<Option<Value>, ClickHouseError> {
+        // Thousands of rows may be there at once: whoever reads them lets others have their turn.
+        tokio::task::coop::consume_budget().await;
         let row = self.read_row().await;
         row.map_err(|error| self.bounds.told(error))
     }
