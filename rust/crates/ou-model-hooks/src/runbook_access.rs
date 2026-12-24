@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn only_the_rows_of_the_named_permissions_and_the_blocks_are_held() {
         let project = Uuid::nil().to_string();
-        let mut props = InteractionProps::for_user(&Uuid::nil().to_string(), None);
+        let mut props = InteractionProps::for_user(Uuid::nil().to_string(), None::<String>);
         props.user_global_access_permission = Some(UserGlobalAccessPermission {
             project_ids: Vec::new(),
             global_permissions: vec!["Viewer".to_string()],
