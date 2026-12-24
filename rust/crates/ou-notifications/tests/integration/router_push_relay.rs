@@ -38,11 +38,12 @@ fn access_token() -> String {
 }
 
 fn expo_client(expo: &str, token: Option<String>) -> Arc<ExpoPushClient> {
-    Arc::new(ExpoPushClient::new(
+    let client = ExpoPushClient::new(
         format!("{expo}/--/api/v2/push/send"),
         format!("{expo}/--/api/v2/push/getReceipts"),
         token,
-    ))
+    );
+    Arc::new(client.with_first_wait(Duration::from_millis(1)))
 }
 
 /// OneUptime's cloud: a relay, sending with its own Expo access token.
@@ -50,7 +51,6 @@ fn relay_state(expo: &str) -> NotificationRouterState {
     NotificationRouterState {
         push_relay_server_enabled: true,
         expo_client: Some(expo_client(expo, Some(access_token()))),
-        expo_rate_limit_waits: [Duration::from_millis(1), Duration::from_millis(2)],
         ..NotificationRouterState::default()
     }
 }
