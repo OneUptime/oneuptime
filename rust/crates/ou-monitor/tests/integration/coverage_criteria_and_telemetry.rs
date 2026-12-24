@@ -2884,7 +2884,8 @@ impl TestClickHouse {
                     "CREATE TABLE SecurityEventItemV1 (
                         _id String, createdAt DateTime, projectId String, primaryEntityId String,
                         time DateTime64(9), severityName String, categoryName String,
-                        className String, vendorName String, ruleId String, message String,
+                        className String, vendorName String, productName String,
+                        ruleId String, message String,
                         attributes Map(String, String),
                         attributeKeys Array(String) DEFAULT mapKeys(attributes),
                         retentionDate DateTime

@@ -9,7 +9,8 @@ use crate::detection_reads::{
     check_read_fits, push_second, read_date, read_number, read_text, DetectionMatchGroup,
 };
 use crate::detection_rule_exceptions::{
-    and_restrictions, exceptions_filter, exceptions_match, load_exceptions_for_project,
+    and_restrictions, events_to_judge, exceptions_match, is_no_test_event,
+    load_exceptions_for_project,
 };
 use crate::detection_rule_routes::{attribute_is, hidden_value_marker};
 use crate::refused_telemetry::{
@@ -963,8 +964,8 @@ pub async fn run_detection_retrohunt(
             correlation, steps, ..
         } => {
             let source_rest = source_restriction(service_filter);
-            let exc_filter = exceptions_filter(&exceptions);
-            let restrict_to = and_restrictions(source_rest.as_ref(), exc_filter.as_ref());
+            let judged = events_to_judge(&exceptions);
+            let restrict_to = and_restrictions(source_rest.as_ref(), Some(&judged));
             let read = CorrelationRead {
                 project_id,
                 start: start_time,
@@ -995,7 +996,12 @@ pub async fn run_detection_retrohunt(
         DetectionRuleDefinition::Single {
             rule: parsed_rule, ..
         } => {
-            let rule_where = compile(parsed_rule).map_err(bad_data)?;
+            // A test attack counts neither as matched nor as skipped: no run of the rule reads it.
+            let mut rule_where = Statement::from_sql("(");
+            rule_where
+                .append(&compile(parsed_rule).map_err(bad_data)?)
+                .push_sql(") AND ")
+                .append(&is_no_test_event());
             let query = SingleRuleRetrohuntQuery {
                 database: clickhouse.database(),
                 project_id,
