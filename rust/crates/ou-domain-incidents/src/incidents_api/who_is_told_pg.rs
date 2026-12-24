@@ -42,9 +42,9 @@ const WORKFLOW_TRIGGER_IDS: &[&str] = &[
 pub(super) struct WhoIsToldMonitorRequest<'a> {
     pub(super) project_id: &'a str,
     pub(super) monitor: &'a MonitorSummary,
-    pub(super) is_draft: bool,
+    /// What its draft says of a monitor not saved yet; none for a saved one.
+    pub(super) new_monitor: Option<&'a NewMonitor>,
     pub(super) refreshed: bool,
-    pub(super) extra_fields: Option<(&'a str, &'a str)>,
 }
 
 /// Aggregate counts returned alongside the `WhoIsToldResult` JSON for monitor-group summaries.
@@ -112,29 +112,32 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
     let WhoIsToldMonitorRequest {
         project_id,
         monitor,
-        is_draft,
+        new_monitor,
         refreshed,
-        extra_fields,
     } = req;
     let project_uuid = Uuid::parse_str(project_id)
         .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
     let monitor_uuid = Uuid::parse_str(&monitor.id).ok();
     let now = state.clock.now();
 
-    let chain_monitor = load_chain_monitor(pool, project_uuid, monitor, is_draft).await?;
+    let creator = new_monitor.and_then(|new| new.creator_user_id.as_deref());
+
+    let chain_monitor = load_chain_monitor(pool, project_uuid, monitor, new_monitor).await?;
     let server = ServerSettings {
         is_billing_enabled: state.is_billing_enabled(),
         env: EnvSource::from_process_env().unwrap_or_default(),
         custom_channels_are_active: state.oncall_store.custom_channels_are_active(),
     };
-    let card = resolve_monitor_card(pool, state, &server, project_uuid, &chain_monitor).await?;
+    let card =
+        resolve_monitor_card(pool, state, &server, project_uuid, &chain_monitor, creator).await?;
     let hidden = read_hidden_from_caller(pool, props, std::slice::from_ref(&card.chain)).await?;
 
     let status_colors = read_status_colors(pool, project_uuid).await?;
-    let project_owner_names = read_project_owner_names(pool, project_uuid).await?;
-    let (monitor_owner_users, monitor_owner_teams) = match monitor_uuid {
-        Some(mid) => read_monitor_owner_names(pool, project_uuid, mid).await?,
-        None => (Vec::new(), Vec::new()),
+    let project_owners = read_project_owners(state, project_uuid).await?;
+    let monitor_owners = match (creator, monitor_uuid) {
+        (Some(creator), _) => read_user_name(pool, creator).await?.into_iter().collect(),
+        (None, Some(mid)) => read_monitor_owners(pool, project_uuid, mid).await?,
+        (None, None) => Vec::new(),
     };
     let (user_names_by_id, team_names_by_id) =
         resolve_card_owner_names(pool, project_uuid, &card).await?;
@@ -177,9 +180,9 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
                 hidden: &hidden,
                 readable: &readable,
                 status_colors: &status_colors,
-                project_owner_names: &project_owner_names,
-                monitor_owner_users: &monitor_owner_users,
-                monitor_owner_teams: &monitor_owner_teams,
+                channels: &card.chain.channels,
+                project_owners: &project_owners,
+                monitor_owners: &monitor_owners,
                 user_names: &user_names_by_id,
                 team_names: &team_names_by_id,
                 status_pages: &status_pages,
@@ -264,10 +267,6 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
     payload.insert("refreshed".to_string(), json!(refreshed));
     payload.insert("policies".to_string(), Value::Array(acc.compat_policies));
     payload.insert("statusPageIds".to_string(), json!(status_page_ids));
-    if let Some((monitor_type, name)) = extra_fields {
-        payload.insert("monitorType".to_string(), json!(monitor_type));
-        payload.insert("name".to_string(), json!(name));
-    }
 
     Ok(WhoIsToldCardSummary {
         payload: Value::Object(payload),
@@ -355,9 +354,8 @@ pub(super) async fn resolve_monitor_group_who_is_told_pg(
             WhoIsToldMonitorRequest {
                 project_id,
                 monitor: &m,
-                is_draft: false,
+                new_monitor: None,
                 refreshed: false,
-                extra_fields: None,
             },
         )
         .await?;
@@ -392,20 +390,26 @@ pub(super) async fn resolve_monitor_group_who_is_told_pg(
     }))
 }
 
-/// Builds a [`MonitorOfChain`] from `monitor` plus PostgreSQL description/slug/labels (when saved),
+/// Builds a [`MonitorOfChain`] from `monitor` plus its description, slug and labels - a new
+/// monitor's as its draft says them, a saved one's as PostgreSQL holds them -
 /// synthesizing criteria from legacy `on_call_policy_ids` when `monitorSteps` has no criteria.
 async fn load_chain_monitor(
     pool: &PgPool,
     project_uuid: Uuid,
     monitor: &MonitorSummary,
-    is_draft: bool,
+    new_monitor: Option<&NewMonitor>,
 ) -> Result<MonitorOfChain, DomainError> {
     let mut description = String::new();
     let mut slug = String::new();
     let mut label_ids: Vec<String> = Vec::new();
     let mut steps = monitor.monitor_steps.clone();
 
-    if let Ok(mid) = Uuid::parse_str(&monitor.id) {
+    if let Some(new_monitor) = new_monitor {
+        description.clone_from(&new_monitor.description);
+        label_ids.clone_from(&new_monitor.label_ids);
+    } else if let Ok(mid) = Uuid::parse_str(&monitor.id) {
+        let unread =
+            |e: sqlx::Error| DomainError::Internal(format!("Could not read monitor metadata: {e}"));
         let row = sqlx::query(
             r#"SELECT COALESCE(m."description", '') AS "description",
                       COALESCE(m."slug", '') AS "slug",
@@ -420,17 +424,13 @@ async fn load_chain_monitor(
         .bind(project_uuid)
         .fetch_optional(pool)
         .await
-        .map_err(|e| DomainError::Internal(format!("Could not read monitor metadata: {e}")))?;
+        .map_err(unread)?;
         if let Some(row) = row {
-            description = row.try_get("description").unwrap_or_default();
-            slug = row.try_get("slug").unwrap_or_default();
-            label_ids = row
-                .try_get::<Option<Vec<String>>, _>("labelIds")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if !is_draft && steps.is_none() {
-                steps = row.try_get("monitorSteps").ok().flatten();
+            description = row.try_get("description").map_err(unread)?;
+            slug = row.try_get("slug").map_err(unread)?;
+            label_ids = row.try_get("labelIds").map_err(unread)?;
+            if steps.is_none() {
+                steps = row.try_get("monitorSteps").map_err(unread)?;
             }
         }
     }
@@ -497,56 +497,59 @@ async fn read_status_colors(
         .collect())
 }
 
-async fn read_project_owner_names(
-    pool: &PgPool,
-    project_uuid: Uuid,
-) -> Result<Vec<String>, DomainError> {
-    let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT DISTINCT u."name", u."email"
-           FROM "TeamMember" tm
-           INNER JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId"
-           INNER JOIN "User" u ON u."_id" = tm."userId"
-           WHERE tm."projectId" = $1
-             AND tm."hasAcceptedInvitation" = TRUE
-             AND tm."deletedAt" IS NULL
-             AND tp."deletedAt" IS NULL
-             AND COALESCE(tp."isBlockPermission", FALSE) = FALSE
-             AND tp."permission" = 'ProjectOwner'
-             AND u."deletedAt" IS NULL
-           LIMIT $2"#,
-    )
-    .bind(project_uuid)
-    .bind(MAX_CARD_ROWS)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DomainError::Internal(format!("Could not read project owners: {e}")))?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(name, email)| {
-            name.as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| email.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-                .map(str::to_string)
-        })
-        .collect())
+/// A person as a card names them (`namesOf`): by their name, or else their email address.
+fn name_of(name: Option<&str>, email: Option<&str>) -> Option<String> {
+    let said = |text: Option<&str>| {
+        let text = text.map(str::trim).filter(|text| !text.is_empty());
+        text.map(str::to_string)
+    };
+    said(name).or_else(|| said(email))
 }
 
-async fn read_monitor_owner_names(
+/// The project's owners (`ProjectService.getOwners`), by id and name: whom the emails to owners go
+/// to while a record has none.
+async fn read_project_owners(
+    state: &IncidentsDomainState,
+    project_uuid: Uuid,
+) -> Result<Vec<(String, String)>, DomainError> {
+    let Some(service) = pg_service_for_request(state) else {
+        return Ok(Vec::new());
+    };
+    let owners = ou_db_pg::project_people::owners(&service, project_uuid).await?;
+    let owners = owners.iter().map(|owner| {
+        let name = name_of(owner.name.as_deref(), owner.email.as_deref());
+        (owner.id.to_string(), name.unwrap_or_default())
+    });
+    Ok(owners.collect())
+}
+
+/// The people told when the monitor's status changes, by name (`MonitorService.findOwners`): its
+/// owners, the newest first, then the people of the teams that own it - none who left the project.
+async fn read_monitor_owners(
     pool: &PgPool,
     project_uuid: Uuid,
     monitor_uuid: Uuid,
-) -> Result<(Vec<String>, Vec<String>), DomainError> {
-    let user_rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT DISTINCT u."name", u."email"
-           FROM "MonitorOwnerUser" mou
-           INNER JOIN "User" u ON u."_id" = mou."userId"
-           INNER JOIN "TeamMember" tm ON tm."userId" = u."_id"
-             AND tm."projectId" = $1
-             AND tm."hasAcceptedInvitation" = TRUE
-             AND tm."deletedAt" IS NULL
-           WHERE mou."monitorId" = $2 AND mou."projectId" = $1
-             AND mou."deletedAt" IS NULL AND u."deletedAt" IS NULL
+) -> Result<Vec<String>, DomainError> {
+    let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT u."name", u."email"
+           FROM (
+             SELECT o."userId", 0 AS "place", o."createdAt", o."_id"
+             FROM "MonitorOwnerUser" o
+             WHERE o."monitorId" = $2 AND o."projectId" = $1 AND o."deletedAt" IS NULL
+             UNION ALL
+             SELECT tm."userId", 1 AS "place", tm."createdAt", tm."_id"
+             FROM "MonitorOwnerTeam" o
+             INNER JOIN "TeamMember" tm
+               ON tm."teamId" = o."teamId" AND tm."projectId" = $1 AND tm."deletedAt" IS NULL
+             WHERE o."monitorId" = $2 AND o."projectId" = $1 AND o."deletedAt" IS NULL
+           ) owner
+           INNER JOIN "User" u ON u."_id" = owner."userId" AND u."deletedAt" IS NULL
+           WHERE EXISTS (
+             SELECT 1 FROM "TeamMember" member
+             WHERE member."userId" = owner."userId" AND member."projectId" = $1
+               AND member."hasAcceptedInvitation" = TRUE AND member."deletedAt" IS NULL
+           )
+           ORDER BY owner."place", owner."createdAt" DESC, owner."_id"
            LIMIT $3"#,
     )
     .bind(project_uuid)
@@ -554,58 +557,41 @@ async fn read_monitor_owner_names(
     .bind(MAX_CARD_ROWS)
     .fetch_all(pool)
     .await
-    .map_err(|e| DomainError::Internal(format!("Could not read monitor owner users: {e}")))?;
-    let team_rows: Vec<(Option<String>,)> = sqlx::query_as(
-        r#"SELECT DISTINCT t."name"
-           FROM "MonitorOwnerTeam" mot
-           INNER JOIN "Team" t ON t."_id" = mot."teamId"
-           WHERE mot."monitorId" = $2 AND mot."projectId" = $1
-             AND mot."deletedAt" IS NULL AND t."deletedAt" IS NULL
-           LIMIT $3"#,
-    )
-    .bind(project_uuid)
-    .bind(monitor_uuid)
-    .bind(MAX_CARD_ROWS)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DomainError::Internal(format!("Could not read monitor owner teams: {e}")))?;
-    let users = user_rows
-        .into_iter()
-        .filter_map(|(n, e)| {
-            n.as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| e.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-                .map(str::to_string)
-        })
-        .collect();
-    let teams = team_rows
-        .into_iter()
-        .filter_map(|(n,)| {
-            n.as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-        .collect();
-    Ok((users, teams))
+    .map_err(|e| DomainError::Internal(format!("Could not read the monitor's owners: {e}")))?;
+    let rows = rows.iter();
+    let names = rows.filter_map(|(name, email)| name_of(name.as_deref(), email.as_deref()));
+    Ok(names.collect())
 }
 
+/// One person's name.
+async fn read_user_name(pool: &PgPool, user_id: &str) -> Result<Option<String>, DomainError> {
+    let Ok(user) = Uuid::parse_str(user_id) else {
+        return Ok(None);
+    };
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(user)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Could not read who makes the monitor: {e}")))?;
+    Ok(row.and_then(|(name, email)| name_of(name.as_deref(), email.as_deref())))
+}
+
+/// Everybody a record's owners are named by: whom its Created email names or is addressed to, and
+/// the owners that make an on-call rule match, each a team or a person.
 fn collect_event_owner_ids(
     ev: &ResolvedCardEvent,
     user_ids: &mut HashSet<Uuid>,
     team_ids: &mut HashSet<Uuid>,
 ) {
-    for uid in &ev.event.owner_ids.user_ids {
-        if let Ok(u) = Uuid::parse_str(uid) {
-            user_ids.insert(u);
-        }
-    }
-    for tid in &ev.event.owner_ids.team_ids {
-        if let Ok(t) = Uuid::parse_str(tid) {
-            team_ids.insert(t);
-        }
-    }
+    let uuid = |id: &String| Uuid::parse_str(id).ok();
+    let emailed = &ev.emailed;
+    let recipients = emailed.recipients.iter().map(|owner| &owner.user_id);
+    let matched = || ev.owner_matches.iter().flat_map(|found| &found.owner_ids);
+    let users = emailed.user_ids.iter().chain(recipients).chain(matched());
+    user_ids.extend(users.filter_map(uuid));
+    team_ids.extend(emailed.team_ids.iter().chain(matched()).filter_map(uuid));
     if let Some(ref decl) = ev.declares {
         collect_event_owner_ids(&decl.incident, user_ids, team_ids);
     }
@@ -642,13 +628,8 @@ async fn resolve_card_owner_names(
         .await
         .map_err(|e| DomainError::Internal(format!("Could not read owner user names: {e}")))?;
         for (id, name, email) in rows {
-            let display = name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| email.as_deref().map(str::trim).filter(|s| !s.is_empty()));
-            if let Some(d) = display {
-                users_map.insert(id.to_lowercase(), d.to_string());
+            if let Some(name) = name_of(name.as_deref(), email.as_deref()) {
+                users_map.insert(id.to_lowercase(), name);
             }
         }
     }
@@ -673,6 +654,8 @@ async fn resolve_card_owner_names(
     Ok((users_map, teams_map))
 }
 
+/// The pages that show an incident of the monitor as it opens: not those that show only the
+/// incidents limited to them, as one a monitor opens is limited to none.
 async fn read_status_pages_for_monitor(
     pool: &PgPool,
     project_uuid: Uuid,
@@ -692,6 +675,7 @@ async fn read_status_pages_for_monitor(
              AND sp."deletedAt" IS NULL
              AND COALESCE(sp."isArchived", FALSE) = FALSE
              AND COALESCE(sp."showIncidentsOnStatusPage", TRUE) = TRUE
+             AND sp."onlyShowScopedIncidents" = FALSE
              AND (
                spr."monitorId" = $2
                OR spr."monitorGroupId" IN (

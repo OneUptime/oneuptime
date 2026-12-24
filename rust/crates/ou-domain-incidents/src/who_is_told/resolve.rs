@@ -1,7 +1,7 @@
-//! Every monitor's chain at once, for breaks only (`WhoIsToldService.resolveProject`): what the
-//! project shares is read once, each monitor's criteria are resolved into what they open, and
-//! each incident and alert into the policies it pages and whom they reach - with the breaks
-//! worked out by the same rules as a monitor's card (`getWhoIsToldBreaks`).
+//! One monitor's card (`WhoIsToldService.resolveMonitor`), and every monitor's chain at once, for
+//! breaks only (`resolveProject`): what the project shares is read once, each monitor's criteria
+//! are resolved into what they open, and each incident and alert into the policies it pages and
+//! whom they reach - with the breaks of the chain (`getWhoIsToldBreaks`).
 //!
 //! An owner or label rule that inherits from the hosts, Kubernetes clusters, Docker and Podman
 //! hosts or services what opens is about reads them as its create attaches them
@@ -12,20 +12,25 @@ use super::criteria::{
     monitor_criteria, pick_severity, render_text, MonitorCriteria, MonitorOfChain, Template,
 };
 use super::declarations::{declared_description, declared_incident_severity, declared_title};
-use super::episodes::{match_episode, plan_new_episode, read_episode_rules, EpisodeRule, OpenedBy};
+use super::episodes::{
+    add_rule_labels, matching_episode_rules, plan_new_episode, read_episode_rules, EpisodeRule,
+    OpenedBy,
+};
 use super::model::{
     get_breaks, Criteria, Declaration, Episode, Event, GroupingRule, OwnerAddedBy, OwnerIds,
     ProjectFacts, RecordKind, Rule, WhoIsToldResult,
 };
 use super::owners::{
-    device_id_for_monitor, event_owners, owner_rule_additions, NamedOwners, OwnerIdLists,
-    OwnersReached,
+    device_id_for_monitor, event_owners, owner_rule_additions, EmailedOwners, NamedOwners,
+    OwnerIdLists, OwnersReached,
 };
 use super::paging::{Paging, PagingRule};
-use super::plans::{label_plan, privacy_rules_that_apply, with_added_labels, LabelPlan};
+use super::plans::{
+    are_same_rules, label_plan, privacy_rules_that_apply, with_added_labels, LabelPlan,
+};
 use super::record_rules::{
-    first_matching_rule, matching_on_call_rules, matching_rules, read_enabled_rules, DraftRecord,
-    InheritSource, RecordRule, RuleEngine, RuleMonitor,
+    first_matching_rule, matching_on_call_rules, matching_rules, owners_making_rule_match,
+    read_enabled_rules, DraftRecord, InheritSource, RecordRule, RuleEngine, RuleMonitor,
 };
 use super::resources::{labels_of, RecordResources, ResourcesRead};
 use crate::readiness::PersonReadiness;
@@ -174,11 +179,20 @@ struct Resolve<'a> {
     owners: OwnersReached,
     /// What each monitor's records are about besides the monitor, read once per monitor.
     resources: ResourcesRead,
+    /// Whether this is a monitor's card, which also says what made a rule match: nothing asks
+    /// that of a chain's breaks.
+    is_card: bool,
+    /// Who creates the monitor, for one that is not created yet: they own it once it is.
+    new_monitor_creator: Option<&'a str>,
 }
 
 /// A record about to open, as its create holds it before its rules run.
 struct Opening<'a> {
     kind: RecordKind,
+    /// The id of what the criteria opens it by; empty for an incident a rule declares.
+    template_id: &'a str,
+    /// Whether an incident is shown on the monitor's status pages, unless it is private.
+    shows_on_status_pages: bool,
     title: &'a str,
     description: &'a str,
     severity: Uuid,
@@ -263,7 +277,8 @@ async fn resources_for(
 /// Who a matched owner rule's inherited sources are owned by (`InheritedOwnersCache.read`):
 /// the monitor's owners, and the owners of the hosts, Kubernetes clusters, Docker and Podman
 /// hosts and services what opens is about - each source's resources' together. A source the
-/// record has no resource of is left out.
+/// record has no resource of is left out. A monitor not created yet is `creator`'s
+/// (`getPendingOwners`).
 async fn inherited_owners(
     owners: &mut OwnersReached,
     resources: &mut ResourcesRead,
@@ -271,11 +286,20 @@ async fn inherited_owners(
     project: Uuid,
     matched: &[&RecordRule],
     monitor: &MonitorOfChain,
+    creator: Option<&str>,
 ) -> Result<HashMap<InheritSource, OwnerIdLists>, DomainError> {
     let sources = inherit_sources(matched);
     let about = resources_for(resources, pool, project, &sources, monitor).await;
     let mut inherited = HashMap::new();
     for source in sources {
+        if let (InheritSource::Monitors, Some(creator)) = (source, creator) {
+            let theirs = OwnerIdLists {
+                user_ids: vec![creator.to_string()],
+                team_ids: Vec::new(),
+            };
+            inherited.insert(source, theirs);
+            continue;
+        }
         let ids: Vec<String> = match source {
             InheritSource::Monitors => vec![monitor.id.clone()],
             _ => about.ids(source).to_vec(),
@@ -311,30 +335,47 @@ async fn inherited_labels(
     Ok(inherited)
 }
 
-impl Resolve<'_> {
+impl<'a> Resolve<'a> {
+    /// What a resolve reads of the project before any monitor's (`readProjectContext`).
+    async fn read(
+        pool: &'a PgPool,
+        state: &'a IncidentsDomainState,
+        server: &ServerSettings,
+        context: &'a ProjectContext,
+    ) -> Result<Self, DomainError> {
+        let project = context.project_id;
+        Ok(Self {
+            pool,
+            context,
+            paging: Paging::new(pool, state, server, context, state.clock.now()),
+            incident_rules: RulesOfKind::read(pool, project, RecordKind::Incident).await?,
+            alert_rules: RulesOfKind::read(pool, project, RecordKind::Alert).await?,
+            alert_incident_rules: read_enabled_rules(
+                pool,
+                project,
+                RecordKind::Alert,
+                RuleEngine::AlertIncident,
+            )
+            .await?,
+            owners: OwnersReached::default(),
+            resources: ResourcesRead::default(),
+            is_card: false,
+            new_monitor_creator: None,
+        })
+    }
+
     /// What one new incident or alert tells, and who, as its create tells it
-    /// (`resolveIncidentRecord`, `resolveAlert`), with the labels it holds once its rules have
-    /// run: made private by its privacy rules unless it is already; owned by whom it names, the
-    /// network device its monitor watches and its owner rules add; labelled by its label rules;
-    /// then the policies it names and those of each on-call rule that matches it - an alert's
-    /// matched on who owns it too (`makeEvent`, `resolvePaging`); and last the episode the
-    /// grouping rule that matches it opens (#12124).
+    /// (`resolveIncidentRecord`, `resolveAlert`): made private by its privacy rules unless it is
+    /// already; owned by whom it names, the network device its monitor watches and its owner
+    /// rules add; labelled by its label rules; then the policies it names and those of each
+    /// on-call rule that matches it - an alert's matched on who owns it too (`makeEvent`,
+    /// `resolvePaging`); and last the episode the grouping rule that matches it opens (#12124).
     async fn told(
         &mut self,
         monitor: &MonitorOfChain,
         step_id: &str,
         opening: Opening<'_>,
-    ) -> Result<(Event, Vec<String>), DomainError> {
-        let (card, labels) = self.told_full(monitor, step_id, opening).await?;
-        Ok((card.event, labels))
-    }
-
-    async fn told_full(
-        &mut self,
-        monitor: &MonitorOfChain,
-        step_id: &str,
-        opening: Opening<'_>,
-    ) -> Result<(ResolvedCardEvent, Vec<String>), DomainError> {
+    ) -> Result<ResolvedCardEvent, DomainError> {
         let kind = opening.kind;
         let rule_monitor = rule_monitor(monitor);
         let severity_id = opening.severity.to_string();
@@ -355,14 +396,11 @@ impl Resolve<'_> {
             RecordKind::Alert => &self.alert_rules,
         };
         // 1. Privacy rules, unless it is private already.
-        let matched_privacy = privacy_rules_that_apply(&rules.privacy, &record, opening.is_private);
-        let privacy_rules: Vec<Rule> = matched_privacy
-            .iter()
-            .map(|r| Rule {
-                id: r.id.clone(),
-                name: r.name.clone(),
-            })
-            .collect();
+        let privacy_rules: Vec<Rule> =
+            privacy_rules_that_apply(&rules.privacy, &record, opening.is_private)
+                .into_iter()
+                .map(Rule::from)
+                .collect();
         let is_private = opening.is_private || !privacy_rules.is_empty();
         // 2. Owner rules, and who it is owned by.
         let owner_matched = matching_rules(&rules.owners, &record);
@@ -373,10 +411,10 @@ impl Resolve<'_> {
             project,
             &owner_matched,
             monitor,
+            self.new_monitor_creator,
         )
         .await?;
         let additions = owner_rule_additions(&owner_matched, &inherited);
-        let owner_rules: Vec<Rule> = additions.rules.iter().map(|a| a.rule.clone()).collect();
         let device_id = device_id_for_monitor(monitor.monitor_steps.as_ref(), step_id);
         let device = if opening.with_device_owners {
             let device_owners = self
@@ -387,12 +425,6 @@ impl Resolve<'_> {
         } else {
             None
         };
-        let has_named_owners = !opening.named_owners.user_ids.is_empty()
-            || !opening.named_owners.team_ids.is_empty()
-            || device
-                .as_ref()
-                .is_some_and(|(_, d)| !d.user_ids.is_empty() || !d.team_ids.is_empty());
-        let has_rule_owners = !additions.user_ids.is_empty() || !additions.team_ids.is_empty();
         let owners = event_owners(
             self.pool,
             project,
@@ -402,16 +434,6 @@ impl Resolve<'_> {
             &additions,
         )
         .await?;
-        let owners_source =
-            if owners.owner_ids.user_ids.is_empty() && owners.owner_ids.team_ids.is_empty() {
-                "ProjectOwners"
-            } else if has_named_owners {
-                "Named"
-            } else if has_rule_owners {
-                "OwnerRules"
-            } else {
-                "ProjectOwners"
-            };
         // 3. Label rules: their labels are the record's when its on-call rules match.
         let label_matched = matching_rules(&rules.labels, &record);
         let planned = match inherited_labels(
@@ -449,21 +471,33 @@ impl Resolve<'_> {
             owner_ids: asked_owners,
             ..record
         };
-        let matched: Vec<PagingRule> = matching_on_call_rules(&rules.on_call, &labelled)
-            .into_iter()
-            .map(|rule| PagingRule {
-                id: rule.id.clone(),
-                name: rule.name.clone(),
-                policy_ids: rule.policy_ids.clone(),
-            })
-            .collect();
-        let on_call_rules: Vec<Rule> = matched
-            .iter()
-            .map(|r| Rule {
-                id: r.id.clone(),
-                name: r.name.clone(),
-            })
-            .collect();
+        let matched = matching_on_call_rules(&rules.on_call, &labelled);
+        let (mut label_rules, mut owner_matches) = (Vec::new(), Vec::new());
+        if self.is_card {
+            if labels.len() > had.len() {
+                let unlabelled = DraftRecord {
+                    label_ids: had,
+                    ..labelled
+                };
+                let before = matching_on_call_rules(&rules.on_call, &unlabelled);
+                if !are_same_rules(
+                    before.iter().map(|rule| &rule.id),
+                    matched.iter().map(|rule| &rule.id),
+                ) {
+                    label_rules = plan.rules_adding_to(had);
+                }
+            }
+            for rule in &matched {
+                let owner_ids = owners_making_rule_match(rule, asked_owners.unwrap_or_default());
+                if !owner_ids.is_empty() {
+                    owner_matches.push(OwnerMatch {
+                        rule_id: rule.id.clone(),
+                        owner_ids,
+                    });
+                }
+            }
+        }
+        let matched: Vec<PagingRule> = matched.into_iter().map(PagingRule::from).collect();
         let paging = self
             .paging
             .resolve_paging(
@@ -490,86 +524,90 @@ impl Resolve<'_> {
             severity_id: &severity_id,
         };
         let (grouping_rule, grouping_rule_meta) = self
-            .grouping_rule_full(&grouped, opened_by, opening.severity)
-            .await?;
-        let event = Event {
-            policies: paging.policies,
-            owners_not_reached: owners.not_reached,
-            is_private,
-            owner_ids: owners.owner_ids,
-            grouping_rule,
-            ..Event::new(kind)
-        };
+            .grouping_rule(&grouped, opened_by, opening.severity)
+            .await?
+            .unzip();
         let severity_name = match kind {
             RecordKind::Incident => &self.context.incident_severities,
             RecordKind::Alert => &self.context.alert_severities,
         }
         .iter()
-        .find(|s| s.id.eq_ignore_ascii_case(&severity_id))
-        .map(|s| s.name.clone())
+        .find(|severity| severity.id.eq_ignore_ascii_case(&severity_id))
+        .map(|severity| severity.name.clone())
         .unwrap_or_default();
-        Ok((
-            ResolvedCardEvent {
-                template_id: String::new(),
-                title: opening.title.to_string(),
-                severity_id,
-                severity_name,
-                shows_on_status_pages: kind == RecordKind::Incident,
-                label_ids: labels.clone(),
-                owners_source,
-                owner_rules,
-                on_call_rules,
-                privacy_rules,
-                grouping_rule_meta,
-                declares: None,
-                event,
+        Ok(ResolvedCardEvent {
+            template_id: opening.template_id.to_string(),
+            title: opening.title.to_string(),
+            severity_id,
+            severity_name,
+            shows_on_status_pages: opening.shows_on_status_pages,
+            label_ids: labels,
+            emailed: owners.emailed,
+            owner_rules: owners.owner_rules,
+            on_call_rules: paging.rules,
+            owner_matches,
+            privacy_rules,
+            label_rules,
+            grouping_rule_meta,
+            declares: None,
+            event: Event {
+                policies: paging.policies,
+                owners_not_reached: owners.not_reached,
+                is_private,
+                owner_ids: owners.owner_ids,
+                grouping_rule,
+                ..Event::new(kind)
             },
-            labels,
-        ))
+        })
     }
 
-    async fn grouping_rule_full(
+    /// The grouping rule that matches the record, and the episode it opens for it, as its create
+    /// opens it (`matchAlertGroupingRule`, `resolveEpisode`): labelled by its episode label rules,
+    /// it pages the rule's own policies and those of the episode on-call rules that match it.
+    async fn grouping_rule(
         &mut self,
         record: &DraftRecord<'_>,
         opened_by: OpenedBy<'_>,
         severity: Uuid,
-    ) -> Result<(Option<GroupingRule>, Option<ResolvedCardGroupingMeta>), DomainError> {
+    ) -> Result<Option<(GroupingRule, ResolvedCardGroupingMeta)>, DomainError> {
         let kind = record.kind;
         let rules = match kind {
             RecordKind::Incident => &self.incident_rules,
             RecordKind::Alert => &self.alert_rules,
         };
         let Some(rule) = first_matching_rule(&rules.grouping, record) else {
-            return Ok((None, None));
+            return Ok(None);
         };
-        let episode = plan_new_episode(rule, &opened_by);
-        let matched: Vec<PagingRule> =
-            match_episode(kind, episode, &rules.episode_labels, &rules.episode_on_call)
-                .into_iter()
-                .map(|rule| PagingRule {
-                    id: rule.id.clone(),
-                    name: rule.name.clone(),
-                    policy_ids: rule.policy_ids.clone(),
-                })
-                .collect();
-        let rule_id = rule.id.clone();
-        let rule_name = rule.name.clone();
+        let unlabelled = plan_new_episode(rule, &opened_by);
+        let mut episode = unlabelled.clone();
+        let adding = add_rule_labels(kind, &mut episode, &rules.episode_labels);
+        let matched = matching_episode_rules(kind, &episode, &rules.episode_on_call);
+        let label_rules = if self.is_card && !adding.is_empty() {
+            let before = matching_episode_rules(kind, &unlabelled, &rules.episode_on_call);
+            let changes_nothing = are_same_rules(
+                before.iter().map(|rule| &rule.id),
+                matched.iter().map(|rule| &rule.id),
+            );
+            if changes_nothing {
+                Vec::new()
+            } else {
+                adding
+            }
+        } else {
+            Vec::new()
+        };
+        let matched: Vec<PagingRule> = matched.into_iter().map(PagingRule::from).collect();
+        let grouping = Rule::from(rule);
         let named_policy_ids = rule.policy_ids.clone();
-        let episode_rules: Vec<Rule> = matched
+        let records_to_open = rule.records_to_open_episode;
+        let episode_policies: Vec<Rule> = named_policy_ids
             .iter()
-            .map(|r| Rule {
-                id: r.id.clone(),
-                name: r.name.clone(),
-            })
-            .collect();
-        let episode_named_policies: Vec<Rule> = named_policy_ids
-            .iter()
-            .map(|pid| Rule {
-                id: pid.clone(),
+            .map(|id| Rule {
+                id: id.clone(),
                 name: self
                     .context
                     .policy_names
-                    .get(pid)
+                    .get(id)
                     .cloned()
                     .unwrap_or_default(),
             })
@@ -578,19 +616,21 @@ impl Resolve<'_> {
             .paging
             .resolve_paging(kind, severity, &named_policy_ids, false, &matched, true)
             .await?;
-        Ok((
-            Some(GroupingRule {
-                id: rule_id,
+        Ok(Some((
+            GroupingRule {
+                id: grouping.id,
                 episode: Some(Episode {
                     policies: paging.policies,
                 }),
-            }),
-            Some(ResolvedCardGroupingMeta {
-                name: rule_name,
-                episode_policies: episode_named_policies,
-                episode_rules,
-            }),
-        ))
+            },
+            ResolvedCardGroupingMeta {
+                name: grouping.name,
+                episode_policies,
+                episode_rules: paging.rules,
+                label_rules,
+                records_to_open,
+            },
+        )))
     }
 
     /// The incident an alert incident rule declares from the alert (#7216), by the engine's
@@ -604,7 +644,7 @@ impl Resolve<'_> {
         monitor: &MonitorOfChain,
         step_id: &str,
         alert: DeclaredFrom<'_>,
-    ) -> Result<Option<Declaration>, DomainError> {
+    ) -> Result<Option<ResolvedCardDeclaration>, DomainError> {
         if self.alert_incident_rules.is_empty() {
             return Ok(None);
         }
@@ -631,41 +671,36 @@ impl Resolve<'_> {
         .and_then(|id| Uuid::parse_str(&id).ok()) else {
             return Ok(None);
         };
-        let declaring = Rule {
-            id: rule.id.clone(),
-            name: rule.name.clone(),
-        };
+        let declaring = Rule::from(rule);
+        let wait_in_minutes = rule.declare_after_in_minutes;
         let copied = if alert.is_private {
             alert.owner_ids.clone()
         } else {
             OwnerIds::default()
         };
         let title = declared_title(alert.title);
-        let (incident, _) = self
-            .told(
-                monitor,
-                step_id,
-                Opening {
-                    kind: RecordKind::Incident,
-                    title: &title,
-                    description: declared_description(alert.description),
-                    severity,
-                    label_ids: alert.label_ids,
-                    is_private: alert.is_private,
-                    named_owners: NamedOwners {
-                        user_ids: copied.user_ids,
-                        team_ids: copied.team_ids,
-                        added_by: None,
-                    },
-                    with_device_owners: false,
-                    named_policy_ids: &[],
-                    monitor_name: "",
-                },
-            )
-            .await?;
-        Ok(Some(Declaration {
+        let opening = Opening {
+            kind: RecordKind::Incident,
+            template_id: "",
+            shows_on_status_pages: true,
+            title: &title,
+            description: declared_description(alert.description),
+            severity,
+            label_ids: alert.label_ids,
+            is_private: alert.is_private,
+            named_owners: NamedOwners {
+                user_ids: copied.user_ids,
+                team_ids: copied.team_ids,
+                added_by: None,
+            },
+            with_device_owners: false,
+            named_policy_ids: &[],
+            monitor_name: "",
+        };
+        Ok(Some(ResolvedCardDeclaration {
             rule: declaring,
-            incident: Box::new(incident),
+            wait_in_minutes,
+            incident: self.told(monitor, step_id, opening).await?,
         }))
     }
 
@@ -678,7 +713,7 @@ impl Resolve<'_> {
         monitor: &MonitorOfChain,
         step_id: &str,
         template: &Template,
-    ) -> Result<Option<Event>, DomainError> {
+    ) -> Result<Option<ResolvedCardEvent>, DomainError> {
         let severities = match kind {
             RecordKind::Incident => &self.context.incident_severities,
             RecordKind::Alert => &self.context.alert_severities,
@@ -691,6 +726,8 @@ impl Resolve<'_> {
         let (title, description) = render_text(monitor, template);
         let opening = Opening {
             kind,
+            template_id: &template.id,
+            shows_on_status_pages: kind == RecordKind::Incident && template.shows_on_status_pages,
             title: &title,
             description: &description,
             severity,
@@ -705,20 +742,25 @@ impl Resolve<'_> {
             named_policy_ids: &template.on_call_policy_ids,
             monitor_name: &monitor.name,
         };
-        let (mut event, labels) = self.told(monitor, step_id, opening).await?;
+        let mut opened = self.told(monitor, step_id, opening).await?;
         if kind == RecordKind::Alert {
             let alert = DeclaredFrom {
                 title: &title,
                 description: &description,
                 severity,
-                label_ids: &labels,
-                is_private: event.is_private,
-                owner_ids: &event.owner_ids,
+                label_ids: &opened.label_ids,
+                is_private: opened.event.is_private,
+                owner_ids: &opened.event.owner_ids,
             };
-            let declares = self.declaration(monitor, step_id, alert).await?;
-            event.declares = declares;
+            if let Some(declared) = self.declaration(monitor, step_id, alert).await? {
+                opened.event.declares = Some(Declaration {
+                    rule: declared.rule.clone(),
+                    incident: Box::new(declared.incident.event.clone()),
+                });
+                opened.declares = Some(Box::new(declared));
+            }
         }
-        Ok(Some(event))
+        Ok(Some(opened))
     }
 
     /// One criteria (`resolveCriteria`): the status it sets and what it opens; none when it is
@@ -726,8 +768,8 @@ impl Resolve<'_> {
     async fn criteria(
         &mut self,
         monitor: &MonitorOfChain,
-        criteria: &MonitorCriteria,
-    ) -> Result<Option<Criteria>, DomainError> {
+        criteria: MonitorCriteria,
+    ) -> Result<Option<ResolvedCardCriteria>, DomainError> {
         if criteria.is_disabled {
             return Ok(None);
         }
@@ -736,263 +778,101 @@ impl Resolve<'_> {
             .as_ref()
             .and_then(|id| self.context.status_names.get(id))
             .cloned();
+        let step_id = &criteria.monitor_step_id;
         let mut events = Vec::new();
-        for template in &criteria.incidents {
-            events.extend(
-                self.open(
-                    RecordKind::Incident,
-                    monitor,
-                    &criteria.monitor_step_id,
-                    template,
-                )
-                .await?,
-            );
-        }
-        for template in &criteria.alerts {
-            events.extend(
-                self.open(
-                    RecordKind::Alert,
-                    monitor,
-                    &criteria.monitor_step_id,
-                    template,
-                )
-                .await?,
-            );
+        for (kind, templates) in [
+            (RecordKind::Incident, &criteria.incidents),
+            (RecordKind::Alert, &criteria.alerts),
+        ] {
+            for template in templates {
+                events.extend(self.open(kind, monitor, step_id, template).await?);
+            }
         }
         if status_name.is_none() && events.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Criteria {
+        Ok(Some(ResolvedCardCriteria {
+            id: criteria.id,
+            name: criteria.name,
+            status_id: criteria.monitor_status_id,
             status_name,
             events,
         }))
     }
 
-    /// One monitor's chain (`resolveMonitor`).
-    async fn monitor(&mut self, monitor: &MonitorOfChain) -> Result<WhoIsToldResult, DomainError> {
-        let mut criteria = Vec::new();
-        for item in monitor_criteria(monitor.monitor_steps.as_ref()) {
-            criteria.extend(self.criteria(monitor, &item).await?);
-        }
-        let facts = ProjectFacts {
-            project_has_incident_on_call_rules: self.context.project_has_incident_on_call_rules,
-            project_has_alert_on_call_rules: self.context.project_has_alert_on_call_rules,
-            project_has_on_call_policies: self.context.project_has_on_call_policies,
-        };
-        let breaks = get_breaks(&criteria, &self.context.channels, &facts, &|_| false);
-        Ok(WhoIsToldResult {
-            monitor_id: monitor.id.clone(),
-            monitor_name: monitor.name.clone(),
-            criteria,
-            channels: self.context.channels.clone(),
-            breaks,
-            facts,
-        })
-    }
-    async fn monitor_card(
+    /// One monitor's chain, with what its card says of it (`resolveMonitor`).
+    async fn monitor(
         &mut self,
         monitor: &MonitorOfChain,
     ) -> Result<ResolvedMonitorCard, DomainError> {
-        let mut criteria_cards = Vec::new();
-        let mut plain_criteria = Vec::new();
+        let mut criteria = Vec::new();
         for item in monitor_criteria(monitor.monitor_steps.as_ref()) {
-            if item.is_disabled {
-                continue;
-            }
-            let status_id = item.monitor_status_id.clone();
-            let status_name = status_id
-                .as_ref()
-                .and_then(|id| self.context.status_names.get(id))
-                .cloned();
-            let mut card_events = Vec::new();
-            let mut plain_events = Vec::new();
-            for (kind, templates) in [
-                (RecordKind::Incident, &item.incidents),
-                (RecordKind::Alert, &item.alerts),
-            ] {
-                for template in templates {
-                    let severities = match kind {
-                        RecordKind::Incident => &self.context.incident_severities,
-                        RecordKind::Alert => &self.context.alert_severities,
-                    };
-                    let Some(severity) = pick_severity(severities, &template.severity_id)
-                        .and_then(|s| Uuid::parse_str(&s.id).ok())
-                    else {
-                        continue;
-                    };
-                    let (title, description) = render_text(monitor, template);
-                    let opening = Opening {
-                        kind,
-                        title: &title,
-                        description: &description,
-                        severity,
-                        label_ids: &template.label_ids,
-                        is_private: template.is_private,
-                        named_owners: NamedOwners {
-                            user_ids: template.owner_user_ids.clone(),
-                            team_ids: template.owner_team_ids.clone(),
-                            added_by: Some(OwnerAddedBy::Criteria),
-                        },
-                        with_device_owners: true,
-                        named_policy_ids: &template.on_call_policy_ids,
-                        monitor_name: &monitor.name,
-                    };
-                    let (mut card_ev, labels) = self
-                        .told_full(monitor, &item.monitor_step_id, opening)
-                        .await?;
-                    card_ev.template_id = template.id.clone();
-                    card_ev.shows_on_status_pages =
-                        kind == RecordKind::Incident && template.shows_on_status_pages;
-                    if kind == RecordKind::Alert {
-                        let alert = DeclaredFrom {
-                            title: &title,
-                            description: &description,
-                            severity,
-                            label_ids: &labels,
-                            is_private: card_ev.event.is_private,
-                            owner_ids: &card_ev.event.owner_ids,
-                        };
-                        if let Some((decl, decl_card)) = self
-                            .declaration_full(monitor, &item.monitor_step_id, alert)
-                            .await?
-                        {
-                            card_ev.event.declares = Some(decl);
-                            card_ev.declares = Some(Box::new(decl_card));
-                        }
-                    }
-                    plain_events.push(card_ev.event.clone());
-                    card_events.push(card_ev);
-                }
-            }
-            if status_name.is_none() && card_events.is_empty() {
-                continue;
-            }
-            plain_criteria.push(Criteria {
-                status_name: status_name.clone(),
-                events: plain_events,
-            });
-            criteria_cards.push(ResolvedCardCriteria {
-                id: item.id,
-                name: item.name,
-                status_id,
-                status_name,
-                events: card_events,
-            });
+            criteria.extend(self.criteria(monitor, item).await?);
         }
+        let chain_criteria: Vec<Criteria> = criteria
+            .iter()
+            .map(|item| Criteria {
+                status_name: item.status_name.clone(),
+                events: item
+                    .events
+                    .iter()
+                    .map(|event| event.event.clone())
+                    .collect(),
+            })
+            .collect();
         let facts = ProjectFacts {
             project_has_incident_on_call_rules: self.context.project_has_incident_on_call_rules,
             project_has_alert_on_call_rules: self.context.project_has_alert_on_call_rules,
             project_has_on_call_policies: self.context.project_has_on_call_policies,
         };
-        let breaks = get_breaks(&plain_criteria, &self.context.channels, &facts, &|_| false);
-        let chain = WhoIsToldResult {
-            monitor_id: monitor.id.clone(),
-            monitor_name: monitor.name.clone(),
-            criteria: plain_criteria,
-            channels: self.context.channels.clone(),
-            breaks,
-            facts,
-        };
+        let breaks = get_breaks(&chain_criteria, &self.context.channels, &facts, &|_| false);
         Ok(ResolvedMonitorCard {
-            criteria: criteria_cards,
-            chain,
+            criteria,
+            chain: WhoIsToldResult {
+                monitor_id: monitor.id.clone(),
+                monitor_name: monitor.name.clone(),
+                criteria: chain_criteria,
+                channels: self.context.channels.clone(),
+                breaks,
+                facts,
+            },
         })
-    }
-
-    async fn declaration_full(
-        &mut self,
-        monitor: &MonitorOfChain,
-        step_id: &str,
-        alert: DeclaredFrom<'_>,
-    ) -> Result<Option<(Declaration, ResolvedCardDeclaration)>, DomainError> {
-        if self.alert_incident_rules.is_empty() {
-            return Ok(None);
-        }
-        let rule_monitor = rule_monitor(monitor);
-        let alert_severity_id = alert.severity.to_string();
-        let record = DraftRecord {
-            kind: RecordKind::Alert,
-            title: alert.title,
-            description: alert.description,
-            severity_id: &alert_severity_id,
-            label_ids: alert.label_ids,
-            monitor: &rule_monitor,
-            owner_ids: None,
-        };
-        let Some(rule) = first_matching_rule(&self.alert_incident_rules, &record) else {
-            return Ok(None);
-        };
-        let Some(severity) = declared_incident_severity(
-            rule.incident_severity_id.as_deref(),
-            &alert_severity_id,
-            &self.context.incident_severities,
-            &self.context.alert_severities,
-        )
-        .and_then(|id| Uuid::parse_str(&id).ok()) else {
-            return Ok(None);
-        };
-        let declaring = Rule {
-            id: rule.id.clone(),
-            name: rule.name.clone(),
-        };
-        let copied = if alert.is_private {
-            alert.owner_ids.clone()
-        } else {
-            OwnerIds::default()
-        };
-        let title = declared_title(alert.title);
-        let (incident_card, _) = self
-            .told_full(
-                monitor,
-                step_id,
-                Opening {
-                    kind: RecordKind::Incident,
-                    title: &title,
-                    description: declared_description(alert.description),
-                    severity,
-                    label_ids: alert.label_ids,
-                    is_private: alert.is_private,
-                    named_owners: NamedOwners {
-                        user_ids: copied.user_ids,
-                        team_ids: copied.team_ids,
-                        added_by: None,
-                    },
-                    with_device_owners: false,
-                    named_policy_ids: &[],
-                    monitor_name: "",
-                },
-            )
-            .await?;
-        let decl = Declaration {
-            rule: declaring.clone(),
-            incident: Box::new(incident_card.event.clone()),
-        };
-        let decl_card = ResolvedCardDeclaration {
-            rule: declaring,
-            wait_in_minutes: 0,
-            incident: incident_card,
-        };
-        Ok(Some((decl, decl_card)))
     }
 }
 
-/// Extra grouping-rule card metadata kept alongside [`GroupingRule`].
+/// What a card says of a grouping rule and the episode it opens, besides the policies the episode
+/// pages ([`GroupingRule`]).
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCardGroupingMeta {
     pub(crate) name: String,
+    /// The policies the rule names for its episodes.
     pub(crate) episode_policies: Vec<Rule>,
+    /// The episode on-call rules that match the episode.
     pub(crate) episode_rules: Vec<Rule>,
+    /// The episode label rules whose labels change which of those match.
+    pub(crate) label_rules: Vec<Rule>,
+    /// How many ongoing records the rule waits for; one or less is no wait.
+    pub(crate) records_to_open: i64,
 }
 
-/// Full alert-incident declaration card metadata.
+/// The incident an alert incident rule declares from an alert.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCardDeclaration {
     pub(crate) rule: Rule,
+    /// How many minutes the rule waits for the alert to be resolved.
     pub(crate) wait_in_minutes: i64,
     pub(crate) incident: ResolvedCardEvent,
 }
 
-/// Full card metadata for one resolved incident or alert event.
+/// The owners of an alert that make an on-call rule match (`WhoIsToldOwnerMatch`), by id: people
+/// and teams alike.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnerMatch {
+    pub(crate) rule_id: String,
+    pub(crate) owner_ids: Vec<String>,
+}
+
+/// An incident or alert a criteria would open, and whom it tells (`WhoIsToldEvent`).
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCardEvent {
     pub(crate) template_id: String,
@@ -1001,16 +881,23 @@ pub(crate) struct ResolvedCardEvent {
     pub(crate) severity_name: String,
     pub(crate) shows_on_status_pages: bool,
     pub(crate) label_ids: Vec<String>,
-    pub(crate) owners_source: &'static str,
+    /// Whom its Created email goes to.
+    pub(crate) emailed: EmailedOwners,
+    /// The owner rules that add somebody the email reaches.
     pub(crate) owner_rules: Vec<Rule>,
+    /// The on-call rules that match it.
     pub(crate) on_call_rules: Vec<Rule>,
+    /// The owners that make one of those match.
+    pub(crate) owner_matches: Vec<OwnerMatch>,
     pub(crate) privacy_rules: Vec<Rule>,
+    /// The label rules whose labels change which on-call rules match it.
+    pub(crate) label_rules: Vec<Rule>,
     pub(crate) grouping_rule_meta: Option<ResolvedCardGroupingMeta>,
     pub(crate) declares: Option<Box<ResolvedCardDeclaration>>,
     pub(crate) event: Event,
 }
 
-/// Full card metadata for one resolved monitor criteria.
+/// A criteria of a monitor, and what it does (`WhoIsToldCriteria`).
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCardCriteria {
     pub(crate) id: String,
@@ -1020,39 +907,30 @@ pub(crate) struct ResolvedCardCriteria {
     pub(crate) events: Vec<ResolvedCardEvent>,
 }
 
-/// Full resolved monitor card (`WhoIsToldAPI` & OneUptime AI `who_is_told`, `#16606`).
+/// A monitor's card (`WhoIsToldResult`): what each of its criteria does, and the chain its breaks
+/// are worked out of.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedMonitorCard {
     pub(crate) criteria: Vec<ResolvedCardCriteria>,
     pub(crate) chain: WhoIsToldResult,
 }
 
-/// Resolves one monitor's full Who-Is-Told card through the shared [`Resolve`] engine
-/// (`WhoIsToldService.getForMonitor` / `getDraftMonitor`, `#16606`).
+/// Resolves one monitor's card (`WhoIsToldService.getForMonitor`, `getForDraft`): a saved monitor,
+/// or one that `new_monitor_creator` is about to create.
 pub(crate) async fn resolve_monitor_card(
     pool: &PgPool,
     state: &IncidentsDomainState,
     server: &ServerSettings,
     project: Uuid,
     monitor: &MonitorOfChain,
+    new_monitor_creator: Option<&str>,
 ) -> Result<ResolvedMonitorCard, DomainError> {
-    let incident_rules = RulesOfKind::read(pool, project, RecordKind::Incident).await?;
-    let alert_rules = RulesOfKind::read(pool, project, RecordKind::Alert).await?;
-    let alert_incident_rules =
-        read_enabled_rules(pool, project, RecordKind::Alert, RuleEngine::AlertIncident).await?;
     let context = read_project_context(pool, state, server, project).await?;
-    let now = state.clock.now();
-    let mut resolve = Resolve {
-        pool,
-        context: &context,
-        paging: Paging::new(pool, state, server, &context, now),
-        incident_rules,
-        alert_rules,
-        alert_incident_rules,
-        owners: OwnersReached::default(),
-        resources: ResourcesRead::default(),
-    };
-    resolve.monitor_card(monitor).await
+    let mut resolve = Resolve::read(pool, state, server, &context).await?;
+    resolve.paging = resolve.paging.telling_when();
+    resolve.is_card = true;
+    resolve.new_monitor_creator = new_monitor_creator;
+    resolve.monitor(monitor).await
 }
 
 /// Every monitor's chain at once (`ProjectChains`).
@@ -1077,28 +955,14 @@ pub async fn resolve_project(
     if monitors.is_empty() {
         return Ok(ProjectChains::default());
     }
-    let incident_rules = RulesOfKind::read(pool, project, RecordKind::Incident).await?;
-    let alert_rules = RulesOfKind::read(pool, project, RecordKind::Alert).await?;
-    let alert_incident_rules =
-        read_enabled_rules(pool, project, RecordKind::Alert, RuleEngine::AlertIncident).await?;
     let context = read_project_context(pool, state, server, project).await?;
-    let now = state.clock.now();
-    let mut resolve = Resolve {
-        pool,
-        context: &context,
-        paging: Paging::new(pool, state, server, &context, now),
-        incident_rules,
-        alert_rules,
-        alert_incident_rules,
-        owners: OwnersReached::default(),
-        resources: ResourcesRead::default(),
-    };
+    let mut resolve = Resolve::read(pool, state, server, &context).await?;
     for person in readiness.unwrap_or_default() {
         resolve.paging.keep_readiness(person);
     }
     let mut chains = Vec::with_capacity(monitors.len());
     for monitor in monitors {
-        chains.push(resolve.monitor(monitor).await?);
+        chains.push(resolve.monitor(monitor).await?.chain);
     }
     Ok(ProjectChains { chains })
 }
