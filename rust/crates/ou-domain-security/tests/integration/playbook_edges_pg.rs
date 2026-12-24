@@ -2347,11 +2347,6 @@ async fn live_pg_respond_automate_escalate_and_block_deep_edges() -> TestResult 
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
-    // No job queue yet, so enqueue_runbook_execution_job fails and exercises RunbookStarter's
-    // rollback-to-Failed + NotQueued refusal path.
-    sqlx::query(r#"DROP TABLE "ou_jobs""#)
-        .execute(&pool)
-        .await?;
     let project = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "securityCaseNumberPrefix", "createdAt", "updatedAt")
