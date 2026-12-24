@@ -3215,7 +3215,8 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         json!({ "agentId": runner_id, "agentKey": runner_key }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    // Whether a code repository works on the Runner cannot be read: it is not told that none does.
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     let (st, _) = send_json(
         &router,
         Method::POST,
