@@ -28,12 +28,15 @@ fn identity(fixture: &Value, run: &Value) -> MonitorIdentity {
     }
 }
 
+/// A text that names both bodies there are.
+const BODIES: &str = "{{responseBody}} {{requestBody}}";
+
 #[test]
 fn titles_read_the_check_as_node_reads_it() -> TestResult {
     let fixture: Value = serde_json::from_str(NODE_TEXT)?;
     let mut compared = 0;
     for run in fixture["runs"].as_array().ok_or("runs")? {
-        let map = storage_map(&identity(&fixture, run), &run["check"]);
+        let map = storage_map(&identity(&fixture, run), &run["check"], &[BODIES]);
         for case in run["titles"].as_array().ok_or("titles")? {
             let template = case["template"].as_str().ok_or("a template")?;
             let node = case["title"].as_str().ok_or("a title")?;
@@ -60,7 +63,7 @@ fn titles_read_the_check_as_node_reads_it() -> TestResult {
 fn descriptions_read_the_check_as_node_reads_them() -> TestResult {
     let fixture: Value = serde_json::from_str(NODE_TEXT)?;
     for run in fixture["runs"].as_array().ok_or("runs")? {
-        let map = storage_map(&identity(&fixture, run), &run["check"]);
+        let map = storage_map(&identity(&fixture, run), &run["check"], &[BODIES]);
         for case in run["descriptions"].as_array().ok_or("descriptions")? {
             let template = case["template"].as_str().ok_or("a template")?;
             let node = case["description"].as_str().ok_or("a description")?;
@@ -116,11 +119,12 @@ fn loops_in_loops_copy_no_values() -> TestResult {
     };
     let body = serde_json::json!({
         "rows": [{"name": "disk"}],
-        "log": "x".repeat(5 * 1024 * 1024),
+        "log": "x".repeat(4 * 1024 * 1024),
     });
     let map = storage_map(
         &monitor,
         &serde_json::json!({ "responseBody": body.to_string() }),
+        &[BODIES],
     );
     let template = format!(
         "{}{{{{name}}}}{}",
