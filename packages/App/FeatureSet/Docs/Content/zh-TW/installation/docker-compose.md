@@ -93,7 +93,7 @@ Docker 把 OneUptime 的資料庫放在它的資料根目錄 `/var/lib/docker` �
 | 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Where `probe-1` hands it synthetic checks, on `127.0.0.1` only. When another program holds the port, `npm start` says so: set this to a free one. |
 | 5140，UDP 和 TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | 來自你的網路設備的 Syslog。請參閱 [網路事件](/docs/monitor/network-events)。 |
 | 2055、4739 和 6343，UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`、`GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 來自你的網路設備的 NetFlow、IPFIX 和 sFlow。請參閱 [網路流量](/docs/monitor/network-traffic)。 |
-| 162，UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trap。探測器沒有使用 1024 以下連接埠的權限，因此在大多數伺服器上無法開啟這個連接埠：請設定一個高於 1024 的連接埠（例如 `1162`），並把你的設備的 trap 傳送到那裡。請參閱 [網路設備監控](/docs/monitor/network-device-monitor)。 |
+| 162，UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trap。如果伺服器上的其他程式佔用了這個連接埠，請設定一個高於 1024 的連接埠（例如 `1162`），並把你的設備的 trap 傳送到那裡。請參閱 [網路設備監控](/docs/monitor/network-device-monitor)。 |
 
 `probe-1` 使用主機的網路，因此它會在伺服器的每個位址上接聽 Syslog、流記錄和 SNMP trap。請透過防火牆只讓你的網路設備連到這些連接埠。若要關閉某個接收器，請在 `config.env` 中把它的設定設為 `false`，然後執行 `npm start`：`GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`、`GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`（全部三個流量連接埠）或 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`。設為 `0` 的流量連接埠只會關閉該連接埠。低記憶體覆寫設定 `docker-compose.low-ram.yml` 會讓 Syslog 接收器和流量收集器保持關閉。
 
