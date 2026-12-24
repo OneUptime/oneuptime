@@ -155,12 +155,15 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         lease: Duration,
     ) -> Result<bool, WorkerError>;
 
+    /// The time by the queue's own clock, the one its jobs fall due by.
+    async fn now(&self) -> Result<DateTime<Utc>, WorkerError>;
+
     /// When the next job queued on `queue` falls due, if one is queued.
     async fn next_due_at(&self, queue: QueueName) -> Result<Option<DateTime<Utc>>, WorkerError>;
 
     /// Queues the run of scheduled job `job_name` due at `due_at` on `queue`
     /// once, however many replicas ask: `false` when a run of it due then
-    /// is, or was, queued.
+    /// is, or was, queued. A run whose time has passed is due at once.
     async fn enqueue_due_run(
         &self,
         queue: QueueName,
@@ -530,6 +533,10 @@ impl WorkerQueueBackend for PgQueueBackend {
         lease: Duration,
     ) -> Result<bool, WorkerError> {
         pg_queue::renew_lease(&self.pool, job_id, worker_id, lease).await
+    }
+
+    async fn now(&self) -> Result<DateTime<Utc>, WorkerError> {
+        pg_queue::now(&self.pool).await
     }
 
     async fn next_due_at(&self, queue: QueueName) -> Result<Option<DateTime<Utc>>, WorkerError> {
@@ -1076,6 +1083,10 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
             .is_some())
     }
 
+    async fn now(&self) -> Result<DateTime<Utc>, WorkerError> {
+        Ok(Utc::now())
+    }
+
     async fn next_due_at(&self, queue: QueueName) -> Result<Option<DateTime<Utc>>, WorkerError> {
         Ok(self
             .jobs
@@ -1093,16 +1104,18 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         due_at: DateTime<Utc>,
     ) -> Result<bool, WorkerError> {
         let key = due_run_key(job_name, due_at);
+        let has_passed = due_at <= Utc::now();
         let mut guard = self.jobs.lock();
-        let active = |j: &InMemoryJobRow| {
+        let is_known = |j: &InMemoryJobRow| {
+            let is_active = matches!(
+                j.status,
+                InMemoryJobStatus::Queued | InMemoryJobStatus::Running
+            );
             j.queue == queue.as_str()
                 && j.idempotency_key.as_deref() == Some(&key)
-                && matches!(
-                    j.status,
-                    InMemoryJobStatus::Queued | InMemoryJobStatus::Running
-                )
+                && (is_active || has_passed)
         };
-        if due_at <= Utc::now() || guard.values().any(active) {
+        if guard.values().any(is_known) {
             return Ok(false);
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);

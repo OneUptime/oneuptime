@@ -11,10 +11,11 @@
 //! - **Scheduled runs.** Each schedule this process runs has its next run
 //!   queued ahead of time, delayed until it falls due, as BullMQ keeps a
 //!   repeatable job's next run waiting; when it falls due the one after is
-//!   queued. A run is keyed by its job and due time, so however many
-//!   replicas queue it there is one; one whose time has passed by the
-//!   database's clock is not queued again. A run that falls due while no
-//!   worker runs is run once, late, as BullMQ runs it.
+//!   queued. All of that is by the database's clock, whatever this server's
+//!   says ([`crate::queue_clock`]). A run is keyed by its job and due time, so
+//!   however many replicas queue it there is one; one whose time passed as it
+//!   was being queued is queued for at once, unless there was one. A run that
+//!   falls due while no worker runs is run once, late, as BullMQ runs it.
 //! - **Queues.** Each queue is worked with its concurrency, and each job it
 //!   runs holds a lease as long as the queue's lock (BullMQ's
 //!   `lockDuration`), renewed every half of it. The queue's worker waits for
@@ -69,6 +70,9 @@ const SHORTEST_LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// How long the scheduler waits before trying again a run it could not queue.
 const QUEUE_RUN_AGAIN_AFTER: Duration = Duration::from_secs(5);
+
+/// The longest the scheduler goes without a look at the queue's clock, which may be set back.
+const LOOK_AT_CLOCK_WITHIN: Duration = Duration::from_secs(60);
 
 /// What Node's shutdown keeps for the tiers after its Workers tier and for
 /// its last line (`SHUTDOWN_TIER_RESERVE_MS` and `SHUTDOWN_FINAL_MARGIN_MS`).
@@ -826,13 +830,16 @@ impl WorkerRuntime {
     /// How long a queue's worker that found no job waits before looking
     /// again: its `drainDelay`, or less when a queued job falls due sooner.
     async fn time_to_look_again(&self, queue: QueueName, look_again: Duration) -> Duration {
-        let next = self.queue_backend.next_due_at(queue).await.ok().flatten();
-        next.map_or(look_again, |due| {
-            (due - Utc::now())
-                .to_std()
-                .unwrap_or(Duration::ZERO)
-                .clamp(SHORTEST_LOOK_AGAIN, look_again.max(SHORTEST_LOOK_AGAIN))
-        })
+        let Ok(Some(due)) = self.queue_backend.next_due_at(queue).await else {
+            return look_again;
+        };
+        let Some(now) = self.queue_clock.ask(self.queue_backend.as_ref()).await else {
+            return look_again;
+        };
+        (due - now)
+            .to_std()
+            .unwrap_or(Duration::ZERO)
+            .clamp(SHORTEST_LOOK_AGAIN, look_again.max(SHORTEST_LOOK_AGAIN))
     }
 
     /// Runs a claimed job in its `place`, renewing its lease every half of it until it ends;
@@ -1024,22 +1031,28 @@ impl WorkerRuntime {
                 })
             })
             .collect();
+        let mut times_set_back = self.queue_clock.times_set_back();
         loop {
             if stop.borrow().is_some() {
                 return Vec::new();
             }
-            // Drain any pending scheduled-run claim notifications first.
-            while let Ok((claimed_job, claimed_due)) = claimed_rx.try_recv() {
-                let now = Utc::now();
-                for schedule in schedules.iter_mut().filter(|s| s.job_name == claimed_job) {
-                    let matched_due = claimed_due.is_some() && schedule.due == claimed_due;
-                    schedule.awaiting_claim = false;
-                    if matched_due || schedule.due.is_none_or(|due| due <= now) {
-                        self.queue_next_run(schedule, now, &counts).await;
-                    }
+            let Some(now) = self.queue_clock.ask(self.queue_backend.as_ref()).await else {
+                tokio::select! {
+                    () = tokio::time::sleep(QUEUE_RUN_AGAIN_AFTER) => continue,
+                    _ = stop.changed() => return Vec::new(),
+                }
+            };
+            if times_set_back != self.queue_clock.times_set_back() {
+                times_set_back = self.queue_clock.times_set_back();
+                tracing::warn!("PostgreSQL's clock was set back, so the next run of each scheduled job is queued again, by the time it says now.");
+                for schedule in &mut schedules {
+                    schedule.due = None;
                 }
             }
-            let now = Utc::now();
+            // Drain any pending scheduled-run claim notifications first.
+            while let Ok(claimed) = claimed_rx.try_recv() {
+                self.queue_run_after(&mut schedules, claimed, &counts).await;
+            }
             // Batch-check only the specific awaiting due-run keys per queue (at most
             // one query per queue instead of per-schedule global backlog_size counts,
             // preventing HA cron starvation when unrelated jobs occupy the queue, #16585).
@@ -1080,8 +1093,7 @@ impl WorkerRuntime {
                     return Vec::new();
                 }
                 let Some(due) = schedule.due else {
-                    schedule.awaiting_claim = false;
-                    self.queue_next_run(schedule, now, &counts).await;
+                    self.queue_next_run(schedule, &counts).await;
                     continue;
                 };
                 if !schedule.awaiting_claim {
@@ -1099,8 +1111,7 @@ impl WorkerRuntime {
                         // This schedule's due run is no longer queued (e.g. another
                         // replica claimed it), so advance even if unrelated jobs remain
                         // on the queue.
-                        schedule.awaiting_claim = false;
-                        self.queue_next_run(schedule, now, &counts).await;
+                        self.queue_next_run(schedule, &counts).await;
                     } else {
                         // This schedule's own due run is still queued (or DB check failed):
                         // wake the worker without piling up another copy (`#14409`).
@@ -1108,30 +1119,47 @@ impl WorkerRuntime {
                     }
                 }
             }
-            let wait = next_wait(&schedules);
+            let wait = next_wait(&schedules, self.queue_clock.now());
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
-                Some((claimed_job, claimed_due)) = claimed_rx.recv() => {
+                Some(claimed) = claimed_rx.recv() => {
                     if stop.borrow().is_some() {
                         return Vec::new();
                     }
-                    let now = Utc::now();
-                    for schedule in schedules.iter_mut().filter(|s| s.job_name == claimed_job) {
-                        let matched_due = claimed_due.is_some() && schedule.due == claimed_due;
-                        schedule.awaiting_claim = false;
-                        if matched_due || schedule.due.is_none_or(|due| due <= now) {
-                            self.queue_next_run(schedule, now, &counts).await;
-                        }
-                    }
+                    self.queue_run_after(&mut schedules, claimed, &counts).await;
                 }
                 _ = stop.changed() => return Vec::new(),
             }
         }
     }
 
-    /// Queues the run of `schedule` due next after `now` (or after the run it
-    /// queued last, if that is later), unless one is queued for that time.
-    async fn queue_next_run(&self, schedule: &mut Schedule, now: DateTime<Utc>, counts: &Counts) {
+    /// Queues the run after the one a worker here took: of the job `claimed_job`, due at
+    /// `claimed_due`.
+    async fn queue_run_after(
+        &self,
+        schedules: &mut [Schedule],
+        (claimed_job, claimed_due): (String, Option<DateTime<Utc>>),
+        counts: &Counts,
+    ) {
+        let Some(now) = self.queue_clock.now() else {
+            return;
+        };
+        for schedule in schedules.iter_mut().filter(|s| s.job_name == claimed_job) {
+            let matched_due = claimed_due.is_some() && schedule.due == claimed_due;
+            schedule.awaiting_claim = false;
+            if matched_due || schedule.due.is_none_or(|due| due <= now) {
+                self.queue_next_run(schedule, counts).await;
+            }
+        }
+    }
+
+    /// Queues the run of `schedule` due next by the queue's clock (or after the
+    /// run it queued last, if that is later), unless one of that time is, or
+    /// was, queued.
+    async fn queue_next_run(&self, schedule: &mut Schedule, counts: &Counts) {
+        let Some(now) = self.queue_clock.now() else {
+            return;
+        };
         let after = schedule.due.map_or(now, |due| due.max(now));
         schedule.due = None;
         schedule.awaiting_claim = false;
@@ -1182,24 +1210,21 @@ async fn in_place<F: Future>(place: Option<JobPlace>, job: F) -> F::Output {
     }
 }
 
-/// How long the scheduler sleeps: until the next run it queued falls due, or
-/// a while where a schedule has none queued or is awaiting claim under load.
-fn next_wait(schedules: &[Schedule]) -> Duration {
-    let now = Utc::now();
+/// How long the scheduler sleeps at the queue's time `now`: until the next run
+/// it queued falls due, or a while where a schedule has none queued or is
+/// awaiting claim under load.
+fn next_wait(schedules: &[Schedule], now: Option<DateTime<Utc>>) -> Duration {
     schedules
         .iter()
-        .map(|schedule| {
-            if schedule.awaiting_claim {
-                QUEUE_RUN_AGAIN_AFTER
-            } else {
-                match schedule.due {
-                    Some(due) => (due - now).to_std().unwrap_or(Duration::ZERO),
-                    None => QUEUE_RUN_AGAIN_AFTER,
-                }
+        .map(|schedule| match (schedule.due, now) {
+            (Some(due), Some(now)) if !schedule.awaiting_claim => {
+                (due - now).to_std().unwrap_or(Duration::ZERO)
             }
+            _ => QUEUE_RUN_AGAIN_AFTER,
         })
         .min()
         .unwrap_or(QUEUE_RUN_AGAIN_AFTER)
+        .min(LOOK_AT_CLOCK_WITHIN)
 }
 
 /// BullMQ's `stalledInterval`, as Node's queue worker sets it.
