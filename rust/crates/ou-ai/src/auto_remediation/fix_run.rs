@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::agentic::{
     ActionGate, ActionVerdict, AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner,
-    ExternalMcpToolExecutor, ObservabilityToolExecutor,
+    ExternalMcpToolExecutor, ObservabilityToolExecutor, RunEnd,
 };
 use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
@@ -245,6 +245,7 @@ async fn prepare_fix_step_request(
     step.redact_tool_outputs = true;
     step.redact_output_secrets = true;
     step.protect_request_parameters = true;
+    step.run_end = RunEnd::WithAnswer;
     step.is_cancelled = Some(Arc::new(RunTaken {
         pool: pool.clone(),
         attempt,
@@ -326,7 +327,7 @@ where
         .collect();
     let (answer, _) = take_impact_numbers(result.content.trim());
     let answer = strip_fabricated_citation_markers(answer.trim(), &minted);
-    let analysis = (!answer.trim().is_empty()).then(|| {
+    let analysis = (!answer.trim().is_empty() || result.stop_note.is_some()).then(|| {
         build_branded_report(
             answer.trim(),
             result.stop_note.as_deref(),
@@ -375,7 +376,8 @@ where
 }
 
 /// Runs `run`, claimed as `attempt`, and hands what it answered to `settle` once this attempt
-/// completed it (`postAnalysis`). A run that answered nothing settles nothing: the sweep over
+/// completed it (`postAnalysis`). One a limit stopped before it could write anything answers
+/// with the note of its limit; any other that answered nothing settles nothing: the sweep over
 /// stranded fixes does, a few minutes later. A settle that fails leaves the run completed, and
 /// its activity says the run failed.
 pub(crate) async fn run_fix<F, Fut>(
@@ -422,7 +424,7 @@ where
 
     let result = match answered {
         Ok(result) if result.cancelled => return FixRunEnd::Ended(ATTEMPT_SUPERSEDED.to_string()),
-        Ok(result) if result.success => result,
+        Ok(result) if result.has_ended() => result,
         Ok(result) => {
             let error = result
                 .error_message

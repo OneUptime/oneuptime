@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor,
-    ToolExecutionOutcome,
+    RunEnd, ToolExecutionOutcome,
 };
 use crate::ai_context::AiContextActivity;
 use crate::ask_ai::actions::PermissionMode;
@@ -520,6 +520,7 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
         step.allowed_toolbox_tool_names = Some(offered_tools);
         step.inject_observability_instructions = false;
         step.run_limits = Some(limits);
+        step.run_end = RunEnd::WithAnswer;
         // `ChatOpsTools` already redacts and frames every tool output with `[C#]` citations.
         step.redact_tool_outputs = false;
         step.redact_output_secrets = true;
@@ -551,7 +552,7 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
             return ChatAiOutcome::Refused(refusal);
         }
 
-        if !result.success && result.stop_reason.is_none() {
+        if !result.has_ended() {
             if let Some(refusal) = result
                 .error_message
                 .as_deref()

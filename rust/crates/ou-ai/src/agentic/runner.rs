@@ -1,5 +1,7 @@
 //! Agentic step runner, tool execution traits, and pause/resume loop.
 
+use super::context_size::{cut_to_size, loop_call, ContextSize};
+use super::run_end::{NextCall, RunBounds, RunEnd};
 use super::schema::*;
 use super::*;
 use crate::governance::{
@@ -412,6 +414,8 @@ pub struct AgenticStepRunRequest {
     pub run_limits: Option<AIAgentRunLimits>,
     /// The investigation lane whose time limit comes first when the limits are read.
     pub run_lane: Option<AIRunLane>,
+    /// What the run does when its time is up (default: it is over).
+    pub run_end: RunEnd,
     /// The Dashboard page of the project's limits per run, linked from a note that a project
     /// limit stopped the run (`AIRunLimitsReader.getSettingsUrl`); asked of the runner's
     /// [`AiRunLimitsSource`] when left out.
@@ -471,6 +475,7 @@ impl AgenticStepRunRequest {
             deadline_at_ms: None,
             run_limits: None,
             run_lane: None,
+            run_end: RunEnd::default(),
             limits_settings_url: None,
             is_cancelled: None,
             cancelled_message: None,
@@ -528,6 +533,14 @@ pub struct AgenticStepRunResult {
     /// of answering (`action_gate`): where it stands, to resume it from.
     #[serde(skip)]
     pub paused: Option<PausedStep>,
+}
+
+impl AgenticStepRunResult {
+    /// Whether the run answered, or a limit stopped it, whose note then stands for what it could
+    /// not write: tried again, it would stop at the same limit. Any other run failed.
+    pub fn has_ended(&self) -> bool {
+        self.success || self.stop_reason.is_some()
+    }
 }
 
 /// The tools a step offers: the toolbox's, then the external ones.
@@ -878,8 +891,8 @@ impl AgenticStepRunner {
     /// offered; otherwise a bounded loop of tool calls that is told to wrap up when a limit is
     /// near, continues an answer cut off at the output length limit, can be cancelled, and
     /// redacts what tools return and what the step answers. A model call that fails is the
-    /// error, as Node's throws. (Node also compacts a long conversation before each call
-    /// (`compactAgentContext`); that is not ported.)
+    /// error, as Node's throws. A conversation that has outgrown what a model takes in at once
+    /// leaves its oldest results out before each call.
     pub async fn run(
         &self,
         request: &AgenticStepRunRequest,
@@ -1078,47 +1091,8 @@ impl StepRun<'_> {
         tools: &ResolvedTools,
     ) -> Result<AgenticStepRunResult, LlmError> {
         let request = self.request;
-        let started = self.started_at_ms;
-        let project = request.run_limits.clone().unwrap_or_default();
-        let clamped_steps = request
-            .max_steps
-            .map(|steps| u64::from(steps.clamp(MIN_AGENTIC_MAX_STEPS, MAX_AGENTIC_MAX_STEPS)));
-        let least = |a: Option<u64>, b: Option<u64>| [a, b].into_iter().flatten().min();
-        let max_llm_calls = least(project.max_llm_calls, clamped_steps);
-        let max_tool_calls = least(project.max_tool_calls, request.max_tool_calls);
-        let max_tokens = least(project.max_tokens, request.max_total_tokens);
-        let project_deadline = project.deadline_at_ms(started);
-        let run_deadline = [
-            request
-                .max_wall_clock_ms
-                .map(|ms| started.saturating_add(signed_ms(ms))),
-            request.deadline_at_ms,
-        ]
-        .into_iter()
-        .flatten()
-        .fold(project_deadline, i64::min);
-        let limits = AIAgentRunLimits {
-            max_llm_calls,
-            max_tool_calls,
-            max_tokens,
-            max_wall_clock_ms: u64::try_from(run_deadline.saturating_sub(started))
-                .unwrap_or(0)
-                .max(1),
-            ..project.clone()
-        };
-        let from_project = |reason: AIRunStopReason| match reason {
-            AIRunStopReason::ModelCalls => {
-                project.max_llm_calls.is_some() && project.max_llm_calls == max_llm_calls
-            }
-            AIRunStopReason::ToolCalls => {
-                project.max_tool_calls.is_some() && project.max_tool_calls == max_tool_calls
-            }
-            AIRunStopReason::Tokens => {
-                project.max_tokens.is_some() && project.max_tokens == max_tokens
-            }
-            AIRunStopReason::TimeLimit => project_deadline <= run_deadline,
-            AIRunStopReason::Loop => true,
-        };
+        let bounds = RunBounds::of(request, self.started_at_ms);
+        let limits = &bounds.limits;
         let definitions = tools.definitions();
         let mut loop_detector = AgentLoopDetector::new();
         let mut answer_parts: Vec<AnswerPart> = Vec::new();
@@ -1130,50 +1104,34 @@ impl StepRun<'_> {
                 return Ok(self.cancelled());
             }
             let continuing = continuations > 0;
-            let mut single_step_allowance = false;
-            if stop_reason.is_none() && !continuing {
-                let now = now_ms();
-                if run_deadline.saturating_sub(now) < MIN_REMAINING_MS_FOR_LLM_CALL {
-                    stop_reason = Some(AIRunStopReason::TimeLimit);
+            let next = bounds.next_call(&self.tally.usage(), stop_reason, continuing, now_ms());
+            let must_answer = match next {
+                NextCall::WithTools => false,
+                NextCall::Answer(None) => true,
+                NextCall::Answer(Some(reason)) => {
+                    stop_reason = Some(reason);
+                    self.messages
+                        .push(LLMMessage::user(limits.wrap_up_instruction(reason)));
+                    true
+                }
+                NextCall::Over(reason) => {
+                    stop_reason = Some(reason);
                     break;
                 }
-                if max_llm_calls == Some(1) && self.tally.llm_call_count == 0 {
-                    // A step bounded to one call answers in it, told of no limit.
-                    single_step_allowance = true;
-                } else if let Some(decision) =
-                    limits.stop_decision(&self.tally.usage(), started, now)
-                {
-                    // (Node also stops here at the deadline; at least a second of the run is
-                    // left, which the decision's own time check has just read.)
-                    stop_reason = Some(decision.reason);
-                    if !decision.may_answer {
-                        break;
-                    }
-                    self.messages.push(LLMMessage::user(
-                        limits.wrap_up_instruction(decision.reason),
-                    ));
-                }
-            }
-            if continuing {
-                if let Some(cap) = limits.continuation_stop_reason(&self.tally.usage()) {
-                    stop_reason = Some(cap);
-                    break;
-                }
-                if request.request_timeout_in_ms.is_some()
-                    && run_deadline.saturating_sub(now_ms()) < MIN_REMAINING_MS_FOR_LLM_CALL
-                {
-                    stop_reason = Some(AIRunStopReason::TimeLimit);
-                    break;
-                }
-            }
+            };
 
             if !continuing {
                 self.take_in_new_context().await;
             }
 
-            let must_answer = stop_reason.is_some() || continuing || single_step_allowance;
+            // The model may read again what is left out here without being taken for a circle.
+            let cut = cut_to_size(&mut self.messages, ContextSize::default());
+            loop_detector.forget_results(cut.forgotten_results.iter().map(String::as_str));
+
             let offered = (!must_answer).then(|| definitions.clone());
-            let response = self.call_model(offered, Some(run_deadline)).await?;
+            let response = self
+                .call_model(offered, bounds.call_deadline_at_ms())
+                .await?;
             let calls = response.tool_calls.clone().unwrap_or_default();
 
             if !must_answer && !calls.is_empty() && response.stop_reason != Some(StopReason::Length)
@@ -1190,10 +1148,7 @@ impl StepRun<'_> {
                     if self.is_cancelled().await {
                         return Ok(self.cancelled());
                     }
-                    // (Node also refuses a call made at the deadline; the refusal's own time
-                    // check reads exactly that.)
-                    if let Some(refusal) =
-                        limits.tool_call_refusal(self.tally.tool_call_count, started, now_ms())
+                    if let Some(refusal) = bounds.tool_refusal(self.tally.tool_call_count, now_ms())
                     {
                         self.messages.push(LLMMessage::tool(
                             asked.id.clone(),
@@ -1227,17 +1182,12 @@ impl StepRun<'_> {
                     }
                     let call = &gated;
                     self.tally.tool_call_count += 1;
-                    let Some(answered) = self.dispatch(call, tools, run_deadline).await else {
+                    let dispatched = self.dispatch(call, tools, bounds.deadline_at_ms).await;
+                    let Some((shown, is_error)) = dispatched else {
                         return Ok(self.cancelled());
                     };
-                    round.push(AgentLoopToolCall {
-                        name: call.name.clone(),
-                        arguments: Value::Object(call.arguments.clone()),
-                        output: without_citation(&answered.0).to_string(),
-                        is_error: answered.1,
-                    });
-                    self.messages
-                        .push(LLMMessage::tool(call.id.clone(), answered.0));
+                    round.push(loop_call(call, without_citation(&shown), is_error));
+                    self.messages.push(LLMMessage::tool(call.id.clone(), shown));
                 }
 
                 match loop_detector.record_round(&round) {
@@ -1289,9 +1239,10 @@ impl StepRun<'_> {
         let stop = stop_reason.map(|reason| RunStop {
             reason,
             limits: limits.clone(),
-            from_project: from_project(reason),
+            from_project: bounds.is_the_projects(reason),
         });
-        self.finalize(final_content, Some(run_deadline), max_tokens, stop)
+        let max_tokens = limits.max_tokens;
+        self.finalize(final_content, Some(bounds.deadline_at_ms), max_tokens, stop)
             .await
     }
 

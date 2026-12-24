@@ -8,9 +8,14 @@ use crate::detection_rules_pg_ch::hooked_service;
 use crate::hooked_platform::HookedPlatform;
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
-use ou_ai::governance::AI_SECURITY_CASE_TRIAGE_FEATURE;
+use ou_ai::governance::{
+    AIAgentRunLimits, AIRunLane, AIRunStopReason, AI_SECURITY_CASE_TRIAGE_FEATURE,
+};
+use ou_ai::run_limits::AiRunLimitsSource;
+use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::DbError;
 use ou_domain_platform::security_case_ai_runs::{run_security_case, AiStep, AiStepStarter};
 use ou_domain_platform::security_case_ingest::SecurityDetectionSignal;
 use ou_domain_platform::security_case_triage::{start_triage, TriageStartResult};
@@ -24,6 +29,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// A run of a triage.
@@ -783,6 +789,65 @@ async fn a_triage_that_a_limit_of_the_project_stops_keeps_what_it_found_and_says
         "{report}"
     );
     assert!(shop.runs(unanswered, LOOK).await?.is_empty());
+    Ok(())
+}
+
+/// The time limit of a project whose runs may take a second, and its model, whose every answer
+/// takes longer.
+#[derive(Debug)]
+struct Late(Arc<dyn ProjectLlm>);
+
+#[async_trait]
+impl AiRunLimitsSource for Late {
+    async fn read(&self, _project_id: &str, _lane: Option<AIRunLane>) -> AIAgentRunLimits {
+        AIAgentRunLimits {
+            max_wall_clock_ms: 1_000,
+            ..AIAgentRunLimits::default()
+        }
+    }
+
+    fn settings_url(
+        &self,
+        _project_id: &str,
+        _reason: AIRunStopReason,
+        _limits: &AIAgentRunLimits,
+    ) -> Option<String> {
+        None
+    }
+}
+
+#[async_trait]
+impl ProjectLlm for Late {
+    async fn assert_project_ai_enabled(&self, project_id: Uuid) -> Result<(), DbError> {
+        self.0.assert_project_ai_enabled(project_id).await
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        self.0.execute_with_logging(request).await
+    }
+}
+
+/// It uses no more tools then, and is asked for its report all the same (#18150).
+#[tokio::test]
+async fn a_triage_whose_time_is_up_still_writes_what_it_found() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let mut shop = ai_project(&pool).await?;
+    let late = Arc::new(Late(Arc::clone(&shop.services.runs.project_llm)));
+    shop.services.runs.run_limits = Arc::<Late>::clone(&late);
+    shop.services.runs.project_llm = late;
+    let case = shop.open_case("Failed sign-ins", "High", ADDRESS).await?;
+    shop.triage(case, looks_then_writes(malicious(None)))
+        .await?;
+
+    let asked = shop.model.asked();
+    assert!(asked[0].tools.is_some() && asked[1].tools.is_none());
+    let triaged = shop.case(case).await?;
+    assert_eq!(triaged["aiVerdict"], "Likely Malicious");
+    let report = triaged["aiTriageReport"].as_str().unwrap_or_default();
+    for said in ["A brute force from", "time limit of 1 minute"] {
+        assert!(report.contains(said), "{report}");
+    }
     Ok(())
 }
 

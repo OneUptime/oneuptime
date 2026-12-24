@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_db_pg::{
@@ -7,7 +8,8 @@ use ou_db_pg::{
     UserTenantAccessPermission, UserType,
 };
 use ou_notifications::chat_ai::{
-    ChatAiAnswerer, ChatAiOutcome, ChatAiRequest, ChatAiRole, ChatAiSurface, ChatAiTurn,
+    format_slack_answer, format_teams_answer, ChatAiAnswerer, ChatAiOutcome, ChatAiRequest,
+    ChatAiRole, ChatAiSurface, ChatAiTurn,
 };
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -16,7 +18,7 @@ use super::*;
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::governance::{AIAgentRunLimits, AIRunLane, AIRunStopReason};
 use crate::llm::LLMToolCall;
-use crate::run_limits::AiRunLimitsSource;
+use crate::run_limits::{run_limits_settings_url, AiRunLimitsSource};
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::store::{LlmLogRecord, LlmLogStatus};
 
@@ -393,5 +395,105 @@ async fn live_chat_ai_answerer_covers_gates_channel_lookup_tools_refusals_and_su
         .await;
     assert_eq!(failed, ChatAiOutcome::Failed);
 
+    Ok(())
+}
+
+/// Reads that take longer than [`ShortLimit`] gives an answer.
+#[derive(Debug)]
+struct SlowTools;
+
+#[async_trait]
+impl ObservabilityToolExecutor for SlowTools {
+    async fn execute_observability_tool(
+        &self,
+        project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        MockObsTools
+            .execute_observability_tool(project_id, tool_name, arguments)
+            .await
+    }
+}
+
+/// A project's time limit of half a second, with the link to its setting.
+#[derive(Debug)]
+struct ShortLimit;
+
+#[async_trait]
+impl AiRunLimitsSource for ShortLimit {
+    async fn read(&self, _project_id: &str, _lane: Option<AIRunLane>) -> AIAgentRunLimits {
+        AIAgentRunLimits {
+            max_wall_clock_ms: 500,
+            ..AIAgentRunLimits::default()
+        }
+    }
+
+    fn settings_url(
+        &self,
+        project_id: &str,
+        reason: AIRunStopReason,
+        limits: &AIAgentRunLimits,
+    ) -> Option<String> {
+        let dashboard = Some("https://oneuptime.example.com/dashboard");
+        run_limits_settings_url(dashboard, project_id, reason, limits)
+    }
+}
+
+/// Whoever asks in Slack or Microsoft Teams gets what was found by the time limit, and under it
+/// which limit that was and where it is changed.
+#[tokio::test]
+async fn a_chat_apps_answer_past_its_time_is_posted_with_the_limits_note() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let user_id = Uuid::new_v4();
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" ("version", "name", "slug") VALUES (1, 'Shop', 'shop') RETURNING "_id""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    for surface in [
+        ChatAiSurface::Slack { command: None },
+        ChatAiSurface::MicrosoftTeams { bot_name: None },
+    ] {
+        let is_slack = matches!(surface, ChatAiSurface::Slack { .. });
+        let answerer = LiveChatAiAnswerer::new(
+            Arc::new(MockChatLlm::ok_with_tool()),
+            Arc::new(SlowTools),
+            pool.clone(),
+            Arc::clone(&service),
+            false,
+            Arc::new(ShortLimit),
+        );
+        let outcome = answerer
+            .answer_question(ChatAiRequest {
+                project_id,
+                user_id,
+                props: owner_props(project_id, user_id),
+                question: "What is broken?".to_string(),
+                history: Vec::new(),
+                surface,
+                channel_id: None,
+            })
+            .await;
+        let ChatAiOutcome::Answered(answer) = outcome else {
+            return Err(format!("expected Answered, got {outcome:?}").into());
+        };
+        let posted = if is_slack {
+            format_slack_answer(&answer)
+        } else {
+            format_teams_answer(&answer, "OneUptime", None, false)
+        };
+        let link = format!(
+            "](https://oneuptime.example.com/dashboard/{project_id}/settings/ai-features#LimitsPerRun)._"
+        );
+        let found_at = posted.find("Checkout has 1 open incident");
+        let note_at = posted.find(&link);
+        assert!(found_at.is_some() && found_at < note_at, "{posted}");
+    }
     Ok(())
 }
