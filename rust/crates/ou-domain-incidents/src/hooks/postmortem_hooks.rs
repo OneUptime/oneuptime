@@ -14,8 +14,8 @@
 
 use super::feeds::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
 use super::{
-    columns, find_rows, id_of, is_uuid, now_text, object, project_of, refuse, table,
-    IncidentsHookDeps, PostmortemMarkdownReader,
+    columns, find_rows, id_of, is_uuid, now_text, object, project_of, refuse, IncidentsHookDeps,
+    PostmortemMarkdownReader,
 };
 use crate::postmortem_note_action_items::{
     action_item_added_markdown, action_item_deleted_markdown, action_item_monitor_markdown,
@@ -741,6 +741,9 @@ fn read_action_item_status(value: &Value) -> Result<&'static str, DbError> {
     }
 }
 
+/// Keeps when an action item was closed, and by whom, or neither for one opened again. The change
+/// it follows was told already: this one is told to open pages, and of the workflows only to those
+/// that wait for one of its columns.
 async fn stamp_action_item_closed(
     ctx: HookContext<'_>,
     item_id: Uuid,
@@ -761,17 +764,11 @@ async fn stamp_action_item_closed(
         update.insert("closedAt".to_string(), Value::Null);
         update.insert("closedByUserId".to_string(), Value::Null);
     }
-    let mut root_no_hooks = InteractionProps::root();
-    root_no_hooks.ignore_hooks = true;
-    ctx.service
-        .update_one_by_id(
-            table("IncidentPostmortemActionItem")?,
-            item_id,
-            update,
-            None,
-            &root_no_hooks,
-        )
-        .await?;
+    let mut oneuptime = InteractionProps::root();
+    oneuptime.ignore_hooks = true;
+    let mut stamp = UpdateBy::by_id(item_id, update, oneuptime);
+    stamp.heard_only_where_watched = true;
+    ctx.service.update_by(ctx.table, stamp).await?;
     Ok(())
 }
 

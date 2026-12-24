@@ -473,7 +473,8 @@ async fn hand_to_people_inner(
     let steps = left.steps.iter().take(MAX_LEFT_STEPS);
     let step_keys: Vec<&str> = steps.map(|(key, _)| key.as_str()).collect();
     let evidence = (!step_keys.is_empty()).then(|| json!({ "stepKeys": step_keys }));
-    if let Err(error) = sqlx::query(
+    let action_id = Uuid::new_v4();
+    let recorded = sqlx::query(
         r#"INSERT INTO "SecurityCaseAiAction" (
                "_id", "createdAt", "updatedAt", "version",
                "projectId", "securityCaseId", "kind", "status", "reason",
@@ -483,7 +484,7 @@ async fn hand_to_people_inner(
            VALUES ($1, $2, $2, 1, $3, $4, 'HandToPeople', 'Done', 'HandedOff', $5, $8, $2, $6, $7,
                    $9, $10)"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(action_id)
     .bind(now)
     .bind(project_id)
     .bind(case_id)
@@ -494,15 +495,20 @@ async fn hand_to_people_inner(
     .bind(left.run_id)
     .bind(evidence)
     .execute(pool)
-    .await
-    {
-        tracing::error!(
+    .await;
+    match recorded {
+        Ok(_) => {
+            service
+                .announce_insert("SecurityCaseAiAction", &[action_id])
+                .await;
+        }
+        Err(error) => tracing::error!(
             %project_id,
             %case_id,
             reason,
             error = %error,
             "SecurityCaseHandOff: could not record HandToPeople action row"
-        );
+        ),
     }
 
     let sentence = hand_off_sentence(reason).unwrap_or("A person now needs to work this case.");

@@ -10,7 +10,10 @@ use crate::in_cluster_runner::{
     AGENT_STAYS_AFTER_HOURS, RUNNER_UNUSED_AFTER_DAYS,
 };
 use crate::server_api::is_ai_agent_online;
-use ou_db_pg::{announce_delete, announce_update};
+use ou_db_pg::{
+    announce_delete, announce_insert, announce_update, find_table, server_service,
+    InteractionProps, RecordChange,
+};
 use ou_model_hooks::feed::BLUE_500;
 use ou_model_hooks::resource_ai_access::settings::{FixesMode, Place};
 use ou_model_hooks::runner::{kubernetes_agent_runner_name, KUBERNETES_AGENT_NAME_PREFIX};
@@ -77,6 +80,10 @@ impl PgRunbookStore {
         let binding = access.binding(known_id);
         bind(&mut tx, cluster_id, &access, &admitted, binding, asked.now).await?;
         tx.commit().await?;
+        if admitted.admission.is_none() {
+            announce_insert("Runner", &[admitted.id]).await;
+        }
+        record_binding(asked.project_id, cluster_id, &access, &admitted, binding).await;
 
         let told = Told {
             runner_id: admitted.id,
@@ -543,4 +550,41 @@ async fn bind(
     };
     query.execute(tx).await?;
     Ok(())
+}
+
+/// Tells the audit log what [`bind`] changed of what a person may set themselves: the Runner that
+/// AI reaches the cluster through and, the first time, what AI may do there. OneUptime changed it.
+async fn record_binding(
+    project_id: Uuid,
+    cluster_id: Uuid,
+    access: &ClusterAccess,
+    runner: &Admitted,
+    binding: Binding,
+) {
+    let settings = |runner_id: Option<Uuid>, is_investigation_on: bool, fixes: FixesMode| {
+        Map::from_iter([
+            ("aiAccessRunnerId".to_string(), json!(runner_id)),
+            (
+                "isAiInvestigationEnabled".to_string(),
+                json!(is_investigation_on),
+            ),
+            ("aiRemediationMode".to_string(), json!(fixes.name())),
+        ])
+    };
+    let after = match binding {
+        Binding::First => settings(Some(runner.id), true, access.first_fixes(&runner.posture)),
+        Binding::KeepingSettings => {
+            settings(Some(runner.id), access.is_investigation_on, access.fixes)
+        }
+        Binding::Already | Binding::ToAnother | Binding::LeftUnbound => return,
+    };
+    let (Some(service), Some(clusters)) = (server_service(), find_table("KubernetesCluster"))
+    else {
+        return;
+    };
+    let before = settings(access.runner_id, access.is_investigation_on, access.fixes);
+    let change = RecordChange::new(cluster_id, Some(project_id), Some(before), after);
+    service
+        .record_update_in_audit_log(clusters, change, &InteractionProps::root())
+        .await;
 }

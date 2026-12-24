@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_jobs::runbook_execution_job;
-use ou_model_hooks::runbook_execution::{record_run_started, run_started_by};
+use ou_model_hooks::runbook_execution::{record_run_failed, record_run_started, run_started_by};
 use ou_model_hooks::runbook_run_steps::new_step_executions;
 use serde_json::{Map, Value};
 use sqlx::types::Json;
@@ -149,7 +149,11 @@ pub async fn start_runbook(
     .await
     {
         tracing::error!(%execution_id, %error, "a runbook's run could not be queued; failing it");
-        fail_run(pool, execution_id, now).await?;
+        let is_failed = fail_run(pool, execution_id, now).await?;
+        if let Some(records) = start.records.filter(|_| is_failed) {
+            let run = (execution_id, start.project_id);
+            record_run_failed(records, run, "Scheduled", now, RUN_NOT_QUEUED_REASON).await;
+        }
         return Ok(Err(StartRefusal::NotQueued(execution_id)));
     }
     Ok(Ok(StartedRunbook { execution_id, name }))
@@ -188,12 +192,13 @@ async fn write_run(
     .await
 }
 
+/// Fails a run nothing will take up, while it still waits; whether it did.
 async fn fail_run(
     pool: &PgPool,
     execution_id: Uuid,
     now: DateTime<Utc>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+) -> Result<bool, sqlx::Error> {
+    let failed = sqlx::query(
         r#"UPDATE "RunbookExecution"
            SET "status" = 'Failed', "failureReason" = $2, "completedAt" = $3,
                "updatedAt" = now(), "version" = "version" + 1
@@ -204,7 +209,7 @@ async fn fail_run(
     .bind(now)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(failed.rows_affected() > 0)
 }
 
 #[cfg(test)]

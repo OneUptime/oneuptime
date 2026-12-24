@@ -278,8 +278,8 @@ pub struct InvestigationServices {
     /// What the project's own MCP servers are reached with; without it the run uses none.
     pub external_mcp: Option<ExternalMcpAccess>,
     /// The model service OneUptime AI's own writes go through, hooks and all: the fix pull
-    /// request an investigation that blames the code queues on its own. Without it none is
-    /// queued, and a person opens it from the card.
+    /// request an investigation that blames the code queues on its own, and the exception a
+    /// triage archives. Without it none is queued, and a person opens it from the card.
     pub model_service: Option<Arc<PgService>>,
     /// Percent of completed incident and alert investigations that keep an `AIRunRecording`
     /// (`AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`, `0..=100`, default `0`).
@@ -1164,7 +1164,9 @@ async fn finalize_and_post_investigation_report(
         posted = with_lead(&posted, &again.report_lead());
     }
     if subject_kind == "insight" {
-        if let Err(error) = keep_triage(pool, subject_id, report, &posted, code_owners).await {
+        let service = services.model_service.as_deref();
+        let kept = keep_triage(pool, service, subject_id, report, &posted, code_owners).await;
+        if let Err(error) = kept {
             tracing::error!(%run_id, "AI insights: could not keep a triage on its insight: {error}");
         }
     }
@@ -1332,7 +1334,7 @@ pub struct QueuedRunServices {
     /// What the projects' own MCP servers are reached with.
     pub external_mcp: Option<ExternalMcpAccess>,
     /// The model service OneUptime AI's own writes go through: the fix pull request an
-    /// investigation queues on its own.
+    /// investigation queues on its own, and the exception a triage archives.
     pub model_service: Option<Arc<PgService>>,
     /// What a run that works out a fix settles it through: the fix's row, the feed and the
     /// channels of its incident or alert, the runbook it starts. Without them such a run ends

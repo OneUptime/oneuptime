@@ -236,6 +236,7 @@ pub use workspace_messaging::{
 
 pub use service::direct_writes::{
     announce_delete, announce_insert, announce_update, announce_upsert, install_server_service,
+    server_service,
 };
 
 use async_trait::async_trait;

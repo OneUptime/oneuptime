@@ -4,7 +4,10 @@ use chrono::TimeZone;
 use ou_ai::run_queue::QueueingSkip;
 use ou_ai::{AiLogRequest, AiLogResponse};
 use ou_db_pg::testing::fresh_pool;
-use ou_db_pg::{PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
 use std::sync::Arc;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -493,5 +496,46 @@ async fn approve_and_decline_cover_existing_task_tick_offer_rollback_and_bad_dat
     .await
     .map_err(|e| format!("{e:?}"))?;
 
+    Ok(())
+}
+
+/// The row a hand-off leaves on OneUptime AI's log of the case is in the audit log, once, as its
+/// other rows are.
+#[tokio::test]
+async fn a_hand_off_is_in_the_audit_log_once() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (project_id, case_id, _, _) = seed_case_env(&pool).await?;
+    let audit_log = Arc::new(RecordingAuditEmitter::default());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            audit_emitter: Some(audit_log.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
+    let hand_off = HandOffRequest {
+        pool: &pool,
+        service: &service,
+        project_id,
+        case_id,
+        reason: "TakenOver",
+        by_user_id: None,
+        ai_name: "OneUptime AI",
+        now: Utc::now(),
+    };
+    assert!(hand_to_people(&hand_off).await?);
+    assert!(!hand_to_people(&hand_off).await?);
+
+    let row: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "SecurityCaseAiAction" WHERE "securityCaseId" = $1 AND "kind" = 'HandToPeople'"#,
+    )
+    .bind(case_id)
+    .fetch_one(&pool)
+    .await?;
+    let recorded: Vec<(String, String)> = (audit_log.events().into_iter())
+        .filter(|event| event.table_name == "SecurityCaseAiAction")
+        .map(|event| (event.operation, event.record_id))
+        .collect();
+    assert_eq!(recorded, vec![("create".to_string(), row.to_string())]);
     Ok(())
 }

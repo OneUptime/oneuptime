@@ -36,6 +36,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{off_reason_in, ProductKey};
+use ou_db_pg::server_service;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -1108,10 +1109,12 @@ impl Subject<'_> {
             return Ok(false);
         }
 
+        // The rules hold only a pool: the server's own service tells the audit log of the run.
+        let records = server_service();
         let started = match runbook.can_start(self.pool).await? {
             false => None,
             true => start_runbook_execution_in_pg(
-                (self.pool, None),
+                (self.pool, records.as_deref()),
                 self.project_id,
                 runbook.id,
                 self.incident_id(),

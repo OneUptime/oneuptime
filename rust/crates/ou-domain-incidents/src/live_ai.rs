@@ -1579,8 +1579,10 @@ impl AiDraftProvider for LiveAiDraftProvider {
             }));
         }
 
+        // The project's next task number, as every other task takes it: no two have the same.
         let task_number: i32 = sqlx::query_scalar(
-            r#"SELECT COALESCE(MAX("taskNumber"), 0) + 1 FROM "AIRun" WHERE "projectId" = $1"#,
+            r#"UPDATE "Project" SET "aiRunCounter" = COALESCE("aiRunCounter", 0) + 1
+               WHERE "_id" = $1 RETURNING "aiRunCounter""#,
         )
         .bind(project_uuid)
         .fetch_one(&mut *tx)
@@ -1644,6 +1646,12 @@ impl AiDraftProvider for LiveAiDraftProvider {
         .map_err(pg_err)?;
 
         tx.commit().await.map_err(pg_err)?;
+        ou_db_pg::announce_update(
+            "IncidentPostmortemActionItem",
+            &[action_item_uuid],
+            &["codeTaskId"],
+        )
+        .await;
 
         let feed_id = Uuid::new_v4();
         // Best-effort IncidentFeed entry matching Node `PostmortemActionItemCodeTasks.ts:327-345`.

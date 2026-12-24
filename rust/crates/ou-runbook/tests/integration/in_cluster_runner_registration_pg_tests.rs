@@ -13,6 +13,9 @@ use chrono::{DateTime, Duration, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::{
+    install_server_service, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
+};
 use ou_runbook::{
     DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, RegisteredRunner,
     RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus, RunnerRuntime, ServerSecurityConfig,
@@ -440,6 +443,78 @@ async fn a_registration_does_what_it_did_on_node() -> TestResult {
         // Nothing was changed for it: the Runner keeps its key.
         assert_eq!(server.stored(&project).await?, before, "{name}");
     }
+    Ok(())
+}
+
+/// What a registration changes of what a person may set themselves is in the project's audit log,
+/// as a change of OneUptime's own: the Runner it made, how AI reaches the cluster and, the first
+/// time, what AI may do there. The cluster's own Runner that comes back changes none of it.
+#[tokio::test]
+async fn what_a_registration_sets_up_is_in_the_audit_log() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let audit_log = Arc::new(RecordingAuditEmitter::default());
+    let config = PgServiceConfig {
+        audit_emitter: Some(audit_log.clone()),
+        ..PgServiceConfig::default()
+    };
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    install_server_service(Arc::new(PgService::new(executor, config)));
+    let server = Server::new(&pool);
+    let project = server.project().await?;
+    let nobody_set_up = json!({ "investigation": false, "mode": "Disabled" });
+    let set_up = json!({ "investigation": false, "mode": "Automatic", "configuredAt": true });
+
+    let mut made = Vec::new();
+    let mut changed = Vec::new();
+    for (name, row, before, mut after) in [
+        (
+            "prod-eu",
+            nobody_set_up,
+            json!({ "aiAccessRunnerId": null, "isAiInvestigationEnabled": false, "aiRemediationMode": "Disabled" }),
+            json!({ "isAiInvestigationEnabled": true, "aiRemediationMode": "RequireApproval" }),
+        ),
+        (
+            "prod-us",
+            set_up,
+            json!({ "aiAccessRunnerId": null }),
+            json!({}),
+        ),
+    ] {
+        let cluster = cluster(&pool, &project, name, &row, None).await?;
+        let mut asked = json!({ "clusterName": name, "allowWrites": true });
+        let (status, _, answer) = server.post(REGISTER, &project, &asked).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        after["aiAccessRunnerId"] = answer["runnerId"].clone();
+        made.push(answer["runnerId"].clone());
+        changed.push(json!([cluster, "System", project.id, before, after]));
+
+        asked["previousRunnerKey"] = answer["runnerKey"].clone();
+        let (status, _, again) = server.post(REGISTER, &project, &asked).await?;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["bindingState"], "already_bound");
+    }
+
+    let told: Vec<Value> = (audit_log.updates().into_iter())
+        .filter(|told| told.event.table_name == "KubernetesCluster")
+        .map(|told| {
+            let event = told.event;
+            json!([
+                event.record_id,
+                event.actor_type,
+                event.tenant_id,
+                told.before,
+                told.after
+            ])
+        })
+        .collect();
+    assert_eq!(told, changed);
+    let told: Vec<Value> = (audit_log.events().into_iter())
+        .filter(|event| {
+            (event.table_name.as_str(), event.operation.as_str()) == ("Runner", "create")
+        })
+        .map(|event| json!(event.record_id))
+        .collect();
+    assert_eq!(told, made);
     Ok(())
 }
 
