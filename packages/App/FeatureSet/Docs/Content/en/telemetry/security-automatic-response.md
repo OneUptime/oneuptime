@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["The case says what<br/>was blocked, where,<br/>and how fast"]
 ```
 
-A policy acts on a detection as it is recorded on its case, a few seconds after the rule fires. Its block goes on your [Blocklist](/docs/telemetry/security-cases#blocklist) the way a playbook's **Block the address** step does, with the policy's name as who made it: the destinations that enforce your blocklist hold it, it shows on the case's timeline and in the audit log, and it expires on its own. It needs nobody's approval: whoever turned the policy on approved its blocks.
+A policy acts on a detection as it is recorded on its case, a few seconds after the rule fires. Its block goes on your [Blocklist](/docs/telemetry/security-cases#blocklist) the way a playbook's **Block the address** step does, with the policy's name as who made it: the destinations that enforce your blocklist hold it, it shows on the case's timeline and in the audit log, and it expires on its own. It needs nobody's approval: whoever turned the policy on approved its blocks. A decision that cannot be made right then, because the database does not answer or the server restarts, is tried again for about 40 minutes. If it still cannot be made, the case says so, and a person decides about the address.
 
 ## Before you begin
 
@@ -100,7 +100,7 @@ A policy of your own starts off, runs a week of trial run like a ready one, and 
 ## Troubleshooting
 
 :::details A policy is on, but it did not block an address
-Look at the case's timeline: a policy that left an address alone says why, such as a signed-in user having used it. Check that a destination enforces your blocklist, and that the policy's rules say **Real time** on its card.
+Look at the case's timeline: a policy that left an address alone says why, such as a signed-in user having used it. Check that a destination enforces your blocklist, and that the policy's rules say **Real time** on its card. If the timeline says that OneUptime could not read what the decision needs, block the address from the case yourself.
 :::
 
 :::details The page says the hour's automatic blocks are used up

@@ -584,7 +584,6 @@ pub(super) async fn judge(
         let signals = case_signals(context, req, &found, &finding_uids, &matched_events);
         let ingested = record_detections_of_run(
             context.deps,
-            context.project_llm,
             rule.project_id,
             &signals,
             context.longest_wait(),

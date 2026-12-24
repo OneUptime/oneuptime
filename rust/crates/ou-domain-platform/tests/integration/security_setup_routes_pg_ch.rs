@@ -7,6 +7,7 @@ use crate::common;
 use crate::common::{member_headers, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use chrono::{Duration, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ClickHouseClient, Statement};
 use ou_db_pg::testing::fresh_pool;
@@ -18,6 +19,8 @@ use ou_domain_platform::security_setup::{
     SETUP_TEST_EVENT_COUNT, SETUP_TEST_PRODUCT_NAME, SETUP_TEST_SOURCE_IP,
 };
 use ou_domain_platform::state::*;
+use ou_domain_platform::testing::follow_ups::run_follow_ups;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -450,6 +453,9 @@ async fn setup_test_runs_pipeline_end_to_end_and_stays_inside_oneuptime() -> Tes
     assert_eq!(risk_count, 0);
 
     // Verify ONLY the inside-OneUptime playbook was started on the setup test case.
+    let service = state.hooked_service.clone().ok_or("no service")?;
+    let deps = ExecutorDeps::new(pool.clone(), service, Arc::new(LocalCacheBackend::new(16)));
+    run_follow_ups(&deps, None).await?;
     let launched_pbs: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "securityPlaybookId" FROM "SecurityPlaybookRun"
            WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL"#,

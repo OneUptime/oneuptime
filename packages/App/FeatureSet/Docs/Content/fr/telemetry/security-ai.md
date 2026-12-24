@@ -94,6 +94,8 @@ Ouvrez **Produits → Événements de sécurité → IA → Paramètres** et act
 
 Les nouveaux projets démarrent avec l'option activée ; un projet créé avant la garde désactivée jusqu'à ce que quelqu'un l'active. Un dossier ouvert à la main, et le dossier de l'attaque de test de **Envoyer une attaque de test**, sont qualifiés quand quelqu'un clique sur **Qualifier avec l'IA**.
 
+Une qualification qui ne peut pas démarrer à l'ouverture du dossier, parce que la base de données ne répond pas ou que le serveur redémarre, démarre dans les 40 minutes environ. Si elle ne le peut toujours pas, la **Chronologie** du dossier le dit, et **Qualifier avec l'IA** la lance.
+
 ## Traiter un dossier de bout en bout
 
 Sur la même page, activez **Traiter les dossiers de bout en bout** : OneUptime AI prend alors en charge chaque dossier que sa qualification lit comme Probablement malveillant et le traite, dans les limites de ce que vous autorisez sous **Ce que OneUptime AI peut faire sur un dossier**. Les nouveaux projets démarrent avec l'option activée ; un projet créé avant la garde désactivée jusqu'à ce que quelqu'un l'active. Propriétaire du projet et Administrateur du projet peuvent la modifier.
@@ -183,6 +185,8 @@ OneUptime AI ne se retire jamais en silence. Il confie le dossier à des personn
 - il ne sait pas quoi faire ensuite, ou tout ce qui reste à faire sur le dossier revient à une personne.
 
 Les personnes qui s'occupent du dossier en sont averties tout de suite, ou, quand personne ne s'en occupe, les personnes averties des dossiers à sa priorité : **OneUptime AI a confié un dossier de sécurité à des personnes**, sous **Paramètres utilisateur → Paramètres de notification**. Une règle de notification d'espace de travail pour les dossiers de sécurité le publie dans son canal Slack ou Microsoft Teams sous **Dossiers confiés à des personnes par OneUptime AI**. **Reprendre la main** remet le dossier sans prévenir personne, puisque la personne qui a appuyé dessus l'a en main.
+
+Si OneUptime AI ne peut pas prendre en charge un dossier après sa qualification, parce que la base de données ne répond pas pendant longtemps, la **Chronologie** du dossier le dit aussi : examinez le dossier vous-même, ou lancez-le avec **Répondre avec l'IA**.
 
 **Répondre avec l'IA** demande à OneUptime AI de traiter à nouveau le dossier, là où il en est.
 

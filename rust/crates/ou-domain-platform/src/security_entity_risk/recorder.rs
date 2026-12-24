@@ -590,7 +590,7 @@ impl EntityRisk {
         }
         let signals: Vec<SecurityDetectionSignal> =
             raised.iter().map(|case| case.signal.clone()).collect();
-        let ingested = record_detections_of_run(&self.deps, None, project_id, &signals, wait).await;
+        let ingested = record_detections_of_run(&self.deps, project_id, &signals, wait).await;
         let missing: BTreeSet<String> = ingested
             .not_recorded
             .into_iter()

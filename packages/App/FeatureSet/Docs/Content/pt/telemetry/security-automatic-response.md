@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["O caso diz o que<br/>foi bloqueado, onde<br/>e com que rapidez"]
 ```
 
-Uma política age sobre uma detecção assim que ela é registrada no caso, poucos segundos depois que a regra dispara. O bloqueio dela vai para a sua [lista de bloqueio](/docs/telemetry/security-cases#lista-de-bloqueio) do mesmo jeito que a etapa de playbook **Bloquear o endereço**, com o nome da política como autor: os destinos que aplicam sua lista de bloqueio o mantêm, ele aparece na linha do tempo do caso e no log de auditoria, e expira sozinho. Ele não precisa da aprovação de ninguém: quem ativou a política aprovou os bloqueios dela.
+Uma política age sobre uma detecção assim que ela é registrada no caso, poucos segundos depois que a regra dispara. O bloqueio dela vai para a sua [lista de bloqueio](/docs/telemetry/security-cases#lista-de-bloqueio) do mesmo jeito que a etapa de playbook **Bloquear o endereço**, com o nome da política como autor: os destinos que aplicam sua lista de bloqueio o mantêm, ele aparece na linha do tempo do caso e no log de auditoria, e expira sozinho. Ele não precisa da aprovação de ninguém: quem ativou a política aprovou os bloqueios dela. Uma decisão que não pode ser tomada na hora, porque o banco de dados não responde ou o servidor reinicia, é tentada de novo por cerca de 40 minutos. Se ainda assim não puder ser tomada, o caso diz isso, e uma pessoa decide sobre o endereço.
 
 ## Antes de começar
 
@@ -100,7 +100,7 @@ Uma política sua começa desativada, passa uma semana em período de teste como
 ## Solução de problemas
 
 :::details Uma política está ativada, mas não bloqueou um endereço
-Veja a linha do tempo do caso: uma política que deixou um endereço em paz diz por quê, por exemplo porque um usuário conectado o tinha usado. Verifique se um destino aplica sua lista de bloqueio, e se as regras da política mostram **Tempo real** no cartão dela.
+Veja a linha do tempo do caso: uma política que deixou um endereço em paz diz por quê, por exemplo porque um usuário conectado o tinha usado. Verifique se um destino aplica sua lista de bloqueio, e se as regras da política mostram **Tempo real** no cartão dela. Se a linha do tempo diz que o OneUptime não conseguiu ler o que a decisão precisa, bloqueie você mesmo o endereço a partir do caso.
 :::
 
 :::details A página diz que os bloqueios automáticos da hora acabaram

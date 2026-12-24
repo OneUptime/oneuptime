@@ -338,9 +338,17 @@ pub async fn read_sources(
 
 /// The proxies a project trusts (`SecurityTrustedProxies.getForProject`), kept for a minute.
 pub async fn trusted_proxies_of(deps: &ExecutorDeps, project_id: Uuid) -> TrustedProxies {
+    read_trusted_proxies(deps, project_id).await.0
+}
+
+/// [`trusted_proxies_of`], and whether they are all of them: false when some could not be read.
+pub(crate) async fn read_trusted_proxies(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+) -> (TrustedProxies, bool) {
     if let Some((read_at, proxies)) = PROJECTS.lock().get(&project_id) {
         if read_at.elapsed() < TRUSTED_PROXIES_CACHE_TTL {
-            return proxies.clone();
+            return (proxies.clone(), true);
         }
     }
     let (sources, is_complete) =
@@ -353,7 +361,7 @@ pub async fn trusted_proxies_of(deps: &ExecutorDeps, project_id: Uuid) -> Truste
         }
         projects.insert(project_id, (Instant::now(), proxies.clone()));
     }
-    proxies
+    (proxies, is_complete)
 }
 
 /// `POST /api/security-trusted-proxies/automatic` (`SecurityTrustedProxiesAPI.ts`):

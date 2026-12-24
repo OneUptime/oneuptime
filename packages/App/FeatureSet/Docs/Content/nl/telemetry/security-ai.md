@@ -94,6 +94,8 @@ Open **Producten → Beveiligingsgebeurtenissen → AI → Instellingen** en zet
 
 Nieuwe projecten beginnen met de optie aan; een eerder aangemaakt project houdt hem uit tot iemand hem aanzet. Een met de hand geopende zaak, en de zaak van de testaanval uit **Testaanval sturen**, worden beoordeeld als iemand op **Beoordelen met AI** klikt.
 
+Een beoordeling die bij het openen van de zaak niet kan starten, omdat de database niet antwoordt of de server opnieuw start, start binnen ongeveer 40 minuten. Lukt het dan nog niet, dan zegt de **Tijdlijn** van de zaak dat, en start je haar met **Beoordelen met AI**.
+
 ## Een zaak van begin tot eind behandelen
 
 Zet op dezelfde pagina **Zaken van begin tot eind behandelen** aan: OneUptime AI neemt dan elke zaak over die de beoordeling als Waarschijnlijk kwaadaardig leest en behandelt die, binnen wat je toestaat onder **Wat OneUptime AI mag doen op een zaak**. Nieuwe projecten beginnen met de optie aan; een eerder aangemaakt project houdt hem uit tot iemand hem aanzet. Projecteigenaar en Projectbeheerder kunnen hem wijzigen.
@@ -183,6 +185,8 @@ OneUptime AI trekt zich nooit stilletjes terug. Het draagt de zaak over aan mens
 - het niet kan bepalen wat het nu moet doen, of alles wat nog op de zaak staat door een persoon moet worden gedaan.
 
 De mensen op de zaak horen het meteen, of, als niemand aan de zaak werkt, de mensen die over zaken met die prioriteit worden geïnformeerd: **OneUptime AI heeft een beveiligingszaak aan mensen overgedragen**, onder **Gebruikersinstellingen → Meldingsinstellingen**. Een meldingsregel van de werkruimte voor beveiligingszaken plaatst het in zijn Slack- of Microsoft Teams-kanaal onder **Door OneUptime AI aan mensen overgedragen**. **Overnemen** draagt de zaak over zonder iemand te informeren, omdat degene die erop drukte de zaak al heeft.
+
+Kan OneUptime AI een zaak na de beoordeling niet oppakken, omdat de database lang niet antwoordt, dan zegt de **Tijdlijn** van de zaak dat ook: bekijk de zaak zelf, of start het met **Reageren met AI**.
 
 **Reageren met AI** vraagt OneUptime AI de zaak opnieuw te behandelen, vanaf waar de zaak nu staat.
 

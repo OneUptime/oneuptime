@@ -7,9 +7,10 @@
 //!    of a firing the detection took already adds nothing (#10489).
 //! 2. A new signal about an entity an open case is already about joins that case: one
 //!    compromised host is one case, however many rules see it. The case's priority rises to the
-//!    new detection's, and the Detection Added playbooks run.
+//!    new detection's, and the Detection Added playbooks start.
 //! 3. Anything else opens a case - through the case's own hooks, which number it, set its
-//!    targets and tell its people - and the Case Opened playbooks run.
+//!    targets and tell its people - and the Case Opened playbooks start, with OneUptime AI's
+//!    triage where the project has new cases triaged.
 //!
 //! A closed case takes nothing new. One project's signals are recorded under one lock, so two
 //! workers recording signals about the same host at once cannot open two cases.
@@ -20,14 +21,13 @@
 //! case says of it, and with the case it opens, all together or not at all; what a case takes in
 //! of a detection that joins or repeats is written first, so another try finds it done.
 //!
-//! Once the lock is given back, every detection recorded - opened, joined or repeated - is
-//! screened by the project's automatic response policies first, before its playbooks start: a
-//! policy acts as the detection is made ([`crate::security_automatic_response::decide::screen`]).
-//! Newly opened non-setup-test cases are also queued for automatic OneUptime AI triage when the
-//! project has AI triage enabled ([`crate::security_case_triage::triage_new_case`]).
+//! What every detection recorded - opened, joined or repeated - is to start is written with it, in
+//! jobs ([`WhatFollows`]): the decisions of the project's automatic response policies, its
+//! playbooks and OneUptime AI's triage. None of them waits for the other signals, and none is
+//! lost when the server stops or the database fails right then.
 
-use crate::security_automatic_response::decide::{screen, RecordedDetection};
-use crate::security_case_triage::triage_new_case;
+use crate::security_automatic_response::decide::RecordedDetection;
+use crate::security_case_follow_ups::{let_go, queue_on, RecordedAs, WhatFollows};
 use crate::security_case_values::CaseValues;
 use crate::security_data_hooks::common::{id_of, table};
 use crate::security_data_hooks::security_case_feed::{
@@ -46,10 +46,9 @@ use crate::security_signals::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_ai::ProjectLlm;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore, SemaphoreError};
 use ou_db_pg::writes_with_record::WritesWithRecord;
-use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PgService, PostgresErrorTranslator};
+use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PostgresErrorTranslator};
 use ou_markdown::FeedMarkdown;
 use ou_security::mitre::{normalize_mitre_ids, MitreIdKind};
 use ou_wire::storable_json;
@@ -69,18 +68,12 @@ pub const SOURCE_THREAT_INTEL: &str = "Threat Intel";
 /// `SecurityDetectionSource.ConnectedProduct`.
 pub const SOURCE_CONNECTED_PRODUCT: &str = "Connected Product";
 
-/// `SecurityPlaybookTrigger.CaseOpened`.
-pub const TRIGGER_CASE_OPENED: &str = "Case Opened";
-/// `SecurityPlaybookTrigger.DetectionAdded`.
-pub const TRIGGER_DETECTION_ADDED: &str = "Detection Added";
-
 /// What a case's create carries to say the detection ingest opened it, so its hooks leave the
 /// person's "opened" line and the Case Opened playbooks to the ingest
 /// (`SECURITY_CASE_OPENED_BY_DETECTION_KEY`).
 pub const OPENED_BY_DETECTION_KEY: &str = "openedByDetection";
 
-/// The most of a project's cases and of its playbooks one read takes, the newest first
-/// (`LIMIT_PER_PROJECT`).
+/// The most of a project's cases one read takes, the newest first (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;
 const RED_500: &str = "#ef4444";
 const BLUE_500: &str = "#3b82f6";
@@ -208,17 +201,6 @@ pub async fn record_detections(
     deps: &ExecutorDeps,
     signals: Vec<SecurityDetectionSignal>,
 ) -> SecurityCaseIngestResult {
-    record_detections_with_ai(deps, None, signals).await
-}
-
-/// Records `signals` as detections of cases and queues automatic OneUptime AI triage for newly
-/// opened non-setup-test cases using `project_llm` (or direct DB provider/limit checks when
-/// `None`).
-pub async fn record_detections_with_ai(
-    deps: &ExecutorDeps,
-    project_llm: Option<&dyn ProjectLlm>,
-    signals: Vec<SecurityDetectionSignal>,
-) -> SecurityCaseIngestResult {
     let mut by_project: BTreeMap<Uuid, Vec<SecurityDetectionSignal>> = BTreeMap::new();
     for signal in signals {
         by_project
@@ -228,13 +210,8 @@ pub async fn record_detections_with_ai(
     }
     let mut result = SecurityCaseIngestResult::default();
     for (project_id, project_signals) in by_project {
-        let recorded = record_project_detections(
-            deps,
-            project_llm,
-            project_id,
-            &project_signals,
-            LONGEST_WAIT_FOR_CASES,
-        );
+        let wait = LONGEST_WAIT_FOR_CASES;
+        let recorded = record_project_detections(deps, project_id, &project_signals, wait);
         let project = match recorded.await {
             Ok(project) => project.result,
             Err(error) => {
@@ -263,7 +240,7 @@ pub(crate) async fn record_kept_detections(
     signals: Vec<SecurityDetectionSignal>,
 ) -> Result<(SecurityCaseIngestResult, Vec<String>), String> {
     let wait = LONGEST_WAIT_FOR_CASES;
-    let recorded = record_project_detections(deps, None, project_id, &signals, wait).await;
+    let recorded = record_project_detections(deps, project_id, &signals, wait).await;
     let Ingested {
         result,
         not_recorded,
@@ -276,7 +253,6 @@ pub(crate) async fn record_kept_detections(
 /// when something could not be recorded. `wait` is how long it waits for the project's lock.
 pub(crate) async fn record_detections_of_run(
     deps: &ExecutorDeps,
-    project_llm: Option<&dyn ProjectLlm>,
     project_id: Uuid,
     signals: &[SecurityDetectionSignal],
     wait: Duration,
@@ -284,7 +260,7 @@ pub(crate) async fn record_detections_of_run(
     if signals.is_empty() {
         return Ingested::default();
     }
-    record_project_detections(deps, project_llm, project_id, signals, wait)
+    record_project_detections(deps, project_id, signals, wait)
         .await
         .unwrap_or_else(|error| {
             tracing::error!(%project_id, "SecurityCaseIngest: the project's signals were not recorded: {error}");
@@ -298,20 +274,8 @@ pub(crate) async fn record_detections_of_run(
         })
 }
 
-/// A playbook launch (and optional AI triage) to run once the project's lock is given back.
-#[derive(Debug, Clone)]
-struct Launch {
-    case_id: Uuid,
-    trigger: &'static str,
-    source: String,
-    detection_rule_id: Option<Uuid>,
-    only_playbooks_that_stay_inside: bool,
-    triage_with_ai: bool,
-}
-
 async fn record_project_detections(
     deps: &ExecutorDeps,
-    project_llm: Option<&dyn ProjectLlm>,
     project_id: Uuid,
     signals: &[SecurityDetectionSignal],
     wait: Duration,
@@ -327,32 +291,9 @@ async fn record_project_detections(
             _ => Failure::from(said),
         }
     })?;
-    let mut launches: Vec<Launch> = Vec::new();
-    let mut recorded: Vec<RecordedDetection> = Vec::new();
-    let result = record_under_lock(deps, project_id, signals, &mut launches, &mut recorded).await;
+    let result = record_under_lock(deps, project_id, signals).await;
     if let Err(error) = semaphore.release(&held).await {
         tracing::warn!(%project_id, error = %error, "SecurityCaseIngest: the project's lock runs out on its own");
-    }
-    // Automatic response first: a policy acts as the detection is made (never fails).
-    screen(deps, project_id, &recorded).await;
-    // Playbooks and AI triage start once the lock is given back, as Node starts them.
-    for launch in launches {
-        launch_playbooks(
-            &deps.service,
-            &deps.pool,
-            PlaybookLaunch {
-                project_id,
-                case_id: launch.case_id,
-                trigger: launch.trigger,
-                detections: &[(launch.source.as_str(), launch.detection_rule_id)],
-                only_playbooks_that_stay_inside: launch.only_playbooks_that_stay_inside,
-            },
-        )
-        .await;
-        if launch.triage_with_ai {
-            let _triage_run_id =
-                triage_new_case(&deps.pool, project_llm, project_id, launch.case_id).await;
-        }
     }
     result
 }
@@ -558,12 +499,18 @@ fn has_detection_taken_firing(
         .any(|name| has_taken_firing(Some(&detection.recent_firing_keys), Some(name)))
 }
 
+/// What the signals of one project are recorded with.
+#[derive(Clone, Copy)]
+struct Recording<'a> {
+    deps: &'a ExecutorDeps,
+    values: &'a CaseValues,
+    follows: &'a Arc<WhatFollows>,
+}
+
 async fn record_under_lock(
     deps: &ExecutorDeps,
     project_id: Uuid,
     signals: &[SecurityDetectionSignal],
-    launches: &mut Vec<Launch>,
-    recorded: &mut Vec<RecordedDetection>,
 ) -> Result<Ingested, Failure> {
     let mut ingested = Ingested::default();
     let prepared = async {
@@ -592,12 +539,18 @@ async fn record_under_lock(
         )
         .await?;
         let taken = read_taken_firings(&deps.pool, project_id, signals).await?;
-        Ok::<_, String>((detections, values, open_cases, taken))
+        let follows = Arc::new(WhatFollows::read(deps, project_id).await?);
+        Ok::<_, String>((detections, values, open_cases, taken, follows))
     }
     .await;
-    let (mut detections, values, mut open_cases, taken) = prepared.map_err(|error| {
+    let (mut detections, values, mut open_cases, taken, follows) = prepared.map_err(|error| {
         format!("The project's detections and cases could not be read: {error}")
     })?;
+    let recording = Recording {
+        deps,
+        values: &values,
+        follows: &follows,
+    };
 
     for signal in signals {
         let is_taken = signal.is_brought_again
@@ -610,12 +563,10 @@ async fn record_under_lock(
             continue;
         }
         let outcome = record_signal(
-            deps,
+            recording,
             signal,
-            &values,
             &mut detections,
             &mut open_cases,
-            (launches, recorded),
             &mut ingested.result,
         )
         .await;
@@ -634,12 +585,10 @@ async fn record_under_lock(
 }
 
 async fn record_signal(
-    deps: &ExecutorDeps,
+    recording: Recording<'_>,
     signal: &SecurityDetectionSignal,
-    values: &CaseValues,
     detections: &mut Vec<KnownDetection>,
     open_cases: &mut BTreeMap<Uuid, OpenCase>,
-    (launches, recorded): (&mut Vec<Launch>, &mut Vec<RecordedDetection>),
     result: &mut SecurityCaseIngestResult,
 ) -> Result<(), Failure> {
     if let Some(repeated) = find_repeated(detections, signal, open_cases).cloned() {
@@ -651,11 +600,10 @@ async fn record_signal(
             .case_id
             .ok_or_else(|| "A repeated detection has no case.".to_string())?;
         record_repeat(
-            deps, signal, &repeated, case_id, values, open_cases, detections,
+            recording, signal, &repeated, case_id, open_cases, detections,
         )
         .await?;
         result.detections_repeated += 1;
-        recorded.push(recorded_detection(signal, case_id, repeated.id));
         return Ok(());
     }
 
@@ -666,36 +614,17 @@ async fn record_signal(
         .find(|case| case.grouping_key == grouping_key)
         .map(|case| case.id)
     {
-        let detection = join_case(deps, signal, joined, values, open_cases).await?;
-        recorded.push(recorded_detection(signal, joined, detection.id));
+        let detection = join_case(recording, signal, joined, open_cases).await?;
         detections.push(detection);
         result.detections_added += 1;
-        launches.push(Launch {
-            case_id: joined,
-            trigger: TRIGGER_DETECTION_ADDED,
-            source: signal.source.clone(),
-            detection_rule_id: signal.detection_rule_id,
-            only_playbooks_that_stay_inside: signal.is_setup_test,
-            triage_with_ai: false,
-        });
         return Ok(());
     }
 
-    let (opened, detection) = open_case(deps, signal, &grouping_key, values).await?;
-    let opened_id = opened.id;
-    open_cases.insert(opened_id, opened);
-    recorded.push(recorded_detection(signal, opened_id, detection.id));
+    let (opened, detection) = open_case(recording, signal, &grouping_key).await?;
+    open_cases.insert(opened.id, opened);
     detections.push(detection);
     result.cases_opened += 1;
     result.detections_added += 1;
-    launches.push(Launch {
-        case_id: opened_id,
-        trigger: TRIGGER_CASE_OPENED,
-        source: signal.source.clone(),
-        detection_rule_id: signal.detection_rule_id,
-        only_playbooks_that_stay_inside: signal.is_setup_test,
-        triage_with_ai: !signal.is_setup_test,
-    });
     Ok(())
 }
 
@@ -741,13 +670,14 @@ fn detection_added_markdown(title: &str, severity: &str) -> String {
         .into_string()
 }
 
-/// Opens a case with the detection `signal` becomes, both of them or neither.
+/// Opens a case with the detection `signal` becomes and with what both are to start: all of it, or
+/// nothing.
 async fn open_case(
-    deps: &ExecutorDeps,
+    recording: Recording<'_>,
     signal: &SecurityDetectionSignal,
     grouping_key: &str,
-    values: &CaseValues,
 ) -> Result<(OpenCase, KnownDetection), Failure> {
+    let Recording { deps, values, .. } = recording;
     let entities = merge_security_entities(&[&signal.entities]);
     let tactics = normalize_mitre_ids(&signal.mitre_tactics, MitreIdKind::Tactic);
     let techniques = normalize_mitre_ids(&signal.mitre_techniques, MitreIdKind::Technique);
@@ -776,7 +706,7 @@ async fn open_case(
     data.insert("lastDetectedAt".into(), json!(iso(signal.seen_at)));
     data.insert("groupingKey".into(), json!(grouping_key));
     data.insert("detectionCount".into(), json!(1));
-    let detection = Arc::new(NewDetection::of(signal));
+    let detection = Arc::new(NewDetection::of(signal, recording.follows));
     let mut create_by = CreateBy::new(data, InteractionProps::root());
     create_by
         .misc_data_props
@@ -786,6 +716,8 @@ async fn open_case(
         .push(Arc::<NewDetection>::clone(&detection));
     let could_not = "The case could not be opened";
     let case_table = table("SecurityCase").map_err(|error| Failure::of_write(could_not, &error))?;
+    // The timeline begins with the case's opening: what follows from it does not wait.
+    let opened_at = Utc::now();
     let created = deps
         .service
         .create_with(case_table, create_by)
@@ -810,10 +742,11 @@ async fn open_case(
             more_information_in_markdown: None,
             display_color: Some(RED_500),
             user_id: None,
-            posted_at: None,
+            posted_at: Some(opened_at),
         },
     )
     .await;
+    let_go(&deps.pool, id).await;
     let priority_id = id_of(&created.record, "securityCasePriorityId")
         .and_then(|id| Uuid::parse_str(&id).ok())
         .or(priority);
@@ -832,6 +765,10 @@ async fn open_case(
 #[derive(Debug)]
 struct NewDetection {
     id: Uuid,
+    project_id: Uuid,
+    /// As what follows from it reads it, but for its case.
+    recorded: RecordedDetection,
+    follows: Arc<WhatFollows>,
     fingerprint: String,
     severity: String,
     entities: Vec<SecurityEntity>,
@@ -841,7 +778,7 @@ struct NewDetection {
 }
 
 impl NewDetection {
-    fn of(signal: &SecurityDetectionSignal) -> Self {
+    fn of(signal: &SecurityDetectionSignal, follows: &Arc<WhatFollows>) -> Self {
         let id = Uuid::new_v4();
         let now = iso(Utc::now());
         let entities = merge_security_entities(&[&signal.entities]);
@@ -924,6 +861,9 @@ impl NewDetection {
         }
         Self {
             id,
+            project_id: signal.project_id,
+            recorded: recorded_detection(signal, Uuid::nil(), id),
+            follows: Arc::clone(follows),
             fingerprint,
             severity: signal.severity.clone(),
             entities,
@@ -932,7 +872,13 @@ impl NewDetection {
         }
     }
 
-    async fn insert(&self, case_id: Uuid, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    /// Writes it on its case, with what it is to start.
+    async fn insert(
+        &self,
+        case_id: Uuid,
+        recorded_as: RecordedAs,
+        conn: &mut PgConnection,
+    ) -> Result<(), sqlx::Error> {
         let mut row = self.row.clone();
         row.insert("securityCaseId".into(), json!(case_id));
         sqlx::query(
@@ -940,9 +886,14 @@ impl NewDetection {
                SELECT * FROM jsonb_populate_record(NULL::"SecurityDetection", $1)"#,
         )
         .bind(&*storable_json(&Value::Object(row)))
-        .execute(conn)
-        .await
-        .map(|_| ())
+        .execute(&mut *conn)
+        .await?;
+        let detection = RecordedDetection {
+            security_case_id: case_id,
+            ..self.recorded.clone()
+        };
+        let jobs = (self.follows).jobs(self.project_id, &detection, recorded_as);
+        queue_on(conn, &jobs).await
     }
 
     /// The detection as one the next signals can repeat, on the case it was written to.
@@ -974,7 +925,8 @@ impl WritesWithRecord for NewDetection {
         let case_id = id_of(case, "_id")
             .and_then(|id| Uuid::parse_str(&id).ok())
             .ok_or_else(|| DbError::Database("The new case has no id.".to_string()))?;
-        self.insert(case_id, conn).await.map_err(|error| {
+        let written = self.insert(case_id, RecordedAs::NewCase, conn).await;
+        written.map_err(|error| {
             PostgresErrorTranslator::translate_sqlx(&error, Some("SecurityDetection"))
         })
     }
@@ -982,19 +934,21 @@ impl WritesWithRecord for NewDetection {
 
 /// Adds the detection `signal` becomes to an open case.
 async fn join_case(
-    deps: &ExecutorDeps,
+    recording: Recording<'_>,
     signal: &SecurityDetectionSignal,
     case_id: Uuid,
-    values: &CaseValues,
     open_cases: &mut BTreeMap<Uuid, OpenCase>,
 ) -> Result<KnownDetection, Failure> {
+    let deps = recording.deps;
     // The timeline names the detection before what it changes on the case.
     let joined_at = Utc::now();
-    widen_case(deps, case_id, signal, values, open_cases).await?;
-    let detection = NewDetection::of(signal);
+    widen_case(recording, case_id, signal, open_cases).await?;
+    let detection = NewDetection::of(signal, recording.follows);
     let written = async {
         let mut tx = deps.pool.begin().await?;
-        detection.insert(case_id, &mut tx).await?;
+        detection
+            .insert(case_id, RecordedAs::OnOpenCase, &mut tx)
+            .await?;
         sqlx::query(
             r#"UPDATE "SecurityCase"
                SET "detectionCount" = COALESCE("detectionCount", 0) + 1,
@@ -1038,10 +992,9 @@ async fn join_case(
 /// its severity's priority when that ranks above the case's; through the case's hooks, so the
 /// feed says why the case went up (`widenCase`).
 async fn widen_case(
-    deps: &ExecutorDeps,
+    Recording { deps, values, .. }: Recording<'_>,
     case_id: Uuid,
     signal: &SecurityDetectionSignal,
-    values: &CaseValues,
     open_cases: &mut BTreeMap<Uuid, OpenCase>,
 ) -> Result<(), Failure> {
     let Some(case) = open_cases.get_mut(&case_id) else {
@@ -1097,14 +1050,14 @@ async fn widen_case(
 }
 
 async fn record_repeat(
-    deps: &ExecutorDeps,
+    recording: Recording<'_>,
     signal: &SecurityDetectionSignal,
     detection: &KnownDetection,
     case_id: Uuid,
-    values: &CaseValues,
     open_cases: &mut BTreeMap<Uuid, OpenCase>,
     detections: &mut [KnownDetection],
 ) -> Result<(), Failure> {
+    let deps = recording.deps;
     let severity = worse_severity(detection.severity.as_deref(), &signal.severity);
     let entities = merge_security_entities(&[&detection.entities, &signal.entities]);
     let firing_keys = signal
@@ -1126,7 +1079,10 @@ async fn record_repeat(
         }
         None => None,
     };
-    widen_case(deps, case_id, signal, values, open_cases).await?;
+    widen_case(recording, case_id, signal, open_cases).await?;
+    let repeated = recorded_detection(signal, case_id, detection.id);
+    let follows = recording.follows;
+    let jobs = follows.jobs(signal.project_id, &repeated, RecordedAs::Repeat);
     let written = async {
         let mut tx = deps.pool.begin().await?;
         sqlx::query(
@@ -1169,6 +1125,7 @@ async fn record_repeat(
         .bind(signal.seen_at)
         .execute(&mut *tx)
         .await?;
+        queue_on(&mut tx, &jobs).await?;
         tx.commit().await
     };
     written.await.map_err(|error| {
@@ -1182,216 +1139,6 @@ async fn record_repeat(
         }
     }
     Ok(())
-}
-
-/// Playbook action types whose steps only read and write the case inside OneUptime
-/// (`SECURITY_PLAYBOOK_INSIDE_CATEGORIES`: Case, Investigate, FlowControl).
-const INSIDE_ONEUPTIME_ACTIONS: [&str; 10] = [
-    "Assign Case",
-    "Set Case Priority",
-    "Set Case Status",
-    "Add Case Note",
-    "Add Case Labels",
-    "Add Case Tasks",
-    "Check Threat Intel",
-    "Look Up Entity Activity",
-    "Preserve Evidence",
-    "Stop Run",
-];
-
-/// Whether every step in a playbook's stored `steps` JSON array stays inside OneUptime
-/// (`doStepsStayInsideOneUptime`). Any unrecognized or malformed step errs on the side of false.
-pub fn do_steps_stay_inside_oneuptime(steps: Option<&Value>) -> bool {
-    let Some(Value::Array(items)) = steps else {
-        return false;
-    };
-    items.iter().all(|step| {
-        step.as_object()
-            .and_then(|obj| obj.get("action"))
-            .and_then(Value::as_str)
-            .is_some_and(|action| INSIDE_ONEUPTIME_ACTIONS.contains(&action))
-    })
-}
-
-/// The trigger of a playbook that runs when OneUptime AI's triage reads a case as Likely Malicious
-/// (`SecurityPlaybookTrigger.TriagedAsLikelyMalicious`).
-pub(crate) const TRIAGED_AS_LIKELY_MALICIOUS: &str = "Triaged as Likely Malicious";
-
-/// What starts playbooks on a case (`SecurityPlaybookLauncher.launchForCase`).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PlaybookLaunch<'a> {
-    /// The case's project.
-    pub(crate) project_id: Uuid,
-    /// The case.
-    pub(crate) case_id: Uuid,
-    /// The event, as a playbook's trigger names it.
-    pub(crate) trigger: &'a str,
-    /// The detections it is about, each its source and its rule: the one behind the event or, for
-    /// an event about the whole case, each of the case's, any of which may meet a playbook's
-    /// conditions. None for a case opened by hand.
-    pub(crate) detections: &'a [(&'a str, Option<Uuid>)],
-    /// Only the playbooks whose every step stays inside OneUptime: for the setup test's case, so
-    /// a test never tells, pages, escalates or contains anything.
-    pub(crate) only_playbooks_that_stay_inside: bool,
-}
-
-/// Whether a playbook limited to a detection source and to detection rules is for `detection`;
-/// none of either is for every one, a case opened by hand included (`doesPlaybookMatch`).
-fn is_for_detection(
-    wanted_source: Option<&str>,
-    rule_ids: &[String],
-    detection: Option<(&str, Option<Uuid>)>,
-) -> bool {
-    let is_from_source =
-        wanted_source.is_none_or(|wanted| detection.is_some_and(|(source, _)| source == wanted));
-    // A playbook that was saved with its rule's ID in capitals is for that rule too.
-    let is_by_rule = rule_ids.is_empty()
-        || detection.and_then(|(_, rule)| rule).is_some_and(|rule| {
-            let rule = rule.to_string();
-            rule_ids.iter().any(|id| id.eq_ignore_ascii_case(&rule))
-        });
-    is_from_source && is_by_rule
-}
-
-/// Whether the playbook already ran on the case for this trigger (`hasRunOnCase`).
-async fn has_run_on_case(
-    pool: &PgPool,
-    launch: PlaybookLaunch<'_>,
-    playbook_id: Uuid,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "SecurityPlaybookRun"
-               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "securityPlaybookId" = $3
-                 AND "trigger" = $4 AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(launch.project_id)
-    .bind(launch.case_id)
-    .bind(playbook_id)
-    .bind(launch.trigger)
-    .fetch_one(pool)
-    .await
-}
-
-/// Starts the project's enabled playbooks of the event that the case and one of its detections
-/// meet - their minimum priority, detection source and rules - as runs of the case, through the
-/// run's hooks that queue them. The case's triage starts each playbook once per case: one triaged
-/// again never runs it a second time. Never fails what started it; returns how many runs started.
-pub(crate) async fn launch_playbooks(
-    service: &PgService,
-    pool: &PgPool,
-    launch: PlaybookLaunch<'_>,
-) -> u64 {
-    let PlaybookLaunch {
-        project_id,
-        case_id,
-        trigger,
-        detections,
-        only_playbooks_that_stay_inside,
-    } = launch;
-    let playbooks = sqlx::query(
-        r#"SELECT "_id", "minimumSecurityCasePriorityId", "detectionSource", "detectionRuleIds", "steps"
-           FROM "SecurityPlaybook"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE AND "trigger" = $2
-           ORDER BY "createdAt" DESC
-           LIMIT $3"#,
-    )
-    .bind(project_id)
-    .bind(trigger)
-    .bind(LIMIT_PER_PROJECT)
-    .fetch_all(pool)
-    .await;
-    let playbooks = match playbooks {
-        Ok(rows) if !rows.is_empty() => rows,
-        Ok(_) => return 0,
-        Err(error) => {
-            tracing::error!(%project_id, %case_id, error = %error, "SecurityPlaybookLauncher: the playbooks could not be read");
-            return 0;
-        }
-    };
-    let case_priority: Option<Option<Uuid>> = sqlx::query_scalar(
-        r#"SELECT "securityCasePriorityId" FROM "SecurityCase"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(case_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let Some(case_priority) = case_priority else {
-        return 0;
-    };
-    let values = match CaseValues::read(pool, project_id).await {
-        Ok(values) => values,
-        Err(error) => {
-            tracing::error!(%project_id, error = %error, "SecurityPlaybookLauncher: the case priorities could not be read");
-            return 0;
-        }
-    };
-    let Ok(run_table) = table("SecurityPlaybookRun") else {
-        return 0;
-    };
-    let mut started = 0;
-    for playbook in playbooks {
-        let Ok(playbook_id) = playbook.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let minimum: Option<Uuid> = playbook
-            .try_get("minimumSecurityCasePriorityId")
-            .ok()
-            .flatten();
-        if !values.is_at_least(case_priority, minimum) {
-            continue;
-        }
-        let wanted_source: Option<String> = playbook.try_get("detectionSource").ok().flatten();
-        let wanted_source = wanted_source.filter(|source| !source.is_empty());
-        let rule_ids: Vec<String> = text_list(playbook.try_get("detectionRuleIds").ok().flatten())
-            .into_iter()
-            .filter(|id| !id.is_empty())
-            .collect();
-        let is_for = |detection| is_for_detection(wanted_source.as_deref(), &rule_ids, detection);
-        let is_for_one = if detections.is_empty() {
-            is_for(None)
-        } else {
-            detections.iter().any(|detection| is_for(Some(*detection)))
-        };
-        if !is_for_one {
-            continue;
-        }
-        if only_playbooks_that_stay_inside {
-            let steps: Option<Value> = playbook.try_get("steps").ok().flatten();
-            if !do_steps_stay_inside_oneuptime(steps.as_ref()) {
-                continue;
-            }
-        }
-        if trigger == TRIAGED_AS_LIKELY_MALICIOUS {
-            match has_run_on_case(pool, launch, playbook_id).await {
-                Ok(false) => {}
-                Ok(true) => continue,
-                Err(error) => {
-                    tracing::error!(%case_id, %playbook_id, error = %error, "SecurityPlaybookLauncher: whether the playbook ran on the case could not be read, so it was not started");
-                    continue;
-                }
-            }
-        }
-        let mut data: PgRow = Map::new();
-        data.insert("projectId".into(), json!(project_id.to_string()));
-        data.insert("securityCaseId".into(), json!(case_id.to_string()));
-        data.insert("securityPlaybookId".into(), json!(playbook_id.to_string()));
-        data.insert("trigger".into(), json!(trigger));
-        match service
-            .create(run_table, data, &InteractionProps::root(), Vec::new())
-            .await
-        {
-            Ok(_) => started += 1,
-            Err(error) => {
-                tracing::error!(%case_id, %playbook_id, error = %error, "SecurityPlaybookLauncher: could not start the playbook");
-            }
-        }
-    }
-    started
 }
 
 #[cfg(test)]

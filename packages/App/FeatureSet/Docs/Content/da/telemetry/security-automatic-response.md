@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["Sagen siger, hvad<br/>der blev blokeret, hvor<br/>og hvor hurtigt"]
 ```
 
-En politik reagerer på en detektion, så snart den er registreret i sin sag, få sekunder efter at reglen udløses. Dens blokering kommer på din [blokeringsliste](/docs/telemetry/security-cases#blokeringsliste) på samme måde som playbook-trinnet **Blokér adressen**, med politikkens navn som opretter: de destinationer, der håndhæver din blokeringsliste, holder den, den vises på sagens tidslinje og i revisionsloggen, og den udløber af sig selv. Den kræver ingens godkendelse: den, der slog politikken til, godkendte dens blokeringer.
+En politik reagerer på en detektion, så snart den er registreret i sin sag, få sekunder efter at reglen udløses. Dens blokering kommer på din [blokeringsliste](/docs/telemetry/security-cases#blokeringsliste) på samme måde som playbook-trinnet **Blokér adressen**, med politikkens navn som opretter: de destinationer, der håndhæver din blokeringsliste, holder den, den vises på sagens tidslinje og i revisionsloggen, og den udløber af sig selv. Den kræver ingens godkendelse: den, der slog politikken til, godkendte dens blokeringer. En beslutning, der ikke kan træffes med det samme, fordi databasen ikke svarer, eller serveren genstarter, forsøges igen i omkring 40 minutter. Kan den stadig ikke træffes, siger sagen det, og en person tager stilling til adressen.
 
 ## Før du begynder
 
@@ -100,7 +100,7 @@ En egen politik starter slået fra, kører en uges prøveperiode som en færdig 
 ## Fejlfinding
 
 :::details En politik er slået til, men blokerede ikke en adresse
-Se på sagens tidslinje: en politik, der lod en adresse være, siger hvorfor, for eksempel at en logget ind bruger havde brugt den. Tjek, at en destination håndhæver din blokeringsliste, og at politikkens regler viser **Realtid** på dens kort.
+Se på sagens tidslinje: en politik, der lod en adresse være, siger hvorfor, for eksempel at en logget ind bruger havde brugt den. Tjek, at en destination håndhæver din blokeringsliste, og at politikkens regler viser **Realtid** på dens kort. Siger tidslinjen, at OneUptime ikke kunne læse det, beslutningen kræver, så blokér selv adressen fra sagen.
 :::
 
 :::details Siden siger, at timens automatiske blokeringer er brugt op

@@ -358,6 +358,8 @@ Alla aktiverade playbooks kan också köras manuellt, med **Kör playbook** på 
 
 En inaktiverad playbook körs varken av sig själv eller manuellt.
 
+OneUptime sparar det som ett ärende ska starta tillsammans med ärendet. Om databasen inte svarar eller servern startar om just då försöker den igen i omkring 40 minuter, och varje playbook startar ändå bara en gång. En playbook som inte kunde startas står på ärendets **Tidslinje**: starta den med **Kör playbook**.
+
 ### Steg
 
 | Kategori | Steg | Vad det gör |
@@ -578,7 +580,7 @@ Steget säger varför, alldeles intill. Oftast skickar din app inga spår eller 
 :::
 
 :::details En playbook kördes inte
-Kontrollera att den är aktiverad, att dess inställning **Utlösare** passar (Case Opened körs en gång, när ett ärende öppnas), och att ärendet uppfyller dess inställningar **För ärenden med minst**, **Bara för detektioner från** och **Bara för de här detektionsreglerna**. Ett ärende som öppnats manuellt har ingen detektion, så en playbook som är begränsad till en källa eller till regler körs inte på det.
+Titta först på ärendets **Tidslinje**: en playbook som OneUptime inte kunde starta står där, och du startar den med **Kör playbook**. Kontrollera att den är aktiverad, att dess inställning **Utlösare** passar (Case Opened körs en gång, när ett ärende öppnas), och att ärendet uppfyller dess inställningar **För ärenden med minst**, **Bara för detektioner från** och **Bara för de här detektionsreglerna**. Ett ärende som öppnats manuellt har ingen detektion, så en playbook som är begränsad till en källa eller till regler körs inte på det.
 :::
 
 :::details Ett begränsningssteg misslyckades
