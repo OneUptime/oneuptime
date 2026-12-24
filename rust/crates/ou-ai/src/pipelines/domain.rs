@@ -693,6 +693,21 @@ pub(super) fn run_limits_on(
     })
 }
 
+/// The records in `store`'s PostgreSQL: through the server's own service, or, for a store that
+/// holds none, through one with the store's key. None without PostgreSQL.
+pub(super) fn records_of(store: &dyn AiPipelineStore) -> Option<Arc<PgService>> {
+    if let Some(service) = store.pg_service() {
+        return Some(service);
+    }
+    let mut config = PgServiceConfig::without_key();
+    if let Some((secret, previous)) = store.encryption_keys() {
+        config.encryption_secret = secret.to_string();
+        config.previous_encryption_secret = previous.map(str::to_string);
+    }
+    let executor = SqlxPgExecutor::new(store.pg_pool()?.clone(), None);
+    Some(Arc::new(PgService::new(Arc::new(executor), config)))
+}
+
 /// Resolves which services a code-fix run's repository serves on `store`'s PostgreSQL, reading
 /// repository manifests through `github_app` when configured; none without PostgreSQL.
 pub(super) fn build_default_telemetry_scope(
@@ -700,13 +715,7 @@ pub(super) fn build_default_telemetry_scope(
     github_app: Option<Arc<GitHubApp>>,
 ) -> Option<Arc<TelemetryScope>> {
     let pool = store.pg_pool()?.clone();
-    let db = match store.pg_service() {
-        Some(service) => service,
-        None => Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
-        )),
-    };
+    let db = records_of(store)?;
     let mut readers = RepositoryReaders::new(Arc::clone(&db));
     if let Some(app) = github_app {
         readers = readers.with_github_app(app);

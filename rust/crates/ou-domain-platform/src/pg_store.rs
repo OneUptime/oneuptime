@@ -1276,7 +1276,7 @@ impl PlatformStore for PgPlatformStore {
                 encryption_secret: self.encryption_secret.clone(),
                 previous_encryption_secret: self.previous_encryption_secret.clone(),
                 rbac: ou_db_pg::RbacEngine::new().with_billing_enabled(self.is_billing_enabled),
-                ..ou_db_pg::PgServiceConfig::default()
+                ..ou_db_pg::PgServiceConfig::without_key()
             },
         );
         Ok(Some(

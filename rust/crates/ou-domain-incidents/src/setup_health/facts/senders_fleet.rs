@@ -451,7 +451,7 @@ pub(super) async fn read_owners(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             encryption_secret: state.encryption_secret.clone(),
-            ..PgServiceConfig::default()
+            ..PgServiceConfig::without_key()
         },
     );
     let owners = ou_db_pg::project_people::owners(&service, project)

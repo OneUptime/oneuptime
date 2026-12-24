@@ -102,7 +102,7 @@ impl Reader {
             .collect();
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let found = service
             .find_by(

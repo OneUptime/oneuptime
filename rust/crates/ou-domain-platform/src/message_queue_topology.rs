@@ -927,7 +927,7 @@ pub async fn post_message_queue_topology(
         return (StatusCode::OK, Json(resp)).into_response();
     };
 
-    let mut pg_cfg = PgServiceConfig::default();
+    let mut pg_cfg = PgServiceConfig::without_key();
     pg_cfg.rbac.is_billing_enabled = state.config.is_billing_enabled;
     let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), pg_cfg);
 

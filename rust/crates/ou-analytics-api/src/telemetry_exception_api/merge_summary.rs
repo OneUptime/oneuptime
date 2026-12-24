@@ -164,7 +164,7 @@ async fn load_editable_exception(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             rbac: RbacEngine::new().with_billing_enabled(state.is_billing_enabled()),
-            ..PgServiceConfig::default()
+            ..PgServiceConfig::without_key()
         },
     );
     let mut select = Map::new();

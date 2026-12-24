@@ -775,7 +775,7 @@ pub(super) fn build_live_mail_service(
     let pg_cfg = PgServiceConfig {
         encryption_secret: state.config.encryption_secret.clone(),
         previous_encryption_secret: state.config.previous_encryption_secret.clone(),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     let pg_service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

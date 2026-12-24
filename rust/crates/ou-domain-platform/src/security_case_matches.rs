@@ -721,7 +721,7 @@ pub async fn build_case_matches_for_root(
 ) -> Result<Option<CaseMatches>, String> {
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     let props = InteractionProps::root();
     let Some(matches) =

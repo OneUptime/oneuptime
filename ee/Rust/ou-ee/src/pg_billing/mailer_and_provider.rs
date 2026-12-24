@@ -116,7 +116,7 @@ impl NotificationBillingMailer {
             PgServiceConfig {
                 encryption_secret: env.encryption_secret_or_default(),
                 previous_encryption_secret: env.previous_encryption_secret(),
-                ..PgServiceConfig::default()
+                ..PgServiceConfig::without_key()
             },
         ));
         Self::from_service(pg_service, env, cache, dashboard_url, None)

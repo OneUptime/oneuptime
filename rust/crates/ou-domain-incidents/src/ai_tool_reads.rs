@@ -55,7 +55,7 @@ impl IncidentsAiToolReader {
                     Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
                     PgServiceConfig {
                         encryption_secret: self.state.encryption_secret.clone(),
-                        ..PgServiceConfig::default()
+                        ..PgServiceConfig::without_key()
                     },
                 )),
                 None => return Ok(candidates.iter().copied().collect()),
