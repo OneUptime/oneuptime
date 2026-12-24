@@ -281,14 +281,14 @@ const ALERTS: [(&str, &str); 9] = [
 /// Node's code for a request whose TLS handshake failed: the server's certificate refused, or the
 /// server refusing this client's.
 fn tls_code(error: &PinnedRequestError) -> Option<&'static str> {
-    let PinnedRequestError::Unanswered { reason, detail } = error else {
+    let PinnedRequestError::Unanswered { reason } = error else {
         return None;
     };
     match reason {
         Unanswered::Certificate(problem) => Some(problem.code()),
         Unanswered::NameMismatch(_) => Some(NameMismatch::CODE),
         reason => {
-            let said = format!("{reason} {detail}");
+            let said = reason.to_string();
             ALERTS
                 .iter()
                 .find(|(alert, _)| said.contains(&format!("received fatal alert: {alert}")))
@@ -470,16 +470,16 @@ fn unreached(why: &str) -> TransportError {
 
 /// Why a request got no answer, in the words people are given (`API.getFriendlyErrorMessage`).
 fn friendly(error: &PinnedRequestError) -> String {
-    let (said, detail) = match error {
+    let said = match error {
         PinnedRequestError::TooLarge { max_bytes, .. } => {
             return format!("maxContentLength size of {max_bytes} exceeded")
         }
-        PinnedRequestError::Unanswered { reason, detail } => match reason {
+        PinnedRequestError::Unanswered { reason } => match reason {
             Unanswered::Refused(_) => return "Connection Refused.".to_owned(),
             Unanswered::Reset => return "Connection Reset.".to_owned(),
-            reason => (reason.to_string(), detail.to_lowercase()),
+            reason => reason.to_string(),
         },
-        other => (other.to_string(), String::new()),
+        other => other.to_string(),
     };
     let lower = said.to_lowercase();
     for (words, friendly) in [
@@ -492,7 +492,7 @@ fn friendly(error: &PinnedRequestError) -> String {
         ("self-signed certificate", "Self Signed Certificate."),
         ("self signed certificate", "Self Signed Certificate."),
     ] {
-        if lower.contains(words) || detail.contains(words) {
+        if lower.contains(words) {
             return friendly.to_owned();
         }
     }

@@ -30,7 +30,7 @@ pub enum HttpClientError {
     /// SSRF validation rejected the target URL or resolved IP.
     #[error(transparent)]
     Ssrf(#[from] SsrfError),
-    /// Network or HTTP transport error.
+    /// No answer came back, or not a whole one: why, in [`PinnedRequestError`]'s words.
     #[error("HTTP request failed: {0}")]
     Transport(String),
     /// Response exceeded configured maximum byte limit.
@@ -252,7 +252,8 @@ impl PinnedRequest<'_> {
 }
 
 /// Why a pinned request failed. Its text is Node's for the same failure where
-/// Node's is known: the error message axios gives.
+/// Node's is known: the error message axios gives. It never holds the request's
+/// address, which may have a token in it, and is logged by many (#17626).
 #[derive(Debug, Error)]
 pub enum PinnedRequestError {
     /// The SSRF checks refused the URL or one of its addresses.
@@ -263,8 +264,6 @@ pub enum PinnedRequestError {
     Unanswered {
         /// Why, as Node tells it.
         reason: Unanswered,
-        /// reqwest's words for it, which [`HttpClientError::Transport`] keeps.
-        detail: String,
     },
     /// A response came back, but its body stopped before its end.
     #[error("aborted")]
@@ -275,8 +274,6 @@ pub enum PinnedRequestError {
         headers: HeaderMap,
         /// The bytes of the body read before it stopped.
         received: usize,
-        /// reqwest's words for it, which [`HttpClientError::Transport`] keeps.
-        detail: String,
     },
     /// A response came back, but its compressed body could not be decoded.
     #[error("{message}")]
@@ -289,8 +286,6 @@ pub enum PinnedRequestError {
         received: usize,
         /// Node's message for the decode failure (e.g. `"incorrect header check"`).
         message: String,
-        /// reqwest's words for it, which [`HttpClientError::Transport`] keeps.
-        detail: String,
     },
     /// A response came back with a body over the request's limit.
     #[error("Remote response exceeded the allowed size.")]
@@ -311,10 +306,8 @@ impl From<PinnedRequestError> for HttpClientError {
     fn from(error: PinnedRequestError) -> Self {
         match error {
             PinnedRequestError::Ssrf(error) => Self::Ssrf(error),
-            PinnedRequestError::Unanswered { detail, .. }
-            | PinnedRequestError::Aborted { detail, .. }
-            | PinnedRequestError::DecodeFailed { detail, .. } => Self::Transport(detail),
             PinnedRequestError::TooLarge { max_bytes, .. } => Self::ResponseTooLarge { max_bytes },
+            failed => Self::Transport(failed.to_string()),
         }
     }
 }
@@ -483,7 +476,6 @@ async fn send_pinned(
             .build()
             .map_err(|error| PinnedRequestError::Unanswered {
                 reason: unanswered(&error, unanswered_addrs),
-                detail: error.to_string(),
             })
     };
 
@@ -517,7 +509,6 @@ async fn send_pinned(
                 .await
                 .map_err(|error| PinnedRequestError::Unanswered {
                     reason: unanswered(&error, &dialled),
-                    detail: error.to_string(),
                 })
         };
         let resp = match outcome {
@@ -580,7 +571,6 @@ where
 {
     let started = Instant::now();
     let mut connect_errors: Vec<(bool, String)> = Vec::with_capacity(dialled.len());
-    let mut last_detail = String::new();
 
     for (idx, &addr) in dialled.iter().enumerate() {
         let remaining = total_timeout.saturating_sub(started.elapsed());
@@ -610,14 +600,12 @@ where
         match req.send().outside().await {
             Ok(resp) => return Ok(resp),
             Err(error) => {
-                last_detail = error.to_string();
                 if let Some((is_refused, words)) = classify_connect_failure(&error, addr) {
                     connect_errors.push((is_refused, words));
                     continue;
                 }
                 return Err(PinnedRequestError::Unanswered {
                     reason: unanswered(&error, &[addr]),
-                    detail: last_detail,
                 });
             }
         }
@@ -630,10 +618,7 @@ where
     } else {
         Unanswered::Aggregate(connect_errors.into_iter().map(|(_, msg)| msg).collect())
     };
-    Err(PinnedRequestError::Unanswered {
-        reason,
-        detail: last_detail,
-    })
+    Err(PinnedRequestError::Unanswered { reason })
 }
 
 /// If `error` happened while establishing the TCP connection to `addr` (before
@@ -687,10 +672,9 @@ fn classify_connect_failure(error: &reqwest::Error, addr: SocketAddr) -> Option<
 }
 
 /// A request that could not be sent for want of a TLS config.
-fn tls_setup_failed(detail: String) -> PinnedRequestError {
+fn tls_setup_failed(words: String) -> PinnedRequestError {
     PinnedRequestError::Unanswered {
-        reason: Unanswered::Other(detail.clone()),
-        detail,
+        reason: Unanswered::Other(words),
     }
 }
 
@@ -853,9 +837,12 @@ fn without_bounds<'a>(
     error
 }
 
-/// reqwest's words for `error`, each cause's after them.
+/// reqwest's words for `error`, each cause's after them, without the address it names.
 fn chain_words(error: &reqwest::Error) -> String {
     let mut words = error.to_string();
+    if let Some(url) = error.url() {
+        words = words.replace(&format!(" for url ({url})"), "");
+    }
     let mut source = error.source();
     while let Some(cause) = source {
         words = format!("{words}: {cause}");
@@ -902,14 +889,12 @@ async fn read_bounded_body(
                         headers: headers.clone(),
                         received: body.len(),
                         message,
-                        detail: error.to_string(),
                     });
                 }
                 return Err(PinnedRequestError::Aborted {
                     status,
                     headers: headers.clone(),
                     received: body.len(),
-                    detail: error.to_string(),
                 });
             }
         }

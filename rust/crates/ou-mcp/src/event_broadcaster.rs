@@ -2026,7 +2026,7 @@ mod tests {
             AgentEventWebhookSubscription {
                 id: "sub-conn-err".to_string(),
                 project_id: "p1".to_string(),
-                url: format!("http://hook.test:{dead_port}/dead"),
+                url: format!("http://hook.test:{dead_port}/dead?token=s3cr3t"),
                 secret: "s".repeat(20),
                 event_types: vec![McpClosedLoopEventType::FixVerified],
                 service_ids: None,
@@ -2052,6 +2052,19 @@ mod tests {
         assert_eq!(
             retry_hits.load(Ordering::SeqCst),
             AGENT_WEBHOOK_MAX_ATTEMPTS
+        );
+        // What is logged of a webhook that cannot be reached: not its address, which may hold a
+        // token.
+        let unreached = pub_res
+            .webhook_results
+            .iter()
+            .find(|result| result.subscription_id == "sub-conn-err")
+            .and_then(|result| result.error.clone());
+        assert_eq!(
+            unreached,
+            Some(format!(
+                "HTTP request failed: connect ECONNREFUSED 127.0.0.1:{dead_port}"
+            ))
         );
 
         // 3. All 4 publish_* convenience helpers covering optional/fallback branches
