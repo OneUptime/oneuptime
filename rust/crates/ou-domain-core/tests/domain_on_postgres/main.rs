@@ -4,6 +4,10 @@
 
 #[path = "../domain/channel_verification.rs"]
 mod channel_verification;
+#[path = "../domain/dns_server.rs"]
+mod dns_server;
+#[path = "../domain/domain_lookups.rs"]
+mod domain_lookups;
 #[path = "../domain/errors_and_guards.rs"]
 mod errors_and_guards;
 #[path = "../domain/files_settings.rs"]
