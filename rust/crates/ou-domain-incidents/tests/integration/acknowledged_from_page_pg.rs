@@ -17,7 +17,7 @@ use ou_domain_incidents::call_keypad::{DomainKeypadAnswers, NOTIFICATION_ACKNOWL
 use ou_domain_incidents::custom_channel_actions::{
     act, CustomChannelActionResult, CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
 };
-use ou_domain_incidents::domain_jobs::{auto_resolve_episodes, check_sla_breaches};
+use ou_domain_incidents::domain_jobs::check_sla_breaches;
 use ou_domain_incidents::link_pages::handle_acknowledge_post;
 use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use ou_notifications::chat_members::ChatMember;
@@ -349,7 +349,7 @@ async fn all_that_follows_an_acknowledgement_follows_the_answer_to_a_page() -> T
         )
         .await?;
         let episode = w
-            .open_episode_of(Kind::Incident, incident, &[episodes])
+            .open_episode_of(Kind::Incident, &[incident], &[episodes])
             .await?;
         let paged = [
             (Kind::Incident, incident, "Ada"),
@@ -416,7 +416,6 @@ async fn all_that_follows_an_acknowledgement_follows_the_answer_to_a_page() -> T
             "{way:?}"
         );
         // The episode is acknowledged, and nobody is paged any more.
-        auto_resolve_episodes(&jobs(&w), &JobDeadline::none(), true).await?;
         assert_eq!(
             w.state_of(Kind::IncidentEpisode, episode).await?,
             Some(Kind::IncidentEpisode.state(State::Acknowledged)),
@@ -452,7 +451,7 @@ async fn each_kind_of_record_is_acknowledged_by_whoever_answers_its_page() -> Te
         for kind in [Kind::Alert, Kind::IncidentEpisode, Kind::AlertEpisode] {
             let record = w.open(kind, Severity::Critical, &[checkout]).await?;
             let episode = if kind == Kind::Alert {
-                Some(w.open_episode_of(kind, record, &[episodes]).await?)
+                Some(w.open_episode_of(kind, &[record], &[episodes]).await?)
             } else {
                 None
             };
@@ -475,7 +474,6 @@ async fn each_kind_of_record_is_acknowledged_by_whoever_answers_its_page() -> Te
                 [Some(ADA)],
                 "{way:?} {kind:?}"
             );
-            auto_resolve_episodes(&jobs(&w), &JobDeadline::none(), false).await?;
             w.run_job(6).await?;
             assert_eq!(
                 w.people_notified(kind, record).await?,
