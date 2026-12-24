@@ -41,6 +41,13 @@ pub enum AccountMailKind {
     /// `SignupWelcomeEmail`: a new account's welcome, with a link to verify
     /// its address, for a day.
     SignUpWelcome,
+    /// `SignupAccountReadyEmail`: the welcome of a new account that is ready at once, on a server
+    /// that asks for no proof of its address, with a link to the Dashboard.
+    AccountReady {
+        /// Whether it is the server's first account, and so its admin: the email then says where
+        /// the server's settings are.
+        is_master_admin: bool,
+    },
     /// `AccountAlreadyExists`: someone tried to sign up with the address of
     /// an account that has signed up; a link to sign in.
     AccountAlreadyExists,
