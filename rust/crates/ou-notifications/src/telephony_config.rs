@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::email_log::clip_text;
 use crate::email_templates::{EmailEnvelope, ONEUPTIME_PRODUCT_NAME};
+use crate::rollup_category::may_roll_up;
 /// The category (`RollupCategory`'s stored value) an email of a
 /// `UserNotificationSetting.eventType` rolls up in, from Node's table.
 pub use crate::rollup_category::rollup_category_for_event;
@@ -686,7 +687,8 @@ pub enum EmailRollupDecision {
 
 /// Records an owner email in `UserNotificationEmailRollupItem` and decides whether to
 /// send it immediately or defer it into the user's burst rollup (`EmailRollupWriter.ts`,
-/// `#14422` Finding 4).
+/// `#14422` Finding 4). One that cannot wait ([`may_roll_up`]) is sent and not recorded, so it
+/// does not count towards the rollup of the others.
 ///
 /// Fails open (`EmailRollupDecision::SendNow`) on any database error so broken rollup
 /// bookkeeping can NEVER drop a notification.
@@ -699,6 +701,9 @@ pub async fn record_or_defer_owner_email(
     envelope: &EmailEnvelope,
     now: DateTime<Utc>,
 ) -> EmailRollupDecision {
+    if !may_roll_up(event_type) {
+        return EmailRollupDecision::SendNow;
+    }
     // 1. Respect user opt-out in `UserNotificationEmailRollupSetting`.
     let setting_enabled: Option<bool> = match sqlx::query_scalar(
         r#"SELECT "isEnabled"
@@ -1202,13 +1207,23 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        // EmailRollup across alerts, alert-episodes, incident-episodes, and unknown category + currentStatus/currentStatusColor fallback
+        // How severe the record of each email is and how it stands is written down for the rollup.
+        const ALERT: &str = "Send alert created notification when I am the owner of the alert";
         let now = Utc::now();
         for (ev, sev_key) in [
-            ("AlertCreated", "alertSeverity"),
-            ("AlertEpisodeCreated", "episodeSeverity"),
-            ("IncidentEpisodeCreated", "episodeSeverity"),
-            ("ScheduledMaintenanceCreated", "other"),
+            (ALERT, "alertSeverity"),
+            (
+                "Send alert episode created notification when I am the owner of the alert episode",
+                "episodeSeverity",
+            ),
+            (
+                "Send incident episode created notification when I am the owner of the incident episode",
+                "episodeSeverity",
+            ),
+            (
+                "Send event created notification when I am the owner of the event",
+                "other",
+            ),
         ] {
             let mut vars = Map::new();
             vars.insert(sev_key.to_owned(), json!("Critical"));
@@ -1235,6 +1250,35 @@ mod tests {
             .await;
             assert_eq!(dec, EmailRollupDecision::SendNow);
         }
+        type Written = (String, Option<String>, Option<String>, String, String);
+        let written: Vec<Written> = sqlx::query_as(
+            r#"SELECT "rollupCategory", "severity", "severityColor", "currentState", "currentStateColor"
+               FROM "UserNotificationEmailRollupItem" WHERE "projectId" = $1
+               ORDER BY "rollupCategory""#,
+        )
+        .bind(project_id)
+        .fetch_all(&pool)
+        .await?;
+        let line = |category: &str, severity: Option<(&str, &str)>| -> Written {
+            let (severity, color) = severity.unzip();
+            (
+                category.to_owned(),
+                severity.map(str::to_owned),
+                color.map(str::to_owned),
+                "Triggered".to_owned(),
+                "#00ff00".to_owned(),
+            )
+        };
+        let critical = Some(("Critical", "#ff0000"));
+        assert_eq!(
+            written,
+            [
+                line("alert-episodes", critical),
+                line("alerts", critical),
+                line("incident-episodes", critical),
+                line("scheduled-maintenance", None),
+            ]
+        );
 
         // Closed pool exercises fail-open DB error branch cleanly
         pool.close().await;
@@ -1252,7 +1296,7 @@ mod tests {
                 project_id,
                 user_id,
                 "tc@example.test",
-                "AlertCreated",
+                ALERT,
                 &closed_env,
                 now,
             )
