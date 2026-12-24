@@ -41,7 +41,7 @@
 //! answer, and in this process too, for when Valkey cannot be reached.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -57,13 +57,11 @@ use hyper::body::Frame;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_cache::CacheBackend;
 use ou_http_kit::tls::{node_tls_config, CertificateCheck};
+use ou_http_kit::{connect_to_one_of, tls_failure_code};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
-use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::TlsConnector;
 
 use crate::network_check::{io_code, lookup_code};
 
@@ -1336,38 +1334,35 @@ async fn open(
     target: &AddressCheckTarget,
     alpn: &[&[u8]],
 ) -> Result<(Box<dyn Connection>, Option<String>), String> {
-    let stream = TcpStream::connect((target.hostname.as_str(), target.port))
+    let found = tokio::net::lookup_host((target.hostname.as_str(), target.port)).await;
+    let addresses: Vec<SocketAddr> = found.map_err(|err| io_code(&err))?.collect();
+    let stream = connect_to_one_of(&addresses)
         .await
         .map_err(|err| io_code(&err))?;
     let _ = stream.set_nodelay(true);
     if !target.is_https {
         return Ok((Box::new(stream), None));
     }
-    let mut config = node_tls_config(CertificateCheck::Skipped).map_err(|_| "ERROR".to_string())?;
-    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
-    let name = match target.hostname.parse::<IpAddr>() {
-        Ok(address) => ServerName::IpAddress(address.into()),
-        Err(_) => ServerName::try_from(target.hostname.clone())
-            .map_err(|_| "ERR_INVALID_ARG_VALUE".to_string())?,
-    };
-    let tls = TlsConnector::from(Arc::new(config))
-        .connect(name, stream)
+    let tls = node_tls_config(CertificateCheck::Skipped)
+        .and_then(|tls| tls.offering(alpn))
+        .map_err(|_| "ERROR".to_string())?;
+    let tls = tls
+        .connect(&target.hostname, stream)
         .await
         .map_err(|err| tls_code(&err))?;
     let negotiated = tls
-        .get_ref()
-        .1
-        .alpn_protocol()
+        .alpn()
         .map(|protocol| String::from_utf8_lossy(protocol).into_owned());
     Ok((Box::new(tls), negotiated))
 }
 
-/// A TLS handshake's failure, as Node names it: `EPROTO` for what TLS refused.
+/// A TLS handshake's failure, as Node names it: `EPROTO` for what TLS refused without a code of
+/// its own.
 fn tls_code(error: &std::io::Error) -> String {
-    match error.kind() {
+    tls_failure_code(error).unwrap_or_else(|| match error.kind() {
         std::io::ErrorKind::InvalidData | std::io::ErrorKind::Other => "EPROTO".to_string(),
         _ => io_code(error),
-    }
+    })
 }
 
 /// A hyper failure, as Node names it: the I/O error under it, when there is one.

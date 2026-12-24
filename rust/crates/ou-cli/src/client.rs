@@ -3,7 +3,7 @@
 
 use crate::error::CliError;
 use crate::js_value::JsValue;
-use ou_http_kit::with_process_roots;
+use ou_http_kit::{connecting_within, with_process_roots};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use serde_json::{json, Value};
@@ -189,9 +189,9 @@ pub fn build_same_server_client(
             reqwest::ClientBuilder::add_root_certificate,
         )
         .redirect(policy)
-        .connect_timeout(CONNECT_TIMEOUT)
         .tcp_keepalive(Duration::from_secs(60))
         .danger_accept_invalid_certs(settings.accept_invalid_certs);
+    builder = connecting_within(builder, CONNECT_TIMEOUT);
     if let Some(timeout) = answer_timeout {
         builder = builder.read_timeout(timeout);
     }

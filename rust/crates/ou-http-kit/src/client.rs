@@ -2,26 +2,28 @@
 //! and bounded response reading (`WEBHOOK_MAX_RESPONSE_BYTES = 1 MiB`).
 
 use crate::body_budget::BodyBudget;
+use crate::connect::{connecting_within, HTTP_ADDRESS_TIME};
 use crate::proxy::{client_through, ProxyConfig};
 use crate::ssrf::{pinned_client_direct, SsrfError, SsrfPolicy};
-use crate::step_failure::{proxy_not_reached, proxy_refused, proxy_wants_a_login};
+use crate::step_failure::{
+    no_tls_with_the_proxy, proxy_not_reached, proxy_refused, proxy_wants_a_login,
+};
 use crate::tls::{
-    self, trusting_process_roots, CertificateCheck, CertificateProblem, NameMismatch, TlsOptions,
-    TrustRoots,
+    self, node_tls_config_with_options, trusting_process_roots, CertificateCheck,
+    CertificateProblem, ClientTls, Failure, NameMismatch, TlsOptions, TrustRoots,
 };
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http::header::HeaderValue;
 use http::{HeaderMap, Method, StatusCode};
 use ou_config::TextRoom;
+use ou_connect::{ending_before, in_nodes_order, time_left, NotConnected, Unreached};
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::{redirect, Client};
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, RootCertStore};
 use std::error::Error as StdError;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -256,7 +258,7 @@ impl PinnedRequest<'_> {
             retry,
             self,
             Route::OutboundProxy,
-            Tls::Checked(TrustRoots::of_process().store()),
+            Tls::Checked(TrustRoots::of_process()),
             None,
         )
         .await?
@@ -277,7 +279,7 @@ impl PinnedRequest<'_> {
             retry,
             self,
             Route::Direct,
-            Tls::Checked(TrustRoots::of_process().store()),
+            Tls::Checked(TrustRoots::of_process()),
             None,
         )
         .await?
@@ -301,7 +303,7 @@ impl PinnedRequest<'_> {
             retry,
             self,
             Route::Direct,
-            Tls::Checked(roots.store()),
+            Tls::Checked(roots.clone()),
             budget,
         )
         .await
@@ -422,6 +424,15 @@ pub enum Unanswered {
     /// The server's certificate did not match the requested hostname or IP.
     #[error("{0}")]
     NameMismatch(NameMismatch),
+    /// The TLS handshake failed for another reason: no cipher both sides have,
+    /// no TLS on that port.
+    #[error("{words}")]
+    Tls {
+        /// Node's code for it, if there is one.
+        code: Option<String>,
+        /// Why, in words of its own.
+        words: String,
+    },
     /// Nothing was sent, for a setting of the request's: its TLS options, or the outbound proxy.
     #[error("{0}")]
     NotSent(String),
@@ -452,7 +463,7 @@ enum Tls {
     Reqwest,
     /// Ours: the request's [`CertificateCheck`] against these roots, keeping
     /// what Node would say of a certificate it refuses.
-    Checked(Arc<RootCertStore>),
+    Checked(TrustRoots),
 }
 
 /// How a pinned request reaches its target.
@@ -502,38 +513,39 @@ async fn send_pinned(
         port,
     );
 
-    // Apply optional SNI `servername` override for HTTPS requests while
-    // keeping TCP dialing strictly pinned to the SSRF-validated `dialled` IPs.
+    // A name of the request's own for the handshake (`servername`). rustls is told it by the
+    // URL alone; the addresses dialled stay the checked ones.
     let mut transport_url = validated_url.clone();
     let mut dial_host = host.clone();
     let mut transport_is_literal = literal.is_some();
-    if validated_url.scheme() == "https" {
-        if let Some(ref sni) = tls_options.servername {
-            if !sni.is_empty() && sni.parse::<IpAddr>().is_err() {
-                let _ = ServerName::try_from(sni.clone())
-                    .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
-                if !headers.contains_key(http::header::HOST) {
-                    let orig_authority = match validated_url.port() {
-                        Some(explicit_port) => format!("{raw_host}:{explicit_port}"),
-                        None => raw_host.to_string(),
-                    };
-                    if let Ok(hv) = HeaderValue::from_str(&orig_authority) {
-                        headers.insert(http::header::HOST, hv);
-                    }
+    let servername = tls_options.servername.as_deref().filter(|name| {
+        validated_url.scheme() == "https" && !name.is_empty() && name.parse::<IpAddr>().is_err()
+    });
+    if let Some(sni) = servername {
+        let _ = ServerName::try_from(sni)
+            .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
+        if tls::IS_NAMED_BY_THE_URL {
+            if !headers.contains_key(http::header::HOST) {
+                let orig_authority = match validated_url.port() {
+                    Some(explicit_port) => format!("{raw_host}:{explicit_port}"),
+                    None => raw_host.to_string(),
+                };
+                if let Ok(hv) = HeaderValue::from_str(&orig_authority) {
+                    headers.insert(http::header::HOST, hv);
                 }
-                transport_url
-                    .set_host(Some(sni))
-                    .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
-                dial_host = sni.clone();
-                transport_is_literal = false;
             }
+            transport_url
+                .set_host(Some(sni))
+                .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
+            dial_host = sni.to_string();
+            transport_is_literal = false;
         }
     }
 
-    let tls_config: Option<ClientConfig> = match tls {
+    let own_tls: Option<ClientTls> = match tls {
         Tls::Reqwest => None,
         Tls::Checked(roots) => Some(
-            tls::client_config_with_options(certificate_check, roots, &tls_options)
+            node_tls_config_with_options(certificate_check, &roots, &tls_options)
                 .map_err(not_sent)?,
         ),
     };
@@ -546,13 +558,13 @@ async fn send_pinned(
         let mut builder = Client::builder()
             .redirect(redirect::Policy::none())
             .timeout(total_timeout);
-        if let Some(ct) = connect_timeout {
-            builder = builder.connect_timeout(ct);
-        }
-        builder = match &tls_config {
+        builder = match &own_tls {
             None => trusting_process_roots(builder),
-            Some(cfg) => builder.use_preconfigured_tls(cfg.clone()),
+            Some(tls) => tls.onto(builder),
         };
+        if let Some(limit) = connect_timeout {
+            builder = connecting_within(builder, limit);
+        }
         builder = match (&proxy, pinned_ips.filter(|ips| !ips.is_empty())) {
             (Some(proxy), _) => client_through(builder, proxy.clone()),
             (None, Some(ips)) => pinned_client_direct(builder, &dial_host, ips),
@@ -670,21 +682,24 @@ where
     ) -> Result<Client, PinnedRequestError>,
 {
     let started = Instant::now();
-    let mut connect_errors: Vec<(bool, String)> = Vec::with_capacity(dialled.len());
+    let mut connect_errors: Vec<(io::ErrorKind, String)> = Vec::with_capacity(dialled.len());
 
     for (idx, &addr) in dialled.iter().enumerate() {
         let remaining = total_timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() && !connect_errors.is_empty() {
             break;
         }
+        // Whoever asked may give up before the request's own time is over.
+        let to_connect = time_left().map_or(remaining, |left| left.min(remaining));
         let left = (dialled.len() - idx) as u32;
-        let per_connect = if left > 1 {
-            (remaining / left)
-                .min(Duration::from_millis(500))
-                .max(Duration::from_millis(1))
-        } else {
-            remaining.max(Duration::from_millis(1))
-        };
+        let is_silence = |(kind, _): &(io::ErrorKind, String)| *kind == io::ErrorKind::TimedOut;
+        let per_connect = match left {
+            // There is more to tell than that the request's time is over.
+            1 if !connect_errors.iter().all(is_silence) => ending_before(to_connect),
+            1 => remaining,
+            several => (to_connect / several).min(HTTP_ADDRESS_TIME),
+        }
+        .max(Duration::from_millis(1));
         let client = build_client(
             Some(vec![addr.ip()]),
             Some(per_connect),
@@ -700,8 +715,8 @@ where
         match req.send().outside().await {
             Ok(resp) => return Ok(resp),
             Err(error) => {
-                if let Some((is_refused, words)) = classify_connect_failure(&error, addr) {
-                    connect_errors.push((is_refused, words));
+                if let Some(failure) = classify_connect_failure(&error, addr) {
+                    connect_errors.push(failure);
                     continue;
                 }
                 return Err(PinnedRequestError::Unanswered {
@@ -711,8 +726,9 @@ where
         }
     }
 
+    let is_refusal = |(kind, _): &(_, String)| *kind == io::ErrorKind::ConnectionRefused;
     let all_refused =
-        connect_errors.len() == dialled.len() && connect_errors.iter().all(|(r, _)| *r);
+        connect_errors.len() == dialled.len() && connect_errors.iter().all(is_refusal);
     let reason = if all_refused {
         Unanswered::Refused(dialled.to_vec())
     } else {
@@ -721,54 +737,67 @@ where
     Err(PinnedRequestError::Unanswered { reason })
 }
 
+/// Node's words for an `address` that was not connected to for a reason of this kind, if it is
+/// one they are known for.
+fn connect_words(kind: io::ErrorKind, address: SocketAddr) -> Option<String> {
+    let code = match kind {
+        io::ErrorKind::ConnectionRefused => "ECONNREFUSED",
+        io::ErrorKind::TimedOut => "ETIMEDOUT",
+        io::ErrorKind::NetworkUnreachable => "ENETUNREACH",
+        io::ErrorKind::HostUnreachable => "EHOSTUNREACH",
+        io::ErrorKind::AddrNotAvailable => "EADDRNOTAVAIL",
+        io::ErrorKind::PermissionDenied => "EACCES",
+        _ => return None,
+    };
+    Some(format!(
+        "connect {code} {}:{}",
+        address.ip(),
+        address.port()
+    ))
+}
+
+/// What Node says when none of a server's several addresses was connected to.
+fn none_connected(unreached: &[Unreached]) -> Unanswered {
+    let is_refusal = |one: &Unreached| one.error.kind() == io::ErrorKind::ConnectionRefused;
+    if unreached.iter().all(is_refusal) {
+        return Unanswered::Refused(unreached.iter().map(|one| one.address).collect());
+    }
+    let words = |Unreached { address, error }: &Unreached| {
+        connect_words(error.kind(), *address)
+            .unwrap_or_else(|| format!("connect {}:{} ({error})", address.ip(), address.port()))
+    };
+    Unanswered::Aggregate(unreached.iter().map(words).collect())
+}
+
 /// If `error` happened while establishing the TCP connection to `addr` (before
-/// TLS or HTTP), returns `(is_conn_refused, node_words)` so the caller can try
+/// TLS or HTTP), returns its kind and Node's words so the caller can try
 /// the next address and build a per-address aggregate error.
-fn classify_connect_failure(error: &reqwest::Error, addr: SocketAddr) -> Option<(bool, String)> {
+fn classify_connect_failure(
+    error: &reqwest::Error,
+    addr: SocketAddr,
+) -> Option<(io::ErrorKind, String)> {
     // A TLS error means TCP connect succeeded; do not fall back to another IP.
-    if causes(error).any(|cause| cause.downcast_ref::<rustls::Error>().is_some()) {
+    if causes(error).any(tls::is_of_tls) {
         return None;
     }
-    for cause in causes(error) {
-        if let Some(io) = cause.downcast_ref::<io::Error>() {
-            let code = match io.kind() {
-                io::ErrorKind::ConnectionRefused => {
-                    return Some((
-                        true,
-                        format!("connect ECONNREFUSED {}:{}", addr.ip(), addr.port()),
-                    ))
-                }
-                io::ErrorKind::TimedOut => "ETIMEDOUT",
-                io::ErrorKind::NetworkUnreachable => "ENETUNREACH",
-                io::ErrorKind::HostUnreachable => "EHOSTUNREACH",
-                io::ErrorKind::AddrNotAvailable => "EADDRNOTAVAIL",
-                io::ErrorKind::PermissionDenied => "EACCES",
-                _ => continue,
-            };
-            return Some((
-                false,
-                format!("connect {code} {}:{}", addr.ip(), addr.port()),
-            ));
-        }
+    let told = causes(error).find_map(|cause| {
+        let kind = cause.downcast_ref::<io::Error>()?.kind();
+        Some((kind, connect_words(kind, addr)?))
+    });
+    if told.is_some() || !error.is_connect() {
+        return told;
     }
-    if error.is_connect() {
-        if error.is_timeout() {
-            return Some((
-                false,
-                format!("connect ETIMEDOUT {}:{}", addr.ip(), addr.port()),
-            ));
-        }
-        return Some((
-            false,
-            format!(
-                "connect {}:{} ({})",
-                addr.ip(),
-                addr.port(),
-                chain_words(error)
-            ),
-        ));
+    if error.is_timeout() {
+        let kind = io::ErrorKind::TimedOut;
+        return Some((kind, connect_words(kind, addr)?));
     }
-    None
+    let words = format!(
+        "connect {}:{} ({})",
+        addr.ip(),
+        addr.port(),
+        chain_words(error)
+    );
+    Some((io::ErrorKind::Other, words))
 }
 
 /// A request that could not be sent as it is set up: its TLS config, or the outbound proxy.
@@ -780,47 +809,33 @@ fn not_sent(words: String) -> PinnedRequestError {
 
 /// The addresses a request dials, in the order Node dials them.
 fn dial_order(ips: &[IpAddr], port: u16) -> Vec<SocketAddr> {
-    let first_is_v6 = ips.first().is_some_and(IpAddr::is_ipv6);
-    let mut first_family = Vec::new();
-    let mut other_family = Vec::new();
-    for ip in ips {
-        let family = match ip.is_ipv6() == first_is_v6 {
-            true => &mut first_family,
-            false => &mut other_family,
-        };
-        if !family.contains(ip) {
-            family.push(*ip);
-        }
-    }
-    (0..first_family.len().max(other_family.len()))
-        .flat_map(|turn| {
-            first_family
-                .get(turn)
-                .into_iter()
-                .chain(other_family.get(turn))
-        })
-        .map(|ip| SocketAddr::new(*ip, port))
-        .collect()
+    let with_port = |ip: &IpAddr| SocketAddr::new(*ip, port);
+    in_nodes_order(ips.iter().map(with_port))
 }
 
 /// The certificate refusal `error`, or one of its causes, is: one a client
 /// made with [`crate::tls::node_tls_config`] refused, in Node's words.
 pub fn certificate_problem(error: &(dyn StdError + 'static)) -> Option<CertificateProblem> {
-    causes(error).find_map(|cause| {
-        cause
-            .downcast_ref::<rustls::Error>()
-            .and_then(CertificateProblem::of)
+    causes(error).find_map(|cause| match Failure::of(cause)? {
+        Failure::Certificate(problem) => Some(problem),
+        _ => None,
     })
 }
 
 /// The name mismatch `error`, or one of its causes, is: a certificate that does
 /// not name the host it was asked for, in Node's words.
 pub fn certificate_name_mismatch(error: &(dyn StdError + 'static)) -> Option<NameMismatch> {
-    causes(error).find_map(|cause| {
-        cause
-            .downcast_ref::<rustls::Error>()
-            .and_then(NameMismatch::of)
+    causes(error).find_map(|cause| match Failure::of(cause)? {
+        Failure::Name(mismatch) => Some(mismatch),
+        _ => None,
     })
+}
+
+/// Node's code (`error.code`) for the failure of TLS `error`, or one of its causes, is:
+/// `CERT_HAS_EXPIRED`, `ERR_SSL_WRONG_VERSION_NUMBER`. `None` for another failure, and for one
+/// Node had no code for.
+pub fn tls_failure_code(error: &(dyn StdError + 'static)) -> Option<String> {
+    causes(error).find_map(Failure::of)?.code()
 }
 
 /// Why a request of a client of the caller's own got no response, as Node
@@ -835,7 +850,7 @@ pub fn unanswered_reason(error: &reqwest::Error, dialled: &[SocketAddr]) -> Unan
 /// `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`. A certificate's refusal is known from a
 /// client made with [`crate::tls::node_tls_config`]. `None` where Node's code is
 /// not known.
-pub fn unanswered_code(error: &reqwest::Error) -> Option<&'static str> {
+pub fn unanswered_code(error: &reqwest::Error) -> Option<String> {
     let known = causes(error).find_map(|cause| {
         let io = cause
             .downcast_ref::<io::Error>()
@@ -847,16 +862,12 @@ pub fn unanswered_code(error: &reqwest::Error) -> Option<&'static str> {
                 io::ErrorKind::HostUnreachable => Some("EHOSTUNREACH"),
                 _ => None,
             });
-        let certificate = cause.downcast_ref::<rustls::Error>().and_then(|error| {
-            CertificateProblem::of(error)
-                .map(|problem| problem.code())
-                .or_else(|| NameMismatch::of(error).map(|_| "ERR_TLS_CERT_ALTNAME_INVALID"))
-        });
+        let tls = Failure::of(cause).and_then(|failure| failure.code());
         let hung_up = cause
             .downcast_ref::<hyper::Error>()
             .filter(|error| error.is_incomplete_message())
             .map(|_| "ECONNRESET");
-        io.or(certificate).or(hung_up)
+        tls.or_else(|| io.or(hung_up).map(ToString::to_string))
     });
     if known.is_some() {
         return known;
@@ -864,14 +875,15 @@ pub fn unanswered_code(error: &reqwest::Error) -> Option<&'static str> {
     // A name's failed lookup has no kind of its own: getaddrinfo's words tell it.
     let words = chain_words(error);
     if words.contains("dns error") {
-        return Some(if words.contains("Temporary failure in name resolution") {
+        let code = if words.contains("Temporary failure in name resolution") {
             "EAI_AGAIN"
         } else {
             "ENOTFOUND"
-        });
+        };
+        return Some(code.to_string());
     }
     // axios gives up on a request that takes too long with a code of its own.
-    error.is_timeout().then_some("ECONNABORTED")
+    error.is_timeout().then(|| "ECONNABORTED".to_string())
 }
 
 /// The addresses a request to `ips` on `port` dials, in the order Node dials
@@ -890,6 +902,9 @@ fn unanswered(error: &reqwest::Error, dialled: &[SocketAddr]) -> Unanswered {
 
 /// Why a request to `url` that went through the outbound proxy got no response.
 fn unanswered_through_a_proxy(error: &reqwest::Error, url: &url::Url) -> Unanswered {
+    if let Some(failure) = causes(error).find_map(Failure::of_a_proxy) {
+        return Unanswered::NotSent(no_tls_with_the_proxy(&failure, url));
+    }
     // Nobody but the proxy was dialled, and over http it is the only one to connect to.
     let is_http = url.scheme() == "http";
     match unanswered(error, &[]) {
@@ -907,6 +922,10 @@ fn unanswered_through_a_proxy(error: &reqwest::Error, url: &url::Url) -> Unanswe
 /// What Node would say of a failure `cause` caused, if it is one Node's words
 /// are known for.
 fn known_cause(cause: &(dyn StdError + 'static), dialled: &[SocketAddr]) -> Option<Unanswered> {
+    let of_a_server = |none: &&NotConnected| !none.is_of_the_proxy();
+    if let Some(none) = NotConnected::inside(cause).filter(of_a_server) {
+        return Some(none_connected(none.unreached()));
+    }
     let io = cause
         .downcast_ref::<io::Error>()
         .and_then(|io| match io.kind() {
@@ -914,10 +933,10 @@ fn known_cause(cause: &(dyn StdError + 'static), dialled: &[SocketAddr]) -> Opti
             io::ErrorKind::ConnectionReset => Some(Unanswered::Reset),
             _ => None,
         });
-    let certificate = cause.downcast_ref::<rustls::Error>().and_then(|error| {
-        CertificateProblem::of(error)
-            .map(Unanswered::Certificate)
-            .or_else(|| NameMismatch::of(error).map(Unanswered::NameMismatch))
+    let tls = Failure::of(cause).map(|failure| match failure {
+        Failure::Certificate(problem) => Unanswered::Certificate(problem),
+        Failure::Name(mismatch) => Unanswered::NameMismatch(mismatch),
+        Failure::Other { code, words } => Unanswered::Tls { code, words },
     });
     let hyper_err = cause.downcast_ref::<hyper::Error>().and_then(|error| {
         if error.is_incomplete_message() {
@@ -928,12 +947,13 @@ fn known_cause(cause: &(dyn StdError + 'static), dialled: &[SocketAddr]) -> Opti
             None
         }
     });
-    io.or(certificate).or(hyper_err)
+    io.or(tls).or(hyper_err)
 }
 
 /// `error` and its causes, outermost first. An I/O error's `source` passes
-/// over the error it wraps, so that is taken instead.
-pub(crate) fn causes<'a>(
+/// over the error it wraps, so that is taken instead, and an error of TLS
+/// names none, so the I/O error in it is.
+pub fn causes<'a>(
     error: &'a (dyn StdError + 'static),
 ) -> impl Iterator<Item = &'a (dyn StdError + 'static)> {
     std::iter::successors(Some(error), |&cause| cause_of(cause))
@@ -943,7 +963,7 @@ pub(crate) fn causes<'a>(
 fn cause_of<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + 'static)> {
     match error.downcast_ref::<io::Error>() {
         Some(io) => io.get_ref().map(without_bounds),
-        None => error.source(),
+        None => tls::inside(error).or_else(|| error.source()),
     }
 }
 
@@ -1085,6 +1105,7 @@ mod tests {
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use std::net::Ipv4Addr;
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
@@ -1125,9 +1146,10 @@ mod tests {
             stream.shutdown().await
         });
 
-        let mut roots = RootCertStore::empty();
-        roots.add(ca.der().clone())?;
-        roots.roots.truncate(usize::from(!untrusting));
+        let roots = match untrusting {
+            true => TrustRoots::of_pem(b""),
+            false => TrustRoots::of_pem(ca.pem().as_bytes()),
+        };
         let request = PinnedRequest {
             method: Method::GET,
             url: &format!("https://pinned.test:{port}/"),
@@ -1150,7 +1172,7 @@ mod tests {
             &retry,
             request,
             Route::Direct,
-            Tls::Checked(Arc::new(roots)),
+            Tls::Checked(roots),
             None,
         );
         let sent = tokio::time::timeout(Duration::from_secs(20), sent).await?;
@@ -1180,11 +1202,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_request_is_sent_without_a_root_to_check_certificates_against() -> TestResult {
+    async fn no_certificate_is_taken_without_a_root_to_check_it_against() -> TestResult {
         let refused = get_from_test_ca("pinned.test", true).await?;
         assert_eq!(
             refused.map_err(|error| error.to_string()),
-            Err("TLS could not be set up: no root trust anchors were provided".to_string())
+            Err(CertificateProblem::FirstUnverified.to_string())
         );
         Ok(())
     }
@@ -1249,8 +1271,7 @@ mod tests {
                 }
             }
         });
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(ca.der().clone())?;
+        let roots = TrustRoots::of_pem(ca.pem().as_bytes());
         let policy = SsrfPolicy {
             allowlist: vec![
                 crate::AllowlistEntry::ExactHost("origin.test".to_string()),
@@ -1280,7 +1301,7 @@ mod tests {
                 },
             },
             Route::Direct,
-            Tls::Checked(Arc::new(roots.clone())),
+            Tls::Checked(roots.clone()),
             None,
         )
         .await?;
@@ -1304,7 +1325,7 @@ mod tests {
                 },
             },
             Route::Direct,
-            Tls::Checked(Arc::new(roots)),
+            Tls::Checked(roots),
             None,
         )
         .await;

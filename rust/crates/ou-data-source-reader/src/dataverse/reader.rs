@@ -9,7 +9,8 @@ use crate::sql_server::tiberius_row;
 use ou_database_agent::rows::{is_table_excluded, read_exclusions, Row};
 use ou_database_agent::session::{APPLICATION_NAME, CONNECT_TIMEOUT};
 use ou_database_agent::work::DatabaseAgentColumn;
-use std::net::IpAddr;
+use ou_http_kit::connect_to_one_of;
+use std::net::{IpAddr, SocketAddr};
 use tiberius::{AuthMethod, Client as TdsClient, Config as TdsConfig, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
@@ -767,12 +768,12 @@ impl DataverseReader {
         addresses: &[IpAddr],
     ) -> Result<&mut TdsClient<Compat<TcpStream>>, EngineError> {
         if self.tds_client.is_none() {
-            let address = *addresses.first().ok_or_else(|| {
-                EngineError::plain(describe_dataverse_sql_error(
+            if addresses.is_empty() {
+                return Err(EngineError::plain(describe_dataverse_sql_error(
                     false,
                     "No address of the environment is known.",
-                ))
-            })?;
+                )));
+            }
             let token = self.api.get_access_token().await?;
             let host = self.api.host().to_string();
             let mut last_error: Option<(bool, String)> = None;
@@ -787,7 +788,9 @@ impl DataverseReader {
                 config.encryption(EncryptionLevel::Required);
 
                 let connect_fut = async {
-                    let tcp = TcpStream::connect((address, port))
+                    let with_port = |&ip| SocketAddr::new(ip, port);
+                    let addresses: Vec<SocketAddr> = addresses.iter().map(with_port).collect();
+                    let tcp = connect_to_one_of(&addresses)
                         .await
                         .map_err(|e| (true, false, e.to_string()))?;
                     let _ = tcp.set_nodelay(true);

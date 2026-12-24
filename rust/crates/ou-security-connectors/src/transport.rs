@@ -252,30 +252,19 @@ impl TransportError {
     }
 }
 
-/// The TLS alerts a server sends a client it refuses, with Node's (OpenSSL's) code for each: how
-/// rustls names one it received, then the code.
-const ALERTS: [(&str, &str); 9] = [
-    (
-        "CertificateRequired",
-        "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
-    ),
-    ("UnknownCA", "ERR_SSL_TLSV1_ALERT_UNKNOWN_CA"),
-    (
-        "CertificateExpired",
-        "ERR_SSL_SSLV3_ALERT_CERTIFICATE_EXPIRED",
-    ),
-    (
-        "CertificateRevoked",
-        "ERR_SSL_SSLV3_ALERT_CERTIFICATE_REVOKED",
-    ),
-    (
-        "CertificateUnknown",
-        "ERR_SSL_SSLV3_ALERT_CERTIFICATE_UNKNOWN",
-    ),
-    ("BadCertificate", "ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE"),
-    ("AccessDenied", "ERR_SSL_TLSV1_ALERT_ACCESS_DENIED"),
-    ("DecryptError", "ERR_SSL_TLSV1_ALERT_DECRYPT_ERROR"),
-    ("HandshakeFailure", "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE"),
+/// The TLS alerts a server sends a client it refuses, by the codes people are told
+/// (`CLIENT_CERTIFICATE_REFUSED_CODES`). Newer OpenSSL has other words before `ALERT` for some.
+const ALERTS: [&str; 10] = [
+    "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+    "ERR_SSL_TLSV1_ALERT_UNKNOWN_CA",
+    "ERR_SSL_SSLV3_ALERT_CERTIFICATE_EXPIRED",
+    "ERR_SSL_SSLV3_ALERT_CERTIFICATE_REVOKED",
+    "ERR_SSL_SSLV3_ALERT_CERTIFICATE_UNKNOWN",
+    "ERR_SSL_SSLV3_ALERT_UNSUPPORTED_CERTIFICATE",
+    "ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE",
+    "ERR_SSL_TLSV1_ALERT_ACCESS_DENIED",
+    "ERR_SSL_TLSV1_ALERT_DECRYPT_ERROR",
+    "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE",
 ];
 
 /// Node's code for a request whose TLS handshake failed: the server's certificate refused, or the
@@ -287,13 +276,15 @@ fn tls_code(error: &PinnedRequestError) -> Option<&'static str> {
     match reason {
         Unanswered::Certificate(problem) => Some(problem.code()),
         Unanswered::NameMismatch(_) => Some(NameMismatch::CODE),
-        reason => {
-            let said = reason.to_string();
-            ALERTS
-                .iter()
-                .find(|(alert, _)| said.contains(&format!("received fatal alert: {alert}")))
-                .map(|(_, code)| *code)
+        Unanswered::Tls {
+            code: Some(code), ..
+        } => {
+            let (_, alert) = code.split_once("_ALERT_")?;
+            ALERTS.into_iter().find(|known| {
+                (known.split_once("_ALERT_")).is_some_and(|(_, known)| known == alert)
+            })
         }
+        _ => None,
     }
 }
 

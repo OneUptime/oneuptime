@@ -5,6 +5,7 @@ pub mod aws_sigv4;
 mod body_budget;
 pub mod client;
 pub mod cluster_key;
+mod connect;
 pub mod content_negotiation;
 pub mod egress;
 pub mod guarded;
@@ -26,10 +27,10 @@ mod webhook_allowlist;
 pub use aws_sigv4::{sign_aws_request, AwsSignInput};
 pub use body_budget::{BodyBudget, BodyMemory};
 pub use client::{
-    backoff_delay, certificate_name_mismatch, certificate_problem, is_retryable_status,
+    backoff_delay, causes, certificate_name_mismatch, certificate_problem, is_retryable_status,
     node_dial_order, parse_retry_after, read_answer, send_pinned_request,
-    send_pinned_request_direct, unanswered_code, unanswered_reason, BoundedResponse,
-    HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig, Unanswered,
+    send_pinned_request_direct, tls_failure_code, unanswered_code, unanswered_reason,
+    BoundedResponse, HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig, Unanswered,
     WEBHOOK_MAX_RESPONSE_BYTES,
 };
 pub use cluster_key::{
@@ -37,9 +38,11 @@ pub use cluster_key::{
     post_internal_with_cluster_key_for_answer, ClusterKeyError, InternalServiceClient,
     CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
+pub use connect::{connect_in_turn, connect_to_one_of, connecting_within};
 pub use guarded::{GuardedClient, NoAnswer};
 pub use header_texts::header_texts;
 pub use metrics::MeasuredRequestExt;
+pub use ou_connect::{given_up_after, in_nodes_order, most_telling, NotConnected, Unreached};
 pub use outbound_target::OutboundTarget;
 pub use proxy::{
     through_the_outbound_proxy, through_twilios_proxy, ProxyConfig, ProxySettingError,
@@ -54,10 +57,10 @@ pub use step_failure::{
     answer_too_large, not_sent, StepCaVariable, StepCertificateCheck, StepFailure, StepRequest,
 };
 pub use tls::{
-    node_tls_config, node_tls_config_reading, node_tls_config_trusting, node_tls_config_with,
-    node_tls_config_with_options, trusting_only, trusting_process_roots, with_process_roots,
-    CertificateCheck, CertificateProblem, NameMismatch, PresentedCertificate,
-    PresentedCertificates, TlsOptions, TrustRoots,
+    node_tls_config, node_tls_config_trusting, node_tls_config_with, node_tls_config_with_options,
+    trusting_only, trusting_process_roots, with_process_roots, CertificateCheck,
+    CertificateProblem, ClientTls, NameMismatch, PresentedCertificate, TlsOptions, TlsStream,
+    TrustRoots,
 };
 pub use uri::encode_uri_component;
 pub use user_agent::outbound_user_agent;
