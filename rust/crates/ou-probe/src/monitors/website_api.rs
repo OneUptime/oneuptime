@@ -42,6 +42,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use url::{form_urlencoded, Url};
 
+mod form;
 mod ssrf_and_errors;
 mod timings;
 mod tls;
@@ -51,6 +52,7 @@ mod coverage_tests;
 #[cfg(test)]
 mod several_addresses_tests;
 
+use form::form_of;
 pub(crate) use ssrf_and_errors::*;
 use timings::{ConnectClock, FirstAnswer};
 use tls::*;
@@ -211,6 +213,8 @@ pub const DEFAULT_TEXT_CONTENT_TYPE: &str = "text/plain;charset=UTF-8";
 /// (`ProbeFailureCause.RequestBodyNotJson`).
 pub const REQUEST_BODY_NOT_JSON_CAUSE: &str = "The request body is not valid JSON, so the request was not sent. Correct the body, or the value of a monitor secret it uses.";
 
+const REQUEST_FORM_TOO_LARGE_CAUSE: &str = "The request body makes a form of more than 10 MB, so the request was not sent. Shorten the body.";
+
 /// Request payload format for `ApiMonitor` (`anyRequestBody`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ApiRequestBody {
@@ -219,8 +223,9 @@ pub enum ApiRequestBody {
     /// Arbitrary JSON value (object, array, or scalar).
     Json(Value),
     /// Raw JSON or JSON5 text from `MonitorStep.requestBody` (when `requestBodyFormat` is JSON
-    /// or unset): validated/converted to strict JSON after placeholder expansion and URL-encoded
-    /// when `Content-Type` is `application/x-www-form-urlencoded` and the parsed value is an object.
+    /// or unset): validated/converted to strict JSON after placeholder expansion. An object is
+    /// sent as form fields when `Content-Type` is `application/x-www-form-urlencoded` or
+    /// `multipart/form-data`.
     JsonText(String),
     /// Raw UTF-8 text sent byte-for-byte (`requestBodyFormat: "Text"`).
     Text(String),
@@ -899,6 +904,19 @@ fn apply_default_headers(
     }
 }
 
+/// The failure of a request whose body, as the monitor has it, cannot be sent.
+fn body_not_sent(error_code: &str, cause: &str) -> AttemptFailure {
+    AttemptFailure {
+        phase: RequestFailedPhase::TargetResolution,
+        error_code: Some(error_code.to_string()),
+        failure_cause: cause.to_string(),
+        error_description: cause.to_string(),
+        raw_error_message: Some(cause.to_string()),
+        is_timeout: false,
+        refusal: Some(Refusal::InvalidTarget),
+    }
+}
+
 struct PreparedHttpAttempt {
     expanded_url: String,
     req_headers: HeaderMap,
@@ -984,17 +1002,10 @@ async fn prepare_http_attempt_request(
                                 (val, serialized)
                             }
                             Err(_) => {
-                                return Err(AttemptFailure {
-                                    phase: RequestFailedPhase::TargetResolution,
-                                    error_code: Some("REQUEST_BODY_NOT_JSON".to_string()),
-                                    failure_cause: REQUEST_BODY_NOT_JSON_CAUSE.to_string(),
-                                    error_description: REQUEST_BODY_NOT_JSON_CAUSE.to_string(),
-                                    raw_error_message: Some(
-                                        REQUEST_BODY_NOT_JSON_CAUSE.to_string(),
-                                    ),
-                                    is_timeout: false,
-                                    refusal: Some(Refusal::InvalidTarget),
-                                });
+                                return Err(body_not_sent(
+                                    "REQUEST_BODY_NOT_JSON",
+                                    REQUEST_BODY_NOT_JSON_CAUSE,
+                                ));
                             }
                         },
                     };
@@ -1003,6 +1014,16 @@ async fn prepare_http_attempt_request(
                 let bytes = match (&parsed_val, media_type.as_deref()) {
                     (Value::Object(obj), Some("application/x-www-form-urlencoded")) => {
                         encode_object_as_urlencoded(obj)
+                    }
+                    (Value::Object(_), Some("multipart/form-data")) => {
+                        let form = form_of(&strict_json_text).map_err(|_| {
+                            body_not_sent("REQUEST_FORM_TOO_LARGE", REQUEST_FORM_TOO_LARGE_CAUSE)
+                        })?;
+                        // In place of the one that the monitor has: it names the boundary.
+                        if let Ok(content_type) = HeaderValue::from_str(&form.content_type) {
+                            req_headers.insert(header::CONTENT_TYPE, content_type);
+                        }
+                        Bytes::from(form.body)
                     }
                     _ => Bytes::from(strict_json_text.into_bytes()),
                 };
