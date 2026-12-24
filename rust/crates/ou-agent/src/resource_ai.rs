@@ -25,8 +25,7 @@ use ou_database_agent::work::{
     DATABASE_AGENT_RESULT_ROUTE, DATABASE_AGENT_WORK_ROUTE,
 };
 use parking_lot::RwLock;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use reqwest::{Client, Method};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -46,20 +45,12 @@ pub use executor::*;
 
 /// What a resource AI agent serves and what it may run there: Node's resource command policy
 /// (`ou-resource-policy`), whose types and tokenizer every part of the agent shares.
-use ou_resource_policy::proxmox::{ProxmoxApiMethod, ProxmoxOutputFormat};
 pub use ou_resource_policy::{
     evaluate_for_auto_execution, get_privilege_escalation_refusal, glob_matches_target,
     render_resource_display_command, tokenize_resource_command, AiResourceType, AiResourceTypeInfo,
     ResourceCommandPolicyResult, ResourceCommandTier, MAX_COMMAND_LENGTH_CHARS,
     MAX_RESOURCE_COMMAND_TOKENS,
 };
-
-/// RFC 3986 unreserved characters (matching JS `encodeURIComponent`) for URL path/query values.
-const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
 
 /// Maximum output bytes returned from any command execution (1 MiB).
 pub const MAX_RESOURCE_OUTPUT_BYTES: usize = 1_000_000;
@@ -587,6 +578,13 @@ impl ResourceAiConfig {
         }
     }
 
+    /// What the agent calls itself in a request to an API of its resource.
+    pub(crate) fn user_agent(&self) -> String {
+        let version = self.agent_version.trim();
+        let version = if version.is_empty() { "dev" } else { version };
+        format!("{}{version}", crate::cloud_ai::USER_AGENT_PREFIX)
+    }
+
     /// The resource the agent found it serves at start-up (an XCP-ng pool Xen Orchestra named, the
     /// cloud account it runs in), written where everything reads it: its id too, when it was made
     /// from it.
@@ -1091,7 +1089,7 @@ pub fn cap_output_bytes(text: &str, max_bytes: usize) -> (String, bool) {
 }
 
 /// Result of executing a guarded command locally.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceCommandExecutionResult {
     pub success: bool,

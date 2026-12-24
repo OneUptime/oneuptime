@@ -145,13 +145,16 @@ pub async fn probe_within(
     }
 }
 
-/// Whether the executor of `resource_type` has a look ported: the Database, Cloud, XCP-ng and
-/// Host executors, and those of the container engines.
+/// Whether the executor of `resource_type` has a look ported: the Database, Cloud, XCP-ng,
+/// Proxmox and Host executors, and those of the container engines.
 pub fn has_probe(resource_type: Option<AiResourceType>) -> bool {
     match resource_type {
-        Some(AiResourceType::DatabaseServer | AiResourceType::XcpNgPool | AiResourceType::Host) => {
-            true
-        }
+        Some(
+            AiResourceType::DatabaseServer
+            | AiResourceType::XcpNgPool
+            | AiResourceType::ProxmoxCluster
+            | AiResourceType::Host,
+        ) => true,
         Some(resource_type) => {
             is_container_engine(resource_type)
                 || ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type).is_some()
@@ -170,6 +173,7 @@ pub async fn probe_executor(config: &ResourceAiConfig, env: &EnvSource) -> Optio
     match resource_type {
         AiResourceType::XcpNgPool => Some(crate::xcp_ng_ai::probe_posture(config, env).await),
         AiResourceType::Host => Some(crate::host_ai::probe_posture(config, env).await),
+        AiResourceType::ProxmoxCluster => Some(crate::proxmox_ai::probe_posture(config, env).await),
         AiResourceType::DatabaseServer => {
             let probe = crate::database_ai::DatabaseExecutor::new()
                 .probe_posture(env)
