@@ -823,15 +823,15 @@ pub trait MonitorStore: Send + Sync {
         Ok(Vec::new())
     }
     /// Finds unlinked `CloudResource` rows readable by `props` whose `cloudEndpoints`
-    /// match any of `hosts` (`GET /monitor/cloud-resource-suggestions/:monitorId`, `#14075`).
+    /// match any of `names` (`GET /monitor/cloud-resource-suggestions/:monitorId`, `#14075`).
     async fn suggest_cloud_resources_for_monitor(
         &self,
         project_id: &str,
         monitor_id: &str,
-        hosts: &[String],
+        names: &[CloudEndpointName],
         props: &InteractionProps,
     ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
-        let _ = (project_id, monitor_id, hosts, props);
+        let _ = (project_id, monitor_id, names, props);
         Ok(Vec::new())
     }
     /// Lists `(alert_policy_names, auto_import_rule_names)` referencing `template_id`,

@@ -9,6 +9,7 @@ pub mod cloud_budgets;
 pub mod cloud_cost_groups;
 pub mod cloud_cost_reports;
 pub mod cloud_costs;
+mod cloud_endpoint_names;
 pub mod cloud_host_links;
 pub mod cloud_live_reads;
 pub mod cloud_parity;
@@ -111,6 +112,7 @@ pub use reauthentication::{
 };
 pub use server_config::ServerSettings;
 
+pub use state::CloudEndpointName;
 pub use state::{AccountChange, BackupCodeSet};
 pub use state::{
     AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, AutoImportRuleRecord,
