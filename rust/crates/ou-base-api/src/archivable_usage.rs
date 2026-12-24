@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use ou_db_pg::archivable_values::archivable_value_of_table;
 use ou_db_pg::metadata::{current_user_column, find_column, join_table_columns};
 use ou_db_pg::{quote_ident, quote_table_ident, DbError};
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
@@ -17,24 +18,9 @@ use uuid::Uuid;
 /// Maximum per-table usage count before marking `isCountCapped = true` (`USAGE_COUNT_CAP`).
 pub const USAGE_COUNT_CAP: u64 = 10_000;
 
-/// All 11 archivable value tables (`ARCHIVABLE_VALUES`).
-pub const ARCHIVABLE_VALUE_TABLES: &[&str] = &[
-    "IncidentState",
-    "IncidentSeverity",
-    "AlertState",
-    "AlertSeverity",
-    "MonitorStatus",
-    "ScheduledMaintenanceState",
-    "Label",
-    "IncidentRole",
-    "IncidentPostmortemStatus",
-    "SecurityCaseStatus",
-    "SecurityCasePriority",
-];
-
 /// Returns `true` when `table_name` is one of the 11 archivable value tables.
 pub fn is_archivable_value_table(table_name: &str) -> bool {
-    ARCHIVABLE_VALUE_TABLES.contains(&table_name)
+    archivable_value_of_table(table_name).is_some()
 }
 
 /// What deleting an archivable value does to records referencing it.
@@ -609,10 +595,11 @@ pub async fn count_bulk_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::archivable_values::ARCHIVABLE_VALUES;
 
     #[test]
     fn build_usage_sources_succeeds_for_every_archivable_value_table() -> Result<(), DbError> {
-        for &table in ARCHIVABLE_VALUE_TABLES {
+        for table in ARCHIVABLE_VALUES.iter().map(|values| values.table) {
             let sources = build_usage_sources(table)?;
             assert!(
                 !sources.is_empty(),

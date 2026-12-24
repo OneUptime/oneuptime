@@ -167,6 +167,7 @@ Hver rad viser hva som startet kjøringen, når, **Status** og hvem som bekrefte
 Arkivering tar en policy ut av drift og beholder alt: åpne **Innstillinger** for policyen og klikk på **Arkiver** på arkivkortet, eller velg policyer i listen og velg **Arkiver**.
 
 - En arkivert policy tilkaller ingen. Hendelser og varsler som bruker den, hopper over den, og en kjøring som fortsatt eskalerer, stopper ved neste steg.
+- Regler, maler, budsjetter og monitorkriterier som har den, beholder den. Den kan ikke legges til andre før den er fjernet fra arkivet.
 - Den forlater listen **Vaktpolicyer** og flyttes til **Vakt → Avansert → Arkiverte policyer**, der **Fjern fra arkivet** setter den i drift igjen. Den beholder navnet sitt: den som oppretter en ny policy med det navnet, blir bedt om å fjerne denne fra arkivet i stedet.
 
 **Slett policy**, under **Avansert**, sletter policyen sammen med eskaleringsreglene og brukeroverstyringene. Sletting fra listen spør først og foreslår å arkivere i stedet.

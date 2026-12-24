@@ -167,6 +167,7 @@ Chaque ligne montre ce qui a déclenché l'exécution, quand, son **Statut** et 
 Archiver retire une politique du service et conserve tout : ouvrez les **Paramètres** de la politique et cliquez sur **Archiver** sur sa carte d'archivage, ou sélectionnez des politiques dans la liste et choisissez **Archiver**.
 
 - Une politique archivée n'alerte personne. Les incidents et les alertes qui l'utilisent la sautent, et une exécution encore en escalade s'arrête à son étape suivante.
+- Les règles, les modèles, les budgets et les critères de moniteur qui l'ont la gardent. Elle ne peut pas être ajoutée à d'autres tant qu'elle n'est pas désarchivée.
 - Elle quitte la liste **Politiques d'astreinte** pour **Astreinte → Avancé → Politiques archivées**, où **Désarchiver** la remet en service. Elle garde son nom : qui crée une nouvelle politique sous ce nom est invité à désarchiver plutôt celle-ci.
 
 **Supprimer la politique**, sous **Avancé**, supprime la politique avec ses règles d'escalade et ses remplacements d'utilisateur. La suppression depuis la liste demande d'abord confirmation et propose d'archiver à la place.

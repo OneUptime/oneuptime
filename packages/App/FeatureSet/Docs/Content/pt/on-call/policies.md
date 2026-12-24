@@ -167,6 +167,7 @@ Cada linha mostra o que disparou a execução, quando, seu **Status** e quem a c
 Arquivar tira uma política de serviço e mantém tudo: abra as **Configurações** da política e clique em **Arquivar** no cartão de arquivamento dela, ou selecione políticas na lista e escolha **Arquivar**.
 
 - Uma política arquivada não aciona ninguém. Os incidentes e alertas que a usam a pulam, e uma execução que ainda esteja escalonando para no próximo passo.
+- Regras, modelos, orçamentos e critérios de monitor que a têm a mantêm. Ela não pode ser adicionada a outros até ser desarquivada.
 - Ela sai da lista **Políticas de plantão** e vai para **Plantão → Avançado → Políticas arquivadas**, onde **Desarquivar** a coloca de volta em serviço. Ela mantém o nome: quem cria uma nova política com esse nome é orientado a desarquivar esta em vez disso.
 
 **Excluir política**, em **Avançado**, exclui a política junto com suas regras de escalonamento e substituições de usuário. A exclusão pela lista pede confirmação antes e sugere arquivar no lugar.

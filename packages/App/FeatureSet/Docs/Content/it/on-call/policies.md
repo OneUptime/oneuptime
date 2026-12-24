@@ -167,6 +167,7 @@ Ogni riga mostra che cosa ha avviato l'esecuzione, quando, il suo **Stato** e ch
 Archiviare toglie una policy dal servizio e conserva tutto: aprite le **Impostazioni** della policy e fate clic su **Archivia** nella sua scheda di archiviazione, oppure selezionate delle policy nell'elenco e scegliete **Archivia**.
 
 - Una policy archiviata non avvisa nessuno. Gli incidenti e gli avvisi che la usano la saltano, e un'esecuzione ancora in escalation si ferma al passo successivo.
+- Le regole, i modelli, i budget e i criteri dei monitor che la hanno la mantengono. Non può essere aggiunta ad altri finché non se ne annulla l'archiviazione.
 - Esce dall'elenco **Policy di reperibilità** e passa in **Reperibilità → Avanzato → Policy archiviate**, dove **Annulla archiviazione** la rimette in servizio. Mantiene il suo nome: a chi crea una nuova policy con quel nome viene chiesto di annullare invece l'archiviazione di questa.
 
 **Elimina policy**, in **Avanzato**, elimina la policy insieme alle sue regole di escalation e alle sue sostituzioni utente. L'eliminazione dall'elenco chiede prima conferma e propone di archiviare invece.

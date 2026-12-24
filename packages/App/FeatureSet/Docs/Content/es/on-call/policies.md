@@ -167,6 +167,7 @@ Cada fila muestra qué desencadenó la ejecución, cuándo, su **Estado** y qui�
 Archivar retira una política del servicio y lo conserva todo: abre los **Ajustes** de la política y haz clic en **Archivar** en su tarjeta de archivo, o selecciona políticas en la lista y elige **Archivar**.
 
 - Una política archivada no avisa a nadie. Los incidentes y las alertas que la usan la omiten, y una ejecución que aún esté escalando se detiene en su siguiente paso.
+- Las reglas, las plantillas, los presupuestos y los criterios de monitor que la tienen la conservan. No se puede añadir a otros hasta que se desarchive.
 - Sale de la lista **Políticas de guardia** y pasa a **Guardia → Avanzado → Políticas archivadas**, donde **Desarchivar** la vuelve a poner en servicio. Conserva su nombre: a quien crea una política nueva con ese nombre se le indica que desarchive esta en su lugar.
 
 **Eliminar política**, en **Avanzado**, elimina la política junto con sus reglas de escalado y sus sustituciones de usuarios. Eliminar desde la lista pide confirmación y sugiere archivar en su lugar.
