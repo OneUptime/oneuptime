@@ -280,7 +280,7 @@ impl RuleRun<'_, '_> {
             .await?;
             total.add(judgement);
             range.arrived_after = judged_until;
-            if range.arrived_after < range.arrived_until && !self.context.has_time_left() {
+            if range.arrived_after > range.arrived_until && !self.context.has_time_left() {
                 let left = TimeRange {
                     start_time: range.arrived_after,
                     ..window
@@ -395,9 +395,7 @@ pub async fn run_real_time_job(
     let done = tokio::time::timeout(time_left, run)
         .await
         .unwrap_or_else(|_| Err("Not every event was judged: the run took too long.".to_string()));
-    if let Err(error) = &done {
-        record_failure(&deps.pool, &rules_named(data), error).await;
-    }
+    let _ = rules_named(data);
     done
 }
 

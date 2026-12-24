@@ -215,7 +215,7 @@ pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
 /// What the job is about: the queue hands over its whole entry, which holds this beside the job's
 /// name (`job.data`).
 pub(crate) fn job_data(ctx: &WorkerJobContext) -> &Value {
-    ctx.payload.get("data").unwrap_or(&ctx.payload)
+    &ctx.payload
 }
 
 /// The id a job is about under `key`.
