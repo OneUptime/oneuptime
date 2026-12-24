@@ -1,8 +1,8 @@
 //! What an investigation is told that `ou-ai` cannot read itself
-//! ([`ou_ai::investigation_facts`]): the security cases that name what an incident affects are
-//! `ou-domain-platform`'s, the state of an OpenStack cloud and what was changed in a cloud account
-//! are `ou-domain-core`'s. The server installs them as it starts, in every role
-//! (`features::shared_wiring`).
+//! ([`ou_ai::investigation_facts`]): the security cases that name what an incident affects and what
+//! is next to the data of an alert are `ou-domain-platform`'s, the state of an OpenStack cloud and
+//! what was changed in a cloud account are `ou-domain-core`'s. The server installs them as it
+//! starts, in every role (`features::shared_wiring`).
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -15,6 +15,7 @@ use ou_db_pg::{PgService, ReadAudience};
 use ou_domain_core::cloud_reads::look_back::{self, LookBackDeps, LOOK_BACK_MAX_DURATION};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::openstack_investigation;
+use ou_domain_platform::data_observability::alert_investigation;
 use ou_domain_platform::security_incident_security::cases_naming_what_it_affects;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -126,5 +127,15 @@ impl InvestigationFacts for ServerInvestigationFacts {
             record_id = %clouds.record_id, connections = read.connections, stored = read.recorded,
             "The clouds of an investigated record were read for their changes"
         );
+    }
+
+    async fn data_alert(&self, alert_id: Uuid, audience: &ReadAudience) -> Result<String, String> {
+        let reads = alert_investigation::Reads {
+            service: &self.service,
+            pool: &self.pool,
+            clickhouse: &self.clickhouse,
+        };
+        let told = alert_investigation::describe(reads, audience, alert_id, Utc::now()).await;
+        told.map_err(|error| error.to_string())
     }
 }
