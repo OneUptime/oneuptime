@@ -4,6 +4,7 @@ use super::*;
 use crate::auth::CloudStreamConnection;
 use crate::cloud_logging::{read_message, PushedMessage};
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
+use ou_telemetry::unpacked::{texts_bytes, Unpacked};
 
 // ============================================================================
 // 4. Cloud Streams (AWS Firehose, GCP Pub/Sub, Azure Event Hubs, Vercel)
@@ -543,6 +544,7 @@ async fn decode_firehose_records(
     let mut log_records: Vec<OtlpLogRecord> = Vec::new();
     let mut log_sightings: HashMap<String, FirehoseLogSightingAccum> = HashMap::new();
     let mut log_sighting_order: Vec<String> = Vec::new();
+    let mut unpacked = Unpacked::default();
 
     for rec in &envelope.records {
         let Ok(raw_rec) = BASE64_STD.decode(rec.data.trim()) else {
@@ -665,6 +667,21 @@ async fn decode_firehose_records(
                             if !entry.log_groups.iter().any(|g| g == log_group) {
                                 entry.log_groups.push(log_group.to_string());
                             }
+                        }
+                        let of_an_event = texts_bytes([log_group, log_stream, acct, arn_region]);
+                        if let Err(err) = unpacked.records(events.len(), of_an_event) {
+                            state
+                                .release_dedup(DedupNamespace::Firehose, dedup_key)
+                                .await;
+                            state.key_store.note_cloud_stream_refusal(
+                                &conn.connection_id,
+                                CloudStreamRefusalReason::TooLarge,
+                            );
+                            return Err(firehose_response(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                request_id,
+                                Some(&err.to_string()),
+                            ));
                         }
                         for ev in events {
                             log_records.push(cloudwatch_log_event_to_otlp(
@@ -1038,7 +1055,19 @@ pub(super) async fn gcp_pubsub_ingest(
         attributes: message.attributes,
         subscription: subscription.as_deref().unwrap_or(""),
     };
-    let (logs, mut origin) = read_message(pushed, &service_name, &conn.connection_id, now_ns);
+    let read = read_message(pushed, &service_name, &conn.connection_id, now_ns);
+    let (logs, mut origin) = match read {
+        Ok(read) => read,
+        Err(err) => {
+            state
+                .release_dedup(DedupNamespace::PubSub, &dedup_key)
+                .await;
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+            return pubsub_answer(StatusCode::PAYLOAD_TOO_LARGE, &err.to_string());
+        }
+    };
     if origin.project.is_empty() {
         origin.project = read_gcp_subscription_project(subscription.as_deref());
     }

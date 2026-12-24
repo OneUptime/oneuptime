@@ -13,6 +13,7 @@ use ou_telemetry::otlp_codec::{
     KeyValue, NumberDataPoint, NumberValue, OtlpExemplar, OtlpMetric, OtlpMetricData,
     OtlpMetricsRequest, OtlpResource, ResourceMetrics, ScopeMetrics,
 };
+use ou_telemetry::unpacked::{attributes_bytes, Unpacked, UnpackedTooLarge};
 use std::collections::{BTreeMap, HashMap};
 
 mod datadog;
@@ -176,12 +177,17 @@ pub fn decode_prometheus_remote_write(
     proto_bytes: &[u8],
     is_v2: bool,
 ) -> Result<DecodedPrometheusWrite, WireCodecError> {
+    let mut unpacked = Unpacked::default();
     let (series_list, family_meta) = if is_v2 {
-        read_prometheus_v2_wire(proto_bytes)?
+        read_prometheus_v2_wire(proto_bytes, &mut unpacked)?
     } else {
         read_prometheus_v1_wire(proto_bytes)?
     };
-    Ok(translate_prometheus_series(series_list, &family_meta))
+    Ok(translate_prometheus_series(
+        series_list,
+        &family_meta,
+        &mut unpacked,
+    )?)
 }
 
 fn read_prometheus_v1_wire(
@@ -309,6 +315,7 @@ fn read_prometheus_v1_wire(
 
 fn read_prometheus_v2_wire(
     proto_bytes: &[u8],
+    unpacked: &mut Unpacked,
 ) -> Result<(Vec<RawPromSeries>, HashMap<String, PromMetadata>), WireCodecError> {
     let mut reader = ProtoReader::new(proto_bytes);
     let mut symbols: Vec<String> = Vec::new();
@@ -382,7 +389,7 @@ fn read_prometheus_v2_wire(
                             (symbols.get(pair[0] as usize), symbols.get(pair[1] as usize))
                         {
                             if !k.is_empty() && !v.is_empty() {
-                                ex.labels.push((k.clone(), v.clone()));
+                                ex.labels.push((unpacked.copy(k)?, unpacked.copy(v)?));
                             }
                         }
                     }
@@ -404,8 +411,8 @@ fn read_prometheus_v2_wire(
                     }
                     s.metadata = Some(PromMetadata {
                         kind: (kind != PromMetricKind::Unspecified).then_some(kind),
-                        help: symbols.get(help_ref).cloned().unwrap_or_default(),
-                        unit: symbols.get(unit_ref).cloned().unwrap_or_default(),
+                        help: unpacked.copy(symbols.get(help_ref).map_or("", String::as_str))?,
+                        unit: unpacked.copy(symbols.get(unit_ref).map_or("", String::as_str))?,
                     });
                 }
                 (6, 0) => created_ts_ms = ts.read_varint()? as i64,
@@ -426,11 +433,13 @@ fn read_prometheus_v2_wire(
                     continue;
                 };
                 if k == "__name__" {
-                    s.metric_name.get_or_insert_with(|| v.clone());
+                    if s.metric_name.is_none() {
+                        s.metric_name = Some(unpacked.copy(v)?);
+                    }
                 } else if k.is_empty() {
                     s.unnamed_or_invalid_label |= !v.is_empty();
                 } else if !v.is_empty() {
-                    s.labels.push((k.clone(), v.clone()));
+                    s.labels.push((unpacked.copy(k)?, unpacked.copy(v)?));
                 }
             }
         }
@@ -587,7 +596,8 @@ fn decode_prom_buckets(
 fn translate_prometheus_series(
     series_list: Vec<RawPromSeries>,
     family_meta: &HashMap<String, PromMetadata>,
-) -> DecodedPrometheusWrite {
+    unpacked: &mut Unpacked,
+) -> Result<DecodedPrometheusWrite, UnpackedTooLarge> {
     let mut out = DecodedPrometheusWrite::default();
     // Group translated metrics by (job, instance) resource so OTel Prometheus compatibility applies.
     let mut grouped: BTreeMap<(String, String), Vec<OtlpMetric>> = BTreeMap::new();
@@ -676,6 +686,16 @@ fn translate_prometheus_series(
             })
             .collect();
 
+        // Every point has its own copy of the labels and the exemplars, and each of the at most
+        // three metrics one of the name, the help text and the unit.
+        let texts = meta.map_or(0, |meta| meta.help.len() + meta.unit.len()) + metric_name.len();
+        unpacked.add(3 * texts)?;
+        let of_a_point = exemplars
+            .iter()
+            .map(|exemplar| attributes_bytes(&exemplar.filtered_attributes))
+            .fold(attributes_bytes(&attrs), usize::saturating_add);
+        unpacked.records(series.samples.len() + series.histograms.len(), of_a_point)?;
+
         // Scalar samples
         let mut invalid_ts = 0usize;
         let mut points: Vec<NumberDataPoint> = Vec::new();
@@ -758,6 +778,7 @@ fn translate_prometheus_series(
                     continue;
                 };
                 out.histograms_written += 1;
+                unpacked.add(size_of_val(pos.bucket_counts.as_slice()))?;
                 explicit_points.push(HistogramDataPoint {
                     attributes: attrs.clone(),
                     start_time_unix_nano,
@@ -788,6 +809,8 @@ fn translate_prometheus_series(
                     continue;
                 };
                 out.histograms_written += 1;
+                unpacked.add(size_of_val(positive.bucket_counts.as_slice()))?;
+                unpacked.add(size_of_val(negative.bucket_counts.as_slice()))?;
                 exp_points.push(ExponentialHistogramDataPoint {
                     attributes: attrs.clone(),
                     start_time_unix_nano,
@@ -867,7 +890,7 @@ fn translate_prometheus_series(
         .collect();
 
     out.request = OtlpMetricsRequest { resource_metrics };
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
