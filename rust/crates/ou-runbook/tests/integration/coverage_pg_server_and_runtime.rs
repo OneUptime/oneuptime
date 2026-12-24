@@ -511,9 +511,9 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
         .find_agent_resource(project_id, "UnknownResourceType", "abc")
         .await?
         .is_none());
-    // Tie before resource exists -> keeps deterministic uuid
+    // Before the resource exists there is nothing to tie the agent to.
     let pre_tie = store.tie_agent_to_resource(db_agent_id).await?;
-    assert!(pre_tie.is_some());
+    assert_eq!(pre_tie, None);
 
     // Now seed DatabaseServer + DatabaseServerEndpoint, then tie -> replaces deterministic UUID!
     let real_db_id = Uuid::new_v4();
@@ -544,7 +544,11 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
     assert_eq!(by_uuid, Some(real_db_id));
 
     store
-        .set_resource_ai_agent_posture(db_agent_id, &json!({ "readOnly": true }))
+        .set_ai_agent_posture(
+            AiAgentTable::Resource,
+            db_agent_id,
+            &json!({ "readOnly": true }),
+        )
         .await?;
     store.heartbeat_resource_ai_agent(db_agent_id, now).await?;
     store.disconnect_resource_ai_agent(db_agent_id).await?;

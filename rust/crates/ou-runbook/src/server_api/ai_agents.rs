@@ -1,6 +1,7 @@
 //! Kubernetes AI Agent (`/kubernetes-ai-agent-ingest/*`) and Resource AI Agent (`/resource-ai-agent-ingest/*`) ingress handlers.
 
 use super::*;
+use crate::agent_posture::{stored_cluster_posture, stored_posture};
 use crate::engine::RunnerConnectionStatus;
 use crate::governance::{generate_webhook_secret_key, RunnerJobResult};
 use crate::pg_store::{
@@ -15,6 +16,8 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_model_hooks::resource_ai_access;
+use ou_model_hooks::resource_ai_access::settings::Place;
 use ou_resource_policy::types::AiResourceType;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -370,6 +373,7 @@ pub(super) async fn handle_k8s_ai_register(
             deterministic_cluster_uuid(project_id, cluster_name)
         };
         state.upsert_kubernetes_ai_agent(ex.clone());
+        take_cluster_agent_report(&state, ex.id, body.get("posture"), false).await;
         return k8s_ai_agent_identity(ex.id, &agent_key, cluster_id);
     }
 
@@ -413,6 +417,7 @@ pub(super) async fn handle_k8s_ai_register(
         deterministic_cluster_uuid(project_id, cluster_name)
     };
     state.upsert_kubernetes_ai_agent(created);
+    take_cluster_agent_report(&state, agent_id, body.get("posture"), true).await;
     k8s_ai_agent_identity(agent_id, &agent_key, cluster_id)
 }
 
@@ -458,6 +463,11 @@ pub(super) async fn handle_k8s_ai_heartbeat(
                 error = %err,
                 "failed to persist Kubernetes AI agent heartbeat in PostgreSQL"
             );
+        }
+        if let Some(reported) = posture_of_check_in(&body) {
+            let posture = stored_cluster_posture(reported, &agent.cluster_identifier);
+            let place = Place::KubernetesCluster;
+            take_report(store, place, agent.id, Some(&posture), false).await;
         }
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
@@ -972,7 +982,8 @@ pub(super) async fn register_resource_ai_agent_inner(
             })
         };
         state.upsert_resource_ai_agent(ex.clone());
-        keep_agent_posture(&state, &ex, body.get("posture")).await;
+        let reported = body.get("posture").unwrap_or(&Value::Null);
+        take_resource_agent_report(&state, &ex, Some(reported), false).await;
         return resource_ai_agent_identity(ex.id, &agent_key, resource_id, &resource_name);
     }
 
@@ -1025,12 +1036,8 @@ pub(super) async fn register_resource_ai_agent_inner(
     };
     state.upsert_resource_ai_agent(created.clone());
     // A registration that says nothing of itself keeps a posture that allows nothing.
-    keep_agent_posture(
-        &state,
-        &created,
-        Some(body.get("posture").unwrap_or(&Value::Null)),
-    )
-    .await;
+    let reported = body.get("posture").unwrap_or(&Value::Null);
+    take_resource_agent_report(&state, &created, Some(reported), true).await;
     resource_ai_agent_identity(agent_id, &agent_key, resource_id, &resource_name)
 }
 
@@ -1084,13 +1091,17 @@ pub(super) async fn handle_resource_ai_heartbeat(
             );
         }
     }
-    keep_agent_posture(&state, &agent, body.get("posture")).await;
+    let mut is_first = false;
     if let Some(ref store) = state.pg_store {
         // An agent that registered before its resource was seen is tied to it once it is.
-        if let Err(err) = store.tie_agent_to_resource(agent.id).await {
-            tracing::warn!(agent_id = %agent.id, error = %err, "could not tie an AI agent to its resource");
+        match store.tie_agent_to_resource(agent.id).await {
+            Ok(tied) => is_first = tied.is_some(),
+            Err(err) => {
+                tracing::warn!(agent_id = %agent.id, error = %err, "could not tie an AI agent to its resource");
+            }
         }
     }
+    take_resource_agent_report(&state, &agent, posture_of_check_in(&body), is_first).await;
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -1375,28 +1386,72 @@ pub(super) fn data_observability_not_served() -> Response {
         .into_response()
 }
 
-/// Keeps what an agent reports about itself on its row, read strictly
-/// ([`crate::agent_posture::stored_posture`]); a heartbeat without a posture keeps the one
-/// stored (`ResourceAiAgentService.heartbeat`).
-pub(super) async fn keep_agent_posture(
+/// What an agent's heartbeat says of the agent; one that says nothing leaves what it said last.
+fn posture_of_check_in(body: &Value) -> Option<&Value> {
+    body.get("posture").filter(|posture| posture.is_object())
+}
+
+/// Takes what the Kubernetes AI agent `agent_id` reports about itself as it registers
+/// (`KubernetesAiAgentService.register`).
+async fn take_cluster_agent_report(
+    state: &RunbookServerState,
+    agent_id: Uuid,
+    reported: Option<&Value>,
+    is_first: bool,
+) {
+    // Its cluster is called as the cluster's own row says.
+    let Some(agent) = state.load_k8s_ai_agent(agent_id).await else {
+        return;
+    };
+    let reported = reported.unwrap_or(&Value::Null);
+    let posture = stored_cluster_posture(reported, &agent.cluster_identifier);
+    if let Some(store) = &state.pg_store {
+        let place = Place::KubernetesCluster;
+        take_report(store, place, agent_id, Some(&posture), is_first).await;
+    }
+}
+
+/// Takes what a resource's AI agent reports about itself, if it does, and settles what AI may
+/// do on the resource when it `is_first` seen there.
+async fn take_resource_agent_report(
     state: &RunbookServerState,
     agent: &RegisteredResourceAiAgent,
     reported: Option<&Value>,
+    is_first: bool,
 ) {
-    let (Some(store), Some(reported)) = (&state.pg_store, reported) else {
+    let kind = resource_ai_access::AiResourceType::from_name(&agent.resource_type);
+    let (Some(store), Some(kind)) = (&state.pg_store, kind) else {
         return;
     };
-    let posture = crate::agent_posture::stored_posture(
-        reported,
-        &agent.resource_type,
-        &agent.resource_identifier,
-    );
-    if let Err(err) = store
-        .set_resource_ai_agent_posture(agent.id, &posture)
-        .await
-    {
-        tracing::warn!(agent_id = %agent.id, error = %err, "could not keep what an AI agent reports about itself");
+    let posture = reported
+        .map(|reported| stored_posture(reported, &agent.resource_type, &agent.resource_identifier));
+    if posture.is_some() || is_first {
+        let place = Place::Resource(kind);
+        take_report(store, place, agent.id, posture.as_ref(), is_first).await;
     }
+}
+
+/// Keeps `posture` on the row of the agent `agent_id`, and lets what the agent was told decide
+/// what AI may do in its place. Best-effort: by then the agent is registered, or its check-in
+/// taken.
+async fn take_report(
+    store: &PgRunbookStore,
+    place: Place,
+    agent_id: Uuid,
+    posture: Option<&Value>,
+    is_first: bool,
+) {
+    let table = match place {
+        Place::KubernetesCluster => AiAgentTable::Kubernetes,
+        Place::Resource(_) => AiAgentTable::Resource,
+    };
+    if let Some(posture) = posture {
+        if let Err(err) = store.set_ai_agent_posture(table, agent_id, posture).await {
+            tracing::warn!(%agent_id, error = %err, "could not keep what an AI agent reports about itself");
+            return;
+        }
+    }
+    store.settle_ai_access(place, agent_id, is_first).await;
 }
 
 pub(super) fn parse_job_result_payload(body: &Value) -> RunnerJobResult {
