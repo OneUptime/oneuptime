@@ -318,6 +318,11 @@ export interface TerraformAttribute {
    * state (StaticFiles/permissionkey.go).
    */
   isPermission?: boolean;
+  /*
+   * The kind of text whose spelling OneUptime keeps (Core/KeptSpellings.ts):
+   * "Email", "URL", "Subdomain". Unset for an ID and a text of no kind.
+   */
+  keptAs?: string | undefined;
   isMonitorSteps?: boolean; // MonitorSteps wrapper — emitted as a typed nested attribute (monitorsteps.go)
   enumValues?: string[]; // Allowed values from the spec's enum — emitted as a OneOf validator
   /*

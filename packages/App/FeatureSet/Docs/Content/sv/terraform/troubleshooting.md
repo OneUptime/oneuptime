@@ -27,7 +27,7 @@ Slå upp meddelandet som Terraform skrev ut, eller det du såg hända, i tabelle
 | `with the same name already exists` | Ge den ett namn som ingen annan av samma slag har, eller importera posten som har det: se [Namn som en annan post redan har](#namn-som-en-annan-post-redan-har) |
 | `already exists` för en domän eller ett värdnamn | Ge den ett värde som ingen annan post har, eller importera posten som har det: se [Domäner och identifierare som en annan post redan har](#domäner-och-identifierare-som-en-annan-post-redan-har) |
 | `Cannot import non-existent remote object` | Kontrollera ID:t och nyckelns behörigheter: se [Importera resurser](/docs/terraform/importing-resources#felsökning) |
-| `Provider produced inconsistent result after apply` | Uppgradera providern: se [Inkonsekvent resultat efter apply](#inkonsekvent-resultat-efter-apply) |
+| `Provider produced inconsistent result after apply` | Uppgradera providern, eller skriv värdet så som OneUptime sparar det: se [Inkonsekvent resultat efter apply](#inkonsekvent-resultat-efter-apply) |
 | En plan skapar en resurs som du inte har lagt till | Nyckeln kan inte längre läsa den, och OneUptime svarade `404`: ge nyckeln dess läsåtkomst tillbaka, och importera sedan resursen med `terraform import`: se [En resurs lämnar state, och nästa apply skapar den igen](#en-resurs-lämnar-state-och-nästa-apply-skapar-den-igen) |
 | En `priority` eller `order` ändras efter apply | Ge var och en ett nummer som ingen annan har: se [En prioritet eller ordning som flyttar sig](#en-prioritet-eller-ordning-som-flyttar-sig) |
 | `Invalid Configuration for Read-Only Attribute` | Ta bort attributet från konfigurationen: se [Skrivskyddade attribut](#skrivskyddade-attribut) |
@@ -134,10 +134,27 @@ Ett värde som bara en arkiverad post har, till exempel värdnamnet för en arki
 
 `Provider produced inconsistent result after apply` betyder att providern returnerade andra värden än den hade planerat. Äldre providers gjorde det med värden som servern räknar ut: standardvärden som servern lägger till i `monitor_steps`, tidsstämplar som servern skrev på ett annat sätt, inslagna värden som `probe_version`, och attribut som servern håller uppdaterade, som när en monitor för inkommande begäranden senast tog emot sitt heartbeat. De läste också ett decimaltal som null när API:et skickade det som text, så varje apply av en färgregel för statussidans staplar misslyckades på `uptime_percent_greater_than_or_equal_to`. Nuvarande providers hanterar allt detta: tidsstämplar jämförs som tidpunkter, listor med etiketter är mängder, tal läses tillbaka som du skrev dem, och ett attribut som du inte har angett behåller sitt planerade värde tills nästa uppdatering läser serverns.
 
+OneUptime sparar också vissa värden med ett eget skrivsätt, till exempel en länk med ett `/` efter värdnamnet. Äldre providers tog även det för ett annat värde. En nuvarande provider behåller ett sådant värde i state så som din konfiguration skriver det, och planerar en ändring först när OneUptime har ett annat.
+
 :::steps
 1. Uppgradera providern: behåll `version = "{{TERRAFORM_PROVIDER_VERSION}}"` i providerkravet, och kör `terraform init -upgrade`.
 2. Tillämpa igen. En resurs som den misslyckade apply-körningen lämnade märkt som tainted ersätts en gång, och planerna är tomma därefter. För att i stället behålla resursen som den är tar du först bort märkningen via dess adress: `terraform untaint oneuptime_status_page_history_chart_bar_color.operational`.
 :::
+
+Om du inte kan uppgradera än skriver du värdet så som OneUptime sparar det. Felet visar det efter `but now`:
+
+| Resurs | Attribut | I stället för | Skriv |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+Alla andra länkar och e-postadresser sparas på samma sätt.
 
 Om en nuvarande provider fortfarande misslyckas på det här sättet, rapportera det på [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues), med providerversionen, resurstypen, det minsta `resource`-block som misslyckas, och hela felet. Felet nämner attributet vars värde ändrades, och det är det mest användbara att skicka.
 

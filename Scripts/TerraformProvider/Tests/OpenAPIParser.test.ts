@@ -581,7 +581,7 @@ describe("values the API answers in an envelope", () => {
         value: { type: "string" },
         example: "https://example.com",
       }),
-      { type: "string", example: "https://example.com" },
+      { type: "string", example: "https://example.com", keptAs: "URL" },
     ],
     [
       "a secret",
@@ -610,7 +610,10 @@ describe("values the API answers in an envelope", () => {
     const attribute: Partial<TerraformAttribute> = attributeOf(field);
     expect(attribute).toMatchObject(expected);
     expect(attribute.isComplexObject).toBeUndefined();
-    // Read as the same attribute the plain value makes.
+    /*
+     * Read as the same attribute the plain value makes, but for what kind of
+     * text it is (Core/KeptSpellings.ts).
+     */
     const { "x-oneuptime-type": _type, ...facts } = field;
     void _type;
     const plain: Record<string, unknown> = {
@@ -618,7 +621,10 @@ describe("values the API answers in an envelope", () => {
       ...(facts["x-oneuptime-secret"] ? { "x-oneuptime-secret": true } : {}),
     };
     delete plain["sensitive"];
-    expect(attribute).toEqual(attributeOf(plain));
+    delete plain["keptAs"];
+    const { keptAs: _keptAs, ...read } = attribute;
+    void _keptAs;
+    expect(read).toEqual(attributeOf(plain));
   });
 
   // Written in its envelope too: a wrapped scalar, as it always was.
