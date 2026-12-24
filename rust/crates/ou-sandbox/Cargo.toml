@@ -18,6 +18,8 @@ data-encoding.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http.workspace = true
+# `\p{...}` in a script's regular expressions.
+icu_properties.workspace = true
 md-5.workspace = true
 ou-http-kit.workspace = true
 parking_lot.workspace = true

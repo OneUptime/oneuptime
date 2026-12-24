@@ -1,24 +1,81 @@
-//! What JavaScript's `i` flag matches without the `u` flag: ECMA-262's `Canonicalize`, which
-//! upper-cases a character to one character, and never turns one outside ASCII into one inside
-//! it. Two characters match when they canonicalize to the same one.
+//! Which characters match one of another case.
 //!
-//! Unicode's simple case folding, which `regex-syntax`'s `(?i)` uses and the `u` flag asks for,
-//! also matches `k` to the Kelvin sign (U+212A), `s` to the long s (U+017F), `ß` to `ẞ`
-//! (U+1E9E), `θ` to `ϴ` (U+03F4), `ω` to the ohm sign (U+2126) and `å` to the angstrom sign
-//! (U+212B). JavaScript without the `u` flag matches none of them. Such an expression reads
-//! UTF-16 code units, and a character outside the Basic Multilingual Plane is two of them with
-//! no case: it matches only itself.
+//! JavaScript's `i` flag without the `u` flag is ECMA-262's `Canonicalize`, which upper-cases a
+//! character to one character, and never turns one outside ASCII into one inside it. Two
+//! characters match when they canonicalize to the same one.
+//!
+//! Unicode's simple case folding, which the `u` flag asks for, also matches `k` to the Kelvin sign
+//! (U+212A), `s` to the long s (U+017F), `ß` to `ẞ` (U+1E9E), `θ` to `ϴ` (U+03F4), `ω` to the ohm
+//! sign (U+2126) and `å` to the angstrom sign (U+212B). JavaScript without the `u` flag matches
+//! none of them. Such an expression reads UTF-16 code units, and a character outside the Basic
+//! Multilingual Plane is two of them with no case: it matches only itself.
 
+use icu_properties::props::ChangesWhenCasemapped;
+use icu_properties::CodePointSetData;
+use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// The last character of the Basic Multilingual Plane: one UTF-16 code unit.
 const LAST_ONE_UNIT_CHAR: u32 = 0xFFFF;
 
+/// How characters of another case match: not at all, as JavaScript's `i` flag does without the
+/// `u` flag, or with it, as Unicode folds case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CaseMatching {
+    Exact,
+    JavaScript,
+    Unicode,
+}
+
+impl CaseMatching {
+    pub(super) const fn of(ignore_case: bool, unicode: bool) -> Self {
+        match (ignore_case, unicode) {
+            (false, _) => Self::Exact,
+            (true, false) => Self::JavaScript,
+            (true, true) => Self::Unicode,
+        }
+    }
+
+    /// Every character that matches another one, beside that one, in order.
+    fn pairs(self) -> &'static [(char, char)] {
+        static JAVASCRIPT: OnceLock<Vec<(char, char)>> = OnceLock::new();
+        static UNICODE: OnceLock<Vec<(char, char)>> = OnceLock::new();
+        match self {
+            Self::Exact => &[],
+            Self::JavaScript => JAVASCRIPT.get_or_init(pairs_of_javascript),
+            Self::Unicode => UNICODE.get_or_init(pairs_of_unicode),
+        }
+    }
+
+    /// Whether `a` matches `b`.
+    pub(super) fn matches(self, a: char, b: char) -> bool {
+        if a == b {
+            return true;
+        }
+        if a.is_ascii() && b.is_ascii() {
+            return self != Self::Exact && a.eq_ignore_ascii_case(&b);
+        }
+        self.pairs().binary_search(&(a, b)).is_ok()
+    }
+
+    /// The characters outside `low-high` that match one inside it: what a class holding the range
+    /// matches beside it (`CharacterSetMatcher`).
+    pub(super) fn others_of_range(self, low: char, high: char) -> impl Iterator<Item = char> {
+        let pairs = self.pairs();
+        let start = pairs.partition_point(|(c, _)| *c < low);
+        let end = pairs.partition_point(|(c, _)| *c <= high);
+        let inside = pairs.get(start..end).unwrap_or_default().iter();
+        inside
+            .map(|(_, other)| *other)
+            .filter(move |other| !(low..=high).contains(other))
+    }
+}
+
 /// `Canonicalize(rer, ch)` of an expression with the `i` flag and without `u`: the character
 /// `toUpperCase` makes of `c`, when that is one code unit and not ASCII made of a character
 /// outside it; `c` itself otherwise.
-pub fn canonicalize(c: char) -> char {
+fn canonicalize(c: char) -> char {
     if u32::from(c) > LAST_ONE_UNIT_CHAR {
         return c;
     }
@@ -32,86 +89,67 @@ pub fn canonicalize(c: char) -> char {
     upper_case
 }
 
-/// Every character that canonicalizes as another one does, by what it canonicalizes to, and
-/// those characters in order.
-struct CaseClasses {
-    by_canonical: HashMap<char, Vec<char>>,
-    cased: Vec<char>,
+fn pairs_of_javascript() -> Vec<(char, char)> {
+    let mut by_canonical: HashMap<char, Vec<char>> = HashMap::new();
+    for c in (0..=LAST_ONE_UNIT_CHAR).filter_map(char::from_u32) {
+        by_canonical.entry(canonicalize(c)).or_default().push(c);
+    }
+    in_pairs(by_canonical.into_values())
 }
 
-fn case_classes() -> &'static CaseClasses {
-    static CLASSES: OnceLock<CaseClasses> = OnceLock::new();
-    CLASSES.get_or_init(|| {
-        let mut by_canonical: HashMap<char, Vec<char>> = HashMap::new();
-        for c in (0..=LAST_ONE_UNIT_CHAR).filter_map(char::from_u32) {
-            by_canonical.entry(canonicalize(c)).or_default().push(c);
+fn pairs_of_unicode() -> Vec<(char, char)> {
+    let cased = CodePointSetData::new::<ChangesWhenCasemapped>();
+    let cased = cased.iter_ranges().flatten().filter_map(char::from_u32);
+    in_pairs(cased.map(|c| {
+        let mut cases = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
+        // No error: `regex-syntax` is built with its table of cases.
+        let _ = cases.try_case_fold_simple();
+        let ranges = cases.iter().flat_map(|range| range.start()..=range.end());
+        ranges.collect()
+    }))
+}
+
+/// Each character of these groups beside every other one of its group.
+fn in_pairs(groups: impl Iterator<Item = Vec<char>>) -> Vec<(char, char)> {
+    let mut pairs = Vec::new();
+    for group in groups {
+        for c in &group {
+            let others = group.iter().filter(|other| *other != c);
+            pairs.extend(others.map(|other| (*c, *other)));
         }
-        by_canonical.retain(|_, members| members.len() > 1);
-        let mut cased: Vec<char> = by_canonical.values().flatten().copied().collect();
-        cased.sort_unstable();
-        CaseClasses {
-            by_canonical,
-            cased,
-        }
-    })
-}
-
-/// The characters `c` matches with the `i` flag and without `u`, `c` among them, in order; empty
-/// when it matches only itself.
-pub fn equivalents(c: char) -> &'static [char] {
-    case_classes()
-        .by_canonical
-        .get(&canonicalize(c))
-        .map_or(&[], Vec::as_slice)
-}
-
-/// Whether `a` matches `b` with the `i` flag and without `u`.
-pub fn matches(a: char, b: char) -> bool {
-    a == b || canonicalize(a) == canonicalize(b)
-}
-
-/// Whether `c` matches the class range `low-high` with the `i` flag and without `u`: whether a
-/// character of the range canonicalizes as `c` does (`CharacterSetMatcher`).
-pub fn in_range(c: char, low: char, high: char) -> bool {
-    (low..=high).contains(&c)
-        || equivalents(c)
-            .iter()
-            .any(|member| (low..=high).contains(member))
-}
-
-/// The characters outside `low-high` that match one inside it with the `i` flag and without
-/// `u`, in order: what a class holding the range matches beside it.
-pub fn others_of_range(low: char, high: char) -> Vec<char> {
-    let cased = &case_classes().cased;
-    let start = cased.partition_point(|c| *c < low);
-    let end = cased.partition_point(|c| *c <= high);
-    let mut others: Vec<char> = cased
-        .get(start..end)
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|c| equivalents(*c).iter().copied())
-        .filter(|member| !(low..=high).contains(member))
-        .collect();
-    others.sort_unstable();
-    others.dedup();
-    others
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn matches(a: char, b: char) -> bool {
+        CaseMatching::JavaScript.matches(a, b)
+    }
+
+    fn others_of_range(low: char, high: char) -> Vec<char> {
+        let mut others: Vec<char> = CaseMatching::JavaScript
+            .others_of_range(low, high)
+            .collect();
+        others.sort_unstable();
+        others
+    }
+
     #[test]
     fn ascii_letters_match_their_other_case_only() {
-        assert_eq!(equivalents('k'), &['K', 'k']);
-        assert_eq!(equivalents('S'), &['S', 's']);
+        assert_eq!(others_of_range('k', 'k'), ['K']);
+        assert_eq!(others_of_range('S', 'S'), ['s']);
         assert!(matches('k', 'K'));
         assert!(!matches('k', '\u{212A}'));
         assert!(!matches('K', '\u{212A}'));
         assert!(!matches('s', '\u{17F}'));
         assert!(!matches('S', '\u{17F}'));
         // The Kelvin sign and the long s match themselves.
-        assert_eq!(equivalents('\u{212A}'), &[] as &[char]);
+        assert!(others_of_range('\u{212A}', '\u{212A}').is_empty());
         assert_eq!(canonicalize('\u{17F}'), '\u{17F}');
     }
 
@@ -133,13 +171,32 @@ mod tests {
     }
 
     #[test]
+    fn letters_match_as_unicode_folds_them_with_the_u_flag() {
+        let unicode = CaseMatching::Unicode;
+        for (a, b) in [
+            ('k', '\u{212A}'),
+            ('S', '\u{17F}'),
+            ('ß', '\u{1E9E}'),
+            ('ϴ', 'θ'),
+            ('\u{2126}', 'ω'),
+            ('ᾀ', 'ᾈ'),
+            ('µ', 'Μ'),
+            ('\u{10400}', '\u{10428}'),
+        ] {
+            assert!(unicode.matches(a, b) && unicode.matches(b, a), "{a} {b}");
+            assert!(!CaseMatching::Exact.matches(a, b), "{a} {b}");
+        }
+        assert!(!unicode.matches('ı', 'I'));
+        assert!(!unicode.matches('a', 'b'));
+    }
+
+    #[test]
     fn a_range_matches_the_other_case_of_what_it_holds() {
-        assert!(in_range('Q', 'a', 'z'));
-        assert!(!in_range('\u{212A}', 'a', 'z'));
-        assert!(!in_range('\u{17F}', 'a', 'z'));
-        assert!(!in_range('S', '\u{100}', '\u{17F}'));
-        assert_eq!(others_of_range('a', 'c'), vec!['A', 'B', 'C']);
-        assert_eq!(others_of_range('\u{212A}', '\u{212A}'), Vec::<char>::new());
+        // Neither the Kelvin sign nor the long s.
+        assert_eq!(others_of_range('a', 'z'), ('A'..='Z').collect::<Vec<_>>());
+        assert!(!others_of_range('\u{100}', '\u{17F}').contains(&'S'));
+        assert_eq!(others_of_range('a', 'c'), ['A', 'B', 'C']);
+        assert!(others_of_range('\u{212A}', '\u{212A}').is_empty());
         assert!(others_of_range('\u{0}', '\u{10FFFF}').is_empty());
     }
 }
