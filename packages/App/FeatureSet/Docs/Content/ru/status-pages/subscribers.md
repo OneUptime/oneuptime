@@ -131,7 +131,7 @@ flowchart TB
 
 **Группа мониторов означает каждый монитор в ней.** Ресурс на странице — это либо монитор, либо группа мониторов, и подписчик, выбравший группу мониторов, получает уведомления об инцидентах, событиях обслуживания (включая их заметки) и объявлениях по любому монитору группы — точно так же, как если бы он выбрал этот монитор, и именно так их показывает страница статуса. Тот, кто выбрал только другие ресурсы, уведомление не получает, а тот, кто выбрал монитор и содержащую его группу, получает одно уведомление, а не два.
 
-**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+**Кто выбрал все ресурсы группы, получает и то, что вы добавляете в группу.** Форма подписки показывает ресурсы страницы по группам. Подписчик, у которого есть все ресурсы группы, узнаёт и о том ресурсе, который вы позже добавите в неё или перенесёте, и ему ничего не нужно обновлять. Подписчик, который какие-то из них не выбрал, сохраняет ровно то, что выбрал, а ресурс вне групп не добавляется ни к чьему выбору.
 
 Выбор попадает в запись подписчика как **Is Subscribed to All Resources** (`isSubscribedToAllResources`, по умолчанию true), **Is Subscribed to All Event Types** (`isSubscribedToAllEventTypes`, по умолчанию true), **Subscribed to Resources** и **Subscribed to Event Types**.
 
