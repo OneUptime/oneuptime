@@ -21,6 +21,7 @@ use std::time::Duration;
 use axum::routing::get;
 use axum::Router;
 use http::{HeaderMap, Method, StatusCode};
+use ou_http_kit::testing::run_again;
 use ou_http_kit::{
     send_pinned_request, send_pinned_request_direct, AllowlistEntry, CertificateCheck,
     PinnedRequest, RetryConfig, SsrfPolicy, StepCertificateCheck, StepRequest, TlsOptions,
@@ -45,6 +46,9 @@ const PROXY_VARIABLES: [&str; 6] = [
 /// What the fake proxy answers whoever connects.
 const BAD_GATEWAY: &[u8] =
     b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+/// What it answers somebody whose login it does not take.
+const NO_LOGIN: &[u8] =
+    b"HTTP/1.1 407 Proxy Authentication Required\r\nproxy-authenticate: Basic\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
 
 #[tokio::test]
 async fn a_direct_pinned_request_never_goes_through_the_proxy_the_environment_names() -> TestResult
@@ -170,6 +174,78 @@ async fn a_step_says_that_the_proxy_opened_no_connection_to_its_server() -> Test
     )
     .await?;
     assert_eq!((reached.proxy, reached.target), (3, 0));
+    Ok(())
+}
+
+/// Whoever sends a request reads that it was the proxy that refused it, over http too, where the
+/// refusal comes as an answer (#17553).
+#[tokio::test]
+async fn a_request_the_proxy_refuses_says_so() -> TestResult {
+    if let Some(port) = child_target_port()? {
+        let no_login = format!("HTTP request failed: The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to pinned.test:{port} was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.");
+        let not_opened = format!("HTTP request failed: The outbound proxy did not open a connection to pinned.test:{port}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.");
+        for (scheme, words) in [
+            ("https", &no_login),
+            ("https", &not_opened),
+            ("http", &no_login),
+        ] {
+            let error = send_pinned_request(
+                &policy(),
+                &retry(),
+                Method::GET,
+                &format!("{scheme}://pinned.test:{port}/?key=secret"),
+                vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                HeaderMap::new(),
+                None,
+            )
+            .await
+            .err()
+            .ok_or("the request was answered")?;
+            assert_eq!(error.to_string(), *words);
+        }
+        return Ok(());
+    }
+    let reached = in_a_child_with_a_proxy_at(
+        "a_request_the_proxy_refuses_says_so",
+        "127.0.0.1",
+        &[NO_LOGIN, b"HTTP/1.1 403 Forbidden\r\n\r\n", NO_LOGIN],
+    )
+    .await?;
+    assert_eq!((reached.proxy, reached.target), (3, 0));
+    Ok(())
+}
+
+/// A proxy that takes no connection, or whose name leads nowhere, is not taken for the server that
+/// was asked (#17553).
+#[tokio::test]
+async fn a_request_says_that_the_proxy_was_not_reached() -> TestResult {
+    if let Some(port) = child_target_port()? {
+        for scheme in ["https", "http"] {
+            let error = send_pinned_request(
+                &policy(),
+                &retry(),
+                Method::GET,
+                &format!("{scheme}://pinned.test:{port}/?key=secret"),
+                vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                HeaderMap::new(),
+                None,
+            )
+            .await
+            .err()
+            .ok_or("the request was answered")?;
+            assert_eq!(error.to_string(), format!("HTTP request failed: The outbound proxy could not be reached, so the request to pinned.test:{port} was not sent. Ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY."));
+        }
+        return Ok(());
+    }
+    let closed = TcpListener::bind("127.0.0.1:0").await?;
+    let refuses = format!("http://{}", closed.local_addr()?);
+    drop(closed);
+    for proxy in [refuses.as_str(), "http://nowhere.invalid:3128"] {
+        let mut set = vec![(CHILD_TARGET_PORT, "8443".into())];
+        set.extend(PROXY_VARIABLES.map(|variable| (variable, proxy.into())));
+        let test = "pinned_request_proxy::a_request_says_that_the_proxy_was_not_reached";
+        run_again(test, &set, &["NO_PROXY", "no_proxy"]).await?;
+    }
     Ok(())
 }
 
