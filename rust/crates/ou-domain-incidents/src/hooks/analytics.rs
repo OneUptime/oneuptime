@@ -42,9 +42,6 @@ impl MeasuredRecordKind {
 /// One-off `Incident` milestone metric written to ClickHouse `MutableMetricItem`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IncidentAnalyticsMilestone {
-    /// `Incident.rootCause` transitioned from empty to non-empty
-    /// (`oneuptime.incident.time-to-root-cause-posted`).
-    RootCausePosted,
     /// `Incident.postmortemPostedAt` was written with a timestamp
     /// (`oneuptime.incident.postmortem-completion-time`).
     PostmortemPosted {
@@ -81,8 +78,8 @@ pub trait MeasurementAndAnalyticsSink: Send + Sync + fmt::Debug {
         new_severity_id: Uuid,
     );
 
-    /// Emits a one-off incident milestone metric (`oneuptime.incident.time-to-root-cause-posted`
-    /// or `oneuptime.incident.postmortem-completion-time`, `IncidentService.ts:7520,9361`).
+    /// Emits a one-off incident milestone metric (`oneuptime.incident.postmortem-completion-time`,
+    /// `IncidentService.ts:7520`).
     async fn record_incident_milestone_metric(
         &self,
         project_id: Uuid,
