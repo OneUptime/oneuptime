@@ -53,6 +53,17 @@ fn check_server_set_value(
     )))
 }
 
+/// Refusal when an update gives a value to a column OneUptime alone writes
+/// (`ColumnsOnlyOneUptimeWrites`).
+fn server_owned_refusal(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> DbError {
+    DbError::BadData(column_write_refusal(
+        DatabaseRequestType::Update.verb(),
+        column.name,
+        table.singular_name,
+        &[],
+    ))
+}
+
 impl RbacEngine {
     /// Holds the filters of `query` to what the caller may read, as
     /// [`Self::check_query_columns_permission_inner`] does, with the query itself saying whether
@@ -1337,10 +1348,7 @@ impl RbacEngine {
             }
             if let Some(col) = find_column(table, key) {
                 if is_server_owned_on_update(table, col) {
-                    return Err(DbError::BadData(format!(
-                        "Column '{}' on {} is managed by OneUptime and cannot be updated directly.",
-                        col.name, table.singular_name
-                    )));
+                    return Err(server_owned_refusal(table, col));
                 }
                 if table.tenant_column == Some(col.name) {
                     return Err(DbError::BadData(format!(
@@ -1401,10 +1409,7 @@ impl RbacEngine {
             }
             if let Some(col) = find_column(table, key) {
                 if is_server_owned_on_update(table, col) {
-                    return Err(DbError::BadData(format!(
-                        "Column '{}' on {} is managed by OneUptime and cannot be updated directly.",
-                        col.name, table.singular_name
-                    )));
+                    return Err(server_owned_refusal(table, col));
                 }
                 if is_owner_only_column(table.table_name, col.name) {
                     self.check_owner_only_write(raw_query, props, table, col.name)?;

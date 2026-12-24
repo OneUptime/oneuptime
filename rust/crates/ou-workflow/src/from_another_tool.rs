@@ -10,9 +10,10 @@ use ou_config::js_json::JsValue;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::base_model::{link_affected_resources_setting, model_of};
+use crate::base_model::{link_affected_resources_setting, model_of, why_it_failed};
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::json_tolerant::parse_tolerant_json;
+use crate::principal::RunPrincipal;
 use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
@@ -347,6 +348,18 @@ fn fail(reason: String, logs: &mut StepLog) -> ComponentRunOutcome {
     finish("error", reason, None, logs)
 }
 
+/// The step's Error output for what the store refused or failed at, told as any database step
+/// tells it.
+fn store_failed(
+    kind: FromAnotherToolKind,
+    error: &WorkflowError,
+    principal: &RunPrincipal,
+    logs: &mut StepLog,
+) -> ComponentRunOutcome {
+    let title = format!("{} From Another Tool", kind.noun_cap());
+    fail(why_it_failed(&title, principal, error), logs)
+}
+
 /// Executes `incident-from-another-tool` or `alert-from-another-tool`: its record is handed on
 /// as every database step hands one on (`BaseModel.toJSON`).
 pub(crate) async fn run_from_another_tool(
@@ -454,7 +467,7 @@ async fn act(
         Ok(rows) => rows.into_iter().next(),
         Err(err) => {
             if action != Action::Open || !record_id.is_empty() {
-                return Ok(fail(err.to_string(), ctx.logs));
+                return Ok(store_failed(kind, &err, ctx.principal, ctx.logs));
             }
             ctx.logs.push(format!(
                 "Could not check whether an {} has {named} already, so a new one is {}: {err}",
@@ -504,7 +517,7 @@ async fn act(
                 ));
             }
             if let Err(err) = add_internal_note(kind, &rec, &note, ctx).await {
-                return Ok(fail(err.to_string(), ctx.logs));
+                return Ok(store_failed(kind, &err, ctx.principal, ctx.logs));
             }
             Ok(finish(
                 "updated",
@@ -542,7 +555,7 @@ async fn act(
                     ));
                 }
                 if let Err(err) = add_internal_note(kind, &rec, &note, ctx).await {
-                    return Ok(fail(err.to_string(), ctx.logs));
+                    return Ok(store_failed(kind, &err, ctx.principal, ctx.logs));
                 }
                 return Ok(finish(
                     "updated",
@@ -559,7 +572,7 @@ async fn act(
             let adds_note = !reason.is_empty() && !note.is_empty();
             if adds_note {
                 if let Err(err) = add_internal_note(kind, &rec, &note, ctx).await {
-                    return Ok(fail(err.to_string(), ctx.logs));
+                    return Ok(store_failed(kind, &err, ctx.principal, ctx.logs));
                 }
             }
             let effective_reason = if reason.is_empty() { note } else { reason };
@@ -577,7 +590,7 @@ async fn act(
                         Ok(finish(port, summary, Some(updated_rec), ctx.logs))
                     }
                 }
-                Err(err) => Ok(fail(err.to_string(), ctx.logs)),
+                Err(err) => Ok(store_failed(kind, &err, ctx.principal, ctx.logs)),
             }
         }
         Action::None => Ok(finish(
@@ -749,7 +762,7 @@ async fn open_record(
         .await
     {
         Ok(rec) => rec,
-        Err(err) => return Ok(fail(err.to_string(), ctx.logs)),
+        Err(err) => return Ok(store_failed(kind, &err, ctx.principal, ctx.logs)),
     };
 
     let summary = format!(
