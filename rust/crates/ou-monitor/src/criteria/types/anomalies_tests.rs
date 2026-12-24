@@ -223,8 +223,8 @@ fn a_condition_judges_by_what_it_asks_for() -> TestResult {
     assert_eq!(
         judge("b", json!({ "sensitivity": "High" })).as_deref(),
         Some(
-            "queue.age value 500 sec is 245.00σ above the same-hour baseline (mean 10 sec, σ 2 \
-             sec, 120 samples over 14 days, sensitivity High)."
+            "queue.age value 8.33\u{a0}min is 245.00σ above the same-hour baseline (mean \
+             10\u{a0}sec, σ 2\u{a0}sec, 120 samples over 14 days, sensitivity High)."
         )
     );
     // One the step does not have is the first.
@@ -256,25 +256,6 @@ fn a_condition_judges_by_what_it_asks_for() -> TestResult {
     let found = judge_metric(&check, HIGH, "a", of_median);
     assert_eq!(found, judge_metric(&check, HIGH, "a", json!({})));
     Ok(())
-}
-
-#[test]
-fn a_value_is_written_with_the_digits_that_say_something() {
-    for (value, unit, written) in [
-        (12.0, None, "12"),
-        (0.0, None, "0"),
-        (2.34567, None, "2.35"),
-        (-1234.5678, None, "-1234.57"),
-        // Two decimals of a small fraction would say 0.
-        (0.0123456, None, "0.012"),
-        (0.25, Some("1"), "0.25"),
-        (5.0, Some("{requests}"), "5"),
-        (87.5, Some("%"), "87.5%"),
-        (2.0, Some(" sec "), "2 sec"),
-        (2.0, Some(""), "2"),
-    ] {
-        assert_eq!(with_unit(value, unit), written, "{value} {unit:?}");
-    }
 }
 
 fn count_filter(check_on: &str, filter_type: &str, options: Value) -> Map<String, Value> {

@@ -2,6 +2,7 @@
 //! (`ou_setup::data_migrations::REPAIRS`). The Node release has none of them.
 
 use ou_domain_platform::security_event_rows::project_retention_days;
+use ou_monitor::telemetry_monitor::repair_former_telemetry_queries;
 use ou_workers::ExecutorDeps;
 use uuid::Uuid;
 
@@ -21,6 +22,15 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
     match name {
         "Repair:SecurityEventsKeptAsLongAsTheirProject" => {
             Some(keep_security_events_as_long_as_their_project(deps).await)
+        }
+        "Repair:TelemetryOfIncidentsAndAlerts" => {
+            let repaired = repair_former_telemetry_queries(&deps.pool).await;
+            Some(repaired.map_err(|error| error.to_string()).map(|records| {
+                tracing::info!(
+                    records,
+                    "Incidents and alerts show the telemetry of their check."
+                );
+            }))
         }
         _ => None,
     }

@@ -8,9 +8,9 @@ use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
 use chrono::{DateTime, Utc};
 use ou_db_ch::{AggregationInterval, ClickHouseClient};
 pub use ou_monitor_text::rolling_time::parse_rolling_time_seconds;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Default lookback windows in seconds per telemetry monitor type.
@@ -29,6 +29,8 @@ pub const MAX_METRIC_QUERY_ROWS: usize = 100_000;
 pub(crate) const METRIC_ROW_HAS_VALUE_SQL: &str = "(isNotNull(value) OR isNotNull(count) OR notEmpty(bucketCounts) OR notEmpty(positiveBucketCounts) OR notEmpty(summaryValues))";
 /// Until when the rows of a data point are kept.
 const KEPT_UNTIL_SQL: &str = "toUnixTimestamp(max(retentionDate)) AS keptUntil";
+/// The filter that takes every row with an attribute, whatever it holds.
+pub(crate) const IS_PRESENT: &str = "NotNull";
 /// Maximum finished pod UIDs excluded for Kubernetes request metrics.
 const MAX_FINISHED_POD_UIDS: usize = 5_000;
 /// Effective ClickHouse WHERE clauses and metadata resolved for a metric-backed monitor step.
@@ -36,9 +38,10 @@ const MAX_FINISHED_POD_UIDS: usize = 5_000;
 pub struct ResolvedInfraScope {
     /// Additional ClickHouse SQL predicates (`attributes[...] = ...`, `primaryEntityId IN (...)`, etc.).
     pub sql_clauses: Vec<String>,
-    /// The attributes those predicates compare. A query's own filter on one of them is left out:
-    /// it may name the resource that the monitor watched before.
-    pub applied_attributes: BTreeMap<String, String>,
+    /// The attributes those predicates compare, each with its filter as a page writes one. A
+    /// query's own filter on one of them is left out: it may name the resource that the monitor
+    /// watched before.
+    pub applied_attributes: Map<String, Value>,
     /// What the telemetry of the one resource that the monitor watches calls it now.
     pub primary_identifier: Option<String>,
     /// Optional OpenStack neutron label aliasing (`id`->`network_id`, `name`->`network_name`).
@@ -399,7 +402,24 @@ fn add_scope_eq(scope: &mut ResolvedInfraScope, key: &str, val: &str) {
         .push(format!("attributes[{}] = {}", ch_quote(key), ch_quote(val)));
     scope
         .applied_attributes
-        .insert(key.to_string(), val.to_string());
+        .insert(key.to_string(), Value::from(val));
+}
+
+/// The filter for one of these names, whatever its case, that a page writes: a pattern each.
+fn any_name(patterns: Vec<String>) -> Value {
+    json!({ "_type": "Wildcard", "value": patterns })
+}
+
+/// A name as a pattern that stands for nothing else.
+fn literal_pattern(name: &str) -> String {
+    let mut pattern = String::with_capacity(name.len());
+    for character in name.chars() {
+        if matches!(character, '\\' | '*' | '?') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern
 }
 
 /// Resolves complete per-type ClickHouse resource scope predicates for any of the 13
@@ -582,13 +602,22 @@ async fn resolve_host_and_container_scope(
                     scope.sql_clauses.push(
                         "mapContains(attributes, 'resource.docker.swarm.service.name')".to_string(),
                     );
+                    scope.applied_attributes.insert(
+                        "resource.docker.swarm.service.name".to_string(),
+                        json!({ "_type": IS_PRESENT, "value": null }),
+                    );
                 }
                 if let Some(img) = non_empty_str(rf.get("containerImage")) {
-                    let clause = docker_swarm_image_clause(img);
-                    scope.sql_clauses.push(clause);
-                    scope
-                        .applied_attributes
-                        .insert("resource.container.image.name".to_string(), img.to_string());
+                    let names = docker_swarm_image_names(img);
+                    let patterns = names.iter().flat_map(|name| {
+                        let name = literal_pattern(name);
+                        [name.clone(), format!("{name}@*")]
+                    });
+                    scope.applied_attributes.insert(
+                        "resource.container.image.name".to_string(),
+                        any_name(patterns.collect()),
+                    );
+                    scope.sql_clauses.push(docker_swarm_image_clause(&names));
                 }
             }
         }
@@ -793,9 +822,10 @@ async fn resolve_virtualization_storage_and_iot_scope(
                     "lower(attributes['resource.iot.fleet.name']) = lower({})",
                     ch_quote(&fleet)
                 ));
-                scope
-                    .applied_attributes
-                    .insert("resource.iot.fleet.name".to_string(), fleet.clone());
+                scope.applied_attributes.insert(
+                    "resource.iot.fleet.name".to_string(),
+                    any_name(vec![literal_pattern(&fleet)]),
+                );
                 if dev_id.is_none() && dev_type.is_none() {
                     scope.absence_kind = Some(AbsenceKind::IoTDevice {
                         fleet_identifier: fleet,
@@ -813,33 +843,33 @@ async fn resolve_virtualization_storage_and_iot_scope(
     }
 }
 
-fn docker_swarm_image_clause(raw_image: &str) -> String {
+/// What Swarm calls an image, before the digest it pins it to: one without a tag is the latest.
+fn docker_swarm_image_names(raw_image: &str) -> Vec<String> {
     let base = raw_image.split('@').next().unwrap_or(raw_image).trim();
     let has_tag = base
         .rsplit('/')
         .next()
         .is_some_and(|last| last.contains(':'));
-    let mut parts = vec![
-        format!(
-            "attributes['resource.container.image.name'] = {}",
-            ch_quote(base)
-        ),
-        format!(
-            "startsWith(attributes['resource.container.image.name'], {})",
-            ch_quote(&format!("{base}@"))
-        ),
-    ];
-    if !has_tag {
-        let latest = format!("{base}:latest");
-        parts.push(format!(
-            "attributes['resource.container.image.name'] = {}",
-            ch_quote(&latest)
-        ));
-        parts.push(format!(
-            "startsWith(attributes['resource.container.image.name'], {})",
-            ch_quote(&format!("{latest}@"))
-        ));
-    }
+    let latest = (!has_tag).then(|| format!("{base}:latest"));
+    std::iter::once(base.to_string()).chain(latest).collect()
+}
+
+fn docker_swarm_image_clause(names: &[String]) -> String {
+    let parts: Vec<String> = names
+        .iter()
+        .flat_map(|name| {
+            [
+                format!(
+                    "attributes['resource.container.image.name'] = {}",
+                    ch_quote(name)
+                ),
+                format!(
+                    "startsWith(attributes['resource.container.image.name'], {})",
+                    ch_quote(&format!("{name}@"))
+                ),
+            ]
+        })
+        .collect();
     format!("({})", parts.join(" OR "))
 }
 

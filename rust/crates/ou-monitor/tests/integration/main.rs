@@ -30,6 +30,7 @@ mod incoming_request_coalescing_and_sweep;
 mod ingest_jobs;
 mod ingest_loss_ledger;
 mod inventory_item_after_a_refresh;
+mod kept_telemetry;
 mod metric_formulas;
 mod metric_groups;
 mod metric_trends_and_percentiles;

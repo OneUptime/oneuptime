@@ -77,6 +77,7 @@ use crate::records::{
 };
 use crate::retry_hints::has_recovery_condition;
 use crate::stored_check::{with_fewer_series, CheckToKeep};
+use crate::telemetry_monitor::telemetry_query;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::prelude::Client as ValkeyClient;

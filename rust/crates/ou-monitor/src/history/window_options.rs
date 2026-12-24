@@ -43,6 +43,11 @@ impl OverTimeType {
         Self::PreviousCheck,
     ];
 
+    /// The one that a filter names.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
     /// How the filter names it.
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -152,9 +157,7 @@ fn effective_type(filter: &Map<String, Value>, monitor_type: &str) -> Option<Ove
     let Some(stored) = stored else {
         return Some(OverTimeType::AllValues);
     };
-    let kind = OverTimeType::ALL
-        .into_iter()
-        .find(|kind| kind.name() == stored)?;
+    let kind = OverTimeType::named(stored)?;
     let is_answered = match kind {
         OverTimeType::AllValues | OverTimeType::AnyValue => true,
         OverTimeType::PreviousCheck if check_on == extra_check_on::DNS_RECORD_VALUE => true,

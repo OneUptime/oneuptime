@@ -499,13 +499,13 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         monitor_newest_data_point_ms: None,
         arrival: None,
     };
-    assert!(evaluate_metric_forecast("Disk", &forecast).is_some());
+    assert!(evaluate_metric_forecast(&forecast).is_some());
     let forecast_below = MetricForecastInput {
         threshold: 20.0,
         filter_type: "Forecast Below",
         ..forecast
     };
-    assert!(evaluate_metric_forecast("Disk", &forecast_below).is_none());
+    assert!(evaluate_metric_forecast(&forecast_below).is_none());
 
     // 4. monitor_metrics.rs: extract points for HTTP/Port/Ping/SSL/DNS/NTP/DB/SQL/CustomCode/Synthetic/SNMP/Server/ProbeStatus
     let rich_probe_resp = json!({

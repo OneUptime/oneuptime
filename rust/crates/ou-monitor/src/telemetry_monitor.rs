@@ -54,6 +54,7 @@ mod resource_heartbeat;
 mod security_events;
 mod silent_servers;
 mod span_groups;
+mod telemetry_query;
 mod workflow_email;
 
 pub use extra_monitors::*;
@@ -62,6 +63,8 @@ pub use silent_servers::{
     CheckServerOnlineStatusExecutor,
 };
 use span_groups::KeptGroups;
+pub use telemetry_query::repair_former_telemetry_queries;
+pub(crate) use telemetry_query::telemetry_query;
 pub use workflow_email::build_workflow_trigger_email;
 
 /// Queue used for scheduled telemetry & infrastructure monitor evaluations.
