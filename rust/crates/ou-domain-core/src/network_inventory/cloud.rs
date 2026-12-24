@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// What a stream key made, or streaming stopped, changes in a cloud connection: the audit log says
+/// who did it and since when, and never what the keys are (`recordStreamChange`).
+const STREAM_KEY_COLUMNS: &[&str] = &["streamKeyHashes", "streamKeyCreatedAt"];
+
+/// What turning the reading of an Azure connection's event hubs on changes in it.
+const STREAM_READ_COLUMNS: &[&str] = &["streamKeyCreatedAt", "streamState"];
+
 pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
     Router::new()
         .route(
@@ -239,16 +246,15 @@ pub(super) async fn cloud_connection_stream_key(
         None
     };
     let (stream_key, key_hash) = generate_cloud_stream_key(&cid);
-    let outcome = state
-        .store
-        .rotate_cloud_stream_key(
-            &project_id,
-            &cid,
-            &key_hash,
-            state.now_ms(),
-            push_sa.as_deref(),
-        )
-        .await?;
+    let write = state.store.rotate_cloud_stream_key(
+        &project_id,
+        &cid,
+        &key_hash,
+        state.now_ms(),
+        push_sa.as_deref(),
+    );
+    let connection = ("CloudConnection", cid.as_str(), project_id.as_str());
+    let outcome = told_to_audit_log(&state, &props, connection, STREAM_KEY_COLUMNS, write).await?;
     Ok(no_store_json(
         StatusCode::OK,
         json!({
@@ -298,10 +304,14 @@ pub(super) async fn cloud_connection_start_streaming(
         .get("hostSubscriptionId")
         .and_then(Value::as_str)
         .ok_or_else(|| DomainError::BadData(HOST_SUBSCRIPTION_REQUIRED_MESSAGE.to_string()))?;
-    let started_at = state
-        .store
-        .start_azure_cloud_streaming(&project_id, &cid, host_subscription_id, state.now_ms())
-        .await?;
+    let now = state.now_ms();
+    let write =
+        state
+            .store
+            .start_azure_cloud_streaming(&project_id, &cid, host_subscription_id, now);
+    let connection = ("CloudConnection", cid.as_str(), project_id.as_str());
+    let started_at =
+        told_to_audit_log(&state, &props, connection, STREAM_READ_COLUMNS, write).await?;
     Ok(Json(json!({ "startedAt": started_at })))
 }
 
@@ -338,7 +348,9 @@ pub(super) async fn cloud_connection_stop_streaming(
             STREAMS_WITHOUT_A_KEY_MESSAGE.to_string(),
         ));
     }
-    state.store.stop_cloud_streaming(&project_id, &cid).await?;
+    let write = state.store.stop_cloud_streaming(&project_id, &cid);
+    let connection = ("CloudConnection", cid.as_str(), project_id.as_str());
+    told_to_audit_log(&state, &props, connection, STREAM_KEY_COLUMNS, write).await?;
     Ok(Json(json!({ "stopped": true })))
 }
 

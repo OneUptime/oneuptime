@@ -65,13 +65,15 @@ pub(crate) async fn labels_of_project(
     Ok(kept)
 }
 
-/// Adds `labels` to the resource with the one statement of the relation's join table, and has
-/// the audit log say who added them (`RuleAddedLabels.add`). Answers how many it added.
+/// Adds `labels` to the resource, which `had` other ones, with the one statement of the relation's
+/// join table, and has the audit log say who added them, with its labels before and after
+/// (`RuleAddedLabels.add`). Answers how many it added.
 pub(super) async fn add_labels(
     pool: &PgPool,
     service: &PgService,
     scope: &Scope<'_>,
     id: Uuid,
+    had: &[String],
     labels: &[Uuid],
 ) -> Result<usize, DbError> {
     let resources = table(scope.kind.table)?;
@@ -99,8 +101,12 @@ pub(super) async fn add_labels(
         .map_err(|error| database(&error))?;
     let added = usize::try_from(written.rows_affected()).unwrap_or(0);
     if added > 0 {
+        let mut now = had.to_vec();
+        now.extend(labels.iter().map(Uuid::to_string));
+        let list = |labels: &[String]| Map::from_iter([("labels".to_string(), json!(labels))]);
+        let change = RecordChange::new(id, Some(scope.project_id), Some(list(had)), list(&now));
         service
-            .record_update_in_audit_log(resources, id, scope.project_id, &scope.by)
+            .record_update_in_audit_log(resources, change, &scope.by)
             .await;
     }
     Ok(added)
@@ -162,7 +168,7 @@ pub(super) async fn apply_label_rules(
     if new.is_empty() {
         return Ok(Applied::ALREADY_APPLIED);
     }
-    let added = add_labels(pool, service, scope, id, &new).await?;
+    let added = add_labels(pool, service, scope, id, &has, &new).await?;
     if added == 0 {
         return Ok(Applied::ALREADY_APPLIED);
     }

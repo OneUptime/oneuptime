@@ -823,12 +823,21 @@ impl Leaver<'_> {
                     json!(replaced.map(|_| until.to_rfc3339())),
                 ),
             ]);
+            let link: &'static [&'static str] = &["tokenHint", "rotatedAt"];
+            let before = self.service.row_for_audit_log(table, feed_id, link).await;
             match self
                 .service
                 .update_one_by_id(table, feed_id, data, None, &root_props())
                 .await
             {
-                Ok(written) => renewed = renewed.saturating_add(written),
+                Ok(written) => {
+                    renewed = renewed.saturating_add(written);
+                    // OneUptime's own change, of columns no entry holds by itself.
+                    let of = (feed_id, self.project_id);
+                    self.service
+                        .record_change_since(table, of, before, link, &root_props())
+                        .await;
+                }
                 Err(err) => {
                     self.log_failure(
                         "could not renew the link of a shared on-call calendar",
