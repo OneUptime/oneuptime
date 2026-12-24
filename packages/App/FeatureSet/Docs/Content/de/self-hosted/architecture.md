@@ -100,7 +100,7 @@ OneUptime zählt die Worker in PostgreSQL, wo jeder von ihnen alle 30 Sekunden m
 
 ### Wenn ein geplanter Job stehen bleibt oder immer wieder fehlschlägt
 
-OneUptime führt auf diesen Warteschlangen rund 240 geplante Jobs aus: Bereitschaftseskalationen, Heartbeat-Prüfungen, Aufbewahrung, Zertifikatserneuerung und, in der Enterprise Edition, Backups. Jede Ausführung hält in Valkey oder, ohne Valkey, in PostgreSQL fest, wann sie begann, wie lange sie dauerte und wie sie endete, ob Sie die eigene Telemetrie von OneUptime irgendwohin senden oder nicht. **Admin Dashboard > OneUptime-Zustand > Geplante Jobs** führt in jeder Edition jeden Job auf, mit seinem Zeitplan, seiner letzten Ausführung, wie diese endete und wie viele Ausführungen nacheinander fehlschlugen.
+OneUptime führt auf diesen Warteschlangen rund 240 geplante Jobs aus: Bereitschaftseskalationen, Heartbeat-Prüfungen, Aufbewahrung, Zertifikatserneuerung und, in der Enterprise Edition, Backups. Jede Ausführung hält in PostgreSQL fest, wann sie begann, wie lange sie dauerte und wie sie endete, ob Sie die eigene Telemetrie von OneUptime irgendwohin senden oder nicht. **Admin Dashboard > OneUptime-Zustand > Geplante Jobs** führt in jeder Edition jeden Job auf, mit seinem Zeitplan, seiner letzten Ausführung, wie diese endete und wie viele Ausführungen nacheinander fehlschlugen.
 
 Der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` nennen:
 

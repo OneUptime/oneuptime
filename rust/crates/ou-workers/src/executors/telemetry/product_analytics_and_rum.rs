@@ -9,6 +9,7 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
 use futures::stream::{self, StreamExt};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, SettingValue, Statement};
 use ou_telemetry::replay_footage::ReplayChunk;
 use serde::Deserialize;
@@ -1238,7 +1239,8 @@ async fn finish_sessions(
             buf.extend_from_slice(&line);
             buf.push(b'\n');
         }
-        ch.insert_json_each_row_bytes("RumSessionV1", &buf)
+        // The next run finishes the sessions that have no finished header.
+        of_kept_rows(ch.insert_json_each_row_bytes("RumSessionV1", &buf))
             .await
             .map_err(failed)?;
     }

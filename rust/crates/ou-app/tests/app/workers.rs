@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_admin::scheduled_jobs::scheduled_job_findings;
 use ou_app::datastores::{blob_store_is_explicitly_configured, Datastores};
 use ou_app::edition::decide;
 use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
 use ou_app::workers::{self, requeue_waiting_workflows_on_boot, ServerProductsGate};
 use ou_cache::CacheBackend;
+use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -23,12 +25,15 @@ use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::owner_dispatch::OwnerProductGate;
 use ou_workers::queues::QueueName;
-use ou_workers::run_history::RECORDS_SINCE_KEY;
 use ou_workers::{
     BrandingSource, DriverSettings, PgQueueBackend, WorkerConfig, WorkerError, WorkerQueueBackend,
     WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
 use serde_json::json;
+use sqlx::PgPool;
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::support::{
@@ -45,11 +50,6 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
     // reads it: on.
     let composition =
         composition(&services, &[("CACHE_GENERATIONS_PUBSUB_ENABLED", "maybe")]).await?;
-    let valkey = composition
-        .datastores
-        .cache
-        .clone()
-        .ok_or("the test's Valkey")?;
     workers::ensure_queue(&composition.datastores.postgres).await?;
     // Made already: nothing to do.
     workers::ensure_queue(&composition.datastores.postgres).await?;
@@ -168,37 +168,122 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
     );
     assert!(!jobs.driver.is_finished());
 
-    // Enqueue a scheduled run of `IncomingRequestMonitor:CheckHeartbeat` and
-    // confirm the driver executes it and `ValkeyRunRecorder` writes run history.
-    let queue = PgQueueBackend::new(composition.datastores.postgres.clone());
-    queue
-        .enqueue(&EnqueueJob::new(
-            QueueName::WorkerCritical.as_str(),
-            json!({
-                "jobName": check_heartbeat,
-                "isScheduledRun": true,
-                "data": {},
-            }),
-        ))
-        .await?;
-    let deadline = tokio::time::Instant::now() + LIMIT;
-    loop {
-        let backlog = queue.backlog_size(QueueName::WorkerCritical).await?;
-        let since = valkey.get(RECORDS_SINCE_KEY).await?;
-        if backlog == 0 && since.is_some() {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {check_heartbeat} to run and record in Valkey (backlog={backlog}, since={since:?})"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // A scheduled run that is queued is run, and recorded.
+    run_check_heartbeat(&composition.datastores.postgres).await?;
 
     composition.gate.begin_shutdown();
     let report = tokio::time::timeout(LIMIT, jobs.driver).await???;
     assert!(!report.queues.is_empty(), "{report:?}");
     assert!(report.jobs_taken >= 1, "{report:?}");
+    Ok(())
+}
+
+/// Queues a scheduled run of the check of heartbeats, and waits until one that began since then
+/// is recorded.
+async fn run_check_heartbeat(pool: &PgPool) -> TestResult {
+    let asked_at = Utc::now();
+    PgQueueBackend::new(pool.clone())
+        .enqueue(&EnqueueJob::new(
+            QueueName::WorkerCritical.as_str(),
+            json!({
+                "jobName": ou_monitor::incoming_jobs::CHECK_HEARTBEAT,
+                "isScheduledRun": true,
+                "data": {},
+            }),
+        ))
+        .await?;
+    let recorded = async {
+        loop {
+            let runs: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "ou_scheduled_job_runs"
+                   WHERE "job_name" = $1 AND "attempted_at" >= $2"#,
+            )
+            .bind(ou_monitor::incoming_jobs::CHECK_HEARTBEAT)
+            .bind(asked_at)
+            .fetch_one(pool)
+            .await?;
+            if runs > 0 {
+                return Ok::<(), sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(LIMIT, recorded)
+        .await
+        .map_err(|_| "no run of the check of heartbeats was recorded")??;
+    Ok(())
+}
+
+/// The port of a way to the test's Valkey, and whether it is open: closed, Valkey has stopped.
+async fn way_to_valkey(services: &Services) -> TestResult<(String, watch::Sender<bool>)> {
+    let setting = |name: &str| {
+        let pair = services.pairs.iter().find(|(known, _)| known == name);
+        pair.map(|(_, value)| value.clone()).ok_or("no Valkey")
+    };
+    let valkey = format!("{}:{}", setting("VALKEY_HOST")?, setting("VALKEY_PORT")?);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port().to_string();
+    let (set, is_open) = watch::channel(true);
+    tokio::spawn(async move {
+        while let Ok((mut near, _)) = listener.accept().await {
+            let (valkey, mut is_open) = (valkey.clone(), is_open.clone());
+            tokio::spawn(async move {
+                if !*is_open.borrow_and_update() {
+                    return;
+                }
+                let Ok(mut far) = TcpStream::connect(valkey).await else {
+                    return;
+                };
+                tokio::select! {
+                    _ = copy_bidirectional(&mut near, &mut far) => {}
+                    _ = is_open.changed() => {}
+                }
+            });
+        }
+    });
+    Ok((port, set))
+}
+
+/// The queue and the records of the runs are in PostgreSQL: once Valkey is back, OneUptime Health
+/// says of no job that ran without it that it stopped (#17334).
+#[tokio::test]
+async fn a_job_that_ran_while_valkey_was_away_is_not_said_to_have_stopped() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let (port, is_open) = way_to_valkey(&services).await?;
+    let through = [("VALKEY_HOST", "127.0.0.1"), ("VALKEY_PORT", port.as_str())];
+    let composition = composition(&services, &through).await?;
+    let pool = composition.datastores.postgres.clone();
+    workers::ensure_queue(&pool).await?;
+    let jobs = workers::start(&composition).await?;
+    run_check_heartbeat(&pool).await?;
+
+    // Four of its intervals go by from then on, in which it runs.
+    is_open.send(false)?;
+    sqlx::query(
+        r#"UPDATE "ou_scheduled_job_runs" SET "attempted_at" = "attempted_at" - INTERVAL '2 minutes'"#,
+    )
+    .execute(&pool)
+    .await?;
+    run_check_heartbeat(&pool).await?;
+    is_open.send(true)?;
+
+    let read = workers::scheduled_job_records(&jobs.runtime, &composition.datastores)
+        .read(Utc::now())
+        .await
+        .map_err(|unread| format!("{unread:?}"))?;
+    let findings = scheduled_job_findings(&read, &[], Utc::now(), InstallKind::DockerCompose);
+    let name = ou_monitor::incoming_jobs::CHECK_HEARTBEAT;
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.sentence.contains(name)),
+        "{findings:?}"
+    );
+    composition.gate.begin_shutdown();
+    let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
     Ok(())
 }
 
@@ -470,10 +555,7 @@ async fn workers_start_with_all_351_core_jobs_and_5_queue_consumers_without_valk
             "expected {queue_name} in single-node queuesWorked: {info}"
         );
     }
-    // Single-node zero-Valkey mode records and reads scheduled job run history in PostgreSQL.
-    let source = workers::scheduled_job_records(&jobs.runtime, &comp.datastores)
-        .ok_or("expected PostgreSQL-backed scheduled_job_records in single-node mode")?;
-    let read = source
+    let read = workers::scheduled_job_records(&jobs.runtime, &comp.datastores)
         .read(Utc::now())
         .await
         .map_err(|unread| format!("expected readable PG scheduled jobs: {unread:?}"))?;

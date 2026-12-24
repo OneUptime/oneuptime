@@ -100,7 +100,7 @@ OneUptime 在 PostgreSQL 中统计 worker 的数量，每个 worker 每 30 秒�
 
 ### 计划任务停止或持续失败时
 
-OneUptime 在这些队列上运行约 240 个计划任务：值班升级、心跳检查、数据保留、证书续期，以及企业版上的备份。每次运行都会在 Valkey 中（没有 Valkey 时在 PostgreSQL 中）记录它何时开始、耗时多久以及如何结束，无论你是否把 OneUptime 自身的遥测发送到任何地方。无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 计划任务** 都会列出每个任务，以及它的计划、上次运行、运行结果和连续失败的次数。
+OneUptime 在这些队列上运行约 240 个计划任务：值班升级、心跳检查、数据保留、证书续期，以及企业版上的备份。每次运行都会在 PostgreSQL 中记录它何时开始、耗时多久以及如何结束，无论你是否把 OneUptime 自身的遥测发送到任何地方。无论社区版还是企业版，**Admin Dashboard > OneUptime 健康状况 > 计划任务** 都会列出每个任务，以及它的计划、上次运行、运行结果和连续失败的次数。
 
 **OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会指出：
 

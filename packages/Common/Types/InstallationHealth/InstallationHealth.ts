@@ -1327,6 +1327,12 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS: str
     "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
   );
 
+// Refused inserts whose rows OneUptime keeps until ClickHouse takes them. Only the Rust server keeps them.
+export const INSTALLATION_HEALTH_CLICKHOUSE_INSERTS_KEPT_WORDS: string =
+  translationKey(
+    "ClickHouse refused inserts into {{tables}}: {{error}}, most recently at {{time}}. OneUptime has kept that telemetry since {{since}}, and saves it once ClickHouse takes it.",
+  );
+
 // The files ClickHouse holds for its shards ("{{files}}").
 export const INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES: InstallationHealthPluralWords =
   {

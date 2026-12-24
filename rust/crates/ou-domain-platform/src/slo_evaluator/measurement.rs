@@ -20,6 +20,7 @@ use crate::state::{
     SloMetricQueryConfig, SloMultiMonitorMode,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_value, to_array_text,
     wire_value_to_f64, ChParamType, ClickHouseClient, QuerySettings, Statement, StatementGenerator,
@@ -853,7 +854,10 @@ pub(super) async fn measure_events(
                 ]
             })
             .collect();
-        write_slo_history_points(ch, project_id, slo_id, &points, now).await?;
+        of_kept_rows(write_slo_history_points(
+            ch, project_id, slo_id, &points, now,
+        ))
+        .await?;
     }
     Ok(CountedSteps {
         first,

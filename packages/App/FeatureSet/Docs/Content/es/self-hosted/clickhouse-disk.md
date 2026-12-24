@@ -105,7 +105,7 @@ Todas las tablas de ClickHouse en las que OneUptime guarda telemetría están re
 
 | Hallazgo | Qué significa |
 | --- | --- |
-| **ClickHouse rechazó inserciones** | En los últimos 10 minutos, ClickHouse rechazó telemetría, y dice por qué: `NOT_ENOUGH_SPACE` (un disco lleno), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` o `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (ya no acepta la contraseña de ClickHouse de OneUptime). Esa telemetría no se guardó. |
+| **ClickHouse rechazó inserciones** | En los últimos 10 minutos, ClickHouse rechazó telemetría, y dice por qué: `NOT_ENOUGH_SPACE` (un disco lleno), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` o `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (ya no acepta la contraseña de ClickHouse de OneUptime). También dice si OneUptime conserva esa telemetría, para guardarla en cuanto ClickHouse la acepte, o si no se guardó. |
 | **Tablas de ClickHouse de solo lectura** | Las tablas que ClickHouse mantiene en solo lectura, por su nombre. |
 | **Keeper de ClickHouse** | ClickHouse no puede llegar a Keeper. |
 | **Inserciones distribuidas de ClickHouse** | La telemetría que ClickHouse retiene para sus shards y no pudo reenviar, con la tabla. |

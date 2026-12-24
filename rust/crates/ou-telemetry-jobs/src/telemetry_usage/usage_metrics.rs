@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::clients::Client;
 use fred::interfaces::ClientLike;
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::ClickHouseClient;
 use ou_telemetry::ingest_attribution::counter::{
     delete_usage, list_usage_projects, read_usage, usage_bucket_id, usage_bucket_start, UsageEntry,
@@ -217,8 +218,11 @@ impl UsageSweep<'_> {
             services.push((project_id, service_ids.into_iter().collect()));
         }
         if !body.is_empty() {
-            self.clickhouse
-                .insert_json_each_row_bytes("MetricItemV3", &body)
+            // The bucket is forgotten once it is published, and read again until then.
+            let written = self
+                .clickhouse
+                .insert_json_each_row_bytes("MetricItemV3", &body);
+            of_kept_rows(written)
                 .await
                 .map_err(|error| error.to_string())?;
             self.register_metric_name(services).await;

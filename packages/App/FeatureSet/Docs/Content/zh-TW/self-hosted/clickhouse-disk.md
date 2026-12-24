@@ -105,7 +105,7 @@ OneUptime 用來保存遙測資料的每個 ClickHouse 資料表都是複寫的�
 
 | 發現 | 代表的意思 |
 | --- | --- |
-| **ClickHouse 拒絕了寫入** | 在最近 10 分鐘內 ClickHouse 拒絕了遙測資料，並說明原因：`NOT_ENOUGH_SPACE`（磁碟已滿）、`TABLE_IS_READ_ONLY`、`KEEPER_EXCEPTION` 或 `NO_ZOOKEEPER`（Keeper）、`AUTHENTICATION_FAILED`（它不再接受 OneUptime 的 ClickHouse 密碼）。這些遙測資料沒有被儲存。 |
+| **ClickHouse 拒絕了寫入** | 在最近 10 分鐘內 ClickHouse 拒絕了遙測資料，並說明原因：`NOT_ENOUGH_SPACE`（磁碟已滿）、`TABLE_IS_READ_ONLY`、`KEEPER_EXCEPTION` 或 `NO_ZOOKEEPER`（Keeper）、`AUTHENTICATION_FAILED`（它不再接受 OneUptime 的 ClickHouse 密碼）。它還會說明這些遙測資料是由 OneUptime 保留著、待 ClickHouse 接受後儲存，還是沒有被儲存。 |
 | **ClickHouse 唯讀資料表** | ClickHouse 保持為唯讀的資料表，依名稱列出。 |
 | **ClickHouse Keeper 連線** | ClickHouse 無法連線到 Keeper。 |
 | **ClickHouse 分散式寫入** | ClickHouse 為其分片保存、但無法轉送出去的遙測資料，以及所屬的資料表。 |

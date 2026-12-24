@@ -4,7 +4,7 @@
 //! (`GET /api/admin/health/scheduled-jobs`).
 //!
 //! The server that runs the background jobs' code knows which jobs it
-//! schedules, and each run leaves how it ended in Valkey: the worker hands
+//! schedules, and each run leaves how it ended in PostgreSQL: the worker hands
 //! both over ([`ScheduledJobsSource`]), so nothing here is worked out from a
 //! lease a job may hold. A job that has not started for three of its
 //! intervals does not run; one whose last three runs failed, or were skipped
@@ -104,7 +104,7 @@ pub struct ScheduledJobsRead {
 pub enum ScheduledJobsUnread {
     /// The server that answered does not run the background jobs' code.
     NoJobsHere,
-    /// Valkey, which holds the records, could not be read: why.
+    /// PostgreSQL, which holds the records, could not be read: why.
     RecordsUnreadable(String),
 }
 

@@ -105,7 +105,7 @@ Elke ClickHouse-tabel waarin OneUptime telemetrie bewaart, is gerepliceerd, en C
 
 | Bevinding | Wat het betekent |
 | --- | --- |
-| **Door ClickHouse geweigerde inserts** | In de laatste 10 minuten weigerde ClickHouse telemetrie, en het zegt waarom: `NOT_ENOUGH_SPACE` (een volle schijf), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` of `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (het neemt het ClickHouse-wachtwoord van OneUptime niet meer aan). Die telemetrie is niet opgeslagen. |
+| **Door ClickHouse geweigerde inserts** | In de laatste 10 minuten weigerde ClickHouse telemetrie, en het zegt waarom: `NOT_ENOUGH_SPACE` (een volle schijf), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` of `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (het neemt het ClickHouse-wachtwoord van OneUptime niet meer aan). Er staat ook bij of OneUptime die telemetrie bewaart en opslaat zodra ClickHouse die aanneemt, of dat die niet is opgeslagen. |
 | **Alleen-lezen ClickHouse-tabellen** | De tabellen die ClickHouse alleen-lezen houdt, op naam. |
 | **ClickHouse Keeper** | ClickHouse kan Keeper niet bereiken. |
 | **Gedistribueerde inserts van ClickHouse** | Telemetrie die ClickHouse voor zijn shards vasthoudt en niet kon doorsturen, met de tabel. |

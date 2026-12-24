@@ -8,6 +8,7 @@
 
 use super::usage::{UsageKind, WindowKey};
 use chrono::{DateTime, Duration, Utc};
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ClickHouseInsertSettings,
     ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
@@ -239,7 +240,7 @@ impl TrafficStore<'_> {
     }
 
     /// `NetworkTrafficUsageService.insertJsonRows`: one insert, acknowledged once flushed, so
-    /// the next read finds these windows stored.
+    /// the next read finds these windows stored, and stores those it does not find.
     pub async fn insert(&self, rows: &[Value]) -> Result<(), String> {
         let mut body = String::new();
         for row in rows {
@@ -251,8 +252,12 @@ impl TrafficStore<'_> {
             wait_for_async_insert: true,
             ..ClickHouseInsertSettings::default()
         };
-        self.client
-            .insert_json_each_row_bytes_with_settings(USAGE_TABLE, body.as_bytes(), &settings)
+        let written = self.client.insert_json_each_row_bytes_with_settings(
+            USAGE_TABLE,
+            body.as_bytes(),
+            &settings,
+        );
+        of_kept_rows(written)
             .await
             .map(|_| ())
             .map_err(|err| format!("The traffic could not be stored: {err}"))
