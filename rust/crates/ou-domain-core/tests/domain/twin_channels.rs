@@ -308,6 +308,22 @@ impl ChannelStore for TwinStore {
         }
     }
 
+    async fn take_off_verification_code(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+        digest: &str,
+    ) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.take_off_verification_code(kind, id, digest).await,
+            None => {
+                self.memory()
+                    .take_off_verification_code(kind, id, digest)
+                    .await
+            }
+        }
+    }
+
     async fn get_telegram_channel(
         &self,
         id: &str,

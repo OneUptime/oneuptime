@@ -316,7 +316,7 @@ async fn message_about(
     MessageAbout {
         project,
         is_sensitive,
-        links: None,
+        ..MessageAbout::default()
     }
 }
 
