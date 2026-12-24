@@ -261,7 +261,7 @@ pub enum RunQueueError {
 
 impl RunQueueError {
     /// Whether the run was refused, as it would be at another try. Anything else may pass.
-    pub(crate) fn is_refusal(&self) -> bool {
+    pub fn is_refusal(&self) -> bool {
         match self {
             Self::NotFound | Self::Archived | Self::TurnedOff | Self::ProjectBlocked => true,
             Self::Store(error) => error.is_refusal(),
@@ -326,7 +326,7 @@ impl PgRunQueue {
     /// however often it is asked for. When it has its log row by now, whoever asked before may not
     /// have come to queue its job, so that is queued again: a job leaves a run alone that another
     /// one has started.
-    pub(crate) async fn add_run_to_queue(
+    pub async fn add_run_to_queue(
         &self,
         run_id: &str,
         run: RunRequest,
@@ -509,7 +509,7 @@ pub fn run_log_time(at: DateTime<Utc>) -> String {
 
 /// The id of the run that `names` name, such as a workflow and the time it was due: the same however
 /// often it is asked for, so that whoever was stopped halfway asks again and it is started once.
-pub(crate) fn run_id_of(names: &[&str]) -> String {
+pub fn run_id_of(names: &[&str]) -> String {
     let digest = Sha256::digest(json!(names).to_string());
     let mut id = [0; 16];
     for (byte, hashed) in id.iter_mut().zip(digest) {

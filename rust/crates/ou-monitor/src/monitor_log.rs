@@ -169,14 +169,6 @@ impl ProbeLastLogWriteFence {
         self.interval
     }
 
-    pub(crate) fn cache(&self) -> &Arc<dyn CacheBackend> {
-        &self.cache
-    }
-
-    pub(crate) fn atomic(&self) -> &Arc<dyn AtomicCacheBackend> {
-        &self.atomic
-    }
-
     /// Atomically checks whether `lastMonitoringLog` should be written for
     /// `(monitor_id, probe_id, step_id)` given `fingerprint`.
     ///

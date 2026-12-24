@@ -46,6 +46,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
             Some(first_metrics::take_back_marks(deps).await)
         }
         "Repair:KubernetesCostsCountedOnce" => Some(kubernetes_costs::count_once(deps).await),
+        // When this ran starts a day's wait, in which an older server may still write a run's email
+        // as it came. Then `CredentialsAtRest:EncryptInPlace` encrypts them.
+        "Repair:EmailsOfWorkflowRunsAreEncrypted" => Some(Ok(())),
         "Repair:SnmpTrapsFiledUnderTheirServices" => {
             Some(file_snmp_traps_under_their_services(deps).await)
         }
