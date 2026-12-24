@@ -284,7 +284,10 @@ fn map_platform_error(err: PlatformError) -> ApprovalError {
         PlatformError::NotAuthorized(msg) | PlatformError::Forbidden(msg) => {
             ApprovalError::not_authorized(msg)
         }
-        other => ApprovalError::from(AiError::Internal(other.to_string())),
+        PlatformError::Internal(why) | PlatformError::ThrownInternal(why) => {
+            ApprovalError::from(AiError::Internal(why))
+        }
+        said => ApprovalError::from(AiError::Failed(said.to_string())),
     }
 }
 
@@ -425,6 +428,7 @@ mod tests {
     use ou_db_pg::{
         InteractionProps, NotPortedWorkspaceMessaging, PgServiceConfig, SqlxPgExecutor,
     };
+    use ou_wire::ExceptionCode;
     use sqlx::postgres::PgPoolOptions;
     use std::time::Duration;
 
@@ -451,7 +455,17 @@ mod tests {
         let _ = map_platform_error(PlatformError::NotFound("n".into()));
         let _ = map_platform_error(PlatformError::NotAuthorized("a".into()));
         let _ = map_platform_error(PlatformError::Forbidden("f".into()));
-        let _ = map_platform_error(PlatformError::Internal("i".into()));
+        assert!(matches!(
+            map_platform_error(PlatformError::Internal("i".into())),
+            ApprovalError::Ai(AiError::Internal(_))
+        ));
+        assert!(matches!(
+            map_platform_error(PlatformError::Refused {
+                code: ExceptionCode::ServerException,
+                message: "said".into(),
+            }),
+            ApprovalError::Ai(AiError::Failed(said)) if said == "said"
+        ));
 
         // normalize_run: non-waiting -> None, empty targets vs proposed targets
         let project_id = Uuid::new_v4().to_string();

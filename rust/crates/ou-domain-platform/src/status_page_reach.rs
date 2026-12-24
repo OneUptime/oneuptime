@@ -193,19 +193,13 @@ fn bad_data(message: &str) -> PlatformError {
     }
 }
 
-fn refused(error: DbError) -> PlatformError {
-    PlatformError::Thrown {
-        code: error.exception_code(),
-        message: error.to_string(),
-    }
-}
-
 fn read_failed(error: sqlx::Error) -> PlatformError {
-    PlatformError::Internal(format!("Database query failed: {error}"))
+    PlatformError::ThrownInternal(format!("Database query failed: {error}"))
 }
 
 fn model(table: &str) -> Result<&'static PgTableDescriptor, PlatformError> {
-    find_table(table).ok_or_else(|| PlatformError::Internal(format!("Unknown table: {table}")))
+    find_table(table)
+        .ok_or_else(|| PlatformError::ThrownInternal(format!("Unknown table: {table}")))
 }
 
 fn reason(reason: Option<&str>) -> Map<String, Value> {
@@ -233,7 +227,7 @@ impl<'a> Asked<'a> {
     ) -> Result<Self, PlatformError> {
         let (_, project) = assert_authenticated_project_principal(headers)?;
         let (Some(pool), Some(project)) = (state.store.pg_pool(), id_of(&project)) else {
-            return Err(PlatformError::Internal(
+            return Err(PlatformError::ThrownInternal(
                 "Status pages are read from PostgreSQL, which this server has none of.".to_string(),
             ));
         };
@@ -286,7 +280,7 @@ impl<'a> Asked<'a> {
                 .service
                 .check_caller_may_create(table, draft, self.props)
                 .await
-                .map_err(refused);
+                .map_err(PlatformError::thrown);
         };
         let select = Map::from_iter([
             ("_id".to_string(), Value::Bool(true)),
@@ -296,13 +290,13 @@ impl<'a> Asked<'a> {
             .service
             .find_one_updatable_by_id(table, id, &select, self.props)
             .await
-            .map_err(refused)?;
+            .map_err(PlatformError::thrown)?;
         let Some(found) = found else {
             let why = self
                 .service
                 .get_unwritten_by_id_error(table, id, self.props, DatabaseRequestType::Update)
                 .await;
-            return Err(refused(why));
+            return Err(PlatformError::thrown(why));
         };
         let is_on: BTreeSet<Uuid> = found
             .get("statusPages")
@@ -352,7 +346,7 @@ impl<'a> Asked<'a> {
                 false,
             )
             .await
-            .map_err(refused)?;
+            .map_err(PlatformError::thrown)?;
         if found.rows.len() == pages.len() {
             return Ok(());
         }
@@ -414,7 +408,7 @@ impl<'a> Asked<'a> {
                 false,
             )
             .await
-            .map_err(refused)?;
+            .map_err(PlatformError::thrown)?;
         let not_found = || PlatformError::Thrown {
             code: ExceptionCode::NotFoundException,
             message: "Maintenance event not found.".to_string(),
@@ -464,7 +458,7 @@ impl<'a> Asked<'a> {
             .await;
         match may_post {
             Ok(()) => return Ok(()),
-            Err(error) if !is_refusal(&error) => return Err(refused(error)),
+            Err(error) if !is_refusal(&error) => return Err(PlatformError::thrown(error)),
             Err(err) => {
                 tracing::warn!(
                     error = %err,
@@ -487,7 +481,7 @@ impl<'a> Asked<'a> {
                 false,
             )
             .await
-            .map_err(refused)?;
+            .map_err(PlatformError::thrown)?;
         for id in written
             .rows
             .iter()
@@ -502,7 +496,7 @@ impl<'a> Asked<'a> {
                 Ok(Some(_)) => return Ok(()),
                 Ok(None) => {}
                 Err(error) if is_refusal(&error) => break,
-                Err(error) => return Err(refused(error)),
+                Err(error) => return Err(PlatformError::thrown(error)),
             }
         }
         Err(PlatformError::Thrown {

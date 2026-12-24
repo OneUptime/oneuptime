@@ -322,7 +322,7 @@ async fn unavailable_ids<'a>(
     let mut by_target: Vec<(&'static PgTableDescriptor, BTreeMap<String, bool>)> = Vec::new();
     for reference in references.filter(|reference| !js_trim(&reference.id).is_empty()) {
         let target = find_table(reference.target).ok_or_else(|| {
-            DbError::Database(format!(
+            DbError::Failed(format!(
                 "Unable to check the {} this {} references because its lookup service is not loaded. Please contact support.",
                 reference.model_name,
                 subject.filter(|subject| !subject.is_empty()).unwrap_or("request")

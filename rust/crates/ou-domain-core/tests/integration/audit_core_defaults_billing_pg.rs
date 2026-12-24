@@ -1152,7 +1152,7 @@ async fn billing_projects_routes_cover_full_lifecycle() -> TestResult {
     ));
     assert!(matches!(
         billing_error_to_domain(BillingError::Api("boom".into())),
-        ou_domain_core::DomainError::Internal(_)
+        ou_domain_core::DomainError::Failed(_)
     ));
 
     let provider = Arc::new(MockBilling::default());

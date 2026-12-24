@@ -35,6 +35,8 @@ use ou_domain_incidents::state::{
     SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
+use ou_runtime::testing::{answered, unexplained};
+use ou_wire::error::ErrorField;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -71,7 +73,7 @@ async fn each_error_is_answered_with_its_status_and_message() -> TestResult {
             StatusCode::SERVICE_UNAVAILABLE,
         ),
         (
-            DomainError::Internal("boom".into()),
+            DomainError::Failed("boom".into()),
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
     ];
@@ -1523,6 +1525,44 @@ async fn payment_tenant_sso_and_timeout_errors_keep_their_own_status() -> TestRe
         assert_eq!(response.status().as_u16(), status);
         assert_eq!(body_of(response).await?, json!({ "message": "m" }));
     }
+    Ok(())
+}
+
+/// A failure of the server's own tells the person nothing of the database, and gives the
+/// reference by which its reason is found in the log. One in words meant for them keeps the words.
+#[tokio::test]
+async fn an_unexplained_failure_gives_a_reference_and_not_the_databases_words() -> TestResult {
+    const WHY: &str = "error returned from database: canceling statement due to lock timeout";
+    const SAID: &str = "The page could not be written. Try again.";
+    let failed = answered(|| DomainError::from(DbError::Database(WHY.to_string()))).await?;
+    assert_eq!(failed.status, 500);
+    assert_eq!(failed.body, unexplained(ErrorField::Message));
+    let line = "ERROR [ref 0f1e2d3c] GET /api/asked was answered";
+    assert_eq!(failed.log, [format!("{line} 500: {WHY}")]);
+
+    let explained: [(fn() -> DbError, u16); 3] = [
+        (|| DbError::Failed(SAID.to_string()), 500),
+        (|| DbError::ServiceUnavailable(SAID.to_string()), 503),
+        (|| DbError::QueryTimeout(SAID.to_string()), 504),
+    ];
+    for (error, status) in explained {
+        let told = answered(move || DomainError::from(error())).await?;
+        assert_eq!(told.status, status);
+        assert_eq!(
+            told.body,
+            json!({ "message": SAID, "reference": "0f1e2d3c" })
+        );
+        assert_eq!(told.log, [format!("{line} {status}: {SAID}")]);
+    }
+
+    // A refusal is told as it was.
+    let refused = answered(|| DomainError::RecordInAnotherEpisode("Taken.".to_string())).await?;
+    assert_eq!(refused.status, 400);
+    assert_eq!(
+        refused.body,
+        json!({ "message": "Taken.", "errorCode": "RecordInAnotherEpisode" })
+    );
+    assert!(refused.log.is_empty(), "{:?}", refused.log);
     Ok(())
 }
 
