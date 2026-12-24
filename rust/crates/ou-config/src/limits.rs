@@ -1,8 +1,12 @@
-//! Limits an operator sets that more than one crate holds to, read once as
-//! the Node release read them (`Server/EnvironmentConfig.ts`) so each crate
-//! that enforces one enforces the same value (#14400).
+//! Limits that more than one crate holds to, so that each enforces the same
+//! value: those an operator sets, read once as the Node release read them
+//! (`Server/EnvironmentConfig.ts`, #14400), and one that is fixed.
 
 use crate::{ConfigWarning, EnvSource};
+
+/// The most gzip streams that are read one after another as one, wherever
+/// gzip is unpacked: a request, telemetry, a file Data Security reads.
+pub const MAX_GZIP_STREAMS: usize = 50_000;
 
 /// The most source map files one upload may carry, and what
 /// `SOURCE_MAP_MAX_FILES_PER_REQUEST` is narrowed to: the shared multipart
