@@ -28,6 +28,13 @@ const NO_OBJECT: &str = "Telemetry payload must be a JSON object.";
 const NO_METRICS: &str = r#"Telemetry payload carries no numeric metric values. Expected { "metrics": { "<name>": <number> } } or numeric top-level fields."#;
 const NO_STATUS: &str = r#"Status payload must be "online" or "offline" (also accepted: 1/0, true/false, up/down, or { "status": "..." })."#;
 
+/// The device that a topic names.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Device<'a> {
+    pub(super) fleet: &'a str,
+    pub(super) id: &'a str,
+}
+
 /// What a device publishes under `oneuptime/<fleet>/<device>/`.
 enum About<'a> {
     /// To `telemetry`: readings, by their names.
@@ -41,8 +48,7 @@ enum About<'a> {
 /// The readings of one publish.
 #[derive(Debug)]
 pub(super) struct Published<'a> {
-    fleet: &'a str,
-    device: &'a str,
+    pub(super) device: Device<'a>,
     time_unix_nano: u64,
     attributes: Vec<KeyValue>,
     metrics: Vec<(String, f64)>,
@@ -60,14 +66,14 @@ pub(super) fn read_publish<'a>(
             "Payload is {bytes} bytes; the maximum is {MAX_PAYLOAD_BYTES}."
         ));
     }
-    let (fleet, device, about) = read_topic(topic).ok_or(UNSUPPORTED_TOPIC)?;
+    let (device, about) = read_topic(topic).ok_or(UNSUPPORTED_TOPIC)?;
     let text = String::from_utf8_lossy(payload);
     let fields = match js_json::from_str(&text) {
         Ok(Value::Object(fields)) => Some(fields),
         _ => None,
     };
     let field = |name: &str| fields.as_ref().and_then(|fields| fields.get(name));
-    let mut metrics = match about {
+    let metrics = match about {
         About::Readings => read_metrics(fields.as_ref().ok_or(NO_OBJECT)?)?,
         About::Reading(name) => {
             let value = match &fields {
@@ -91,15 +97,8 @@ pub(super) fn read_publish<'a>(
             vec![(DEVICE_UP_METRIC.to_string(), f64::from(is_up))]
         }
     };
-    // A device that sends a reading is up. One that said it was online when it connected, and
-    // sends readings since, would otherwise be missed as silent. What it says itself goes first.
-    let says_itself = |(name, _): &(String, f64)| name.eq_ignore_ascii_case(DEVICE_UP_METRIC);
-    if !metrics.iter().any(says_itself) {
-        metrics.push((DEVICE_UP_METRIC.to_string(), 1.0));
-    }
     let stated = field("timestamp").and_then(stated_unix_nano);
     Ok(Published {
-        fleet,
         device,
         time_unix_nano: stated.unwrap_or_else(|| datetime_to_unix_nano(now)),
         attributes: fields.as_ref().map(read_attributes).unwrap_or_default(),
@@ -107,15 +106,15 @@ pub(super) fn read_publish<'a>(
     })
 }
 
-/// The fleet and the device that a topic names, and what is said of the device. `None` for a
-/// topic that is not one of the three.
-fn read_topic(topic: &str) -> Option<(&str, &str, About<'_>)> {
+/// The device that a topic names, and what is said of it there. `None` for a topic that is not
+/// one of the three.
+fn read_topic(topic: &str) -> Option<(Device<'_>, About<'_>)> {
     let parts: Vec<&str> = topic.split('/').collect();
-    let (fleet, device, about) = match parts[..] {
-        ["oneuptime", fleet, device, "telemetry"] => (fleet, device, About::Readings),
-        ["oneuptime", fleet, device, "status"] => (fleet, device, About::Status),
-        ["oneuptime", fleet, device, "metrics", name] => {
-            (fleet, device, About::Reading(metric_name(name)?))
+    let (fleet, id, about) = match parts[..] {
+        ["oneuptime", fleet, id, "telemetry"] => (fleet, id, About::Readings),
+        ["oneuptime", fleet, id, "status"] => (fleet, id, About::Status),
+        ["oneuptime", fleet, id, "metrics", name] => {
+            (fleet, id, About::Reading(metric_name(name)?))
         }
         _ => return None,
     };
@@ -125,7 +124,7 @@ fn read_topic(topic: &str) -> Option<(&str, &str, About<'_>)> {
             && !name.contains(['+', '#'])
             && !name.starts_with('$')
     };
-    (is_name(fleet) && is_name(device)).then_some((fleet, device, about))
+    (is_name(fleet) && is_name(id)).then_some((Device { fleet, id }, about))
 }
 
 /// The numbers that `fields` holds under `metrics`, or else those that it holds itself. What is
@@ -213,25 +212,48 @@ fn read_attributes(fields: &Map<String, Value>) -> Vec<KeyValue> {
         .collect()
 }
 
-impl Published<'_> {
-    /// Whether it is of `device` of `fleet`. A fleet is the same however its letters' case is
+impl Device<'_> {
+    /// Whether it is the device `id` of `fleet`. A fleet is the same however its letters' case is
     /// written, a device is not.
-    pub(super) fn is_of(&self, fleet: &str, device: &str) -> bool {
-        self.fleet.to_lowercase() == fleet.to_lowercase() && self.device == device
+    pub(super) fn is(&self, fleet: &str, id: &str) -> bool {
+        self.fleet.to_lowercase() == fleet.to_lowercase() && self.id == id
+    }
+}
+
+impl Published<'_> {
+    /// What it says itself of whether its device is up.
+    fn says_up(&self) -> Option<f64> {
+        let mut metrics = self.metrics.iter();
+        let says = metrics.find(|(name, _)| name.eq_ignore_ascii_case(DEVICE_UP_METRIC));
+        says.map(|(_, value)| *value)
+    }
+
+    /// Whether it says that its device is offline.
+    pub(super) fn says_offline(&self) -> bool {
+        self.says_up().is_some_and(|value| value < 1.0)
+    }
+
+    /// The same, sent by a device that is there. One that sends a reading is up: one that said it
+    /// was online when it connected, and sends readings since, would otherwise be missed as
+    /// silent. What it says of that itself goes first.
+    pub(super) fn into_sign_of_life(mut self) -> Self {
+        if self.says_up().is_none() {
+            self.metrics.push((DEVICE_UP_METRIC.to_string(), 1.0));
+        }
+        self
     }
 
     /// Its readings as OTLP metrics, of the fleet as `stored_fleet` writes its name, or else as
     /// the topic does.
     pub(super) fn into_metrics(self, stored_fleet: Option<&str>) -> OtlpMetricsRequest {
         let Self {
-            fleet,
             device,
             time_unix_nano,
             mut attributes,
             metrics,
         } = self;
-        let fleet = stored_fleet.unwrap_or(fleet);
-        attributes.push(kv_str("device.id", device));
+        let fleet = stored_fleet.unwrap_or(device.fleet);
+        attributes.push(kv_str("device.id", device.id));
         let metrics = metrics.into_iter().map(|(name, value)| OtlpMetric {
             name,
             description: String::new(),
@@ -275,9 +297,9 @@ mod tests {
     use serde_json::json;
     use std::collections::HashMap;
 
-    /// The metrics of a publish by their names, or why it is dropped.
+    /// The metrics of a device's publish by their names, or why it is dropped.
     fn read(topic: &str, payload: &str) -> Result<HashMap<String, f64>, String> {
-        let published = read_publish(topic, payload.as_bytes(), Utc::now())?;
+        let published = read_publish(topic, payload.as_bytes(), Utc::now())?.into_sign_of_life();
         let count = published.metrics.len();
         let metrics: HashMap<String, f64> = published.metrics.into_iter().collect();
         assert_eq!(metrics.len(), count, "a metric is there twice");
@@ -456,10 +478,10 @@ mod tests {
     #[test]
     fn a_device_s_credential_is_held_to_its_fleet_and_its_device() -> Result<(), String> {
         let read = |topic| read_publish(topic, b"1", Utc::now());
-        let published = read("oneuptime/ÖSTLICHE werke/pump-1/status")?;
-        assert!(published.is_of("Östliche Werke", "pump-1"));
-        assert!(!published.is_of("Östliche Werke", "Pump-1"));
-        assert!(!published.is_of("Werke", "pump-1"));
+        let device = read("oneuptime/ÖSTLICHE werke/pump-1/status")?.device;
+        assert!(device.is("Östliche Werke", "pump-1"));
+        assert!(!device.is("Östliche Werke", "Pump-1"));
+        assert!(!device.is("Werke", "pump-1"));
 
         let resource_of = |request: OtlpMetricsRequest| {
             let resource = request.resource_metrics.into_iter().next();
