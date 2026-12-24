@@ -217,6 +217,18 @@ fn a_pattern_built_to_take_long_is_given_up() {
 }
 
 #[test]
+fn a_pattern_of_many_thousand_parts_is_ready_in_a_moment() {
+    let started = Instant::now();
+    assert_eq!(found(&r"\d".repeat(20_000), "", "7 digits"), Ok(vec![]));
+
+    let words: Vec<String> = (0..12_000).map(|word| format!("word{word:05}")).collect();
+    let text = format!("{}word00042, word11999.", "other words ".repeat(2_000));
+    let found_words = found(&words.join("|"), "", &text);
+    assert_eq!(found_words, Ok(vec!["word00042", "word11999"]));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
 fn a_pattern_that_refers_back_is_read_as_before() {
     // No linear machine runs it: the backtracking engine does.
     assert_eq!(
