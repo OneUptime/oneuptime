@@ -411,8 +411,13 @@ async fn whoever_escalates_what_somebody_acknowledged_reads_who_did() -> TestRes
             "{kind:?}"
         );
         let page = escalate(&w, Way::Link, kind, record, ADA).await?;
-        let sentence = " was already acknowledged by Dan Rather, so there is nothing to escalate.";
-        assert!(page.contains(sentence), "{kind:?}: {page}");
+        let (_, sentence) = page
+            .split_once(" was already acknowledged by Dan Rather at ")
+            .ok_or_else(|| format!("{kind:?}: {page}"))?;
+        let (time, _) = sentence
+            .split_once(", so there is nothing to escalate.")
+            .ok_or_else(|| format!("{kind:?}: {page}"))?;
+        assert!(time.ends_with(" UTC"), "{kind:?}: {time}");
         w.settle().await;
         assert_eq!(told(&w, kind, record).await?, ["Ada", "Bob"], "{kind:?}");
     }
