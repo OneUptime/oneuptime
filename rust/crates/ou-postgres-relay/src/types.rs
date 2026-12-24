@@ -9,11 +9,21 @@ const MAX_LEVELS: usize = 100;
 /// The longest message a PostgreSQL server sends.
 const MAX_MESSAGE_BYTES: usize = 1 << 30;
 
+const MIB: usize = 1024 * 1024;
+
+/// The longest message that goes on to the driver, in MB. A row with all its values is one.
+const MAX_ROW_MB: usize = 64;
+
+/// What goes on to the driver of the answer to one statement, in MB.
+const MAX_ANSWER_MB: usize = 256;
+
 /// Why the driver does not get what a server sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// Types made of types, too many in a row.
     TooDeep,
+    /// A row, or an answer, that is longer than any that is read.
+    TooLarge,
     /// Not a message of PostgreSQL's.
     Unreadable,
 }
@@ -27,6 +37,13 @@ impl Refusal {
                 format!(
                     "The database describes types made of other types, more than {MAX_LEVELS} \
                      levels deep."
+                ),
+            ),
+            Self::TooLarge => (
+                "54000",
+                format!(
+                    "The database's answer is larger than OneUptime reads: at most {MAX_ROW_MB} MB \
+                     in a row, and {MAX_ANSWER_MB} MB in all."
                 ),
             ),
             Self::Unreadable => (
@@ -43,9 +60,11 @@ impl Refusal {
     }
 }
 
-/// The types a server described over one connection.
+/// The types a server described over one connection, and how much it answers now.
 #[derive(Debug, Default)]
 pub(crate) struct Types {
+    /// How long the messages are that went on since the server was ready for a statement.
+    answered: usize,
     /// How many types deep each is, itself included, by the numbers types have on the server.
     levels: HashMap<u32, usize>,
     /// Which types are made of each.
@@ -69,6 +88,12 @@ impl Types {
             if !(4..=MAX_MESSAGE_BYTES).contains(&length) {
                 return (passed, Some(Refusal::Unreadable));
             }
+            // With this message the answer has ended, and the server is ready for the next one.
+            let has_ended = kind == b'Z';
+            let answered = self.answered + 1 + length;
+            if length > MAX_ROW_MB * MIB || (answered > MAX_ANSWER_MB * MIB && !has_ended) {
+                return (passed, Some(Refusal::TooLarge));
+            }
             let Some(body) = rest.get(..length - 4) else {
                 break;
             };
@@ -83,6 +108,7 @@ impl Types {
                 return (passed, Some(Refusal::TooDeep));
             }
             passed += 1 + length;
+            self.answered = if has_ended { 0 } else { answered };
         }
         (passed, None)
     }
@@ -428,6 +454,28 @@ mod tests {
             received.extend_from_slice(&length.to_be_bytes());
             let passed = Types::default().pass(&received);
             assert_eq!(passed, (before, Some(Refusal::Unreadable)), "{length}");
+        }
+    }
+
+    #[test]
+    fn a_row_and_an_answer_go_on_up_to_a_size() {
+        let mut types = Types::default();
+        // The length a row says it has is enough to refuse it.
+        for (bytes, refusal) in [(0, None), (1, Some(Refusal::TooLarge))] {
+            let length = u32::try_from(MAX_ROW_MB * MIB + bytes).unwrap_or(u32::MAX);
+            let begun = [&b"D"[..], &length.to_be_bytes()].concat();
+            assert_eq!(types.pass(&begun), (0, refusal));
+        }
+        let ready = message(b'Z', b"I");
+        // 1 MB with its kind and its length.
+        let row = message(b'D', &vec![0; MIB - 5]);
+        for _ in 0..2 {
+            for _ in 0..MAX_ANSWER_MB {
+                assert_eq!(types.pass(&row), (MIB, None));
+            }
+            assert_eq!(types.pass(&row), (0, Some(Refusal::TooLarge)));
+            // Each answer counts by itself.
+            assert_eq!(types.pass(&ready), (ready.len(), None));
         }
     }
 
