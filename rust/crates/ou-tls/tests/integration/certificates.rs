@@ -502,8 +502,8 @@ async fn an_authority_signs_only_for_the_names_it_may() -> TestResult {
     Ok(())
 }
 
-/// OpenSSL quotes a name it cannot make out in its errors, and the openssl crate panics on a
-/// quote that is no text. A panic ends the probe.
+/// OpenSSL quotes a name it cannot make out in its errors, and the openssl crate takes no quote
+/// that is no text.
 #[tokio::test]
 async fn a_name_that_is_no_text_is_refused_like_any_other() -> TestResult {
     let root = Certificate::self_signed(Wanted {

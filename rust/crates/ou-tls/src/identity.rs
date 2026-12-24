@@ -13,8 +13,7 @@ use openssl::ssl::SslRef;
 use openssl::x509::X509;
 use std::fmt;
 
-// Customers give keys as well, and nothing ends what OpenSSL computes for one. So each of these
-// ends it before it begins.
+// Customers give keys too. What OpenSSL may have to compute for one is bounded before it begins.
 
 /// The most rounds of hashing a passphrase goes through. The key says how many.
 const MOST_ROUNDS: u64 = 1_000_000;
@@ -22,8 +21,7 @@ const MOST_ROUNDS: u64 = 1_000_000;
 /// 4700.
 const MOST_BYTES: usize = 5_250;
 /// The most bytes of any other, and of an encrypted one, which may be any other: RSA's with 4096
-/// bits take 2500. OpenSSL computes the public half of a DSA key while it reads it. That takes
-/// half a second for one as long as this, and 25 for one four times as long.
+/// bits take 2500.
 const MOST_BYTES_OF_OTHERS: usize = 2_600;
 /// The most bits RSA signs with.
 const MOST_BITS: u32 = 8_192;
@@ -304,7 +302,7 @@ mod tests {
             .unwrap_or_default())
     }
 
-    /// A key that would hold a processor for minutes is refused before OpenSSL sees it.
+    /// A key that asks for more is refused before OpenSSL sees it.
     #[test]
     fn a_passphrase_goes_through_so_many_rounds_and_no_more() -> Result<(), TestError> {
         const HEADING: &str = "ENCRYPTED PRIVATE KEY";
@@ -361,8 +359,7 @@ mod tests {
         list(&[tagged(NUMBER, &[0])?, algorithm, tagged(OCTETS, key)?])
     }
 
-    /// OpenSSL computes for as long as a key's numbers ask for. The keys here ask for little more
-    /// than what is let through.
+    /// One of RSA may be longer than the others, which OpenSSL has to compute something for.
     #[test]
     fn a_key_is_only_so_long() -> Result<(), TestError> {
         const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1];
