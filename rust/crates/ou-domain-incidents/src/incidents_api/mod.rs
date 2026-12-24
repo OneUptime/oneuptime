@@ -833,7 +833,7 @@ pub(super) const CODE_REPOSITORY_UPDATE: TableAccess = TableAccess::from_ir(
 
 /// Returns the `PgService` used for per-record RBAC and mutations: the server's registered
 /// `record_service` when wired, or a `PgService` over `incidents_store.pg_pool()` in PG tests.
-pub(super) fn pg_service_for_request(state: &IncidentsDomainState) -> Option<Arc<PgService>> {
+pub(crate) fn pg_service_for_request(state: &IncidentsDomainState) -> Option<Arc<PgService>> {
     if let Some(service) = state.record_service() {
         return Some(service);
     }

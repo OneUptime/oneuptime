@@ -665,14 +665,6 @@ impl OnCallStore for PgOnCallStore {
         .await
     }
 
-    async fn resolve_label_names(
-        &self,
-        project_id: &str,
-        label_ids: &[String],
-    ) -> Result<HashMap<String, String>, DomainError> {
-        self.resolve_label_names_impl(project_id, label_ids).await
-    }
-
     async fn find_project_member_ids(
         &self,
         project_id: &str,

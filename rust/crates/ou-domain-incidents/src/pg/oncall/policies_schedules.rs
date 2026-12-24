@@ -601,34 +601,6 @@ impl PgOnCallStore {
         Ok(())
     }
 
-    pub(super) async fn resolve_label_names_impl(
-        &self,
-        project_id: &str,
-        label_ids: &[String],
-    ) -> Result<HashMap<String, String>, DomainError> {
-        let Some(pid) = uuid_of(project_id) else {
-            return Ok(HashMap::new());
-        };
-        let uuids: Vec<Uuid> = label_ids.iter().filter_map(|s| uuid_of(s)).collect();
-        if uuids.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            r#"SELECT "_id", "name"
-               FROM "Label"
-               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .bind(&uuids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, name)| (id.to_string().to_lowercase(), name))
-            .collect())
-    }
-
     /// `ProjectScopedReferenceValidator.findProjectMemberIds`: a `TeamMember` row in any of
     /// the project's teams, an invitation still pending included.
     pub(super) async fn find_project_member_ids_impl(

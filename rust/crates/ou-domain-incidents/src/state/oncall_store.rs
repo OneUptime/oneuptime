@@ -88,15 +88,6 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         );
         Ok(())
     }
-    /// Resolves human-readable label names for `label_ids` in `project_id` (used for create-scope
-    /// label refusal wording, `#13928`).
-    async fn resolve_label_names(
-        &self,
-        _project_id: &str,
-        _label_ids: &[String],
-    ) -> Result<HashMap<String, String>, DomainError> {
-        Ok(HashMap::new())
-    }
 
     /// The users among `user_ids` who are members of `project_id`, lower-cased
     /// (`ProjectScopedReferenceValidator.findProjectMemberIds`): a membership in any of its
@@ -740,7 +731,6 @@ pub struct InMemoryOnCallStore {
     holiday_calendars: RwLock<HashMap<String, HolidayCalendarRecord>>,
     on_call_rules: RwLock<HashMap<(OnCallRuleKind, String), OnCallRuleRecord>>,
     fire_drills: RwLock<Vec<FireDrillRecord>>,
-    label_names: RwLock<HashMap<(String, String), String>>,
     execution_logs: RwLock<HashMap<String, crate::escalation::ExecutionLogRecord>>,
     execution_timelines: RwLock<Vec<crate::escalation::ExecutionLogTimelineRecord>>,
     user_on_call_logs: RwLock<HashMap<String, crate::escalation::UserOnCallLogRecord>>,
@@ -764,14 +754,6 @@ impl InMemoryOnCallStore {
     /// Creates an empty in-memory on-call store.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Registers a label's display name for `resolve_label_names` in tests.
-    pub fn set_label_name(&self, project_id: &str, label_id: &str, name: impl Into<String>) {
-        self.label_names.write().insert(
-            (project_id.to_lowercase(), label_id.to_lowercase()),
-            name.into(),
-        );
     }
 
     /// Makes `user_id` a member of `project_id`, as a membership of one of its teams does.
@@ -1004,23 +986,6 @@ impl OnCallStore for InMemoryOnCallStore {
             sched.shift_config_version += 1;
         }
         Ok(())
-    }
-
-    async fn resolve_label_names(
-        &self,
-        project_id: &str,
-        label_ids: &[String],
-    ) -> Result<HashMap<String, String>, DomainError> {
-        let pid = project_id.to_lowercase();
-        let names = self.label_names.read();
-        let mut out = HashMap::new();
-        for lid in label_ids {
-            let key = lid.to_lowercase();
-            if let Some(name) = names.get(&(pid.clone(), key.clone())) {
-                out.insert(key, name.clone());
-            }
-        }
-        Ok(out)
     }
 
     async fn find_project_member_ids(
