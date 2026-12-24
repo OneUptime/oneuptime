@@ -1,0 +1,169 @@
+name: AI Benchmark
+
+# The AI investigation benchmark (npm run ai-benchmark, Docs/ai/evals.md,
+# #7764): OneUptime AI's real investigation loop - today's persona, prompt,
+# tools and limits - run with a real, pinned model over made-up incidents and
+# alerts whose cause was planted, each answer scored on whether it names the
+# cause and cites the evidence for it (or, where the evidence names no cause,
+# says so). It is how a change to what OneUptime AI reads or says is measured
+# before it ships.
+#
+# It spends real model credits - up to 40 model calls a scenario - so it does
+# not run on every pull request:
+#
+#   - nightly on main;
+#   - on a pull request that changes the investigation itself (the paths
+#     below): its persona and prompt, the loop that runs it, which tools it is
+#     offered and how their results are written, how its answer is read, the
+#     model client, the benchmark, or this workflow. Each tool's own words
+#     (rust/crates/ou-ai/data/tool_definitions.json) and code are left out:
+#     they change often, mostly for a tool an investigation never calls, and
+#     the nightly run catches the ones that matter;
+#   - by hand (Run workflow), with how many runs a scenario gets and which
+#     scenarios run.
+#
+# The model's key is the repository secret AI_EVAL_LLM_API_KEY, which a
+# maintainer sets (Settings, Secrets and variables, Actions). Without it - not
+# set, or a pull request from a fork, which GitHub hands no secrets - the
+# Benchmark job is skipped, the run's summary says why in one line, and
+# nothing is red: nothing ran, nothing was spent, and nothing was measured.
+# The program refuses a key given as an argument, so it travels in the
+# environment only.
+#
+# Results: the pass table goes to the run's summary, and every answer and
+# score to the ai-benchmark-results artifact (kept 30 days), so a pull
+# request's run can be compared with the night before. The job fails when
+# fewer scenarios pass than AI_BENCHMARK_FAIL_UNDER asks. The check is not
+# required, so a red run warns the reviewer and blocks no merge: a model's
+# answers vary from run to run, and the threshold is set to catch an
+# investigation that broke, not one that had a bad night. Raise it to a little
+# below the pass count the runs settle at.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      # The persona and the question an investigation is asked.
+      - rust/crates/ou-ai/src/investigation_engine.rs
+      # The system prompt before them, which it shares with Ask AI.
+      - rust/crates/ou-ai/src/ask_ai/prompt.rs
+      - rust/crates/ou-ai/src/ask_ai/prompt/**
+      # The loop that runs the investigation.
+      - rust/crates/ou-ai/src/agentic.rs
+      - rust/crates/ou-ai/src/agentic/**
+      # Which tools are offered, and how their results are written.
+      - rust/crates/ou-ai/src/ask_ai/tools.rs
+      - rust/crates/ou-ai/src/toolbox/metadata.rs
+      - rust/crates/ou-ai/src/redaction.rs
+      - rust/crates/ou-ai/src/tool_frame.rs
+      # How an answer is read: its sections and its impact numbers.
+      - rust/crates/ou-ai/src/report_text/**
+      - rust/crates/ou-ai/src/investigation_impact.rs
+      # The model client every call goes through.
+      - rust/crates/ou-ai/src/llm/**
+      # The benchmark: its scenarios, its scorer and its command line.
+      - rust/crates/ou-ai-eval/data/benchmark_scenarios.json
+      - rust/crates/ou-ai-eval/src/benchmark.rs
+      - rust/crates/ou-ai-eval/src/cli.rs
+      - rust/crates/ou-ai-eval/src/main.rs
+      - rust/crates/ou-ai-eval/src/model.rs
+      - .github/workflows/ai-benchmark.yml
+  schedule:
+    - cron: "43 3 * * *"
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: "Runs per scenario (1 to 10). A scenario passes when more than half its runs pass."
+        required: false
+        default: "1"
+      scenarios:
+        description: "Scenario ids to run, separated by commas (npm run ai-benchmark -- --list). Empty: all of them."
+        required: false
+        default: ""
+
+# Read-only: it checks out the code, runs the benchmark against the model's API
+# and uploads the results as an artifact, nothing more.
+permissions:
+  contents: read
+
+jobs:
+  key:
+    name: Model key
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      present: ${{ steps.key.outputs.present }}
+    steps:
+      - name: Check for the model's key
+        id: key
+        env:
+          AI_EVAL_LLM_API_KEY: ${{ secrets.AI_EVAL_LLM_API_KEY }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          if [ -n "$AI_EVAL_LLM_API_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "present=false" >> "$GITHUB_OUTPUT"
+
+          reason="the repository secret AI_EVAL_LLM_API_KEY is not set"
+          if [ "$IS_FORK" = "true" ]; then
+            reason="GitHub hands a pull request from a fork no secrets, and AI_EVAL_LLM_API_KEY is one"
+          fi
+
+          skipped="Skipped: ${reason}, so no model was called and no investigation was measured (Docs/ai/evals.md)."
+          echo "$skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=AI Benchmark::${skipped}"
+
+  benchmark:
+    name: Benchmark
+    needs: key
+    if: needs.key.outputs.present == 'true'
+    runs-on: ubuntu-latest
+    # Half an hour to build the program, then 12 scenarios of up to 15 minutes
+    # each, one after another; most take a minute or two.
+    timeout-minutes: 210
+    env:
+      # The model under test, pinned so one run can be compared with the next.
+      # Changing it starts a new series of pass counts.
+      EVAL_LLM_TYPE: Anthropic
+      EVAL_MODEL: claude-opus-5-5
+      # The least that must pass: a share of the scenarios run, so a new
+      # scenario does not need a new threshold.
+      AI_BENCHMARK_FAIL_UNDER: "50%"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build the benchmark
+        uses: ./.github/actions/ai-eval
+
+      # What was asked for reaches the program through the environment, never
+      # pasted into the script; the benchmark refuses a repeat or a scenario it
+      # does not know before it calls the model.
+      - name: Run the benchmark
+        env:
+          AI_EVAL_LLM_API_KEY: ${{ secrets.AI_EVAL_LLM_API_KEY }}
+          REPEAT: ${{ inputs.repeat || '1' }}
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          rust/target/debug/oneuptime-ai-eval benchmark \
+            --llm-type="$EVAL_LLM_TYPE" \
+            --model="$EVAL_MODEL" \
+            --repeat="$REPEAT" \
+            --scenario="$SCENARIOS" \
+            --fail-under="$AI_BENCHMARK_FAIL_UNDER" \
+            --report-markdown="$GITHUB_STEP_SUMMARY"
+
+      - name: Keep every answer and score
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-benchmark-results
+          path: ai-benchmark-results.json
+          if-no-files-found: ignore
+          retention-days: 30

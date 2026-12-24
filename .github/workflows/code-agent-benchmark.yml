@@ -1,0 +1,136 @@
+name: Code Agent Benchmark
+
+# How well OneUptime's own Code agent fixes real code with a real model
+# (npm run ai-code-agent-benchmark, Docs/ai/evals.md, #6531): the agent - its
+# prompt, its tools, its loop and its limits - on tasks shaped like the work
+# customers hand Code (a bug behind an exception in a 2,000-line file, a
+# failing test, a change across several files, a slow test suite, and a
+# service's telemetry leaks from Data Security's recorded findings). Each
+# task's check says whether the repository was fixed. Its table - passed or
+# not, how the run ended, rounds, tool calls by tool, tokens and time - goes to
+# the run's summary, and every row to the code-agent-benchmark-results artifact
+# (kept 30 days).
+#
+# By hand and weekly; never on a pull request or a push, so nothing a pull
+# request wrote runs with the key.
+#
+# It spends real AI credits, so it runs only with the model's key, which a
+# maintainer adds as the repository secret CODE_AGENT_BENCHMARK_LLM_API_KEY.
+# The variables CODE_AGENT_BENCHMARK_LLM_TYPE, CODE_AGENT_BENCHMARK_MODEL and
+# CODE_AGENT_BENCHMARK_LLM_BASE_URL may name another model for the weekly run.
+# Without the secret the Benchmark job is skipped, the run's summary says so in
+# one line, and nothing is red: nothing ran, nothing was spent, and nothing was
+# measured.
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      llm-type:
+        description: "The model's provider: OpenAI, AzureOpenAI, Anthropic, Groq, Mistral, Ollama or OpenAICompatible."
+        required: false
+        default: ""
+      model:
+        description: "The model. Empty: the provider's default."
+        required: false
+        default: ""
+      tasks:
+        description: "Task ids, separated by commas (npm run ai-code-agent-benchmark -- --list). Empty: every task."
+        required: false
+        default: ""
+
+# Read-only: it checks out the code and runs the benchmark on its own copies.
+permissions:
+  contents: read
+
+jobs:
+  key:
+    name: Model key
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      present: ${{ steps.key.outputs.present }}
+    steps:
+      - name: Check for the model's key
+        id: key
+        env:
+          AI_EVAL_LLM_API_KEY: ${{ secrets.CODE_AGENT_BENCHMARK_LLM_API_KEY }}
+        run: |
+          if [ -n "$AI_EVAL_LLM_API_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "present=false" >> "$GITHUB_OUTPUT"
+
+          skipped="Skipped: the repository secret CODE_AGENT_BENCHMARK_LLM_API_KEY is not set, so no model was called and no task was measured (Docs/ai/evals.md)."
+          echo "$skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Code Agent Benchmark::${skipped}"
+
+  benchmark:
+    name: Benchmark
+    needs: key
+    if: needs.key.outputs.present == 'true'
+    runs-on: ubuntu-latest
+    # Half an hour to build the program, then six tasks of 30 minutes at most
+    # each, one after another.
+    timeout-minutes: 240
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # What the tasks' repositories are written for: their checks, and the
+      # agent's own commands, run node --test.
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Build the benchmark
+        uses: ./.github/actions/ai-eval
+
+      # What was asked for reaches the program through the environment, never
+      # pasted into the script; the benchmark refuses a provider or a task it
+      # does not know before it calls the model.
+      #
+      # It runs without the runner's own GITHUB_* variables, as on a
+      # developer's machine: the agent hides from what it writes every value of
+      # its process's environment that may be a credential, and
+      # GITHUB_REPOSITORY_OWNER is "OneUptime", a word the tasks' code may hold.
+      - name: Run the benchmark
+        # Bash with pipefail, so a benchmark that fails is not green behind tee.
+        shell: bash
+        env:
+          AI_EVAL_LLM_API_KEY: ${{ secrets.CODE_AGENT_BENCHMARK_LLM_API_KEY }}
+          AI_EVAL_LLM_BASE_URL: ${{ vars.CODE_AGENT_BENCHMARK_LLM_BASE_URL }}
+          LLM_TYPE: ${{ inputs.llm-type || vars.CODE_AGENT_BENCHMARK_LLM_TYPE || 'Anthropic' }}
+          MODEL: ${{ inputs.model || vars.CODE_AGENT_BENCHMARK_MODEL }}
+          TASKS: ${{ inputs.tasks }}
+        run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do
+            unset "$name"
+          done
+
+          rust/target/debug/oneuptime-ai-eval code-agent \
+            --llm-type="$LLM_TYPE" \
+            --model="$MODEL" \
+            --task="$TASKS" \
+            --require-key \
+            | tee code-agent-benchmark-output.txt
+
+      - name: Add the table to the run's summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f code-agent-benchmark-output.txt ]; then
+            sed -n '/^| Task |/,$p' code-agent-benchmark-output.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Keep every row
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-agent-benchmark-results
+          path: code-agent-benchmark-results.json
+          if-no-files-found: ignore
+          retention-days: 30
