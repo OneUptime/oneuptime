@@ -3,6 +3,7 @@
 //! (`version: 1`, `3` attempts `[1s, 4s]`), Alternative Telephony Provider
 //! Dispatcher (all 10 alternative providers), and PhoneNumber lifecycle service.
 
+use crate::voice_sms::provider_tries::{tried, NoAnswer};
 use crate::webhook_target::RefusedTarget;
 use aws_lc_rs::hmac;
 use base64::Engine as _;
@@ -123,7 +124,8 @@ pub fn telephony_failure_reason(error: &TelephonyError) -> Option<String> {
 
 /// Why `provider` gave no answer. A request that could not be built — a URL or header value
 /// that cannot be sent — is the configuration's fault; any other failure is the transport's.
-pub(super) fn request_error(provider: &str, error: reqwest::Error) -> TelephonyError {
+pub(super) fn request_error(provider: &str, no_answer: impl Into<NoAnswer>) -> TelephonyError {
+    let NoAnswer { error, tries } = no_answer.into();
     let said: fn(String) -> TelephonyError = if error.is_builder() {
         TelephonyError::Validation
     } else if error.is_connect() {
@@ -131,7 +133,7 @@ pub(super) fn request_error(provider: &str, error: reqwest::Error) -> TelephonyE
     } else {
         TelephonyError::Transport
     };
-    said(unanswered(provider, error))
+    said(tried(&unanswered(provider, error), tries))
 }
 
 /// The error of a message whose provider's server is not asked, in these `words`.
@@ -194,6 +196,7 @@ pub use provider_config::{
 };
 pub use provider_settings::ProviderSettings;
 pub(crate) use provider_settings::{parse_secrets_object, read_json_str};
+pub use provider_tries::Tries;
 pub(crate) use provider_words::{scrubbed_provider_text, unanswered};
 pub(crate) use providers::azure::{hang_up as hang_up_azure_call, PlacedCall as PlacedAzureCall};
 pub(crate) use providers::plivo::answer_of_log as plivo_answer_of_log;
