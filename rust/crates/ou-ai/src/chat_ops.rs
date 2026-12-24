@@ -4,8 +4,8 @@
 //! `WorkspacePageAbout.findChannelRecord`, and `WorkspaceAiRefusal`:
 //! - Enforces project AI kill switch, daily AI limits, and AI credits before acknowledging and
 //!   mid-run;
-//! - Resolves incident/alert channel context under the asking member's real `InteractionProps`
-//!   (private records they cannot read are never revealed);
+//! - Tells the model whose channel a question is asked in, read under the asking member's real
+//!   `InteractionProps` (private records they cannot read are never revealed);
 //! - Prepends the project's team-written AI context (`AiContextActivity`);
 //! - Offers only read-only observability tools permitted for the member plus the project's
 //!   external read-only MCP servers (`servers_for_answer`);
@@ -26,7 +26,7 @@ use ou_notifications::chat_ai::{
 use ou_notifications::installation_brand;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::agentic::{
@@ -139,145 +139,140 @@ impl LiveChatAiAnswerer {
         }
     }
 
-    /// Resolves the incident or alert a chat channel was created for (`WorkspaceAiContext.getChannelRecord`),
-    /// re-reading the record under the caller's `props` so private/unreadable records are never exposed.
+    /// The record a chat channel was made for, as Ask AI opened on its page knows it
+    /// (`WorkspaceAiContext.getChannelRecord`): read under the caller's `props`, so that one they
+    /// may not read is not named. The question is then answered as if asked anywhere else.
     async fn resolve_channel_record(
         &self,
         project_id: Uuid,
         channel_id: Option<&str>,
         props: &InteractionProps,
     ) -> Option<PageContext> {
-        let channel_id = channel_id?.trim();
-        if channel_id.is_empty() {
-            return None;
-        }
-        let needle = json!([{ "id": channel_id }]);
-
-        let incident_row: Option<(Uuid, DateTime<Utc>)> = sqlx::query(
-            r#"
-            SELECT "_id", "createdAt"
-            FROM "Incident"
-            WHERE "projectId" = $1
-              AND "deletedAt" IS NULL
-              AND "postUpdatesToWorkspaceChannels" @> $2::jsonb
-            ORDER BY "createdAt" DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(project_id)
-        .bind(&needle)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|row| {
-            let id: Uuid = row.try_get("_id").ok()?;
-            let created_at: DateTime<Utc> = row.try_get("createdAt").ok()?;
-            Some((id, created_at))
-        });
-
-        let alert_row: Option<(Uuid, DateTime<Utc>)> = sqlx::query(
-            r#"
-            SELECT "_id", "createdAt"
-            FROM "Alert"
-            WHERE "projectId" = $1
-              AND "deletedAt" IS NULL
-              AND "postUpdatesToWorkspaceChannels" @> $2::jsonb
-            ORDER BY "createdAt" DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(project_id)
-        .bind(&needle)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|row| {
-            let id: Uuid = row.try_get("_id").ok()?;
-            let created_at: DateTime<Utc> = row.try_get("createdAt").ok()?;
-            Some((id, created_at))
-        });
-
-        // Tie or newer incident wins, matching `WorkspacePageAbout.findChannelRecord`.
-        let winner: Option<(ChannelRecordKind, Uuid)> = match (incident_row, alert_row) {
-            (Some((inc_id, inc_at)), Some((alt_id, alt_at))) => {
-                if inc_at >= alt_at {
-                    Some((ChannelRecordKind::Incident, inc_id))
-                } else {
-                    Some((ChannelRecordKind::Alert, alt_id))
-                }
-            }
-            (Some((inc_id, _)), None) => Some((ChannelRecordKind::Incident, inc_id)),
-            (None, Some((alt_id, _))) => Some((ChannelRecordKind::Alert, alt_id)),
-            (None, None) => None,
-        };
-
-        let (kind, record_id) = winner?;
+        let channel_id = channel_id.map(str::trim).filter(|id| !id.is_empty())?;
+        let found = newest_record_of(&self.pool, project_id, channel_id).await;
+        let (record, record_id) = found.unwrap_or_else(|error| {
+            tracing::warn!(%project_id, %error, "Could not look up the record of a chat channel.");
+            None
+        })?;
         let mut caller_props = props.clone();
         caller_props.tenant_id = Some(project_id.to_string());
-
-        match kind {
-            ChannelRecordKind::Incident => {
-                let table = find_table("Incident")?;
-                let mut select = Map::new();
-                select.insert("_id".to_owned(), Value::Bool(true));
-                select.insert("title".to_owned(), Value::Bool(true));
-                select.insert("incidentNumber".to_owned(), Value::Bool(true));
-                select.insert("incidentNumberWithPrefix".to_owned(), Value::Bool(true));
-                let row = self
-                    .service
-                    .find_one_by_id(table, record_id, Some(&select), &caller_props)
-                    .await
-                    .ok()??;
-                let number = record_number_label(
-                    row.get("incidentNumberWithPrefix"),
-                    row.get("incidentNumber"),
-                );
-                let title = row.get("title").and_then(Value::as_str).unwrap_or("");
-                let entity_title = join_record_title(&number, title);
-                Some(PageContext {
-                    kind: "Incident".to_owned(),
-                    entity_id: Some(record_id.to_string()),
-                    entity_title: (!entity_title.is_empty()).then_some(entity_title),
-                    resource_type: None,
-                    subresource: None,
-                    page: None,
-                })
-            }
-            ChannelRecordKind::Alert => {
-                let table = find_table("Alert")?;
-                let mut select = Map::new();
-                select.insert("_id".to_owned(), Value::Bool(true));
-                select.insert("title".to_owned(), Value::Bool(true));
-                select.insert("alertNumber".to_owned(), Value::Bool(true));
-                select.insert("alertNumberWithPrefix".to_owned(), Value::Bool(true));
-                let row = self
-                    .service
-                    .find_one_by_id(table, record_id, Some(&select), &caller_props)
-                    .await
-                    .ok()??;
-                let number =
-                    record_number_label(row.get("alertNumberWithPrefix"), row.get("alertNumber"));
-                let title = row.get("title").and_then(Value::as_str).unwrap_or("");
-                let entity_title = join_record_title(&number, title);
-                Some(PageContext {
-                    kind: "Alert".to_owned(),
-                    entity_id: Some(record_id.to_string()),
-                    entity_title: (!entity_title.is_empty()).then_some(entity_title),
-                    resource_type: None,
-                    subresource: None,
-                    page: None,
-                })
-            }
+        let numbers = record
+            .number
+            .map(|number| (format!("{number}WithPrefix"), number));
+        let mut select = Map::new();
+        select.insert("_id".to_owned(), Value::Bool(true));
+        select.insert(record.title.to_owned(), Value::Bool(true));
+        if let Some((with_prefix, number)) = &numbers {
+            select.insert(with_prefix.clone(), Value::Bool(true));
+            select.insert((*number).to_owned(), Value::Bool(true));
         }
+        let table = find_table(record.table)?;
+        let row = self
+            .service
+            .find_one_by_id(table, record_id, Some(&select), &caller_props)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(%project_id, %error, "The record of a chat channel was not read.");
+                None
+            })?;
+        let number = numbers
+            .map(|(with_prefix, number)| {
+                record_number_label(row.get(&with_prefix), row.get(number))
+            })
+            .unwrap_or_default();
+        let title = row
+            .get(record.title)
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let entity_title = join_record_title(&number, title);
+        Some(PageContext {
+            kind: record.page.to_owned(),
+            entity_id: Some(record_id.to_string()),
+            entity_title: (!entity_title.is_empty()).then_some(entity_title),
+            resource_type: None,
+            subresource: None,
+            page: None,
+        })
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChannelRecordKind {
-    Incident,
-    Alert,
+/// A kind of record that has channels of its own, where "this" means the record.
+#[derive(Debug)]
+struct ChannelRecord {
+    table: &'static str,
+    /// Its page, as Ask AI knows it.
+    page: &'static str,
+    title: &'static str,
+    /// Its number, where it has one. Whoever knows it by a prefix reads it in the column of that
+    /// name with "WithPrefix".
+    number: Option<&'static str>,
+}
+
+static CHANNEL_RECORDS: [ChannelRecord; 5] = [
+    ChannelRecord {
+        table: "Incident",
+        page: "Incident",
+        title: "title",
+        number: Some("incidentNumber"),
+    },
+    ChannelRecord {
+        table: "Alert",
+        page: "Alert",
+        title: "title",
+        number: Some("alertNumber"),
+    },
+    ChannelRecord {
+        table: "ScheduledMaintenance",
+        page: "ScheduledMaintenanceEvent",
+        title: "title",
+        number: Some("scheduledMaintenanceNumber"),
+    },
+    ChannelRecord {
+        table: "Monitor",
+        page: "Monitor",
+        title: "name",
+        number: None,
+    },
+    ChannelRecord {
+        table: "OnCallDutyPolicy",
+        page: "OnCallPolicy",
+        title: "name",
+        number: None,
+    },
+];
+
+/// The newest record that a channel is one of the own channels of. Of two made at once it is the
+/// one whose kind comes first.
+async fn newest_record_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    channel_id: &str,
+) -> Result<Option<(&'static ChannelRecord, Uuid)>, sqlx::Error> {
+    let of_kinds: Vec<String> = CHANNEL_RECORDS
+        .iter()
+        .enumerate()
+        .map(|(kind, record)| {
+            format!(
+                r#"SELECT {kind} AS "kind", "_id", "createdAt" FROM "{}"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                     AND "postUpdatesToWorkspaceChannels" @> $2"#,
+                record.table
+            )
+        })
+        .collect();
+    let newest = format!(
+        r#"{} ORDER BY "createdAt" DESC, "kind" LIMIT 1"#,
+        of_kinds.join(" UNION ALL ")
+    );
+    let found: Option<(i32, Uuid, DateTime<Utc>)> = sqlx::query_as(sqlx::AssertSqlSafe(newest))
+        .bind(project_id)
+        .bind(json!([{ "id": channel_id }]))
+        .fetch_optional(pool)
+        .await?;
+    Ok(found.and_then(|(kind, id, _)| {
+        let record = CHANNEL_RECORDS.get(usize::try_from(kind).ok()?)?;
+        Some((record, id))
+    }))
 }
 
 fn record_number_label(with_prefix: Option<&Value>, number: Option<&Value>) -> String {

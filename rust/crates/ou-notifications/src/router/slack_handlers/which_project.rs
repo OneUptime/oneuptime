@@ -14,8 +14,9 @@ use serde_json::{json, Value};
 
 use super::answer::{SlackPlace, SlackSender};
 use super::commands::{act, Asked, Means};
+use super::conversations::MessageQuestion;
 use super::form::plain;
-use super::questions::{answer_chosen, answer_message, CommandQuestion, MessageQuestion};
+use super::questions::{answer_chosen, answer_message, CommandQuestion};
 use crate::chat_answers::ChatAnswer;
 use crate::chat_members::ChatWorkspace;
 use crate::chat_project::{
@@ -71,25 +72,26 @@ fn asker_of(sender: &SlackSender) -> Asker<'_> {
     }
 }
 
-/// Tells `sender` why nobody does what they asked, or asks them which project it is for.
+/// Tells `sender` why nobody does what they asked, or asks them which project it is for; whether
+/// Slack took it.
 pub(super) async fn refuse_or_ask(
     state: &NotificationRouterState,
     sender: SlackSender,
     nobody: NoMember,
     waiting: Waiting,
-) {
+) -> bool {
     let (slack, product_name) = (WorkspaceType::Slack, product_name_of(state));
     match nobody {
         NoMember::Refused(refusal, project_id) => {
             let press = waiting.press(product_name);
             let place = SlackPlace::of(state, sender, project_id).await;
-            place.refuse(state, &refusal, &press, project_id).await;
+            place.refuse(state, &refusal, &press, project_id).await.0
         }
         NoMember::ConnectedInNone => {
             let place = SlackPlace::of(state, sender, None).await;
             place
                 .answer(&connect_in_one_first(slack, product_name))
-                .await;
+                .await
         }
         NoMember::InSeveral(projects) => {
             let place = SlackPlace::of(state, sender, None).await;
@@ -99,11 +101,9 @@ pub(super) async fn refuse_or_ask(
             match keep(cache, asker, &projects, &kept).await {
                 Some(choices) => {
                     let (blocks, text) = question(product_name, &projects, &choices);
-                    place.show(&blocks, &text).await;
+                    place.show(&blocks, &text).await
                 }
-                None => {
-                    place.answer(&ask_in_its_channel(slack, product_name)).await;
-                }
+                None => place.answer(&ask_in_its_channel(slack, product_name)).await,
             }
         }
     }

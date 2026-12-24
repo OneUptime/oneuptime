@@ -4,14 +4,12 @@
 //! ([`crate::chat_commands`]), and four lists and the Home besides.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use ou_crypto::sha256_hex;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::DbError;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use super::messages::TeamsMessage;
 use super::place::TeamsPlace;
@@ -32,10 +30,6 @@ use crate::router::workspace_common::{base_url_of, chat_reader_of, database_of, 
 use crate::router::NotificationRouterState;
 use crate::teams::answer_card::{shown_name, CardLink};
 use crate::workspace_bot_posts::teams_card_of;
-
-/// How long a Connect button works. Who was given one for a question is not asked again before,
-/// by each question they ask in the same conversation.
-const ASKED_TO_CONNECT_FOR: Duration = Duration::from_secs(30 * 60);
 
 const NO_ORGANIZATION: &str =
     "Sorry, I couldn't identify your organization. Please try again later.";
@@ -420,30 +414,22 @@ async fn refuse(
     asked: Asked<'_>,
     nobody: NoMember,
 ) {
-    let is_told_once = matches!(asked, Asked::Question(_))
-        && matches!(
-            nobody,
-            NoMember::ConnectedInNone | NoMember::Refused(ChatRefusal::NotConnected, _)
-        );
+    let is_told_once = matches!(asked, Asked::Question(_)) && nobody.is_not_connected();
+    let telling = tell(state, message, place, asked, nobody);
     if !is_told_once {
-        tell(state, message, place, asked, nobody).await;
+        telling.await;
         return;
     }
-    // Node's key of the same (`WorkspaceConnectPromptOnce`).
-    let person = json!([
-        "MicrosoftTeams",
-        message.tenant_id(),
-        message.conversation_id(),
-        message.sender_id()
-    ]);
-    let person = sha256_hex(person.to_string().as_bytes());
-    let key = format!("workspace-connect-prompt-{person}");
-    let (seen, cache) = (&state.seen_teams_messages, state.cache.as_deref());
-    if seen.is_first(cache, &key, ASKED_TO_CONNECT_FOR).await
-        && !tell(state, message, place, asked, nobody).await
-    {
-        seen.forget(cache, &key).await;
-    }
+    state
+        .seen_teams_messages
+        .ask_to_connect_once(
+            state.cache.as_deref(),
+            (WorkspaceType::MicrosoftTeams, message.tenant_id()),
+            message.conversation_id(),
+            message.sender_id(),
+            telling,
+        )
+        .await;
 }
 
 /// Tells whoever sent `message` why nothing was done, or what comes first; whether they were.
