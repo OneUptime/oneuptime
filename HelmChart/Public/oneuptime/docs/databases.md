@@ -675,9 +675,8 @@ Health** say so until you set `verify: true`.
 
 When the certificate does not pass, OneUptime does not connect, and the app,
 the workers and the migrate Job log `TLS verification of PostgreSQL's
-certificate failed`, with what TLS verification found, such as `certificate
-signed by unknown issuer (UnknownIssuer)` or `certificate not valid for name
-... (NotValidForName)`.
+certificate failed`, with what the check found, such as `self-signed certificate
+in certificate chain` or `Hostname/IP does not match certificate's altnames`.
 
 ### The CA and client certificate from a Secret
 

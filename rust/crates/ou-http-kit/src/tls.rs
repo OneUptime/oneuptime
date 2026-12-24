@@ -1,8 +1,6 @@
 //! How a pinned request checks the certificate an HTTPS server presents, and
 //! the words Node (OpenSSL) gives a certificate it refuses.
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::pem::{self, PemObject};
@@ -211,28 +209,6 @@ pub fn trusting_only(builder: reqwest::ClientBuilder, bundle: &[u8]) -> reqwest:
             builder.tls_built_in_root_certs(false),
             reqwest::ClientBuilder::add_root_certificate,
         )
-}
-
-/// The certificates the file `NODE_EXTRA_CA_CERTS` names adds to this
-/// process's roots (see [`TrustRoots::of_process`]), as PEM, for a client that
-/// takes them so beside the web PKI's: sqlx's `ssl_root_cert_from_pem`. `None`
-/// when it adds none.
-pub fn process_extra_certificates_pem() -> Option<Vec<u8>> {
-    let extra = &process_trust().extra;
-    if extra.is_empty() {
-        return None;
-    }
-    let mut pem = String::new();
-    for certificate in extra {
-        pem.push_str("-----BEGIN CERTIFICATE-----\n");
-        let encoded = STANDARD.encode(certificate);
-        for line in encoded.as_bytes().chunks(64) {
-            pem.push_str(&String::from_utf8_lossy(line));
-            pem.push('\n');
-        }
-        pem.push_str("-----END CERTIFICATE-----\n");
-    }
-    Some(pem.into_bytes())
 }
 
 /// What this process trusts, as the environment says: read once.

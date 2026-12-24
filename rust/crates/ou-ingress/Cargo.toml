@@ -16,6 +16,7 @@ chrono.workspace = true
 futures.workspace = true
 ou-admin.workspace = true
 ou-config.workspace = true
+ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
@@ -35,6 +36,7 @@ ou-crypto.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+ou-tls = { workspace = true, features = ["testing"] }
 # The commands' timeouts are checked on a clock the tests move.
 tokio = { workspace = true, features = ["test-util"] }
 url.workspace = true

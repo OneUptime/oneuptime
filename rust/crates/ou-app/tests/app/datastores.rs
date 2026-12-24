@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ou_app::datastores::{
     blob_store, blob_store_with_fallbacks, clickhouse_client, clickhouse_client_with_env,
-    connect_valkey, describe_postgres_tls_error, describe_postgres_tls_error_text,
+    connect_valkey, describe_postgres_tls_error, describe_postgres_tls_error_with_info,
     postgres_options, AppCache, Datastores, PostgresTlsInfo,
 };
 use ou_app::health::check_postgres_with_tls;
@@ -126,7 +126,7 @@ async fn postgres_tls_without_a_ca_trusts_the_certificates_node_extra_ca_certs_n
             .to_string();
         let expected = match std::env::var_os(CHILD_TRUSTED) {
             Some(_) => "refused by the test server",
-            None => "UnknownIssuer",
+            None => "unable to verify the first certificate",
         };
         assert!(error.contains(expected), "{error}");
         return Ok(());
@@ -394,7 +394,7 @@ async fn postgres_tls_verification_errors_are_explained_for_operators() -> TestR
         .ok_or("expected structured PostgreSQL TLS explanation")?;
     assert!(
         explained.starts_with(
-            "TLS verification of PostgreSQL's certificate failed: certificate signed by unknown issuer (UnknownIssuer)."
+            "TLS verification of PostgreSQL's certificate failed: unable to verify the first certificate (UNABLE_TO_VERIFY_LEAF_SIGNATURE)."
         ),
         "{explained}"
     );
@@ -428,7 +428,7 @@ async fn postgres_tls_verification_errors_are_explained_for_operators() -> TestR
         .err()
         .ok_or("expected health check failure with wrong CA")?;
     assert!(
-        health_err.contains("TLS verification of PostgreSQL's certificate failed: certificate signed by unknown issuer (UnknownIssuer)."),
+        health_err.contains("TLS verification of PostgreSQL's certificate failed: unable to verify the first certificate (UNABLE_TO_VERIFY_LEAF_SIGNATURE)."),
         "{health_err}"
     );
     assert!(
@@ -436,7 +436,7 @@ async fn postgres_tls_verification_errors_are_explained_for_operators() -> TestR
         "{health_err}"
     );
 
-    // 3. Trusted CA, wrong hostname/IP SAN -> NotValidForName
+    // 3. Trusted CA, wrong hostname/IP SAN
     let wrong_san_port = postgres_over_tls_for_sans(&ca, &["db.example.com"]).await?;
     let mut san_mismatch = postgres(Some(PostgresTls {
         ca_pem: Some(ca.pem().to_string()),
@@ -451,11 +451,11 @@ async fn postgres_tls_verification_errors_are_explained_for_operators() -> TestR
         .err()
         .ok_or("expected TLS hostname/IP mismatch failure")?;
     let san_explained = describe_postgres_tls_error(&san_err, &san_mismatch)
-        .ok_or("expected NotValidForName explanation")?;
+        .ok_or("expected an explanation of the name")?;
     assert!(
         san_explained.starts_with("TLS verification of PostgreSQL's certificate failed: ")
-            && san_explained.contains("not valid for name")
-            && san_explained.contains("(NotValidForName)."),
+            && san_explained.contains("IP: 127.0.0.1 is not in the cert's list: ")
+            && san_explained.contains("(ERR_TLS_CERT_ALTNAME_INVALID)."),
         "{san_explained}"
     );
     assert!(
@@ -473,46 +473,20 @@ async fn postgres_tls_verification_errors_are_explained_for_operators() -> TestR
     assert!(pg_err.to_string().contains("refused by the test server"));
     assert_eq!(describe_postgres_tls_error(&pg_err, &trusted_ip), None);
 
-    // 5. Text matcher edge cases (Expired, NotValidYet, verify=false, non-TLS error)
-    let verify_info = PostgresTlsInfo {
-        host: "db.prod.internal".into(),
-        has_ca: true,
+    // 5. Without a host to name, and without a check
+    let mut info = PostgresTlsInfo {
+        host: "   ".into(),
+        has_ca: false,
         verify: true,
     };
-    let expired = describe_postgres_tls_error_text(
-        "invalid peer certificate: ExpiredContext { time: 1, not_after: 0 }",
-        &verify_info,
-    )
-    .ok_or("expected Expired explanation")?;
+    let explained = describe_postgres_tls_error_with_info(&err, &info)
+        .ok_or("expected an explanation without a host")?;
     assert!(
-        expired.contains("certificate has expired (Expired)"),
-        "{expired}"
+        explained.contains("for the PostgreSQL host."),
+        "{explained}"
     );
-    assert!(expired.contains("for db.prod.internal."), "{expired}");
-
-    let not_valid_yet =
-        describe_postgres_tls_error_text("invalid peer certificate: NotValidYet", &verify_info)
-            .ok_or("expected NotValidYet explanation")?;
-    assert!(
-        not_valid_yet.contains("certificate is not yet valid (NotValidYet)"),
-        "{not_valid_yet}"
-    );
-
-    assert_eq!(
-        describe_postgres_tls_error_text("connection refused", &verify_info),
-        None
-    );
-    assert_eq!(
-        describe_postgres_tls_error_text(
-            "invalid peer certificate: UnknownIssuer",
-            &PostgresTlsInfo {
-                host: "db.prod.internal".into(),
-                has_ca: false,
-                verify: false,
-            }
-        ),
-        None
-    );
+    info.verify = false;
+    assert_eq!(describe_postgres_tls_error_with_info(&err, &info), None);
 
     Ok(())
 }

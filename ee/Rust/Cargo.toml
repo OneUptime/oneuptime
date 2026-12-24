@@ -102,6 +102,10 @@ ou-workers = { path = "../../rust/crates/ou-workers" }
 # directory the Community server was built in: with the same profile it is
 # the same kind of build, and it reuses the artifacts of the crates the
 # two share instead of compiling them again with other flags.
+[patch.crates-io]
+# As in rust/Cargo.toml: the TLS of reqwest, sqlx, fred and tiberius.
+native-tls = { path = "../../rust/crates/native-tls" }
+
 [profile.dev]
 debug = "line-tables-only"
 

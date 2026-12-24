@@ -17,6 +17,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use crate::tls::tls_error;
 use crate::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
     WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
@@ -32,9 +33,58 @@ use ou_testkit::{
     execute_admin, quote_pg_ident, service_url, unique_name, TestPgDatabase, TestkitError,
     PG_URL_VAR,
 };
+use ou_tls::testing::{accept, Certificate, Server, Speaks, TestError};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{Connection, PgConnection, PgPool};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// What the server of [`postgres_over_tls`] says to a client that got through TLS.
+pub const NO_USER_IS_LET_IN: &str = "no user is let in";
+
+/// A PostgreSQL on 127.0.0.1 that speaks TLS as `speaks` says, shows `certificate`, and lets no
+/// user in. With `clients`, it takes only a client whose certificate that authority signed.
+pub async fn postgres_over_tls(
+    speaks: Speaks,
+    certificate: &Certificate,
+    clients: Option<&Certificate>,
+) -> Result<Server, TestError> {
+    let context = speaks.server(certificate, clients)?;
+    Server::start(move |mut stream| {
+        let context = context.clone();
+        async move {
+            // The client's request for TLS, and the yes to it.
+            if stream.read_exact(&mut [0; 8]).await.is_err()
+                || stream.write_all(b"S").await.is_err()
+            {
+                return;
+            }
+            let Ok(mut stream) = accept(&context, stream).await else {
+                return;
+            };
+            let _ = stream.read(&mut [0; 1024]).await;
+            let fields = format!("SFATAL\0VFATAL\0C28000\0M{NO_USER_IS_LET_IN}\0\0");
+            let length = u32::try_from(fields.len() + 4).unwrap_or_default();
+            let refusal = [&b"E"[..], &length.to_be_bytes(), fields.as_bytes()].concat();
+            let _ = stream.write_all(&refusal).await;
+            let _ = stream.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// What comes of connecting with `options` to a server of [`postgres_over_tls`]:
+/// [`NO_USER_IS_LET_IN`], or why TLS failed.
+pub async fn outcome_over_tls(options: &PgConnectOptions) -> Result<String, TestError> {
+    let connected = PgConnection::connect_with(options).await;
+    let error = connected.err().ok_or("a user was let in")?;
+    match (tls_error(&error), &error) {
+        (Some(reason), _) => Ok(reason.to_string()),
+        (None, sqlx::Error::Database(refusal)) => Ok(refusal.message().to_string()),
+        (None, _) => Err(error.into()),
+    }
+}
 
 /// Why a fixture could not be set up.
 #[derive(Debug, thiserror::Error)]

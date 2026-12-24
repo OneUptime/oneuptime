@@ -140,6 +140,12 @@ impl TlsError {
         Some(code.to_string())
     }
 
+    /// Whether the server's certificate was refused: for who signed it, its dates, its name, its
+    /// form.
+    pub fn is_of_certificate(&self) -> bool {
+        matches!(self, Self::Certificate(_) | Self::Name(_) | Self::NoName(_))
+    }
+
     /// What ended a handshake. `chosen` is whether the server had chosen a cipher.
     pub(crate) fn of_handshake(error: SslError, chosen: bool) -> io::Error {
         let ended = matches!(error.code(), ErrorCode::ZERO_RETURN | ErrorCode::SYSCALL);

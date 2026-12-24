@@ -359,6 +359,72 @@ pub fn tagged(tag: u8, content: &[u8]) -> Result<Vec<u8>, TestError> {
     Ok([&[tag], length, content].concat())
 }
 
+/// A certificate of a server named `localhost`, the CA its clients are given, and what they say of
+/// it if they have to refuse it.
+#[derive(Debug)]
+pub struct Case {
+    pub kind: &'static str,
+    pub certificate: Certificate,
+    pub ca: Certificate,
+    pub refused: Option<&'static str>,
+}
+
+/// The certificates people make themselves (#17370), and those no client may take: for the tests
+/// of all that connects.
+pub fn cases() -> Result<Vec<Case>, TestError> {
+    let of_localhost = |wanted| Wanted {
+        common_name: "localhost",
+        ..wanted
+    };
+    let good = Wanted {
+        names: &["localhost"],
+        ..of_localhost(Wanted::default())
+    };
+    let expired = Wanted {
+        valid: Valid::Expired,
+        ..good
+    };
+    let elsewhere = Wanted {
+        names: &["other.example.com"],
+        ..good
+    };
+    let ca = Certificate::self_signed(Wanted::authority("Internal CA"))?;
+    let other = Certificate::self_signed(Wanted::authority("Other CA"))?;
+    let own = Certificate::self_signed(of_localhost(Wanted::plain_self_signed()))?;
+    let version_1 = ca.sign(of_localhost(Wanted::version_1()))?;
+    let common_name = ca.sign(of_localhost(Wanted::common_name_only()))?;
+    let case = |kind, certificate, ca: &Certificate, refused| Case {
+        kind,
+        certificate,
+        ca: ca.clone(),
+        refused,
+    };
+    Ok(vec![
+        case("self-signed, given as its own CA", own.clone(), &own, None),
+        case("X.509 version 1", version_1, &ca, None),
+        case("its name in the Common Name alone", common_name, &ca, None),
+        case("its name in subjectAltName", ca.sign(good)?, &ca, None),
+        case(
+            "of another CA",
+            ca.sign(good)?,
+            &other,
+            Some("unable to verify the first certificate"),
+        ),
+        case(
+            "for another name",
+            ca.sign(elsewhere)?,
+            &ca,
+            Some("Host: localhost. is not in the cert's altnames"),
+        ),
+        case(
+            "expired",
+            ca.sign(expired)?,
+            &ca,
+            Some("certificate has expired"),
+        ),
+    ])
+}
+
 /// What a server speaks. Its own security level is 0, so that a refusal is the client's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speaks {

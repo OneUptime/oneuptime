@@ -3,7 +3,9 @@
 
 use crate::{client, reach, serving, taking_any, told_reason, trusting};
 use crate::{Extensions, TestResult, ALTNAMES, PRINCIPAL};
-use ou_tls::testing::{Certificate, Digest, Key, Speaks, TestError, UsedBy, Valid, Wanted, HOST};
+use ou_tls::testing::{
+    cases, Certificate, Digest, Key, Speaks, TestError, UsedBy, Valid, Wanted, HOST,
+};
 use ou_tls::{Check, Options};
 use tokio::net::TcpStream;
 
@@ -273,6 +275,20 @@ async fn certificates_are_taken_and_refused_as_node_did() -> TestResult {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The tests of the clients are made with these, so they are to be right.
+#[tokio::test]
+async fn the_cases_for_the_tests_of_clients_are_as_they_say() -> TestResult {
+    for case in cases()? {
+        let server = serving(Speaks::Tls13, &case.certificate).await?;
+        let came = reach(&server, &trusting(&case.ca)?, "localhost").await?;
+        match case.refused {
+            None => assert_eq!(came, TAKEN, "{}", case.kind),
+            Some(reason) => assert!(came.contains(reason), "{}: {came}", case.kind),
+        }
+    }
     Ok(())
 }
 

@@ -38,13 +38,13 @@ use ou_db_ch::{
     ClickHouseConfig, ClusterTarget,
 };
 use ou_db_pg::baseline::{decide, decide_with_bridge, inspect_database, pending_bridge_migrations};
+use ou_db_pg::tls::with_tls;
 use ou_db_pg::{
     applied_rust_migrations, apply_pending_bridge_migrations, plan_schema_migrations,
     run_schema_migrations_then, run_schema_migrations_with, rust_schema_migrations,
     validate_online_ddl, Baseline, BaselineStep, DatabaseState, MigrationOptions, PgError,
     SchemaMigrationPlan, SchemaMigrationReport, SqlMigration, StatementLockPolicy,
 };
-use ou_http_kit::process_extra_certificates_pem;
 use ou_jobs::PgJobQueue;
 use ou_runtime::ShutdownSignal;
 use ou_setup::change_event::record_schema_migrations_ran;
@@ -66,7 +66,7 @@ use ou_setup::startup::{
     plan_startup_migrations, run_startup_migrations, StartupStep, STARTUP_MIGRATION_LOCK_WAIT,
 };
 use serde_json::{json, Value};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -289,28 +289,7 @@ pub(crate) fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions 
         .password(&settings.password)
         .database(&settings.database)
         .application_name("oneuptime-migrate");
-    let Some(tls) = &settings.tls else {
-        return options.ssl_mode(PgSslMode::Disable);
-    };
-    let mut options = options.ssl_mode(if tls.verify {
-        PgSslMode::VerifyFull
-    } else {
-        PgSslMode::Require
-    });
-    // Without a CA of its own, the server's certificate chains to this process's
-    // roots, as Node checks it: sqlx trusts the certificates of the file
-    // NODE_EXTRA_CA_CERTS names beside the web PKI's.
-    let ca = tls.ca_pem.as_ref().map(|ca| ca.as_bytes().to_vec());
-    if let Some(ca) = ca.or_else(process_extra_certificates_pem) {
-        options = options.ssl_root_cert_from_pem(ca);
-    }
-    if let Some(cert) = &tls.cert_pem {
-        options = options.ssl_client_cert_from_pem(cert.as_bytes());
-    }
-    if let Some(key) = &tls.key_pem {
-        options = options.ssl_client_key_from_pem(key.as_bytes());
-    }
-    options
+    with_tls(options, settings.tls.as_ref())
 }
 
 /// A client of the ClickHouse in `settings`, patient enough for `ON CLUSTER` DDL.
@@ -1296,13 +1275,16 @@ mod tests {
     use super::*;
     use ou_config::{ClickHouseTls, PostgresTls};
     use ou_db_ch::tls::testing::TestTls;
+    use ou_db_pg::testing::{outcome_over_tls, postgres_over_tls, NO_USER_IS_LET_IN};
     use ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE;
     use ou_http_kit::testing::{run_again, TestCa};
     use ou_setup::change_event::{instance_change_names, migrations_ran_summary};
     use ou_setup::data_migrations::REPAIRS;
     use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
-    use sqlx::ConnectOptions;
+    use ou_tls::testing::{Certificate, Speaks, TestError, Wanted};
+    use sqlx::postgres::PgSslMode;
     use std::ffi::OsString;
+    use std::io::Write;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
@@ -1453,49 +1435,49 @@ mod tests {
         assert!(matches!(unchecked.get_ssl_mode(), PgSslMode::Require));
     }
 
-    /// Set in the child: the certificates the root certificate must hold
-    /// without DATABASE_SSL_CA, as PEM, or none.
-    const CHILD_EXTRA: &str = "OU_MIGRATE_POSTGRES_ROOTS_CHILD_EXTRA";
+    /// Set in the child: the port of a PostgreSQL that shows a certificate signed by the CA of the
+    /// file NODE_EXTRA_CA_CERTS names.
+    const CHILD_PORT: &str = "OU_MIGRATE_POSTGRES_ROOTS_CHILD_PORT";
 
-    /// Without DATABASE_SSL_CA, PostgreSQL's TLS trusts the certificates of the
-    /// file NODE_EXTRA_CA_CERTS names beside the public CAs, as Node's does; with
-    /// it, that CA. A process reads the file once, so each case is a child's.
+    /// Without DATABASE_SSL_CA, PostgreSQL's TLS trusts the certificates of the file
+    /// NODE_EXTRA_CA_CERTS names beside the public CAs, as Node's did; with it, that CA alone. A
+    /// process reads the file once, so a child connects.
     #[tokio::test]
     async fn postgres_tls_without_a_ca_trusts_the_certificates_node_extra_ca_certs_names(
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let root = |ca_pem: Option<String>| {
-            let tls = PostgresTls {
-                ca_pem,
-                cert_pem: None,
-                key_pem: None,
-                verify: true,
-            };
-            postgres_options(&settings(Some(tls)))
-                .to_url_lossy()
-                .query_pairs()
-                .find(|(name, _)| name == "sslrootcert")
-                .map(|(_, pem)| pem.split_whitespace().collect::<String>())
-        };
-        if let Some(extra) = std::env::var_os(CHILD_EXTRA) {
-            let extra = extra.into_string().map_err(|_| "not text")?;
-            let expected =
-                Some(extra.split_whitespace().collect()).filter(|pem: &String| !pem.is_empty());
-            assert_eq!(root(None), expected);
-            assert_eq!(root(Some("OWN".into())), Some("OWN".to_string()));
+    ) -> Result<(), TestError> {
+        if let Some(port) = std::env::var_os(CHILD_PORT) {
+            let port = port.into_string().map_err(|_| "not text")?.parse()?;
+            let other = Certificate::self_signed(Wanted::authority("Other Root"))?;
+            for (ca_pem, outcome) in [
+                (None, NO_USER_IS_LET_IN),
+                (Some(other.pem()?), "unable to verify the first certificate"),
+            ] {
+                let tls = PostgresTls {
+                    ca_pem,
+                    cert_pem: None,
+                    key_pem: None,
+                    verify: true,
+                };
+                let settings = PostgresSettings {
+                    host: "127.0.0.1".into(),
+                    port,
+                    ..settings(Some(tls))
+                };
+                let came = outcome_over_tls(&postgres_options(&settings)).await?;
+                assert_eq!(came, outcome);
+            }
             return Ok(());
         }
-        let test =
-            "migrate::tests::postgres_tls_without_a_ca_trusts_the_certificates_node_extra_ca_certs_names";
-        let ca = TestCa::new("Internal PostgreSQL Root")?;
-        let file = ca.pem_file()?;
-        let extra = ("NODE_EXTRA_CA_CERTS", OsString::from(file.path()));
-        run_again(test, &[(CHILD_EXTRA, OsString::from(ca.pem())), extra], &[]).await?;
-        run_again(
-            test,
-            &[(CHILD_EXTRA, OsString::new())],
-            &["NODE_EXTRA_CA_CERTS"],
-        )
-        .await?;
+        let ca = Certificate::self_signed(Wanted::authority("Internal PostgreSQL Root"))?;
+        let server = postgres_over_tls(Speaks::Tls13, &ca.sign(Wanted::default())?, None).await?;
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(ca.pem()?.as_bytes())?;
+        file.flush()?;
+        let set = [
+            (CHILD_PORT, OsString::from(server.port().to_string())),
+            ("NODE_EXTRA_CA_CERTS", OsString::from(file.path())),
+        ];
+        run_again("migrate::tests::postgres_tls_without_a_ca_trusts_the_certificates_node_extra_ca_certs_names", &set, &[]).await?;
         Ok(())
     }
 

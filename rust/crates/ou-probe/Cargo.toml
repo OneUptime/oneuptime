@@ -49,7 +49,7 @@ serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 socket2.workspace = true
-sqlx = { workspace = true, features = ["mysql"] }
+sqlx = { workspace = true, features = ["mysql", "tls-native-tls"] }
 subtle.workspace = true
 thiserror.workspace = true
 tiberius.workspace = true

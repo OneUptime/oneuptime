@@ -139,6 +139,8 @@ md-5 = "0.10"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
 moka = { version = "0.12", features = ["future"] }
 mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
+# The workspace's own: see `[patch.crates-io]`.
+native-tls = "0.2"
 object_store = { version = "0.11", features = ["aws", "gcp", "azure"] }
 # The TLS of the server's connections to others (ou-tls), as Node's was OpenSSL's. Built from the
 # source openssl-src carries, so tests, CI and every image have the same one. A security release of
