@@ -30,6 +30,7 @@ mod files;
 mod first_telemetry;
 mod form_files;
 mod frontend;
+mod global_runner_lines;
 mod health;
 mod healthcheck;
 mod hooks_and_backends;
