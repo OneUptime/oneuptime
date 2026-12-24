@@ -1154,8 +1154,9 @@ impl AzureBlobObjectStoreReader {
                 "Azure cloud connection requires tenantId, clientId, and clientSecret.".to_string(),
             );
         }
-        let cloud = settings.config_text("cloud").to_lowercase();
-        let us_gov = cloud == "usgov" || cloud == "usgovernment";
+        let us_gov = settings
+            .is_azure_government()
+            .map_err(|error| error.message)?;
         Ok(Self {
             tenant_id,
             client_id,

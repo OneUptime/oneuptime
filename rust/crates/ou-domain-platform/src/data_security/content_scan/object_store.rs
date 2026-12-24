@@ -1248,7 +1248,9 @@ fn validate_azure_settings(settings: &ConnectionSettings) -> Result<(bool, Strin
     if secret.is_empty() {
         return Err("Client secret is required.".to_string());
     }
-    let us_gov = settings.config_text("cloud").eq_ignore_ascii_case("usgov");
+    let us_gov = settings
+        .is_azure_government()
+        .map_err(|error| error.message)?;
     Ok((us_gov, secret))
 }
 

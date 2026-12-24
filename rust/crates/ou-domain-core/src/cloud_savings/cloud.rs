@@ -313,7 +313,8 @@ impl Endpoints {
 
     /// Every cloud answered at `base` (a test's fake cloud): AWS's services under
     /// `{base}/aws/{service}/{region}/`, Entra under `{base}/azure-login`, Resource Manager
-    /// under `{base}/azure`, Azure Monitor's regional data plane under
+    /// under `{base}/azure` - Azure Government's under `{base}/azure-usgov-login` and
+    /// `{base}/azure-usgov` -, Azure Monitor's regional data plane under
     /// `{base}/azure-metrics/{region}`, Google's token under `{base}/gcp-token`, Compute Engine
     /// under `{base}/gcp`, BigQuery under `{base}/gcp-bigquery` and Resource Manager under
     /// `{base}/gcp-resource-manager`.
@@ -403,6 +404,7 @@ impl Endpoints {
     /// Where Microsoft Entra ID hands out a token, for the cloud the connection names.
     pub fn azure_login(&self, us_government: bool) -> String {
         match &self.local_base {
+            Some(base) if us_government => format!("{base}/azure-usgov-login"),
             Some(base) => format!("{base}/azure-login"),
             None if us_government => "https://login.microsoftonline.us".to_string(),
             None => "https://login.microsoftonline.com".to_string(),
@@ -412,6 +414,7 @@ impl Endpoints {
     /// Azure Resource Manager, for the cloud the connection names.
     pub fn azure_management(&self, us_government: bool) -> String {
         match &self.local_base {
+            Some(base) if us_government => format!("{base}/azure-usgov"),
             Some(base) => format!("{base}/azure"),
             None if us_government => "https://management.usgovcloudapi.net".to_string(),
             None => "https://management.azure.com".to_string(),
@@ -439,6 +442,7 @@ impl Endpoints {
     /// Azure Blob Storage's data-plane host for `account_name`.
     pub fn azure_blob(&self, account_name: &str, us_government: bool) -> String {
         match &self.local_base {
+            Some(base) if us_government => format!("{base}/azure-usgov-blob/{account_name}"),
             Some(base) => format!("{base}/azure-blob/{account_name}"),
             None if us_government => format!("https://{account_name}.blob.core.usgovcloudapi.net"),
             None => format!("https://{account_name}.blob.core.windows.net"),
@@ -493,6 +497,7 @@ impl Endpoints {
     /// Log Analytics' API, where a resource's own log lines are queried.
     pub fn azure_log_analytics(&self, us_government: bool) -> String {
         match &self.local_base {
+            Some(base) if us_government => format!("{base}/azure-usgov-logs"),
             Some(base) => format!("{base}/azure-logs"),
             None if us_government => "https://api.loganalytics.us".to_string(),
             None => "https://api.loganalytics.io".to_string(),
@@ -653,6 +658,25 @@ impl ConnectionSettings {
     pub fn secret_text(&self, key: &str) -> String {
         read_setting(&self.secrets, key)
     }
+
+    /// Which cloud an Azure connection is in: Azure Government (US) when its Cloud is `usgov`,
+    /// else the public cloud, `public`, which none stands for too (Node's
+    /// `EntraTokenClient.resolveCloud`). Every read and every change asks here, so that all that
+    /// a connection sends goes to one cloud.
+    ///
+    /// # Errors
+    ///
+    /// When Cloud is anything else. Nothing is sent anywhere then.
+    pub fn is_azure_government(&self) -> Result<bool, CloudError> {
+        let cloud = self.config_text("cloud").to_lowercase();
+        match cloud.as_str() {
+            "" | "public" => Ok(false),
+            "usgov" => Ok(true),
+            _ => Err(CloudError::settings(format!(
+                "Cloud must be \"public\" or \"usgov\"; received \"{cloud}\"."
+            ))),
+        }
+    }
 }
 
 /// Node's `readCloudSetting`.
@@ -725,6 +749,40 @@ mod tests {
         let done = StepOutcome::done(&second.progress, true, "done");
         assert_eq!(done.progress.get("step"), Some(&json!("done")));
         assert_eq!(done.waits(), 2);
+    }
+
+    #[test]
+    fn an_azure_connection_is_in_the_cloud_that_its_settings_name() -> Result<(), CloudError> {
+        let is_government = |config: Value| {
+            let connection = ConnectionSettings {
+                project_id: Uuid::nil(),
+                connection_id: Uuid::nil(),
+                provider: "azure".to_string(),
+                config: config.as_object().cloned().unwrap_or_default(),
+                secrets: Map::new(),
+            };
+            connection.is_azure_government()
+        };
+        // `public` and `usgov` are the values that the connection's form saves.
+        for public in ["public", " Public ", ""] {
+            assert!(!is_government(json!({ "cloud": public }))?);
+        }
+        assert!(!is_government(json!({}))?);
+        for government in ["usgov", " USGov "] {
+            assert!(is_government(json!({ "cloud": government }))?);
+        }
+        for other in ["china", "us-government", "usgovernment"] {
+            assert_eq!(
+                is_government(json!({ "cloud": other }))
+                    .err()
+                    .map(|error| (error.kind, error.message)),
+                Some((
+                    FailureKind::Settings,
+                    format!("Cloud must be \"public\" or \"usgov\"; received \"{other}\".")
+                ))
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -836,6 +894,21 @@ mod tests {
         assert_eq!(
             local.azure_log_analytics(false),
             "http://127.0.0.1:9/azure-logs"
+        );
+        // Azure Government has addresses of its own, so a test sees which cloud was asked.
+        assert_eq!(
+            [
+                local.azure_login(true),
+                local.azure_management(true),
+                local.azure_blob("acct", true),
+                local.azure_log_analytics(true),
+            ],
+            [
+                "http://127.0.0.1:9/azure-usgov-login",
+                "http://127.0.0.1:9/azure-usgov",
+                "http://127.0.0.1:9/azure-usgov-blob/acct",
+                "http://127.0.0.1:9/azure-usgov-logs",
+            ]
         );
         assert_eq!(local.gcp_compute(), "http://127.0.0.1:9/gcp");
         assert_eq!(local.gcp_bigquery(), "http://127.0.0.1:9/gcp-bigquery");
