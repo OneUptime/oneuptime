@@ -29,6 +29,8 @@ pub const MAX_LLM_LOOKBACK_SECONDS: i64 = 7 * 86_400;
 pub const MAX_METRIC_QUERY_ROWS: usize = 100_000;
 /// Whether a metric row holds a value: a marker that its series went stale holds none.
 pub(crate) const METRIC_ROW_HAS_VALUE_SQL: &str = "(isNotNull(value) OR isNotNull(count) OR notEmpty(bucketCounts) OR notEmpty(positiveBucketCounts) OR notEmpty(summaryValues))";
+/// The same of a minimal test table, whose rows are plain values.
+pub(crate) const SCALAR_ROW_HAS_VALUE_SQL: &str = "value IS NOT NULL";
 /// Until when the rows of a data point are kept.
 const KEPT_UNTIL_SQL: &str = "toUnixTimestamp(max(retentionDate)) AS keptUntil";
 const POD_UID_SQL: &str = "attributes['resource.k8s.pod.uid']";
@@ -1106,6 +1108,29 @@ pub(crate) fn distribution_metric_select(
     )
 }
 
+/// The clause that leaves, of the rows `where_clauses` take, those that say what each series said
+/// last in every time bucket. A row that `has_value` does not take says nothing.
+pub(crate) fn latest_reading_clause(
+    where_clauses: &[String],
+    has_value: &str,
+    group_by: &[String],
+    bucket_secs: Option<i64>,
+    now: DateTime<Utc>,
+) -> String {
+    let bucket = bucket_ms_sql(bucket_secs, now);
+    let series: String = group_by
+        .iter()
+        .map(|attribute| format!(", attributes[{}]", ch_quote(attribute)))
+        .collect();
+    format!(
+        "({bucket}, time{series}) GLOBAL IN (\
+            SELECT {bucket} AS readIn, max(time){series} FROM MetricItemV3 \
+            WHERE {} AND {has_value} GROUP BY readIn{series}\
+        )",
+        where_clauses.join(" AND ")
+    )
+}
+
 /// Scalar fallback SQL when running against minimal test `MetricItemV3` tables that
 /// lack histogram columns (`count`, `sum`, `bucketCounts`, `explicitBounds`).
 pub fn build_scalar_metric_sql(
@@ -1131,7 +1156,7 @@ pub fn build_scalar_metric_sql(
         _ => "avg(value)",
     };
     let mut all_where = where_clauses.to_vec();
-    all_where.push("value IS NOT NULL".to_string());
+    all_where.push(SCALAR_ROW_HAS_VALUE_SQL.to_string());
     let bucket_expr = bucket_ms_sql(bucket_secs, now);
     let mut select_cols = vec![
         format!("{bucket_expr} AS bucketMs"),
