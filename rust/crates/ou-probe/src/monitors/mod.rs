@@ -14,6 +14,7 @@ pub(crate) mod ping;
 pub(crate) mod probe_egress;
 mod retry_hints;
 pub(crate) mod revocation;
+mod smtp_egress;
 pub mod snmp;
 pub(crate) mod snmp_des;
 pub(crate) mod sql;
@@ -49,6 +50,7 @@ use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
 use crate::monitors::probe_egress::{CheckTarget, EgressReport};
 use crate::monitors::retry_hints::{criteria_array, resolve_step_retry_hints, retry_hints_of};
 use crate::monitors::revocation::RevocationEgress;
+use crate::monitors::smtp_egress::{SmtpEgress, SMTP_PORT};
 use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
@@ -158,6 +160,8 @@ pub struct MonitorExecutor {
     ping_program: PingProgram,
     /// Whether they can ping, or connect to their destination's port 80 instead.
     icmp: IcmpCapability,
+    /// What a check of port 25 knows of the probe's way to mail servers.
+    smtp_egress: SmtpEgress,
 }
 
 impl MonitorExecutor {
@@ -224,6 +228,7 @@ impl MonitorExecutor {
             head_refusals: Arc::new(HeadRequestRefusals::new()),
             ping_program: PingProgram::default(),
             icmp: IcmpCapability::default(),
+            smtp_egress: SmtpEgress::default(),
         }
     }
 
@@ -308,7 +313,7 @@ impl MonitorExecutor {
                 port,
                 timeout,
                 0,
-                false,
+                None,
             )
             .await;
             return crate::wire::PingMonitorResponse {
@@ -464,7 +469,7 @@ impl MonitorExecutor {
                 self.icmp.fallback_port(),
                 timeout,
                 0,
-                false,
+                None,
             )
             .await;
             let resolved_address = pinned_ip.map(|ip| ip.to_string());
@@ -2235,6 +2240,19 @@ mod tests {
             .connecting(vec![("127.0.0.1".to_string(), open.local_addr()?.port())]);
         let res = run_step(&executor()?.with_online_check(online), "Port", step).await?;
         assert_eq!(res.is_online, Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_probe_that_cannot_ping_asks_whether_port_25_is_blocked() -> TestResult {
+        let exec = executor()?;
+        assert!(exec.smtp_egress_of(25).is_none());
+        let icmp = IcmpCapability::looking_at(Vec::new());
+        icmp.decide_at_start(&OnlineCheck::new(false, true, SsrfPolicy::default()))
+            .await;
+        let exec = exec.with_icmp_capability(icmp);
+        assert!(exec.smtp_egress_of(25).is_some());
+        assert!(exec.smtp_egress_of(587).is_none());
         Ok(())
     }
 

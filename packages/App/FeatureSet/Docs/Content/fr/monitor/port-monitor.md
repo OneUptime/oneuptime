@@ -87,7 +87,7 @@ Ports courants :
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Beaucoup d'hébergeurs bloquent le SMTP sortant. Sur une sonde qui ne peut pas envoyer de pings, ce qui permet à une sonde de remarquer qu'elle tourne chez un tel hébergeur, une vérification du port `25` qui expire compte comme en ligne. Pour vérifier de façon fiable le port `25` d'un serveur de messagerie, exécutez le moniteur sur une [sonde personnalisée](/docs/probe/custom-probe) autorisée à s'y connecter.
+> Beaucoup d'hébergeurs bloquent le SMTP sortant et, derrière un tel blocage, tout serveur de messagerie semble en panne. Quand une vérification du port `25` d'une adresse publique expire sur une sonde qui ne peut pas envoyer de pings, la sonde essaie donc les serveurs de messagerie de Google, Microsoft et Apple. La vérification compte comme en ligne seulement si aucun d'eux ne répond non plus et si la sonde n'a joint aucun serveur de messagerie public depuis son démarrage. Pour vérifier de façon fiable le port `25` d'un serveur de messagerie, exécutez le moniteur sur une [sonde personnalisée](/docs/probe/custom-probe) autorisée à s'y connecter.
 
 ## Temps de connexion
 
