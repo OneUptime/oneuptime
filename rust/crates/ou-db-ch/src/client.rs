@@ -767,7 +767,9 @@ impl ClickHouseClient {
         let max_open = config.max_open_connections.max(1);
         let ingest_max_open = config.ingest_max_open_connections.max(1);
         let http = crate::tls::with_tls(
+            // One of OneUptime's own services: never asked through the outbound proxy.
             Client::builder()
+                .no_proxy()
                 .timeout(config.request_timeout)
                 .pool_idle_timeout(config.idle_connection_ttl)
                 .pool_max_idle_per_host(max_open.saturating_add(ingest_max_open)),

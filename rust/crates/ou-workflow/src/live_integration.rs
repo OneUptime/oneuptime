@@ -53,7 +53,7 @@ use crate::approval_cards::{
 };
 pub use crate::approval_cards::{build_teams_workflow_adaptive_card, fit_text_to_length};
 
-use crate::chat_webhook::{clean_reason, failure_code, not_reached, refused, WebhookPost};
+use crate::chat_webhook::{clean_reason, refused, NoAnswer, WebhookPost};
 use crate::components::{
     default_dns_lookup, ComponentRunContext, ComponentRunOutcome, IntegrationBackend,
 };

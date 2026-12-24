@@ -145,11 +145,7 @@ impl DomainReach for LiveDomainReach {
         };
         // The whole request, held to its time: the client's own limit counts each address it
         // dials apart.
-        match tokio::time::timeout(
-            DOMAIN_VERIFICATION_TIMEOUT,
-            request.send(&policy, &retry),
-        )
-        .await
+        match tokio::time::timeout(DOMAIN_VERIFICATION_TIMEOUT, request.send(&policy, &retry)).await
         {
             Err(_) => Err(format!(
                 "timeout of {}ms exceeded",

@@ -390,7 +390,13 @@ mod tests {
                 other("error sending request for url (https://a.example/No route to host/timed out): x"),
                 "",
             ),
-            (other("Invalid TLS servername"), ""),
+            (
+                PinnedRequestError::Unanswered {
+                    reason: Unanswered::NotSent("Invalid TLS servername".to_string()),
+                    detail: String::new(),
+                },
+                "",
+            ),
             (
                 PinnedRequestError::Unanswered {
                     reason: Unanswered::Aggregate(vec![
@@ -439,5 +445,35 @@ mod tests {
                 "Could not reach Discord.",
             ]
         );
+    }
+
+    #[test]
+    fn a_message_the_outbound_proxy_held_back_says_so() -> TestResult {
+        let url = Url::parse(SLACK)?;
+        let tunnel = format!(
+            "error sending request for url ({SLACK}): client error (Connect): tunnel error: "
+        );
+        let time = Duration::from_secs(15);
+        let said = [
+            Unanswered::Other(format!("{tunnel}unsuccessful")),
+            Unanswered::Other(format!("{tunnel}proxy authorization required")),
+            Unanswered::NotSent("The outbound proxy cannot be used.".to_string()),
+            Unanswered::HungUp,
+        ]
+        .map(|reason| {
+            let detail = reason.to_string();
+            let error = PinnedRequestError::Unanswered { reason, detail };
+            NoAnswer::of(&error, &url).words("Slack", time)
+        });
+        assert_eq!(
+            said,
+            [
+                "The outbound proxy did not open a connection to hooks.slack.com:443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.",
+                "The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to hooks.slack.com:443 was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.",
+                "The outbound proxy cannot be used.",
+                "Could not reach Slack (ECONNRESET).",
+            ]
+        );
+        Ok(())
     }
 }

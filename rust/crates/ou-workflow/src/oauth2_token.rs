@@ -31,7 +31,8 @@ use http::{HeaderMap, Method};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use ou_http_kit::{
-    CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions,
+    not_sent, CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
+    TlsOptions,
 };
 use ou_notifications::email_words::{replace_html_markup_as, HtmlMarkupReading};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -753,14 +754,12 @@ impl PinnedTokenTransport {
         }
     }
 
-    async fn resolve(&self, raw_url: &str) -> Result<Vec<IpAddr>, String> {
-        let parsed = Url::parse(raw_url)
-            .map_err(|error| format!("the Token URL is not a URL ({error})."))?;
-        let host = parsed
+    async fn resolve(&self, url: &Url) -> Result<Vec<IpAddr>, String> {
+        let host = url
             .host_str()
             .ok_or_else(|| "the Token URL names no host.".to_string())?;
         let host = host.trim_start_matches('[').trim_end_matches(']');
-        let port = parsed.port_or_known_default().unwrap_or(443);
+        let port = url.port_or_known_default().unwrap_or(443);
         let addresses: Vec<IpAddr> = match host.parse::<IpAddr>() {
             Ok(address) => vec![address],
             Err(_) => tokio::net::lookup_host((host, port))
@@ -773,7 +772,7 @@ impl PinnedTokenTransport {
             return Err(format!("its host name {host} resolves to no address."));
         }
         self.policy
-            .validate_url_and_ips(raw_url, &addresses)
+            .validate_url_and_ips(url.as_str(), &addresses)
             .map_err(|error| {
                 format!("OneUptime does not send OAuth credentials there: {error}.")
             })?;
@@ -787,7 +786,9 @@ impl OAuth2TokenTransport for PinnedTokenTransport {
         &self,
         request: &OAuth2TokenHttpRequest,
     ) -> Result<OAuth2TokenHttpResponse, String> {
-        let addresses = self.resolve(&request.url).await?;
+        let url = Url::parse(&request.url)
+            .map_err(|error| format!("the Token URL is not a URL ({error})."))?;
+        let addresses = self.resolve(&url).await?;
         let mut headers = HeaderMap::new();
         for (name, value) in &request.headers {
             // A blank User-Agent is dropped rather than sent beside OneUptime's.
@@ -818,7 +819,7 @@ impl OAuth2TokenTransport for PinnedTokenTransport {
         let not_in_time = || format!("it did not answer within {seconds} seconds.");
         let sent = PinnedRequest {
             method: Method::POST,
-            url: &request.url,
+            url: url.as_str(),
             resolved_ips: addresses,
             headers,
             body: Some(Bytes::from(request.form())),
