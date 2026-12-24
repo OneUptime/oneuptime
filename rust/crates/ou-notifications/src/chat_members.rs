@@ -702,16 +702,28 @@ pub async fn create_as_member(
     service: &PgService,
     member: &ChatMember,
     table_name: &str,
-    mut data: Map<String, Value>,
+    data: Map<String, Value>,
     server_set: Map<String, Value>,
+    action: &str,
+) -> Result<Map<String, Value>, ChatRefusal> {
+    let mut create_by = CreateBy::new(data, member.props.clone());
+    create_by.server_set_columns = server_set;
+    create_with(service, member, table_name, create_by, action).await
+}
+
+/// [`create_as_member`], with all that a create can carry beside its row.
+pub(crate) async fn create_with(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    mut create_by: CreateBy,
     action: &str,
 ) -> Result<Map<String, Value>, ChatRefusal> {
     let Some(table) = find_table(table_name) else {
         return Err(missing_table(table_name, action));
     };
-    data.insert("projectId".to_owned(), json!(member.project_id.to_string()));
-    let mut create_by = CreateBy::new(data, member.props.clone());
-    create_by.server_set_columns = server_set;
+    let project_id = json!(member.project_id.to_string());
+    create_by.data.insert("projectId".to_owned(), project_id);
     service
         .create_with(table, create_by)
         .await
@@ -790,11 +802,25 @@ pub(crate) async fn try_find_readable(
     service: &PgService,
     member: &ChatMember,
     table_name: &str,
-    mut query: Map<String, Value>,
+    query: Map<String, Value>,
     select: &Map<String, Value>,
     sort: &Map<String, Value>,
     limit: u32,
 ) -> Result<Vec<Map<String, Value>>, DbError> {
+    let found = find_if_allowed(service, member, table_name, query, select, sort, limit).await?;
+    Ok(found.unwrap_or_default())
+}
+
+/// The same; none when the member may read no row of the table.
+pub(crate) async fn find_if_allowed(
+    service: &PgService,
+    member: &ChatMember,
+    table_name: &str,
+    mut query: Map<String, Value>,
+    select: &Map<String, Value>,
+    sort: &Map<String, Value>,
+    limit: u32,
+) -> Result<Option<Vec<Map<String, Value>>>, DbError> {
     let table = find_table(table_name)
         .ok_or_else(|| DbError::Database(format!("{table_name} is not in the schema")))?;
     query.insert("projectId".to_owned(), json!(member.project_id.to_string()));
@@ -811,8 +837,8 @@ pub(crate) async fn try_find_readable(
         )
         .await;
     match found {
-        Ok(found) => Ok(found.rows),
-        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(Vec::new()),
+        Ok(found) => Ok(Some(found.rows)),
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(None),
         Err(error) => Err(error),
     }
 }

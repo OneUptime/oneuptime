@@ -22,6 +22,10 @@ use super::request::IncidentDraft;
 use super::status_page::StatusPage;
 use crate::router::auth::tenant_holds_record_permission_group;
 
+mod told;
+
+pub(crate) use told::subscribers_told;
+
 /// Who may see whom an incident's notifications would reach: whoever may declare an incident,
 /// edit one or post a public note on one.
 const PERMISSIONS: &[&str] = &[

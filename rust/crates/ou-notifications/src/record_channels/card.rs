@@ -205,7 +205,7 @@ fn buttons_of(event_type: WorkspaceEventType) -> Buttons {
 
 /// A record's buttons in a workspace: what moves it on first, as the next thing to press, and
 /// nothing that is done already.
-fn buttons(
+pub(crate) fn buttons(
     _workspace: WorkspaceType,
     record: &WorkspaceRecord,
     state: &CardState,

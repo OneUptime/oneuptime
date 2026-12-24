@@ -17,6 +17,12 @@ fn encode_uri_segment(segment: &str) -> String {
     utf8_percent_encode(segment.trim(), URI_COMPONENT).to_string()
 }
 
+/// A text of an answer; none when it is blank.
+fn text_field(answer: &Value, name: &str) -> Option<String> {
+    let text = answer.get(name)?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 fn prune_token_cache_map(cache: &mut HashMap<String, CachedToken>, now: Instant) {
     let cutoff = now + Duration::from_secs(TOKEN_REFRESH_BUFFER_SECS);
     cache.retain(|_, entry| entry.expires_at > cutoff);
@@ -127,6 +133,15 @@ pub struct TeamsTeamDetails {
     /// The team's Microsoft Graph group id (`aadGroupId`).
     pub aad_group_id: Option<String>,
     /// The team's display name (`name`).
+    pub name: Option<String>,
+}
+
+/// Somebody in a conversation, as the Bot Connector tells the bot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TeamsMember {
+    /// Their id in Microsoft Entra, which a connected account is kept by.
+    pub aad_object_id: Option<String>,
+    pub email: Option<String>,
     pub name: Option<String>,
 }
 
@@ -539,19 +554,55 @@ impl MicrosoftTeamsClient {
         team_id: &str,
         bot_token: &str,
     ) -> Result<TeamsTeamDetails, TeamsError> {
-        let team_id = team_id.trim();
-        if team_id.is_empty() {
+        if team_id.trim().is_empty() {
             return Ok(TeamsTeamDetails::default());
         }
-        let base_url = self.resolve_service_url(service_url)?;
         let url = format!(
             "{}/v3/teams/{}",
-            base_url.trim_end_matches('/'),
-            utf8_percent_encode(team_id, URI_COMPONENT)
+            self.resolve_service_url(service_url)?.trim_end_matches('/'),
+            encode_uri_segment(team_id)
         );
+        let team = self.get_from_bot_connector(&url, bot_token).await?;
+        Ok(TeamsTeamDetails {
+            aad_group_id: text_field(&team, "aadGroupId"),
+            name: text_field(&team, "name"),
+        })
+    }
+
+    /// Who somebody is in a conversation the bot is in, by their id there ("29:…"): what
+    /// connects them to a OneUptime account (`TeamsInfo.getMember`). A team's members are asked
+    /// for by the team's own id. `service_url` is one [`Self::service_url_of`] resolved.
+    pub async fn conversation_member(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        member_id: &str,
+        bot_token: &str,
+    ) -> Result<TeamsMember, TeamsError> {
+        let url = format!(
+            "{}/v3/conversations/{}/members/{}",
+            service_url.trim_end_matches('/'),
+            encode_uri_segment(conversation_id),
+            encode_uri_segment(member_id)
+        );
+        let member = self.get_from_bot_connector(&url, bot_token).await?;
+        Ok(TeamsMember {
+            aad_object_id: text_field(&member, "aadObjectId")
+                .or_else(|| text_field(&member, "objectId")),
+            email: text_field(&member, "email")
+                .or_else(|| text_field(&member, "userPrincipalName")),
+            name: text_field(&member, "name"),
+        })
+    }
+
+    async fn get_from_bot_connector(
+        &self,
+        url: &str,
+        bot_token: &str,
+    ) -> Result<Value, TeamsError> {
         let response = self
             .client
-            .get(&url)
+            .get(url)
             .bearer_auth(bot_token)
             .send()
             .outside()
@@ -559,30 +610,19 @@ impl MicrosoftTeamsClient {
             .map_err(|error| TeamsError::Transport(error.without_url().to_string()))?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if !status.is_success() {
-            let code = parsed
-                .pointer("/error/code")
-                .or_else(|| parsed.get("code"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            return Err(TeamsError::Api {
-                status_code: status.as_u16(),
-                code,
-                message: text,
-            });
+        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status.is_success() {
+            return Ok(answer);
         }
-        let field = |name: &str| {
-            parsed
-                .get(name)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        };
-        Ok(TeamsTeamDetails {
-            aad_group_id: field("aadGroupId"),
-            name: field("name"),
+        let code = answer
+            .pointer("/error/code")
+            .or_else(|| answer.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code,
+            message: text,
         })
     }
 

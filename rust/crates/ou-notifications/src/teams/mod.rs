@@ -37,10 +37,16 @@ pub(super) use crate::workspace_app_health::{
 pub(super) use crate::workspace_app_outcomes;
 pub(super) use crate::workspace_messaging::{ChannelMessage, MAX_CHANNEL_HISTORY_PAGES};
 
+pub(crate) mod answer_card;
+pub(crate) mod card_choices;
 mod cards;
 #[cfg(test)]
 mod channel_message_tests;
 mod client;
+#[cfg(any(test, feature = "testkit"))]
+pub mod signed_bot;
+pub(crate) mod time_zone;
+pub(crate) mod typed_text;
 
 pub use cards::*;
 pub use client::*;

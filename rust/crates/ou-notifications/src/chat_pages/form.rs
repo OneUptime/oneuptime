@@ -34,7 +34,6 @@ pub(crate) struct PageForm {
     pub(crate) groups: Vec<ChoiceGroup>,
     /// The values of the choices picked already.
     pub(crate) picked: Vec<String>,
-    pub(crate) who_hint: String,
     pub(crate) message: String,
     pub(crate) message_hint: String,
     /// Whether "Observers" is picked; none for something new, which needs responders.
@@ -47,6 +46,7 @@ impl PageForm {
     pub(crate) const TITLE: &str = "Page someone";
     pub(crate) const WHO_LABEL: &str = "Who to page";
     pub(crate) const WHO_PLACEHOLDER: &str = "Pick people, a team or a schedule";
+    pub(crate) const WHO_HINT: &str = "A schedule pages whoever is on call in it now. A policy pages through its escalation rules.";
     pub(crate) const MESSAGE_LABEL: &str = "Message";
     pub(crate) const MESSAGE_PLACEHOLDER: &str = "What should they look at?";
     pub(crate) const PAGE_AS_LABEL: &str = "Page them as";
@@ -57,6 +57,11 @@ impl PageForm {
     /// message may be left out.
     pub(crate) fn is_about_a_record(&self) -> bool {
         self.as_observers.is_some()
+    }
+
+    /// How many the lists leave out.
+    pub(crate) fn not_shown(&self) -> usize {
+        self.groups.iter().map(|group| group.not_shown).sum()
     }
 
     pub(crate) fn max_message_length(&self) -> usize {
@@ -227,7 +232,7 @@ impl ChatPages<'_> {
         let choices = self.choices().await.map_err(|_| {
             ChatRefusal::Unavailable(format!(
                 "{} couldn't open the form to page someone just now. Please try again in a minute.",
-                self.product_name
+                self.reader.product_name
             ))
         })?;
         if choices.is_empty() {
@@ -244,7 +249,7 @@ impl ChatPages<'_> {
         subject: &PageSubject,
         choices: Vec<ChoiceGroup>,
     ) -> PageForm {
-        let product = self.product_name;
+        let product = self.reader.product_name;
         let page_again = match self.workspace {
             WorkspaceType::MicrosoftTeams => "type page again",
             _ => "run /oneuptime page again",
@@ -301,24 +306,11 @@ impl ChatPages<'_> {
             heading: subject.record().map(|record| record.heading()),
             notes,
             picked,
-            who_hint: who_hint(&choices),
             groups: choices,
             message,
             message_hint: subject.message_hint(),
             as_observers: subject.record().map(|_| text.as_observers),
             value: subject.value(),
         }
-    }
-}
-
-/// What the list says under it, with how to page whom it leaves out.
-fn who_hint(groups: &[ChoiceGroup]) -> String {
-    const HINT: &str = "A schedule pages whoever is on call in it now. A policy pages through its escalation rules.";
-    match groups.iter().map(|group| group.not_shown).sum::<usize>() {
-        0 => HINT.to_owned(),
-        1 => format!("{HINT} 1 more person isn't listed. @mention anyone to page them at once."),
-        more => format!(
-            "{HINT} {more} more people aren't listed. @mention anyone to page them at once."
-        ),
     }
 }
