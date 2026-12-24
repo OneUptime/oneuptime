@@ -8,14 +8,21 @@
 //!   reader on PostgreSQL `"InstanceReceivingPeriod"`;
 //! - `InstanceIngestLossPeriodService.ts`: ingest-loss ledger writer & reader
 //!   on PostgreSQL `"InstanceIngestLossPeriod"`;
-//! - `TelemetryIngestBacklog.ts`: oldest waiting/running ingest job timestamp
-//!   on `"ou_jobs"` (`Telemetry` & `MonitorIngest`);
-//! - `ReceivingCoverage.ts`: per-process cached combination of all three
+//! - `TelemetryIngestBacklog.ts`: since when what was received waits to be
+//!   stored: in a job of `"ou_jobs"` ([`INGEST_QUEUES_READ_BY_CHECKS`]), and in
+//!   the servers that took it in ([`crate::waiting_telemetry`], #18654);
+//! - `ReceivingCoverage.ts`: per-process cached combination of all these
 //!   sources. When one of them cannot be read, nobody knows how long anything
 //!   was silent for OneUptime, so nothing is called silent (#17766);
 //! - `ReceivingSilence.ts`: silence measurement and human-readable root cause
 //!   wording used by Incoming Request, Incoming Email, and Server checks.
 
+use crate::consumers::probe_ingest_queues::{
+    PROBE_HOST_COLLECTION_QUEUE, PROBE_OPENSTACK_CHECKS_QUEUE, PROBE_OPENSTACK_COLLECTION_QUEUE,
+    PROBE_STORAGE_ARRAY_COLLECTION_QUEUE, PROBE_VMWARE_COLLECTION_QUEUE,
+    PROBE_XCP_NG_COLLECTION_QUEUE,
+};
+use crate::waiting_telemetry::waiting_since;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_admin::own_work::process_started_at;
 use parking_lot::Mutex;
@@ -62,8 +69,19 @@ pub const TELEMETRY_EVALUATION_MAX_DEFERRAL_MS: i64 = 15 * 60_000;
 /// Retention period for ledger pruning (400 days).
 pub const RECEIVING_PERIOD_RETENTION_IN_DAYS: i32 = 400;
 
-/// Ingest queues whose backlog delays check visibility (`INGEST_QUEUES_READ_BY_CHECKS`).
-pub const INGEST_QUEUES_READ_BY_CHECKS: [&str; 2] = ["Telemetry", "MonitorIngest"];
+/// The queues with what monitors read (`INGEST_QUEUES_READ_BY_CHECKS`): telemetry, requests and
+/// reports, and what probes collect of devices, hosts, clusters and storage.
+pub const INGEST_QUEUES_READ_BY_CHECKS: [&str; 9] = [
+    "Telemetry",
+    "MonitorIngest",
+    "probe-network-device-poll",
+    PROBE_HOST_COLLECTION_QUEUE,
+    PROBE_VMWARE_COLLECTION_QUEUE,
+    PROBE_XCP_NG_COLLECTION_QUEUE,
+    PROBE_STORAGE_ARRAY_COLLECTION_QUEUE,
+    PROBE_OPENSTACK_COLLECTION_QUEUE,
+    PROBE_OPENSTACK_CHECKS_QUEUE,
+];
 
 const LEDGER_CACHE_TTL_MS: i64 = 15_000;
 const BACKLOG_CACHE_TTL_MS: i64 = 10_000;
@@ -728,37 +746,36 @@ pub async fn prune_old_ingest_loss_periods(pool: &PgPool) -> Result<i64, sqlx::E
     Ok(deleted)
 }
 
-/// Returns the arrival timestamp (`created_at`) of the oldest unstored ingest job
-/// waiting or actively running in `"ou_jobs"` on `Telemetry` or `MonitorIngest`
-/// (`TelemetryIngestBacklog.getOldestWaitingSince`).
+/// When the oldest job came that waits or runs in one of [`INGEST_QUEUES_READ_BY_CHECKS`]
+/// (`TelemetryIngestBacklog.getOldestWaitingSince`), for a server that runs since `running_since`.
 ///
-/// Running jobs older than [`OPEN_GAP_MAX_TRUST_MS`] are treated as stuck rather
-/// than an active backlog.
+/// A running job of which nothing was heard for [`OPEN_GAP_MAX_TRUST_MS`] is stuck. A queue whose
+/// oldest job waits for longer than that counts while somebody works on it: it catches up after
+/// an outage. One that nobody works on must not hold back every check for good. For a server that
+/// has just started, others may be just about to.
 pub async fn oldest_waiting_ingest_job(
     pool: &PgPool,
     now: DateTime<Utc>,
+    running_since: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    let queues: Vec<String> = INGEST_QUEUES_READ_BY_CHECKS
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    let oldest: Option<DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT LEAST(
+    let trusted_from = now - ChronoDuration::milliseconds(OPEN_GAP_MAX_TRUST_MS);
+    sqlx::query_scalar(
+        r#"SELECT MIN(LEAST("jobs"."waits", "jobs"."runs"))
+           FROM unnest($1::text[]) AS "ingest"("queue")
+           CROSS JOIN LATERAL (SELECT
              (SELECT MIN("created_at") FROM "ou_jobs"
-               WHERE "queue" = ANY($1::text[])
-                 AND "status" = 'queued'),
+               WHERE "queue" = "ingest"."queue" AND "status" = 'queued') AS "waits",
              (SELECT MIN("created_at") FROM "ou_jobs"
-               WHERE "queue" = ANY($1::text[])
-                 AND "status" = 'running'
-                 AND "updated_at" >= $2 - make_interval(secs => $3))
-           )"#,
+               WHERE "queue" = "ingest"."queue" AND "status" = 'running'
+                 AND "updated_at" >= $2) AS "runs"
+           ) AS "jobs"
+           WHERE $3 OR "jobs"."runs" IS NOT NULL OR "jobs"."waits" >= $2"#,
     )
-    .bind(&queues)
-    .bind(now)
-    .bind((OPEN_GAP_MAX_TRUST_MS / 1000) as f64)
+    .bind(&INGEST_QUEUES_READ_BY_CHECKS[..])
+    .bind(trusted_from)
+    .bind(running_since >= trusted_from)
     .fetch_one(pool)
-    .await?;
-    Ok(oldest)
+    .await
 }
 
 // ============================================================================
@@ -771,10 +788,38 @@ struct CachedLedgerGaps {
     gaps: Vec<ReceivingGap>,
 }
 
+/// Since when what OneUptime has received waits to be stored, by where it waits.
+#[derive(Debug, Clone, Copy, Default)]
+struct Backlog {
+    /// In a job: what resources report, and when they were last heard from, is not known before
+    /// it has run.
+    jobs: Option<DateTime<Utc>>,
+    /// In the log of a server that took it in: telemetry. When its resources were last heard from
+    /// is known as it comes in.
+    telemetry: Option<DateTime<Utc>>,
+    /// In the memory of a worker, or in the job that a worker left it to: what checks measured.
+    checks: Option<DateTime<Utc>>,
+}
+
+impl Backlog {
+    fn oldest(self) -> Option<DateTime<Utc>> {
+        [self.jobs, self.telemetry, self.checks]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+}
+
+/// `since`, when what waits since then waits for longer than data does as a rule.
+fn is_behind(since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let allowance = ChronoDuration::milliseconds(INGEST_BACKLOG_ALLOWANCE_MS);
+    since.filter(|since| now - *since > allowance)
+}
+
 #[derive(Debug, Clone)]
 struct CachedBacklog {
     read_at_ms: i64,
-    oldest_waiting_since: Option<DateTime<Utc>>,
+    backlog: Backlog,
 }
 
 #[derive(Debug, Default)]
@@ -785,9 +830,8 @@ struct CoverageCache {
     said_unread_at: Option<Instant>,
 }
 
-/// Combines the receiving heartbeat ledger, ingest-loss ledger, and live
-/// `ou_jobs` ingest backlog with per-process short-TTL caching
-/// (`ReceivingCoverage.ts`).
+/// Combines the receiving heartbeat ledger, ingest-loss ledger, and what waits
+/// to be stored with per-process short-TTL caching (`ReceivingCoverage.ts`).
 ///
 /// After an outage of OneUptime itself everything seems silent, so an error is no "never away"
 /// (#17766): who asks calls nothing silent then, and asks again in its next run. It is not kept
@@ -838,22 +882,47 @@ impl ReceivingCoverage {
         cache.backlog = None;
     }
 
-    /// Returns all normalized gaps overlapping `[starts_at, ends_at)` as of `now`:
-    /// receiving ledger gaps + ingest-loss stretches + active ingest backlog.
+    /// Returns all normalized gaps overlapping `[starts_at, ends_at)` as of `now`, for what is
+    /// read of the data of that time: receiving ledger gaps + ingest-loss stretches + the time
+    /// since the oldest data that waits to be stored.
     pub async fn get_gaps(
         &self,
         starts_at: DateTime<Utc>,
         ends_at: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<Vec<ReceivingGap>, sqlx::Error> {
-        let (mut ledger_gaps, backlog_gap) = tokio::try_join!(
-            self.get_ledger_gaps(starts_at, ends_at, now),
-            self.get_backlog_gap(now)
-        )?;
-        if let Some(gap) = backlog_gap {
-            ledger_gaps.push(gap);
-        }
-        Ok(clip_gaps(&ledger_gaps, starts_at, ends_at))
+        let behind_since = self.read_backlog(now).await?.oldest();
+        self.get_gaps_behind(starts_at, ends_at, now, behind_since)
+            .await
+    }
+
+    /// The gaps for how long ago something was last heard from. That is written down as it comes
+    /// in or as its job runs, so telemetry that waits after that explains no silence.
+    async fn get_gaps_of_arrivals(
+        &self,
+        starts_at: DateTime<Utc>,
+        ends_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<ReceivingGap>, sqlx::Error> {
+        let behind_since = self.read_backlog(now).await?.jobs;
+        self.get_gaps_behind(starts_at, ends_at, now, behind_since)
+            .await
+    }
+
+    async fn get_gaps_behind(
+        &self,
+        starts_at: DateTime<Utc>,
+        ends_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+        behind_since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ReceivingGap>, sqlx::Error> {
+        let mut gaps = self.get_ledger_gaps(starts_at, ends_at, now).await?;
+        gaps.extend(is_behind(behind_since, now).map(|since| ReceivingGap {
+            starts_at: since,
+            ends_at: now,
+            reason: ReceivingGapReason::CatchingUp,
+        }));
+        Ok(clip_gaps(&gaps, starts_at, ends_at))
     }
 
     /// Instant before which a resource has been silent for at least
@@ -866,7 +935,7 @@ impl ReceivingCoverage {
         let receiving_ms = silence_in_minutes.max(0) * 60_000;
         let starts_at =
             now - ChronoDuration::milliseconds(receiving_ms + MAX_RECEIVING_LOOKBACK_EXTENSION_MS);
-        let gaps = self.get_gaps(starts_at, now, now).await?;
+        let gaps = self.get_gaps_of_arrivals(starts_at, now, now).await?;
         Ok(get_receiving_window_start(&gaps, now, receiving_ms, None))
     }
 
@@ -902,8 +971,17 @@ impl ReceivingCoverage {
         at: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<bool, sqlx::Error> {
-        let oldest = self.read_backlog(now).await?;
+        let oldest = self.read_backlog(now).await?.oldest();
         Ok(oldest.is_some_and(|oldest| oldest < at))
+    }
+
+    /// Since when what checks measured waits to be stored, when that is longer than it does as a
+    /// rule: until it is stored, nobody can say what the checks after that time found.
+    pub async fn checks_wait_since(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+        Ok(is_behind(self.read_backlog(now).await?.checks, now))
     }
 
     /// Plans whether a telemetry monitor check over `window_in_ms` can be judged
@@ -919,15 +997,12 @@ impl ReceivingCoverage {
             .map(|dt| dt.timestamp_millis().min(now_ms))
             .unwrap_or(now_ms);
 
-        let backlog_since = self.read_backlog(now).await?;
-        let backlog_since_ms = backlog_since.map(|since| since.timestamp_millis());
-        let is_ingest_behind = backlog_since_ms
-            .is_some_and(|since| window_ends_at_ms - since > INGEST_BACKLOG_ALLOWANCE_MS);
-
-        let evaluate_until_ms = match (is_ingest_behind, backlog_since_ms) {
-            (true, Some(since)) => since,
-            _ => window_ends_at_ms,
-        };
+        // What came after the window's end is not of it.
+        let behind_since = is_behind(self.read_backlog(now).await?.oldest(), now)
+            .map(|since| since.timestamp_millis())
+            .filter(|since| *since < window_ends_at_ms);
+        let is_ingest_behind = behind_since.is_some();
+        let evaluate_until_ms = behind_since.unwrap_or(window_ends_at_ms);
         let evaluate_until = DateTime::from_timestamp_millis(evaluate_until_ms).unwrap_or(now);
         let window_start = evaluate_until - ChronoDuration::milliseconds(window_in_ms.max(0));
 
@@ -1015,22 +1090,7 @@ impl ReceivingCoverage {
         Ok(with_loss_gaps(&receiving, &loss))
     }
 
-    async fn get_backlog_gap(
-        &self,
-        now: DateTime<Utc>,
-    ) -> Result<Option<ReceivingGap>, sqlx::Error> {
-        let allowance = ChronoDuration::milliseconds(INGEST_BACKLOG_ALLOWANCE_MS);
-        let since = self.read_backlog(now).await?;
-        Ok(since
-            .filter(|since| now - *since > allowance)
-            .map(|since| ReceivingGap {
-                starts_at: since,
-                ends_at: now,
-                reason: ReceivingGapReason::CatchingUp,
-            }))
-    }
-
-    async fn read_backlog(&self, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    async fn read_backlog(&self, now: DateTime<Utc>) -> Result<Backlog, sqlx::Error> {
         let now_ms = now.timestamp_millis();
         if self.backlog_cache_ttl_ms > 0 {
             let cached = self.cache.lock().backlog.clone();
@@ -1038,19 +1098,26 @@ impl ReceivingCoverage {
                 if now_ms >= cached.read_at_ms
                     && now_ms - cached.read_at_ms < self.backlog_cache_ttl_ms
                 {
-                    return Ok(cached.oldest_waiting_since);
+                    return Ok(cached.backlog);
                 }
             }
         }
-        let oldest = oldest_waiting_ingest_job(&self.pool, now).await;
-        let oldest = oldest.inspect_err(|error| self.say_unread(error))?;
+        let jobs = oldest_waiting_ingest_job(&self.pool, now, self.running_since).await;
+        let jobs = jobs.inspect_err(|error| self.say_unread(error))?;
+        let elsewhere = waiting_since(&self.pool, now).await;
+        let (telemetry, checks) = elsewhere.inspect_err(|error| self.say_unread(error))?;
+        let backlog = Backlog {
+            jobs,
+            telemetry,
+            checks,
+        };
         if self.backlog_cache_ttl_ms > 0 {
             self.cache.lock().backlog = Some(CachedBacklog {
                 read_at_ms: now_ms,
-                oldest_waiting_since: oldest,
+                backlog,
             });
         }
-        Ok(oldest)
+        Ok(backlog)
     }
 
     /// Says why nothing is called silent, once in [`SAID_EVERY`]: every monitor asks.
@@ -1090,7 +1157,7 @@ impl ReceivingSilence {
         let (from, to) = (last_heard_at.min(now), last_heard_at.max(now));
         let is_long = minutes_between(from, to) as f64 >= threshold_in_minutes;
         let gaps = match coverage.filter(|_| is_long) {
-            Some(coverage) => coverage.get_gaps(from, to, now).await?,
+            Some(coverage) => coverage.get_gaps_of_arrivals(from, to, now).await?,
             None => Vec::new(),
         };
         // More than a year is as good as one here.
@@ -1115,6 +1182,7 @@ impl ReceivingSilence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::SubsecRound;
     use ou_db_pg::testing::fresh_pool;
     use ou_testkit::CapturedLog;
     use sqlx::AssertSqlSafe;
@@ -1143,6 +1211,7 @@ mod tests {
             "InstanceReceivingPeriod",
             "InstanceIngestLossPeriod",
             "ou_jobs",
+            "ou_waiting_telemetry",
         ] {
             let away = format!(r#"ALTER TABLE "{table}" RENAME TO "Away""#);
             sqlx::query(AssertSqlSafe(away)).execute(&pool).await?;
@@ -1168,6 +1237,102 @@ mod tests {
         let lines = log.lines();
         let said = |line: &&String| line.contains("nothing is called silent or offline");
         assert_eq!(lines.iter().filter(said).count(), 1, "{lines:?}");
+        Ok(())
+    }
+
+    /// #18654: a queue that workers catch up with after an outage of hours counts until it is
+    /// empty, whichever of the queues it is. One that nobody works on counts for an hour, and for
+    /// the first hour of a server that asks, as the workers may be about to start too.
+    #[tokio::test]
+    async fn a_queue_counts_for_as_long_as_somebody_works_on_it() -> Result<(), Box<dyn Error>> {
+        let Some((_database, pool)) = fresh_pool().await? else {
+            return Ok(());
+        };
+        let now = Utc::now().trunc_subsecs(3);
+        let ago = |minutes| now - ChronoDuration::minutes(minutes);
+        let job = async |queue: &str, status: &str, created: i64, heard_of: i64| {
+            sqlx::query(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "created_at", "updated_at")
+                   VALUES ($1, '{}'::jsonb, $2, $3, $4)"#,
+            )
+            .bind(queue)
+            .bind(status)
+            .bind(ago(created))
+            .bind(ago(heard_of))
+            .execute(&pool)
+            .await
+        };
+        for queue in INGEST_QUEUES_READ_BY_CHECKS {
+            let (long, lately) = (ago(24 * 60), ago(5));
+            let oldest = async |since| oldest_waiting_ingest_job(&pool, now, since).await;
+            job(queue, "queued", 40, 40).await?;
+            assert_eq!(oldest(long).await?, Some(ago(40)), "{queue}");
+            job(queue, "queued", 180, 180).await?;
+            assert_eq!(oldest(long).await?, None, "{queue}");
+            assert_eq!(oldest(lately).await?, Some(ago(180)), "{queue}");
+            // The worker that had this one is gone.
+            job(queue, "running", 170, 170).await?;
+            assert_eq!(oldest(long).await?, None, "{queue}");
+            job(queue, "running", 20, 0).await?;
+            assert_eq!(oldest(long).await?, Some(ago(180)), "{queue}");
+            sqlx::query(r#"DELETE FROM "ou_jobs""#)
+                .execute(&pool)
+                .await?;
+            assert_eq!(oldest(lately).await?, None, "{queue}");
+        }
+        Ok(())
+    }
+
+    /// #18654: a check reads up to the oldest data that has waited for more than a minute, in
+    /// whichever server, also when the check itself is late. What waits is no reason to take a
+    /// resource for heard from: that is written down as its data comes in.
+    #[tokio::test]
+    async fn a_check_reads_up_to_the_oldest_data_that_waits() -> Result<(), Box<dyn Error>> {
+        let Some((_database, pool)) = fresh_pool().await? else {
+            return Ok(());
+        };
+        let now = Utc::now().trunc_subsecs(3);
+        let ago = |seconds| now - ChronoDuration::seconds(seconds);
+        let coverage = ReceivingCoverage::new(pool.clone()).without_cache();
+        let read_to = async |window_end| {
+            let window = 5 * 60_000;
+            let plan = coverage.plan_telemetry_evaluation(window, now, Some(window_end));
+            plan.await
+                .map(|plan| (plan.evaluate_until, plan.is_ingest_behind))
+        };
+        let waits = async |kind: &str, since: i64, counts_until: i64| {
+            sqlx::query(
+                r#"INSERT INTO "ou_waiting_telemetry" VALUES ('a server', $1, $2, $3)
+                   ON CONFLICT ("holder") DO UPDATE SET "kind" = excluded."kind",
+                     "waiting_since" = excluded."waiting_since",
+                     "counts_until" = excluded."counts_until""#,
+            )
+            .bind(kind)
+            .bind(ago(since))
+            .bind(ago(counts_until))
+            .execute(&pool)
+            .await
+        };
+        let five_minutes_ago = ago(300);
+        assert_eq!(read_to(now).await?, (now, false));
+        for kind in ["telemetry", "checks"] {
+            waits(kind, 50, -60).await?;
+            assert_eq!(read_to(now).await?, (now, false), "{kind}");
+            waits(kind, 110, -60).await?;
+            assert_eq!(read_to(now).await?, (ago(110), true), "{kind}");
+            assert_eq!(read_to(ago(55)).await?, (ago(110), true), "{kind}");
+            assert_eq!(read_to(ago(120)).await?, (ago(120), false), "{kind}");
+            assert_eq!(coverage.get_silence_cutoff(5, now).await?, five_minutes_ago);
+            let gaps = coverage.get_gaps(five_minutes_ago, now, now).await?;
+            let gaps: Vec<_> = gaps.iter().map(|gap| (gap.starts_at, gap.reason)).collect();
+            assert_eq!(gaps, [(ago(110), ReceivingGapReason::CatchingUp)], "{kind}");
+            let of_checks = (kind == "checks").then_some(ago(110));
+            assert_eq!(coverage.checks_wait_since(now).await?, of_checks);
+            // It counts no more.
+            waits(kind, 4_000, 1).await?;
+            assert_eq!(read_to(now).await?, (now, false), "{kind}");
+            assert_eq!(coverage.checks_wait_since(now).await?, None);
+        }
         Ok(())
     }
 

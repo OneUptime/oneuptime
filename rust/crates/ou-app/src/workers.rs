@@ -787,6 +787,7 @@ pub(crate) async fn start_with(
     );
     crate::written_behind::register_executors(
         &mut executors,
+        deps.pool.clone(),
         composition.datastores.clickhouse.clone(),
         composition.database.metrics_behind(),
     );

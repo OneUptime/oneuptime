@@ -54,6 +54,7 @@ pub(crate) mod test_helpers;
 pub mod update_check;
 pub mod uptime_precision;
 pub mod user_notifications;
+pub mod waiting_telemetry;
 mod work_spans;
 pub mod workspace_summary;
 

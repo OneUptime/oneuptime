@@ -6,6 +6,7 @@ use ou_db_ch::{ClickHouseError, IngestBuffer, WalConfig, WalRecord};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig, WalHandoff};
 use parking_lot::Mutex;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -13,6 +14,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct Replica {
     takes: usize,
     taken: Mutex<Vec<(String, String)>>,
+    /// How long ago each was received.
+    waited: Mutex<Vec<Duration>>,
 }
 
 impl Replica {
@@ -20,6 +23,7 @@ impl Replica {
         Arc::new(Self {
             takes,
             taken: Mutex::new(Vec::new()),
+            waited: Mutex::new(Vec::new()),
         })
     }
 
@@ -34,7 +38,12 @@ impl Replica {
 
 #[async_trait::async_trait]
 impl WalHandoff for Replica {
-    async fn hand_off(&self, record: &WalRecord, from: &str) -> Result<(), ClickHouseError> {
+    async fn hand_off(
+        &self,
+        record: &WalRecord,
+        from: &str,
+        waited: Duration,
+    ) -> Result<(), ClickHouseError> {
         let mut taken = self.taken.lock();
         if taken.len() >= self.takes {
             return Err(ClickHouseError::Http(
@@ -45,6 +54,7 @@ impl WalHandoff for Replica {
             String::from_utf8_lossy(&record.payload).trim().to_string(),
             from.to_string(),
         ));
+        self.waited.lock().push(waited);
         Ok(())
     }
 }
@@ -101,6 +111,35 @@ async fn a_handoff_stops_at_the_first_record_refused_and_keeps_it_and_those_afte
     );
     assert!(held(&writer).await?.is_empty());
     assert_eq!(writer.wal().total_bytes(), 0);
+    Ok(())
+}
+
+/// #18654: rows that waited in the log of one replica go on waiting in another's.
+#[tokio::test]
+async fn a_handoff_says_how_long_ago_its_rows_were_received() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let writer = writer_holding(dir.path(), &["first"]).await?;
+    let taking = Replica::taking(usize::MAX);
+    writer.set_handoff(Arc::clone(&taking) as Arc<dyn WalHandoff>);
+    let waits = writer.oldest_waits().await?.ok_or("nothing waits")?;
+    assert!(waits < Duration::from_secs(60), "{waits:?}");
+
+    let half_an_hour = Duration::from_secs(30 * 60);
+    let received = SystemTime::now().checked_sub(half_an_hour);
+    let received = received.ok_or("no such time")?;
+    writer.wal().received_since(received).await?;
+    let waits = writer.oldest_waits().await?.ok_or("nothing waits")?;
+    assert!(waits >= half_an_hour, "{waits:?}");
+
+    assert_eq!(writer.hand_off_wal().await?, 1);
+    let waited = taking.waited.lock().clone();
+    assert!(waited.iter().all(|waited| *waited >= half_an_hour));
+    assert_eq!(waited.len(), 1);
+    assert_eq!(writer.oldest_waits().await?, None);
+
+    // Rows that are in memory only wait as well.
+    writer.enqueue_raw_lines("LogItemV3", b"{}\n", 1).await?;
+    assert!(writer.oldest_waits().await?.is_some());
     Ok(())
 }
 

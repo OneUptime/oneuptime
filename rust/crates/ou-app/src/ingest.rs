@@ -105,6 +105,7 @@ use ou_telemetry::{
     QueueShedderSettings, ScrubRuleStore, SystemClock, TelemetryIngestionSwitch,
     ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
 };
+use ou_workers::waiting_telemetry::Telling;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -417,6 +418,13 @@ pub fn otlp_router(context: &Context<'_>) -> Result<Router, &'static str> {
             Err("a writable local-disk WAL directory (TELEMETRY_WAL_DIR)")
         }
     }
+}
+
+/// Tells the other servers how long what the log of `runtime` holds waits to be stored (#18654).
+pub(crate) fn tell_of_log(pool: &PgPool, runtime: &ProductionOtlpRuntime) -> Telling {
+    let writer = Arc::clone(&runtime.service.wal_writer);
+    let is_in_memory = writer.wal().config().dir.starts_with(MEMORY_DIR);
+    Telling::of_log(pool.clone(), writer, is_in_memory)
 }
 
 /// Google's public OIDC signing key set (`GOOGLE_OIDC_CERTS_URL`).
@@ -1281,10 +1289,16 @@ struct HandOffToReplicas(TelemetryWriterClient);
 
 #[async_trait]
 impl WalHandoff for HandOffToReplicas {
-    async fn hand_off(&self, record: &WalRecord, from: &str) -> Result<(), ClickHouseError> {
+    async fn hand_off(
+        &self,
+        record: &WalRecord,
+        from: &str,
+        waited: Duration,
+    ) -> Result<(), ClickHouseError> {
+        let (table, rows) = (record.table.as_str(), record.payload.as_slice());
         let mut refused = None;
         for _ in 0..HANDOFF_ATTEMPTS {
-            match self.0.hand_off(&record.table, &record.payload, from).await {
+            match self.0.hand_off(table, rows, from, waited).await {
                 Ok(()) => return Ok(()),
                 Err(error) => refused = Some(error),
             }
@@ -1969,7 +1983,8 @@ mod tests {
             table: "LogItemV3".into(),
             payload: b"{}".to_vec(),
         };
-        handoff.hand_off(&record, "pod-a").await?;
+        let waited = Duration::from_secs(90);
+        handoff.hand_off(&record, "pod-a", waited).await?;
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
 
         // HandOffToReplicas failing all 3 attempts surfaces ClickHouseError cleanly
@@ -1980,7 +1995,8 @@ mod tests {
         .ok_or("expected unreachable handoff settings")?;
         let failing_handoff =
             HandOffToReplicas(TelemetryWriterClient::new(bad_settings, "cluster-key")?);
-        assert!(failing_handoff.hand_off(&record, "pod-a").await.is_err());
+        let refused = failing_handoff.hand_off(&record, "pod-a", waited).await;
+        assert!(refused.is_err());
 
         // TelemetryWriterLimits from_env with invalid override logs warning & falls back
         let mut warnings = Vec::new();

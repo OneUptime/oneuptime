@@ -24,6 +24,7 @@ use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryService
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig, WalHandoff};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -88,8 +89,14 @@ struct ToReplicas(TelemetryWriterClient);
 
 #[async_trait::async_trait]
 impl WalHandoff for ToReplicas {
-    async fn hand_off(&self, record: &WalRecord, from: &str) -> Result<(), ClickHouseError> {
-        self.0.hand_off(&record.table, &record.payload, from).await
+    async fn hand_off(
+        &self,
+        record: &WalRecord,
+        from: &str,
+        waited: Duration,
+    ) -> Result<(), ClickHouseError> {
+        let (table, rows) = (record.table.as_str(), record.payload.as_slice());
+        self.0.hand_off(table, rows, from, waited).await
     }
 }
 
@@ -167,6 +174,29 @@ async fn a_pod_that_stops_while_clickhouse_is_away_hands_its_rows_to_another_rep
     Ok(())
 }
 
+/// #18654: the rows wait to be stored since they were received, whichever replica has them.
+#[tokio::test]
+async fn rows_that_were_handed_over_wait_since_they_were_received() -> TestResult {
+    let dirs = dirs()?;
+    let running = log_in(dirs.running.path())?;
+    let url = replica(&running).await?;
+    let stopping = log_in(dirs.stopping.path())?;
+    stopping.set_handoff(Arc::new(ToReplicas(replicas_at(&url, CLUSTER_KEY)?)));
+    accept(&running, &["its own"]).await?;
+    accept(&stopping, &["waits"]).await?;
+    let half_an_hour = Duration::from_secs(30 * 60);
+    let received = SystemTime::now().checked_sub(half_an_hour);
+    let received = received.ok_or("no such time")?;
+    stopping.wal().received_since(received).await?;
+
+    stop(&stopping).await?;
+
+    assert_eq!(stopping.oldest_waits().await?, None);
+    let waits = running.oldest_waits().await?.ok_or("nothing waits")?;
+    assert!(waits > Duration::from_secs(29 * 60), "{waits:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn rows_no_replica_takes_stay_in_the_stopping_pods_log() -> TestResult {
     let dirs = dirs()?;
@@ -193,7 +223,10 @@ async fn a_replica_refuses_rows_from_its_own_log_and_a_server_with_no_log_refuse
     let replicas = replicas_at(&url, CLUSTER_KEY)?;
     let rows = b"{\"body\":\"its own\"}\n";
 
-    let own = replicas.hand_off(LOGS, rows, running.handoff_id()).await;
+    let now = Duration::ZERO;
+    let own = replicas
+        .hand_off(LOGS, rows, running.handoff_id(), now)
+        .await;
     assert!(
         matches!(&own, Err(error) if error.to_string().contains("503")),
         "{own:?}"
@@ -205,7 +238,7 @@ async fn a_replica_refuses_rows_from_its_own_log_and_a_server_with_no_log_refuse
     keys.set_cluster_key(CLUSTER_KEY);
     let without = serve(secondary::router(state)).await?;
     let refused = replicas_at(&without, CLUSTER_KEY)?
-        .hand_off(LOGS, rows, "another-pod")
+        .hand_off(LOGS, rows, "another-pod", now)
         .await;
     assert!(
         matches!(&refused, Err(error) if error.to_string().contains("503")),
@@ -213,7 +246,7 @@ async fn a_replica_refuses_rows_from_its_own_log_and_a_server_with_no_log_refuse
     );
 
     // Another pod's rows, it takes.
-    replicas.hand_off(LOGS, rows, "another-pod").await?;
+    replicas.hand_off(LOGS, rows, "another-pod", now).await?;
     assert_eq!(held(&running).await?, vec!["its own"]);
     assert_eq!(TELEMETRY_WAL_HANDOFF_ROUTE, "/telemetry-writer/handoff");
     assert_eq!(

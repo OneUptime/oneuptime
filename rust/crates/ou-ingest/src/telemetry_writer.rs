@@ -33,7 +33,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     is_permanent_clickhouse_insert_error, ClickHouseError, WalRecord, ROWS_REFUSED,
-    TELEMETRY_WAL_HANDOFF_FROM_HEADER,
+    TELEMETRY_WAL_HANDOFF_FROM_HEADER, TELEMETRY_WAL_HANDOFF_WAITED_HEADER,
 };
 use ou_runtime::app_metrics::telemetry_ingest;
 use serde::Deserialize;
@@ -315,9 +315,14 @@ pub(crate) async fn telemetry_wal_handoff(
         read_envelope(&body, &mut table)?
     };
     known_writer_table(&batch.table)?;
+    // A replica of an earlier release does not say how long its rows waited.
+    let waited = header_str(&parts.headers, TELEMETRY_WAL_HANDOFF_WAITED_HEADER)
+        .and_then(|waited| waited.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or_default();
     if rows > 0 {
         otlp.wal_writer
-            .commit_request_batches(vec![(batch.table.clone(), batch.payload, rows)])
+            .take_handed_off(&batch.table, batch.payload, rows, waited)
             .await
             .map_err(|error| {
                 tracing::warn!(

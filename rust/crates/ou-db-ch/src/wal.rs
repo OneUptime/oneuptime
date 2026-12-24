@@ -1,7 +1,7 @@
 //! Bounded CRC32-framed fsync local-disk WAL ring buffer (`IngestBuffer`,
 //! `LocalDiskWal`, ADR-002).
 
-use crate::wal_claim::{claim_wal_dir, WalDirClaim};
+use crate::wal_claim::{claim_wal_dir, log_name, name_log, WalDirClaim};
 use crate::wal_line::{self, Answer, Line, WaitingAppend, WaitingRows};
 use crate::wal_segment::{
     cleanup_temp_segments, encode_frame, encode_frames, list_segment_files, read_segment_records,
@@ -13,6 +13,7 @@ use chrono::{SecondsFormat, Utc};
 use ou_config::EnvSource;
 use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -151,6 +152,16 @@ struct WalState {
     active_segment_bytes: u64,
     /// What the active segment takes in memory once it is read.
     active_unpacked_bytes: u64,
+    /// When the first of each segment's rows was received, by the segment's number.
+    begun: BTreeMap<u64, SystemTime>,
+}
+
+/// When the first row of the segment at `path` was received, as its file says: when it was made,
+/// or the time it was given since ([`LogFiles::date_back`]).
+fn begun_by_its_file(path: &Path) -> std::io::Result<SystemTime> {
+    let metadata = fs::metadata(path)?;
+    let written = metadata.modified()?;
+    Ok(metadata.created().map_or(written, |made| made.min(written)))
 }
 
 /// Makes what was written to a file survive a crash.
@@ -164,7 +175,7 @@ pub struct LocalDiskWal {
     files: Arc<LogFiles>,
     flush_lock: tokio::sync::Mutex<()>,
     /// The directory of a shared root this log holds while it is open (`shared_root`).
-    _claim: Option<WalDirClaim>,
+    claim: Option<WalDirClaim>,
 }
 
 /// The files of a log. Everything here waits for the disk.
@@ -225,8 +236,14 @@ impl LocalDiskWal {
         rename_earlier_segments(&config.dir)?;
         let mut total_bytes = 0u64;
         let mut next_id = 1u64;
+        let mut begun = BTreeMap::new();
         for (id, path) in list_segment_files(&config.dir)? {
-            total_bytes = total_bytes.saturating_add(repair_segment_file(&path)?);
+            let since = begun_by_its_file(&path)?;
+            let bytes = repair_segment_file(&path)?;
+            if bytes > 0 {
+                begun.insert(id, since);
+            }
+            total_bytes = total_bytes.saturating_add(bytes);
             next_id = id.saturating_add(1);
         }
 
@@ -238,6 +255,7 @@ impl LocalDiskWal {
                     active_segment_id: next_id,
                     active_segment_bytes: 0,
                     active_unpacked_bytes: 0,
+                    begun,
                 }),
                 total_bytes: AtomicU64::new(total_bytes),
                 waiting_bytes: AtomicU64::new(0),
@@ -246,13 +264,30 @@ impl LocalDiskWal {
                 line: Mutex::new(Line::default()),
             }),
             flush_lock: tokio::sync::Mutex::new(()),
-            _claim: claim,
+            claim,
         })
     }
 
     /// Returns the WAL configuration.
     pub fn config(&self) -> &WalConfig {
         &self.files.config
+    }
+
+    /// The name that other servers know this log by: the one it has, or `new` from now on.
+    pub fn named(&self, new: &str) -> std::io::Result<String> {
+        let dir = &self.files.config.dir;
+        if let Some(name) = log_name(dir)? {
+            return Ok(name);
+        }
+        name_log(dir, new)?;
+        Ok(new.to_string())
+    }
+
+    /// What other servers knew the logs by whose segments this one took over as it was opened.
+    pub fn taken_over_logs(&self) -> &[String] {
+        self.claim
+            .as_ref()
+            .map_or(&[][..], WalDirClaim::taken_over_logs)
     }
 
     /// Returns the configured maximum total bytes across all WAL segments.
@@ -341,14 +376,27 @@ impl LocalDiskWal {
         .await
     }
 
-    /// When segment `segment_id` was begun, as its file says (its creation, else its last
-    /// write): about when the first of its records was received. `None` when it is gone.
-    pub(crate) async fn segment_begun_at(&self, segment_id: u64) -> Option<SystemTime> {
-        let begun = self.on_disk(move |files| {
-            let metadata = fs::metadata(segment_path(&files.config.dir, segment_id))?;
-            Ok(metadata.created().or_else(|_| metadata.modified())?)
-        });
-        begun.await.ok()
+    /// When segment `segment_id` was begun: about when the first of its records was received.
+    /// `None` when it is gone.
+    pub async fn segment_begun_at(&self, segment_id: u64) -> Option<SystemTime> {
+        let begun =
+            self.on_disk(move |files| Ok(files.state.lock().begun.get(&segment_id).copied()));
+        begun.await.ok().flatten()
+    }
+
+    /// About when the oldest record the log holds was received; `None` when it holds none.
+    pub async fn holds_since(&self) -> Result<Option<SystemTime>, ClickHouseError> {
+        self.on_disk(|files| Ok(files.state.lock().begun.values().min().copied()))
+            .await
+    }
+
+    /// Notes that what was appended last was received at `since`, by another server.
+    pub async fn received_since(&self, since: SystemTime) -> Result<(), ClickHouseError> {
+        self.on_disk(move |files| {
+            files.received_since(since);
+            Ok(())
+        })
+        .await
     }
 
     /// Deletes a single sealed segment (`segment_id < active_segment_id`) after
@@ -500,6 +548,7 @@ impl LogFiles {
             written = written.saturating_add(frame_len);
         }
 
+        let segments: Vec<u64> = writes.iter().map(|(segment, ..)| *segment).collect();
         let mut touched: Vec<(PathBuf, u64)> = Vec::with_capacity(writes.len());
         for (target_seg_id, prev_len, buf) in writes {
             let path = segment_path(&self.config.dir, target_seg_id);
@@ -513,11 +562,53 @@ impl LogFiles {
             }
         }
 
+        let begun = SystemTime::now();
+        for segment in segments {
+            state.begun.entry(segment).or_insert(begun);
+        }
         state.active_segment_id = seg_id;
         state.active_segment_bytes = seg_bytes;
         state.active_unpacked_bytes = seg_unpacked;
         self.total_bytes.fetch_add(written, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn received_since(&self, since: SystemTime) {
+        let mut state = self.state.lock();
+        // The segment the records are in is this one or an earlier one, which goes first.
+        let Some(mut last) = state.begun.last_entry() else {
+            return;
+        };
+        let begun = last.get_mut();
+        *begun = since.min(*begun);
+        let segment = *last.key();
+        if segment < state.active_segment_id {
+            self.date_back(&state, segment);
+        }
+    }
+
+    /// Has the file of a segment that no longer grows say when the first of its records was
+    /// received, when that was before the file was made: the process that opens the log next
+    /// goes by it.
+    fn date_back(&self, state: &WalState, segment_id: u64) {
+        let path = segment_path(&self.config.dir, segment_id);
+        let Some(begun) = state.begun.get(&segment_id).copied() else {
+            return;
+        };
+        let dated = begun_by_its_file(&path).and_then(|by_its_file| {
+            if by_its_file <= begun {
+                return Ok(());
+            }
+            let file = OpenOptions::new().write(true).open(&path)?;
+            file.set_modified(begun)
+        });
+        if let Err(error) = dated {
+            tracing::warn!(
+                segment = %path.display(),
+                %error,
+                "a segment of the telemetry log could not be given the time its rows were received: once this server is restarted, they count as received later"
+            );
+        }
     }
 
     /// Writes the appends of `group` together, but for those the log has no room for, and
@@ -558,6 +649,7 @@ impl LogFiles {
     /// Begins a new segment unless the active one is empty; the number of the active one.
     fn seal(&self, state: &mut WalState) -> u64 {
         if state.active_segment_bytes > 0 {
+            self.date_back(state, state.active_segment_id);
             state.active_segment_id = state.active_segment_id.saturating_add(1);
             state.active_segment_bytes = 0;
             state.active_unpacked_bytes = 0;
@@ -574,20 +666,22 @@ impl LogFiles {
     }
 
     fn compact_sealed_segment(&self, segment_id: u64) -> Result<bool, ClickHouseError> {
-        let guard = self.state.lock();
+        let mut guard = self.state.lock();
         if segment_id >= guard.active_segment_id {
             return Ok(false);
         }
         let path = segment_path(&self.config.dir, segment_id);
-        match fs::metadata(&path) {
+        let was_there = match fs::metadata(&path) {
             Ok(meta) => {
                 fs::remove_file(&path)?;
                 self.freed(meta.len());
-                Ok(true)
+                true
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(err) => Err(err.into()),
-        }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => return Err(err.into()),
+        };
+        guard.begun.remove(&segment_id);
+        Ok(was_there)
     }
 
     fn rewrite_sealed_segment(
@@ -630,6 +724,7 @@ impl LogFiles {
             let _ = fs::remove_file(&tmp_path);
             return Err(err.into());
         }
+        self.date_back(&guard, segment_id);
         self.total_bytes
             .fetch_add(encoded.len() as u64, Ordering::Relaxed);
         self.freed(old_len);
@@ -694,6 +789,7 @@ impl LogFiles {
                 let len = fs::metadata(&path).map_or(0, |m| m.len());
                 fs::remove_file(&path)?;
                 self.freed(len);
+                guard.begun.remove(&seg_id);
                 if seg_id == guard.active_segment_id {
                     guard.active_segment_id = guard.active_segment_id.saturating_add(1);
                     guard.active_segment_bytes = 0;
@@ -865,6 +961,50 @@ mod tests {
         fs::write(&trunc_seg, [100u8, 0, 0, 0, 0, 0, 0, 0, 1, 2])?;
         assert!(read_segment_records(&trunc_seg)?.is_empty());
 
+        Ok(())
+    }
+
+    /// #18654: how far the log is behind goes by when its oldest row was received, whatever
+    /// became of its files since.
+    #[tokio::test]
+    async fn the_log_says_since_when_it_holds_rows() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let config = WalConfig::new(dir.path().join("wal"));
+        let record = |number: u8| WalRecord {
+            table: "LogItemV3".into(),
+            payload: format!("{{\"n\":{number}}}\n").into_bytes(),
+        };
+        let ago = |minutes: u64| {
+            let ago = std::time::Duration::from_secs(minutes * 60);
+            SystemTime::now().checked_sub(ago).ok_or("no such time")
+        };
+
+        let log = LocalDiskWal::open(config.clone())?;
+        assert_eq!(log.holds_since().await?, None);
+        let first = log.append_sync(&record(1))?;
+        assert!(log.holds_since().await?.ok_or("holds nothing")? > ago(1)?);
+        // Another server gave it rows that it received half an hour ago.
+        let received = ago(30)?;
+        log.received_since(received).await?;
+        log.received_since(ago(5)?).await?;
+        assert_eq!(log.holds_since().await?, Some(received));
+
+        // A part of them is stored, and what is left is in a new file.
+        log.seal_active_segment();
+        let second = log.append_sync(&record(2))?;
+        log.rewrite_sealed_segment(first, vec![record(1)]).await?;
+        assert_eq!(log.holds_since().await?, Some(received));
+
+        // The server is started again.
+        drop(log);
+        let log = LocalDiskWal::open(config)?;
+        let since = log.holds_since().await?.ok_or("holds nothing")?;
+        // A disk may keep times in whole seconds.
+        assert!(since > ago(31)? && since < ago(29)?, "{since:?}");
+        log.compact_sealed_segment(first).await?;
+        assert!(log.holds_since().await?.ok_or("holds nothing")? > ago(1)?);
+        log.compact_through(second)?;
+        assert_eq!(log.holds_since().await?, None);
         Ok(())
     }
 
