@@ -321,6 +321,8 @@ async fn the_hooks_deps_are_read_from_the_env_on_the_apps_datastores() -> TestRe
     assert!(deps.postgres.is_some());
     assert_eq!(deps.dashboard_url.as_str(), "http://localhost/dashboard");
     assert!(!deps.access_changes.is_filled());
+    // An update that marks a domain as verified has its TXT record looked up.
+    assert!(deps.domain_txt_records.is_some());
     // The cache is the app's Valkey: what a hook keeps there, the app reads.
     let key = format!("ou-app-hook-deps-{}", std::process::id());
     let cache = deps.cache.clone().ok_or("the app's Valkey")?;
