@@ -73,6 +73,7 @@ impl ExternalMcpToolExecutor for MockExternalMcp {
             text: format!("ext:{}:password=topsecret", tool.definition.name),
             row_count: Some(1),
             error_message: None,
+            details: None,
         })
     }
 }
@@ -172,6 +173,7 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
             text: format!("{} password=leak123", "A".repeat(40)),
             row_count: Some(5),
             error_message: None,
+            details: None,
         },
     );
     let llm = Arc::new(ScriptedLlm::new(vec![

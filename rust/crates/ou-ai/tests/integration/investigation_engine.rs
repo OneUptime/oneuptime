@@ -205,6 +205,7 @@ async fn id_of(
 }
 
 async fn fixture(pool: PgPool) -> Result<Fixture, Failure> {
+    crate::shared_reads::install();
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug, "enableAi", "aiContext")
            VALUES (1, 'Shop', $1, TRUE, 'Payments run on pg-main.') RETURNING "_id""#,

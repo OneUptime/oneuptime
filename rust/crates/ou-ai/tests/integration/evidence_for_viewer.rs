@@ -269,6 +269,7 @@ fn monitor_names(answer: &Value) -> Vec<String> {
 #[tokio::test]
 async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug, "enableAi") VALUES (1, 'Evidence', $1, TRUE) RETURNING "_id""#,
     )
@@ -595,7 +596,12 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     assert_eq!(rows["rowCount"], json!(0));
     let (status, rows) = post(&app, &owner, evidence("C4")).await?;
     assert_eq!(status, StatusCode::OK, "{rows}");
-    assert_eq!(answer_of(&rows)?["incidentId"], json!(private.to_string()));
+    assert_eq!(
+        rows["text"],
+        json!(format!(
+            "Incident {private} timeline (0 entries)\n(no rows found)"
+        ))
+    );
     Ok(())
 }
 

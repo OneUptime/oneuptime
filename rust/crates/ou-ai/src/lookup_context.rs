@@ -117,6 +117,7 @@ fn outcome(answer: Value, row_count: usize) -> ToolExecutionOutcome {
         text: answer.to_string(),
         row_count: Some(row_count),
         error_message: None,
+        details: None,
     }
 }
 

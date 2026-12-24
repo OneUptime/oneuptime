@@ -723,6 +723,7 @@ impl ObservabilityToolExecutor for ScenarioToolExecutor {
             text: frame(&citation_id, answered.row_count, &fitted),
             row_count: Some(answered.row_count),
             error_message: None,
+            details: None,
         })
     }
 }

@@ -241,6 +241,7 @@ impl ObservabilityToolExecutor for RecordingTools {
             text: TOOL_ROWS.to_string(),
             row_count: Some(1),
             error_message: None,
+            details: None,
         })
     }
 }
