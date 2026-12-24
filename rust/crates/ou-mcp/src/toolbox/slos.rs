@@ -13,8 +13,8 @@ use super::args::Args;
 use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{
-    contains, moment_text, number, object, plain, related, related_names, round2, text, Page,
-    Reader,
+    contains, moment_text, number, object, plain, related, related_names, round2, text, value_of,
+    Page, Reader,
 };
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
 use super::ToolOutput;
@@ -63,10 +63,6 @@ const MAX_LISTED: usize = 100;
 
 const NO_CRITERIA: &str = "No match criteria (matches no monitors)";
 const INVALID_CRITERIA: &str = "Invalid match criteria (matches no monitors)";
-
-fn value_of(record: &Map<String, Value>, key: &str) -> Value {
-    plain(record, key).cloned().unwrap_or(Value::Null)
-}
 
 fn flag(record: &Map<String, Value>, key: &str) -> Option<bool> {
     plain(record, key).and_then(Value::as_bool)
@@ -830,8 +826,7 @@ pub(super) async fn query_slos(read: Reader<'_>, args: Args<'_>) -> Result<ToolO
             Some(known)
         }
     };
-    let limit = u32::try_from(args.number("limit", 10, 1, 25)).unwrap_or(10);
-    let skip = u32::try_from(args.number("skip", 0, 0, 500)).unwrap_or(0);
+    let page = Page::asked(&args, 10, 25);
     let mut query = Map::new();
     if args.boolean("includeArchived") != Some(true) {
         query.insert("isArchived".to_owned(), json!(false));
@@ -856,7 +851,7 @@ pub(super) async fn query_slos(read: Reader<'_>, args: Args<'_>) -> Result<ToolO
                 "lastEvaluatedAt": true, "monitors": { "name": true },
             }),
             json!({ "name": "ASC" }),
-            Page { skip, limit },
+            page,
         )
         .await?;
     let total = read.count("ServiceLevelObjective", object(query)).await?;
@@ -898,19 +893,9 @@ pub(super) async fn query_slos(read: Reader<'_>, args: Args<'_>) -> Result<ToolO
         .collect();
     let mut result = serialize_rows(&rows, HIDE_ALL);
     if !rows.is_empty() {
-        let paged = match total > rows.len() as u64 {
-            true => format!(
-                "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.\n",
-                skip + 1,
-                skip as usize + rows.len()
-            ),
-            false => String::new(),
-        };
-        result.text = format!(
-            "{paged}{DEPLOYMENT_GATE_NOTE}{COMPLIANCE_NOTE}{}",
-            result.text
-        );
+        result.text = format!("{DEPLOYMENT_GATE_NOTE}{COMPLIANCE_NOTE}{}", result.text);
     }
+    result.text = page.saying_which_rows(rows.len(), total, &result.text);
     let status = status.map_or_else(String::new, |status| format!("{status} "));
     Ok(ToolOutput::of(
         result,

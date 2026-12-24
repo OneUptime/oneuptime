@@ -661,21 +661,8 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
             .map_err(|e| format!("unscoped {tool} failed: {e}"))?;
         assert!(out.success, "unscoped {tool} not success");
         if *tool == "query_slos" {
-            assert!(
-                out.text.contains("99.95"),
-                "expected decoded currentSliPercentage: {}",
-                out.text
-            );
-            assert!(
-                out.text.contains("50.0"),
-                "expected decoded errorBudgetRemainingPercentage: {}",
-                out.text
-            );
-            assert!(
-                out.text.contains("1.2"),
-                "expected decoded currentBurnRate: {}",
-                out.text
-            );
+            let wanted = "currentSliPercentage=99.95 | errorBudgetRemainingPercentage=50 | currentBurnRate=1.2 |";
+            assert!(out.text.contains(wanted), "{}", out.text);
         }
         if *tool == "top_exceptions" {
             assert!(
