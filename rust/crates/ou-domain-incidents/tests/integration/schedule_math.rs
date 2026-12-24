@@ -4,6 +4,7 @@
 //! expected values are what the Node code gives for the same input.
 
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
+use ou_domain_incidents::schedule_math::OnCallTimeTally;
 use ou_domain_incidents::schedule_math::{
     align_to_rotation_grid, apply_restrictions, group_events_into_timeline_shifts, is_turn_pausing,
     is_turn_resuming, parse_timezone, roster_turn_key, schedule_on_call_hours, step_rotation,
@@ -29,6 +30,20 @@ fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> Result<DateTime<Utc>
 /// An instant on 2026-06-01, the day the minutes tests run on.
 fn jun1(h: u32, mi: u32, s: u32) -> Result<DateTime<Utc>, AnyError> {
     utc(2026, 6, 1, h, mi, s)
+}
+
+/// Each person's minutes on call from `from` to `until`.
+fn minutes_by_user(
+    stints: &[TimeLogStint],
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> HashMap<String, i64> {
+    let mut tally = OnCallTimeTally::new((from, until), now);
+    for (place, stint) in stints.iter().enumerate() {
+        tally.add(&place.to_string(), stint);
+    }
+    tally.minutes_by_person().into_iter().collect()
 }
 
 /// The minutes by person, as `(person, minutes)` sorted by person.
@@ -328,12 +343,7 @@ fn minutes_by_user_rounds_each_stretch_down_as_node_does() -> TestResult {
         ),
     ];
 
-    let minutes = ScheduleResolution::minutes_by_user(
-        &stints,
-        jun1(10, 0, 0)?,
-        jun1(14, 0, 0)?,
-        jun1(15, 0, 0)?,
-    );
+    let minutes = minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(14, 0, 0)?, jun1(15, 0, 0)?);
     assert_eq!(
         sorted(minutes),
         pairs(&[("a", 2), ("f", 90), ("g", 1), ("j", 1)])
@@ -351,12 +361,11 @@ fn minutes_by_user_cuts_a_closed_stint_at_the_range_not_at_now() -> TestResult {
     ];
     let now = jun1(12, 30, 30)?;
 
-    let minutes =
-        ScheduleResolution::minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(14, 0, 0)?, now);
+    let minutes = minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(14, 0, 0)?, now);
     assert_eq!(sorted(minutes), pairs(&[("b", 40)]));
 
     // A range that starts after now counts the stints that end in it.
-    let later = ScheduleResolution::minutes_by_user(&stints, jun1(13, 0, 0)?, jun1(14, 0, 0)?, now);
+    let later = minutes_by_user(&stints, jun1(13, 0, 0)?, jun1(14, 0, 0)?, now);
     assert_eq!(sorted(later), pairs(&[("b", 10)]));
     Ok(())
 }
@@ -399,17 +408,16 @@ fn minutes_by_user_lists_everyone_with_a_stint_the_range_reads() -> TestResult {
     let stints = minute_stints()?;
     let now = jun1(12, 30, 30)?;
 
-    let minutes =
-        ScheduleResolution::minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(14, 0, 0)?, now);
+    let minutes = minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(14, 0, 0)?, now);
     assert_eq!(
         sorted(minutes),
         pairs(&[("a", 2), ("b", 40), ("c", 0), ("e", 0), ("f", 90), ("g", 1)])
     );
 
-    let later = ScheduleResolution::minutes_by_user(&stints, jun1(13, 0, 0)?, jun1(14, 0, 0)?, now);
+    let later = minutes_by_user(&stints, jun1(13, 0, 0)?, jun1(14, 0, 0)?, now);
     assert_eq!(sorted(later), pairs(&[("b", 10), ("c", 0), ("e", 0)]));
 
-    let after = ScheduleResolution::minutes_by_user(&stints, jun1(15, 0, 0)?, jun1(16, 0, 0)?, now);
+    let after = minutes_by_user(&stints, jun1(15, 0, 0)?, jun1(16, 0, 0)?, now);
     assert_eq!(sorted(after), pairs(&[("b", 0), ("e", 0), ("i", 0)]));
     Ok(())
 }
@@ -423,13 +431,63 @@ fn minutes_by_user_reads_a_person_in_any_case_as_one() -> TestResult {
         ("ABC".to_string(), jun1(10, 0, 0)?, Some(jun1(10, 10, 0)?)),
         ("abc".to_string(), jun1(10, 5, 0)?, Some(jun1(10, 20, 0)?)),
     ];
-    let minutes = ScheduleResolution::minutes_by_user(
-        &stints,
-        jun1(10, 0, 0)?,
-        jun1(11, 0, 0)?,
-        jun1(12, 0, 0)?,
-    );
+    let minutes = minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(11, 0, 0)?, jun1(12, 0, 0)?);
     assert_eq!(sorted(minutes), pairs(&[("abc", 20)]));
+    Ok(())
+}
+
+#[test]
+fn minutes_by_user_list_whoever_was_first_on_call_first() -> TestResult {
+    // In whatever order the logs are read: by the first stint of each person, the one before
+    // the range too, and of two at one moment by the smaller id.
+    let stints = [
+        ("5", "late", jun1(11, 0, 0)?),
+        ("4", "second", jun1(9, 30, 0)?),
+        ("1", "late", jun1(12, 0, 0)?),
+        ("2", "early", jun1(12, 0, 0)?),
+        ("3", "first", jun1(9, 30, 0)?),
+        ("6", "early", jun1(9, 0, 0)?),
+    ];
+    let mut read = stints.to_vec();
+    for _ in 0..stints.len() {
+        read.rotate_left(1);
+        for read in [read.clone(), read.iter().rev().copied().collect()] {
+            let mut tally =
+                OnCallTimeTally::new((jun1(10, 0, 0)?, jun1(14, 0, 0)?), jun1(15, 0, 0)?);
+            for (id, person, starts_at) in read {
+                let stint = (person.to_string(), starts_at, Some(jun1(12, 30, 0)?));
+                tally.add(id, &stint);
+            }
+            let listed: Vec<(String, i64)> = tally.minutes_by_person();
+            let people: Vec<&str> = listed.iter().map(|(person, _)| person.as_str()).collect();
+            assert_eq!(people, ["early", "first", "second", "late"]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn minutes_by_user_are_the_same_however_many_stints_there_are() -> TestResult {
+    let from = utc(2026, 1, 1, 0, 0, 0)?;
+    let until = utc(2026, 12, 31, 0, 0, 0)?;
+    let mut stints: Vec<TimeLogStint> = Vec::new();
+    let mut read_in_any_order = |person: &str, count: i64, every: i64, lasts: Duration| {
+        for place in 0..count {
+            // 7919 is a prime that divides neither count: each stint comes once.
+            let starts_at = from + Duration::minutes((place * 7_919) % count * every);
+            stints.push((person.to_string(), starts_at, Some(starts_at + lasts)));
+        }
+    };
+    // Each overlaps the next: one stretch, however often they are merged.
+    read_in_any_order("overlapping", 5_017, 5, Duration::minutes(10));
+    // None touches the next: each is rounded down by itself.
+    let almost_six_minutes = Duration::milliseconds(6 * 60_000 - 1);
+    read_in_any_order("apart", 2_500, 10, almost_six_minutes);
+
+    assert_eq!(
+        sorted(minutes_by_user(&stints, from, until, until)),
+        pairs(&[("overlapping", 5_016 * 5 + 10), ("apart", 2_500 * 5)])
+    );
     Ok(())
 }
 
