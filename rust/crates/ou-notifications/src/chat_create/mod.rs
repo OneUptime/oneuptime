@@ -22,13 +22,16 @@ use crate::chat_reader::{id_of, number_of, ChatReader, Row};
 use crate::record_channels::record::dashboard_link;
 
 pub(crate) use choices::ChoiceList;
+#[cfg(test)]
+pub(crate) use choices::ListChoice;
 pub(crate) use incident::{
     IncidentForm, SubmittedIncident, MAX_TITLE_LENGTH as MAX_INCIDENT_TITLE_LENGTH,
 };
 pub(crate) use maintenance::{
-    MaintenanceForm, SubmittedMaintenance, MAX_TITLE_LENGTH as MAX_MAINTENANCE_TITLE_LENGTH,
+    start_of, MaintenanceForm, SubmittedMaintenance,
+    MAX_TITLE_LENGTH as MAX_MAINTENANCE_TITLE_LENGTH,
 };
-pub(crate) use resources::Resource;
+pub(crate) use resources::{Resource, MAX_PICKS};
 
 /// What a form makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

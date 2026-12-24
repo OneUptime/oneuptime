@@ -3,7 +3,7 @@
 //! `MicrosoftTeamsIncidentActions` and `MicrosoftTeamsScheduledMaintenanceActions`). What is
 //! asked and made, both chats share: [`crate::chat_create`].
 
-use chrono::{TimeDelta, Utc};
+use chrono::Utc;
 use ou_markdown::utf16_len;
 use serde_json::{json, Map, Value};
 
@@ -11,8 +11,9 @@ use super::messages::TeamsMessage;
 use super::place::TeamsPlace;
 use super::search::dataset_of;
 use crate::chat_create::{
-    instead, ChoiceList, Created, Creates, IncidentForm, MaintenanceForm, SubmittedIncident,
-    SubmittedMaintenance, MAX_INCIDENT_TITLE_LENGTH, MAX_MAINTENANCE_TITLE_LENGTH,
+    instead, start_of, ChoiceList, Created, Creates, IncidentForm, MaintenanceForm,
+    SubmittedIncident, SubmittedMaintenance, MAX_INCIDENT_TITLE_LENGTH,
+    MAX_MAINTENANCE_TITLE_LENGTH,
 };
 use crate::chat_members::ChatRefusal;
 use crate::chat_reader::ChatReader;
@@ -30,9 +31,6 @@ const DECLARED_FROM: &str = "declaredFrom";
 
 /// What it carries of the zone an event's times are asked in.
 const TIMEZONE: &str = "timezone";
-
-/// A start picked for "now" may have gone by while the card was filled in.
-const START_MAY_BE_PAST_BY: TimeDelta = TimeDelta::minutes(5);
 
 /// Posts the card that declares an incident.
 pub(super) async fn open_incident(
@@ -123,15 +121,13 @@ pub(super) async fn submit_maintenance(
     let zone = CardZone::of(&message.activity, sent.get(TIMEZONE));
     let starts_at = zone.moment(field("startDate"), field("startTime"));
     let ends_at = zone.moment(field("endDate"), field("endTime"));
-    let Some((starts_at, ends_at)) = starts_at.zip(ends_at) else {
+    let Some((picked, ends_at)) = starts_at.zip(ends_at) else {
         return refuse("the start or end date and time could not be read. Please pick them again.");
     };
-    let now = Utc::now();
-    if now.signed_duration_since(starts_at) > START_MAY_BE_PAST_BY {
-        let starts_at = zone.show(starts_at);
-        return refuse(&format!("the start time ({starts_at}) is in the past."));
-    }
-    let starts_at = starts_at.max(now);
+    let Some(starts_at) = start_of(picked, Utc::now()) else {
+        let picked = zone.show(picked);
+        return refuse(&format!("the start time ({picked}) is in the past."));
+    };
     if ends_at <= starts_at {
         let (starts_at, ends_at) = (zone.show(starts_at), zone.show(ends_at));
         return refuse(&format!(
