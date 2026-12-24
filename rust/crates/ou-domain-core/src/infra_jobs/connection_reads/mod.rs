@@ -337,12 +337,6 @@ pub async fn enqueue_due_connection_reads(
             reads.table
         )));
     }
-    if let Err(err) = PgJobQueue::new(pool.clone()).ensure_schema().await {
-        tracing::warn!(
-            "Could not ensure ou_jobs schema for {}: {err}",
-            reads.job_name
-        );
-    }
     let mut tick = DueConnectionReadsTick::default();
     // The Worker queue's backlog could not be read: one batch, then stop.
     let mut is_backlog_unknown = false;

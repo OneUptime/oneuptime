@@ -2723,6 +2723,9 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     };
     let dead_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let (_hung, hung_ch) = hung_clickhouse().await?;
+    sqlx::query(r#"DROP TABLE "ou_jobs""#)
+        .execute(&pool)
+        .await?;
     for (ch, problem) in [
         (&dead_ch, "ClickHouse HTTP error"),
         (&hung_ch, "ClickHouse did not answer in time"),

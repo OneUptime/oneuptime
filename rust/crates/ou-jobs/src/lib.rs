@@ -561,6 +561,21 @@ fn add_column_sql((table, column, kind): &(&str, &str, &str)) -> String {
     format!(r#"ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS "{column}" {kind} NULL"#)
 }
 
+/// What makes the job queue's tables in a database that has none of them, as
+/// [`PgJobQueue::ensure_schema`] leaves it: for a database that is copied for many tests.
+pub fn schema_sql() -> String {
+    let made = |relations: &[(&str, &str)]| {
+        relations
+            .iter()
+            .map(|(_, statement)| (*statement).to_string())
+            .collect::<Vec<_>>()
+    };
+    let mut statements = made(JOB_TABLES);
+    statements.extend(JOB_FAILURE_COLUMNS.iter().map(add_column_sql));
+    statements.extend(made(JOB_INDEXES));
+    statements.join(";\n") + ";\n"
+}
+
 /// The newest `$2` dead letters of queue `$1`, with what each kept.
 const LATEST_DEAD_LETTERS_SQL: &str = r#"SELECT "id", "original_job_id", "queue", "payload"::text AS "payload",
           "attempts", "last_error", "failed_at", "created_at", "processed_at", "processed_by",
@@ -630,9 +645,10 @@ impl PgJobQueue {
     /// a failed job keeps in tables an earlier release created ([`JOB_FAILURE_COLUMNS`]), and the
     /// tables' indexes ([`JOB_INDEXES`]).
     ///
-    /// What is there is not asked for again: `CREATE INDEX IF NOT EXISTS` locks the table though
-    /// the index is there, which ends an autovacuum of it and holds up every job meanwhile
-    /// (#17011).
+    /// For what brings a database up to this release: a migration, a server's start, a restore.
+    /// A running server never calls it. What is there is not asked for again: `CREATE INDEX IF
+    /// NOT EXISTS` locks the table though the index is there, which ends an autovacuum of it and
+    /// holds up every job meanwhile (#17011).
     pub async fn ensure_schema(&self) -> Result<(), JobError> {
         self.make_missing(JOB_TABLES).await?;
         self.add_job_failure_columns().await?;
@@ -1796,6 +1812,61 @@ mod tests {
             sqlx::query(statement).execute(&pool).await?;
         }
         queue.ensure_schema().await?;
+        Ok(())
+    }
+
+    /// The queue's tables are made by a server's start, a migration and a restore alone: jobs that
+    /// asked for them each time they ran held up every other job (#17011).
+    #[test]
+    fn nothing_but_a_start_a_migration_and_a_restore_makes_the_queues_tables(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::{Path, PathBuf};
+
+        fn sources(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+            for entry in std::fs::read_dir(folder)? {
+                let path = entry?.path();
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if path.is_dir() {
+                    if name != "tests" && name != "target" {
+                        sources(&path, found)?;
+                    }
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                    found.push(path);
+                }
+            }
+            Ok(())
+        }
+
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut files = Vec::new();
+        for workspace in ["ee/Rust", "rust/bins", "rust/crates"] {
+            sources(&repository.join(workspace), &mut files)?;
+        }
+        let mut callers = Vec::new();
+        for file in files {
+            let source = std::fs::read_to_string(&file)?;
+            let code = source
+                .split("#[cfg(test)]\nmod ")
+                .next()
+                .unwrap_or_default();
+            if code.contains(".ensure_schema()") {
+                let path = file.strip_prefix(&repository)?;
+                callers.push(path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        callers.sort();
+        assert_eq!(
+            callers,
+            [
+                "ee/Rust/ou-ee/src/restore_runner.rs",
+                "rust/bins/oneuptime/src/migrate.rs",
+                // The table of the MCP server's audit log, as the server starts.
+                "rust/crates/ou-app/src/features/mod.rs",
+                "rust/crates/ou-app/src/workers.rs",
+                // What `ou-app` calls as the server starts.
+                "rust/crates/ou-workers/src/queue_backends.rs",
+            ]
+        );
         Ok(())
     }
 

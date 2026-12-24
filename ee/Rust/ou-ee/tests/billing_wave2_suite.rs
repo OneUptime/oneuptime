@@ -4656,6 +4656,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         .update_by(mon_t, UpdateBy::new(Map::new(), upd_name, root_p.clone()))
         .await?;
     // Enqueue warning path (ou_jobs table dropped):
+    sqlx::query("DROP TABLE ou_jobs").execute(&pool).await?;
     cell.set(BillingHookRuntime {
         is_billing_enabled: true,
         pool: Some(pool.clone()),

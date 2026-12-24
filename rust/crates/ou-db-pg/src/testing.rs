@@ -3,9 +3,10 @@
 //! workspaces that only keep what they are asked to post ([`RecordedChannels`]).
 //!
 //! `fresh_database` hands each test a database of its own holding the
-//! baseline and what this release's own migrations make
-//! ([`rust_schema_migrations`]), as `oneuptime migrate` leaves a new
-//! installation's, but for their records in `ou_schema_migrations`: a test of
+//! baseline, what this release's own migrations make
+//! ([`rust_schema_migrations`]) and the job queue's tables, as
+//! `oneuptime migrate` leaves a new installation's, but for the migrations'
+//! records in `ou_schema_migrations`: a test of
 //! the migration runner finds each of them its to apply, as on a database an
 //! 18.7 release made them in. `fresh_baseline_pool` holds the baseline alone.
 //! Applying them takes a while, so they are applied once per server, baseline
@@ -165,15 +166,28 @@ impl WorkspaceMessaging for RecordedChannels {
     async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
 }
 
-/// A database of the test's own, holding the embedded baseline and this
-/// release's migrations; `None` to skip.
+/// A database of the test's own, holding the embedded baseline, this
+/// release's migrations and the job queue's tables; `None` to skip.
 pub async fn fresh_database() -> Result<Option<TestPgDatabase>, TestingError> {
     fresh_database_on(
         service_url(PG_URL_VAR)?,
         Baseline::embedded()?,
-        &rust_schema_migrations(),
+        &release_schema(),
     )
     .await
+}
+
+/// What a started server's database holds beside the baseline: this release's migrations, and the
+/// job queue's tables, which the start makes.
+fn release_schema() -> Vec<SqlMigration> {
+    let mut schema = rust_schema_migrations();
+    schema.push(SqlMigration {
+        timestamp: i64::MAX,
+        name: "JobQueue".to_string(),
+        sql: ou_jobs::schema_sql(),
+        non_transactional: false,
+    });
+    schema
 }
 
 /// A database holding `baseline`, then `migrations`, on the server
@@ -233,11 +247,10 @@ pub async fn with_pool(
     }
 }
 
-/// The name of the template holding the embedded baseline and this
-/// release's migrations on the server `admin_url` names, built first if it
-/// is not there.
+/// The name of the template [`fresh_database`] copies on the server
+/// `admin_url` names, built first if it is not there.
 pub async fn baseline_template(admin_url: &str) -> Result<String, TestingError> {
-    template_for(admin_url, Baseline::embedded()?, &rust_schema_migrations()).await
+    template_for(admin_url, Baseline::embedded()?, &release_schema()).await
 }
 
 static READY_TEMPLATES: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();

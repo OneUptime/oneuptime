@@ -66,7 +66,6 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
-use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -1497,16 +1496,20 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     )
     .await?;
     assert!(added >= 2);
-    PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let rb_runs =
         apply_runbook_rules(&pool, RuleRecordKind::Incident, s.project_id, raw_inc).await?;
     assert_eq!(rb_runs, 1);
 
-    let queued_jobs: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = $1"#)
-            .bind(QueueName::Runbook.as_str())
-            .fetch_one(&pool)
-            .await?;
+    // The declared incident's own run is queued as well.
+    let queued_jobs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs" job
+           JOIN "RunbookExecution" run ON job."payload"->>'runbookExecutionId' = run."_id"::text
+           WHERE job."queue" = $1 AND run."incidentId" = $2"#,
+    )
+    .bind(QueueName::Runbook.as_str())
+    .bind(raw_inc)
+    .fetch_one(&pool)
+    .await?;
     assert_eq!(
         queued_jobs, 1,
         "rule-triggered runbook must enqueue an ou_jobs row"
