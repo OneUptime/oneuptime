@@ -148,7 +148,9 @@ Trois points de vigilance :
 
 ## Limites
 
-Une expression dispose de 5 secondes pour s'exécuter. Une expression qui prend plus de temps, ou qui lève une erreur, ne correspond pas, et l'erreur est écrite dans le journal du serveur OneUptime.
+Une expression qui lève une erreur ne correspond pas, et l'erreur est écrite dans le journal du serveur OneUptime.
+
+Une expression dispose de 5 secondes pour s'exécuter et de 128 Mo de mémoire, et une fois ses valeurs insérées, elle peut faire 16 Mo de texte. Une expression qui a besoin de plus n'a pas de réponse, et son critère n'est pas jugé lors de cette vérification, sauf si ses autres filtres suffisent à en décider : il n'ouvre rien, ce qu'il a ouvert reste ouvert, et le statut qu'il a défini est conservé. Les **Journaux de surveillance** indiquent pourquoi. Si cela dure une heure, les propriétaires du moniteur sont prévenus une fois.
 
 ## Dépannage
 
