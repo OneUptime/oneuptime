@@ -1,5 +1,6 @@
 use super::*;
 use crate::another_try::{AnotherTry, NotSent};
+use crate::no_answer::not_reached;
 use crate::smtp_egress::SystemResolver;
 use crate::tries::{asked_wait, Failure, NotDone, Tries, WayOut};
 use crate::webhook_target::{
@@ -111,11 +112,8 @@ pub(super) async fn call_pinned_server(
     }
     let response = request.send().outside().await.map_err(|err| {
         let failure = Failure::of_error(&err);
-        let message = format!(
-            "The {} server did not answer: {}",
-            workspace_display_name(workspace_type),
-            err.without_url()
-        );
+        let name = workspace_display_name(workspace_type);
+        let message = not_reached(&format!("The {name} server"), err);
         NotDone::after(failure, ServerError::unanswered(message))
     })?;
     let status = response.status();

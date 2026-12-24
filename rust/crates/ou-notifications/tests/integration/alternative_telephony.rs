@@ -165,7 +165,7 @@ async fn unreachable_provider_is_a_transport_error() -> TestResult {
     assert!(matches!(
         &error,
         TelephonyError::NotReached(message)
-            if message == "Telnyx: request failed (it could not be connected to)."
+            if message == "Telnyx: request failed (the connection was refused)."
     ));
     Ok(())
 }

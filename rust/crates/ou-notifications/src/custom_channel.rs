@@ -17,7 +17,11 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::another_try::AnotherTry;
-use crate::messaging_push::{send_signed_webhook, OWN_SERVICE_RETRY_DELAYS};
+use crate::messaging_push::{
+    send_signed_webhook_checked, CheckedWebhookDelivery, MessagingError, WebhookCertificateCheck,
+    OWN_SERVICE_RETRY_DELAYS,
+};
+use crate::no_answer::WhyNoAnswer;
 
 /// Canonical Custom Notification Channel JSON payload contract version (`v1`).
 pub const CUSTOM_CHANNEL_PAYLOAD_VERSION: u32 = 1;
@@ -771,6 +775,22 @@ pub enum CustomChannelFailure {
 }
 
 impl CustomChannelFailure {
+    /// What the health of a channel says of one that gave no answer.
+    const fn of(why: &WhyNoAnswer) -> Self {
+        match why {
+            WhyNoAnswer::NameNotFound | WhyNoAnswer::NameNotLookedUp => Self::HostNotFound,
+            WhyNoAnswer::ConnectionRefused => Self::ConnectionRefused,
+            WhyNoAnswer::Certificate(_) => Self::Certificate,
+            WhyNoAnswer::NotInTime => Self::Timeout,
+            WhyNoAnswer::NotARequest
+            | WhyNoAnswer::ProxyLogin
+            | WhyNoAnswer::ProxyNotReached
+            | WhyNoAnswer::ProxyRefused
+            | WhyNoAnswer::NotConnected
+            | WhyNoAnswer::BrokenOff => Self::NoAnswer,
+        }
+    }
+
     /// Exact kebab-case identifier matching Node's `CustomChannelFailure`.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -974,7 +994,7 @@ pub async fn send_custom_channel(
         }
     };
 
-    match send_signed_webhook(
+    match send_signed_webhook_checked(
         policy,
         url_str,
         ips,
@@ -982,10 +1002,14 @@ pub async fn send_custom_channel(
         Some(event_type),
         payload,
         delays,
+        &WebhookCertificateCheck::AsEveryRequest,
     )
     .await
     {
-        Ok(delivery) => {
+        Ok(CheckedWebhookDelivery {
+            delivery,
+            no_answer,
+        }) => {
             let attempts = delivery.attempts.max(1);
             if delivery.delivered {
                 let msg = match delivery.status_code {
@@ -1005,15 +1029,23 @@ pub async fn send_custom_channel(
                     another_try: AnotherTry::Never,
                 }
             } else {
-                let failure = match delivery.status_code {
-                    Some(_) => CustomChannelFailure::HttpStatus,
-                    None => classify_http_error(delivery.error.as_deref().unwrap_or("")),
+                let failure = no_answer
+                    .as_ref()
+                    .map_or(CustomChannelFailure::HttpStatus, CustomChannelFailure::of);
+                let another_try = match (delivery.status_code, &no_answer) {
+                    (Some(code), _) => AnotherTry::after_status(code),
+                    (None, Some(why)) if !why.may_have_been_taken() => AnotherTry::Soon,
+                    (None, _) => failure.another_try(),
                 };
-                let msg = match delivery.status_code {
-                    Some(code) => {
+                let msg = match (delivery.status_code, no_answer) {
+                    (Some(code), _) => {
                         format!("Custom channel \"{}\" returned HTTP {code}.", channel.name)
                     }
-                    None => format!(
+                    // Nothing but the words tell these apart, such as what the proxy refused.
+                    (None, Some(why)) if failure == CustomChannelFailure::NoAnswer => {
+                        format!("Custom channel \"{}\" failed: {why}.", channel.name)
+                    }
+                    (None, _) => format!(
                         "Custom channel \"{}\" failed: {}.",
                         channel.name,
                         failure.reason()
@@ -1022,15 +1054,16 @@ pub async fn send_custom_channel(
                 CustomChannelDeliveryOutcome {
                     attempts,
                     status_code: delivery.status_code,
-                    another_try: delivery
-                        .status_code
-                        .map_or(failure.another_try(), AnotherTry::after_status),
+                    another_try,
                     ..CustomChannelDeliveryOutcome::not_delivered(failure, msg)
                 }
             }
         }
         Err(err) => {
-            let failure = classify_http_error(&err.to_string());
+            let failure = match err {
+                MessagingError::SsrfBlocked(_) => CustomChannelFailure::UrlRefused,
+                _ => CustomChannelFailure::NoAnswer,
+            };
             CustomChannelDeliveryOutcome::not_delivered(
                 failure,
                 format!(
@@ -1040,23 +1073,6 @@ pub async fn send_custom_channel(
                 ),
             )
         }
-    }
-}
-
-fn classify_http_error(err: &str) -> CustomChannelFailure {
-    let lower = err.to_ascii_lowercase();
-    if lower.contains("ssrf") || lower.contains("private") || lower.contains("disallowed") {
-        CustomChannelFailure::UrlRefused
-    } else if lower.contains("timed out") || lower.contains("timeout") {
-        CustomChannelFailure::Timeout
-    } else if lower.contains("connection refused") {
-        CustomChannelFailure::ConnectionRefused
-    } else if lower.contains("dns") || lower.contains("not found") {
-        CustomChannelFailure::HostNotFound
-    } else if lower.contains("cert") || lower.contains("tls") {
-        CustomChannelFailure::Certificate
-    } else {
-        CustomChannelFailure::NoAnswer
     }
 }
 
@@ -1399,27 +1415,38 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn custom_channel_error_classification_and_host_names(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // Error classification branches
-        assert_eq!(
-            classify_http_error("request timed out waiting"),
-            CustomChannelFailure::Timeout
-        );
-        assert_eq!(
-            classify_http_error("tcp connection refused"),
-            CustomChannelFailure::ConnectionRefused
-        );
-        assert_eq!(
-            classify_http_error("dns lookup failed"),
-            CustomChannelFailure::HostNotFound
-        );
-        assert_eq!(
-            classify_http_error("tls certificate expired"),
-            CustomChannelFailure::Certificate
-        );
+    /// The health of a channel keeps the failure, and the page is sent again as it says.
+    #[test]
+    fn each_reason_why_nobody_answered_is_a_failure_of_its_own() {
+        use crate::messaging_push::CertificateRefusal;
+        use CustomChannelFailure as Failure;
+        for (why, failure, may_have_been_taken) in [
+            (WhyNoAnswer::NameNotFound, Failure::HostNotFound, false),
+            (WhyNoAnswer::NameNotLookedUp, Failure::HostNotFound, false),
+            (
+                WhyNoAnswer::ConnectionRefused,
+                Failure::ConnectionRefused,
+                false,
+            ),
+            (
+                WhyNoAnswer::Certificate(CertificateRefusal::Expired),
+                Failure::Certificate,
+                false,
+            ),
+            (WhyNoAnswer::ProxyLogin, Failure::NoAnswer, false),
+            (WhyNoAnswer::ProxyNotReached, Failure::NoAnswer, false),
+            (WhyNoAnswer::ProxyRefused, Failure::NoAnswer, false),
+            (WhyNoAnswer::NotConnected, Failure::NoAnswer, false),
+            (WhyNoAnswer::NotInTime, Failure::Timeout, true),
+            (WhyNoAnswer::BrokenOff, Failure::NoAnswer, true),
+        ] {
+            assert_eq!(Failure::of(&why), failure, "{why}");
+            assert_eq!(why.may_have_been_taken(), may_have_been_taken, "{why}");
+        }
+    }
 
+    #[tokio::test]
+    async fn host_names_are_looked_up_and_texts_fitted() -> Result<(), Box<dyn std::error::Error>> {
         // resolve_host_ips with localhost and unresolvable host
         let ips = resolve_host_ips("localhost", 1883)
             .await

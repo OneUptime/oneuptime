@@ -1,5 +1,6 @@
 use super::*;
 use crate::tries::ProviderAnswer;
+use crate::webhook_address::mask_webhook_address;
 use ou_runtime::job_places::WaitsOutside;
 
 // ============================================================================
@@ -51,7 +52,7 @@ pub async fn send_discord_webhook(
         .send()
         .outside()
         .await
-        .map_err(transport_error)?;
+        .map_err(|error| not_answered("Discord", error))?;
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
@@ -393,11 +394,14 @@ pub fn build_expo_message_json(target: &ExpoPushTarget) -> Value {
     message
 }
 
+/// What a message calls the push relay.
+const THE_RELAY: &str = "The push relay";
+
 /// What the push relay answered when it is no answer for the push or its receipts.
 fn relay_error(answer: &ProviderAnswer) -> MessagingError {
     let said = scrub_expo_push_tokens(&String::from_utf8_lossy(&answer.body));
     MessagingError::Provider {
-        provider: "The push relay".to_owned(),
+        provider: THE_RELAY.to_owned(),
         status_code: answer.status.as_u16(),
         tries: answer.tries,
         message: if answer.status.is_success() {
@@ -408,13 +412,6 @@ fn relay_error(answer: &ProviderAnswer) -> MessagingError {
             said
         },
     }
-}
-
-/// A transport failure talking to Expo, with every push token in it scrubbed.
-fn expo_transport_error(unanswered: impl Into<NoAnswer>) -> MessagingError {
-    let unanswered = unanswered.into();
-    let words = scrub_expo_push_tokens(&unanswered.error.to_string());
-    told_as(&unanswered, &words)
 }
 
 /// How long the push relay may take to answer (Node `PUSH_RELAY_SEND_TIMEOUT_MS`): longer
@@ -560,15 +557,16 @@ impl ExpoPushClient {
                 None => request,
             }
         };
+        let who = if self.is_relay { THE_RELAY } else { "Expo" };
         let answer = tries
             .answer(request, WEBHOOK_MAX_RESPONSE_BYTES, true)
             .await
-            .map_err(expo_transport_error)?;
+            .map_err(|unanswered| not_answered(who, unanswered))?;
         match answer.broken_off {
-            Some(error) => Err(expo_transport_error(NoAnswer {
-                error,
-                tries: answer.tries,
-            })),
+            Some(error) => {
+                let tries = answer.tries;
+                Err(not_answered(who, NoAnswer { error, tries }))
+            }
             None => Ok(answer),
         }
     }
@@ -620,7 +618,8 @@ impl ExpoPushClient {
         if let Some(tok) = &self.access_token {
             req = req.bearer_auth(tok);
         }
-        let resp = req.send().outside().await.map_err(expo_transport_error)?;
+        let resp = req.send().outside().await;
+        let resp = resp.map_err(|error| not_answered("Expo", error))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -816,6 +815,7 @@ pub async fn send_web_push(
     enforce_allowlist: bool,
 ) -> Result<PushEndpointOutcome, MessagingError> {
     if enforce_allowlist && !is_allowed_web_push_endpoint(endpoint) {
+        let endpoint = mask_webhook_address(endpoint);
         return Err(MessagingError::Validation(format!(
             "Web Push endpoint '{endpoint}' is not on an allowed browser push service host"
         )));
@@ -838,19 +838,21 @@ pub async fn send_web_push(
             .header("ttl", "86400")
             .body(encrypted.clone())
     };
-    push_to_endpoint("WebPush", request).await
+    push_to_endpoint("WebPush", "The browser's push service", request).await
 }
 
-/// What came of the push that `request` hands to a subscription's endpoint.
+/// What came of the push that `request` hands to a subscription's endpoint. A message calls its
+/// server `who` when it is not reached, and `provider` when it refuses the push.
 pub(super) async fn push_to_endpoint(
     provider: &str,
+    who: &str,
     request: impl Fn() -> RequestBuilder,
 ) -> Result<PushEndpointOutcome, MessagingError> {
     let answer = WayOut::Push
         .tries()
         .answer(request, WEBHOOK_MAX_RESPONSE_BYTES, false)
         .await
-        .map_err(transport_error)?;
+        .map_err(|unanswered| not_answered(who, unanswered))?;
     let code = answer.status.as_u16();
     if answer.status.is_success() {
         Ok(PushEndpointOutcome::Delivered)
