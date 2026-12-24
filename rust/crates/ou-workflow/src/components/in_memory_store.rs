@@ -407,39 +407,29 @@ impl BaseModelStore for InMemoryBaseModelStore {
         project_id: &str,
         user_ids: &[String],
         emails: &[String],
-    ) -> Result<Vec<String>, WorkflowError> {
+    ) -> Result<NamedMembers, WorkflowError> {
         let records = self.records.lock();
-        let mut found = Vec::new();
-        let mut seen = BTreeSet::new();
-        let any_seeded_users = records.keys().any(|(tbl, _)| tbl == "User");
-        for uid in user_ids {
-            let has_user = records.iter().any(|((tbl, id), rec)| {
-                tbl == "User"
-                    && id.eq_ignore_ascii_case(uid)
-                    && rec
-                        .get("projectId")
-                        .and_then(Value::as_str)
-                        .is_none_or(|p| p == project_id)
+        let users: Vec<_> = records
+            .iter()
+            .filter(|((table, _), _)| table == "User")
+            .map(|((_, id), user)| (id, user))
+            .collect();
+        let named = user_ids.iter().chain(emails);
+        Ok(NamedMembers::among(named, |name| {
+            // Where a test keeps no users, every ID is a member's.
+            if users.is_empty() && !name.contains('@') {
+                return Some(name.to_string());
+            }
+            let has = |user: &Map<String, Value>, column: &str, text: &str| {
+                let held = user.get(column).and_then(Value::as_str);
+                held.is_some_and(|held| held.trim().eq_ignore_ascii_case(text))
+            };
+            let member = users.iter().find(|(id, user)| {
+                has(user, "projectId", project_id)
+                    && (id.eq_ignore_ascii_case(name) || has(user, "email", name))
             });
-            if (has_user || !any_seeded_users) && seen.insert(uid.to_lowercase()) {
-                found.push(uid.clone());
-            }
-        }
-        for email in emails {
-            let wanted = email.trim().to_lowercase();
-            for ((tbl, id), rec) in records.iter() {
-                if tbl == "User"
-                    && rec
-                        .get("email")
-                        .and_then(Value::as_str)
-                        .is_some_and(|e| e.trim().to_lowercase() == wanted)
-                    && seen.insert(id.to_lowercase())
-                {
-                    found.push(id.clone());
-                }
-            }
-        }
-        Ok(found)
+            member.map(|(id, _)| (*id).clone())
+        }))
     }
 
     async fn markdown_files(

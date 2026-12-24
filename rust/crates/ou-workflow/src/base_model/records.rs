@@ -1,7 +1,8 @@
 //! CRUD record execution helpers for BaseModel workflow steps.
 
 use super::*;
-use crate::components::{CustomFieldMergeUpdate, TEMPLATE_COLUMN};
+use crate::components::{CustomFieldMergeUpdate, NamedMembers, TEMPLATE_COLUMN};
+use crate::domain_steps::{quoted_entries, read_id_list, PageIdList, MAX_QUOTED_ENTRIES};
 use crate::step_log::StepLog;
 
 pub(super) async fn find(
@@ -66,183 +67,98 @@ fn read_incident_template_id(
     Ok(Some(trimmed.to_string()))
 }
 
-/// Parses a list of comma/newline-separated strings or a JSON array of strings/objects into
-/// trimmed entries.
-fn parse_text_entries(value: Option<&Value>) -> Vec<String> {
-    let Some(val) = value else {
-        return Vec::new();
-    };
-    match val {
-        Value::Array(items) => items
-            .iter()
-            .filter_map(|item| match item {
-                Value::String(s) => Some(s.trim().to_string()),
-                Value::Object(obj) => obj
-                    .get("_id")
-                    .or_else(|| obj.get("id"))
-                    .or_else(|| obj.get("email"))
-                    .or_else(|| obj.get("name"))
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().to_string()),
-                _ => None,
-            })
-            .filter(|s| !s.is_empty())
-            .collect(),
-        Value::String(text) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return Vec::new();
-            }
-            if trimmed.starts_with('[') {
-                if let Ok(Value::Array(items)) = parse_tolerant_json(trimmed) {
-                    return parse_text_entries(Some(&Value::Array(items)));
-                }
-            }
-            trimmed
-                .split([',', '\n'])
-                .map(|part| part.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        }
-        Value::Object(obj) => obj
-            .get("_id")
-            .or_else(|| obj.get("id"))
-            .or_else(|| obj.get("email"))
-            .or_else(|| obj.get("name"))
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .into_iter()
-            .collect(),
-        _ => Vec::new(),
+/// Reads the setting `name` for owners: IDs and, for people, email addresses. The run's log says
+/// what in it is neither, and that it names too many.
+fn read_owner_setting(
+    name: &str,
+    value: Option<&Value>,
+    takes_emails: bool,
+    logs: &mut StepLog,
+) -> PageIdList {
+    let mut named = read_id_list(value, takes_emails);
+    if !named.unreadable.is_empty() {
+        let held = quoted_entries(&named.unreadable, MAX_QUOTED_ENTRIES);
+        let are = if named.unreadable.len() == 1 {
+            "is"
+        } else {
+            "are"
+        };
+        let what = if takes_emails {
+            "a user's ID or email address"
+        } else {
+            "a team's ID"
+        };
+        logs.push(format!(
+            "{name} also held {held}, which {are} not {what}: left out."
+        ));
     }
+    let count = named.ids.len() + named.emails.len();
+    if count > MAX_OWNERS_ON_CREATE {
+        logs.push(format!(
+            "{name} named {count}: the first {MAX_OWNERS_ON_CREATE} are owners, the rest left out."
+        ));
+        named.ids.truncate(MAX_OWNERS_ON_CREATE);
+        let room = MAX_OWNERS_ON_CREATE - named.ids.len();
+        named.emails.truncate(room);
+    }
+    named
 }
 
-/// Reads `ownerUsers` (UUIDs or emails) and `ownerTeams` (UUIDs) arguments for `Create One`
-/// (`OwnersOnCreateArgument.read`).
+/// The members and the teams of the project that Owner Users and Owner Teams name, by their IDs
+/// (`OwnersOnCreateArgument.read`). The run's log names everybody else they hold.
 async fn read_owners_on_create(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
     logs: &mut StepLog,
-) -> (Vec<String>, Vec<String>) {
-    let mut user_ids = Vec::new();
-    let mut user_emails = Vec::new();
-    let mut unreadable_users = Vec::new();
-    for entry in parse_text_entries(args.get("ownerUsers")) {
-        if Uuid::parse_str(&entry).is_ok() {
-            user_ids.push(entry);
-        } else if entry.contains('@') && entry.contains('.') {
-            user_emails.push(entry.to_lowercase());
-        } else {
-            unreadable_users.push(entry);
-        }
-    }
-    if !unreadable_users.is_empty() {
-        logs.push(format!(
-            "Owner Users also held {}, which {} not a user's ID or email address: left out.",
-            unreadable_users.join(", "),
-            if unreadable_users.len() == 1 {
-                "is"
-            } else {
-                "are"
-            }
-        ));
-    }
-    let total_users = user_ids.len() + user_emails.len();
-    if total_users > MAX_OWNERS_ON_CREATE {
-        logs.push(format!(
-            "Owner Users named {total_users}: the first {MAX_OWNERS_ON_CREATE} are owners, the rest left out."
-        ));
-        user_ids.truncate(MAX_OWNERS_ON_CREATE);
-        user_emails.truncate(MAX_OWNERS_ON_CREATE.saturating_sub(user_ids.len()));
-    }
-    let resolved_users = if !user_ids.is_empty() || !user_emails.is_empty() {
-        store
-            .resolve_project_member_user_ids(&principal.project_id, &user_ids, &user_emails)
-            .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+) -> Result<(Vec<String>, Vec<String>), StepError> {
+    let project = &principal.project_id;
+    let people = read_owner_setting("Owner Users", args.get("ownerUsers"), true, logs);
+    let teams = read_owner_setting("Owner Teams", args.get("ownerTeams"), false, logs).ids;
 
-    let mut team_ids = Vec::new();
-    let mut unreadable_teams = Vec::new();
-    for entry in parse_text_entries(args.get("ownerTeams")) {
-        if Uuid::parse_str(&entry).is_ok() {
-            team_ids.push(entry);
-        } else {
-            unreadable_teams.push(entry);
-        }
+    let mut members = NamedMembers::default();
+    if !(people.ids.is_empty() && people.emails.is_empty()) {
+        members = store
+            .resolve_project_member_user_ids(project, &people.ids, &people.emails)
+            .await
+            .map_err(store_failed)?;
     }
-    if !unreadable_teams.is_empty() {
-        logs.push(format!(
-            "Owner Teams also held {}, which {} not a team's ID: left out.",
-            unreadable_teams.join(", "),
-            if unreadable_teams.len() == 1 {
-                "is"
-            } else {
-                "are"
-            }
-        ));
-    }
-    if team_ids.len() > MAX_OWNERS_ON_CREATE {
-        logs.push(format!(
-            "Owner Teams named {}: the first {MAX_OWNERS_ON_CREATE} are owners, the rest left out.",
-            team_ids.len()
-        ));
-        team_ids.truncate(MAX_OWNERS_ON_CREATE);
-    }
-    let resolved_teams = if !team_ids.is_empty() {
-        let team_query = Map::from_iter([
+    let mut found = Vec::new();
+    if !teams.is_empty() {
+        let query = Map::from_iter([
             (
                 "_id".to_string(),
-                json!({ "_type": "Includes", "value": team_ids }),
+                json!({ "_type": "Includes", "value": teams }),
             ),
-            (
-                "projectId".to_string(),
-                Value::String(principal.project_id.clone()),
-            ),
+            ("projectId".to_string(), json!(project)),
         ]);
-        let found_teams = store
-            .find_many("Team", principal, &team_query, None, MAX_OWNERS_ON_CREATE)
+        found = store
+            .find_many("Team", principal, &query, None, teams.len())
             .await
-            .unwrap_or_default();
-        if found_teams.is_empty() {
-            // Preserve IDs if Team table wasn't seeded in an in-memory unit test, unless Team rows exist.
-            let any_team = store
-                .find_many(
-                    "Team",
-                    principal,
-                    &Map::from_iter([(
-                        "projectId".to_string(),
-                        Value::String(principal.project_id.clone()),
-                    )]),
-                    None,
-                    1,
-                )
-                .await
-                .unwrap_or_default();
-            if any_team.is_empty() {
-                team_ids
-            } else {
-                Vec::new()
-            }
-        } else {
-            found_teams
-                .into_iter()
-                .filter_map(|t| {
-                    t.get("_id")
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string)
-                })
-                .collect()
-        }
-    } else {
-        Vec::new()
+            .map_err(store_failed)?;
+    }
+    let is_found = |id: &String| {
+        let mut ids = found.iter().filter_map(|team| team.get("_id")?.as_str());
+        ids.any(|found| found.eq_ignore_ascii_case(id))
     };
+    let (teams, unknown_teams): (Vec<String>, Vec<String>) = teams.into_iter().partition(is_found);
 
-    (resolved_users, resolved_teams)
+    for (nobody, left_out) in [
+        (
+            "Owner Users: no member of this project has the ID or email address",
+            members.unknown,
+        ),
+        (
+            "Owner Teams: no team of this project has the ID",
+            unknown_teams,
+        ),
+    ] {
+        if !left_out.is_empty() {
+            let left_out = quoted_entries(&left_out, left_out.len());
+            logs.push(format!("{nobody} {left_out}: left out."));
+        }
+    }
+    Ok((members.user_ids, teams))
 }
 
 pub(super) async fn create_one(
@@ -275,17 +191,12 @@ pub(super) async fn create_one(
     .await
     .map_err(store_failed)?;
 
-    let (owner_users, owner_teams) = read_owners_on_create(args, store, principal, logs).await;
+    let (owner_users, owner_teams) = read_owners_on_create(args, store, principal, logs).await?;
     let mut misc = Map::new();
     for (key, ids) in [("ownerUsers", owner_users), ("ownerTeams", owner_teams)] {
-        let mut seen = BTreeSet::new();
-        let owners: Vec<Value> = ids
-            .into_iter()
-            .filter(|id| seen.insert(id.to_lowercase()))
-            .map(|id| json!({ "_id": id }))
-            .collect();
-        if !owners.is_empty() {
-            misc.insert(key.to_string(), Value::Array(owners));
+        if !ids.is_empty() {
+            let owners = ids.into_iter().map(|id| json!({ "_id": id }));
+            misc.insert(key.to_string(), owners.collect());
         }
     }
     // The incident's own hooks fill in what the template gives and the step leaves out, as they do
