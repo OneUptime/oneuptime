@@ -26,20 +26,21 @@ pub(super) async fn judge_filter_instantaneous(
     response: &Value,
     filter: &Map<String, Value>,
     criteria_already_in_effect: bool,
-) -> Result<Option<String>, NotJudged> {
+) -> Result<CheckJudgement, NotJudged> {
     let check_on_str = text_of(filter, "checkOn");
     if check_on_str == check_on::JAVASCRIPT_EXPRESSION {
         let expr = filter
             .get("value")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        return Ok(evaluate_javascript_expression(
+        let finding = evaluate_javascript_expression(
             ctx.monitor.monitor_type,
             response,
             expr,
             ctx.keep_response_content,
         )
-        .await);
+        .await;
+        return Ok(finding.into());
     }
 
     // Strip evaluateOverTime flags so the instantaneous check runs cleanly.
@@ -75,26 +76,29 @@ pub(super) async fn judge_filter_instantaneous(
                 check_on_str,
                 Some(&Value::Bool(is_online)),
                 text_of(effective_filter, "filterType"),
-            ));
+            )
+            .into());
         }
         return Ok(compare_boolean(
             check_on_str,
             Some(&Value::Bool(false)),
             text_of(effective_filter, "filterType"),
-        ));
+        )
+        .into());
     }
 
     if let Some(coverage) = ctx.receiving_coverage {
         if ctx.monitor.monitor_type == INCOMING_REQUEST
             && check_on_str == check_on::INCOMING_REQUEST
         {
-            return judge_incoming_request_filter_with_coverage(
+            let finding = judge_incoming_request_filter_with_coverage(
                 response,
                 effective_filter,
                 ctx.monitor.now,
                 Some(coverage),
             )
-            .await;
+            .await?;
+            return Ok(finding.into());
         }
         if ctx.monitor.monitor_type == monitor_type::INCOMING_EMAIL
             && check_on_str == extra_check_on::EMAIL_RECEIVED_AT
@@ -127,7 +131,7 @@ pub(super) async fn judge_filter_instantaneous(
                 }
                 _ => None,
             };
-            return Ok(finding);
+            return Ok(finding.into());
         }
     }
 
@@ -153,12 +157,11 @@ async fn judge_interfaces_by_history(
     step_scope: &MonitorStepSeriesScope,
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
-    let reader = ctx.series_reader?;
+) -> CheckJudgement {
     let interfaces = interfaces_with_utilization(response, filter);
-    if interfaces.is_empty() {
-        return None;
-    }
+    let Some(reader) = ctx.series_reader.filter(|_| !interfaces.is_empty()) else {
+        return None.into();
+    };
     let window = BaselineWindow::of(&AnomalySettings::of(filter));
     let query = InterfaceHistoryQuery {
         project_id: ctx.project_id,
@@ -177,7 +180,7 @@ async fn judge_interfaces_by_history(
                 %error,
                 "the earlier weeks of a device's interfaces could not be read"
             );
-            None
+            unread()
         }
     }
 }
@@ -267,7 +270,7 @@ pub(super) struct JudgedCriteria {
     pub(super) finding: Option<String>,
     /// Its row of the monitor's log.
     pub(super) result: MonitorEvaluationCriteriaResult,
-    /// Whether it might be met, had the checks its filters look back over been read.
+    /// Whether it might be met, had what its filters look back on been read.
     pub(super) is_undecided: bool,
 }
 

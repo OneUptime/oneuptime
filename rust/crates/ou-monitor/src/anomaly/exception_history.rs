@@ -104,6 +104,17 @@ impl ExceptionBaseline {
         }
     }
 
+    /// The counts, once there are weeks and windows enough of them for the condition.
+    fn reliable_counts(&self, settings: &AnomalySettings) -> Option<CountStats> {
+        self.counts.filter(|counts| {
+            self.weeks >= MINIMUM_WEEKS && counts.windows >= settings.min_samples.unwrap_or(1.0)
+        })
+    }
+
+    pub(crate) fn is_reliable(&self, settings: &AnomalySettings) -> bool {
+        self.reliable_counts(settings).is_some()
+    }
+
     /// What `count` is out of its range by, the way the condition asks. An unusually high count
     /// takes the least count too: the first few of a quiet service are not a spike.
     pub(crate) fn find_breach(
@@ -112,9 +123,7 @@ impl ExceptionBaseline {
         settings: &AnomalySettings,
         filter_type: &str,
     ) -> Option<Distance> {
-        let counts = self.counts.filter(|counts| {
-            self.weeks >= MINIMUM_WEEKS && counts.windows >= settings.min_samples.unwrap_or(1.0)
-        })?;
+        let counts = self.reliable_counts(settings)?;
         let distance = counts.distance(count, settings.method, settings.sigmas_of_exceptions())?;
         let is_out = (asks_for_more(filter_type)
             && count > distance.highest

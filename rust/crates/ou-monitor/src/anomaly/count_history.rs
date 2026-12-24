@@ -7,6 +7,7 @@
 
 use super::count_window::{kept_since, CountBaseline, WindowPlan};
 use super::kept_reads::KeptReads;
+use super::payload::Normal;
 use super::settings::AnomalySettings;
 use crate::infra_scoping::ch_ts;
 use crate::telemetry_monitor::json_f64;
@@ -53,15 +54,15 @@ pub(crate) struct CountHistory<'a> {
 }
 
 impl CountHistory<'_> {
-    /// What is normal for a window that ends at `window_end`, or `None` while the services have
-    /// sent nothing yet.
+    /// What is normal for a window that ends at `window_end`. `None` for one that no earlier
+    /// week can be compared with: it is never judged.
     pub(crate) async fn read(
         &self,
         counted: &CountedTelemetry,
         window_end: DateTime<Utc>,
         window_seconds: i64,
         settings: &AnomalySettings,
-    ) -> Result<Option<CountBaseline>, ClickHouseError> {
+    ) -> Result<Option<Normal<CountBaseline>>, ClickHouseError> {
         let plan = WindowPlan::new(window_end, window_seconds, settings.window_days);
         let Some((from, to)) = plan.reach() else {
             return Ok(None);
@@ -81,7 +82,8 @@ impl CountHistory<'_> {
         } else {
             match self.first_heard(counted, last_day, first_kept).await? {
                 Some(day) => Some(day),
-                None => return Ok(None),
+                // The services have sent nothing yet.
+                None => return Ok(Some(Normal::StillLearned)),
             }
         };
         let in_rows = match &counted.narrowed_by {
@@ -95,7 +97,11 @@ impl CountHistory<'_> {
             Some(in_rows) => (plan.with_rows_kept(&in_rollup, in_rows), in_rows),
             None => (plan, &in_rollup),
         };
-        Ok(plan.summarize(counts, heard_since, settings.min_samples))
+        let baseline = plan.summarize(counts, heard_since, settings.min_samples);
+        Ok(Some(match baseline {
+            Some(baseline) if baseline.is_reliable => Normal::Known(baseline),
+            _ => Normal::StillLearned,
+        }))
     }
 
     async fn read_windows(
