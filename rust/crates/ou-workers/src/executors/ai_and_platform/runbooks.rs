@@ -2,10 +2,10 @@
 
 use super::*;
 use chrono::SecondsFormat;
-use ou_db_pg::{find_table, InteractionProps, RecordChange};
+use ou_db_pg::InteractionProps;
 use ou_jobs::{runbook_execution_job, RUNBOOK_QUEUE_NAME};
 use ou_model_hooks::runbook::FiveFieldCron;
-use ou_model_hooks::runbook_execution::record_run_started;
+use ou_model_hooks::runbook_execution::{record_run_failed, record_run_started};
 use ou_model_hooks::runbook_run_steps::new_step_executions;
 use ou_model_hooks::runner_job_timeout::{RunnerJobTimeoutKind, TimedOutRunnerJob};
 use sqlx::{postgres::PgRow, PgConnection, PgPool, Postgres, Transaction};
@@ -642,27 +642,15 @@ impl FailedRun<'_> {
         if let Some(changes) = deps.own_changes() {
             changes.runbook_run_ended(self.id);
         }
-        let Some(runs) = find_table("RunbookExecution") else {
-            return;
-        };
-        let failed_at = self.failed_at.to_rfc3339_opts(SecondsFormat::Millis, true);
-        let columns = |status: &str, completed_at: Value, reason: Value| {
-            Map::from_iter([
-                ("status".to_string(), json!(status)),
-                ("completedAt".to_string(), completed_at),
-                ("failureReason".to_string(), reason),
-            ])
-        };
-        let change = RecordChange::new(
-            self.id,
-            Some(self.project_id),
-            Some(columns(self.status_before, Value::Null, Value::Null)),
-            columns("Failed", json!(failed_at), json!(self.reason)),
+        let run = (self.id, self.project_id);
+        record_run_failed(
+            &deps.service,
+            run,
+            self.status_before,
+            self.failed_at,
+            self.reason,
         )
-        .telling(&["status", "completedAt", "failureReason"]);
-        deps.service
-            .record_update_in_audit_log(runs, change, &InteractionProps::root())
-            .await;
+        .await;
     }
 }
 

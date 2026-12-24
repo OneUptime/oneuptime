@@ -32,7 +32,7 @@ pub fn install_server_service(service: Arc<PgService>) {
 }
 
 /// The service installed, if any: without one (a command run beside the server) nobody is told.
-fn server_service() -> Option<Arc<PgService>> {
+pub fn server_service() -> Option<Arc<PgService>> {
     SERVER_SERVICE.read().clone()
 }
 

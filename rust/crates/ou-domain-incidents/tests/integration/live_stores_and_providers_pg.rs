@@ -1364,6 +1364,10 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     set_status("Open").await?;
 
     // Happy path: inserts queued CodeFix AIRun and links IncidentPostmortemActionItem.codeTaskId.
+    // Its number is the project's next one.
+    sqlx::query(r#"UPDATE "Project" SET "aiRunCounter" = 6"#)
+        .execute(&pool)
+        .await?;
     let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
     let task_id_str = provider
         .start_code_task(
@@ -1378,12 +1382,19 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
 
     let run_row = sqlx::query(
         r#"SELECT "runType", "status", "codeFixTaskType", "codeRepositoryId",
-                  "triggeredByIncidentId", "carriedIncidentIds", "taskContext"
+                  "triggeredByIncidentId", "carriedIncidentIds", "taskContext", "taskNumber"
            FROM "AIRun" WHERE "_id" = $1"#,
     )
     .bind(task_uuid)
     .fetch_one(&pool)
     .await?;
+    let counted: Option<i32> = sqlx::query_scalar(r#"SELECT "aiRunCounter" FROM "Project""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        (run_row.try_get::<Option<i32>, _>("taskNumber")?, counted),
+        (Some(7), Some(7))
+    );
     assert_eq!(run_row.try_get::<String, _>("runType")?, "CodeFix");
     assert_eq!(run_row.try_get::<String, _>("status")?, "Queued");
     assert_eq!(
@@ -1441,7 +1452,11 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         .await;
     assert!(matches!(dup, Err(DomainError::Conflict(_))), "{dup:?}");
 
-    // The one task started told of its feed entry.
+    // The one task started told of the item it is linked to, and of its feed entry.
+    assert_eq!(
+        told.updated("IncidentPostmortemActionItem"),
+        vec![(item_id.to_string(), json!({ "codeTaskId": task_id_str }))]
+    );
     let entries = told.rows_created("IncidentFeed");
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert!(entries[0]["feedInfoInMarkdown"]

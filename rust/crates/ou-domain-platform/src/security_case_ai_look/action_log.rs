@@ -14,7 +14,7 @@ use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ou_db_pg::{InteractionProps, PgService, UpdateBy};
+use ou_db_pg::{InteractionProps, PgService, RecordChange, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_model_hooks::feed::GREEN_500;
 use serde_json::{json, Map, Value};
@@ -443,9 +443,11 @@ impl CaseLog<'_> {
         Ok(())
     }
 
-    /// Keeps the report of a close as the case's closing note, unless a person wrote one.
+    /// Keeps the report of a close as the case's closing note, unless a person wrote one. It is
+    /// told as any other change of the note is: to the workflows that wait for one, to the open
+    /// case and to the audit log.
     async fn keep_closing_note(&self, report: &str) -> Result<(), String> {
-        sqlx::query(
+        let kept = sqlx::query(
             r#"UPDATE "SecurityCase"
                   SET "closingNote" = $1, "updatedAt" = $2, "version" = "version" + 1
                 WHERE "_id" = $3 AND "projectId" = $4 AND "closedAt" IS NOT NULL
@@ -457,8 +459,25 @@ impl CaseLog<'_> {
         .bind(self.project_id)
         .execute(self.pool)
         .await
-        .map(|_| ())
-        .map_err(|error| format!("could not keep the closing report on the case: {error}"))
+        .map_err(|error| format!("could not keep the closing report on the case: {error}"))?;
+        if kept.rows_affected() == 0 {
+            return Ok(());
+        }
+        self.service
+            .announce_update("SecurityCase", &[self.case_id], &["closingNote"])
+            .await;
+        let cases = table("SecurityCase").map_err(|error| error.to_string())?;
+        let note = |text: Value| Map::from_iter([("closingNote".to_string(), text)]);
+        let change = RecordChange::new(
+            self.case_id,
+            Some(self.project_id),
+            Some(note(Value::Null)),
+            note(json!(report)),
+        );
+        self.service
+            .record_update_in_audit_log(cases, change, &InteractionProps::root())
+            .await;
+        Ok(())
     }
 
     /// Adds a row for `entry`, before anything is done about it, and gives back its id.

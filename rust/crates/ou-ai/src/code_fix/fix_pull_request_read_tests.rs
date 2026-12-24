@@ -3,7 +3,10 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 use ou_code_host::ci_status::{CodeHostCiSummary, FixPullRequestCiStatus};
 use ou_code_host::pull_request_state::PullRequestState;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    PgService, PgServiceConfig, RecordingAuditEmitter, RecordingRealtimeEmitter,
+    RecordingWorkflowEmitter, SqlxPgExecutor,
+};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -336,5 +339,88 @@ async fn fix_pull_request_reads_covers_ci_red_regression_close_decline_merge_res
         .apply_exception_feedback(run_regtest, PullRequestState::Merged)
         .await;
 
+    Ok(())
+}
+
+/// The open action items a merged pull request was asked for are done as by any other change:
+/// workflows, open pages and the audit log are told of each once, however often the merge is
+/// read. An item somebody decided against stays as it is.
+#[tokio::test]
+async fn a_merged_pull_request_tells_of_the_action_items_it_does() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let pages = Arc::new(RecordingRealtimeEmitter::default());
+    let audit_log = Arc::new(RecordingAuditEmitter::default());
+    let config = PgServiceConfig {
+        workflow_emitter: Some(workflows.clone()),
+        realtime_emitter: Some(pages.clone()),
+        audit_emitter: Some(audit_log.clone()),
+        ..PgServiceConfig::default()
+    };
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let reads = FixPullRequestReads::new(pool.clone(), Arc::new(PgService::new(executor, config)));
+    let [project, state, severity, incident, run, open, decided] = [(); 7].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"INSERT INTO "Project" ("_id", "version", "name", "slug")
+            VALUES ('{project}', 1, 'Shop', 'shop-{project}');
+            INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+            VALUES ('{state}', 1, '{project}', 'Resolved', 'resolved', '#22c55e', 1);
+            INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+            VALUES ('{severity}', 1, '{project}', 'Major', 'major', '#dc2626', 1);
+            INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+            VALUES ('{incident}', 1, '{project}', 'Checkout is down', 'incident-{incident}', '{state}', '{severity}');
+            INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeFixTaskType")
+            VALUES ('{run}', 1, '{project}', 'CodeFix', 'Completed', 'CodeRequest');
+            INSERT INTO "IncidentPostmortemActionItem" ("_id", "version", "projectId", "incidentId", "title", "status", "codeTaskId")
+            VALUES ('{open}', 1, '{project}', '{incident}', 'Retry the queue', 'Open', '{run}'),
+                   ('{decided}', 1, '{project}', '{incident}', 'Rewrite the queue', 'WontDo', '{run}')"##
+    )))
+    .execute(&pool)
+    .await?;
+    for _ in 0..2 {
+        reads.close_action_items_of(run, Some(7)).await;
+    }
+
+    let items: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        r#"SELECT "_id", "status", "closedAt" IS NOT NULL FROM "IncidentPostmortemActionItem"
+           ORDER BY "status""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        items,
+        vec![
+            (open, "Done".to_string(), true),
+            (decided, "WontDo".to_string(), false)
+        ]
+    );
+    let table = "IncidentPostmortemActionItem";
+    let done = (open.to_string(), json!("Done"));
+    let started: Vec<(String, Value)> = (workflows.events().into_iter())
+        .filter(|event| event.table_name == table && event.trigger == "on-update")
+        .map(|event| (event.record_id, event.data["status"].clone()))
+        .collect();
+    assert_eq!(started, vec![done.clone()]);
+    let recorded: Vec<(String, Value)> = (audit_log.updates().into_iter())
+        .filter(|update| update.event.table_name == table && update.event.actor_type == "System")
+        .map(|update| (update.event.record_id, update.after["status"].clone()))
+        .collect();
+    assert_eq!(recorded, vec![done]);
+    let told: Vec<String> = (pages.events().into_iter())
+        .filter(|event| event.table_name == table)
+        .map(|event| event.record_id)
+        .collect();
+    assert_eq!(told, vec![open.to_string()]);
+    let feed: Vec<String> =
+        sqlx::query_scalar(r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(
+        feed,
+        vec![action_item_done_by_pull_request_markdown(
+            "Retry the queue",
+            Some(7)
+        )]
+    );
     Ok(())
 }

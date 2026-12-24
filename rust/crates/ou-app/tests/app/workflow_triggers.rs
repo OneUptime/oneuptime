@@ -1,14 +1,19 @@
 //! The workflows that wait for what the server does itself (#17122), on the server as it is
 //! composed: its own workers move a page on, fire a burn rate rule and find a missed deadline,
 //! and each of them starts the workflow that listens for it. So does each new record, once, also
-//! where a server stopped while it created it (#18198).
+//! where a server stopped while it created it (#18198), and an action item that is closed
+//! (#18694).
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
+use ou_ai::code_fix::fix_pull_request_read::{
+    FixPullRequestRead, FixPullRequestReads, FixPullRequestRow, RunTaskTypes,
+};
 use ou_app::features::Composition;
 use ou_app::workers;
+use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
@@ -448,6 +453,94 @@ fn a_new_record_starts_its_workflow_once_whatever_its_create_meets() -> TestResu
         }
         comp.gate.begin_shutdown();
         let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+        Ok(())
+    })
+}
+
+/// A postmortem action item is closed by the pull request that did it or by a person, and each
+/// workflow that waits for it starts once: one that waits for any change, and one that waits for
+/// when it was closed. An item of a private incident starts none.
+#[test]
+fn a_closed_action_item_starts_the_workflows_that_wait_for_it_once() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        logged();
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let comp = composition(&services, &[]).await?;
+        let pool = comp.datastores.postgres.clone();
+        workers::ensure_queue(&pool).await?;
+        let project = seed_project(&pool).await?;
+        let severity = seed_states_and_severity(&pool, project).await?;
+        let trigger = "incident-postmortem-action-item-on-update";
+        let waiting = [
+            listen(&pool, project, trigger, &[]).await?,
+            listen(&pool, project, trigger, &["closedAt"]).await?,
+        ];
+        let items = find_table("IncidentPostmortemActionItem").ok_or("the action items")?;
+        let service = comp.database.service();
+        let reads = FixPullRequestReads::new(pool.clone(), Arc::clone(&service));
+        for (is_private, once_merged, once_closed) in [(false, 1, 2), (true, 2, 2)] {
+            let [incident, run, pull_request, merged, closed] = [(); 5].map(|()| Uuid::new_v4());
+            execute(
+                &pool,
+                format!(
+                    r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "isPrivate",
+                           "currentIncidentStateId", "incidentSeverityId")
+                       SELECT '{incident}', 1, '{project}', 'Checkout is down', 'incident-{incident}', {is_private},
+                              "_id", '{severity}'
+                         FROM "IncidentState" WHERE "projectId" = '{project}' AND "isResolvedState";
+                       INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeFixTaskType")
+                       VALUES ('{run}', 1, '{project}', 'CodeFix', 'Completed', 'CodeRequest');
+                       INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "aiRunId", "title",
+                           "pullRequestState", "pullRequestNumber")
+                       VALUES ('{pull_request}', 1, '{project}', '{run}', 'Retry the queue', 'open', 7);
+                       INSERT INTO "IncidentPostmortemActionItem" ("_id", "version", "projectId", "incidentId", "title",
+                           "status", "codeTaskId")
+                       VALUES ('{merged}', 1, '{project}', '{incident}', 'Retry the queue', 'Open', '{run}'),
+                              ('{closed}', 1, '{project}', '{incident}', 'Tell the shops', 'Open', NULL)"#
+                ),
+            )
+            .await?;
+            let row = FixPullRequestRow {
+                id: pull_request,
+                project_id: project,
+                ai_run_id: Some(run),
+                number: Some(7),
+                ci_status: None,
+            };
+            let read = FixPullRequestRead {
+                state: PullRequestState::Merged,
+                merge_commit_sha: None,
+                merged_at: Some(Utc::now()),
+                ci: None,
+                label: "acme/shop#7".to_string(),
+            };
+            reads
+                .record(&row, read, None, &mut RunTaskTypes::new())
+                .await?;
+            for workflow in waiting {
+                let runs = runs_of(&pool, workflow).await?;
+                assert_eq!(runs, once_merged, "merged, private: {is_private}");
+            }
+            let done = Map::from_iter([("status".to_string(), json!("Done"))]);
+            service
+                .update_one_by_id(items, closed, done, None, &InteractionProps::root())
+                .await?;
+            for workflow in waiting {
+                let runs = runs_of(&pool, workflow).await?;
+                assert_eq!(runs, once_closed, "closed, private: {is_private}");
+            }
+            let done: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "IncidentPostmortemActionItem"
+                   WHERE "incidentId" = $1 AND "status" = 'Done' AND "closedAt" IS NOT NULL"#,
+            )
+            .bind(incident)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(done, 2, "private: {is_private}");
+        }
+        comp.gate.begin_shutdown();
         Ok(())
     })
 }
