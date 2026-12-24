@@ -16,10 +16,10 @@
 //! this way.
 
 use crate::error::SandboxError;
-use crate::host::HostRuntime;
 use crate::js::regexp::MatchGroups;
 use crate::js::regexp_automaton::Automaton;
 use crate::js::regexp_backtrack::{is_ascii_word, is_line_terminator, AnchorKind, Flags, Node};
+use crate::js::regexp_visits::Visits;
 use regex_automata::nfa::thompson::WhichCaptures;
 use regex_automata::Input;
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, Look as HirLook, Repetition};
@@ -42,12 +42,6 @@ const MAX_LOOKAROUNDS: usize = 32;
 /// How deep repeats of what can match nothing may sit in one another
 /// (`MAX_EMPTY_REPEAT_NESTING`).
 const MAX_EMPTY_REPEAT_NESTING: usize = 8;
-/// How many steps finding the matches of one text may visit: these, and so many more for each
-/// byte of it. A pattern people write needs a few for each character.
-const VISITS_PER_TEXT: usize = 4_000_000;
-const VISITS_PER_BYTE: usize = 512;
-/// How many steps are visited before the time of a script is looked at again.
-const VISITS_PER_LOOK_AT_TIME: usize = 100_000;
 /// How many slots of a way are copied in the time of a visit.
 const SLOTS_PER_VISIT: usize = 16;
 /// How many slots the ways through a pattern may have together (8 MB).
@@ -229,22 +223,21 @@ impl LinearReader {
         Some(compiler.reader(main, groups))
     }
 
-    /// The match that starts at `start`, within the time that `host` has left.
+    /// The match that starts at `start`.
     pub(super) fn match_at(
         &self,
         text: &str,
         start: usize,
-        host: Option<&HostRuntime>,
+        visits: &mut Visits<'_>,
     ) -> Result<Option<MatchGroups>, SandboxError> {
-        let mut visits = Visits::of(text, host);
-        let held = self.held(text, &mut visits)?;
+        let held = self.held(text, visits)?;
         let mut found = vec![None; self.groups + 1];
         // Very many groups are read some at a time.
         let (mut read, mut at_once) = (0, self.groups);
         loop {
             let groups = read..self.groups.min(read + at_once);
             let mut machine = Machine::new(self, groups.clone());
-            match machine.run(text, start, &held, &mut visits) {
+            match machine.run(text, start, &held, visits) {
                 Ok(Some((end, slots))) => {
                     found[0] = Some((start, end));
                     read_groups(&slots, &mut found[groups.start + 1..=groups.end]);
@@ -435,7 +428,10 @@ impl LinearRegex {
                     start = Some(found);
                     false
                 })?;
-                start.map_or(Ok(None), |start| self.reader.match_at(text, start, None))
+                let mut visits = Visits::of_text(text);
+                start.map_or(Ok(None), |start| {
+                    self.reader.match_at(text, start, &mut visits)
+                })
             }
             Err(stopped) => Err(stopped.into()),
         }
@@ -449,18 +445,23 @@ impl LinearRegex {
         groups: Range<usize>,
         mut found: impl FnMut(usize, usize, &[usize]) -> bool,
     ) -> Result<(), Stopped> {
-        let mut from = match &self.outline {
-            Some(outline) => match outline.find(&Input::new(text)) {
-                Some(first) => first.start(),
-                None => return Ok(()),
-            },
-            None => 0,
-        };
-        if !self.required.iter().all(|look| look.is_match(text)) {
-            return Ok(());
+        // What a match needs is looked for first, unless that could take long.
+        let mut visits = Visits::of_text(text);
+        let mut from = 0;
+        if let Some(outline) = &self.outline {
+            if visits.in_one_go(outline.steps(), text.len())? {
+                let Some(first) = outline.find(&Input::new(text)) else {
+                    return Ok(());
+                };
+                from = first.start();
+            }
+        }
+        for look in &self.required {
+            if visits.in_one_go(look.steps(), text.len())? && !look.is_match(text) {
+                return Ok(());
+            }
         }
         let reader = &self.reader;
-        let mut visits = Visits::of(text, None);
         let held = reader.held(text, &mut visits)?;
         let starts = reader.read(&self.reversed, text, (false, from), &held, &mut visits)?;
         let mut machine = Machine::new(reader, groups);
@@ -473,42 +474,6 @@ impl LinearRegex {
                     from = if end > start { end } else { end + 1 };
                 }
                 None => from = start + 1,
-            }
-        }
-        Ok(())
-    }
-}
-
-/// How many more steps may be visited, and the script whose time they take.
-struct Visits<'h> {
-    left: usize,
-    host: Option<&'h HostRuntime>,
-    /// How many were visited since the script's time was looked at.
-    unseen: usize,
-}
-
-impl<'h> Visits<'h> {
-    /// Those a text may take, or a script of which only the time counts.
-    fn of(text: &str, host: Option<&'h HostRuntime>) -> Self {
-        let left = VISITS_PER_TEXT.saturating_add(text.len().saturating_mul(VISITS_PER_BYTE));
-        Self {
-            left: if host.is_some() { usize::MAX } else { left },
-            host,
-            unseen: 0,
-        }
-    }
-
-    fn spend(&mut self, visited: usize) -> Result<(), SandboxError> {
-        self.left = self.left.checked_sub(visited).ok_or_else(|| {
-            SandboxError::RuntimeError(
-                "RangeError: Regular expression execution step limit exceeded".to_string(),
-            )
-        })?;
-        self.unseen += visited;
-        if self.unseen >= VISITS_PER_LOOK_AT_TIME {
-            self.unseen = 0;
-            if let Some(host) = self.host {
-                host.check_budget(1)?;
             }
         }
         Ok(())

@@ -351,14 +351,20 @@ pub fn charge(bytes: usize) {
     });
 }
 
-/// Notes on this thread's tracker, if it has one, that a step needed `bytes`
-/// more than the run has room for ([`MemoryTracker::exceed`]).
-pub fn exceed(bytes: usize) {
-    TRACKER.with(|slot| {
-        if let Some(tracker) = slot.borrow().as_ref() {
+/// Notes on this thread's tracker that a step needed `bytes` more than the
+/// run has room for ([`MemoryTracker::exceed`]): the error it fails with.
+pub fn out_of_room(bytes: usize) -> SandboxError {
+    TRACKER.with(|slot| match slot.borrow().as_ref() {
+        Some(tracker) => {
+            let error = tracker.out_of_room(bytes);
             tracker.exceed(bytes);
+            error
         }
-    });
+        None => SandboxError::MemoryLimitExceeded {
+            limit_bytes: usize::MAX,
+            attempted_bytes: bytes,
+        },
+    })
 }
 
 /// Bytes this thread's tracker has room for before its limit (`usize::MAX`
