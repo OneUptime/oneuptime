@@ -2,7 +2,9 @@ use super::reading::{LevelRow, NotificationRow, RecordRow, RunRow, RunRows, Step
 use super::run::OnCallRun;
 use ou_db_pg::workspace_messaging::OnCallRunEnding;
 use ou_model_hooks::DashboardUrl;
+use ou_notifications::{set_installation_brand, InstallationBrand};
 use serde::Deserialize;
+use std::sync::Arc;
 use uuid::uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -99,6 +101,32 @@ fn a_run_is_told_as_node_told_it() -> TestResult {
         let run = run.ok_or_else(|| format!("{name}: it pages about a record"))?;
         assert_eq!(says(run, None), node_says, "{name}");
     }
+    Ok(())
+}
+
+/// An installation that goes by a name of its own is named by it: as who paged, and where every
+/// step is read.
+#[test]
+fn a_run_is_told_in_the_installations_name() -> TestResult {
+    set_installation_brand(Arc::new(|| InstallationBrand {
+        product_name: Some("Acme Ops".to_owned()),
+        ..InstallationBrand::default()
+    }));
+    let cases: Vec<Case> = serde_json::from_str(RUNS)?;
+    let mut paged_by_itself = 0;
+    for case in cases {
+        let (name, run, node_says) = case.read();
+        let run = run.ok_or_else(|| format!("{name}: it pages about a record"))?;
+        let told = says(run, None).map(|says| (says.markdown, says.text));
+        let expected = node_says.map(|says| {
+            let named = |said: String| said.replace("OneUptime", "Acme Ops");
+            (named(says.markdown), named(says.text))
+        });
+        assert_eq!(told, expected, "{name}");
+        paged_by_itself +=
+            usize::from(told.is_some_and(|(_, text)| text.starts_with("Acme Ops is paging")));
+    }
+    assert_eq!(paged_by_itself, 1);
     Ok(())
 }
 
