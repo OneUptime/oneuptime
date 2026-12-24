@@ -203,15 +203,27 @@ pub(super) async fn docs_search_json(
     }
     let (query, limit) = read_search_params(&uri);
     let answer = if query.trim_matches(is_js_space).is_empty() {
-        DocsSearchAnswer {
-            query: String::new(),
-            results: Vec::new(),
-            words: Vec::new(),
-        }
+        Ok(DocsSearchAnswer::default())
     } else {
-        engine.search_index_for(lang).search(&query, lang, limit)
+        engine.search(&query, lang, limit).await
     };
-    json_response(StatusCode::OK, Some("public, max-age=300"), &answer)
+    docs_json(answer.as_ref(), "public, max-age=300")
+}
+
+/// What was read of the docs as JSON, kept as `cache_control` says; a read that failed is no
+/// answer: the search box then keeps to the pages' titles.
+fn docs_json(read: Result<&impl Serialize, &String>, cache_control: &'static str) -> Response {
+    match read {
+        Ok(answer) => json_response(StatusCode::OK, Some(cache_control), answer),
+        Err(error) => {
+            tracing::error!(%error, "the docs could not be read for a search");
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                None,
+                &serde_json::json!({ "error": "The docs could not be searched. Try again in a moment." }),
+            )
+        }
+    }
 }
 
 pub(super) async fn docs_search_index_json(
@@ -228,11 +240,8 @@ pub(super) async fn docs_search_index_json(
     if !is_supported_docs_language(lang) {
         return json_response(StatusCode::NOT_FOUND, None, &serde_json::json!([]));
     }
-    json_response(
-        StatusCode::OK,
-        Some("public, max-age=600"),
-        &engine.search_outline_for(lang),
-    )
+    let outline = engine.search_outline_for(lang).await;
+    docs_json(outline.as_deref(), "public, max-age=600")
 }
 
 pub(super) async fn docs_glossary_json(

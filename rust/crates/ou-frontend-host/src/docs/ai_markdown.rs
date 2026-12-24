@@ -690,6 +690,89 @@ pub fn split_docs_body(markdown: &str) -> (String, Vec<DocsBodySection>) {
 }
 
 // ============================================================================
+// What a section says, as plain text (AIDocsReader.ts plainTextOfDocs)
+// ============================================================================
+
+/// Whether a trimmed line is a table's rule: `| --- | :---: |`.
+fn is_table_rule(line: &str) -> bool {
+    line.contains('-')
+        && line
+            .chars()
+            .all(|c| is_js_space(c) || matches!(c, ':' | '|' | '-'))
+}
+
+/// `line` without a component's own syntax: `:::details More` is `More`.
+fn without_component(line: &str) -> &str {
+    let rest = line.trim_start_matches(':');
+    if line.len() - rest.len() < 3 {
+        return line;
+    }
+    rest.trim_start_matches(is_js_space)
+        .trim_start_matches(|c: char| c.is_ascii_lowercase() || c == '-')
+        .trim_start_matches(is_js_space)
+}
+
+/// `line` without what opens it and is not its words: a heading's marks, a quote's and its
+/// callout's, a list's bullet or number, a tab's.
+fn without_line_marker(line: &str) -> &str {
+    let after_space = |marker_length: usize| {
+        let after = &line[marker_length..];
+        let words = after.trim_start_matches(is_js_space);
+        if words.len() < after.len() {
+            words
+        } else {
+            line
+        }
+    };
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        return after_space(hashes);
+    }
+    if let Some(quoted) = line.strip_prefix('>') {
+        let quoted = quoted.trim_start_matches(is_js_space);
+        let callout = quoted.strip_prefix("[!").and_then(|rest| {
+            let name = rest.bytes().take_while(u8::is_ascii_uppercase).count();
+            (name > 0).then(|| rest[name..].strip_prefix(']')).flatten()
+        });
+        return callout.map_or(quoted, |words| words.trim_start_matches(is_js_space));
+    }
+    if line.starts_with(['-', '*', '+']) {
+        return after_space(1);
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 && line[digits..].starts_with(['.', ')']) {
+        return after_space(digits + 1);
+    }
+    if line.starts_with("@tab") {
+        return after_space("@tab".len());
+    }
+    line
+}
+
+/// What a page or a section says, as plain text (`plainTextOfDocs`): fenced code, tables' rules
+/// and components' own syntax left out, a collapsible's title kept, links and emphasis read as
+/// their words.
+pub fn plain_text_of_docs(markdown: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    for line in markdown.split('\n') {
+        if is_fence_line(line) {
+            in_fence = !in_fence;
+            continue;
+        }
+        let trimmed = js_trim(line);
+        if in_fence || trimmed.is_empty() || is_table_rule(trimmed) {
+            continue;
+        }
+        let text = without_line_marker(without_component(trimmed)).replace('|', " ");
+        if !js_trim(&text).is_empty() {
+            lines.push(strip_inline_markdown(&text));
+        }
+    }
+    js_trim(&collapse_white_space(&lines.join(" "))).to_string()
+}
+
+// ============================================================================
 // The Glossary's terms and other names (Glossary.ts parseGlossary)
 // ============================================================================
 

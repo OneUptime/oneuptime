@@ -1,57 +1,151 @@
-//! Full-text typo-tolerant docs search index, snippets, and glossary types.
+//! The docs' search box, and the Docs group of the Dashboard's Search (Cmd/Ctrl+K): what
+//! `/docs/search/<lang>.json?q=` answers (Node's `FeatureSet/Docs/Utils/DocsSearch.ts`, #6822).
+//!
+//! It ranks the index Ask AI's search reads ([`super::ai_reader`]), by the same words and the same
+//! lists of a reader's other words ([`super::search_words`]), and forgives the way people type: a
+//! word with a wrong letter or two ("escalaton"), the start of a word as it is being typed
+//! ("kube"), a reader's word for what the docs call otherwise ("pager").
+//!
+//! Every word typed must be found in a result; a word nothing in the docs is like is set aside,
+//! and when no result has them all, the ones with most of them are offered. A word a question is
+//! phrased with is not looked for, and a question also gets the pages named for part of it, since
+//! its verb is often one the page that answers it never says (#8334), or, where no page is, the
+//! sections whose headings hold half its words (#8698). A page's title counts most, then a
+//! section's heading, then what a section says; a word every page holds counts little; a guide goes
+//! above a reference page for the same words; and one page offers at most three results.
+
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use unicode_normalization::UnicodeNormalization;
 
-use super::*;
+use super::ai_index::{
+    docs_phrase_of, DocsAiLanguageIndex, DocsIndexEntry, DocsIndexedPage, DocsIndexedSection,
+    DocsTermReader, IN_PAGE_GROUP, IN_PAGE_HEADINGS, IN_PAGE_SUMMARY, IN_PAGE_TITLE,
+    IN_SECTION_TITLE,
+};
+use super::ai_markdown::{js_trim, summarize_docs_page};
+use super::ai_reader::{
+    compounds_of, cut_question_words, extract_docs_code_identifiers, glossary_other_names,
+    split_docs_words, unique, DocsStemmer, GLOSSARY_PAGE,
+};
+use super::search_words::{
+    docs_search_question_words, docs_search_separable_particles, docs_search_synonyms,
+    fold_docs_search_word, has_unspaced_script, is_docs_search_asking_word, is_word_char,
+    locale_compare, lower, typo_allowance, utf16_len, DocsVocabularyMatch,
+};
+use super::views::{localize_docs_url, translate};
+use super::{
+    is_js_space, js_prefix, DocsContentStore, DocsLocaleStrings, DocsNavGroup, DocsNavLink,
+    DocsPlaceholderContext, DOCS_SEARCH_DEFAULT_LIMIT, DOCS_SEARCH_MAX_LIMIT,
+    DOCS_SEARCH_QUERY_MAX_LENGTH, DOCS_SEARCH_RESULTS_PER_PAGE, DOCS_SEARCH_SNIPPET_LEAD,
+    DOCS_SEARCH_SNIPPET_LENGTH,
+};
 
-// ============================================================================
-// Full-Text Server Search (h2/h3 chunking, typos, prefix, synonyms, weights)
-// ============================================================================
+// How much a word found in each place counts.
+const PAGE_TITLE_WEIGHT: f64 = 10.0;
+const SECTION_TITLE_WEIGHT: f64 = 8.0;
+const SUMMARY_WEIGHT: f64 = 3.0;
+const HEADINGS_WEIGHT: f64 = 3.0;
+const GROUP_WEIGHT: f64 = 2.0;
+/// The page's title, for a section of it: "website ssl" finds Website Monitor's SSL section.
+const PAGE_TITLE_FOR_SECTION_WEIGHT: f64 = 2.0;
+const SECTION_TEXT_WEIGHT: f64 = 3.0;
+const PAGE_TEXT_WEIGHT: f64 = 1.5;
 
-/// A single search hit returned by `/docs/search/:lang.json`.
+// How much each way of matching a typed word counts, against the word itself. A word with a
+// synonym is a reader's word for the docs' one: "pager" means on-call, not "page" (which its stem
+// shares), so the synonym counts in full and the word itself for a little.
+const SYNONYM_WEIGHT: f64 = 1.0;
+const WORD_START_SYNONYM_WEIGHT: f64 = 0.95;
+const WORD_WITH_SYNONYM_WEIGHT: f64 = 0.3;
+const HYPHEN_PARTS_WEIGHT: f64 = 0.6;
+/// The start of a word no page holds as it is typed ("kube").
+const WORD_START_WEIGHT: f64 = 0.7;
+/// The start of a word pages hold already ("page" while "pages" is typed): a little.
+const KNOWN_WORD_START_WEIGHT: f64 = 0.3;
+const ONE_TYPO_WEIGHT: f64 = 0.75;
+const TWO_TYPOS_WEIGHT: f64 = 0.5;
+
+const GUIDE_BOOST: f64 = 1.4;
+/// A section that says what was typed word for word, three words or more.
+const PHRASE_BOOST: f64 = 3.0;
+const PHRASE_LEAST_WORDS: usize = 3;
+/// A page whose name is what was typed, word for word: it opens first.
+const NAME_BOOST: f64 = 3.0;
+/// What the name of a page named for part of a question counts for: the share of the question's
+/// words the page holds, to this power. The rest counts for the share squared.
+const QUESTION_NAME_SHARE_POWER: f64 = 0.5;
+/// The least share of a question's words the heading of a section that answers it holds.
+const QUESTION_HEADING_LEAST_SHARE: f64 = 0.5;
+/// The least share of the words typed that a result holds.
+const LEAST_SHARE: f64 = 0.5;
+/// A question mark: Latin, full-width, Arabic script's, and Spanish's opening one.
+const QUESTION_MARKS: [char; 4] = ['?', '？', '؟', '¿'];
+
+// How many docs words one typed word may stand for, by its start or a typo.
+const MOST_WORD_STARTS: usize = 12;
+const MOST_TYPO_MATCHES: usize = 6;
+
+/// A result of the search box.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocsSearchResult {
-    /// Page title or section heading.
+    /// The page's title, or the section's heading.
     pub title: String,
-    /// Breadcrumb (`group` or `group · page`).
-    pub where_label: String,
-    /// Localized URL (including `#anchor` for section hits).
+    /// Where it is, as the nav names it: the group, then the page for a section.
+    pub r#where: String,
+    /// The page in the reader's language, at the section for a section.
     pub url: String,
-    /// Excerpt around the matched term (~160 chars, ~50 char lead).
+    /// A line of what it says, around the first word found.
     pub snippet: String,
-    /// `true` when this result points to an `h2`/`h3` section.
+    /// Whether it opens an h2 or h3 section.
     pub is_section: bool,
-    /// `true` when the page is marked `isGuide` in `DocsNav`.
+    /// Whether its page is a guide.
     pub is_guide: bool,
 }
 
-/// JSON response returned by `/docs/search/:lang.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What `/docs/search/<lang>.json` answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocsSearchAnswer {
-    /// Trimmed query string.
+    /// What was typed, trimmed.
     pub query: String,
-    /// Ranked hits (at most `limit`, max 3 per page).
+    /// The results, best first.
     pub results: Vec<DocsSearchResult>,
-    /// Matched vocabulary terms for client highlighting.
+    /// The words of the results' titles and lines that matched what was typed, as they are written
+    /// there ("escalation" for "escalaton"): what the search box marks.
     pub words: Vec<String>,
 }
 
-/// Outline entry returned by `/docs/search-index/:lang.json`.
+/// A page of the docs' outline, `/docs/search-index/<lang>.json` (Node's
+/// `FeatureSet/Docs/Utils/SearchIndex.ts`), under the short names tools read it by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocsSearchOutlineEntry {
-    /// Page title.
+    /// The page's title, as the nav shows it in the language.
+    #[serde(rename = "t")]
     pub title: String,
-    /// Sidebar group title.
+    /// The page's group, as the nav shows it in the language.
+    #[serde(rename = "c")]
     pub group: String,
-    /// Localized page URL.
+    /// The page's address in the language.
+    #[serde(rename = "u")]
     pub url: String,
-    /// First-paragraph summary.
+    /// The page's first paragraph, cut to a line.
+    #[serde(rename = "d")]
     pub summary: String,
-    /// Heading titles on this page.
-    pub headings: Vec<String>,
+    /// The page's h2 and h3 headings.
+    #[serde(rename = "h")]
+    pub headings: Vec<DocsSearchHeading>,
+}
+
+/// A heading of the docs' outline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocsSearchHeading {
+    /// What it says, without Markdown.
+    #[serde(rename = "t")]
+    pub text: String,
+    /// Its anchor on the page.
+    #[serde(rename = "a")]
+    pub anchor: String,
 }
 
 /// Link to a docs page referenced by a glossary term (`Glossary.ts:DocsGlossaryLink`).
@@ -100,685 +194,886 @@ pub struct DocsGlossary {
     pub entries: Vec<DocsGlossaryEntry>,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct IndexedSection {
-    pub(super) heading: String,
-    pub(super) anchor: String,
-    pub(super) text: String,
-    token_counts: HashMap<String, usize>,
-    word_count: usize,
-    heading_tokens: HashSet<String>,
+/// One way a typed word is found: every one of `terms` in the same result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocsQueryAlternative {
+    /// The docs words.
+    pub terms: Vec<String>,
+    /// How much finding them counts, against the typed word itself.
+    pub weight: f64,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct IndexedPage {
-    pub(super) page_key: String,
-    pub(super) title: String,
-    pub(super) group: String,
-    is_guide: bool,
-    pub(super) summary: String,
-    full_text: String,
-    title_tokens: HashSet<String>,
-    group_tokens: HashSet<String>,
-    summary_tokens: HashSet<String>,
-    headings_tokens: HashSet<String>,
-    text_counts: HashMap<String, usize>,
-    pub(super) sections: Vec<IndexedSection>,
+/// A word that was typed, with the ways it may be found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocsQueryWord {
+    /// The word, as typed.
+    pub typed: String,
+    /// The ways it may be found: one at least.
+    pub alternatives: Vec<DocsQueryAlternative>,
 }
 
-fn tokenize_search_words(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut cur = String::new();
-    for ch in text.nfc().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            words.push(std::mem::take(&mut cur));
+// ============================================================================
+// What was typed, read (DocsSearch.readQuery)
+// ============================================================================
+
+fn add_alternative(alternatives: &mut Vec<DocsQueryAlternative>, terms: Vec<String>, weight: f64) {
+    if terms.is_empty() {
+        return;
+    }
+    match alternatives.iter_mut().find(|known| known.terms == terms) {
+        Some(known) => known.weight = known.weight.max(weight),
+        None => alternatives.push(DocsQueryAlternative { terms, weight }),
+    }
+}
+
+/// Docs words a typed word may stand for, by its start or a typo, each counting for less the less
+/// it is used than the most used of them (`addByUse`): half typed, "kube" more likely means
+/// Kubernetes, on many pages, than kubectl, on a few, though kubectl is the rarer word.
+fn add_by_use(
+    alternatives: &mut Vec<DocsQueryAlternative>,
+    matches: Vec<DocsVocabularyMatch>,
+    weight_of: impl Fn(&DocsVocabularyMatch) -> f64,
+) {
+    let most_used = matches.iter().map(|found| found.pages).max().unwrap_or(1);
+    let most_used = f64::from(most_used.max(1));
+    for found in matches {
+        let weight = weight_of(&found) * (0.5 + 0.5 * f64::from(found.pages) / most_used);
+        add_alternative(alternatives, vec![found.term], weight);
+    }
+}
+
+/// Reads the words that were typed as one language's index holds them.
+struct QueryReader<'a> {
+    index: &'a DocsAiLanguageIndex,
+    stemmer: DocsStemmer,
+}
+
+impl QueryReader<'_> {
+    /// The synonyms of a typed word, each as the docs words it stands for: a phrase as its words, a
+    /// word start as the docs words it starts (`synonymAlternatives`).
+    fn synonyms_of(&mut self, typed: &str) -> Vec<DocsQueryAlternative> {
+        let mut alternatives = Vec::new();
+        let vocabulary = &self.index.vocabulary;
+        let synonyms = docs_search_synonyms(&self.index.language);
+        for synonym in synonyms
+            .get(&fold_docs_search_word(typed))
+            .into_iter()
+            .flatten()
+        {
+            if synonym.is_word_start {
+                let start = fold_docs_search_word(&synonym.words);
+                let started = vocabulary.starting_with(&start, MOST_WORD_STARTS);
+                if vocabulary.has(&start) {
+                    add_alternative(&mut alternatives, vec![start], WORD_START_SYNONYM_WEIGHT);
+                }
+                for found in started {
+                    add_alternative(
+                        &mut alternatives,
+                        vec![found.term],
+                        WORD_START_SYNONYM_WEIGHT,
+                    );
+                }
+                continue;
+            }
+            let terms = unique(self.stemmer.tokenize(&synonym.words));
+            if terms.iter().all(|term| vocabulary.has(term)) {
+                add_alternative(&mut alternatives, terms, SYNONYM_WEIGHT);
+            }
+        }
+        alternatives
+    }
+
+    /// Chinese and Japanese: each pair of characters of `pieces`, what `typed` is without its
+    /// question words, is a word to find.
+    fn read_unspaced(&mut self, typed: &str, pieces: &[String]) -> Vec<DocsQueryWord> {
+        let mut synonyms = self.synonyms_of(typed);
+        for piece in pieces.iter().filter(|piece| *piece != typed) {
+            for synonym in self.synonyms_of(piece) {
+                add_alternative(&mut synonyms, synonym.terms, synonym.weight);
+            }
+        }
+        unique(self.stemmer.tokenize(&pieces.join(" ")))
+            .into_iter()
+            .map(|pair| {
+                let mut alternatives = synonyms.clone();
+                if self.index.vocabulary.has(&pair) {
+                    add_alternative(&mut alternatives, vec![pair.clone()], 1.0);
+                }
+                DocsQueryWord {
+                    typed: pair,
+                    alternatives,
+                }
+            })
+            .collect()
+    }
+
+    /// The ways to find a word written with spaces around it. `is_being_typed`: nothing was typed
+    /// after it, so it may be the start of a word.
+    fn read_word(&mut self, typed: &str, is_being_typed: bool) -> Vec<DocsQueryAlternative> {
+        let mut alternatives = self.synonyms_of(typed);
+        let vocabulary = &self.index.vocabulary;
+        let tokens = self.stemmer.tokenize(typed);
+        let parts: Vec<&str> = typed.split('-').filter(|part| !part.is_empty()).collect();
+        if parts.len() >= 2 {
+            // "on-call": the whole word joined, or else its parts in one place.
+            let part_terms = unique(self.stemmer.tokenize(&parts.join(" ")));
+            if let Some(joined) = tokens.last().filter(|joined| vocabulary.has(joined)) {
+                add_alternative(&mut alternatives, vec![joined.clone()], 1.0);
+            }
+            if part_terms.iter().all(|term| vocabulary.has(term)) {
+                add_alternative(&mut alternatives, part_terms, HYPHEN_PARTS_WEIGHT);
+            }
+            return alternatives;
+        }
+        let Some(term) = tokens.into_iter().next() else {
+            // A word every question has ("how", "the"): nothing of its own to find.
+            return alternatives;
+        };
+        let is_known = vocabulary.has(&term);
+        if !alternatives.is_empty() {
+            // A reader's word for a docs word: the docs word first, itself after.
+            if is_known {
+                add_alternative(&mut alternatives, vec![term], WORD_WITH_SYNONYM_WEIGHT);
+            }
+            return alternatives;
+        }
+        if is_known {
+            add_alternative(&mut alternatives, vec![term.clone()], 1.0);
+        }
+        if is_being_typed || !is_known {
+            let starts = unique([fold_docs_search_word(typed), term.clone()])
+                .iter()
+                .filter(|start| start.chars().nth(1).is_some())
+                .flat_map(|start| vocabulary.starting_with(start, MOST_WORD_STARTS))
+                .collect();
+            // A word pages hold is meant as typed, unless a word it starts is on many more pages:
+            // "kube" is a word of "kube-system", but who types it means Kubernetes.
+            let own_pages = vocabulary.pages_holding(&term);
+            add_by_use(&mut alternatives, starts, |found| {
+                if !is_known || found.pages >= 3 * own_pages {
+                    WORD_START_WEIGHT
+                } else {
+                    KNOWN_WORD_START_WEIGHT
+                }
+            });
+        }
+        if !is_known {
+            let near = vocabulary.near(&term, typo_allowance(&term), MOST_TYPO_MATCHES);
+            add_by_use(&mut alternatives, near, |found| {
+                if found.distance == 1 {
+                    ONE_TYPO_WEIGHT
+                } else {
+                    TWO_TYPOS_WEIGHT
+                }
+            });
+        }
+        alternatives
+    }
+
+    /// Two typed words found in the one word they make, where the language writes names that way
+    /// ([`compounds_of`]): each of the two may be found in it, so a page named
+    /// "Webbplatsövervakning" holds both "övervaka" and "webbplats" (`addCompounds`).
+    fn add_compounds(&self, words: &mut [DocsQueryWord]) {
+        for first in 0..words.len() {
+            for second in 0..words.len() {
+                if first == second {
+                    continue;
+                }
+                let pair = [words[first].typed.clone(), words[second].typed.clone()];
+                for compound in compounds_of(self.index, &pair) {
+                    for word in [first, second] {
+                        add_alternative(&mut words[word].alternatives, vec![compound.clone()], 1.0);
+                    }
+                }
+            }
         }
     }
-    if !cur.is_empty() {
-        words.push(cur);
+
+    /// The exact code identifiers that were typed (environment variables, dotted keys), beside
+    /// their words (#11893): the page that defines one comes before pages that say its words.
+    fn read_identifiers(&self, query: &str, is_typing: bool) -> Vec<DocsQueryWord> {
+        let vocabulary = &self.index.vocabulary;
+        unique(extract_docs_code_identifiers(query))
+            .into_iter()
+            .map(|identifier| {
+                let mut alternatives = Vec::new();
+                if vocabulary.has(&identifier) {
+                    add_alternative(&mut alternatives, vec![identifier.clone()], 1.0);
+                }
+                if is_typing || alternatives.is_empty() {
+                    let started = vocabulary.starting_with(&identifier, MOST_WORD_STARTS);
+                    add_by_use(&mut alternatives, started, |_| WORD_START_WEIGHT);
+                }
+                DocsQueryWord {
+                    typed: identifier,
+                    alternatives,
+                }
+            })
+            .filter(|word| !word.alternatives.is_empty())
+            .collect()
+    }
+}
+
+/// [`read_query`], for a query already compared with the docs' phrases.
+fn words_to_find(index: &DocsAiLanguageIndex, query: &str, is_phrase: bool) -> Vec<DocsQueryWord> {
+    let language = index.language.as_str();
+    let is_typing = !query.ends_with(is_js_space);
+    let question_words = docs_search_question_words(language);
+    let mut reader = QueryReader {
+        index,
+        stemmer: DocsStemmer::new(language),
+    };
+    // Each typed word, and what of it is no question word.
+    let typed_words: Vec<(String, Vec<String>)> = split_docs_words(query)
+        .into_iter()
+        .map(|typed| {
+            let kept = if is_phrase {
+                vec![typed.clone()]
+            } else if question_words.contains(&fold_docs_search_word(&typed)) {
+                Vec::new()
+            } else {
+                cut_question_words(&typed, language)
+            };
+            (typed, kept)
+        })
+        .collect();
+    let is_only_question_words = typed_words.iter().all(|(_, kept)| kept.is_empty());
+    let last = typed_words.len().saturating_sub(1);
+    let mut words: Vec<DocsQueryWord> = Vec::new();
+    for (position, (typed, mut kept)) in typed_words.into_iter().enumerate() {
+        if is_only_question_words {
+            kept = vec![typed.clone()];
+        }
+        if kept.is_empty() {
+            continue;
+        }
+        if has_unspaced_script(&typed) {
+            words.extend(reader.read_unspaced(&typed, &kept));
+            continue;
+        }
+        let alternatives = reader.read_word(&typed, is_typing && position == last);
+        if !alternatives.is_empty() {
+            words.push(DocsQueryWord {
+                typed,
+                alternatives,
+            });
+        }
+    }
+    reader.add_compounds(&mut words);
+    words.extend(reader.read_identifiers(query, is_typing));
+
+    // A verb's first part written apart from it is found in the verb it joins, which its other
+    // word now holds, and never alone (#8698); typed with nothing else, or in a phrase the docs
+    // say, it is read as a word.
+    let particles = docs_search_separable_particles(language);
+    let is_particle =
+        |word: &DocsQueryWord| particles.contains(fold_docs_search_word(&word.typed).as_str());
+    if !is_phrase && !words.iter().all(is_particle) {
+        words.retain(|word| !is_particle(word));
     }
     words
 }
 
-fn is_question_word(word: &str) -> bool {
-    matches!(
-        word,
-        "how"
-            | "what"
-            | "why"
-            | "where"
-            | "when"
-            | "which"
-            | "who"
-            | "can"
-            | "do"
-            | "does"
-            | "did"
-            | "is"
-            | "are"
-            | "to"
-            | "a"
-            | "an"
-            | "the"
-            | "my"
-            | "i"
-            | "in"
-            | "of"
-            | "for"
-            | "on"
-            | "wie"
-            | "was"
-            | "ich"
-            | "meine"
-            | "comment"
-            | "pourquoi"
-            | "une"
-            | "como"
-            | "cómo"
-            | "qué"
-            | "как"
-            | "что"
-            | "мой"
-            | "hvordan"
-    )
+/// What was typed, as the words to find: each with the ways it may be found (`readQuery`).
+///
+/// The last word, while it is still being typed (no space after it), is also found by its start; a
+/// word no page holds, by its start and by the docs words it spells with a wrong letter or two. A
+/// word nothing in the docs is like is left out, and so is one a question is phrased with (#7874):
+/// the German docs say "Sie" and "Ihre", so the pages that hold "ich" and "meine" are the ones that
+/// quote a question. Typed with nothing else, or in a phrase a section says word for word, a
+/// question word is read as any other.
+pub fn read_query(index: &DocsAiLanguageIndex, query: &str) -> Vec<DocsQueryWord> {
+    words_to_find(index, query, is_phrase_of_the_docs(index, query))
 }
 
-fn synonyms_for(word: &str) -> &'static [&'static str] {
-    match word {
-        "pager" | "pagerduty" | "paging" => &["on-call", "oncall", "escalation"],
-        "oncall" => &["on-call", "escalation"],
-        "ssl" | "https" => &["tls", "certificate"],
-        "cert" | "certs" => &["certificate", "tls"],
-        "k8s" => &["kubernetes"],
-        "downtime" | "outage" => &["incident", "monitor"],
-        "alerting" | "alerts" => &["alert", "monitor"],
-        "logs" => &["log", "telemetry"],
-        "metrics" => &["metric", "telemetry"],
-        "traces" => &["trace", "telemetry"],
-        "sso" => &["saml", "oidc", "identity"],
-        _ => &[],
+/// What was typed as a phrase, as [`rank`] compares it with what a section says: three words or
+/// more, the last one whole once a space follows it.
+fn phrase_of(query: &str) -> Option<String> {
+    if split_docs_words(query).len() < PHRASE_LEAST_WORDS {
+        return None;
     }
+    let phrase = docs_phrase_of(query);
+    if query.ends_with(is_js_space) {
+        return Some(phrase);
+    }
+    Some(phrase.trim_end().to_string())
 }
 
-/// Damerau-Levenshtein edit distance (optimal string alignment) between two words.
-pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
-    let a_chars: Vec<char> = a.chars().collect();
-    let b_chars: Vec<char> = b.chars().collect();
-    let m = a_chars.len();
-    let n = b_chars.len();
-    if m == 0 {
-        return n;
-    }
-    if n == 0 {
-        return m;
-    }
-    let mut d = vec![vec![0usize; n + 1]; m + 1];
-    for (i, row) in d.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in d[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=m {
-        for j in 1..=n {
-            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
-            let del = d[i - 1][j] + 1;
-            let ins = d[i][j - 1] + 1;
-            let sub = d[i - 1][j - 1] + cost;
-            let mut best = del.min(ins).min(sub);
-            if i > 1
-                && j > 1
-                && a_chars[i - 1] == b_chars[j - 2]
-                && a_chars[i - 2] == b_chars[j - 1]
-            {
-                best = best.min(d[i - 2][j - 2] + 1);
-            }
-            d[i][j] = best;
+fn is_said_by_a_section(index: &DocsAiLanguageIndex, phrase: &str) -> bool {
+    index
+        .pages
+        .iter()
+        .flat_map(|page| &page.sections)
+        .any(|section| section.phrase.contains(phrase))
+}
+
+/// Whether a section of `index` says what was typed word for word, three words or more
+/// (`isPhraseOfTheDocs`).
+pub fn is_phrase_of_the_docs(index: &DocsAiLanguageIndex, query: &str) -> bool {
+    phrase_of(query).is_some_and(|phrase| is_said_by_a_section(index, &phrase))
+}
+
+/// Whether what was typed has a question mark, or a word `language` asks with.
+fn asks(language: &str, query: &str) -> bool {
+    query.contains(QUESTION_MARKS)
+        || split_docs_words(query)
+            .iter()
+            .any(|word| is_docs_search_asking_word(word, language))
+}
+
+/// Whether what was typed asks a question rather than names keywords (`isQuestion`, #8334). A
+/// phrase a section says word for word is the docs' own words, not a question, even with "when" in
+/// it.
+pub fn is_question(index: &DocsAiLanguageIndex, query: &str) -> bool {
+    !is_phrase_of_the_docs(index, query) && asks(&index.language, query)
+}
+
+// ============================================================================
+// Ranking (DocsSearch.rank)
+// ============================================================================
+
+/// One way a typed word may be found, with where each of its docs words is written and how much
+/// each of them says: little for one most pages hold.
+struct Way<'a> {
+    words: Vec<(&'a str, DocsTermReader<'a>, f64)>,
+    weight: f64,
+}
+
+impl<'a> Way<'a> {
+    fn of(
+        index: &'a DocsAiLanguageIndex,
+        alternative: &'a DocsQueryAlternative,
+        page_count: f64,
+    ) -> Self {
+        let words = alternative.terms.iter().map(|term| {
+            let pages = f64::from(index.document_frequency(term));
+            let says = (1.0 + page_count / (1.0 + pages)).ln();
+            (term.as_str(), index.reader_of(term), says)
+        });
+        Self {
+            words: words.collect(),
+            weight: alternative.weight,
         }
     }
-    d[m][n]
 }
 
-fn typo_allowance(word: &str) -> usize {
-    let len = word.chars().count();
-    if len >= 8 {
-        2
-    } else if len >= 5 {
-        1
-    } else {
-        0
-    }
+/// What a page or a section holds of what was typed (`UnitScore`).
+#[derive(Default)]
+struct Found<'a> {
+    score: f64,
+    /// The part of `score` its name holds: a page's title, a section's heading.
+    named: f64,
+    /// How many of the typed words its name holds.
+    named_words: usize,
+    /// How many of the typed words it holds.
+    matched: usize,
+    /// The docs words that were found.
+    terms: Vec<&'a str>,
 }
 
-fn build_snippet(text: &str, matched_words: &[String]) -> String {
-    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if clean.chars().count() <= DOCS_SEARCH_SNIPPET_LENGTH {
-        return clean;
-    }
-    let lower = clean.to_lowercase();
-    let first_match_byte = matched_words
-        .iter()
-        .filter_map(|w| lower.find(w))
-        .min()
-        .unwrap_or(0);
-    let match_char_idx = lower[..first_match_byte].chars().count();
-    let start_char = match_char_idx.saturating_sub(DOCS_SEARCH_SNIPPET_LEAD);
-    let chars: Vec<char> = clean.chars().collect();
-    let end_char = (start_char + DOCS_SEARCH_SNIPPET_LENGTH).min(chars.len());
-    let slice: String = chars[start_char..end_char].iter().collect();
-    let prefix = if start_char > 0 { "…" } else { "" };
-    let suffix = if end_char < chars.len() { "…" } else { "" };
-    format!("{prefix}{}{suffix}", slice.trim())
-}
-
-fn split_markdown_into_sections(markdown: &str) -> (String, Vec<IndexedSection>) {
-    let body = strip_leading_h1_line(markdown);
-    let mut intro_lines = Vec::new();
-    let mut sections: Vec<(String, String, Vec<String>)> = Vec::new();
-    let mut current: Option<(String, String, Vec<String>)> = None;
-    let mut in_fence = false;
-
-    for line in body.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+/// What a page or a section holds of what was typed: each word by the way that counts most.
+fn find<'a>(
+    words: &[Vec<Way<'a>>],
+    weight_of: impl Fn(&DocsTermReader<'a>) -> f64,
+    is_named: impl Fn(&DocsTermReader<'a>) -> bool,
+) -> Found<'a> {
+    let mut found = Found::default();
+    for ways in words {
+        let mut best = 0.0;
+        let mut best_way = None;
+        for way in ways {
+            let mut total = 0.0;
+            let holds_every_word = way.words.iter().all(|(_, reader, says)| {
+                let weight = weight_of(reader);
+                total += weight * says;
+                weight > 0.0
+            });
+            let value = total / way.words.len() as f64 * way.weight;
+            if holds_every_word && value > best {
+                best = value;
+                best_way = Some(way);
+            }
+        }
+        let Some(way) = best_way else {
             continue;
+        };
+        found.matched += 1;
+        found.score += best;
+        if way.words.iter().all(|(_, reader, _)| is_named(reader)) {
+            found.named += best;
+            found.named_words += 1;
         }
-        if !in_fence && (trimmed.starts_with("## ") || trimmed.starts_with("### ")) {
-            if let Some(prev) = current.take() {
-                sections.push(prev);
-            }
-            let heading = trimmed
-                .trim_start_matches('#')
-                .trim()
-                .trim_end_matches('#')
-                .trim()
-                .to_string();
-            let anchor = slugify_markdown_heading(&heading);
-            current = Some((heading, anchor, Vec::new()));
-        } else if let Some((_, _, ref mut lines)) = current {
-            lines.push(line.to_string());
-        } else {
-            intro_lines.push(line.to_string());
-        }
+        found
+            .terms
+            .extend(way.words.iter().map(|(term, _, _)| *term));
     }
-    if let Some(prev) = current {
-        sections.push(prev);
+    found
+}
+
+/// How much a word found on a page counts, by the best place the page holds it.
+fn page_weight(entry: DocsIndexEntry) -> f64 {
+    let count = f64::from(entry.count);
+    [
+        (IN_PAGE_TITLE, PAGE_TITLE_WEIGHT),
+        (IN_PAGE_SUMMARY, SUMMARY_WEIGHT),
+        (IN_PAGE_HEADINGS, HEADINGS_WEIGHT),
+        (IN_PAGE_GROUP, GROUP_WEIGHT),
+    ]
+    .into_iter()
+    .filter(|(place, _)| entry.fields & place != 0)
+    .map(|(_, weight)| weight)
+    .fold(PAGE_TEXT_WEIGHT * count / (count + 2.0), f64::max)
+}
+
+/// How much a word found in a section counts. In what the section says, for less the longer the
+/// section is (BM25): a long one holds almost every word once, and a short one that holds it is
+/// about it.
+fn section_weight(section: &DocsIndexedSection, entry: DocsIndexEntry, average_length: f64) -> f64 {
+    if entry.fields & IN_SECTION_TITLE != 0 {
+        return SECTION_TITLE_WEIGHT;
+    }
+    let count = f64::from(entry.count);
+    let length_ratio = f64::from(section.word_count) / average_length;
+    if count > 0.0 {
+        SECTION_TEXT_WEIGHT * count / (count + 1.5 * (0.25 + 0.75 * length_ratio))
+    } else {
+        0.0
+    }
+}
+
+/// A page or a section that holds half of what was typed or more.
+struct Unit<'a> {
+    page: &'a DocsIndexedPage,
+    section: Option<&'a DocsIndexedSection>,
+    score: f64,
+    terms: Vec<&'a str>,
+    /// Its score as an answer to a question it holds part of: a page named for some of it, or a
+    /// section whose heading holds half its words or more.
+    asked: Option<f64>,
+}
+
+/// The pages and sections found so far.
+struct Ranking<'a> {
+    /// How many words were typed.
+    words: usize,
+    /// What was typed, where a section says it word for word.
+    phrase: Option<String>,
+    /// What was typed, as a page's name is compared with it.
+    name: String,
+    is_question: bool,
+    /// What holds every word.
+    complete: Vec<Unit<'a>>,
+    /// What holds half of them or more.
+    partial: Vec<Unit<'a>>,
+}
+
+/// A page's name, or what was typed, as the words it is written with: [`NAME_BOOST`] compares the
+/// two.
+fn name_of(text: &str) -> String {
+    docs_phrase_of(text).trim().to_string()
+}
+
+impl<'a> Ranking<'a> {
+    /// How much more a section counts that says what was typed word for word, and a page that is
+    /// named so.
+    fn boost(&self, page: &DocsIndexedPage, section: Option<&DocsIndexedSection>) -> f64 {
+        match (section, &self.phrase) {
+            (Some(section), Some(phrase)) if section.phrase.contains(phrase.as_str()) => {
+                PHRASE_BOOST
+            }
+            (None, _) if !self.name.is_empty() && name_of(&page.title) == self.name => NAME_BOOST,
+            _ => 1.0,
+        }
     }
 
-    let summary = intro_lines
+    /// Keeps a page or a section that holds half of the words or more.
+    fn keep(
+        &mut self,
+        page: &'a DocsIndexedPage,
+        section: Option<&'a DocsIndexedSection>,
+        found: Found<'a>,
+    ) {
+        let guide = if page.is_guide { GUIDE_BOOST } else { 1.0 };
+        let share = found.matched as f64 / self.words as f64;
+        let mut unit = Unit {
+            page,
+            section,
+            score: found.score * guide,
+            terms: found.terms,
+            asked: None,
+        };
+        if found.matched == self.words {
+            unit.score *= self.boost(page, section);
+            self.complete.push(unit);
+        } else if share >= LEAST_SHARE {
+            unit.score *= share * share;
+            let answers = match section {
+                None => found.named > 0.0,
+                Some(_) => {
+                    found.named_words as f64 / self.words as f64 >= QUESTION_HEADING_LEAST_SHARE
+                }
+            };
+            if self.is_question && answers {
+                let name = found.named * share.powf(QUESTION_NAME_SHARE_POWER);
+                let rest = (found.score - found.named) * share * share;
+                unit.asked = Some((name + rest) * guide);
+            }
+            self.partial.push(unit);
+        }
+    }
+
+    /// The results, best first: those that hold every word, and beside them the pages named for
+    /// part of a question, or, where no page is, the sections whose headings are; with none that
+    /// holds every word, those that hold most of them.
+    fn into_results(self) -> Vec<Unit<'a>> {
+        let is_a_page_named = self
+            .partial
+            .iter()
+            .any(|unit| unit.section.is_none() && unit.asked.is_some());
+        let has_complete = !self.complete.is_empty();
+        let mut units = self.complete;
+        units.extend(self.partial.into_iter().filter_map(|mut unit| {
+            let asked = unit
+                .asked
+                .filter(|_| unit.section.is_none() || !is_a_page_named);
+            if let Some(score) = asked {
+                unit.score = score;
+            } else if has_complete {
+                return None;
+            }
+            Some(unit)
+        }));
+        let anchor = |unit: &Unit<'a>| unit.section.map_or("", |section| section.anchor.as_str());
+        units.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| locale_compare(&a.page.page, &b.page.page))
+                .then_with(|| locale_compare(anchor(a), anchor(b)))
+        });
+        units
+    }
+}
+
+/// The results for `query` in `index`, best first: pages and sections, each with its line of text
+/// and the words in it to mark (`rank`); at most `limit`, one at least. `placeholders` fill in what
+/// a line says in double braces, as the page does.
+pub fn rank(
+    index: &DocsAiLanguageIndex,
+    query: &str,
+    limit: Option<usize>,
+    placeholders: &DocsPlaceholderContext,
+) -> DocsSearchAnswer {
+    let typed = js_prefix(query, DOCS_SEARCH_QUERY_MAX_LENGTH);
+    let limit = limit
+        .unwrap_or(DOCS_SEARCH_DEFAULT_LIMIT)
+        .clamp(1, DOCS_SEARCH_MAX_LIMIT);
+    let mut answer = DocsSearchAnswer {
+        query: js_trim(typed).to_string(),
+        ..DocsSearchAnswer::default()
+    };
+    let phrase = phrase_of(typed).filter(|phrase| is_said_by_a_section(index, phrase));
+    let typed_words = words_to_find(index, typed, phrase.is_some());
+    if typed_words.is_empty() {
+        return answer;
+    }
+    let page_count = index.pages.len() as f64;
+    let words: Vec<Vec<Way<'_>>> = typed_words
         .iter()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
-        .take(3)
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    let indexed = sections
-        .into_iter()
-        .map(|(heading, anchor, lines)| {
-            let text = lines.join(" ");
-            let heading_tokens: HashSet<String> =
-                tokenize_search_words(&heading).into_iter().collect();
-            let section_words = tokenize_search_words(&text);
-            let word_count = section_words.len();
-            let mut token_counts: HashMap<String, usize> = HashMap::new();
-            for word in section_words {
-                *token_counts.entry(word).or_insert(0) += 1;
-            }
-            IndexedSection {
-                heading,
-                anchor,
-                text,
-                token_counts,
-                word_count,
-                heading_tokens,
-            }
+        .map(|word| {
+            let way = |alternative| Way::of(index, alternative, page_count);
+            word.alternatives.iter().map(way).collect()
         })
         .collect();
-
-    (summary, indexed)
-}
-
-/// Per-language full-text search index over all docs pages and `h2`/`h3` sections.
-#[derive(Debug, Clone, Default)]
-pub struct DocsLanguageSearchIndex {
-    pub(super) pages: Vec<IndexedPage>,
-    vocabulary: Vec<String>,
-    doc_freq: HashMap<String, usize>,
-    avg_section_len: f64,
-}
-
-impl DocsLanguageSearchIndex {
-    /// Builds a search index for a set of `(nav_link, group_title, markdown)` tuples.
-    pub fn build(entries: &[(&DocsNavLink, &str, String)]) -> Self {
-        let mut pages = Vec::with_capacity(entries.len());
-        let mut vocab_set = HashSet::new();
-        let mut doc_freq: HashMap<String, usize> = HashMap::new();
-        let mut total_section_words = 0usize;
-        let mut section_count = 0usize;
-
-        for (link, group, markdown) in entries {
-            let Some(page_key) = link.page_key() else {
-                continue;
-            };
-            let title = markdown
-                .lines()
-                .next()
-                .and_then(|l| l.trim().strip_prefix("# "))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&link.title)
-                .to_string();
-
-            let (summary, sections) = split_markdown_into_sections(markdown);
-            let title_tokens: HashSet<String> = tokenize_search_words(&title).into_iter().collect();
-            let group_tokens: HashSet<String> = tokenize_search_words(group).into_iter().collect();
-            let summary_tokens: HashSet<String> =
-                tokenize_search_words(&summary).into_iter().collect();
-            let mut headings_tokens = HashSet::new();
-            let mut full_parts = vec![summary.clone()];
-            for s in &sections {
-                headings_tokens.extend(s.heading_tokens.iter().cloned());
-                total_section_words += s.word_count;
-                section_count += 1;
-                full_parts.push(s.heading.clone());
-                full_parts.push(s.text.clone());
-            }
-            let full_text = full_parts.join(" ");
-            let mut text_counts: HashMap<String, usize> = HashMap::new();
-            for word in tokenize_search_words(&full_text) {
-                *text_counts.entry(word).or_insert(0) += 1;
-            }
-
-            let mut page_terms: HashSet<&str> = HashSet::new();
-            page_terms.extend(title_tokens.iter().map(String::as_str));
-            page_terms.extend(group_tokens.iter().map(String::as_str));
-            page_terms.extend(summary_tokens.iter().map(String::as_str));
-            page_terms.extend(headings_tokens.iter().map(String::as_str));
-            page_terms.extend(text_counts.keys().map(String::as_str));
-            for term in page_terms {
-                *doc_freq.entry(term.to_string()).or_insert(0) += 1;
-                vocab_set.insert(term.to_string());
-            }
-
-            pages.push(IndexedPage {
-                page_key: page_key.to_string(),
-                title,
-                group: (*group).to_string(),
-                is_guide: link.is_guide,
-                summary,
-                full_text,
-                title_tokens,
-                group_tokens,
-                summary_tokens,
-                headings_tokens,
-                text_counts,
-                sections,
-            });
-        }
-
-        let mut vocabulary: Vec<String> = vocab_set.into_iter().collect();
-        vocabulary.sort();
-        let avg_section_len = (total_section_words as f64 / section_count.max(1) as f64).max(1.0);
-        Self {
-            pages,
-            vocabulary,
-            doc_freq,
-            avg_section_len,
-        }
-    }
-
-    fn pages_holding(&self, term: &str) -> usize {
-        self.doc_freq.get(term).copied().unwrap_or(0)
-    }
-
-    /// Inverse document frequency matching `DocsSearch.ts`: `ln(1 + N / (1 + df))`.
-    fn idf(&self, term: &str) -> f64 {
-        (1.0 + (self.pages.len() as f64) / (1.0 + self.pages_holding(term) as f64)).ln()
-    }
-
-    fn resolve_query_word(&self, word: &str) -> Vec<(String, f64)> {
-        let mut alts: Vec<(String, f64)> = Vec::new();
-        let syns = synonyms_for(word);
-        let exact_weight = if syns.is_empty() { 1.0 } else { 0.3 };
-
-        if self
-            .vocabulary
-            .binary_search_by(|v| v.as_str().cmp(word))
-            .is_ok()
-        {
-            alts.push((word.to_string(), exact_weight));
-        }
-        for &syn in syns {
-            for syn_tok in tokenize_search_words(syn) {
-                if self.vocabulary.binary_search(&syn_tok).is_ok() {
-                    alts.push((syn_tok, 1.0));
-                } else {
-                    for cand in self
-                        .vocabulary
-                        .iter()
-                        .filter(|v| v.starts_with(&syn_tok))
-                        .take(4)
+    let mut ranking = Ranking {
+        words: words.len(),
+        is_question: words.len() >= 2 && phrase.is_none() && asks(&index.language, typed),
+        phrase,
+        name: name_of(typed),
+        complete: Vec::new(),
+        partial: Vec::new(),
+    };
+    let average_length = index.average_section_length.max(1.0);
+    for page in &index.pages {
+        let is_in_title =
+            |reader: &DocsTermReader<'_>| reader.page(page.number).fields & IN_PAGE_TITLE != 0;
+        let found = find(
+            &words,
+            |reader| page_weight(reader.page(page.number)),
+            is_in_title,
+        );
+        ranking.keep(page, None, found);
+        for section in &page.sections {
+            let found = find(
+                &words,
+                |reader| {
+                    let entry = reader.section(section.number);
+                    let weight = section_weight(section, entry, average_length);
+                    if weight < PAGE_TITLE_FOR_SECTION_WEIGHT
+                        && !section.is_other_name
+                        && is_in_title(reader)
                     {
-                        alts.push((cand.clone(), 0.95));
+                        PAGE_TITLE_FOR_SECTION_WEIGHT
+                    } else {
+                        weight
                     }
-                }
-            }
+                },
+                |reader| reader.section(section.number).fields & IN_SECTION_TITLE != 0,
+            );
+            ranking.keep(page, Some(section), found);
         }
-        // Prefix matches ("kube" -> "kubernetes"), weighted by usage (`DocsSearch.addByUse`)
-        if word.chars().count() >= 3 {
-            let prefix_weight = if alts.is_empty() { 0.7 } else { 0.3 };
-            let prefixes: Vec<&String> = self
-                .vocabulary
-                .iter()
-                .filter(|v| v.starts_with(word) && v.as_str() != word)
-                .take(12)
-                .collect();
-            let most_used = prefixes
-                .iter()
-                .map(|cand| self.pages_holding(cand))
-                .max()
-                .unwrap_or(1)
-                .max(1) as f64;
-            for cand in prefixes {
-                let use_scale = 0.5 + 0.5 * (self.pages_holding(cand) as f64 / most_used);
-                alts.push((cand.clone(), prefix_weight * use_scale));
-            }
-        }
-        // Typo edit-distance tolerance, weighted by usage (`DocsSearch.addByUse`)
-        let max_edits = typo_allowance(word);
-        if max_edits > 0 && alts.is_empty() {
-            let mut typos: Vec<(usize, &String)> = self
-                .vocabulary
-                .iter()
-                .filter_map(|cand| {
-                    let diff = cand.chars().count().abs_diff(word.chars().count());
-                    if diff > max_edits {
-                        return None;
-                    }
-                    let dist = damerau_levenshtein(word, cand);
-                    (dist >= 1 && dist <= max_edits).then_some((dist, cand))
-                })
-                .collect();
-            typos.sort_by_key(|&(d, _)| d);
-            let top_typos: Vec<(usize, &String)> = typos.into_iter().take(6).collect();
-            let most_used = top_typos
-                .iter()
-                .map(|&(_, cand)| self.pages_holding(cand))
-                .max()
-                .unwrap_or(1)
-                .max(1) as f64;
-            for (dist, cand) in top_typos {
-                let base_w = if dist == 1 { 0.75 } else { 0.5 };
-                let use_scale = 0.5 + 0.5 * (self.pages_holding(cand) as f64 / most_used);
-                alts.push((cand.clone(), base_w * use_scale));
-            }
-        }
-        alts
     }
+    show(
+        index,
+        ranking.into_results(),
+        limit,
+        placeholders,
+        &mut answer,
+    );
+    answer
+}
 
-    /// Best field weight for `term` on `page` (`DocsSearch.pageFieldWeight`).
-    fn page_field_weight(page: &IndexedPage, term: &str) -> f64 {
-        const PAGE_TITLE_W: f64 = 10.0;
-        const SUMMARY_W: f64 = 3.0;
-        const HEADINGS_W: f64 = 3.0;
-        const GROUP_W: f64 = 2.0;
-        const PAGE_TEXT_W: f64 = 1.5;
+/// Writes `units`, best first, into `answer`: at most `limit` of them, and three of one page.
+fn show(
+    index: &DocsAiLanguageIndex,
+    units: Vec<Unit<'_>>,
+    limit: usize,
+    placeholders: &DocsPlaceholderContext,
+    answer: &mut DocsSearchAnswer,
+) {
+    let language = index.language.as_str();
+    let mut stemmer = DocsStemmer::new(language);
+    let mut of_page: HashMap<u32, usize> = HashMap::new();
+    let mut marked: HashSet<String> = HashSet::new();
+    for unit in units {
+        if answer.results.len() >= limit {
+            break;
+        }
+        let shown = of_page.entry(unit.page.number).or_insert(0);
+        if *shown >= DOCS_SEARCH_RESULTS_PER_PAGE {
+            continue;
+        }
+        *shown += 1;
 
-        let count = page.text_counts.get(term).copied().unwrap_or(0) as f64;
-        let mut field_score = 0.0_f64;
-        if page.title_tokens.contains(term) {
-            field_score = field_score.max(PAGE_TITLE_W);
-        }
-        if page.summary_tokens.contains(term) {
-            field_score = field_score.max(SUMMARY_W);
-        }
-        if page.headings_tokens.contains(term) {
-            field_score = field_score.max(HEADINGS_W);
-        }
-        if page.group_tokens.contains(term) {
-            field_score = field_score.max(GROUP_W);
-        }
-        if count > 0.0 {
-            field_score = field_score.max((PAGE_TEXT_W * count) / (count + 2.0));
-        }
-        field_score
-    }
-
-    /// BM25 length-normalized field weight for `term` on `sec` (`DocsSearch.sectionFieldWeight`).
-    fn section_field_weight(&self, page: &IndexedPage, sec: &IndexedSection, term: &str) -> f64 {
-        const SECTION_TITLE_W: f64 = 8.0;
-        const PAGE_TITLE_FOR_SECTION_W: f64 = 2.0;
-        const SECTION_TEXT_W: f64 = 3.0;
-
-        let count = sec.token_counts.get(term).copied().unwrap_or(0) as f64;
-        let length_ratio = sec.word_count as f64 / self.avg_section_len;
-        let mut field_score = 0.0_f64;
-        if sec.heading_tokens.contains(term) {
-            field_score = field_score.max(SECTION_TITLE_W);
-        }
-        if count > 0.0 {
-            let bm25 = (SECTION_TEXT_W * count) / (count + 1.5 * (0.25 + 0.75 * length_ratio));
-            field_score = field_score.max(bm25);
-        }
-        if page.title_tokens.contains(term) {
-            field_score = field_score.max(PAGE_TITLE_FOR_SECTION_W);
-        }
-        field_score
-    }
-
-    /// Executes full-text search with `DocsSearch.ts`'s field weights, per-word IDF weights,
-    /// BM25 section-length normalization, usage-weighted prefix/typo alternatives, synonyms,
-    /// question-word stripping, guide boost, and max 3 hits/page.
-    pub fn search(&self, raw_query: &str, lang: &str, limit: Option<usize>) -> DocsSearchAnswer {
-        // DocsSearch.rank: `query.slice(0, 100)` (UTF-16 code units), then trimmed.
-        let bounded = js_prefix(raw_query, DOCS_SEARCH_QUERY_MAX_LENGTH)
-            .trim_matches(is_js_space)
-            .to_string();
-        if bounded.is_empty() {
-            return DocsSearchAnswer {
-                query: String::new(),
-                results: Vec::new(),
-                words: Vec::new(),
-            };
-        }
-
-        let max_results = limit
-            .unwrap_or(DOCS_SEARCH_DEFAULT_LIMIT)
-            .clamp(1, DOCS_SEARCH_MAX_LIMIT);
-
-        let all_tokens = tokenize_search_words(&bounded);
-        let filtered: Vec<String> = all_tokens
-            .iter()
-            .filter(|w| !is_question_word(w))
-            .cloned()
-            .collect();
-        let query_words = if filtered.is_empty() {
-            all_tokens
-        } else {
-            filtered
+        let page_url = localize_docs_url(&format!("/docs/{}", unit.page.page), language);
+        let (title, place, url, text) = match unit.section {
+            Some(section) => (
+                section.title.clone(),
+                format!("{} › {}", unit.page.group, unit.page.title),
+                format!("{page_url}#{}", section.anchor),
+                Some(unit.page.text_of(section)).filter(|text| !text.is_empty()),
+            ),
+            None => (
+                unit.page.title.clone(),
+                unit.page.group.clone(),
+                page_url,
+                None,
+            ),
         };
-        let phrase_lower = bounded.to_lowercase();
-        let use_phrase_boost = query_words.len() >= 3;
-
-        let resolved_words: Vec<Vec<(String, f64)>> = query_words
-            .iter()
-            .map(|word| self.resolve_query_word(word))
-            .collect();
-
-        const GUIDE_BOOST: f64 = 1.4;
-        const PHRASE_BOOST: f64 = 3.0;
-        const NAME_BOOST: f64 = 3.0;
-
-        struct ScoredHit<'a> {
-            page: &'a IndexedPage,
-            section: Option<&'a IndexedSection>,
-            score: f64,
-            matched_words: usize,
-            terms: Vec<String>,
-        }
-
-        let mut scored: Vec<ScoredHit<'_>> = Vec::new();
-        let active_words = resolved_words.iter().filter(|a| !a.is_empty()).count();
-        if active_words == 0 {
-            return DocsSearchAnswer {
-                query: bounded,
-                results: Vec::new(),
-                words: Vec::new(),
-            };
-        }
-
-        for page in &self.pages {
-            // Score page-level hit
-            let mut page_score = 0.0_f64;
-            let mut page_matched = 0usize;
-            let mut page_terms = Vec::new();
-            for alts in &resolved_words {
-                if alts.is_empty() {
-                    continue;
-                }
-                let mut best: Option<(f64, &str)> = None;
-                for (term, mw) in alts {
-                    let total = Self::page_field_weight(page, term) * self.idf(term) * mw;
-                    if total > best.map_or(0.0, |(score, _)| score) {
-                        best = Some((total, term.as_str()));
-                    }
-                }
-                if let Some((score, term)) = best {
-                    page_score += score;
-                    page_matched += 1;
-                    page_terms.push(term.to_string());
-                }
-            }
-            if page_score > 0.0 {
-                if page.title.to_lowercase() == phrase_lower {
-                    page_score *= NAME_BOOST;
-                }
-                if use_phrase_boost && page.full_text.to_lowercase().contains(&phrase_lower) {
-                    page_score *= PHRASE_BOOST;
-                }
-                if page.is_guide {
-                    page_score *= GUIDE_BOOST;
-                }
-                scored.push(ScoredHit {
-                    page,
-                    section: None,
-                    score: page_score,
-                    matched_words: page_matched,
-                    terms: page_terms,
-                });
-            }
-
-            // Score each h2/h3 section
-            for sec in &page.sections {
-                let mut sec_score = 0.0_f64;
-                let mut sec_matched = 0usize;
-                let mut sec_terms = Vec::new();
-                for alts in &resolved_words {
-                    if alts.is_empty() {
-                        continue;
-                    }
-                    let mut best: Option<(f64, &str)> = None;
-                    for (term, mw) in alts {
-                        let total =
-                            self.section_field_weight(page, sec, term) * self.idf(term) * mw;
-                        if total > best.map_or(0.0, |(score, _)| score) {
-                            best = Some((total, term.as_str()));
-                        }
-                    }
-                    if let Some((score, term)) = best {
-                        sec_score += score;
-                        sec_matched += 1;
-                        sec_terms.push(term.to_string());
-                    }
-                }
-                if sec_score > 0.0 {
-                    if use_phrase_boost && sec.text.to_lowercase().contains(&phrase_lower) {
-                        sec_score *= PHRASE_BOOST;
-                    }
-                    if page.is_guide {
-                        sec_score *= GUIDE_BOOST;
-                    }
-                    scored.push(ScoredHit {
-                        page,
-                        section: Some(sec),
-                        score: sec_score,
-                        matched_words: sec_matched,
-                        terms: sec_terms,
-                    });
-                }
-            }
-        }
-
-        // Prefer results matching all query words; fall back to partial matches if none match all
-        let has_full = scored.iter().any(|h| h.matched_words == active_words);
-        if has_full {
-            scored.retain(|h| h.matched_words == active_words);
-        }
-
-        scored.sort_by(|a, b| {
-            b.matched_words
-                .cmp(&a.matched_words)
-                .then_with(|| b.score.total_cmp(&a.score))
+        let text = filled_in(text.as_deref().unwrap_or(&unit.page.summary), placeholders);
+        let line = cut_line(&text, &unit.terms, &mut stemmer);
+        let title_characters: Vec<char> = title.chars().collect();
+        marked.extend(
+            Hits::new(&title_characters, &unit.terms, &mut stemmer).map(|(_, word)| lower(&word)),
+        );
+        marked.extend(line.words);
+        answer.results.push(DocsSearchResult {
+            title,
+            r#where: place,
+            url,
+            snippet: line.text,
+            is_section: unit.section.is_some(),
+            is_guide: unit.page.is_guide,
         });
+    }
+    answer.words = marked.into_iter().collect();
+    answer.words.sort_by(|a, b| {
+        utf16_len(b)
+            .cmp(&utf16_len(a))
+            .then_with(|| locale_compare(a, b))
+    });
+}
 
-        let mut per_page_count: HashMap<&str, usize> = HashMap::new();
-        let mut results = Vec::new();
-        let mut words_seen = HashSet::new();
-        let mut words_out = Vec::new();
+// ============================================================================
+// A result's line of text (DocsSearch.snippetOf)
+// ============================================================================
 
-        for hit in scored {
-            if results.len() >= max_results {
-                break;
+/// `text` with what its page fills in double braces: a version or an address in its place, and
+/// nothing for a table or a list, which is no part of a line. Any other words in double braces are
+/// the page's own.
+fn filled_in(text: &str, placeholders: &DocsPlaceholderContext) -> String {
+    let mut filled = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find("{{") {
+        let Some(length) = rest[open..].find("}}") else {
+            break;
+        };
+        let end = open + length + "}}".len();
+        filled.push_str(&rest[..open]);
+        let value = placeholders.render_placeholders(&rest[open..end]);
+        // As it is, but for the ends of its lines: a flag begins with the space before it.
+        if !value.trim().contains('\n') {
+            filled.push_str(value.trim_matches('\n'));
+        }
+        rest = &rest[end..];
+    }
+    filled.push_str(rest);
+    filled
+}
+
+/// The words of a text that were found, each with where it starts and as it is written (`hitsIn`):
+/// each word of the text read as the index reads it, and each pair of characters of Chinese and
+/// Japanese as itself.
+struct Hits<'a> {
+    text: &'a [char],
+    at: usize,
+    terms: &'a [&'a str],
+    stemmer: &'a mut DocsStemmer,
+    pairs: VecDeque<(usize, String)>,
+}
+
+impl<'a> Hits<'a> {
+    fn new(text: &'a [char], terms: &'a [&'a str], stemmer: &'a mut DocsStemmer) -> Self {
+        Self {
+            text,
+            at: 0,
+            terms,
+            stemmer,
+            pairs: VecDeque::new(),
+        }
+    }
+
+    /// The next word of the text, as it is written: a hyphenated word whole.
+    fn next_word(&mut self) -> Option<(usize, String)> {
+        let is_word_at = |at: usize| self.text.get(at).is_some_and(|&c| is_word_char(c));
+        let from = (self.at..self.text.len()).find(|&at| is_word_at(at))?;
+        let mut end = from;
+        while is_word_at(end) || (self.text.get(end) == Some(&'-') && is_word_at(end + 1)) {
+            end += 1;
+        }
+        self.at = end;
+        Some((from, self.text[from..end].iter().collect()))
+    }
+}
+
+impl Iterator for Hits<'_> {
+    type Item = (usize, String);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(pair) = self.pairs.pop_front() {
+                return Some(pair);
             }
-            let count = per_page_count
-                .entry(hit.page.page_key.as_str())
-                .or_insert(0);
-            if *count >= DOCS_SEARCH_RESULTS_PER_PAGE {
+            let (from, written) = self.next_word()?;
+            if has_unspaced_script(&written) {
+                let characters: Vec<char> = written.chars().collect();
+                for (offset, pair) in characters.windows(2).enumerate() {
+                    let pair: String = pair.iter().collect();
+                    if self.terms.contains(&pair.as_str()) {
+                        self.pairs.push_back((from + offset, pair));
+                    }
+                }
                 continue;
             }
-            *count += 1;
-
-            for t in &hit.terms {
-                if words_seen.insert(t.clone()) {
-                    words_out.push(t.clone());
-                }
+            let words = self.stemmer.tokenize(&written);
+            if words.iter().any(|word| self.terms.contains(&word.as_str())) {
+                return Some((from, written));
             }
-
-            let (title, where_label, url, snippet, is_section) = match hit.section {
-                Some(sec) => (
-                    sec.heading.clone(),
-                    format!("{} · {}", hit.page.group, hit.page.title),
-                    format!("/docs/{lang}/{}#{}", hit.page.page_key, sec.anchor),
-                    build_snippet(&sec.text, &hit.terms),
-                    true,
-                ),
-                None => (
-                    hit.page.title.clone(),
-                    hit.page.group.clone(),
-                    format!("/docs/{lang}/{}", hit.page.page_key),
-                    build_snippet(&hit.page.full_text, &hit.terms),
-                    false,
-                ),
-            };
-
-            results.push(DocsSearchResult {
-                title,
-                where_label,
-                url,
-                snippet,
-                is_section,
-                is_guide: hit.page.is_guide,
-            });
-        }
-
-        DocsSearchAnswer {
-            query: bounded,
-            results,
-            words: words_out,
         }
     }
+}
+
+/// A line of a text around the first word found in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocsSnippet {
+    /// The line, cut at words, with an ellipsis where it was cut.
+    pub text: String,
+    /// The words found in it, as they are written, in lower case.
+    pub words: Vec<String>,
+}
+
+/// A line of `text` around the first word of `terms` it holds, or its start when it holds none
+/// (`snippetOf`).
+pub fn snippet_of(text: &str, terms: &[&str], language: &str) -> DocsSnippet {
+    cut_line(text, terms, &mut DocsStemmer::new(language))
+}
+
+fn cut_line(text: &str, terms: &[&str], stemmer: &mut DocsStemmer) -> DocsSnippet {
+    let characters: Vec<char> = text.chars().collect();
+    let mut hits = Hits::new(&characters, terms, stemmer).peekable();
+    let first = hits.peek().map_or(0, |(at, _)| *at);
+    let mut start = first.saturating_sub(DOCS_SEARCH_SNIPPET_LEAD);
+    if start > 0 {
+        let space = characters[start..first].iter().position(|&c| c == ' ');
+        start += space.map_or(0, |space| space + 1);
+    }
+    let mut end = (start + DOCS_SEARCH_SNIPPET_LENGTH).min(characters.len());
+    if end < characters.len() {
+        let space = characters[..=end].iter().rposition(|&c| c == ' ');
+        end = space.filter(|&space| space > first).unwrap_or(end);
+    }
+    let words = unique(
+        hits.take_while(|(at, _)| *at < end)
+            .map(|(_, word)| lower(&word)),
+    );
+    let line: String = characters[start..end].iter().collect();
+    DocsSnippet {
+        text: format!(
+            "{}{}{}",
+            if start > 0 { "…" } else { "" },
+            js_trim(&line),
+            if end < characters.len() { "…" } else { "" },
+        ),
+        words,
+    }
+}
+
+// ============================================================================
+// The docs' outline (SearchIndex.ts)
+// ============================================================================
+
+/// The docs' outline in `lang` (`DocsSearchIndex.build`): every link of the nav with its title, its
+/// group and its address, and, for a page of the docs, its first paragraph and its headings. The
+/// Glossary's other names are headings of its page that open the term: "Service Catalog (Service)".
+pub(super) fn outline(
+    nav: &[DocsNavGroup],
+    content: &DocsContentStore,
+    locales: &HashMap<String, DocsLocaleStrings>,
+    lang: &str,
+) -> Vec<DocsSearchOutlineEntry> {
+    let entry = |group: &DocsNavGroup, link: &DocsNavLink| {
+        let markdown = link
+            .page_key()
+            .and_then(|page| content.read_page(lang, page))
+            .map(|(markdown, _)| markdown);
+        let summary = markdown
+            .as_deref()
+            .map(summarize_docs_page)
+            .unwrap_or_default();
+        let mut headings: Vec<DocsSearchHeading> = summary
+            .headings
+            .into_iter()
+            .map(|heading| DocsSearchHeading {
+                text: heading.text,
+                anchor: heading.anchor,
+            })
+            .collect();
+        if link.page_key() == Some(GLOSSARY_PAGE) {
+            let names = glossary_other_names(content, markdown.as_deref().unwrap_or_default());
+            headings.extend(names.into_iter().map(|(text, term)| DocsSearchHeading {
+                text,
+                anchor: term.id,
+            }));
+        }
+        DocsSearchOutlineEntry {
+            title: translate(locales, lang, &format!("navLinks.{}", link.title)),
+            group: translate(locales, lang, &format!("navGroups.{}", group.title)),
+            url: localize_docs_url(&link.url, lang),
+            summary: summary.description,
+            headings,
+        }
+    };
+    nav.iter()
+        .flat_map(|group| group.links.iter().map(move |link| (group, link)))
+        .map(|(group, link)| entry(group, link))
+        .collect()
 }
