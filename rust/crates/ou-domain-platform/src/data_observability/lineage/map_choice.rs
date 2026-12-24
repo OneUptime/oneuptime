@@ -11,7 +11,6 @@ use crate::data_observability::asset_facts::data_asset_freshness;
 use crate::data_observability::bi_lineage::{BiSource, DashboardDataset, DashboardUpstream};
 use crate::data_observability::js::js_trim;
 use crate::data_observability::lineage::columns::compare_js;
-use crate::data_observability::lineage::graph::freshness_text;
 use crate::data_observability::lineage::reader::{EdgeRow, PipelineRow, TableRow};
 use crate::data_observability::lineage::types::{is_failed_run_state, LineageSource};
 use crate::data_observability::read_scope::iso;
@@ -667,6 +666,7 @@ impl Assembly<'_> {
         if !self.nodes.contains_key(&node_id) {
             let (freshness, late_by_seconds) = data_asset_freshness(
                 table.asset_kind.as_deref().unwrap_or_default(),
+                table.last_collected_at,
                 table.last_changed_at,
                 table.update_interval_in_seconds,
                 self.now,
@@ -689,7 +689,7 @@ impl Assembly<'_> {
                     "dataAssetId": id.to_string(),
                     "database": table.database,
                     "assetKind": table.asset_kind,
-                    "freshness": freshness_text(freshness),
+                    "freshness": freshness.as_str(),
                     "lateBySeconds": late_by_seconds,
                     "isDropped": table.is_dropped,
                     "openAlertCount": self.open_alert_counts.get(&id).copied().unwrap_or(0),
@@ -1227,6 +1227,7 @@ mod tests {
             name: None,
             database: Some("Shop".to_string()),
             asset_kind: Some("Table".to_string()),
+            last_collected_at: Some(now()),
             last_changed_at: Some(now()),
             update_interval_in_seconds: Some(3600),
             is_dropped: false,
@@ -1306,6 +1307,7 @@ mod tests {
             name: None,
             database: Some("Shop".to_string()),
             asset_kind: Some("Table".to_string()),
+            last_collected_at: Some(now()),
             last_changed_at: Some(now()),
             update_interval_in_seconds: Some(3600),
             is_dropped: false,

@@ -62,6 +62,8 @@ pub struct TableRow {
     pub database: Option<String>,
     /// What kind of table it is.
     pub asset_kind: Option<String>,
+    /// When its database last read it; none while its database is not watched.
+    pub last_collected_at: Option<DateTime<Utc>>,
     /// When it last changed.
     pub last_changed_at: Option<DateTime<Utc>>,
     /// How often it usually changes.
@@ -279,14 +281,15 @@ impl LineageReader for PgLineageReader<'_> {
             Option<String>,
             Option<String>,
             Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
             Option<i32>,
             Option<bool>,
         );
         let mut tables = Vec::new();
         for ids in data_asset_ids.chunks(READ_CHUNK) {
             let found: Vec<Columns> = sqlx::query_as(
-                r#"SELECT "_id", "assetKey", "name", "dataStoreName", "assetKind", "lastChangedAt",
-                          "updateIntervalInSeconds", "isDropped"
+                r#"SELECT "_id", "assetKey", "name", "dataStoreName", "assetKind",
+                          "lastCollectedAt", "lastChangedAt", "updateIntervalInSeconds", "isDropped"
                    FROM "DataAsset"
                    WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
             )
@@ -296,12 +299,13 @@ impl LineageReader for PgLineageReader<'_> {
             .await
             .map_err(db)?;
             tables.extend(found.into_iter().map(
-                |(id, key, name, database, kind, changed, interval, dropped)| TableRow {
+                |(id, key, name, database, kind, collected, changed, interval, dropped)| TableRow {
                     data_asset_id: id,
                     asset_key: key.unwrap_or_default(),
                     name: owned(name),
                     database: owned(database),
                     asset_kind: data_asset_kind(kind.as_deref()),
+                    last_collected_at: opt_to_ms(collected),
                     last_changed_at: opt_to_ms(changed),
                     update_interval_in_seconds: interval.map(i64::from),
                     is_dropped: dropped.unwrap_or(false),

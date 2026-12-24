@@ -1036,13 +1036,13 @@ async fn table_health_ingest_restored_many_column_changes_partial_lineage_spend_
     sqlx::query(
         r#"INSERT INTO "DataAsset" (_id, version, "projectId", "dataStoreId", "assetKey",
                                     "schemaName", name, "assetKind", "isDropped", columns,
-                                    "lastChangedAt", "updateIntervalInSeconds")
+                                    "lastCollectedAt", "lastChangedAt", "updateIntervalInSeconds")
            VALUES ($1, 1, $2, $3, 'raw.events', 'raw', 'events', 'Table', false,
                    '[{"name":"id","dataType":"int","isNullable":false,"position":1}]'::jsonb,
-                   $5, 60),
+                   $5, $5, 60),
                   ($4, 1, $2, $3, 'pub.metrics', 'pub', 'metrics', 'Table', true,
                    '[{"name":"id","dataType":"int","isNullable":false,"position":1}]'::jsonb,
-                   $5, 60)"#,
+                   $5, $5, 60)"#,
     )
     .bind(existing_id)
     .bind(project_id)

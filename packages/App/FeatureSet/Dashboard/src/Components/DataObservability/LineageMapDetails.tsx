@@ -147,6 +147,18 @@ function nodeStatus(
         size={PillSize.Small}
       />,
     );
+  } else if (
+    !node.isDropped &&
+    node.freshness === DataAssetFreshness.NotWatched
+  ) {
+    pills.push(
+      <Pill
+        key="not-watched"
+        text={translationKey("Not watched")}
+        color={Gray500}
+        size={PillSize.Small}
+      />,
+    );
   }
 
   return <>{pills}</>;

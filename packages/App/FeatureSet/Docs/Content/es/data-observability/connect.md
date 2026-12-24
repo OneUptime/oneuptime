@@ -191,7 +191,7 @@ Cada base de datos tiene una página **Ajustes**: elige **Ajustes** en su fila d
 
 - **Editar detalles** le cambia el nombre. Seguridad de datos muestra el mismo nombre.
 - **Cambiar conexión** le da un usuario nuevo, otra sonda o un Database Agent. Una cadena de conexión guardada no se vuelve a mostrar nunca: deja el campo vacío para conservarla. Pasar una base de datos a un Database Agent elimina su cadena de conexión guardada, salvo que Seguridad de datos tome muestras del contenido de la base de datos con ella.
-- **Dejar de vigilar**, en su **Vista general**, deja de leerla durante un tiempo y conserva sus tablas y su historial. **Volver a vigilar** la reanuda.
+- **Dejar de vigilar**, en su **Vista general**, deja de leerla durante un tiempo y conserva sus tablas y su historial. **Volver a vigilar** la reanuda. Hasta que se lea de nuevo, sus tablas muestran **Sin vigilar** en lugar de si están actualizadas: ninguna se da por retrasada, y un producto de datos se juzga por sus otras tablas.
 - **Quitar de Observabilidad de datos** deja de leerla y olvida sus tablas, sus comprobaciones y su historial. Seguridad de datos conserva la base de datos, su conexión y lo que encontraron sus escaneos, y se vuelve a ofrecer en **Bases de datos que podrías conectar**.
 - **Eliminar base de datos** la elimina de OneUptime, junto con lo que Observabilidad de datos y Seguridad de datos guardan de ella. La confirmación enumera antes lo que se va.
 

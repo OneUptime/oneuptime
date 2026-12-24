@@ -59,7 +59,7 @@ use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -132,6 +132,8 @@ pub struct PreviousAssetState {
     pub write_count: Option<u64>,
     /// Whether it was dropped.
     pub is_dropped: bool,
+    /// Whether its database has read it since it is watched.
+    pub is_judged: bool,
     /// When it was last read.
     pub reads: ReadState,
     /// A change this small counts as none.
@@ -299,7 +301,9 @@ pub fn plan_asset_update(
     let needs_write = match previous {
         None => true,
         Some(previous) => {
-            is_restored
+            // Of a database watched again, a table in which nothing moved is judged again too.
+            !previous.is_judged
+                || is_restored
                 || entity_set_name.is_some()
                 || !column_changes.is_empty()
                 || (table.columns.is_some() && previous.columns.is_none())
@@ -366,6 +370,7 @@ pub fn table_metric_values(
     if holds_rows {
         let (freshness, overdue) = data_asset_freshness(
             &table.kind,
+            Some(collected_at),
             plan.last_changed_at,
             plan.update_interval_in_seconds,
             collected_at,
@@ -437,7 +442,8 @@ async fn read_existing_assets(
     let rows = sqlx::query(
         r#"SELECT "_id", "assetKey", "columns", "rowCount", "rowCountChangeTolerancePercent",
                   "sizeInBytes", "lastChangedAt", "updateIntervalInSeconds", "collectionState",
-                  "isDropped", "lastReadAt", "unreadSince", "entitySetName"
+                  "isDropped", "lastReadAt", "unreadSince", "entitySetName",
+                  "lastCollectedAt" IS NOT NULL AS "isJudged"
            FROM "DataAsset"
            WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -472,6 +478,7 @@ async fn read_existing_assets(
                     is_dropped: row
                         .try_get::<Option<bool>, _>("isDropped")?
                         .unwrap_or(false),
+                    is_judged: row.try_get("isJudged")?,
                     reads: ReadState {
                         read_count: stored_count(state.as_ref(), "readCount"),
                         last_read_at: row.try_get("lastReadAt")?,
@@ -757,6 +764,14 @@ async fn create_asset(
     Ok(id)
 }
 
+/// Whether the table's database is still watched: one that was stopped or archived while it was
+/// read leaves its tables unjudged ([`stop_judging_tables`]).
+///
+/// [`stop_judging_tables`]: crate::data_observability::watched_tables::stop_judging_tables
+const IS_STILL_WATCHED: &str = r#"EXISTS (SELECT FROM "DataStore" store
+    WHERE store."_id" = "DataAsset"."dataStoreId"
+      AND store."isTableHealthEnabled" = true AND store."isArchived" = false)"#;
+
 async fn update_asset(
     pool: &PgPool,
     asset_id: Uuid,
@@ -774,15 +789,15 @@ async fn update_asset(
         .columns
         .as_ref()
         .map(|columns| i32::try_from(columns.len()).unwrap_or(i32::MAX));
-    sqlx::query(
+    sqlx::query(AssertSqlSafe(format!(
         r#"UPDATE "DataAsset"
-           SET "lastCollectedAt" = $2,
+           SET "lastCollectedAt" = CASE WHEN {IS_STILL_WATCHED} THEN $2 END,
                "collectionState" = $3,
                "rowCount" = $4,
                "sizeInBytes" = $5,
                "lastChangedAt" = $6,
                "updateIntervalInSeconds" = $7,
-               "lateAt" = $8,
+               "lateAt" = CASE WHEN {IS_STILL_WATCHED} THEN $8 END,
                "lastReadAt" = $9,
                "unreadSince" = $10,
                "assetKind" = $11,
@@ -792,8 +807,8 @@ async fn update_asset(
                "isDropped" = CASE WHEN $16 THEN false ELSE "isDropped" END,
                "droppedAt" = CASE WHEN $16 THEN NULL ELSE "droppedAt" END,
                "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
-    )
+           WHERE "_id" = $1"#
+    )))
     .bind(asset_id)
     .bind(collected_at)
     .bind(&plan.collection_state)
@@ -1253,6 +1268,7 @@ mod tests {
             update_interval_in_seconds: None,
             write_count: writes,
             is_dropped: false,
+            is_judged: true,
             reads: ReadState::default(),
             row_count_change_tolerance_percent: None,
             entity_set_name: None,
@@ -1292,6 +1308,13 @@ mod tests {
         assert!(plan.needs_write);
         let still = plan_asset_update(Some(&known), &table(Some(10), Some(5)), now, None);
         assert!(!still.needs_write);
+        // Nothing moved, but its database had not read it since it is watched again.
+        let watched_again = PreviousAssetState {
+            is_judged: false,
+            ..known
+        };
+        let again = plan_asset_update(Some(&watched_again), &table(Some(10), Some(5)), now, None);
+        assert!(again.needs_write);
         Ok(())
     }
 
@@ -1415,6 +1438,7 @@ mod tests {
             update_interval_in_seconds: Some(3600),
             write_count: Some(5),
             is_dropped: false,
+            is_judged: true,
             reads: ReadState::default(),
             row_count_change_tolerance_percent: None,
             entity_set_name: None,

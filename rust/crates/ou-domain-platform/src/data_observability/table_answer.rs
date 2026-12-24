@@ -6,7 +6,8 @@
 //! owners', and a pipeline, or a table it moves data from, that the reader may not read is never
 //! told of.
 
-use crate::data_observability::attention::{columns, late_by_seconds, open_alerts};
+use crate::data_observability::asset_facts::data_asset_freshness;
+use crate::data_observability::attention::{columns, open_alerts};
 use crate::data_observability::js::js_trim;
 use crate::data_observability::read_scope::{any_of, db, iso, query, row, ReadScope};
 use crate::data_observability::stores::text_or_none;
@@ -131,6 +132,7 @@ impl Answer {
                     describe_duration(self.late_by_seconds)
                 ),
                 "Not Applicable" => format!("{name} is a view: it holds no rows of its own, so it is as fresh as the tables it reads."),
+                "Not Watched" => format!("{name} is not read: its database is not watched, or was not read since it is watched again, so whether the table is fresh is not known."),
                 _ if ago.is_some() => format!("{name} last changed {last_changed} ago; how often it usually changes is not known yet, so it is not called fresh or late."),
                 _ => format!("{name} has not been seen changing yet, so whether it is fresh is not known."),
             }
@@ -332,7 +334,7 @@ async fn answer_about(
     now: DateTime<Utc>,
 ) -> Result<Option<Answer>, DbError> {
     let asset = sqlx::query(
-        r#"SELECT "assetKey", "dataStoreName", "assetKind", "lastChangedAt",
+        r#"SELECT "assetKey", "dataStoreName", "assetKind", "lastCollectedAt", "lastChangedAt",
                   "updateIntervalInSeconds", "rowCount", "isDropped"
            FROM "DataAsset" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -352,16 +354,13 @@ async fn answer_about(
         .map(i64::from)
         .filter(|interval| *interval > 0);
     let kind = text("assetKind")?;
-    let late = late_by_seconds(kind.as_deref(), last_changed_at, interval, now);
-    let freshness = if kind.as_deref() == Some("View") {
-        "Not Applicable"
-    } else if late.is_some() {
-        "Late"
-    } else if last_changed_at.is_some() && interval.is_some() {
-        "Fresh"
-    } else {
-        "Unknown"
-    };
+    let (freshness, late_by_seconds) = data_asset_freshness(
+        kind.as_deref().unwrap_or_default(),
+        asset.try_get("lastCollectedAt").map_err(db)?,
+        last_changed_at,
+        interval,
+        now,
+    );
     let products: Vec<(String, Option<String>)> = sqlx::query_as(
         r#"SELECT p."name", p."status" FROM "DataProduct" p
            INNER JOIN "DataProductDataAsset" a ON a."dataProductId" = p."_id"
@@ -387,10 +386,10 @@ async fn answer_about(
         id,
         table: text("assetKey")?.unwrap_or_default(),
         database: text("dataStoreName")?.unwrap_or_default(),
-        freshness,
+        freshness: freshness.as_str(),
         last_changed_at,
         usual_interval_in_seconds: interval,
-        late_by_seconds: late.unwrap_or(0),
+        late_by_seconds,
         row_count: asset.try_get("rowCount").map_err(db)?,
         is_dropped: asset.try_get("isDropped").map_err(db)?,
         open_alerts: alerts_on(service, pool, scope, id).await?,

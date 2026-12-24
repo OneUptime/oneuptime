@@ -86,9 +86,10 @@ impl Warehouse {
         let changed = self.ago(minutes);
         self.run(&format!(
             r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "dataStoreName", "assetKey",
-                                        "schemaName", "name", "updateIntervalInSeconds", "lastChangedAt")
+                                        "schemaName", "name", "updateIntervalInSeconds", "lastChangedAt",
+                                        "lastCollectedAt")
                VALUES ('{table}', 1, '{{project}}', '{store}', 'Warehouse', '{key}',
-                       '{schema}', '{name}', 3600, '{changed}')"#
+                       '{schema}', '{name}', 3600, '{changed}', '{changed}')"#
         ))
         .await?;
         Ok(table)

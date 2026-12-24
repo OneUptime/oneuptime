@@ -1,6 +1,7 @@
 import PageComponentProps from "../../PageComponentProps";
 import AppLink from "../../../Components/AppLink/AppLink";
 import DataObservabilityApi from "../../../Components/DataObservability/DataObservabilityApi";
+import { NotWatchedPill } from "../../../Components/DataObservability/FreshnessPill";
 import {
   describeDataProductSla,
   getDataProductStatusPill,
@@ -233,6 +234,7 @@ const DataProductOverviewPage: FunctionComponent<
           isEditable={false}
           isCreateable={false}
           isViewable={false}
+          selectMoreFields={{ lastCollectedAt: true }}
           sortBy="lastChangedAt"
           sortOrder={SortOrder.Ascending}
           showRefreshButton={true}
@@ -286,6 +288,11 @@ const DataProductOverviewPage: FunctionComponent<
               type: FieldType.Element,
               disableSort: true,
               getElement: (asset: DataAsset): ReactElement => {
+                // The product is judged by the tables whose database is read.
+                if (!asset.lastCollectedAt) {
+                  return <NotWatchedPill />;
+                }
+
                 if (!asset.lastChangedAt) {
                   return (
                     <span className="text-sm text-gray-500">

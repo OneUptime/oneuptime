@@ -222,19 +222,10 @@ fn table_of_node(node_id: &str) -> Option<Uuid> {
         .and_then(|id| Uuid::parse_str(id).ok())
 }
 
-/// How fresh a table is, as a card says it.
-pub(crate) fn freshness_text(freshness: Freshness) -> &'static str {
-    match freshness {
-        Freshness::Fresh => "Fresh",
-        Freshness::Late => "Late",
-        Freshness::Unknown => "Unknown",
-        Freshness::NotApplicable => "Not Applicable",
-    }
-}
-
 fn freshness_of(table: &TableRow, now: DateTime<Utc>) -> (Freshness, i64) {
     data_asset_freshness(
         table.asset_kind.as_deref().unwrap_or_default(),
+        table.last_collected_at,
         table.last_changed_at,
         table.update_interval_in_seconds,
         now,
@@ -347,7 +338,7 @@ fn table_node(
             data_asset_id: id,
             database: table.database.clone(),
             asset_kind: table.asset_kind.clone(),
-            freshness: freshness_text(freshness),
+            freshness: freshness.as_str(),
             late_by_seconds,
             is_dropped: table.is_dropped,
             open_alert_count,

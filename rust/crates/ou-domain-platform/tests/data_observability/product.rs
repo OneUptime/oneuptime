@@ -14,6 +14,7 @@ use ou_domain_platform::data_observability::product_freshness::{
     data_product_freshness, is_table_late, late_at, parse_time_of_day, read_data_product_sla,
     DataProductFreshness, DataProductSla, DataProductStatus, DataProductTable,
 };
+use ou_domain_platform::data_observability::watched_tables::stop_judging_tables_nobody_reads;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -123,6 +124,7 @@ fn table(id: &str, last_changed_at: Option<&str>) -> DataProductTable {
     DataProductTable {
         data_asset_id: id.to_string(),
         last_changed_at: last_changed_at.map(at),
+        is_watched: true,
     }
 }
 
@@ -180,6 +182,33 @@ fn a_product_is_late_when_any_table_is_its_data_as_of_the_oldest_change() {
         .map(DataProductStatus::as_str),
         ["On Time", "Late", "Unknown"]
     );
+}
+
+#[test]
+fn a_table_whose_database_is_not_watched_says_nothing_of_a_product() {
+    let now = at("2026-11-03T12:00:00Z");
+    let not_watched = |id: &str, last_changed_at: &str| DataProductTable {
+        is_watched: false,
+        ..table(id, Some(last_changed_at))
+    };
+    let judged =
+        |tables: &[DataProductTable]| data_product_freshness(tables, now, &WITHIN_TWO_HOURS);
+    // Judged by the others, and its data as of theirs.
+    assert_eq!(
+        judged(&[
+            not_watched("refunds", "2026-10-01T00:00:00Z"),
+            table("orders", Some("2026-11-03T11:30:00Z")),
+        ]),
+        DataProductFreshness {
+            status: DataProductStatus::OnTime,
+            late_data_asset_ids: Vec::new(),
+            data_as_of: Some(at("2026-11-03T11:30:00Z")),
+            unknown_count: 0,
+        }
+    );
+    let nothing_known = judged(&[not_watched("refunds", "2026-10-01T00:00:00Z")]);
+    assert_eq!(nothing_known.status, DataProductStatus::Unknown);
+    assert_eq!(nothing_known.data_as_of, None);
 }
 
 fn product_row(
@@ -627,6 +656,64 @@ async fn every_product_is_checked_its_row_written_and_its_metrics_written_by_pro
     let later = at("2026-11-03T12:05:00Z");
     check_all_products(&pool, &writer, &MonitorMetricRetention::new(), later).await?;
     assert_eq!(kept(&pool, id(REVENUE)).await?.status_checked_at, Some(now));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_product_is_not_late_because_a_database_was_stopped() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    let now = at("2026-11-03T12:00:00Z");
+    let checked = |now| {
+        let pool = &pool;
+        async move {
+            let writer = RecordingWriter::default();
+            check_all_products(pool, &writer, &MonitorMetricRetention::new(), now).await?;
+            let revenue = writer
+                .summary()
+                .into_iter()
+                .filter(|row| row.starts_with(REVENUE))
+                .collect::<Vec<_>>();
+            TestResult::Ok((kept(pool, id(REVENUE)).await?, revenue))
+        }
+    };
+    assert_eq!(checked(now).await?.0.status.as_deref(), Some("Late"));
+
+    run(
+        &pool,
+        &format!(
+            r#"UPDATE "DataStore" SET "isTableHealthEnabled" = false WHERE "_id" = '{STORE}'"#
+        ),
+    )
+    .await?;
+    assert_eq!(stop_judging_tables_nobody_reads(&pool).await?, 3);
+    let (stopped, metrics) = checked(now).await?;
+    assert_eq!(stopped.status.as_deref(), Some("Unknown"));
+    assert_eq!(stopped.late_table_count, Some(0));
+    assert_eq!(stopped.data_as_of, None);
+    // What its monitor reads: no table is late.
+    assert_eq!(
+        metrics,
+        [format!("{REVENUE} oneuptime.data.product.late_tables = 0")]
+    );
+
+    // Watched again: judged by the tables its database has read since.
+    run(
+        &pool,
+        &format!(r#"UPDATE "DataStore" SET "isTableHealthEnabled" = true WHERE "_id" = '{STORE}'"#),
+    )
+    .await?;
+    assert_eq!(checked(now).await?.0.status.as_deref(), Some("Unknown"));
+    run(
+        &pool,
+        &format!(r#"UPDATE "DataAsset" SET "lastCollectedAt" = now() WHERE "_id" = '{ORDERS}'"#),
+    )
+    .await?;
+    let again = checked(now).await?.0;
+    assert_eq!(again.status.as_deref(), Some("On Time"));
+    assert_eq!(again.data_as_of, Some(at("2026-11-03T11:30:00.123Z")));
     Ok(())
 }
 

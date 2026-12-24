@@ -390,9 +390,9 @@ async fn an_alert_on_a_late_table_is_investigated_from_the_run_that_failed_and_t
             VALUES ('{alert}', 1, '{project}', 'daily_revenue is late', '{project}', '{project}', now() - interval '10 minutes');
             INSERT INTO "DataStore" ("_id", version, "projectId", name, "storeKey", kind)
             VALUES ('{store}', 1, '{project}', 'Warehouse', 'manual:wh', 'PostgreSQL');
-            INSERT INTO "DataAsset" ("_id", version, "projectId", "dataStoreId", "dataStoreName", "assetKey", "schemaName", name, "updateIntervalInSeconds", "lastChangedAt")
-            VALUES ('{raw}', 1, '{project}', '{store}', 'Warehouse', 'raw.orders', 'raw', 'orders', 3600, now() - interval '24 hours'),
-                   ('{revenue}', 1, '{project}', '{store}', 'Warehouse', 'analytics.daily_revenue', 'analytics', 'daily_revenue', 3600, now() - interval '24 hours');
+            INSERT INTO "DataAsset" ("_id", version, "projectId", "dataStoreId", "dataStoreName", "assetKey", "schemaName", name, "updateIntervalInSeconds", "lastChangedAt", "lastCollectedAt")
+            VALUES ('{raw}', 1, '{project}', '{store}', 'Warehouse', 'raw.orders', 'raw', 'orders', 3600, now() - interval '24 hours', now()),
+                   ('{revenue}', 1, '{project}', '{store}', 'Warehouse', 'analytics.daily_revenue', 'analytics', 'daily_revenue', 3600, now() - interval '24 hours', now());
             INSERT INTO "DataPipeline" ("_id", version, "projectId", "jobNamespace", "jobName", "pipelineKey")
             VALUES ('{build}', 1, '{project}', 'airflow', 'dbt_build', 'airflow/dbt_build');
             INSERT INTO "DataPipelineRun" (version, "projectId", "dataPipelineId", "runId", state, "startedAt", "errorMessage")

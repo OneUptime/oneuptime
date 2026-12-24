@@ -15,14 +15,28 @@ import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   kind: DataAssetKind | undefined;
+  // When its database last read it: empty while the database is not watched.
+  lastCollectedAt: Date | undefined;
   lastChangedAt: Date | undefined;
   updateIntervalInSeconds: number | undefined;
 }
 
+// In place of a table's freshness, while nobody reads its database.
+export const NotWatchedPill: FunctionComponent = (): ReactElement => {
+  return (
+    <Pill
+      text="Not watched"
+      color={Gray500}
+      tooltip="Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh."
+    />
+  );
+};
+
 /*
  * A table's freshness at a glance: Fresh in green, Late (and by how much) in
- * red, Learning in grey while OneUptime has not yet seen it change twice,
- * and nothing for a view, which holds no rows of its own.
+ * red, Learning in grey while OneUptime has not yet seen it change twice, Not
+ * watched while nobody reads its database, and nothing for a view, which holds
+ * no rows of its own.
  */
 const FreshnessPill: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -30,6 +44,7 @@ const FreshnessPill: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const result: DataAssetFreshnessResult = getDataAssetFreshness({
     kind: props.kind,
+    lastCollectedAt: props.lastCollectedAt || null,
     lastChangedAt: props.lastChangedAt
       ? OneUptimeDate.fromString(props.lastChangedAt)
       : null,
@@ -48,6 +63,8 @@ const FreshnessPill: FunctionComponent<ComponentProps> = (
           color={Red500}
         />
       );
+    case DataAssetFreshness.NotWatched:
+      return <NotWatchedPill />;
     case DataAssetFreshness.Unknown:
       return (
         <Pill

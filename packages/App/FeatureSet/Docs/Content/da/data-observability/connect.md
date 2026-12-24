@@ -191,7 +191,7 @@ Hver database har en side **Indstillinger**: vælg **Indstillinger** på dens r�
 
 - **Rediger detaljer** omdøber den. Datasikkerhed viser det samme navn.
 - **Skift forbindelse** giver den et nyt login, en anden sonde eller en Database Agent. En gemt forbindelsesstreng vises aldrig igen: lad feltet være tomt for at beholde den. Flyttes en database til en Database Agent, slettes dens gemte forbindelsesstreng, medmindre Datasikkerhed tager stikprøver af databasens indhold med den.
-- **Stop overvågning** på dens **Oversigt** holder op med at læse den et stykke tid og beholder dens tabeller og deres historik. **Overvåg igen** starter igen.
+- **Stop overvågning** på dens **Oversigt** holder op med at læse den et stykke tid og beholder dens tabeller og deres historik. **Overvåg igen** starter igen. Indtil den læses igen, viser dens tabeller **Ikke overvåget** i stedet for, om de er friske: ingen af dem kaldes forsinket, og et dataprodukt bedømmes efter sine andre tabeller.
 - **Fjern fra Dataobservabilitet** holder op med at læse den og glemmer dens tabeller, deres tjek og deres historik. Datasikkerhed beholder databasen, dens forbindelse og det, scanningerne fandt, og den tilbydes igen under **Databaser, du kan forbinde**.
 - **Slet database** sletter den fra OneUptime sammen med det, Dataobservabilitet og Datasikkerhed gemmer om den. Bekræftelsen viser først, hvad der forsvinder.
 

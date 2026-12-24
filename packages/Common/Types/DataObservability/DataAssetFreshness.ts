@@ -18,6 +18,8 @@ export enum DataAssetFreshness {
   Fresh = "Fresh",
   Late = "Late",
   Unknown = "Unknown",
+  // Its database is not watched, or has not read it since it is watched again.
+  NotWatched = "Not Watched",
   // Views hold no rows of their own: their freshness is their sources'.
   NotApplicable = "Not Applicable",
 }
@@ -86,8 +88,15 @@ export function getDataAssetLateBefore(now: Date): Date {
   return new Date(now.getTime() - 1000);
 }
 
+/*
+ * Only a table that its database has read since it is watched is judged:
+ * the server forgets when it last read the tables of a database that is
+ * stopped or archived (DataAsset.lastCollectedAt), as nobody knows then when
+ * they change. A caller that leaves lastCollectedAt out judges by the rest.
+ */
 export function getDataAssetFreshness(data: {
   kind: DataAssetKind | undefined | null;
+  lastCollectedAt?: Date | undefined | null;
   lastChangedAt: Date | undefined | null;
   updateIntervalInSeconds: number | undefined | null;
   now: Date;
@@ -95,6 +104,14 @@ export function getDataAssetFreshness(data: {
   if (data.kind && !doesDataAssetKindHoldRows(data.kind)) {
     return {
       freshness: DataAssetFreshness.NotApplicable,
+      lateAt: null,
+      overdueBySeconds: 0,
+    };
+  }
+
+  if (data.lastCollectedAt === null) {
+    return {
+      freshness: DataAssetFreshness.NotWatched,
       lateAt: null,
       overdueBySeconds: 0,
     };
