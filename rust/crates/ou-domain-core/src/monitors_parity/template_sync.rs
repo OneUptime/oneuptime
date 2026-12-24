@@ -1245,6 +1245,7 @@ pub fn criteria_replaced_root_cause(
     is_criteria_kept: bool,
 ) -> String {
     let noun = if is_incident { "incident" } else { "alert" };
+    let [monitor_name, template_name] = [monitor_name, template_name].map(text_markdown);
     if is_criteria_kept {
         match because {
             CriteriaReplacedBecause::SyncedFromTemplate => {

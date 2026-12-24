@@ -348,42 +348,6 @@ pub(crate) async fn write_feed_entry(
     let _ = create_feed_item(service, kind.feed(), item).await;
 }
 
-/// Reads a user's display name (never an email address) for feed entries.
-pub(crate) async fn read_user_display_name(ctx: HookContext<'_>, user_id: &str) -> String {
-    if user_id.is_empty() {
-        return "Somebody".to_string();
-    }
-    let rows = find_rows(
-        ctx,
-        "User",
-        object([("_id", json!(user_id))]),
-        columns(&["name", "email"]),
-        None,
-        1,
-    )
-    .await
-    .unwrap_or_default();
-    let Some(row) = rows.first() else {
-        return "Somebody".to_string();
-    };
-    if let Some(name) = row
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains('@'))
-    {
-        return name.to_string();
-    }
-    if let Some(email) = row.get("email").and_then(Value::as_str) {
-        if let Some((local, _)) = email.trim().split_once('@') {
-            if !local.is_empty() {
-                return local.to_string();
-            }
-        }
-    }
-    "User".to_string()
-}
-
 // ============================================================================
 // Internal / Private Note Hooks (`#14421` Findings 3 & 6)
 // ============================================================================

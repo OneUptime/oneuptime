@@ -259,7 +259,7 @@ impl ModelHooks for TimelineHooks {
         if is_current {
             let record = object([("_id", json!(&rec_id_str))]);
             let state = object([(names.state_keys[0], json!(&state_id_str))]);
-            let props = follow_on_props(&on_create.create_by.props);
+            let props = on_create.create_by.props.on_behalf_of();
             ctx.service
                 .update_one_by(table(names.table)?, record, state, &props)
                 .await?;
@@ -792,7 +792,7 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         if is_current {
             let record = object([("_id", json!(&maint_id))]);
             let state = object([("currentScheduledMaintenanceStateId", json!(&state_id))]);
-            let props = follow_on_props(&on_create.create_by.props);
+            let props = on_create.create_by.props.on_behalf_of();
             ctx.service
                 .update_one_by(table("ScheduledMaintenance")?, record, state, &props)
                 .await?;

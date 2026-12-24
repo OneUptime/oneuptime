@@ -313,4 +313,13 @@ fn criteria_clear_and_auto_resolve_diff_identify_removed_criteria_and_removed_te
     );
     assert!(msg.contains("Edge Router"));
     assert!(msg.contains("Router Standard"));
+    // Names stay what they are, whatever Markdown would read in them.
+    let because = CriteriaReplacedBecause::LinkedToTemplate;
+    let (monitor, template) = (
+        "*Edge* _1_",
+        "[Std](https://e.test) ![x](https://e.test/x.png)",
+    );
+    let said = criteria_replaced_root_cause(false, because, monitor, template, false);
+    let named = r"The monitor **\*Edge\* \_1\_** was linked to the template **\[Std\](https://e.test) !\[x\](https://e.test/x.png)**";
+    assert!(said.starts_with(named), "{said}");
 }

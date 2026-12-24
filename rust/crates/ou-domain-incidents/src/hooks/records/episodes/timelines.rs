@@ -208,7 +208,7 @@ impl ModelHooks for EpisodeTimelineHooks {
                     update.insert("resolvedAt".to_string(), Value::Null);
                 }
             }
-            let props = follow_on_props(&on_create.create_by.props);
+            let props = on_create.create_by.props.on_behalf_of();
             ctx.service
                 .update_one_by(
                     table(names.table)?,
