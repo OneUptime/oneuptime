@@ -55,8 +55,8 @@ use catalog_tables::{ALIASES_OF_CHANGES, NEVER_OPERATIONS};
 pub use catalog_tables::{CLOUD_OPERATIONS, CLOUD_RESOURCE_KINDS};
 pub(crate) use resource_ids::json_string;
 pub use resource_ids::{
-    get_cloud_write_target, is_same_cloud_resource_id, parse_cloud_resource_id, quote_cloud_word,
-    ParsedCloudResource, CLOUD_MAX_RESOURCE_ID_LENGTH,
+    get_cloud_write_target, is_cloud_account_id, is_same_cloud_resource_id,
+    parse_cloud_resource_id, quote_cloud_word, ParsedCloudResource, CLOUD_MAX_RESOURCE_ID_LENGTH,
 };
 use resource_ids::{is_digits, is_lower_alnum, made_of};
 use std::collections::BTreeMap;
