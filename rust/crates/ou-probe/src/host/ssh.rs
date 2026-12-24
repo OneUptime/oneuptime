@@ -29,6 +29,7 @@ use crate::host::types::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_http_kit::connect_to_one_of;
 use parking_lot::Mutex;
 use russh::client::{self, Config as SshClientConfig};
 use russh::keys::{decode_secret_key, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
@@ -1263,33 +1264,26 @@ impl LiveSshCommandExecutor {
                 .map_err(|e| Box::new(transport_error_to_ssh_result(e)))?
         };
 
-        let mut last_connect_err: Option<(HostCollectionErrorCode, String)> = None;
-        for ip in pinned_ips {
-            let addr = SocketAddr::new(ip, port);
-            match tokio::time::timeout(SSH_CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
-                Ok(Ok(stream)) => {
-                    let _ = stream.set_nodelay(true);
-                    return Ok(stream);
-                }
-                Ok(Err(io_err)) => {
-                    last_connect_err = Some(classify_ssh_io_error(&io_err));
-                }
-                Err(_) => {
-                    last_connect_err = Some((
-                        HostCollectionErrorCode::Timeout,
-                        format!("SSH connection timed out connecting to {address}:{port}."),
-                    ));
-                }
+        let addresses: Vec<SocketAddr> = (pinned_ips.into_iter())
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect();
+        let connecting = connect_to_one_of(&addresses);
+        let (code, message) = match tokio::time::timeout(SSH_CONNECT_TIMEOUT, connecting).await {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
             }
-        }
-
-        let (code, msg) = last_connect_err.unwrap_or_else(|| {
-            (
+            Ok(Err(_)) if addresses.is_empty() => (
                 HostCollectionErrorCode::Unreachable,
                 format!("Could not reach SSH host {address}:{port}."),
-            )
-        });
-        Err(Box::new(ssh_failure_result(code, msg)))
+            ),
+            Ok(Err(error)) => classify_ssh_io_error(&error),
+            Err(_) => (
+                HostCollectionErrorCode::Timeout,
+                format!("SSH connection timed out connecting to {address}:{port}."),
+            ),
+        };
+        Err(Box::new(ssh_failure_result(code, message)))
     }
 }
 

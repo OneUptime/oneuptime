@@ -2,9 +2,7 @@
 
 use super::egress::resolve_and_pin_host;
 use super::*;
-use ou_http_kit::{
-    pinned_client, read_answer, trusting_process_roots, PinnedRequestError, SsrfPolicy,
-};
+use ou_http_kit::{pinned_client, read_answer, PinnedRequestError, SsrfPolicy};
 
 // ============================================================================
 // ClickHouse over HTTP (`ClickHouseHttpApi.ts` + `ClickHouseCatalog`)
@@ -283,7 +281,7 @@ impl ClickHouseHttpClient {
         let address = Url::parse(&format!("http://{}:{}/", connection.host, connection.port))
             .map_err(|e| e.to_string())?;
         let builder = trusted_cas
-            .trusted_by(trusting_process_roots(Client::builder()))
+            .trusted_by(Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(
                 CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS + 15,

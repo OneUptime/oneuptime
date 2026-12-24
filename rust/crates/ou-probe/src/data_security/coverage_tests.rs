@@ -25,6 +25,7 @@ use axum::{
 };
 #[cfg(target_os = "linux")]
 use ou_data_classifier::index_mapping::MappedFields;
+use ou_tls::testing::{Certificate, Server, Speaks, TestError, Wanted};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -1177,5 +1178,33 @@ fn the_fields_of_an_index_are_counted_and_not_kept() -> std::io::Result<()> {
     assert_eq!(mapped, expected);
     let took = ou_testkit::most_memory_kb()? - before;
     assert!(took < 10_000, "{took} kB");
+    Ok(())
+}
+
+/// Every CA a connection gives is trusted, and no other.
+#[tokio::test]
+async fn a_cluster_is_held_to_the_cas_of_its_connection() -> Result<(), TestError> {
+    let ca = |name| Certificate::self_signed(Wanted::authority(name));
+    let (first, second) = (ca("First CA")?, ca("Second CA")?);
+    let certificate = second.sign(Wanted {
+        names: &["localhost"],
+        ..Wanted::default()
+    })?;
+    let answer = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    let context = Speaks::Tls13.server(&certificate, None)?;
+    let server = Server::answering(context, answer).await?;
+    let both = format!("{}{}", first.pem()?, second.pem()?);
+    for (cas, is_reached) in [(both, true), (first.pem()?, false)] {
+        let connection = json!({
+            "url": format!("https://localhost:{}", server.port()),
+            "caCertificate": cas,
+        });
+        let options = compiled_options(10, 10, 1_000_000, Vec::new(), 60);
+        let trusted = TrustedCas::default();
+        let read =
+            sample_search_store("OpenSearch", &connection.to_string(), &options, &trusted).await;
+        let said = read.err().unwrap_or_default();
+        assert_eq!(said.contains("refused the user"), is_reached, "{said}");
+    }
     Ok(())
 }

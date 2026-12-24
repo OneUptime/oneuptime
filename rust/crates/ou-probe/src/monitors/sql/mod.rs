@@ -9,6 +9,8 @@ pub(crate) mod mssql;
 pub(crate) mod mysql;
 pub(crate) mod postgres;
 pub(crate) mod query;
+#[cfg(test)]
+pub(crate) mod tls_tests;
 pub(crate) mod validator;
 
 use crate::monitors::answers_memory;
@@ -16,10 +18,13 @@ use crate::monitors::custom_code::js_number_to_string;
 use crate::unreadable::Unreadable;
 use chrono::{DateTime, Datelike, Utc};
 use ou_config::{TextRoom, TextTooLong};
+use ou_http_kit::{connect_in_turn, most_telling};
 use serde_json::{Map, Value};
+use std::error::Error;
 use std::mem;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
+use tokio::net::{lookup_host, TcpStream};
 
 /// A SQL Query check's statement timeout when its step sets none
 /// (`DEFAULT_SQL_STATEMENT_TIMEOUT_IN_MS`).
@@ -475,6 +480,27 @@ impl DbError {
     }
 }
 
+/// Connects to the server for a driver: to one of the addresses that were checked, or of those its
+/// name has when none were. A failure is what the most telling of them said, in the words of the TS
+/// probe's sockets.
+async fn connect_tcp(config: &SqlConnectionConfig, port: u16) -> Result<TcpStream, String> {
+    let host = config.tls_server_name();
+    let checked = config.pinned_ips.as_deref().filter(|ips| !ips.is_empty());
+    let addresses: Vec<SocketAddr> = match checked {
+        Some(ips) => ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect(),
+        None => lookup_host((host, port))
+            .await
+            .map_err(|error| socket_error_message(&error, host, port))?
+            .collect(),
+    };
+    connect_in_turn(&addresses, None)
+        .await
+        .map_err(|unreached| match most_telling(unreached) {
+            Some(one) => socket_error_message(&one.error, &one.address.ip().to_string(), port),
+            None => format!("getaddrinfo ENOTFOUND {host}"),
+        })
+}
+
 /// What the TS probe's sockets said of a connection that failed, by the I/O error: Node's
 /// words for the usual ones, the error's own otherwise.
 pub(crate) fn socket_error_message(error: &std::io::Error, host: &str, port: u16) -> String {
@@ -489,6 +515,18 @@ pub(crate) fn socket_error_message(error: &std::io::Error, host: &str, port: u16
             format!("getaddrinfo ENOTFOUND {host}")
         }
         _ => text,
+    }
+}
+
+/// What the TS probe's drivers said of TLS that failed: Node's words for it.
+pub(crate) fn tls_error_message(
+    error: &(dyn Error + Send + Sync + 'static),
+    host: &str,
+    port: u16,
+) -> String {
+    match error.downcast_ref::<native_tls::Error>() {
+        Some(error) => socket_error_message(error.get_ref(), host, port),
+        None => error.to_string(),
     }
 }
 
