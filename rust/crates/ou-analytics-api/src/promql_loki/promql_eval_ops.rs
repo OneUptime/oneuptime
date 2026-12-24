@@ -1,4 +1,4 @@
-//! PromQL range functions, aggregations, binary operations, and histogram quantiles.
+//! PromQL range functions, aggregations and histogram quantiles.
 
 use super::*;
 use ou_config::{TextRoom, TextTooLong};
@@ -356,7 +356,7 @@ pub(super) fn for_each_sample(
 type StepValues = Vec<(usize, f64)>;
 
 /// Series in groups, which are worked through a step at a time.
-struct GroupedSeries<'s> {
+pub(super) struct GroupedSeries<'s> {
     series: &'s [EvalSeries],
     steps: &'s [i64],
     /// The places of a group's series, by the labels of the group.
@@ -366,7 +366,7 @@ struct GroupedSeries<'s> {
 }
 
 impl<'s> GroupedSeries<'s> {
-    fn of(
+    pub(super) fn of(
         series: &'s [EvalSeries],
         steps: &'s [i64],
         group_of: impl Fn(&LabelMap) -> LabelMap,
@@ -388,7 +388,7 @@ impl<'s> GroupedSeries<'s> {
 
     /// The labels of the next group, and the values it has at each step: in the order of its
     /// series.
-    fn next_group(&mut self) -> Option<(LabelMap, &mut [StepValues])> {
+    pub(super) fn next_group(&mut self) -> Option<(LabelMap, &mut [StepValues])> {
         let (labels, members) = self.groups.next()?;
         self.at_steps.iter_mut().for_each(Vec::clear);
         for member in members {
@@ -544,405 +544,6 @@ pub(super) fn project_group_labels(
     }
 }
 
-pub(super) fn match_signature(labels: &LabelMap, matching: Option<&VectorMatching>) -> String {
-    match matching {
-        None => {
-            let mut stripped = labels.clone();
-            stripped.remove("__name__");
-            labels_signature(&stripped)
-        }
-        Some(m) if m.on => {
-            let kept: LabelMap = labels
-                .iter()
-                .filter(|(k, _)| m.labels.iter().any(|l| l == *k))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            labels_signature(&kept)
-        }
-        Some(m) => {
-            let kept: LabelMap = labels
-                .iter()
-                .filter(|(k, _)| *k != "__name__" && !m.labels.iter().any(|l| l == *k))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            labels_signature(&kept)
-        }
-    }
-}
-
-fn apply_binary_scalar_op(op: BinaryOp, return_bool: bool, a: f64, b: f64) -> Option<f64> {
-    let cmp_val = |cmp: bool| -> Option<f64> {
-        if return_bool {
-            Some(if cmp { 1.0 } else { 0.0 })
-        } else {
-            cmp.then_some(a)
-        }
-    };
-    match op {
-        BinaryOp::Add => Some(a + b),
-        BinaryOp::Sub => Some(a - b),
-        BinaryOp::Mul => Some(a * b),
-        BinaryOp::Div => Some(a / b),
-        BinaryOp::Mod => Some(a % b),
-        BinaryOp::Pow => Some(a.powf(b)),
-        BinaryOp::Eq => cmp_val(a == b),
-        BinaryOp::Neq => cmp_val(a != b),
-        BinaryOp::Gt => cmp_val(a > b),
-        BinaryOp::Gte => cmp_val(a >= b),
-        BinaryOp::Lt => cmp_val(a < b),
-        BinaryOp::Lte => cmp_val(a <= b),
-        BinaryOp::And | BinaryOp::Or | BinaryOp::Unless => Some(a),
-    }
-}
-
-fn eval_binary_set_op(
-    op: BinaryOp,
-    matching: Option<&VectorMatching>,
-    left: Vec<EvalSeries>,
-    right: Vec<EvalSeries>,
-) -> Vec<EvalSeries> {
-    let mut rhs_by_sig: BTreeMap<String, BTreeMap<i64, f64>> = BTreeMap::new();
-    for s in &right {
-        let sig = match_signature(&s.labels, matching);
-        let entry = rhs_by_sig.entry(sig).or_default();
-        for p in &s.samples {
-            entry.insert(p.ts_ms, p.value);
-        }
-    }
-    let mut lhs_by_sig: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
-    let mut out = Vec::new();
-    for s in left {
-        let sig = match_signature(&s.labels, matching);
-        let rhs_pts = rhs_by_sig.get(&sig);
-        let lhs_pts = lhs_by_sig.entry(sig).or_default();
-        let pts: Vec<SamplePoint> = s
-            .samples
-            .into_iter()
-            .filter(|p| {
-                lhs_pts.insert(p.ts_ms);
-                let in_rhs = rhs_pts.is_some_and(|m| m.contains_key(&p.ts_ms));
-                match op {
-                    BinaryOp::And => in_rhs,
-                    BinaryOp::Unless => !in_rhs,
-                    BinaryOp::Or => true,
-                    _ => true,
-                }
-            })
-            .collect();
-        if !pts.is_empty() {
-            out.push(EvalSeries {
-                labels: s.labels,
-                samples: pts,
-            });
-        }
-    }
-    if op == BinaryOp::Or {
-        for s in right {
-            let lhs_pts = lhs_by_sig.get(&match_signature(&s.labels, matching));
-            let pts: Vec<SamplePoint> = s
-                .samples
-                .into_iter()
-                .filter(|p| !lhs_pts.is_some_and(|pts| pts.contains(&p.ts_ms)))
-                .collect();
-            if !pts.is_empty() {
-                out.push(EvalSeries {
-                    labels: s.labels,
-                    samples: pts,
-                });
-            }
-        }
-    }
-    out
-}
-
-/// How much text `group_left` or `group_right` copies at most: the labels it takes over from a
-/// series of one side, for each series of the other.
-pub(super) fn included_label_bytes(
-    matching: Option<&VectorMatching>,
-    left: &[EvalSeries],
-    right: &[EvalSeries],
-) -> usize {
-    let (included, from, to) = match matching.map(|m| &m.cardinality) {
-        Some(MatchCardinality::ManyToOne(included)) => (included, right, left),
-        Some(MatchCardinality::OneToMany(included)) => (included, left, right),
-        Some(MatchCardinality::OneToOne) | None => return 0,
-    };
-    let of_one = |s: &EvalSeries| -> usize {
-        let values = included.iter().filter_map(|name| s.labels.get(name));
-        values.map(String::len).sum()
-    };
-    let longest = from.iter().map(of_one).max().unwrap_or_default();
-    longest.saturating_mul(to.len())
-}
-
-fn eval_binary_vector_matching(
-    op: BinaryOp,
-    return_bool: bool,
-    matching: Option<&VectorMatching>,
-    left: Vec<EvalSeries>,
-    right: Vec<EvalSeries>,
-) -> Vec<EvalSeries> {
-    let cardinality = matching
-        .map(|m| &m.cardinality)
-        .unwrap_or(&MatchCardinality::OneToOne);
-
-    match cardinality {
-        MatchCardinality::OneToMany(include_labels) => {
-            // group_right: many on right match one on left; output keeps right's labels + included left labels
-            let mut lhs_index: BTreeMap<String, (&LabelMap, BTreeMap<i64, f64>)> = BTreeMap::new();
-            for s in &left {
-                let sig = match_signature(&s.labels, matching);
-                lhs_index.insert(
-                    sig,
-                    (
-                        &s.labels,
-                        s.samples.iter().map(|p| (p.ts_ms, p.value)).collect(),
-                    ),
-                );
-            }
-            right
-                .into_iter()
-                .filter_map(|mut s| {
-                    s.labels.remove("__name__");
-                    let sig = match_signature(&s.labels, matching);
-                    let (lhs_labels, lhs_pts) = lhs_index.get(&sig)?;
-                    for inc in include_labels {
-                        if let Some(v) = lhs_labels.get(inc) {
-                            s.labels.insert(inc.clone(), v.clone());
-                        }
-                    }
-                    let pts: Vec<SamplePoint> = s
-                        .samples
-                        .into_iter()
-                        .filter_map(|p| {
-                            let lv = lhs_pts.get(&p.ts_ms).copied()?;
-                            apply_binary_scalar_op(op, return_bool, lv, p.value).map(|v| {
-                                SamplePoint {
-                                    ts_ms: p.ts_ms,
-                                    value: v,
-                                }
-                            })
-                        })
-                        .collect();
-                    (!pts.is_empty()).then_some(EvalSeries {
-                        labels: s.labels,
-                        samples: pts,
-                    })
-                })
-                .collect()
-        }
-        MatchCardinality::ManyToOne(include_labels) => {
-            let mut rhs_index: BTreeMap<String, (&LabelMap, BTreeMap<i64, f64>)> = BTreeMap::new();
-            for s in &right {
-                let sig = match_signature(&s.labels, matching);
-                rhs_index.insert(
-                    sig,
-                    (
-                        &s.labels,
-                        s.samples.iter().map(|p| (p.ts_ms, p.value)).collect(),
-                    ),
-                );
-            }
-            left.into_iter()
-                .filter_map(|mut s| {
-                    s.labels.remove("__name__");
-                    let sig = match_signature(&s.labels, matching);
-                    let (rhs_labels, rhs_pts) = rhs_index.get(&sig)?;
-                    for inc in include_labels {
-                        if let Some(v) = rhs_labels.get(inc) {
-                            s.labels.insert(inc.clone(), v.clone());
-                        }
-                    }
-                    let pts: Vec<SamplePoint> = s
-                        .samples
-                        .into_iter()
-                        .filter_map(|p| {
-                            let rv = rhs_pts.get(&p.ts_ms).copied()?;
-                            apply_binary_scalar_op(op, return_bool, p.value, rv).map(|v| {
-                                SamplePoint {
-                                    ts_ms: p.ts_ms,
-                                    value: v,
-                                }
-                            })
-                        })
-                        .collect();
-                    (!pts.is_empty()).then_some(EvalSeries {
-                        labels: s.labels,
-                        samples: pts,
-                    })
-                })
-                .collect()
-        }
-        MatchCardinality::OneToOne => {
-            let mut rhs_index: BTreeMap<String, BTreeMap<i64, f64>> = BTreeMap::new();
-            for s in right {
-                let sig = match_signature(&s.labels, matching);
-                rhs_index.insert(
-                    sig,
-                    s.samples.into_iter().map(|p| (p.ts_ms, p.value)).collect(),
-                );
-            }
-            left.into_iter()
-                .filter_map(|mut s| {
-                    s.labels.remove("__name__");
-                    let sig = match_signature(&s.labels, matching);
-                    let rhs_pts = rhs_index.get(&sig)?;
-                    let out_labels = match matching {
-                        Some(m) if m.on => s
-                            .labels
-                            .into_iter()
-                            .filter(|(k, _)| m.labels.iter().any(|l| l == k))
-                            .collect(),
-                        Some(m) => s
-                            .labels
-                            .into_iter()
-                            .filter(|(k, _)| !m.labels.iter().any(|l| l == k))
-                            .collect(),
-                        None => s.labels,
-                    };
-                    let pts: Vec<SamplePoint> = s
-                        .samples
-                        .into_iter()
-                        .filter_map(|p| {
-                            let rv = rhs_pts.get(&p.ts_ms).copied()?;
-                            apply_binary_scalar_op(op, return_bool, p.value, rv).map(|v| {
-                                SamplePoint {
-                                    ts_ms: p.ts_ms,
-                                    value: v,
-                                }
-                            })
-                        })
-                        .collect();
-                    (!pts.is_empty()).then_some(EvalSeries {
-                        labels: out_labels,
-                        samples: pts,
-                    })
-                })
-                .collect()
-        }
-    }
-}
-
-pub(super) fn eval_binary_op(
-    op: BinaryOp,
-    return_bool: bool,
-    matching: Option<&VectorMatching>,
-    left: Vec<EvalSeries>,
-    lhs_is_scalar: bool,
-    right: Vec<EvalSeries>,
-    rhs_is_scalar: bool,
-) -> Vec<EvalSeries> {
-    if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless) {
-        return eval_binary_set_op(op, matching, left, right);
-    }
-
-    // Scalar-to-scalar (`1 / 0`, `100 - 25`)
-    if lhs_is_scalar && rhs_is_scalar {
-        let (Some(l0), Some(r0)) = (left.first(), right.first()) else {
-            return Vec::new();
-        };
-        let rhs_map: BTreeMap<i64, f64> = r0.samples.iter().map(|p| (p.ts_ms, p.value)).collect();
-        let pts: Vec<SamplePoint> = l0
-            .samples
-            .iter()
-            .filter_map(|p| {
-                let rv = rhs_map.get(&p.ts_ms).copied()?;
-                apply_binary_scalar_op(op, return_bool, p.value, rv).map(|v| SamplePoint {
-                    ts_ms: p.ts_ms,
-                    value: v,
-                })
-            })
-            .collect();
-        return if pts.is_empty() {
-            Vec::new()
-        } else {
-            vec![EvalSeries {
-                labels: BTreeMap::new(),
-                samples: pts,
-            }]
-        };
-    }
-
-    // Scalar left-hand side (`100 * rate(x[5m])`, `1 - a / b`)!
-    if lhs_is_scalar
-        || (left.len() == 1
-            && left[0].labels.is_empty()
-            && !right.is_empty()
-            && right.iter().any(|r| !r.labels.is_empty()))
-    {
-        if let Some(l0) = left.first() {
-            let lhs_map: BTreeMap<i64, f64> =
-                l0.samples.iter().map(|p| (p.ts_ms, p.value)).collect();
-            return right
-                .into_iter()
-                .filter_map(|mut s| {
-                    s.labels.remove("__name__");
-                    let pts: Vec<SamplePoint> = s
-                        .samples
-                        .into_iter()
-                        .filter_map(|p| {
-                            let lv = lhs_map.get(&p.ts_ms).copied()?;
-                            // For scalar-op-vector comparison without bool, Prometheus keeps the vector's value (p.value)!
-                            if op.is_comparison() && !return_bool {
-                                apply_binary_scalar_op(op, return_bool, lv, p.value).map(|_| {
-                                    SamplePoint {
-                                        ts_ms: p.ts_ms,
-                                        value: p.value,
-                                    }
-                                })
-                            } else {
-                                apply_binary_scalar_op(op, return_bool, lv, p.value).map(|v| {
-                                    SamplePoint {
-                                        ts_ms: p.ts_ms,
-                                        value: v,
-                                    }
-                                })
-                            }
-                        })
-                        .collect();
-                    (!pts.is_empty()).then_some(EvalSeries {
-                        labels: s.labels,
-                        samples: pts,
-                    })
-                })
-                .collect();
-        }
-    }
-
-    // Scalar right-hand side (`rate(x[5m]) * 100`)
-    if rhs_is_scalar || (right.len() == 1 && right[0].labels.is_empty()) {
-        if let Some(r0) = right.first() {
-            let rhs_map: BTreeMap<i64, f64> =
-                r0.samples.iter().map(|p| (p.ts_ms, p.value)).collect();
-            return left
-                .into_iter()
-                .filter_map(|mut s| {
-                    s.labels.remove("__name__");
-                    let pts: Vec<SamplePoint> = s
-                        .samples
-                        .into_iter()
-                        .filter_map(|p| {
-                            let rv = rhs_map.get(&p.ts_ms).copied()?;
-                            apply_binary_scalar_op(op, return_bool, p.value, rv).map(|v| {
-                                SamplePoint {
-                                    ts_ms: p.ts_ms,
-                                    value: v,
-                                }
-                            })
-                        })
-                        .collect();
-                    (!pts.is_empty()).then_some(EvalSeries {
-                        labels: s.labels,
-                        samples: pts,
-                    })
-                })
-                .collect();
-        }
-    }
-
-    eval_binary_vector_matching(op, return_bool, matching, left, right)
-}
-
 /// Prometheus `histogram_quantile(phi, vector)` bucket interpolation over `le`, at each step that
 /// `phi` has a number for.
 pub fn compute_histogram_quantile(phi: &[SamplePoint], input: Vec<EvalSeries>) -> Vec<EvalSeries> {
@@ -963,7 +564,8 @@ pub fn compute_histogram_quantile(phi: &[SamplePoint], input: Vec<EvalSeries>) -
 
     let steps: Vec<i64> = phi.iter().map(|sample| sample.ts_ms).collect();
     let mut answers = Vec::new();
-    GroupedSeries::of(&series, &steps, LabelMap::clone).for_each(|labels, at_steps| {
+    let mut groups = GroupedSeries::of(&series, &steps, LabelMap::clone);
+    while let Some((labels, at_steps)) = groups.next_group() {
         let mut samples = Vec::new();
         for (phi, counts) in phi.iter().zip(at_steps) {
             if counts.is_empty() {
@@ -981,7 +583,7 @@ pub fn compute_histogram_quantile(phi: &[SamplePoint], input: Vec<EvalSeries>) -
         if !samples.is_empty() {
             answers.push(EvalSeries { labels, samples });
         }
-    });
+    }
     answers
 }
 
@@ -1130,99 +732,6 @@ pub(super) fn sort_series_by_labels(
     });
 }
 
-/// Checks for duplicate output label sets at any timestamp, returning a Prometheus
-/// execution error (`422`) when two series collide (`assertUniqueLabelSets`).
-pub(super) fn assert_unique_series_labels(series: &[EvalSeries]) -> Result<(), PromEvalError> {
-    if let Some(twice) = first_twice_at_one_time(series, |s| labels_signature(&s.labels)) {
-        return Err(same_labels(&twice.labels));
-    }
-    Ok(())
-}
-
-/// The first of `series` with a point at a time at which one before it, of the same `signature`,
-/// has one too.
-fn first_twice_at_one_time(
-    series: &[EvalSeries],
-    signature: impl Fn(&EvalSeries) -> String,
-) -> Option<&EvalSeries> {
-    let mut seen: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
-    series.iter().find(|s| {
-        let times = seen.entry(signature(s)).or_default();
-        !s.samples.iter().all(|p| times.insert(p.ts_ms))
-    })
-}
-
-/// The refusal of a result in which two series have these labels at one time.
-pub(super) fn same_labels(labels: &LabelMap) -> PromEvalError {
-    let parts: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v:?}")).collect();
-    PromEvalError::Execution(format!(
-        "two series in the result have the same labels ({{{}}})",
-        parts.join(", ")
-    ))
-}
-
-/// Checked binary operation wrapper raising `PromEvalError::Execution` (HTTP 422) on
-/// many-to-many collisions without `group_left`/`group_right` or duplicate output labels.
-pub(super) fn eval_binary_op_checked(
-    op: BinaryOp,
-    return_bool: bool,
-    matching: Option<&VectorMatching>,
-    left: Vec<EvalSeries>,
-    lhs_is_scalar: bool,
-    right: Vec<EvalSeries>,
-    rhs_is_scalar: bool,
-) -> Result<Vec<EvalSeries>, PromEvalError> {
-    if !lhs_is_scalar
-        && !rhs_is_scalar
-        && !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless)
-    {
-        let cardinality = matching
-            .map(|m| &m.cardinality)
-            .unwrap_or(&MatchCardinality::OneToOne);
-        match cardinality {
-            MatchCardinality::OneToOne => {
-                check_no_duplicate_match_group(&left, matching, "left")?;
-                check_no_duplicate_match_group(&right, matching, "right")?;
-            }
-            MatchCardinality::ManyToOne(_) => {
-                check_no_duplicate_match_group(&right, matching, "right")?;
-            }
-            MatchCardinality::OneToMany(_) => {
-                check_no_duplicate_match_group(&left, matching, "left")?;
-            }
-        }
-    }
-    let out = eval_binary_op(
-        op,
-        return_bool,
-        matching,
-        left,
-        lhs_is_scalar,
-        right,
-        rhs_is_scalar,
-    );
-    if !lhs_is_scalar
-        && !rhs_is_scalar
-        && !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless)
-    {
-        assert_unique_series_labels(&out)?;
-    }
-    Ok(out)
-}
-
-fn check_no_duplicate_match_group(
-    series: &[EvalSeries],
-    matching: Option<&VectorMatching>,
-    side: &str,
-) -> Result<(), PromEvalError> {
-    if first_twice_at_one_time(series, |s| match_signature(&s.labels, matching)).is_some() {
-        return Err(PromEvalError::Execution(format!(
-            "found duplicate series for the match group on the {side}-hand side; many-to-many matching not allowed without group_left/group_right"
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1325,16 +834,6 @@ mod tests {
         let room = TextRoom::of_megabytes(8);
 
         let before = ou_testkit::most_memory_kb()?;
-        for (op, found) in [
-            (BinaryOp::Add, 1_000),
-            (BinaryOp::And, 1_000),
-            (BinaryOp::Or, 1_000),
-            (BinaryOp::Unless, 0),
-        ] {
-            let both =
-                eval_binary_op_checked(op, false, None, thousand(), false, thousand(), false)?;
-            assert_eq!(both.len(), found, "{op:?}");
-        }
         let steps: Vec<i64> = (0..1_000).collect();
         let five: Vec<SamplePoint> = steps.iter().map(|ts_ms| pt(*ts_ms, 5.0)).collect();
         for (picked, found) in [
@@ -1360,7 +859,7 @@ mod tests {
     }
 
     #[test]
-    fn range_functions_aggregations_binary_ops_and_histogram_quantiles_cover_all_branches(
+    fn range_functions_aggregations_and_histogram_quantiles_cover_all_branches(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let p1 = pt(10_000, 10.0);
         let p2 = pt(20_000, 20.0);
@@ -1415,7 +914,7 @@ mod tests {
             &[("__name__", "m"), ("job", "web"), ("inst", "c")],
             vec![pt(1000, 10.0)],
         );
-        let input = vec![s1.clone(), s2.clone(), s3.clone()];
+        let input = [s1, s2, s3];
 
         let steps = [1000];
         let by_job = Grouping::By(vec!["job".into()]);
@@ -1450,152 +949,6 @@ mod tests {
             let without = Grouping::Without(vec!["inst".into()]);
             let answers = eval_aggregation(op, Some(&without), &[pt(1000, 0.5)], &input, &steps);
             assert_eq!(answers.len(), 2, "agg {op:?}");
-        }
-
-        // Binary ops: set And/Or/Unless, scalar-scalar, scalar-vector (with & without bool), OneToOne (on & ignoring), ManyToOne (group_left), OneToMany (group_right), all arith & cmp ops
-        let left_v = vec![
-            series(&[("job", "api"), ("inst", "a")], vec![pt(1000, 10.0)]),
-            series(&[("job", "api"), ("inst", "b")], vec![pt(1000, 20.0)]),
-        ];
-        let right_one = vec![series(
-            &[("job", "api"), ("region", "us")],
-            vec![pt(1000, 2.0)],
-        )];
-        let right_extra = vec![
-            series(&[("job", "api"), ("inst", "a")], vec![pt(1000, 5.0)]),
-            series(&[("job", "web"), ("inst", "z")], vec![pt(1000, 7.0)]),
-        ];
-        let m_on = VectorMatching {
-            on: true,
-            labels: vec!["job".into()],
-            cardinality: MatchCardinality::OneToOne,
-        };
-        let m_ign = VectorMatching {
-            on: false,
-            labels: vec!["region".into()],
-            cardinality: MatchCardinality::OneToOne,
-        };
-        let m_left = VectorMatching {
-            on: true,
-            labels: vec!["job".into()],
-            cardinality: MatchCardinality::ManyToOne(vec!["region".into()]),
-        };
-        let m_right = VectorMatching {
-            on: true,
-            labels: vec!["job".into()],
-            cardinality: MatchCardinality::OneToMany(vec!["region".into()]),
-        };
-        assert_eq!(
-            eval_binary_op(
-                BinaryOp::And,
-                false,
-                None,
-                left_v.clone(),
-                false,
-                right_extra.clone(),
-                false
-            )
-            .len(),
-            1
-        );
-        assert_eq!(
-            eval_binary_op(
-                BinaryOp::Unless,
-                false,
-                None,
-                left_v.clone(),
-                false,
-                right_extra.clone(),
-                false
-            )
-            .len(),
-            1
-        );
-        assert_eq!(
-            eval_binary_op(
-                BinaryOp::Or,
-                false,
-                None,
-                left_v.clone(),
-                false,
-                right_extra.clone(),
-                false
-            )
-            .len(),
-            3
-        );
-
-        let gl = eval_binary_op(
-            BinaryOp::Mul,
-            false,
-            Some(&m_left),
-            left_v.clone(),
-            false,
-            right_one.clone(),
-            false,
-        );
-        assert_eq!(gl.len(), 2);
-        assert_eq!(gl[0].labels.get("region").map(String::as_str), Some("us"));
-
-        let gr = eval_binary_op(
-            BinaryOp::Add,
-            false,
-            Some(&m_right),
-            right_one.clone(),
-            false,
-            left_v.clone(),
-            false,
-        );
-        assert_eq!(gr.len(), 2);
-        assert_eq!(gr[0].labels.get("region").map(String::as_str), Some("us"));
-
-        assert_eq!(
-            eval_binary_op(
-                BinaryOp::Div,
-                false,
-                Some(&m_on),
-                vec![left_v[0].clone()],
-                false,
-                right_one.clone(),
-                false
-            )
-            .len(),
-            1
-        );
-        assert_eq!(
-            eval_binary_op(
-                BinaryOp::Sub,
-                false,
-                Some(&m_ign),
-                vec![series(&[("job", "api")], vec![pt(1000, 5.0)])],
-                false,
-                right_one.clone(),
-                false
-            )
-            .len(),
-            1
-        );
-
-        let sc = vec![series(&[], vec![pt(1000, 15.0)])];
-        let sc2 = vec![series(&[], vec![pt(1000, 3.0)])];
-        for op in [
-            BinaryOp::Add,
-            BinaryOp::Sub,
-            BinaryOp::Mul,
-            BinaryOp::Div,
-            BinaryOp::Mod,
-            BinaryOp::Pow,
-            BinaryOp::Eq,
-            BinaryOp::Neq,
-            BinaryOp::Gt,
-            BinaryOp::Gte,
-            BinaryOp::Lt,
-            BinaryOp::Lte,
-        ] {
-            let _ = eval_binary_op(op, true, None, sc.clone(), true, sc2.clone(), true);
-            let _ = eval_binary_op(op, false, None, sc.clone(), true, left_v.clone(), false);
-            let _ = eval_binary_op(op, true, None, sc.clone(), true, left_v.clone(), false);
-            let _ = eval_binary_op(op, false, None, left_v.clone(), false, sc2.clone(), true);
         }
 
         // interpolate_buckets edge cases

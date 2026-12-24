@@ -21,13 +21,17 @@ struct Data<R> {
     result: R,
 }
 
+fn seconds(ts_ms: i64) -> f64 {
+    ts_ms as f64 / 1000.0
+}
+
 /// A sample: its time in seconds, and its value as text.
 struct Sample(SamplePoint);
 
 impl Serialize for Sample {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let SamplePoint { ts_ms, value } = self.0;
-        (ts_ms as f64 / 1000.0, format_prom_value(value)).serialize(serializer)
+        (seconds(ts_ms), format_prom_value(value)).serialize(serializer)
     }
 }
 
@@ -94,9 +98,7 @@ pub(super) fn instant_answer(
             answer("vector", series.collect::<Vec<_>>())
         }
         EvalValue::Matrix(series) => matrix(&series),
-        EvalValue::String => Err(PromEvalError::BadData(
-            "bare string literal cannot be evaluated as a metric query".to_string(),
-        )),
+        EvalValue::String(text) => answer("string", (seconds(ts_ms), text)),
     }
 }
 

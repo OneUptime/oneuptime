@@ -510,6 +510,51 @@ async fn a_name_a_pattern_and_a_label_find_the_metrics_prometheus_would() -> Tes
     Ok(())
 }
 
+/// What a comparison finds is the metric still, under its name; what is worked out is none. And a
+/// query that is a text is answered with it (#17091).
+#[tokio::test]
+async fn a_comparison_keeps_the_name_of_the_metric() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = ["MetricItemV3", "MutableMetricItem"];
+    let (_ch, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let project = Project::of(clickhouse, Some(pool)).await?;
+    for (query, found) in [
+        (
+            "http_requests_total > 100",
+            &["http_requests_total job=api 123"][..],
+        ),
+        (
+            "http_requests_total < on (job) http_server_request_duration_seconds_count * 100",
+            &[" job=api 123"],
+        ),
+        (
+            "http_requests_total > bool 100",
+            &[" job=api 1", " job=web 0"],
+        ),
+        ("http_requests_total + 1", &[" job=api 124", " job=web 8"]),
+        // The sum has no `job` to compare.
+        (
+            "http_requests_total / ignoring (team) group_left sum(http_requests_total)",
+            &[],
+        ),
+        (
+            "http_requests_total / ignoring (job) group_left sum(http_requests_total) * 130",
+            &[" job=api 123", " job=web 7"],
+        ),
+    ] {
+        assert_eq!(project.series(query, &[]).await?, found, "{query}");
+    }
+
+    let (status, answer) = project.ask(r#""a text""#, &[]).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let at = project.at.timestamp() as f64;
+    assert_eq!(
+        answer["data"],
+        json!({ "resultType": "string", "result": [at, "a text"] })
+    );
+    Ok(())
+}
+
 /// A monitor is judged by what the API answers for its expression, at each step of a while: the
 /// PromQL page draws the same for it (#16925).
 #[tokio::test]
