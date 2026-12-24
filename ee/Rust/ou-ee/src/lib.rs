@@ -59,6 +59,7 @@ pub mod restore_drill;
 pub mod restore_preview;
 pub mod restore_runner;
 pub mod scim;
+mod scim_log;
 mod scim_people;
 mod scim_routes;
 pub mod self_hosted_billing;
