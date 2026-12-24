@@ -20,7 +20,7 @@ use crate::security_data_hooks::security_block_timeline::{
     block_expired_markdown, write as write_timeline, TimelineLine, COLOR_ENDED,
 };
 use crate::security_data_hooks::security_blocklist_jobs::take_whole_pass_request;
-use crate::security_detection::default_ssrf_policy;
+use crate::security_detection::{default_ssrf_policy, job_data, job_uuid};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::AtomicCacheBackend;
@@ -197,13 +197,6 @@ pub async fn expire_security_blocks_with_transport(
     Ok(rows.len() as u64)
 }
 
-fn payload_uuid(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
-    ctx.payload
-        .get(key)
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok())
-}
-
 // ============================================================================
 // Worker Executor
 // ============================================================================
@@ -305,14 +298,13 @@ impl DomainJobExecutor for SecurityPlaybookBlocklistExecutor {
                 })
             }
             "SecurityBlocklist:ReconcileProject" => {
-                let pid = payload_uuid(ctx, "projectId").ok_or_else(|| {
+                let pid = job_uuid(ctx, "projectId").ok_or_else(|| {
                     HandlerError::Failed(
                         "SecurityBlocklist:ReconcileProject requires `projectId`.".to_string(),
                     )
                 })?;
                 let rdeps = self.build_reconcile_deps(policy);
-                let payload_only_due = ctx
-                    .payload
+                let payload_only_due = job_data(ctx)
                     .get("onlyDue")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
