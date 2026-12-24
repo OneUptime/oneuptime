@@ -327,6 +327,12 @@ pub fn serialize_template_change_view(
             out.insert(key.to_string(), Value::String(value.clone()));
         }
     }
+    if let Some(linked) = change.template_still_linked_count {
+        out.insert("templateStillLinkedCount".to_string(), json!(linked));
+    }
+    if let Some(reason) = &change.template_delete_error {
+        out.insert("templateDeleteError".to_string(), json!(reason));
+    }
     if let Some(aid) = &change.auto_import_rule_id {
         out.insert("autoImportRuleId".to_string(), Value::String(aid.clone()));
     }

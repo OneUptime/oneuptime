@@ -1,6 +1,7 @@
-//! A move of an auto import rule's monitors to another monitor template, asked for and read
-//! through the routes that the rule's form calls and run by the job, on PostgreSQL with the
-//! hooks the server has.
+//! Changes of many monitors at once: an auto import rule's are moved to another monitor
+//! template, or a template's are unlinked to delete it. They are asked for and read through the
+//! routes that the Dashboard calls and run by the job, on PostgreSQL with the hooks the server
+//! has.
 
 use super::leaving_a_project_pg::{Person, Scene, Server, TestResult, SECRET};
 use super::openstack_status_pages_pg::{can_make_monitors, every_hook, service_with};
@@ -9,6 +10,7 @@ use chrono::Utc;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PermissionRefreshRelay, PgService};
+use ou_domain_core::monitors_probes::DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_import::auto_import::AutoImporter;
 use ou_domain_core::network_import::rule_monitors::RuleMonitors;
@@ -188,11 +190,31 @@ impl Acme {
     /// Somebody gives the rule "Camera Health" in its form and has its monitors moved: the
     /// change that is queued.
     async fn asks_to_move(&self, who: &Person) -> TestResult<String> {
-        let asked = json!({
-            "monitorTemplateId": self.camera_health,
-            "autoImportRuleId": self.cameras,
-            "settings": { "kind": "link", "applyTemplateSettings": true },
-        });
+        self.starts(
+            who,
+            json!({
+                "monitorTemplateId": self.camera_health,
+                "autoImportRuleId": self.cameras,
+                "settings": { "kind": "link", "applyTemplateSettings": true },
+            }),
+        )
+        .await
+    }
+
+    /// Somebody unlinks the monitors of "Device Health" to delete it.
+    async fn asks_to_delete_the_template(&self, who: &Person) -> TestResult<String> {
+        self.starts(
+            who,
+            json!({
+                "monitorTemplateId": self.device_health,
+                "allLinkedToTemplate": true,
+                "settings": { "kind": "unlink", "deleteTemplateWhenDone": true },
+            }),
+        )
+        .await
+    }
+
+    async fn starts(&self, who: &Person, asked: Value) -> TestResult<String> {
         let uri = "/api/monitor-template-change/start";
         let (status, answer) = self.scene.ask(who, Method::POST, uri, Some(asked)).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -203,7 +225,7 @@ impl Acme {
     }
 
     /// The job runs the change, and whoever asked for it reads what came of it.
-    async fn moves(&self, who: &Person, change: &str) -> TestResult<Value> {
+    async fn runs(&self, who: &Person, change: &str) -> TestResult<Value> {
         let cache = Arc::new(LocalCacheBackend::new(64));
         let deps = ExecutorDeps::new(self.scene.pool.clone(), Arc::clone(&self.service), cache)
             .with_auto_import_rules(Arc::new(RuleMonitors::new(self.scene.pool.clone())));
@@ -254,6 +276,27 @@ impl Acme {
         ))
     }
 
+    /// The rule gets this template, or none, without its monitors.
+    async fn gives_the_rule(&self, template: Option<Uuid>) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "NetworkDeviceAutoImportRule" SET "monitorTemplateId" = $1 WHERE "_id" = $2"#,
+        )
+        .bind(template)
+        .bind(self.cameras)
+        .execute(&self.scene.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn is_there(&self, template: Uuid) -> TestResult<bool> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "MonitorTemplate" WHERE "_id" = $1)"#,
+        )
+        .bind(template)
+        .fetch_one(&self.scene.pool)
+        .await?)
+    }
+
     async fn template_of_the_rule(&self) -> TestResult<Uuid> {
         Ok(sqlx::query_scalar(
             r#"SELECT "monitorTemplateId" FROM "NetworkDeviceAutoImportRule" WHERE "_id" = $1"#,
@@ -263,9 +306,9 @@ impl Acme {
         .await?)
     }
 
-    /// Somebody who may edit the rules, and of the monitors only that of the device at
-    /// `address`: it carries a label that the others do not.
-    async fn somebody_who_sees_the_monitor_of(&self, address: &str) -> TestResult<Person> {
+    /// Somebody who may edit the rules, and who works with the monitors and templates that carry
+    /// their label: the monitor of the device at `address`, and "Device Health".
+    async fn somebody_for_the_monitor_of(&self, address: &str) -> TestResult<Person> {
         let label = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
@@ -286,6 +329,13 @@ impl Acme {
         .execute(&self.scene.pool)
         .await?;
         assert_eq!(labelled.rows_affected(), 1);
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplateLabel" ("monitorTemplateId", "labelId") VALUES ($1, $2)"#,
+        )
+        .bind(self.device_health)
+        .bind(label)
+        .execute(&self.scene.pool)
+        .await?;
 
         let mut teams = Vec::new();
         for held in [
@@ -295,7 +345,11 @@ impl Acme {
         ] {
             teams.push(self.scene.team(held).await?);
         }
-        for held in ["ReadProjectMonitor", "EditProjectMonitor"] {
+        for held in [
+            "ReadProjectMonitor",
+            "EditProjectMonitor",
+            "DeleteMonitorTemplate",
+        ] {
             let team = self.scene.team(held).await?;
             sqlx::query(
                 r#"WITH "held" AS (
@@ -317,14 +371,32 @@ impl Acme {
 
 /// What a change says became of its rule.
 fn said_of_the_rule(change: &Value) -> Value {
-    [
-        "isAutoImportRulePointed",
-        "autoImportRuleMonitorsLeftCount",
-        "autoImportRuleError",
-    ]
-    .into_iter()
-    .filter_map(|key| Some((key.to_string(), change.get(key)?.clone())))
-    .collect()
+    said(
+        change,
+        [
+            "isAutoImportRulePointed",
+            "autoImportRuleMonitorsLeftCount",
+            "autoImportRuleError",
+        ],
+    )
+}
+
+/// What a change says became of a template that was to be deleted.
+fn said_of_the_template(change: &Value) -> Value {
+    said(
+        change,
+        [
+            "isTemplateDeleted",
+            "templateStillLinkedCount",
+            "templateDeleteError",
+        ],
+    )
+}
+
+fn said(change: &Value, keys: [&str; 3]) -> Value {
+    keys.into_iter()
+        .filter_map(|key| Some((key.to_string(), change.get(key)?.clone())))
+        .collect()
 }
 
 #[tokio::test]
@@ -334,7 +406,7 @@ async fn a_moved_rule_uses_the_template_and_the_change_says_so() -> TestResult {
     acme.finds(&["10.0.2.1", "10.0.2.2"]).await?;
 
     let change = acme.asks_to_move(&acme.owner).await?;
-    let change = acme.moves(&acme.owner, &change).await?;
+    let change = acme.runs(&acme.owner, &change).await?;
     assert_eq!(change["progress"]["changed"], 2, "{change}");
     assert_eq!(
         said_of_the_rule(&change),
@@ -349,10 +421,10 @@ async fn a_change_says_how_many_monitors_keep_the_rule_on_its_old_template() -> 
     let (_db, pool) = or_skip!(fresh_pool().await?);
     let acme = Acme::start(pool).await?;
     acme.finds(&["10.0.2.1", "10.0.2.2"]).await?;
-    let somebody = acme.somebody_who_sees_the_monitor_of("10.0.2.1").await?;
+    let somebody = acme.somebody_for_the_monitor_of("10.0.2.1").await?;
 
     let change = acme.asks_to_move(&somebody).await?;
-    let change = acme.moves(&somebody, &change).await?;
+    let change = acme.runs(&somebody, &change).await?;
     assert_eq!(change["progress"]["total"], 1, "{change}");
     assert_eq!(change["progress"]["changed"], 1, "{change}");
     assert_eq!(
@@ -381,7 +453,7 @@ async fn a_change_says_why_its_rule_could_not_get_the_template() -> TestResult {
     .bind(acme.camera_health)
     .execute(&acme.scene.pool)
     .await?;
-    let change = acme.moves(&acme.owner, &change).await?;
+    let change = acme.runs(&acme.owner, &change).await?;
     assert_eq!(change["progress"]["changed"], 1, "{change}");
     assert_eq!(
         said_of_the_rule(&change),
@@ -449,7 +521,7 @@ async fn a_move_takes_along_the_monitors_of_the_rule_s_own_devices_alone() -> Te
     assert_eq!(status, StatusCode::OK, "{form}");
 
     let change = acme.asks_to_move(&acme.owner).await?;
-    let change = acme.moves(&acme.owner, &change).await?;
+    let change = acme.runs(&acme.owner, &change).await?;
     let own = own.map(str::to_string).to_vec();
     assert_eq!(
         acme.devices_on(acme.camera_health).await?,
@@ -476,7 +548,7 @@ async fn a_monitor_that_the_rule_makes_meanwhile_is_moved_too() -> TestResult {
 
     let change = acme.asks_to_move(&acme.owner).await?;
     acme.finds(&["10.0.2.2"]).await?;
-    let change = acme.moves(&acme.owner, &change).await?;
+    let change = acme.runs(&acme.owner, &change).await?;
     let both = ["10.0.2.1", "10.0.2.2"].map(str::to_string).to_vec();
     assert_eq!(
         acme.devices_on(acme.camera_health).await?,
@@ -487,5 +559,86 @@ async fn a_monitor_that_the_rule_makes_meanwhile_is_moved_too() -> TestResult {
         said_of_the_rule(&change),
         json!({ "isAutoImportRulePointed": true })
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_change_says_how_many_monitors_kept_the_template_it_was_to_delete() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    acme.finds(&["10.0.2.1", "10.0.2.2"]).await?;
+    acme.gives_the_rule(None).await?;
+    let somebody = acme.somebody_for_the_monitor_of("10.0.2.1").await?;
+
+    let change = acme.asks_to_delete_the_template(&somebody).await?;
+    let change = acme.runs(&somebody, &change).await?;
+    assert_eq!(change["progress"]["changed"], 1, "{change}");
+    assert_eq!(
+        said_of_the_template(&change),
+        json!({ "isTemplateDeleted": false, "templateStillLinkedCount": 1 })
+    );
+    assert!(acme.is_there(acme.device_health).await?);
+
+    // Whoever may change the other monitor has the template deleted.
+    let change = acme.asks_to_delete_the_template(&acme.owner).await?;
+    let change = acme.runs(&acme.owner, &change).await?;
+    assert_eq!(change["progress"]["changed"], 1, "{change}");
+    assert_eq!(
+        said_of_the_template(&change),
+        json!({ "isTemplateDeleted": true })
+    );
+    assert!(!acme.is_there(acme.device_health).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_change_says_why_its_template_could_not_be_deleted() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    acme.finds(&["10.0.2.1"]).await?;
+    acme.gives_the_rule(None).await?;
+
+    let change = acme.asks_to_delete_the_template(&acme.owner).await?;
+    // Before the monitors are unlinked, somebody gives the template to the rule again.
+    acme.gives_the_rule(Some(acme.device_health)).await?;
+    let change = acme.runs(&acme.owner, &change).await?;
+    assert_eq!(change["progress"]["changed"], 1, "{change}");
+    assert_eq!(
+        said_of_the_template(&change),
+        json!({
+            "isTemplateDeleted": false,
+            "templateDeleteError": "Device Health is used by 1 network device auto-import rule \
+                (Cameras). Clear it from that rule before deleting this template, or devices they \
+                import will have no monitor.",
+        })
+    );
+    assert!(acme.is_there(acme.device_health).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_template_that_the_person_may_not_delete_any_more_is_kept_with_that_reason() -> TestResult
+{
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    acme.finds(&["10.0.2.1"]).await?;
+    acme.gives_the_rule(None).await?;
+    let somebody = acme.somebody_for_the_monitor_of("10.0.2.1").await?;
+
+    let change = acme.asks_to_delete_the_template(&somebody).await?;
+    // Before the monitors are unlinked, the template loses the label.
+    sqlx::query(r#"DELETE FROM "MonitorTemplateLabel""#)
+        .execute(&acme.scene.pool)
+        .await?;
+    let change = acme.runs(&somebody, &change).await?;
+    assert_eq!(change["progress"]["changed"], 1, "{change}");
+    assert_eq!(
+        said_of_the_template(&change),
+        json!({
+            "isTemplateDeleted": false,
+            "templateDeleteError": DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE,
+        })
+    );
+    assert!(acme.is_there(acme.device_health).await?);
     Ok(())
 }
