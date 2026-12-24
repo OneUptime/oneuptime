@@ -1296,6 +1296,7 @@ mod tests {
     use super::*;
     use ou_config::{ClickHouseTls, PostgresTls};
     use ou_db_ch::tls::testing::TestTls;
+    use ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE;
     use ou_http_kit::testing::{run_again, TestCa};
     use ou_setup::change_event::{instance_change_names, migrations_ran_summary};
     use ou_setup::data_migrations::REPAIRS;
@@ -1303,6 +1304,7 @@ mod tests {
     use sqlx::ConnectOptions;
     use std::ffi::OsString;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2479,6 +2481,96 @@ mod tests {
         // Second run is a no-op.
         let again: Value = serde_json::from_str(&run_migrate(&env, WET).await?)?;
         assert_eq!(again["postgres"]["applied"], json!([]));
+        pool.close().await;
+        Ok(())
+    }
+
+    /// The port of a ClickHouse whose only cluster is `default`: the tests' own, which has one
+    /// called `oneuptime` too, behind a proxy that asks it for one it does not have instead.
+    async fn clickhouse_without_the_usual_cluster(
+        ch: &TestClickHouseDatabase,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        const USUAL: &[u8] = b"'oneuptime'";
+        let server = url::Url::parse(&ch.server().base_url)?;
+        let server = (
+            server.host_str().unwrap_or("127.0.0.1").to_string(),
+            server.port().unwrap_or(8123),
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let Ok(clickhouse) = TcpStream::connect(&server).await else {
+                    return;
+                };
+                let (mut asked, mut answers) = client.into_split();
+                let (mut answered, mut asks) = clickhouse.into_split();
+                tokio::spawn(async move { tokio::io::copy(&mut answered, &mut answers).await });
+                tokio::spawn(async move {
+                    let mut bytes = vec![0; 1 << 20];
+                    while let Ok(length @ 1..) = asked.read(&mut bytes).await {
+                        for at in 0..length {
+                            if bytes[at..length].starts_with(USUAL) {
+                                bytes[at..at + USUAL.len()].copy_from_slice(b"'elsewhere'");
+                            }
+                        }
+                        if asks.write_all(&bytes[..length]).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Ok(port.to_string())
+    }
+
+    /// Somebody's own ClickHouse, whose cluster has the name they gave it, and a database of 16.x
+    /// with a session recorded: every data migration since is still to run (#17447).
+    #[tokio::test]
+    async fn a_16_x_database_on_a_cluster_of_another_name_goes_through_every_data_migration(
+    ) -> TestResult {
+        ou_testkit::trace_everything();
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        let port = clickhouse_without_the_usual_cluster(&ch).await?;
+        let env = test_env(
+            &pg,
+            &ch,
+            &[
+                ("CLICKHOUSE_HOST", "127.0.0.1"),
+                ("CLICKHOUSE_PORT", &port),
+                ("CLICKHOUSE_CLUSTER_NAME", "default"),
+            ],
+        )?;
+        run_migrate(&env, WET).await?;
+        let pool = pg.connect().await?;
+        sqlx::query(r#"DELETE FROM public."DataMigrations" WHERE "name" = ANY($1)"#)
+            .bind(DATA_MIGRATIONS_RUN_BY_THIS_RELEASE)
+            .execute(&pool)
+            .await?;
+        let database = ch.database();
+        ch.server()
+            .execute(&format!(
+                "INSERT INTO `{database}`.RumSessionV1Local (projectId, rumApplicationId, sessionId, startTime, endTime, identifiedUserKey, isFinalized, retentionDate) \
+                 SELECT 'project', 'application', 'session', now() - INTERVAL 2 HOUR, now() - INTERVAL 1 HOUR, 'person', 1, now() + INTERVAL 30 DAY"
+            ))
+            .await?;
+
+        let report: Value = serde_json::from_str(&run_migrate(&env, WET).await?)?;
+        assert_eq!(
+            report["dataMigrations"]["ran"],
+            json!(DATA_MIGRATIONS_RUN_BY_THIS_RELEASE)
+        );
+        let copied = ch
+            .server()
+            .execute(&format!(
+                "SELECT sessionId FROM `{database}`.RumProductAnalyticsSessionV1"
+            ))
+            .await?;
+        assert_eq!(copied.trim(), "session");
+        // And a server starts on it.
+        let shutdown = ou_runtime::ShutdownController::new();
+        let start = wait_for_schema_readiness(&env, shutdown.subscribe()).await;
+        assert!(start.is_ok(), "{start:?}");
         pool.close().await;
         Ok(())
     }

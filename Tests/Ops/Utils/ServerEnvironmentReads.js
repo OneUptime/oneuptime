@@ -25,9 +25,10 @@ const EXCLUDED_RUST_CRATES = new Set([
   "ou-codegen",
 ]);
 
-// Rust env-read call patterns with a literal UPPER_SNAKE_CASE setting name.
+// Rust env-read call patterns with a literal UPPER_SNAKE_CASE setting name; the
+// call may stand on a line of its own.
 const RUST_ENV_READ =
-  /\b(?:env|env_source|source|self)\.(?:get|get_non_empty|get_bool|get_u64|get_usize|get_i64|get_string|var|read|parse_bool|parse_switch|parse_u64|parse_usize|parse_i64|parse_enum|parse_string|parse_duration|parse_port|parse_int)\w*\s*\(\s*"([A-Z][A-Z0-9_]{2,})"|std::env::var(?:_os)?\s*\(\s*"([A-Z][A-Z0-9_]{2,})"|\bparse_(?:boolean|whole_number|int|int_env_var|u64|usize|bool|number|enum|positive_int|duration)\w*\s*\([^,()]*,\s*"([A-Z][A-Z0-9_]{2,})"/g;
+  /\b(?:env|env_source|source|self)\s*\.(?:get|get_non_empty|get_bool|get_u64|get_usize|get_i64|get_string|var|read|parse_bool|parse_switch|parse_u64|parse_usize|parse_i64|parse_enum|parse_string|parse_duration|parse_port|parse_int)\w*\s*\(\s*"([A-Z][A-Z0-9_]{2,})"|std::env::var(?:_os)?\s*\(\s*"([A-Z][A-Z0-9_]{2,})"|\bparse_(?:boolean|whole_number|int|int_env_var|u64|usize|bool|number|enum|positive_int|duration)\w*\s*\([^,()]*,\s*"([A-Z][A-Z0-9_]{2,})"/g;
 
 // Helper closures inside ou-config/src/{datastores,setup}.rs that read env keys.
 const OU_CONFIG_HELPER_READ =

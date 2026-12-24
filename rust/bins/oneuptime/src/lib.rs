@@ -1336,6 +1336,10 @@ async fn run_args(
         return Ok(serde_json::to_string(&config).unwrap_or_default());
     }
 
+    // Each setting read from a file, with the file: the hardening guide has people look for it.
+    for read in env.secret_files_read() {
+        tracing::info!("{read}");
+    }
     // Each setting set here that nothing reads, named once as the server or
     // the probe starts (#14400): it does nothing, and nothing else says so.
     for warning in ou_config::settings_set_and_not_read(env) {

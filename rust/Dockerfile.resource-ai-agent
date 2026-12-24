@@ -4,8 +4,10 @@
 #
 # Ships the exact CLIs its resource executors spawn (docker, govc, ceph,
 # nsenter) plus wget (for Compose health checks) and tini, and runs as numeric
-# nonroot 1000:1000 by default (Compose files that mount a Docker/Podman socket
-# or enter host namespaces override `user: root`, matching the legacy image).
+# nonroot 1000:1000 by default, the uid and gid of the Node.js image: the guides
+# have people give that user the files the agent reads, such as Ceph's keyring
+# (Compose files that mount a Docker/Podman socket or enter host namespaces
+# override `user: root`, matching the legacy image).
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
 ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 
@@ -78,8 +80,8 @@ RUN set -eu \
          util-linux \
          wget \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 65532 oneuptime \
-    && useradd --uid 65532 --gid 65532 --no-create-home --shell /usr/sbin/nologin oneuptime
+    && groupadd --gid 1000 oneuptime \
+    && useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin oneuptime
 
 WORKDIR /app
 COPY --from=builder /src/rust/target/release/oneuptime-agent /usr/local/bin/oneuptime-agent
@@ -94,6 +96,6 @@ LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 
 EXPOSE 3877
-USER 65532:65532
+USER 1000:1000
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/oneuptime-agent"]
 CMD ["--collector=resource-ai"]

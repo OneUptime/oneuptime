@@ -13,7 +13,7 @@ Não existe um DISA STIG para o OneUptime. Este guia segue o que as revisões de
 
 ## Executar os contêineres com o mínimo de privilégio
 
-O app, o worker e o gravador de telemetria rodam como o usuário `node` da imagem, UID 1000. Diga isso ao Kubernetes e retire o que eles nunca usam:
+O app, o worker e o gravador de telemetria rodam como UID 1000, e a sonda como UID 65532. Diga isso ao Kubernetes e retire o que eles nunca usam:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 Defina o mesmo em `worker` e `telemetryWriter` quando você os executar. Cada serviço aceita o próprio `podSecurityContext` e `containerSecurityContext`; os de nível superior valem para todo serviço que não define nenhum. Teste as configurações primeiro em um cluster de homologação, com as suas próprias políticas de admissão.
 
-Dois contêineres iniciam como root, de propósito:
+Um contêiner inicia como root, de propósito:
 
 | Contêiner | Por quê | O que o limita |
 | --- | --- | --- |
-| Sonda | Ela executa cada verificação sintética de navegador como um usuário diferente, de baixo privilégio, para o qual só o root consegue trocar. | `probeContainerSecurityContext` por padrão: nenhum escalonamento de privilégios, todas as capabilities removidas exceto as seis de que ela precisa, e o perfil seccomp `RuntimeDefault`. |
 | Gateway de entrada (nginx) | É o único ponto de entrada que serve a instalação. | As suas políticas de rede e o nível de Pod Security que você aplica ao namespace dele. |
 
 ## Manter o tráfego dentro do seu perímetro

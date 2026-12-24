@@ -48,9 +48,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -83,9 +83,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -299,9 +299,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -396,9 +396,9 @@ tests:
           path: spec.jobTemplate.spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -715,8 +715,8 @@ tests:
           value:
             runAsNonRoot: true
             runAsUser: 2000
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: Localhost
               localhostProfile: profiles/app.json
@@ -747,8 +747,8 @@ tests:
           value:
             runAsNonRoot: true
             runAsUser: 2000
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -775,9 +775,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
             fsGroupChangePolicy: OnRootMismatch
             seccompProfile:
               type: RuntimeDefault

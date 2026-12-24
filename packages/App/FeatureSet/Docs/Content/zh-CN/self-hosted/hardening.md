@@ -13,7 +13,7 @@ OneUptime 没有 DISA STIG。本指南遵循 STIG 和 SRG 审查通常对 Kubern
 
 ## 以最小权限运行容器
 
-应用、worker 和遥测写入器以镜像中的 `node` 用户（UID 1000）运行。把这一点告诉 Kubernetes，并拿走它们从不使用的权限：
+应用、worker 和遥测写入器以 UID 1000 运行，探测器以 UID 65532 运行。把这一点告诉 Kubernetes，并拿走它们从不使用的权限：
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 运行 `worker` 和 `telemetryWriter` 时，也在它们下面设置同样的内容。每个服务都接受自己的 `podSecurityContext` 和 `containerSecurityContext`；顶层的设置适用于没有设置这些值的每个服务。请先在预发布集群上结合你自己的准入策略试用这些设置。
 
-有两个容器有意以 root 身份启动：
+有一个容器有意以 root 身份启动：
 
 | 容器 | 原因 | 限制它的是什么 |
 | --- | --- | --- |
-| 探测器 | 它以不同的低权限用户运行每个合成浏览器检查，而只有 root 才能切换到这些用户。 | 默认的 `probeContainerSecurityContext`：不允许权限提升，除它需要的六项能力外丢弃所有能力，并使用 `RuntimeDefault` seccomp 配置文件。 |
 | 入口网关（nginx） | 它是为安装提供服务的唯一入口。 | 你的网络策略，以及你在它的命名空间上强制执行的 Kubernetes Pod 安全级别。 |
 
 ## 让流量留在你的边界之内

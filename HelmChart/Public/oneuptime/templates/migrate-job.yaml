@@ -180,7 +180,7 @@ spec:
       {{- if .Values.migrate.priorityClassName }}
       priorityClassName: {{ .Values.migrate.priorityClassName | quote }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "nonroot" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "node" "Indent" 6) }}
       {{- $migrateEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "migrate" "Configured" $.Values.migrate.resources) | fromYaml }}
       {{- $migrateExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.migrate.extraVolumes "Root" $) }}
       {{- $migrateExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.migrate.extraVolumeMounts "Root" $) }}

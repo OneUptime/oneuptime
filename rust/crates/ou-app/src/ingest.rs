@@ -31,8 +31,9 @@
 //!   edge cache & wrong-secret rate limiting, and `PgJobEnqueuer`.
 
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsStr;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -226,6 +227,55 @@ fn telemetry_wal_dir(env: &EnvSource) -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("oneuptime-telemetry-wal"))
 }
 
+/// Memory as a directory: Docker and Kubernetes give every container 64 MiB of it, also one
+/// whose file system is read-only.
+const MEMORY_DIR: &str = "/dev/shm";
+/// The most a log kept there holds. A server can have two logs, and each holds for a moment a
+/// segment it writes anew, and two files of the rows ClickHouse refused: 60 MiB in all.
+const MEMORY_WAL_MAX_BYTES: u64 = 24 * 1024 * 1024;
+const MEMORY_WAL_MAX_SEGMENT_BYTES: u64 = 4 * 1024 * 1024;
+const MEMORY_WAL_MAX_DEAD_LETTER_BYTES: u64 = 1024 * 1024;
+
+/// Writes a file in `dir`, which it makes when it is not there, and takes it away again.
+fn try_writing_in(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let file = dir.join(format!(".writable-{}", Uuid::new_v4()));
+    std::fs::write(&file, [])?;
+    std::fs::remove_file(&file)
+}
+
+/// Keeps the write-ahead log in `memory` where nothing can be written to its own directory, as
+/// in a container whose file system is read-only, so the server starts there as the Node
+/// release's did (#17341).
+fn keep_in_memory_if_unwritable(wal: &mut WalConfig, memory: &Path) -> Result<(), String> {
+    let Err(error) = try_writing_in(&wal.dir) else {
+        return Ok(());
+    };
+    let own = wal.dir.display().to_string();
+    let in_memory = memory.join(
+        wal.dir
+            .file_name()
+            .unwrap_or(OsStr::new("oneuptime-telemetry-wal")),
+    );
+    try_writing_in(&in_memory).map_err(|memory_error| {
+        format!(
+            "OneUptime keeps telemetry in {own} until ClickHouse has stored it, and can write neither there ({error}) nor in {} ({memory_error}). Mount a volume its user can write to there, or name another directory in TELEMETRY_WAL_DIR",
+            in_memory.display()
+        )
+    })?;
+    wal.dir = in_memory;
+    wal.max_total_bytes = wal.max_total_bytes.min(MEMORY_WAL_MAX_BYTES);
+    wal.max_segment_bytes = wal.max_segment_bytes.min(MEMORY_WAL_MAX_SEGMENT_BYTES);
+    wal.max_dead_letter_bytes = wal
+        .max_dead_letter_bytes
+        .min(MEMORY_WAL_MAX_DEAD_LETTER_BYTES);
+    tracing::warn!(
+        "OneUptime cannot write to {own} ({error}), where it keeps telemetry until ClickHouse has stored it. It keeps up to {} MiB of it in memory instead, and loses that when it stops before ClickHouse has it. Mount a volume its user can write to there, or name another directory in TELEMETRY_WAL_DIR.",
+        wal.max_total_bytes / (1024 * 1024)
+    );
+    Ok(())
+}
+
 pub(crate) fn telemetry_ingestion_disabled(env: &EnvSource) -> bool {
     let mut warnings = Vec::new();
     let disabled = env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut warnings);
@@ -291,6 +341,7 @@ fn build_otlp_runtime_parts(
     // `telemetry-wal`): this process keeps its log in a directory of its own there, and takes
     // over those a stopped one left (#14872).
     config.wal_config.wal.shared_root = true;
+    keep_in_memory_if_unwritable(&mut config.wal_config.wal, Path::new(MEMORY_DIR))?;
     config.billing_enabled = crate::billing_enabled(env);
     config.subscription_plans = SubscriptionPlans::from_env(crate::env_vars(env, env_names));
     config.billing_service = billing_service(env, edition, enterprise);
@@ -1523,12 +1574,14 @@ pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
 mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
+    use ou_db_ch::DEFAULT_WAL_MAX_TOTAL_BYTES;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_ingest::replay_valkey::is_session_erased;
     use ou_security::event_normalizer::SecurityEventFormat;
     use ou_telemetry_jobs::rum::tombstone::{
         erased_sessions_key, write_erasure_tombstones_with_cache,
     };
+    use ou_testkit::CapturedLog;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1547,6 +1600,54 @@ mod tests {
     const UNKNOWN_KID: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtdW5rbm93biIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MTcwLCJleHAiOjE3ODAzMTg3NzB9.EilVRdka7gCthZBisgVgpzL_Fxr95QtGHDrm4l1p-DdtP26vz6YWu1PwGfb-OTpnHBtxBJ5jd3wg3OgLXy6nOnpnIqZasnyyAfWt-ldvznyvDWM0nH9CNu4QJRg670wWBlcJK2V9Z-r1nD9xd0qth3C9ge3HOnfRWC6Y2euCxSMsxAGqrOd73ozo_YRC10-REMeE4J_MdFTsLJJU1Wh10vx1toaGMpIGC5dzuTP4yvzV9Xx9LhUYeL7ThJUt8uXrReSDCtQVmEhwglwbzFWWGg9XHgi9Y4wYkvgTZBwLnUGnralREyA8P6YL1Ee5zAtKw-V8E1sZ98b_WCmQkAcpDw";
     const ALG_NONE: &str = "eyJhbGciOiJub25lIiwia2lkIjoiZ29vZ2xlLWtpZC0xIn0.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MTcwLCJleHAiOjE3ODAzMTg3NzB9.abc";
     const ALG_HS256: &str = "eyJhbGciOiJIUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMSJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MTcwLCJleHAiOjE3ODAzMTg3NzB9.abc";
+
+    /// Nobody can make a directory in /proc, as nobody can in a read-only file system.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_log_whose_directory_cannot_be_written_is_kept_in_memory(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let volume = tempfile::tempdir()?;
+        let memory = tempfile::tempdir()?;
+        let log = CapturedLog::default();
+        let _listening = log.listen();
+
+        // One it can write to keeps the log, with nothing left of the try.
+        let mut wal = WalConfig::new(volume.path().join("telemetry-wal"));
+        keep_in_memory_if_unwritable(&mut wal, memory.path())?;
+        assert_eq!(wal.dir, volume.path().join("telemetry-wal"));
+        assert_eq!(wal.max_total_bytes, DEFAULT_WAL_MAX_TOTAL_BYTES);
+        assert_eq!(std::fs::read_dir(&wal.dir)?.count(), 0);
+        assert!(log.lines().is_empty());
+
+        let mut wal = WalConfig::new("/proc/telemetry-wal");
+        keep_in_memory_if_unwritable(&mut wal, memory.path())?;
+        assert_eq!(wal.dir, memory.path().join("telemetry-wal"));
+        assert_eq!(
+            (
+                wal.max_total_bytes,
+                wal.max_segment_bytes,
+                wal.max_dead_letter_bytes
+            ),
+            (
+                MEMORY_WAL_MAX_BYTES,
+                MEMORY_WAL_MAX_SEGMENT_BYTES,
+                MEMORY_WAL_MAX_DEAD_LETTER_BYTES
+            )
+        );
+        assert_eq!(
+            log.lines(),
+            ["WARN OneUptime cannot write to /proc/telemetry-wal (No such file or directory (os error 2)), where it keeps telemetry until ClickHouse has stored it. It keeps up to 24 MiB of it in memory instead, and loses that when it stops before ClickHouse has it. Mount a volume its user can write to there, or name another directory in TELEMETRY_WAL_DIR."]
+        );
+
+        // With no memory to keep it in either, the server says what it needs.
+        let mut wal = WalConfig::new("/proc/telemetry-wal");
+        let refused = keep_in_memory_if_unwritable(&mut wal, Path::new("/proc"));
+        assert!(
+            refused.is_err_and(|error| error.contains("/proc/telemetry-wal")
+                && error.ends_with("or name another directory in TELEMETRY_WAL_DIR"))
+        );
+        Ok(())
+    }
 
     #[derive(Debug)]
     struct MockJwksFetcher {

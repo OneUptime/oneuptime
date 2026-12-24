@@ -174,7 +174,7 @@ EOF
 # The user, the health check's command and ONEUPTIME_FILES_ROOT are optional.
 RUST_HEALTHCHECK='{"Test":["CMD","/usr/local/bin/oneuptime-healthcheck"],"Interval":15000000000,"Timeout":10000000000,"StartPeriod":1200000000000,"Retries":10}'
 write_rust_config() {
-	local image="$1" edition="$2" licenses="$3" is_ee="$4" oneuptime_edition="$5" user="${6:-65532:65532}" healthcheck="${7:-$RUST_HEALTHCHECK}" files_root="${8:-/usr/src}"
+	local image="$1" edition="$2" licenses="$3" is_ee="$4" oneuptime_edition="$5" user="${6:-1000:1000}" healthcheck="${7:-$RUST_HEALTHCHECK}" files_root="${8:-/usr/src}"
 	local env_entries="\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"ONEUPTIME_FILES_ROOT=${files_root}\",\"PORT=3002\",\"APP_ROLE=all\",\"IS_ENTERPRISE_EDITION=${is_ee}\""
 	if [[ -n "$oneuptime_edition" ]]; then
 		env_entries="${env_entries},\"ONEUPTIME_EDITION=${oneuptime_edition}\""
@@ -985,14 +985,14 @@ assert_eq 1 "$status" "fails a Rust image that runs as root"
 assert_contains "$output" "❌ runs as the nonroot user" "names the user"
 
 good_rust_community rust-ce-no-docker-healthcheck
-write_rust_config rust-ce-no-docker-healthcheck community "Apache-2.0" false "" 65532:65532 null
+write_rust_config rust-ce-no-docker-healthcheck community "Apache-2.0" false "" 1000:1000 null
 status=0
 output="$(run_rust_check --image rust-ce-no-docker-healthcheck --edition community)" || status=$?
 assert_eq 1 "$status" "fails a Rust image without Docker's health check"
 assert_contains "$output" "❌ Docker's health check runs /usr/local/bin/oneuptime-healthcheck" "names the health check"
 
 good_rust_community rust-ce-files-root
-write_rust_config rust-ce-files-root community "Apache-2.0" false "" 65532:65532 "$RUST_HEALTHCHECK" /usr/src/app
+write_rust_config rust-ce-files-root community "Apache-2.0" false "" 1000:1000 "$RUST_HEALTHCHECK" /usr/src/app
 status=0
 output="$(run_rust_check --image rust-ce-files-root --edition community)" || status=$?
 assert_eq 1 "$status" "fails a Rust image that serves its files from elsewhere"

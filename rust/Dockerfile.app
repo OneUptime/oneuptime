@@ -188,7 +188,7 @@ FROM ${RUST_IMAGE} AS binary
 WORKDIR /src
 RUN apt-get update -qq && apt-get install -y -qq pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 # The telemetry write-ahead log's directory (TELEMETRY_WAL_DIR), which the
-# runtime stage gives the nonroot user (#14872).
+# runtime stage gives the app's user (#14872).
 RUN mkdir -p /var/lib/oneuptime/telemetry-wal
 COPY rust/ ./rust/
 WORKDIR /src/rust
@@ -273,9 +273,9 @@ LABEL org.opencontainers.image.version="${APP_VERSION}"
 COPY --from=binary /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
 
 # Where Docker Compose mounts the telemetry-wal volume (TELEMETRY_WAL_DIR), the
-# nonroot user's: a new volume takes the ownership of the directory it is
+# app's user's: a new volume takes the ownership of the directory it is
 # mounted on, so the app can write its telemetry write-ahead log there (#14872).
-COPY --from=binary --chown=65532:65532 /var/lib/oneuptime /var/lib/oneuptime
+COPY --from=binary --chown=1000:1000 /var/lib/oneuptime /var/lib/oneuptime
 
 # pg_dump and pg_restore 16, 17 and 18, with their libraries.
 COPY --from=postgres-tools /out/ /
@@ -332,7 +332,10 @@ ENV GIT_SHA=${GIT_SHA} \
     PORT=3002 \
     APP_ROLE=all
 EXPOSE 3002
-USER 65532:65532
+# The uid and gid the Node.js image ran as (USER node): installations gave that
+# user the files that hold their keys (chown 1000, mode 400), as the hardening
+# guide says to (#17341).
+USER 1000:1000
 # Docker's health check (the image has no shell or curl): exits 0 when
 # /status/ready answers 2xx on PORT.
 HEALTHCHECK --interval=15s --timeout=10s --start-period=20m --retries=10 \

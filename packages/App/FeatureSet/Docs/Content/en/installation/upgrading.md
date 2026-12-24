@@ -505,6 +505,13 @@ master admin turned off ClickHouse's disk notification.
   the Rust worker image with `deployment.worker.strategy.type: Recreate`.
   Rust workers also inspect Valkey at startup and log a warning if
   leftover BullMQ jobs remain.
+- **From 18.8.0, the app keeps the telemetry it accepts on disk until
+  ClickHouse has stored it.** Docker Compose gives it a volume for that. In a
+  container whose file system is read-only, as with
+  `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, mount a
+  volume at `/tmp`, or at the directory that `TELEMETRY_WAL_DIR` names.
+  Without one, the app keeps up to 24 MiB of it in memory, says so in its log,
+  and loses what ClickHouse has not stored when the container stops.
 - **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`

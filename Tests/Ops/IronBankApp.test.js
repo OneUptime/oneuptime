@@ -117,15 +117,15 @@ describe("IronBank/App runs the Rust Enterprise image the release runs", () => {
     }
   });
 
-  test("installs CA certificates, PostgreSQL client runtime libraries, and nonroot 65532:65532 with zero Node.js", () => {
+  test("installs CA certificates, PostgreSQL client runtime libraries, and nonroot 1000:1000 with zero Node.js", () => {
     const runCommands = commands(finalInstructions);
 
     expect(runCommands).toEqual(
       expect.arrayContaining([
         "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libgssapi-krb5-2 libldap-2.5-0 liblz4-1 libzstd1",
         "update-ca-certificates",
-        "groupadd --gid 65532 --system nonroot",
-        "useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot",
+        "groupadd --gid 1000 --system nonroot",
+        "useradd --uid 1000 --gid 1000 --system --no-create-home --shell /usr/sbin/nologin nonroot",
       ]),
     );
     // Debian 12's libpq5 is PG 15 and lacks PG 17/18 symbols; PGDG libpq.so.5 comes from release.

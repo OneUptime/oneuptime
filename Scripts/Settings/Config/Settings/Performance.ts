@@ -182,7 +182,7 @@ const PerformanceSettings: SettingGroupDefinition = {
       name: "TELEMETRY_WAL_DIR",
       type: SettingType.String,
       description:
-        "The directory where each container keeps the telemetry it has accepted and not yet written to ClickHouse (its write-ahead log), each in a directory of its own there; one that starts writes what those no running container holds to ClickHouse. Docker Compose mounts its telemetry-wal volume there. Empty: /var/lib/oneuptime/telemetry-wal on Docker Compose, and oneuptime-telemetry-wal in the system's temporary directory elsewhere.",
+        "The directory where each container keeps the telemetry it has accepted and not yet written to ClickHouse (its write-ahead log), each in a directory of its own there; one that starts writes what those no running container holds to ClickHouse. Docker Compose mounts its telemetry-wal volume there. Empty: /var/lib/oneuptime/telemetry-wal on Docker Compose, and oneuptime-telemetry-wal in the system's temporary directory elsewhere. A container that cannot write there keeps up to 24 MiB of it in memory, and says so in its log.",
       helm: null,
       template: {
         value: "",
@@ -194,7 +194,7 @@ const PerformanceSettings: SettingGroupDefinition = {
           "there; each container keeps a directory of its own in it, and one that",
           "starts writes what those no running container holds to ClickHouse. Empty:",
           "/var/lib/oneuptime/telemetry-wal, which the app's image gives its user. A",
-          "directory of your own must be one the app's user (65532) can write.",
+          "directory of your own must be one the app's user (1000) can write.",
         ],
       },
     },

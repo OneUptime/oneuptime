@@ -978,11 +978,8 @@ async fn backfill_product_analytics_from_kept_sessions(
     let db = ch.database().to_string();
     let cluster = deps
         .env
-        .get("CLICKHOUSE_CLUSTER")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("oneuptime")
-        .to_string();
+        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+        .unwrap_or_else(|| "oneuptime".to_string());
 
     for table in [
         "RumSessionV1",

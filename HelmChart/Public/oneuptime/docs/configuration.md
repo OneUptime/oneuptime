@@ -1235,8 +1235,9 @@ files they already have:
 
 | Pods | User and group |
 |------|----------------|
-| OneUptime's services, the probe, the migrate Job, the `helm test` pod | `1000` (`node`) |
-| The chart's kubectl Jobs (the Runner image, or `image.overrides.kubectl`) | `1000` (`node`) |
+| OneUptime's services, the migrate Job, the `helm test` pod | `1000` (`node`) |
+| The probe, with its browser runner | `65532` (`nonroot`) |
+| The global Runner, and the chart's kubectl Jobs (the Runner image, or `image.overrides.kubectl`) | `65532` (`nonroot`) |
 | nginx | `101` |
 | PostgreSQL | `999` (`70` for an `alpine` image) |
 | ClickHouse and ClickHouse Keeper | `101` |
@@ -1252,7 +1253,7 @@ of your own.
 
 What changes under a preset:
 
-- **The probe** runs as user `1000`, without the capabilities its root
+- **The probe** runs as user `65532`, without the capabilities its root
   supervisor adds (`probeContainerSecurityContext` is not used). Its synthetic
   workers then share its user, and ping uses unprivileged ICMP sockets, which
   the pod's `net.ipv4.ping_group_range` sysctl opens to it (a safe sysctl, which
