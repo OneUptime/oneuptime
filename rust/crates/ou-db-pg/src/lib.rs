@@ -33,6 +33,7 @@ pub mod named_records;
 pub mod on_call_run_feed;
 pub mod owned_scope;
 mod parent_write;
+pub mod password_file;
 pub mod pending_invitee_profiles;
 pub mod permission_refresh;
 pub mod pooler;

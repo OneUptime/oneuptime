@@ -16,6 +16,7 @@ chrono.workspace = true
 futures.workspace = true
 ou-admin.workspace = true
 ou-config.workspace = true
+ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true

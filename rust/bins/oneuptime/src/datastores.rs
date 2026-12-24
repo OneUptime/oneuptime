@@ -48,9 +48,11 @@ pub(crate) fn postgres_step(env: &EnvSource, wait: DatastoreWait, fatal: Fatal) 
     let settings = DatastoreConfig::from_env(env).postgres;
     let target = format!("{}:{}", settings.host, settings.port);
     let limit = Duration::from_millis(settings.connect_timeout_ms.max(1));
-    let options = postgres_options(&settings);
+    let env = env.clone();
     step(Datastore::Postgres, target, wait, fatal, move || {
-        ask_postgres(options.clone(), limit)
+        // With the password its file holds by now.
+        let settings = DatastoreConfig::from_env(&env).postgres;
+        ask_postgres(postgres_options(&settings), limit)
     })
 }
 
@@ -173,7 +175,9 @@ mod tests {
     use axum::routing::post;
     use axum::Router;
     use ou_app::boot::{self, BootPolicy};
+    use ou_testkit::{or_skip, TestPgDatabase, TestPgRole};
     use tokio::net::TcpListener;
+    use url::Url;
 
     fn waits(role: AppRole, pairs: &[(&str, &str)]) -> Result<bool, Box<dyn std::error::Error>> {
         let env = EnvSource::from_pairs(pairs.iter().copied());
@@ -333,5 +337,40 @@ mod tests {
         silent_task.abort();
 
         Ok(())
+    }
+
+    /// A server that starts while PostgreSQL's password is rotated takes the new one once its
+    /// file holds it (#17484).
+    #[tokio::test]
+    async fn the_wait_for_postgresql_takes_the_password_its_file_comes_to_hold(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let role = or_skip!(TestPgRole::create("the-second-password").await?);
+        let db = or_skip!(TestPgDatabase::create_empty().await?);
+        let url = Url::parse(db.url())?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("password");
+        std::fs::write(&file, "the-first-password")?;
+        let mut env = EnvSource::from_pairs([
+            ("DATABASE_HOST", url.host_str().unwrap_or_default()),
+            ("DATABASE_PORT", &url.port().unwrap_or(5432).to_string()),
+            ("DATABASE_USERNAME", role.name()),
+            ("DATABASE_PASSWORD_FILE", &file.to_string_lossy()),
+            ("DATABASE_NAME", db.name()),
+        ]);
+        env.expand_secret_files()?;
+        let step = postgres_step(&env, DatastoreWait::from_env(&env), None);
+        let boot = boot::start(vec![step], BootPolicy::default(), "OneUptime".to_string());
+        let pause = || tokio::time::sleep(Duration::from_millis(20));
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !boot.waiting_for().is_some_and(|why| why.contains(": ")) {
+                pause().await;
+            }
+            std::fs::write(&file, "the-second-password")?;
+            while boot.waiting_for().is_some() {
+                pause().await;
+            }
+            Ok(())
+        })
+        .await?
     }
 }
