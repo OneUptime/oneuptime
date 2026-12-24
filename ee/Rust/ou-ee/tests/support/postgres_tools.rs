@@ -1,6 +1,6 @@
 //! `pg_dump` and `pg_restore` of the test's own, as backups and restores call them: neither
 //! PostgreSQL's client tools nor a server they fit are on every machine the tests run on. The
-//! dump is a small file; a restore fills the database it is given with the one the test says the
+//! dump is a few bytes; a restore fills the database it is given with the one the test says the
 //! dump holds, in PostgreSQL itself (a copy of it as a template), so what comes after a restore
 //! meets a real database. Included by the test files that need it (`#[path]`), so not every file
 //! uses every helper.
@@ -89,6 +89,7 @@ impl PostgresTools {
                 r#"
 [ "$1" = "--version" ] && echo "pg_dump (PostgreSQL) 18.1" && exit 0
 echo "$PGPASSWORD" >> "$(dirname "$0")/passwords"
+readlink "/proc/$$/fd/1" >> "$(dirname "$0")/archives"
 sleep {seconds}
 printf '{DUMP}'
 "#
@@ -99,26 +100,23 @@ printf '{DUMP}'
             &format!(
                 r#"
 [ "$1" = "--version" ] && echo "pg_restore (PostgreSQL) 18.1" && exit 0
-validate_archive() {{
-  file="$1"
-  if [ ! -f "$file" ]; then
-    echo "pg_restore: error: could not open input file \"$file\": No such file or directory" >&2
-    exit 1
-  fi
-  if [ "$(head -c 5 "$file" 2>/dev/null)" != "PGDMP" ]; then
-    echo "pg_restore: error: input file does not appear to be a valid archive" >&2
-    exit 1
-  fi
-}}
+readlink "/proc/$$/fd/0" >> "$(dirname "$0")/archives"
+start="$(head -c 5)"
+if [ -z "$start" ]; then
+  echo "pg_restore: error: input file is too short (read 0, expected 5)" >&2
+  exit 1
+fi
+if [ "$start" != "PGDMP" ]; then
+  echo "pg_restore: error: input file does not appear to be a valid archive" >&2
+  exit 1
+fi
 if [ "$1" = "--list" ]; then
-  validate_archive "$2"
   echo "1; 1259 16384 TABLE public Project postgres"
   exit 0
 fi
 echo "$PGPASSWORD" >> "$(dirname "$0")/passwords"
 database="${{1#--dbname=}}"
-dump="${{@: -1}}"
-validate_archive "$dump"
+cat > /dev/null
 exec 3<>/dev/tcp/127.0.0.1/{port}
 printf 'GET /fill?database=%s HTTP/1.0\r\n\r\n' "$database" >&3
 answer="$(cat <&3)"
@@ -153,6 +151,12 @@ esac
     /// The databases restored into.
     pub fn restored_into(&self) -> Vec<String> {
         self.restores.into.lock().clone()
+    }
+
+    /// Where each dump was written to and each restore, and each list, read from, a line each: a
+    /// pipe, or a file's path.
+    pub fn archives(&self) -> std::io::Result<String> {
+        std::fs::read_to_string(self.dir.path().join("archives"))
     }
 
     /// The password each dump and each restore was given, a line each.

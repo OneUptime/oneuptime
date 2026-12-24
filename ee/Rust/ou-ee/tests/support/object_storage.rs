@@ -59,6 +59,8 @@ impl ObjectStorage {
         let app = Router::new()
             .route("/{bucket}", axum::routing::any(answer_bucket))
             .route("/{bucket}/{*key}", axum::routing::any(answer_key))
+            // A part of an upload is larger than what axum takes by itself.
+            .layer(axum::extract::DefaultBodyLimit::disable())
             .with_state(storage.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
         Ok(storage)

@@ -327,6 +327,22 @@ impl Installation {
         Ok(self.run(id).await?)
     }
 
+    /// What the step `key` of a run that was started says of its progress, until the run ends.
+    pub async fn progress_of(&self, id: Uuid, key: &str) -> Result<Vec<Value>, sqlx::Error> {
+        let mut seen = Vec::new();
+        while self.scheduler.current_run_id().is_some() {
+            let steps = self.run(id).await?.steps.unwrap_or_default();
+            let running = steps
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|step| step["key"] == json!(key) && step["status"] == json!("running"));
+            seen.extend(running.map(|step| step["progress"].clone()));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(seen)
+    }
+
     /// A run's row.
     pub async fn run(&self, id: Uuid) -> Result<Run, sqlx::Error> {
         sqlx::query_as(
