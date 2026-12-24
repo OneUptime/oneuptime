@@ -1384,6 +1384,34 @@ async fn the_validate_probe_says_whether_the_application_records(backend: Backen
     Ok(())
 }
 
+/// Asserts that a recorder runs by `config` for the events of product analytics alone: `detail`
+/// says why it records nothing, and `until` when that ends, if it is for a spent budget.
+fn assert_events_alone(config: &Value, detail: &str, until: Option<&str>) {
+    let fields = [
+        "enabled",
+        "directive",
+        "captureTrigger",
+        "samplePercentage",
+        "isTargeted",
+        "productAnalytics",
+        "sessionReplayDisabledDetail",
+        "budgetResetsAt",
+    ];
+    assert_eq!(
+        fields.map(|field| config[field].clone()),
+        [
+            json!(true),
+            json!("continue"),
+            json!("Always"),
+            json!(0),
+            json!(false),
+            json!({ "enabled": true, "userPropertyKeys": [] }),
+            json!(detail),
+            json!(until),
+        ]
+    );
+}
+
 /// Nobody opens a recording of a project below the Growth plan, so none is made (#20436): its
 /// recorders are told so and why, and a chunk that comes all the same is not stored and ends
 /// its recorder. The recorder runs on for the events product analytics counts, which such a plan
@@ -1401,18 +1429,6 @@ async fn nothing_is_recorded_on_a_plan_that_opens_no_recording(backend: Backend)
     let mut mobile = borrowed(&shop);
     mobile.push(("x-oneuptime-replay-recorder-kind", "rn-view-tree"));
     mobile.push(("x-oneuptime-mobile-app-identifier", MOBILE_APP));
-    let recording = |config: &Value| {
-        let fields = [
-            "enabled",
-            "directive",
-            "captureTrigger",
-            "samplePercentage",
-            "isTargeted",
-            "productAnalytics",
-            "sessionReplayDisabledDetail",
-        ];
-        fields.map(|field| config[field].clone())
-    };
 
     let Some(replay) = on("price_free_y").await? else {
         return Ok(());
@@ -1420,18 +1436,7 @@ async fn nothing_is_recorded_on_a_plan_that_opens_no_recording(backend: Backend)
     let id = replay.put_app("shop", &with_events, 7).await?;
     for headers in [&borrowed(&shop), &mobile] {
         let answer = send(&replay.app, get(CONFIG, headers)?).await?;
-        assert_eq!(
-            recording(&answer.json()?),
-            [
-                json!(true),
-                json!("continue"),
-                json!("Always"),
-                json!(0),
-                json!(false),
-                json!({ "enabled": true, "userPropertyKeys": [] }),
-                json!("plan-not-included"),
-            ]
-        );
+        assert_events_alone(&answer.json()?, "plan-not-included", None);
     }
     replay.wait_until_alive(&id).await?;
     let error = json!({ "triggerReason": "error" });
@@ -1672,6 +1677,7 @@ async fn a_chunk_waits_until_others_leave_room_for_it() -> TestResult {
     Ok(())
 }
 
+/// Without product analytics there is nothing left to run for: the recorder is not loaded.
 #[tokio::test]
 async fn a_config_is_paused_while_its_budget_is_spent() -> TestResult {
     let mut options = Options {
@@ -1749,6 +1755,68 @@ async fn a_config_is_paused_while_its_budget_is_spent() -> TestResult {
         "{said:?}"
     );
     replay.delete_key(&daily).await?;
+    Ok(())
+}
+
+/// A spent budget stops the recordings and nothing else (#20653): the recorder of a page or an app
+/// that opens runs on for the events of product analytics, and is told which budget it is and when
+/// it clears. Whoever is to be recorded next still is, once it has.
+#[tokio::test]
+async fn a_spent_budget_leaves_the_events_of_product_analytics() -> TestResult {
+    let mut options = Options {
+        valkey: true,
+        ..Options::default()
+    };
+    options.settings.max_bytes_per_project_per_day = 100;
+    let Some(replay) = build(Backend::Postgres, options).await? else {
+        return Ok(());
+    };
+    let columns = json!({ "isProductAnalyticsEnabled": true, "sessionReplayMonthlyBudgetInGB": 1 });
+    let shop = replay.put_app("shop", &columns, 7).await?;
+    let headers = for_app("shop");
+    let mut web = borrowed(&headers);
+    web.push(("x-oneuptime-user-ref", "user-1"));
+    let mut mobile = web.clone();
+    mobile.push(("x-oneuptime-replay-recorder-kind", "rn-view-tree"));
+    mobile.push(("x-oneuptime-mobile-app-identifier", MOBILE_APP));
+    let target = target_key(SECRET, &replay.project_id, "shop", "user-1");
+
+    let now = chrono::Utc::now();
+    let tomorrow = now.date_naive() + chrono::Days::new(1);
+    let next_month = now.date_naive().with_day(1).ok_or("no first")? + chrono::Months::new(1);
+    for (counter, spent, detail, until) in [
+        (
+            daily_project_byte_key(&replay.project_id, now),
+            "100",
+            "project-daily-budget-exhausted",
+            tomorrow,
+        ),
+        (
+            monthly_application_byte_key(&replay.project_id, &shop, now),
+            "1073741824",
+            "app-monthly-budget-exhausted",
+            next_month,
+        ),
+    ] {
+        replay.set_key(&target, "1").await?;
+        replay.set_key(&counter, spent).await?;
+        for headers in [&web, &mobile] {
+            let answer = send(&replay.app, get(CONFIG, headers)?).await?;
+            let until = format!("{until}T00:00:00.000Z");
+            assert_events_alone(&answer.json()?, detail, Some(&until));
+        }
+
+        // It is recorded again as soon as the budget is there again.
+        replay.delete_key(&counter).await?;
+        let config = send(&replay.app, get(CONFIG, &web)?).await?.json()?;
+        assert_eq!(
+            ["samplePercentage", "isTargeted"].map(|field| config[field].clone()),
+            [json!(100), json!(true)]
+        );
+        for field in ["sessionReplayDisabledDetail", "budgetResetsAt"] {
+            assert_eq!(config.get(field), None, "{detail}");
+        }
+    }
     Ok(())
 }
 

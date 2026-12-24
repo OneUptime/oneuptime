@@ -200,10 +200,11 @@ for charts, dashboards and Metrics monitors. They follow the browser
 recorder's contract (`Common/Types/Rum/ProductAnalyticsEvents.ts`, copied
 in `src/ProductAnalyticsContract.ts` and held to it by `ContractParity`):
 
-- **Every session, recorded or not.** The replay sample decides which
-  sessions are recorded, not which are counted: a session it leaves out
-  still sends its events (`start()` still resolves `false` for it, as
-  before), and those events are what keeps its session alive.
+- **Every session, recorded or not.** The replay sample and the recording
+  budgets decide which sessions are recorded, not which are counted: a
+  session they leave out still sends its events (`start()` still resolves
+  `false` for it, as before), and those events are what keeps its session
+  alive.
 - **Consent.** When the policy requires consent, events wait for
   `grantConsent()`, at most 500 of them, and are then filed under the
   session the grant opens; `revokeConsent()` drops them.

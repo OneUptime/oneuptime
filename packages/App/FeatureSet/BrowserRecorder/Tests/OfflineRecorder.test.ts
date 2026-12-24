@@ -642,6 +642,34 @@ describe("Recorder offline mode", (): void => {
     expect(indexes(deliveredFor("c".repeat(32)))).toEqual([5]);
   });
 
+  /*
+   * A chunk is refused while a budget is spent (#20653), and a refused one is
+   * gone.
+   */
+  it("keeps an earlier page's backlog until a page may record again", async (): Promise<void> => {
+    new OfflineStore(SCOPE).put([
+      {
+        envelope: testEnvelope({ chunkIndex: 5, tabId: "c".repeat(32) }),
+        payload: "[]",
+      },
+    ]);
+    await settle();
+
+    start({
+      samplePercentage: 0,
+      sessionReplayDisabledDetail: "app-monthly-budget-exhausted",
+      budgetResetsAt: "2026-10-01T00:00:00.000Z",
+    });
+    await drain();
+
+    expect(delivered()).toEqual([]);
+
+    start();
+    await drain();
+
+    expect(indexes(deliveredFor("c".repeat(32)))).toEqual([5]);
+  });
+
   it("keeps what is waiting when the session reaches its chunk cap", async (): Promise<void> => {
     const instance: Recorder = start();
 

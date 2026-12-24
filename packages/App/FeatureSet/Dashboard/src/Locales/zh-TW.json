@@ -54478,6 +54478,7 @@
   "This project requires a secret on every request: send one of its inbound webhook secrets in the X-OneUptime-Secret header.": "此專案要求每個請求都攜帶密鑰：請在 X-OneUptime-Secret 標頭中傳送一個傳入 Webhook 密鑰。",
   "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a Project Owner or Project Admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.": "此專案要求在宣告未解決事件時選擇待命策略，但你的角色無法檢視待命策略。請向專案擁有者或專案管理員申請待命檢視者權限，或選擇已確認或已解決的初始狀態。",
   "This project routes incoming phone calls to whoever is on call. Without a verified number, calls skip you.": "This project routes incoming phone calls to whoever is on call. Without a verified number, calls skip you.",
+  "This project used its daily budget for session replay. Uploads resume tomorrow.": "此專案已用完工作階段重播的每日預算。上傳將於明天恢復。",
   "This project used its daily byte budget for session replay.": "此專案已用完工作階段重播的每日位元組預算。",
   "This project used its {{limit}} daily budget for session replay ({{used}} used). Uploads resume tomorrow.": "此專案已用完工作階段重播的每日預算（{{limit}}，已用 {{used}}）。上傳將於明天恢復。",
   "This project used up its daily ingestion budget.": "此專案已用完其每日擷取預算。",

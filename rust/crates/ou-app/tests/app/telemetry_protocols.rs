@@ -811,13 +811,15 @@ async fn time_once(pool: &PgPool, application: Uuid, column: &str) -> TestResult
 /// An application added under this server that records has the metrics of its budgets, and a
 /// monitor on them opens its alert once one is used up. The application says when it last
 /// recorded, and since when its recordings are refused (#17216). What the server knows of a
-/// session under way is in the cache that all servers share (#17814).
+/// session under way is in the cache that all servers share (#17814). The application's events and
+/// its own numbers go on, from open pages and from those that open then (#20653).
 #[test]
 fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
     on_a_stack_of_its_own(|| async {
         let tables = [
             "RumSessionV1",
             "RumSessionChunkV1",
+            "RumProductAnalyticsEventV1",
             "MetricItemV3",
             "MonitorLogV4",
         ];
@@ -826,8 +828,8 @@ fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
         };
         let started = Utc::now() - TimeDelta::seconds(1);
         let application: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "RumApplication" (version, "projectId", name, slug, "appIdentifier", "isSessionReplayEnabled", "sessionReplayMonthlyBudgetInGB")
-               VALUES (1, $1, 'shop', 'shop-' || $1::text, 'shop', TRUE, 1) RETURNING "_id""#,
+            r#"INSERT INTO "RumApplication" (version, "projectId", name, slug, "appIdentifier", "isSessionReplayEnabled", "sessionReplayMonthlyBudgetInGB", "isProductAnalyticsEnabled")
+               VALUES (1, $1, 'shop', 'shop-' || $1::text, 'shop', TRUE, 1, TRUE) RETURNING "_id""#,
         )
         .bind(installation.project)
         .fetch_one(&installation.pool)
@@ -924,8 +926,33 @@ fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
         let refused = "sessionReplayBudgetExceededAt";
         let refused = time_once(&installation.pool, application, refused).await?;
         assert!(refused >= recorded, "{refused} {recorded}");
-        for counter in [&day, &month] {
+
+        let page = Page {
+            installation: &installation,
+            application: "shop",
+        };
+        for (counter, detail, reason) in [
+            (&day, "project-daily-budget-exhausted", "budget-exhausted"),
+            (
+                &month,
+                "app-monthly-budget-exhausted",
+                "app-monthly-budget-exhausted",
+            ),
+        ] {
+            assert_eq!(page.opens().await?.as_deref(), Some(detail));
+            assert_eq!(page.goes_on().await?, [Some(reason.to_string()), None]);
             counters.delete(counter).await?;
+        }
+        assert_eq!(page.opens().await?, None);
+        assert_eq!(page.goes_on().await?, [None, None]);
+        for (stored, rows) in [
+            ("chunkIndex FROM RumSessionChunkV1", 2),
+            ("kind FROM RumProductAnalyticsEventV1", 3),
+            ("name FROM MetricItemV3 WHERE name = 'cart.value'", 3),
+        ] {
+            let stored = format!("SELECT {stored}");
+            let stored = rows_once(&installation.clickhouse, &stored, rows).await?;
+            assert_eq!(stored.len(), rows, "{stored:?}");
         }
         Ok(())
     })
@@ -945,13 +972,21 @@ impl Page<'_> {
         ]
     }
 
-    /// Why the next page that opens is not recorded; nothing when it is.
+    /// Why the next page that opens is not recorded; nothing when it is. Its recorder runs all the
+    /// same when the page still sends its events.
     async fn opens(&self) -> TestResult<Option<String>> {
         let path = "/telemetry/session-replay/v1/config";
         let answer = get(&self.installation.server.router, path, &self.recorder()).await?;
         let config = answer.json()?;
-        let reason = config["disabledDetail"].as_str().map(str::to_string);
-        assert_eq!(config["enabled"], reason.is_none(), "{config}");
+        let detail = |field: &str| config[field].as_str().map(str::to_string);
+        let off = detail("disabledDetail");
+        assert_eq!(config["enabled"], off.is_none(), "{config}");
+        let reason = off.or_else(|| detail("sessionReplayDisabledDetail"));
+        assert_eq!(
+            config["samplePercentage"] == 0,
+            reason.is_some(),
+            "{config}"
+        );
         Ok(reason)
     }
 
@@ -969,6 +1004,7 @@ impl Page<'_> {
         let events = json!({
             "v": 1, "batchId": id(), "sessionId": session, "consentState": "Granted",
             "sentAt": now, "events": [{ "kind": "session", "at": now }],
+            "metrics": [{ "name": "cart.value", "value": 42.5, "at": now }],
         });
         let sent = [
             ("chunk", format!("{piece}\n[]")),

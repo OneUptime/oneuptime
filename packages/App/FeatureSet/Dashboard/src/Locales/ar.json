@@ -54478,6 +54478,7 @@
   "This project requires a secret on every request: send one of its inbound webhook secrets in the X-OneUptime-Secret header.": "يتطلب هذا المشروع سراً في كل طلب: أرسل أحد أسرار الويب هوك الواردة في ترويسة X-OneUptime-Secret.",
   "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a Project Owner or Project Admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.": "يتطلب هذا المشروع سياسة مناوبة عند إعلان حادثة مفتوحة، لكن دورك لا يسمح بعرض سياسات المناوبة. اطلب من مالك المشروع أو مسؤول المشروع صلاحية عارض المناوبة، أو اختر حالة ابتدائية مُقرًّا بها أو محلولة بالفعل.",
   "This project routes incoming phone calls to whoever is on call. Without a verified number, calls skip you.": "يوجّه هذا المشروع المكالمات الهاتفية الواردة إلى المناوب الحالي. ومن دون رقم مُتحقَّق منه، تتخطاك المكالمات.",
+  "This project used its daily budget for session replay. Uploads resume tomorrow.": "استنفد هذا المشروع ميزانيته اليومية لإعادة تشغيل الجلسات. يُستأنف الرفع غدًا.",
   "This project used its daily byte budget for session replay.": "استنفد هذا المشروع ميزانية البايتات اليومية لإعادة تشغيل الجلسات.",
   "This project used its {{limit}} daily budget for session replay ({{used}} used). Uploads resume tomorrow.": "استنفد هذا المشروع ميزانيته اليومية البالغة {{limit}} لإعادة تشغيل الجلسات (استُخدم {{used}}). يُستأنف الرفع غدًا.",
   "This project used up its daily ingestion budget.": "استنفد هذا المشروع ميزانية الاستيعاب اليومية الخاصة به.",

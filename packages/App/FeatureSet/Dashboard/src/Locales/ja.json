@@ -54478,6 +54478,7 @@
   "This project requires a secret on every request: send one of its inbound webhook secrets in the X-OneUptime-Secret header.": "このプロジェクトではすべてのリクエストにシークレットが必要です。X-OneUptime-Secret ヘッダーに受信 Webhook シークレットのいずれかを送信してください。",
   "This project requires an on-call policy when declaring an open incident, but your role cannot view on-call policies. Ask a Project Owner or Project Admin for On-Call Viewer access, or pick an already acknowledged or resolved initial state.": "このプロジェクトでは未解決のインシデントを宣言する際にオンコールポリシーが必要ですが、あなたのロールではオンコールポリシーを閲覧できません。プロジェクト所有者またはプロジェクト管理者にオンコール閲覧者のアクセス権を依頼するか、すでに確認済みまたは解決済みの初期状態を選択してください。",
   "This project routes incoming phone calls to whoever is on call. Without a verified number, calls skip you.": "このプロジェクトは、着信をオンコールの担当者にルーティングします。認証済みの番号がないと、着信はあなたをスキップします。",
+  "This project used its daily budget for session replay. Uploads resume tomorrow.": "このプロジェクトは、セッションリプレイ用の 1 日の予算を使い切りました。アップロードは明日再開されます。",
   "This project used its daily byte budget for session replay.": "このプロジェクトは、セッションリプレイ用の 1 日のバイト数の予算を使い切りました。",
   "This project used its {{limit}} daily budget for session replay ({{used}} used). Uploads resume tomorrow.": "このプロジェクトは、セッションリプレイ用の 1 日の予算 {{limit}} を使い切りました（使用量 {{used}}）。アップロードは明日再開されます。",
   "This project used up its daily ingestion budget.": "このプロジェクトは 1 日の取り込み予算を使い切りました。",
