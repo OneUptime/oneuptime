@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
+use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_notifications::video_calls::has_fresh_access_token;
 use serde_json::{json, Value};
 use url::Url;
@@ -449,7 +449,7 @@ impl LiveVideoCallOAuthProvider {
         };
         let resp = tokio::time::timeout(
             HTTP_TIMEOUT,
-            send_pinned_request_direct(
+            send_pinned_request(
                 &self.config.ssrf_policy,
                 &retry,
                 Method::POST,
@@ -486,7 +486,7 @@ impl LiveVideoCallOAuthProvider {
         };
         let resp = tokio::time::timeout(
             HTTP_TIMEOUT,
-            send_pinned_request_direct(
+            send_pinned_request(
                 &self.config.ssrf_policy,
                 &retry,
                 Method::GET,
@@ -522,7 +522,7 @@ impl LiveVideoCallOAuthProvider {
         };
         let resp = tokio::time::timeout(
             HTTP_TIMEOUT,
-            send_pinned_request_direct(
+            send_pinned_request(
                 &self.config.ssrf_policy,
                 &retry,
                 Method::POST,

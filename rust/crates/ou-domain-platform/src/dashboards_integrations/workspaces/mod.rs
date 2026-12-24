@@ -35,7 +35,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_crypto::decrypt_with_rotation;
-use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
+use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::smtp_egress::SystemResolver;
 use ou_notifications::webhook_target::allowed_webhook_target;
@@ -240,7 +240,7 @@ pub(crate) async fn pinned_json_call(
     };
     let resp = tokio::time::timeout(
         WORKSPACE_HTTP_TIMEOUT,
-        send_pinned_request_direct(policy, &retry, method, url, ips, headers, body),
+        send_pinned_request(policy, &retry, method, url, ips, headers, body),
     )
     .await
     .map_err(|_| "Workspace provider request timed out.".to_owned())?
