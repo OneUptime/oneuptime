@@ -515,7 +515,8 @@ async fn who_may_start_no_runbook_decides_about_no_fix() -> TestResult {
 
 const RUN_REFUSED: &str = "You do not have permission to start runbook executions in this project.";
 
-/// Two fixes that wait for approval, and somebody who may run what the one of them runs.
+/// Two fixes of a payments incident that wait for approval, and somebody who may run what the
+/// one of them runs.
 struct LabelledFixes {
     /// Runs a runbook labelled payments.
     payments: Uuid,
@@ -562,6 +563,12 @@ impl LabelledFixes {
         let [(label, payments), (_, search)] = fixes[..] else {
             return Err("two fixes".into());
         };
+        // The incident is about payments: whoever reads it reads both fixes.
+        sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+            .bind(world.incident_id)
+            .bind(label)
+            .execute(&world.pool)
+            .await?;
         Ok(Self {
             payments,
             search,
