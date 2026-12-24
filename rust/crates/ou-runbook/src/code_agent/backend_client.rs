@@ -203,8 +203,8 @@ impl CodeFixBackendClient {
                 attempt.error(refusal)
             }
         });
-        let tls =
-            roots.and_then(|roots| node_tls_config_with(CertificateCheck::Required, roots).ok());
+        let check = CertificateCheck::of_process();
+        let tls = roots.and_then(|roots| node_tls_config_with(check, roots).ok());
         let builder = tls
             .into_iter()
             .fold(reqwest::Client::builder(), |builder, tls| tls.onto(builder));

@@ -1225,6 +1225,7 @@ async fn run_args(
         json: config.json_logs,
         stream: logs,
     });
+    ou_http_kit::warn_if_nothing_is_checked();
     if legacy_npm_migrate {
         tracing::info!(
             "Received legacy 'npm run migrate' invocation (from an older Node release upgrade or restore script); routing to 'oneuptime migrate'."

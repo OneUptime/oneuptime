@@ -296,7 +296,7 @@ fn request_to(path: &str) -> HttpBridgeRequest {
         body: None,
         timeout_ms: 30_000,
         max_response_bytes: MAX_HTTP_RESPONSE_BYTES,
-        reject_unauthorized: true,
+        reject_unauthorized: None,
         tls_options: AgentTlsOptions::default(),
         connect_within_ms: 30_000,
     }

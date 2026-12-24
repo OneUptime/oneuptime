@@ -185,9 +185,10 @@ async fn patch(workload: &Workload<'_>, url: &str, body: String) -> Result<(), S
     if !matches!(url.scheme(), "http" | "https") {
         return Err(format!("Unsupported protocol {}:", url.scheme()));
     }
+    let check = CertificateCheck::of_process();
     let tls = match &workload.ca_certificate {
-        Some(ca) => node_tls_config_trusting(CertificateCheck::Required, ca)?,
-        None => node_tls_config_with(CertificateCheck::Required, workload.trust_roots)?,
+        Some(ca) => node_tls_config_trusting(check, ca)?,
+        None => node_tls_config_with(check, workload.trust_roots)?,
     };
     // Through the proxy, the proxy is what is dialled, and it looks the API
     // server up itself.

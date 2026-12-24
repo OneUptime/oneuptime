@@ -309,6 +309,17 @@ async fn the_tls_setting_alone_trusts_the_certificates_node_extra_ca_certs_names
         &[],
     )
     .await?;
+    // Where no certificate is checked, none has to be trusted (#17957).
+    run_again(
+        &full_test,
+        &[
+            (CHILD_PORT, port.clone()),
+            (CHILD_TRUSTED, OsString::from("1")),
+            ("NODE_TLS_REJECT_UNAUTHORIZED", "0".into()),
+        ],
+        &["NODE_EXTRA_CA_CERTS"],
+    )
+    .await?;
     // A file that cannot be read leaves the web PKI's roots alone.
     run_again(
         &full_test,

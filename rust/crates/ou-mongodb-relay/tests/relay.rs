@@ -3,6 +3,7 @@
 use mongodb::bson::{doc, Document};
 use mongodb::options::ClientOptions;
 use mongodb::Client;
+use ou_http_kit::testing::run_again;
 use ou_mongodb_relay::testing::{answer_all, nested_answer, serve};
 use ou_mongodb_relay::MongoRelay;
 use ou_testkit::block_on_a_server_thread;
@@ -179,6 +180,33 @@ async fn a_certificate_is_checked_against_the_servers_name() -> Result<(), TestE
     let refused = ask(server.port(), missing, "db.example.com").await.err();
     let refused = refused.ok_or("there is no such file")?;
     assert!(refused.contains("/no/such/authority.pem"), "{refused}");
+    Ok(())
+}
+
+/// Set in the child: the port of a MongoDB with a certificate nobody trusts.
+const CHILD_PORT: &str = "OU_MONGODB_RELAY_TEST_PORT";
+
+/// With `NODE_TLS_REJECT_UNAUTHORIZED=0` a server may show any certificate, unless the connection
+/// string itself says that it is checked (#17957).
+#[tokio::test]
+async fn where_no_certificate_is_checked_a_server_may_show_any() -> Result<(), TestError> {
+    if let Ok(port) = std::env::var(CHILD_PORT) {
+        let port = port.parse()?;
+        ask(port, "tls=true", "db.example.com").await?;
+        let checked = "tls=true&tlsAllowInvalidCertificates=false";
+        let refused = ask(port, checked, "db.example.com").await.err();
+        let refused = refused.ok_or("nobody trusts it")?;
+        assert!(refused.contains("self-signed certificate"), "{refused}");
+        return Ok(());
+    }
+    let certificate = Certificate::self_signed(Wanted::default())?;
+    let server = mongodb_over_tls(Speaks::Tls13, &certificate, None).await?;
+    let set = [
+        (CHILD_PORT, server.port().to_string().into()),
+        ("NODE_TLS_REJECT_UNAUTHORIZED", "0".into()),
+    ];
+    let test = "where_no_certificate_is_checked_a_server_may_show_any";
+    run_again(test, &set, &[]).await?;
     Ok(())
 }
 

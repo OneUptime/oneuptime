@@ -37,6 +37,8 @@ enum Asks {
     WithItsCa,
     /// With a client that leaves TLS as it is, and takes HTTP/2 where it is offered.
     AsEveryClient,
+    /// The same with `NODE_TLS_REJECT_UNAUTHORIZED=0`: the installation checks nothing.
+    WhereNothingIsChecked,
 }
 
 #[tokio::test]
@@ -76,6 +78,12 @@ async fn a_proxy_s_certificate_is_checked_whatever_a_request_says_of_its_server(
         (Asks::WithItsCa, &steps_server, &steps_proxy, false),
         (Asks::WithItsCa, &steps_server, &trusted_proxy, true),
         (Asks::AsEveryClient, &operators_server, &trusted_proxy, true),
+        (
+            Asks::WhereNothingIsChecked,
+            &self_signed_server,
+            &unknown_proxy,
+            true,
+        ),
     ] {
         let server = Server::answering(Speaks::Tls13.server(server, None)?, ANSWER).await?;
         let port = server.port();
@@ -138,6 +146,7 @@ async fn in_a_child(
         Asks::WithoutACheck => set.push((CHECK, "off".into())),
         Asks::WithItsCa => set.push((CA, steps.pem()?.into())),
         Asks::AsEveryClient => {}
+        Asks::WhereNothingIsChecked => set.push(("NODE_TLS_REJECT_UNAUTHORIZED", "0".into())),
     }
     let removed = [
         "https_proxy",

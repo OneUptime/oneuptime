@@ -3208,6 +3208,7 @@ dependencies = [
  "clap",
  "ou-agent",
  "ou-config",
+ "ou-http-kit",
  "ou-runtime",
  "serde_json",
  "tempfile",
@@ -3235,6 +3236,7 @@ dependencies = [
  "clap",
  "ou-config",
  "ou-home",
+ "ou-http-kit",
  "ou-runtime",
  "serde_json",
  "tokio",
@@ -3245,6 +3247,7 @@ dependencies = [
 name = "oneuptime-ingress"
 version = "18.8.0"
 dependencies = [
+ "ou-http-kit",
  "ou-ingress",
  "ou-runtime",
  "tokio",
@@ -3257,6 +3260,7 @@ dependencies = [
  "axum",
  "clap",
  "ou-config",
+ "ou-http-kit",
  "ou-js-step-sandbox",
  "ou-runbook",
  "ou-runtime",
@@ -3271,6 +3275,7 @@ name = "oneuptime-sip-voice-gateway"
 version = "18.8.0"
 dependencies = [
  "ou-config",
+ "ou-http-kit",
  "ou-runtime",
  "ou-sip-gateway",
  "serde_json",
@@ -3726,6 +3731,7 @@ dependencies = [
  "ou-security",
  "ou-sqlx",
  "ou-testkit",
+ "ou-tls",
  "ou-wire",
  "parking_lot",
  "percent-encoding",
@@ -4827,6 +4833,7 @@ version = "18.8.0"
 dependencies = [
  "axum",
  "mongodb",
+ "ou-http-kit",
  "ou-mongodb-relay",
  "ou-testkit",
  "ou-tls",

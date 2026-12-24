@@ -68,6 +68,24 @@ fn the_server_and_the_probe_print_lines_without_colours_that_name_the_process_as
     Ok(())
 }
 
+/// An installation on which no certificate is checked is told so at each start (#17957).
+#[test]
+fn the_server_and_the_probe_say_that_they_check_no_certificate(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for role in ["all", "probe"] {
+        for (set, times) in [("0", 1), ("1", 0)] {
+            let checked = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
+                .args(["--role", role, "--check-config"])
+                .env("NODE_TLS_REJECT_UNAUTHORIZED", set)
+                .output()?;
+            let printed = String::from_utf8(checked.stderr)?;
+            let said = printed.matches(ou_http_kit::CHECKS_NOTHING).count();
+            assert_eq!(said, times, "{role}, {set}: {printed}");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn oneuptime_binary_home_role_stops_cleanly_on_sigterm() -> Result<(), Box<dyn std::error::Error>> {

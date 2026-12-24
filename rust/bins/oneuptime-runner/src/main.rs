@@ -171,6 +171,7 @@ async fn run_runner_cli(
         printing::start_thread();
     }
     init_logging(&cfg, telemetry_collector.as_ref());
+    ou_http_kit::warn_if_nothing_is_checked();
     // What Node's Runner warns of in its settings as it starts.
     for warning in &cfg.warnings {
         tracing::warn!("{warning}");

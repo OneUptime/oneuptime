@@ -191,7 +191,7 @@ impl<'a> Egress<'a> {
         // A certificate is checked against the Runner's roots, a refusal
         // kept in Node's words; the TLS config is reqwest's own if that
         // config could not be made.
-        let mut builder = node_tls_config_with(CertificateCheck::Required, self.trust_roots)
+        let mut builder = node_tls_config_with(CertificateCheck::of_process(), self.trust_roots)
             .into_iter()
             .fold(
                 reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),

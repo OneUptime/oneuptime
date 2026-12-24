@@ -324,8 +324,8 @@ impl TlsConnector {
     /// The same, for a client that goes through one of `proxies`, each a URL.
     ///
     /// What the client was told of its servers' certificates (to check none, to trust one CA) is
-    /// not said of a proxy: that one's is checked as every other request checks its server's,
-    /// and it is shown no certificate of the client's (#17556).
+    /// not said of a proxy: that one's is checked as every other request checks its server's
+    /// ([`Check::of_process`]), and it is shown no certificate of the client's (#17556).
     #[must_use]
     pub fn through<P: AsRef<str>>(mut self, proxies: &[P]) -> Self {
         self.proxies = proxies
@@ -356,6 +356,7 @@ impl TlsConnector {
         }
         // A proxy is asked in HTTP/1.1 for its tunnel.
         let options = Options {
+            check: Check::of_process(),
             alpn: vec![b"http/1.1".to_vec()],
             ..Options::default()
         };
