@@ -49,7 +49,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::email_log::EmailAbout;
-use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports};
+use crate::email_service::{
+    EmailSendError, EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports,
+};
 use crate::email_settings::{read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES};
 use crate::email_store::PgEmailStore;
 use crate::email_templates::{EmailEnvelope, EmailRenderSettings};
@@ -298,14 +300,18 @@ impl std::fmt::Debug for BrokenNotice {
 impl BrokenNotice {
     /// The notice as the server's settings configure it: the Dashboard at `HTTP_PROTOCOL://HOST`.
     pub fn from_env(env: &EnvSource) -> Self {
-        let host = env.get("HOST").unwrap_or_default();
-        let host = host.trim().trim_end_matches('/');
-        let protocol = env.http_protocol();
         Self {
             mail: None,
-            dashboard_url: (!host.is_empty()).then(|| format!("{protocol}://{host}/dashboard")),
+            dashboard_url: dashboard_url(env),
         }
     }
+}
+
+/// The Dashboard's address: none on a server without a `HOST`.
+pub(crate) fn dashboard_url(env: &EnvSource) -> Option<String> {
+    let host = env.get("HOST")?.trim().trim_end_matches('/');
+    let protocol = env.http_protocol();
+    (!host.is_empty()).then(|| format!("{protocol}://{host}/dashboard"))
 }
 
 /// The page of each workspace, under a project's settings, where the project is connected, and
@@ -320,7 +326,7 @@ pub(crate) const fn integration_page(workspace_type: WorkspaceType) -> &'static 
 }
 
 /// A moment as English readers read it (`formatEnglishTime`): `2026-12-19 17:25 UTC`.
-fn english_time(at: DateTime<Utc>) -> String {
+pub(crate) fn english_time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
@@ -665,34 +671,7 @@ async fn tell_owners_and_admins(
         .clone()
         .unwrap_or_else(|| Arc::new(server_mail_service(Arc::clone(service))));
     for person in people {
-        let Some(email) = person.email.filter(|email| !email.trim().is_empty()) else {
-            continue;
-        };
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), Value::String(subject.clone()));
-        vars.insert("message".to_string(), Value::String(html.clone()));
-        let outgoing = OutgoingEmail {
-            to_email: email,
-            envelope: EmailEnvelope {
-                subject: subject.clone(),
-                is_subject_literal: true,
-                template_type: Some(SIMPLE_MESSAGE_TEMPLATE.to_string()),
-                vars,
-                body: None,
-                language: None,
-            },
-            ..OutgoingEmail::default()
-        };
-        let options = EmailSendOptions {
-            project_id: Some(project_id.to_string()),
-            timeout: Some(OWNER_EMAIL_TIMEOUT),
-            about: EmailAbout {
-                user_id: Some(person.id.to_string()),
-                ..EmailAbout::default()
-            },
-            ..EmailSendOptions::default()
-        };
-        if let Err(error) = mail.send(&outgoing, &options).await {
+        if let Err(error) = email_person(&mail, project_id, person, &subject, &html).await {
             tracing::error!(
                 %project_id,
                 %error,
@@ -700,6 +679,45 @@ async fn tell_owners_and_admins(
             );
         }
     }
+}
+
+/// Emails `person` something about a project of theirs, through the server's own mail service.
+/// Somebody without an address is left out.
+pub(crate) async fn email_person(
+    mail: &MailService,
+    project_id: Uuid,
+    person: ProjectPerson,
+    subject: &str,
+    html: &str,
+) -> Result<(), EmailSendError> {
+    let Some(to_email) = person.email.filter(|email| !email.trim().is_empty()) else {
+        return Ok(());
+    };
+    let mut vars = Map::new();
+    vars.insert("subject".to_string(), Value::String(subject.to_string()));
+    vars.insert("message".to_string(), Value::String(html.to_string()));
+    let outgoing = OutgoingEmail {
+        to_email,
+        envelope: EmailEnvelope {
+            subject: subject.to_string(),
+            is_subject_literal: true,
+            template_type: Some(SIMPLE_MESSAGE_TEMPLATE.to_string()),
+            vars,
+            body: None,
+            language: None,
+        },
+        ..OutgoingEmail::default()
+    };
+    let options = EmailSendOptions {
+        project_id: Some(project_id.to_string()),
+        timeout: Some(OWNER_EMAIL_TIMEOUT),
+        about: EmailAbout {
+            user_id: Some(person.id.to_string()),
+            ..EmailAbout::default()
+        },
+        ..EmailSendOptions::default()
+    };
+    mail.send(&outgoing, &options).await
 }
 
 #[cfg(test)]

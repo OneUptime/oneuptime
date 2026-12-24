@@ -59,24 +59,30 @@ impl FailedSend {
         }
     }
 
-    /// An SMS or a call. Twilio says with its code whose it is. The words name no phone number:
-    /// every admin of the server reads them.
+    /// An SMS or a call. Twilio says with its code whose it is, and the other providers with
+    /// their words. The words kept name no phone number: every admin of the server reads them.
     pub fn of_telephony(error: &TelephonyError) -> Self {
-        let (answer, is_busy) = match error {
+        let (answer, scope) = match error {
             TelephonyError::Provider {
                 provider,
                 status_code,
                 message,
             } => {
-                let answer = (provider == "Twilio").then(|| serde_json::from_str::<Value>(message));
-                (answer.and_then(Result::ok), *status_code == 429)
+                let is_twilio = provider == "Twilio";
+                let answer = is_twilio.then(|| serde_json::from_str::<Value>(message));
+                let scope = match status_code {
+                    429 => Throttled,
+                    _ if !is_twilio && is_refused_number(message) => Recipient,
+                    _ => Server,
+                };
+                (answer.and_then(Result::ok), scope)
             }
-            _ => (None, false),
+            _ => (None, Server),
         };
         let answer = answer.unwrap_or_default();
         let Some(code) = read_twilio_code(answer.get("code")) else {
             return Self {
-                scope: if is_busy { Throttled } else { Server },
+                scope,
                 why: without_phone_numbers(&error.to_string()),
                 code: None,
             };
@@ -200,6 +206,26 @@ fn whose_email(error: &EmailError, from: &str) -> ServerSendingFailureScope {
         return Server;
     }
     whose
+}
+
+/// What the phone providers other than Twilio say of a number that they do not send to: it is
+/// none, its owner opted out, or the account may not send there.
+static REFUSED_NUMBER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let said = r#"(?i)opted[ _-]?out|blocked due to stop|unroutable|white-?listed destination|not valid to publish to|\b(?:to|dst|destination|dialed)\b['"`]? (?:phone )?(?:number|address|region)"#;
+    Regex::new(said).ok()
+});
+
+/// Whether another phone provider than Twilio refused the number itself, in these `words`.
+fn is_refused_number(words: &str) -> bool {
+    let said = REFUSED_NUMBER.as_ref();
+    if said.is_some_and(|said| said.is_match(words)) {
+        return true;
+    }
+    // Plivo says it alike of the number an SMS is sent from.
+    let names_the_sender = ["from", "src", "source", "sender"]
+        .iter()
+        .any(|sender| words.to_lowercase().contains(sender));
+    words.contains("is not a valid phone number") && !names_the_sender
 }
 
 /// What mail servers and mail services say, in whatever case, and whose that is. The first that
@@ -656,6 +682,47 @@ mod tests {
             assert_eq!((failed.scope, failed.code), (Server, None));
             assert!(!failed.why.contains("555"), "{}", failed.why);
         }
+    }
+
+    #[test]
+    fn another_phone_provider_says_in_words_that_it_refuses_a_number() {
+        let whose = |status_code, words: &str| {
+            let refused = TelephonyError::Provider {
+                provider: "Telnyx".to_owned(),
+                status_code,
+                message: words.to_owned(),
+            };
+            FailedSend::of_telephony(&refused).scope
+        };
+        for (status, words) in [
+            (422, "Telnyx returned HTTP 422: 40310 - Invalid 'to' address - The number is not valid."),
+            (403, "Telnyx returned HTTP 403: 40300 - Blocked due to STOP message - Messages cannot be sent from +15555550100 to +15555550123 due to an existing block rule."),
+            (400, "Telnyx returned HTTP 400: 40309 - Invalid destination region."),
+            (403, "Telnyx returned HTTP 403: D13 - Dialed number is not included in whitelisted countries."),
+            (200, "Vonage did not send the SMS (Non White-listed Destination - rejected). Check the provider's API Key, API Secret and From Number, and the number the SMS was sent to."),
+            (200, "Vonage did not send the SMS (Unroutable message - rejected). Check the provider's API Key, API Secret and From Number, and the number the SMS was sent to."),
+            (400, "Plivo returned HTTP 400: 15555550123 is not a valid phone number."),
+            (400, "Amazon SNS returned HTTP 400: OptedOut - Phone number is opted out."),
+            (400, "Amazon SNS returned HTTP 400: InvalidParameter - Invalid parameter: PhoneNumber Reason: +1555 is not valid to publish to."),
+            (400, "AWS End User Messaging returned HTTP 400: ConflictException - DESTINATION_PHONE_NUMBER_OPTED_OUT."),
+            (400, "Azure Communication Services did not send the SMS (Invalid To phone number format.). Check the provider's From Number and the number the SMS was sent to."),
+            (400, "SMPP refused the SMS: ESME_RINVDSTADR (Invalid Destination Address)."),
+        ] {
+            assert_eq!(whose(status, words), Recipient, "{words}");
+        }
+        for (status, words) in [
+            (400, "Telnyx returned HTTP 400: 40305 - Invalid 'from' address - The number is not valid."),
+            (403, "Telnyx returned HTTP 403: 40300 - The 'from' number is not assigned to a messaging profile."),
+            (401, "Telnyx returned HTTP 401: 10009 - Authentication failed."),
+            (200, "Vonage did not send the SMS (Quota Exceeded - rejected). Check the provider's API Key, API Secret and From Number, and the number the SMS was sent to."),
+            (200, "Vonage did not send the SMS (Illegal Sender Address - rejected). Check the provider's API Key, API Secret and From Number, and the number the SMS was sent to."),
+            (400, "Plivo returned HTTP 400: src 15555550100 is not a valid phone number."),
+            (400, "SMPP refused the SMS: ESME_RINVSRCADR (Invalid Source Address)."),
+            (400, "HTTP Template returned HTTP 400."),
+        ] {
+            assert_eq!(whose(status, words), Server, "{words}");
+        }
+        assert_eq!(whose(429, "Telnyx returned HTTP 429."), Throttled);
     }
 
     #[test]
