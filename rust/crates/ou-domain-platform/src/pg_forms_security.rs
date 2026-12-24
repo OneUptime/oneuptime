@@ -6,7 +6,7 @@ mod security;
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     ActiveFormPrivateUserSession, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord,
-    FormSecuritySettings, StoreResult,
+    FormSecuritySettings, StoreResult, VisitorRequest,
 };
 use chrono::{DateTime, Utc};
 use ou_db_pg::Slug;
@@ -62,6 +62,26 @@ pub(crate) fn follow_up_target_table_and_column(
         "Alert" => Some(("Alert", "alertId")),
         _ => None,
     }
+}
+
+/// What the submission in `row` created: its type (`or_type` where none is stored), and its id -
+/// the submission's own where it names no record.
+fn created_record(row: &PgRow, or_type: &str) -> StoreResult<(String, Uuid)> {
+    let record_type = row
+        .try_get::<Option<String>, _>("targetType")
+        .map_err(failed)?
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| or_type.to_string());
+    let record: Option<Uuid> =
+        match follow_up_target_table_and_column(&canonical_follow_up_type(&record_type)) {
+            Some((_, column)) => row.try_get(column).map_err(failed)?,
+            None => None,
+        };
+    let record_id = match record {
+        Some(id) => id,
+        None => row.try_get("_id").map_err(failed)?,
+    };
+    Ok((record_type, record_id))
 }
 
 /// The rows a follower or a message of a form's submission belongs to.
@@ -225,22 +245,7 @@ impl PgPlatformStore {
         };
 
         let submission_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let stored_type = row
-            .try_get::<Option<String>, _>("targetType")
-            .map_err(failed)?
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| canonical.clone());
-        let target_uuid = match canonical_follow_up_type(&stored_type).as_str() {
-            "Incident" => row
-                .try_get::<Option<Uuid>, _>("incidentId")
-                .map_err(failed)?,
-            "ScheduledMaintenance" => row
-                .try_get::<Option<Uuid>, _>("scheduledMaintenanceId")
-                .map_err(failed)?,
-            "Alert" => row.try_get::<Option<Uuid>, _>("alertId").map_err(failed)?,
-            _ => None,
-        };
-        let resolved_record_id = target_uuid.unwrap_or(submission_id).to_string();
+        let (record_type, record_id) = created_record(&row, &canonical)?;
 
         let follower_rows = sqlx::query(
             r#"SELECT "_id", "email"
@@ -320,8 +325,8 @@ impl PgPlatformStore {
         }
 
         Ok(Some(FormFollowUpRecord {
-            record_id: resolved_record_id,
-            record_type: stored_type,
+            record_id: record_id.to_string(),
+            record_type,
             form_id: id_text(&row, "formId").map_err(failed)?,
             project_id: id_text(&row, "projectId").map_err(failed)?,
             submitter_email: row
@@ -524,22 +529,7 @@ impl PgPlatformStore {
         row: &PgRow,
     ) -> StoreResult<FormFollowUpDetail> {
         let submission_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let stored_type = row
-            .try_get::<Option<String>, _>("targetType")
-            .map_err(failed)?
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Incident".to_string());
-        let target_uuid = match canonical_follow_up_type(&stored_type).as_str() {
-            "Incident" => row
-                .try_get::<Option<Uuid>, _>("incidentId")
-                .map_err(failed)?,
-            "ScheduledMaintenance" => row
-                .try_get::<Option<Uuid>, _>("scheduledMaintenanceId")
-                .map_err(failed)?,
-            "Alert" => row.try_get::<Option<Uuid>, _>("alertId").map_err(failed)?,
-            _ => None,
-        };
-        let resolved_record_id = target_uuid.unwrap_or(submission_id).to_string();
+        let (record_type, record_id) = created_record(row, "Incident")?;
         let created_at: DateTime<Utc> = row.try_get("createdAt").map_err(failed)?;
 
         let follower_rows = sqlx::query(
@@ -631,8 +621,8 @@ impl PgPlatformStore {
         }
 
         let record = FormFollowUpRecord {
-            record_id: resolved_record_id,
-            record_type: stored_type,
+            record_id: record_id.to_string(),
+            record_type,
             form_id: id_text(row, "formId").map_err(failed)?,
             project_id: id_text(row, "projectId").map_err(failed)?,
             submitter_email: row
@@ -768,31 +758,82 @@ impl PgPlatformStore {
         Ok(Some((detail, follower)))
     }
 
-    pub(crate) async fn pg_list_form_follow_ups(
+    /// Asks for the requests themselves (`FormFollowUp.getMyRequests`): among all that a form
+    /// takes, the few of one visitor may be far down.
+    pub(crate) async fn pg_list_requests_of_visitor(
         &self,
         form_id: &str,
-    ) -> StoreResult<Vec<FormFollowUpDetail>> {
-        let Some(form_uuid) = id_of(form_id) else {
+        email: &str,
+        all: bool,
+    ) -> StoreResult<Vec<VisitorRequest>> {
+        let Some(form) = id_of(form_id) else {
             return Ok(Vec::new());
         };
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "formId", "submitterEmail", "answers",
-                      "title", "statusPageId",
-                      "targetType", "incidentId", "scheduledMaintenanceId", "alertId", "createdAt"
-               FROM "FormSubmission"
-               WHERE "deletedAt" IS NULL AND "formId" = $1
-               ORDER BY "createdAt" DESC, "_id" DESC
-               LIMIT 200"#,
-        )
-        .bind(form_uuid)
+        // As followers are stored.
+        let email = email.trim().to_ascii_lowercase();
+        let listed: Vec<Uuid> = if all {
+            sqlx::query_scalar(
+                r#"SELECT "_id" FROM "FormSubmission"
+                   WHERE "formId" = $1 AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" DESC, "_id" DESC
+                   LIMIT $2"#,
+            )
+            .bind(form)
+            .bind(i64::from(VisitorRequest::LISTED))
+        } else {
+            sqlx::query_scalar(
+                r#"SELECT "formSubmissionId" FROM "FormSubmissionFollower"
+                   WHERE "formId" = $1 AND "email" = $3 AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" DESC, "_id" DESC
+                   LIMIT $2"#,
+            )
+            .bind(form)
+            .bind(i64::from(VisitorRequest::LISTED))
+            .bind(&email)
+        }
         .fetch_all(self.pool())
         .await
         .map_err(failed)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            out.push(self.hydrate_follow_up_detail(row).await?);
-        }
-        Ok(out)
+        let rows = sqlx::query(
+            r#"SELECT request."_id", request."title", request."answers", request."targetType",
+                      request."incidentId", request."scheduledMaintenanceId", request."alertId",
+                      request."createdAt",
+                      COALESCE((
+                          SELECT MAX(message."createdAt") FROM "FormSubmissionMessage" message
+                          WHERE message."formSubmissionId" = request."_id"
+                            AND message."deletedAt" IS NULL
+                      ), request."createdAt") AS "lastActivityAt",
+                      EXISTS (
+                          SELECT 1 FROM "FormSubmissionFollower" follower
+                          WHERE follower."formSubmissionId" = request."_id"
+                            AND follower."email" = $3 AND follower."deletedAt" IS NULL
+                      ) AS "isFollowing"
+               FROM "FormSubmission" request
+               WHERE request."_id" = ANY($1) AND request."formId" = $2
+                 AND request."deletedAt" IS NULL"#,
+        )
+        .bind(&listed)
+        .bind(form)
+        .bind(&email)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        rows.iter()
+            .map(|row| {
+                let (record_type, record_id) = created_record(row, "Incident")?;
+                let answers: Option<Value> = row.try_get("answers").map_err(failed)?;
+                Ok(VisitorRequest {
+                    submission_id: id_text(row, "_id").map_err(failed)?,
+                    record_type,
+                    record_id: record_id.to_string(),
+                    title: row.try_get("title").map_err(failed)?,
+                    answers: answers.unwrap_or_else(|| json!({})),
+                    created_at: row.try_get("createdAt").map_err(failed)?,
+                    last_activity_at: row.try_get("lastActivityAt").map_err(failed)?,
+                    is_following: row.try_get("isFollowing").map_err(failed)?,
+                })
+            })
+            .collect()
     }
 
     pub(crate) async fn pg_get_form_security_settings(

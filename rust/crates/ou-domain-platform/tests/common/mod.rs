@@ -730,12 +730,16 @@ impl PlatformStore for ScriptedStore {
             .await
     }
 
-    async fn list_form_follow_ups(
+    async fn list_requests_of_visitor(
         &self,
         form_id: &str,
-    ) -> StoreResult<Vec<ou_domain_platform::state::FormFollowUpDetail>> {
-        self.gate("list_form_follow_ups")?;
-        self.inner.list_form_follow_ups(form_id).await
+        email: &str,
+        all: bool,
+    ) -> StoreResult<Vec<ou_domain_platform::state::VisitorRequest>> {
+        self.gate("list_requests_of_visitor")?;
+        self.inner
+            .list_requests_of_visitor(form_id, email, all)
+            .await
     }
 
     async fn get_form_security_settings(

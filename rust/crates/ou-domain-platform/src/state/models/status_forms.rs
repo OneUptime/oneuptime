@@ -727,3 +727,29 @@ pub struct FormFollowUpDetail {
     /// Optional status page ID through which this submission was made (`FormSubmission.statusPageId`).
     pub status_page_id: Option<String>,
 }
+
+/// One entry of the list of a form's requests that a signed-in visitor sees.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisitorRequest {
+    /// `FormSubmission._id`.
+    pub submission_id: String,
+    /// What it created, as [`FormFollowUpRecord::record_type`] names it.
+    pub record_type: String,
+    /// The record it created.
+    pub record_id: String,
+    /// The title it was given, if any.
+    pub title: Option<String>,
+    /// What the visitor answered.
+    pub answers: Value,
+    /// When it was sent.
+    pub created_at: DateTime<Utc>,
+    /// When the last message was written to it; when it was sent, if there is none.
+    pub last_activity_at: DateTime<Utc>,
+    /// Whether the visitor follows it.
+    pub is_following: bool,
+}
+
+impl VisitorRequest {
+    /// How many of them the list shows (`MY_REQUESTS_LIMIT`).
+    pub(crate) const LISTED: u8 = 100;
+}

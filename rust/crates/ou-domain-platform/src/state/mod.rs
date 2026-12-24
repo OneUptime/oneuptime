@@ -1569,8 +1569,13 @@ mod tests {
         ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>> {
             self.inner.find_form_follow_up_by_follower(fid, flid).await
         }
-        async fn list_form_follow_ups(&self, fid: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
-            self.inner.list_form_follow_ups(fid).await
+        async fn list_requests_of_visitor(
+            &self,
+            fid: &str,
+            email: &str,
+            all: bool,
+        ) -> StoreResult<Vec<VisitorRequest>> {
+            self.inner.list_requests_of_visitor(fid, email, all).await
         }
         async fn get_form_security_settings(&self, fid: &str) -> StoreResult<FormSecuritySettings> {
             self.inner.get_form_security_settings(fid).await
@@ -2117,7 +2122,7 @@ mod tests {
         let _ = store.set_follow_up_follower_token("fl1", "tok").await;
         let _ = store.find_form_follow_up_by_id("f1", "s1").await;
         let _ = store.find_form_follow_up_by_follower("f1", "fl1").await;
-        let _ = store.list_form_follow_ups("f1").await;
+        let _ = store.list_requests_of_visitor("f1", "a@b.test", true).await;
         let _ = store.get_form_security_settings("f1").await;
         let _ = store
             .find_active_form_private_user_session("f1", "s1", "u1", false, now)
