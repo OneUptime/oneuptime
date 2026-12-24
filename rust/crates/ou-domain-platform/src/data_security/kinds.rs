@@ -429,6 +429,15 @@ pub const DECLARED_KINDS: [&str; 4] = [
 /// `SEARCH_ENGINE_DATA_STORE_KINDS`: search clusters read over their HTTP API.
 pub const SEARCH_ENGINE_KINDS: [&str; 2] = [kind::ELASTICSEARCH, kind::OPENSEARCH];
 
+/// `PROBE_SCANNABLE_DATA_STORE_KINDS`: the kinds a customer's probe samples the content of.
+pub const PROBE_SCANNABLE_KINDS: [&str; 5] = [
+    kind::POSTGRESQL,
+    kind::MYSQL,
+    kind::SQL_SERVER,
+    kind::ELASTICSEARCH,
+    kind::OPENSEARCH,
+];
+
 /// `WORKER_CLAIMED_DATA_STORE_KINDS`: the kinds OneUptime's workers sample the content of.
 pub const WORKER_CLAIMED_KINDS: [&str; 9] = [
     kind::AWS_S3_BUCKET,
