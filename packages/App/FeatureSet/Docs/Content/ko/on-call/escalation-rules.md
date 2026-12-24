@@ -272,7 +272,7 @@ flowchart TB
 
 에스컬레이션 규칙은 `/api/on-call-duty-policy-escalation-rule` 리소스이고, 규칙이 호출하는 사람, 팀, 스케줄은 `/api/on-call-duty-policy-escalation-rule-user`, `-team`, `-schedule` 리소스입니다.
 
-- `name` 없이 만든 규칙은 대시보드에서와 같이 단계에 따라 이름이 붙습니다. 정책의 세 번째 단계가 되는 규칙이라면 **Level 3** 입니다. Terraform의 에스컬레이션 규칙 리소스에는 여전히 이름이 필요합니다.
+- `name` 없이 만든 규칙은 대시보드에서와 같이 단계에 따라 이름이 붙습니다. 정책의 세 번째 단계가 되는 규칙이라면 **Level 3** 입니다.
 - `escalateAfterInMinutes` 에는 대시보드 밖에서는 기본값이 없습니다. 이 값 없이 만든 규칙은 기다리지 않으며, 이 단계가 실행되자마자 다음 단계가 호출됩니다. 명시적으로 설정하세요. 대시보드가 제안하는 값은 30입니다.
 - `miscDataProps` 에 `onCallSchedules`, `teams`, `users` (ID 목록)를 넣어 만든 규칙은 그 응답자를 받습니다. 대시보드의 **알림** 선택기가 응답자를 보내는 방식입니다. 이것들 없이 만든 규칙은 위의 리소스로 응답자를 추가할 때까지 아무도 호출하지 않습니다.
 - `miscDataProps` 에 `nextInRotationSchedules` (스케줄 ID 목록)를 넣어 만든 규칙은 각 스케줄 로테이션의 다음 사람을 호출합니다. `-schedule` 리소스에서는 `pageNextInRotation` 이 `true` 인 행이 같은 일을 하며, 이 값은 행을 만들 때 정해집니다.

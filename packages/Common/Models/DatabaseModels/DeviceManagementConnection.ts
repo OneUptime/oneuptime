@@ -129,6 +129,7 @@ export default class DeviceManagementConnection extends BaseModel {
   @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
+    isDefaultValueColumn: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
