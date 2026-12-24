@@ -10,7 +10,9 @@ use crate::catalog::{
     extract_owners_on_create, extract_written, not_run_message, tool_name_form, McpOperation,
     McpToolDescriptor, McpToolFailure,
 };
-use crate::tool_answers::{count_answer, create_answer, list_answer, with_plain_dates, Kind};
+use crate::tool_answers::{
+    count_answer, create_answer, list_answer, warned, with_plain_dates, Kind,
+};
 use crate::tool_inputs::{filter_problem, is_truthy, normalize_values};
 use ou_schema_ir::{api_singular_name, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -108,8 +110,9 @@ impl RecordRequest {
         let (path, id) = (self.path.as_str(), self.id);
         match self.operation {
             McpOperation::Create => {
-                let (answer, left_out) = api.post_record(path, self.body.into(), headers).await?;
-                Ok(create_answer(kind, accepted(answer)?, &left_out))
+                let made = api.post_record(path, self.body.into(), headers).await?;
+                let answer = create_answer(kind, accepted(made.answer)?, &made.left_out);
+                Ok(warned(answer, made.warning.as_deref()))
             }
             McpOperation::Read => {
                 let record = read_with_select_retry(api, path, self.body, headers).await?;
@@ -132,16 +135,18 @@ impl RecordRequest {
                 Ok(count_answer(kind, &counted))
             }
             McpOperation::Update => {
-                accepted(api.put_json(path, self.body.into(), headers).await?)?;
+                let changed = api.put_record(path, self.body.into(), headers).await?;
+                accepted(changed.answer)?;
                 let get = tool_name_form(api_singular_name(self.table));
-                Ok(json!({
+                let answer = json!({
                     "success": true,
                     "operation": "update",
                     "resourceType": one,
                     "resourceId": id,
                     "message": format!("Successfully updated {one} (ID: {id})."),
                     "note": format!("Use get_{get} with this id to see the updated record."),
-                }))
+                });
+                Ok(warned(answer, changed.warning.as_deref()))
             }
             McpOperation::Delete => {
                 accepted(api.delete_json(path, headers).await?)?;
