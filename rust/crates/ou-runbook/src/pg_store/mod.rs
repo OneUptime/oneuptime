@@ -385,6 +385,13 @@ pub enum AiAgentTable {
 }
 
 impl AiAgentTable {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Kubernetes => "KubernetesAiAgent",
+            Self::Resource => "ResourceAiAgent",
+        }
+    }
+
     fn counts_sql(self) -> &'static str {
         match self {
             Self::Kubernetes => {
@@ -1050,6 +1057,7 @@ impl PgRunbookServerState {
 }
 
 mod agents_and_secrets;
+mod ai_agent_place;
 mod ai_agent_settings;
 mod cloud_account_agents;
 mod in_cluster_runners;
