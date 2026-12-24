@@ -1,6 +1,6 @@
 //! LogPipelineService and TracePipelineService processors.
 
-use super::room_for_rules::{bytes_of_attributes, RoomForRules};
+use super::room_for_rules::{bytes_of_span_alone, RoomForRules, LONGEST_FOR_A_RECORD};
 use super::*;
 use crate::llm_calls::{newest_question_of_row, with_final_status};
 use crate::unpacked::texts_bytes;
@@ -102,11 +102,18 @@ pub struct LogPipeline {
 
 pub(super) const MAX_CACHED_FILTER_EXPRESSIONS: usize = 2048;
 
+/// The longest text of a filter that is kept compiled, in bytes: a longer one is compiled for each
+/// batch.
+const MAX_CACHED_FILTER_LENGTH: usize = 1_000;
+
 pub(super) type CompiledFilterCache = Mutex<HashMap<String, Arc<CompiledFilter>>>;
 
 /// A pipeline's or a category's conditions; one without any takes every record.
 pub(super) fn compiled_filter_cached(query: &str) -> Arc<CompiledFilter> {
     static CACHE: OnceLock<CompiledFilterCache> = OnceLock::new();
+    if query.len() > MAX_CACHED_FILTER_LENGTH {
+        return Arc::new(compile_filter(query, true));
+    }
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(hit) = cache.lock().get(query) {
         return Arc::clone(hit);
@@ -118,6 +125,32 @@ pub(super) fn compiled_filter_cached(query: &str) -> Arc<CompiledFilter> {
     }
     guard.insert(query.to_string(), Arc::clone(&compiled));
     compiled
+}
+
+/// A pipeline as the records of a batch go through it, with its conditions compiled.
+#[derive(Debug)]
+pub struct CompiledPipeline<P> {
+    pipeline: P,
+    filter: Arc<CompiledFilter>,
+    /// Those of the categories of each of its processors.
+    categories: Vec<Vec<Arc<CompiledFilter>>>,
+}
+
+fn filters_of(categories: &[CategoryRule]) -> Vec<Arc<CompiledFilter>> {
+    let queries = categories.iter().map(|category| &category.filter_query);
+    queries.map(|query| compiled_filter_cached(query)).collect()
+}
+
+/// The first of a processor's categories that takes `row`.
+fn category_of<'a, R: RowFieldLookup>(
+    row: &R,
+    categories: &'a [CategoryRule],
+    filters: &[Arc<CompiledFilter>],
+    room: &mut RoomForRules,
+) -> Option<&'a str> {
+    let mut read = categories.iter().zip(filters);
+    let (category, _) = read.find(|(_, filter)| room.takes(filter, row))?;
+    Some(&category.name)
 }
 
 // A line's key=value pairs (`Utils/Log/KeyValueParser.ts`) are read in `ou-network-events`, which
@@ -133,27 +166,67 @@ pub use ou_network_events::syslog::key_value::{
 pub struct LogPipelineService;
 
 impl LogPipelineService {
-    /// Processes `log` through all enabled pipelines sorted by `sort_order` ascending.
-    pub fn process_log(log: &mut LogItemV3, pipelines: &[LogPipeline]) {
-        let mut ordered: Vec<&LogPipeline> = pipelines.iter().collect();
-        ordered.sort_by_key(|p| p.sort_order);
-        let texts = texts_bytes(log.body.as_deref()) + bytes_of_attributes(&log.attributes);
-        let mut room = RoomForRules::in_a_record(texts);
+    /// The pipelines of a project for a batch of its logs, sorted by `sort_order` ascending.
+    pub fn compile(mut pipelines: Vec<LogPipeline>) -> Vec<CompiledPipeline<LogPipeline>> {
+        pipelines.sort_by_key(|p| p.sort_order);
+        let compiled = pipelines.into_iter().map(|pipeline| {
+            let categories = pipeline.processors.iter().map(|processor| match processor {
+                LogPipelineProcessor::CategoryProcessor { categories, .. } => {
+                    filters_of(categories)
+                }
+                _ => Vec::new(),
+            });
+            CompiledPipeline {
+                filter: compiled_filter_cached(&pipeline.filter_query),
+                categories: categories.collect(),
+                pipeline,
+            }
+        });
+        compiled.collect()
+    }
 
-        for pipeline in ordered {
-            let filter = compiled_filter_cached(&pipeline.filter_query);
-            if !evaluate_filter(log, &filter) {
+    /// Takes a log through the pipelines of its project.
+    pub fn process(log: &mut LogItemV3, pipelines: &[CompiledPipeline<LogPipeline>]) {
+        Self::process_within(LONGEST_FOR_A_RECORD, log, pipelines);
+    }
+
+    /// [`Self::process`], for one log alone.
+    pub fn process_log(log: &mut LogItemV3, pipelines: &[LogPipeline]) {
+        Self::process(log, &Self::compile(pipelines.to_vec()));
+    }
+
+    pub(super) fn process_within(
+        longest: Duration,
+        log: &mut LogItemV3,
+        pipelines: &[CompiledPipeline<LogPipeline>],
+    ) {
+        let mut room = RoomForRules::for_up_to(longest, bytes_of_log(log));
+        for compiled in pipelines {
+            if !room.takes(&compiled.filter, log) {
                 continue;
             }
-            for proc in &pipeline.processors {
-                Self::apply_processor(log, proc, &mut room);
+            for (proc, filters) in compiled
+                .pipeline
+                .processors
+                .iter()
+                .zip(&compiled.categories)
+            {
+                if !room.has_time() {
+                    break;
+                }
+                Self::apply_processor(log, proc, filters, &mut room);
             }
         }
         room.say(&log.project_id);
         log.attribute_keys = log.attributes.keys().cloned().collect();
     }
 
-    fn apply_processor(log: &mut LogItemV3, proc: &LogPipelineProcessor, room: &mut RoomForRules) {
+    fn apply_processor(
+        log: &mut LogItemV3,
+        proc: &LogPipelineProcessor,
+        filters: &[Arc<CompiledFilter>],
+        room: &mut RoomForRules,
+    ) {
         match proc {
             LogPipelineProcessor::AttributeRemapper {
                 source_key,
@@ -193,12 +266,8 @@ impl LogPipelineService {
                 target_key,
                 categories,
             } => {
-                for cat in categories {
-                    let f = compiled_filter_cached(&cat.filter_query);
-                    if evaluate_filter(log, &f) {
-                        room.write(&mut log.attributes, &[target_key], &cat.name, true);
-                        break;
-                    }
+                if let Some(name) = category_of(log, categories, filters, room) {
+                    room.write(&mut log.attributes, &[target_key], name, true);
                 }
             }
             LogPipelineProcessor::GrokParser {
@@ -512,27 +581,66 @@ pub struct TracePipeline {
 pub struct TracePipelineService;
 
 impl TracePipelineService {
-    /// Processes `span` through all trace pipelines sorted by `sort_order` ascending, then reads
-    /// off it as it will be stored: whether it is an entry span, and of an AI call whether it
-    /// failed and the preview of the person's question, which carries what scrub rules hid in it.
+    /// The pipelines of a project for a batch of its spans, sorted by `sort_order` ascending.
+    pub fn compile(mut pipelines: Vec<TracePipeline>) -> Vec<CompiledPipeline<TracePipeline>> {
+        pipelines.sort_by_key(|p| p.sort_order);
+        let compiled = pipelines.into_iter().map(|pipeline| {
+            let categories = pipeline.processors.iter().map(|processor| match processor {
+                TracePipelineProcessor::CategoryProcessor { categories, .. } => {
+                    filters_of(categories)
+                }
+                _ => Vec::new(),
+            });
+            CompiledPipeline {
+                filter: compiled_filter_cached(&pipeline.filter_query),
+                categories: categories.collect(),
+                pipeline,
+            }
+        });
+        compiled.collect()
+    }
+
+    /// Takes a span through the pipelines of its project, then reads off it as it will be stored:
+    /// whether it is an entry span, and of an AI call whether it failed and the preview of the
+    /// person's question, which carries what scrub rules hid in it.
+    pub fn process(
+        span: &mut SpanItemV3,
+        pipelines: &[CompiledPipeline<TracePipeline>],
+        price_overrides: &[LlmModelPrice],
+    ) {
+        Self::process_within(LONGEST_FOR_A_RECORD, span, pipelines, price_overrides);
+    }
+
+    /// [`Self::process`], for one span alone.
     pub fn process_span(
         span: &mut SpanItemV3,
         pipelines: &[TracePipeline],
         price_overrides: &[LlmModelPrice],
     ) {
-        let mut ordered: Vec<&TracePipeline> = pipelines.iter().collect();
-        ordered.sort_by_key(|p| p.sort_order);
-        let own = [span.name.as_deref(), span.status_message.as_deref()];
-        let texts = texts_bytes(own.into_iter().flatten()) + bytes_of_attributes(&span.attributes);
-        let mut room = RoomForRules::in_a_record(texts);
+        Self::process(span, &Self::compile(pipelines.to_vec()), price_overrides);
+    }
 
-        for pipeline in ordered {
-            let filter = compiled_filter_cached(&pipeline.filter_query);
-            if !evaluate_filter(span, &filter) {
+    pub(super) fn process_within(
+        longest: Duration,
+        span: &mut SpanItemV3,
+        pipelines: &[CompiledPipeline<TracePipeline>],
+        price_overrides: &[LlmModelPrice],
+    ) {
+        let mut room = RoomForRules::for_up_to(longest, bytes_of_span_alone(span));
+        for compiled in pipelines {
+            if !room.takes(&compiled.filter, span) {
                 continue;
             }
-            for proc in &pipeline.processors {
-                Self::apply_processor(span, proc, &mut room);
+            for (proc, filters) in compiled
+                .pipeline
+                .processors
+                .iter()
+                .zip(&compiled.categories)
+            {
+                if !room.has_time() {
+                    break;
+                }
+                Self::apply_processor(span, proc, filters, &mut room);
             }
         }
         room.say(&span.project_id);
@@ -552,6 +660,7 @@ impl TracePipelineService {
     fn apply_processor(
         span: &mut SpanItemV3,
         proc: &TracePipelineProcessor,
+        filters: &[Arc<CompiledFilter>],
         room: &mut RoomForRules,
     ) {
         match proc {
@@ -626,12 +735,8 @@ impl TracePipelineService {
                 target_key,
                 categories,
             } => {
-                for cat in categories {
-                    let f = compiled_filter_cached(&cat.filter_query);
-                    if evaluate_filter(span, &f) {
-                        room.write(&mut span.attributes, &[target_key], &cat.name, true);
-                        break;
-                    }
+                if let Some(name) = category_of(span, categories, filters, room) {
+                    room.write(&mut span.attributes, &[target_key], name, true);
                 }
             }
         }

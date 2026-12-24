@@ -1,11 +1,10 @@
 //! Replay scrubbing, LogScrubRuleService, TraceScrubRuleService, and secret hiding.
 
-use super::room_for_rules::{bytes_of_attributes, bytes_of_json};
+use super::room_for_rules::LONGEST_FOR_A_RECORD;
 use super::scrub_rules::compile_for_a_batch;
 use super::*;
 use crate::otlp_codec::{SentAs, SentAttributes};
 use crate::scrub_json_keys::hide_every_text;
-use crate::unpacked::texts_bytes;
 use ou_config::js::utf16_len;
 use std::collections::BTreeSet;
 
@@ -396,14 +395,32 @@ impl LogScrubRuleService {
         now: DateTime<Utc>,
         sidecars: &mut ScrubSidecars,
     ) {
+        Self::scrub_within(
+            LONGEST_FOR_A_RECORD,
+            log,
+            rules,
+            encryption_secret,
+            now,
+            sidecars,
+        );
+    }
+
+    pub(super) fn scrub_within(
+        longest: Duration,
+        log: &mut LogItemV3,
+        rules: &[CompiledScrubRule],
+        encryption_secret: &str,
+        now: DateTime<Utc>,
+        sidecars: &mut ScrubSidecars,
+    ) {
         if rules.is_empty() {
             return;
         }
         let user_snapshot = sidecars
             .captures_users()
             .then(|| (log.body.clone().unwrap_or_default(), log.attributes.clone()));
-        let texts = texts_bytes(log.body.as_deref()) + bytes_of_attributes(&log.attributes);
-        let mut hidden = HiddenInRecord::of(texts, sidecars.captures_addresses());
+        let keeps_addresses = sidecars.captures_addresses();
+        let mut hidden = HiddenInRecord::for_up_to(longest, bytes_of_log(log), keeps_addresses);
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = log
             .attributes
@@ -425,6 +442,9 @@ impl LogScrubRuleService {
                     })
             })
         {
+            if !hidden.room.has_time() {
+                break;
+            }
             if let Some(body) = log.body.as_mut() {
                 let (scrubbed, n) =
                     hide_json_secrets(body, false, compiled, &log.project_id, encryption_secret);
@@ -440,6 +460,10 @@ impl LogScrubRuleService {
                 if !svc_scope.is_empty() && svc_scope != &log.primary_entity_id {
                     continue;
                 }
+            }
+            if !hidden.room.has_time() {
+                hide_log(log, &compiled.rule.id, &mut counts);
+                break;
             }
 
             let is_key_targeted = matches!(
@@ -554,18 +578,32 @@ impl TraceScrubRuleService {
         now: DateTime<Utc>,
         sidecars: &mut ScrubSidecars,
     ) {
+        Self::scrub_within(
+            LONGEST_FOR_A_RECORD,
+            span,
+            rules,
+            encryption_secret,
+            now,
+            sidecars,
+        );
+    }
+
+    pub(super) fn scrub_within(
+        longest: Duration,
+        span: &mut SpanItemV3,
+        rules: &[CompiledScrubRule],
+        encryption_secret: &str,
+        now: DateTime<Utc>,
+        sidecars: &mut ScrubSidecars,
+    ) {
         if rules.is_empty() {
             return;
         }
         let user_before = sidecars
             .captures_users()
             .then(|| snapshot_span_user_values(span));
-        let own = [span.name.as_deref(), span.status_message.as_deref()];
-        let texts = texts_bytes(own.into_iter().flatten())
-            + bytes_of_attributes(&span.attributes)
-            + bytes_of_json(&span.events)
-            + bytes_of_json(&span.links);
-        let mut hidden = HiddenInRecord::of(texts, sidecars.captures_addresses());
+        let keeps_addresses = sidecars.captures_addresses();
+        let mut hidden = HiddenInRecord::for_up_to(longest, bytes_of_span(span), keeps_addresses);
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = span
             .attributes
@@ -587,6 +625,10 @@ impl TraceScrubRuleService {
                 if !svc_scope.is_empty() && svc_scope != &span.primary_entity_id {
                     continue;
                 }
+            }
+            if !hidden.room.has_time() {
+                hide_span(span, &compiled.rule.id, &mut counts);
+                break;
             }
             let reads = SpanFieldsRead::of(&compiled.rule);
             // A key-targeted rule reads keys, never free text.
@@ -825,6 +867,32 @@ impl SpanFieldsRead {
             attributes: all || fields == ScrubFieldsTarget::Attributes,
             events: all || fields == ScrubFieldsTarget::Events,
         }
+    }
+}
+
+/// Hides every text of a log, which there is no time to read for the rule `rule_id`.
+fn hide_log(log: &mut LogItemV3, rule_id: &str, counts: &mut HashMap<String, u64>) {
+    let texts = log.body.iter_mut().chain(log.attributes.values_mut());
+    hide_texts(texts, rule_id, counts);
+}
+
+/// Hides every text of a span, which there is no time to read for the rule `rule_id`: its events and
+/// its links are left out.
+fn hide_span(span: &mut SpanItemV3, rule_id: &str, counts: &mut HashMap<String, u64>) {
+    span.events.clear();
+    span.links.clear();
+    let own = span.name.iter_mut().chain(&mut span.status_message);
+    hide_texts(own.chain(span.attributes.values_mut()), rule_id, counts);
+}
+
+fn hide_texts<'a>(
+    texts: impl Iterator<Item = &'a mut String>,
+    rule_id: &str,
+    counts: &mut HashMap<String, u64>,
+) {
+    for text in texts.filter(|text| !text.is_empty()) {
+        *text = SCRUB_REDACTED_TEXT.to_string();
+        record_value_count(counts, rule_id, 1);
     }
 }
 

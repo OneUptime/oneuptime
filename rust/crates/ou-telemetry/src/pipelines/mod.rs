@@ -20,6 +20,8 @@ pub use grok::{compile_grok_pattern, compile_grok_pattern_checked, CompiledGrok}
 pub use llm_prices::*;
 pub use log_trace_pipelines::*;
 pub use metric_llm::*;
+pub(crate) use room_for_rules::{bytes_of_attributes, bytes_of_log, bytes_of_span};
+use room_for_rules::{bytes_of_span_alone, RoomForRules};
 pub use scrub_rules::*;
 pub use scrub_services::*;
 
@@ -591,13 +593,30 @@ impl RowFieldLookup for SpanItemV3 {
 
 /// Evaluates a pre-compiled filter AST against a log or span row.
 pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> bool {
-    match filter {
+    evaluate_while(row, filter, &mut || true).unwrap_or_default()
+}
+
+/// [`evaluate_filter`] as long as there `is_time` for another comparison: nothing is said of the row
+/// once there is none.
+fn evaluate_while<R: RowFieldLookup>(
+    row: &R,
+    filter: &CompiledFilter,
+    is_time: &mut dyn FnMut() -> bool,
+) -> Option<bool> {
+    Some(match filter {
         CompiledFilter::AlwaysTrue => true,
         CompiledFilter::AlwaysFalse => false,
-        CompiledFilter::And(l, r) => evaluate_filter(row, l) && evaluate_filter(row, r),
-        CompiledFilter::Or(l, r) => evaluate_filter(row, l) || evaluate_filter(row, r),
-        CompiledFilter::Not(inner) => !evaluate_filter(row, inner),
+        CompiledFilter::And(l, r) => {
+            evaluate_while(row, l, is_time)? && evaluate_while(row, r, is_time)?
+        }
+        CompiledFilter::Or(l, r) => {
+            evaluate_while(row, l, is_time)? || evaluate_while(row, r, is_time)?
+        }
+        CompiledFilter::Not(inner) => !evaluate_while(row, inner, is_time)?,
         CompiledFilter::Comparison(cmp) => {
+            if !is_time() {
+                return None;
+            }
             let val = row.get_field(&cmp.field);
             match &cmp.op {
                 FilterOp::Eq(target) => &val == target,
@@ -607,7 +626,7 @@ pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> b
                 FilterOp::In(set) => set.contains(&val),
             }
         }
-    }
+    })
 }
 
 // ============================================================================
@@ -720,7 +739,8 @@ impl LogDropFilterService {
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> bool {
-        Self::dropping_filter_with(log, filters, &mut random_unit_fn).is_some()
+        let room = RoomForRules::in_a_record(bytes_of_log(log));
+        Self::dropping_filter_with(log, filters, room, &mut random_unit_fn).is_some()
     }
 
     /// The filter that drops `log`, if one does: what a drop is counted under, by project and
@@ -730,16 +750,18 @@ impl LogDropFilterService {
         filters: &'a [CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> Option<&'a CompiledDropFilter> {
-        Self::dropping_filter_with(log, filters, &mut random_unit_fn)
+        let room = RoomForRules::in_a_record(bytes_of_log(log));
+        Self::dropping_filter_with(log, filters, room, &mut random_unit_fn)
     }
 
-    pub(super) fn dropping_filter_with<'a>(
+    fn dropping_filter_with<'a>(
         log: &LogItemV3,
         filters: &'a [CompiledDropFilter],
+        mut room: RoomForRules,
         random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<&'a CompiledDropFilter> {
         for f in filters {
-            if !evaluate_filter(log, &f.compiled) {
+            if !room.takes(&f.compiled, log) {
                 continue;
             }
             if f.keeps_security_events_lines
@@ -756,6 +778,7 @@ impl LogDropFilterService {
                 }
             }
         }
+        room.say(&log.project_id);
         None
     }
 }
@@ -787,7 +810,8 @@ impl TraceDropFilterService {
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> bool {
-        Self::dropping_filter_with(span, filters, &mut random_unit_fn).is_some()
+        let room = RoomForRules::in_a_record(bytes_of_span_alone(span));
+        Self::dropping_filter_with(span, filters, room, &mut random_unit_fn).is_some()
     }
 
     /// The filter that drops `span`, if one does: what a drop is counted under, by project and
@@ -797,16 +821,18 @@ impl TraceDropFilterService {
         filters: &'a [CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> Option<&'a CompiledDropFilter> {
-        Self::dropping_filter_with(span, filters, &mut random_unit_fn)
+        let room = RoomForRules::in_a_record(bytes_of_span_alone(span));
+        Self::dropping_filter_with(span, filters, room, &mut random_unit_fn)
     }
 
-    pub(super) fn dropping_filter_with<'a>(
+    fn dropping_filter_with<'a>(
         span: &SpanItemV3,
         filters: &'a [CompiledDropFilter],
+        mut room: RoomForRules,
         random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<&'a CompiledDropFilter> {
         for f in filters {
-            if !evaluate_filter(span, &f.compiled) {
+            if !room.takes(&f.compiled, span) {
                 continue;
             }
             match f.rule.action {
@@ -818,6 +844,7 @@ impl TraceDropFilterService {
                 }
             }
         }
+        room.say(&span.project_id);
         None
     }
 }

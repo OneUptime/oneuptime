@@ -431,7 +431,7 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
                         },
                     ),
                 );
-                let bytes = pipelines.memory() + filters.memory_of_filters();
+                let bytes = pipelines.memory_of_filters() + filters.memory_of_filters();
                 if let Some(memory) = self.hold(surface, project_id, bytes).await {
                     config.memory = memory;
                     config.log_pipelines = pipelines.rules.clone();
@@ -467,8 +467,8 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
                         |pool, project| read_prices(pool, project).boxed(),
                     ),
                 );
-                let copied = pipelines.memory() + prices.memory();
-                let bytes = copied + filters.memory_of_filters();
+                let compiled = pipelines.memory_of_filters() + filters.memory_of_filters();
+                let bytes = prices.memory() + compiled;
                 if let Some(memory) = self.hold(surface, project_id, bytes).await {
                     config.memory = memory;
                     config.trace_pipelines = pipelines.rules.clone();
