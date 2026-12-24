@@ -1038,18 +1038,11 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str);
 
     /// Starts the video calls that matching Slack and Microsoft Teams notification rules ask for
-    /// (`VideoCallRuleExecutor.startCallsForIncident` / `startCallsForAlert`). Never fails the
-    /// write that asks: failures are written to Notification Logs and the record's feed.
-    async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) {}
-
-    /// [`Self::start_video_calls_for_record`] for a new record, from its follow-up job. When what
-    /// its rules ask for cannot be read, it fails with the reason, for the job to be run again: a
-    /// call that was started is not started again.
-    async fn start_video_calls_of_new_record(
-        &self,
-        record: &WorkspaceRecord,
-    ) -> Result<(), String> {
-        self.start_video_calls_for_record(record).await;
+    /// (`VideoCallRuleExecutor.startCallsForIncident` / `startCallsForAlert`), those that a record
+    /// has already left out. A call that could not be started is in Notification Logs and in the
+    /// record's feed. When what the calls go by cannot be read, none is started, and it fails with
+    /// the reason, for the job that asks to be run again.
+    async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) -> Result<(), String> {
         Ok(())
     }
 
@@ -1164,8 +1157,9 @@ impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
         not_ported("refresh_playbook_approvals");
     }
 
-    async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) {
+    async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) -> Result<(), String> {
         not_ported("start_video_calls_for_record");
+        Ok(())
     }
 }
 
@@ -1337,15 +1331,8 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
             .await;
     }
 
-    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
-        self.target().start_video_calls_for_record(record).await;
-    }
-
-    async fn start_video_calls_of_new_record(
-        &self,
-        record: &WorkspaceRecord,
-    ) -> Result<(), String> {
-        self.target().start_video_calls_of_new_record(record).await
+    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        self.target().start_video_calls_for_record(record).await
     }
 
     async fn refresh_kept_message_blocks(
@@ -1393,7 +1380,7 @@ mod tests {
             .account_in_workspace("p1", "u1", WorkspaceType::Slack)
             .await
             .is_none());
-        noop.start_video_calls_for_record(&inc).await;
+        assert_eq!(noop.start_video_calls_for_record(&inc).await, Ok(()));
         noop.refresh_kept_message_blocks("p1", "k1", &[]).await;
         let approval = PlaybookApproval {
             project_id: "p1".into(),

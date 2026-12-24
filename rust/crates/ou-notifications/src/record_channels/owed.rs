@@ -76,8 +76,6 @@ pub(crate) enum Owed {
         record: WorkspaceRecord,
         team_ids: Vec<Uuid>,
     },
-    /// The video calls that a record's rules ask for.
-    VideoCalls(WorkspaceRecord),
 }
 
 fn record_json(record: &WorkspaceRecord) -> Value {
@@ -181,7 +179,6 @@ impl Owed {
             Self::InviteTeams { record, team_ids } => {
                 json!({ "inviteTeams": record_json(record), "teamIds": team_ids })
             }
-            Self::VideoCalls(record) => json!({ "videoCalls": record_json(record) }),
         }
     }
 
@@ -212,9 +209,6 @@ impl Owed {
                 team_ids: ids_of(json.get("teamIds")),
             });
         }
-        if let Some(record) = json.get("videoCalls") {
-            return record_of(record).map(Self::VideoCalls);
-        }
         message_json::from_json(json).map(|message| Self::Message(Box::new(message)))
     }
 
@@ -225,8 +219,7 @@ impl Owed {
             Self::Together(_) => None,
             Self::Archive { record, .. }
             | Self::Invite { record, .. }
-            | Self::InviteTeams { record, .. }
-            | Self::VideoCalls(record) => Some(record),
+            | Self::InviteTeams { record, .. } => Some(record),
         }
     }
 
@@ -506,7 +499,6 @@ impl RecordChannels {
                 reason,
             } => self.invite_joined_now(record, people, *reason).await,
             Owed::InviteTeams { record, team_ids } => self.invite_teams_now(record, team_ids).await,
-            Owed::VideoCalls(record) => self.start_video_calls_now(record).await,
         };
         done.err().map(|why| (owed.clone(), why))
     }
@@ -617,7 +609,6 @@ mod tests {
                 record: record("a"),
                 team_ids: vec![person],
             },
-            Owed::VideoCalls(record("a")),
         ];
         for owed in asked {
             assert_eq!(Owed::from_json(&owed.to_json()), Some(owed));
