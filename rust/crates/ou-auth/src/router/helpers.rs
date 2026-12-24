@@ -1,6 +1,7 @@
 //! Shared HTTP, cookie, token, email, and permission helpers for the identity routers.
 
 use super::*;
+use ou_security::request_body::BodyRefusal;
 
 // ============================================================================
 // Shared HTTP Helpers
@@ -33,7 +34,7 @@ pub(crate) fn posted_fields(headers: &HeaderMap, body: &[u8]) -> Result<Value, A
     }
     if content_type.starts_with("application/json") {
         return serde_json::from_slice(body)
-            .map_err(|e| AuthError::BadData(format!("Invalid JSON body: {e}")));
+            .map_err(|_| AuthError::BadData(BodyRefusal::NotJson.to_string()));
     }
     Ok(Value::Object(serde_json::Map::new()))
 }
