@@ -3,6 +3,7 @@
 use super::*;
 use crate::agent_command::{NoEvidence, Place, ReadCommand};
 use crate::agentic::ToolExecutionOutcome;
+use crate::auto_remediation::cluster_executor;
 use crate::command_switches;
 use crate::evidence_for_viewer::resource_table;
 use crate::judged_command::JudgedCommand;
@@ -89,21 +90,11 @@ impl PgClickHouseToolExecutor {
             let (targets, count) = reach.targets(&self.run_shared);
             return Ok(json_outcome(targets, count));
         }
-        let alive_cutoff = Utc::now() - ChronoDuration::minutes(5);
-        let k8s_rows = sqlx::query(
-            r#"SELECT c."_id" AS "clusterId", c."name", a."_id" AS "agentId", a."agentVersion"
-               FROM "KubernetesAiAgent" a
-               INNER JOIN "KubernetesCluster" c ON c."_id" = a."kubernetesClusterId" AND c."deletedAt" IS NULL
-               WHERE a."projectId" = $1 AND a."deletedAt" IS NULL
-                 AND a."connectionStatus" = 'connected'
-                 AND (a."lastAliveAt" IS NULL OR a."lastAliveAt" >= $2)"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(alive_cutoff)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| format!("list_command_targets kubernetes agents failed: {e}"))?;
+        let clusters = cluster_executor::ready_in_project(&self.pool, self.caller.project_id)
+            .await
+            .map_err(|e| format!("list_command_targets kubernetes clusters failed: {e}"))?;
 
+        let alive_cutoff = Utc::now() - ChronoDuration::minutes(5);
         let res_rows = sqlx::query(
             r#"SELECT "_id" AS "agentId", "resourceType", "resourceId", "resourceIdentifier", "agentVersion"
                FROM "ResourceAiAgent"
@@ -120,7 +111,8 @@ impl PgClickHouseToolExecutor {
         let runners = sqlx::query(
             r#"SELECT "_id", "name", "connectionStatus"
                FROM "Runner"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "connectionStatus" = 'connected'"#,
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "connectionStatus" = 'connected'
+                 AND lower("name") NOT LIKE 'kubernetes-agent/%'"#,
         )
         .bind(self.caller.project_id)
         .fetch_all(&self.pool)
@@ -129,10 +121,7 @@ impl PgClickHouseToolExecutor {
 
         let allowed_clusters: Option<HashSet<Uuid>> =
             if let Some((service, props)) = &self.viewer_resource_access {
-                let ids: Vec<Uuid> = k8s_rows
-                    .iter()
-                    .filter_map(|r| r.try_get::<Uuid, _>("clusterId").ok())
-                    .collect();
+                let ids: Vec<Uuid> = clusters.iter().map(|c| c.cluster_id).collect();
                 Some(
                     self.viewer_filter_readable_ids(service, props, "KubernetesCluster", &ids)
                         .await?,
@@ -190,28 +179,28 @@ impl PgClickHouseToolExecutor {
                 None
             };
 
-        let k8s: Vec<Value> = k8s_rows
+        let k8s: Vec<Value> = clusters
             .iter()
-            .filter(|r| {
-                let Ok(cid) = r.try_get::<Uuid, _>("clusterId") else {
-                    return false;
-                };
+            .filter(|cluster| {
                 allowed_clusters
                     .as_ref()
-                    .is_none_or(|allowed| allowed.contains(&cid))
+                    .is_none_or(|allowed| allowed.contains(&cluster.cluster_id))
             })
-            .map(|r| {
-                let id = r.try_get::<Uuid, _>("clusterId").unwrap_or_default();
-                let name = r.try_get::<Option<String>, _>("name").ok().flatten();
+            .map(|cluster| {
+                let id = cluster.cluster_id;
                 let mut target = json!({
                     "kind": "Kubectl",
                     "clusterId": id.to_string(),
-                    "name": name,
-                    "agentId": r.try_get::<Uuid, _>("agentId").map(|u| u.to_string()).unwrap_or_default(),
-                    "agentVersion": r.try_get::<Option<String>, _>("agentVersion").ok().flatten(),
+                    "name": cluster.name,
                 });
+                if let Some(runner) = cluster.runner() {
+                    target["runner"] = json!(runner.name);
+                } else {
+                    target["agentId"] = json!(cluster.executor.as_ref().map(|agent| agent.id));
+                    target["agentVersion"] = json!(cluster.agent_version);
+                }
                 if self.run_shared.waited_in_vain_ms(id).is_some() {
-                    target["access"] = json!(Place::cluster(id, name).unreachable_note());
+                    target["access"] = json!(cluster.place().unreachable_note());
                 }
                 target
             })
@@ -305,9 +294,12 @@ impl PgClickHouseToolExecutor {
                 );
             }
         }
-        let name = self.name_in("KubernetesCluster", cluster_id).await?;
-        let name = name.ok_or("clusterId is not one of the clusters OneUptime AI may inspect. Use list_command_targets.")?;
-        let place = Place::cluster(cluster_id, name);
+        let cluster =
+            cluster_executor::of_cluster(&self.pool, self.caller.project_id, cluster_id)
+                .await
+                .map_err(|e| format!("reading what runs commands in the cluster failed: {e}"))?
+                .ok_or("clusterId is not one of the clusters OneUptime AI may inspect. Use list_command_targets.")?;
+        let place = cluster.place();
         let ran = match place.judge(command) {
             Ok(judged) => self.run_there(&place, command, args, &judged).await,
             Err(refused) => Err(refused),

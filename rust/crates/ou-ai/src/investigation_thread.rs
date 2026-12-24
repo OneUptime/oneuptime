@@ -42,6 +42,7 @@ use crate::ask_ai::routes::{cancel_active_run, turn_deps_for_run, NEEDS_AI_SERVI
 use crate::ask_ai::store::AskAiStore;
 use crate::ask_ai::tools::offered_tool_names;
 use crate::ask_ai::turn::{resume_turn, run_turn, SharedThread, TurnDeps, TurnRequest};
+use crate::auto_remediation::cluster_executor;
 use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::investigation_card::{
@@ -449,22 +450,14 @@ async fn resolve_thread_command_access(
     project_id: Uuid,
     viewer_props: &InteractionProps,
 ) -> ThreadCommandAccess {
-    let alive_cutoff = Utc::now() - ChronoDuration::minutes(5);
-    let cluster_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT c."_id"
-             FROM "KubernetesAiAgent" a
-             INNER JOIN "KubernetesCluster" c
-               ON c."_id" = a."kubernetesClusterId" AND c."deletedAt" IS NULL
-            WHERE a."projectId" = $1 AND a."deletedAt" IS NULL
-              AND a."connectionStatus" = 'connected'
-              AND (a."lastAliveAt" IS NULL OR a."lastAliveAt" >= $2)"#,
-    )
-    .bind(project_id)
-    .bind(alive_cutoff)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    let clusters = cluster_executor::ready_in_project(pool, project_id).await;
+    let cluster_ids: Vec<Uuid> = clusters
+        .unwrap_or_default()
+        .iter()
+        .map(|cluster| cluster.cluster_id)
+        .collect();
 
+    let alive_cutoff = Utc::now() - ChronoDuration::minutes(5);
     let resource_rows: Vec<(Option<String>, Uuid)> = sqlx::query_as(
         r#"SELECT "resourceType", "resourceId"
              FROM "ResourceAiAgent"

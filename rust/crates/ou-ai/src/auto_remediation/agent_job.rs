@@ -2,9 +2,10 @@
 //! fix's commands use of Node's `RunnerJobService`, `KubectlJobRunner` and
 //! `ResourceCommandJobRunner`).
 //!
-//! A kubectl command is for its cluster's Kubernetes AI agent, a resource's command for that
-//! resource's, and a shell command for one of the project's Runners: always the one the plan
-//! names, so an agent that was replaced is never handed a command composed for its predecessor.
+//! A kubectl command is for its cluster's Kubernetes AI agent or the Runner in the cluster, a
+//! resource's command for that resource's agent, and a shell command for one of the project's
+//! Runners: always the one the plan names, so an agent that was replaced is never handed a
+//! command composed for its predecessor.
 
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::cloud_targets::{check_change, ChangeCheck};
+use super::cluster_executor;
 use super::command_plan::{CommandRun, CommandRunStatus, CommandStepType, PlanCommand};
 use super::iso_time;
 use super::suggestion::Suggestion;
@@ -309,7 +311,8 @@ pub(crate) fn place_of(command: &PlanCommand) -> Place {
         (CommandStepType::Kubectl, _) => Place::cluster(
             id(command.kubernetes_cluster_id.as_deref()),
             command.kubernetes_cluster_name_snapshot.clone(),
-        ),
+        )
+        .through_a_runner(command.is_for_the_clusters_runner()),
         (CommandStepType::ResourceCommand, Some(kind)) => Place::resource(
             kind.to_policy_type(),
             id(command.resource_id.as_deref()),
@@ -388,33 +391,38 @@ pub async fn read_through_agent(
     {
         return Ok(None);
     }
+    let Some(target) = cluster_executor::of_cluster(pool, fix.project_id, cluster).await? else {
+        return Ok(None);
+    };
+    let Ok(executor) = target.ready() else {
+        return Ok(None);
+    };
+    let payload = read.into_payload(json!({
+        "clusterId": cluster,
+        "clusterIdentifier": target.identifier,
+    }));
     let job: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO "RunnerJob" ("version", "projectId", "stepId", "runsOnGlobalRunner",
                "status", "stepType", "origin", "script", "payload", "timeoutInMs",
                "claimDeadlineAt", "aiRunId", "autoRemediationSuggestionId",
-               "kubernetesClusterId", "targetKubernetesAiAgentId")
-           SELECT 1, c."projectId", $3, FALSE, 'Pending', 'Kubectl', 'AiInvestigation', $4,
-                  $5::jsonb || jsonb_build_object('clusterId', c."_id", 'clusterIdentifier',
-                      c."clusterIdentifier"),
-                  $6, now() + make_interval(secs => $7), $8, $9, c."_id", a."_id"
-           FROM "KubernetesCluster" c
-           INNER JOIN "Project" p ON p."_id" = c."projectId" AND p."deletedAt" IS NULL
-             AND COALESCE(p."enableAi", TRUE)
-           INNER JOIN "KubernetesAiAgent" a ON a."kubernetesClusterId" = c."_id"
-             AND a."connectionStatus" = 'connected' AND a."deletedAt" IS NULL
-           WHERE c."_id" = $1 AND c."projectId" = $2 AND c."deletedAt" IS NULL
-           ORDER BY a."lastAliveAt" DESC NULLS LAST LIMIT 1
+               "kubernetesClusterId", "targetKubernetesAiAgentId", "targetAgentId")
+           SELECT 1, p."_id", $3, FALSE, 'Pending', 'Kubectl', 'AiInvestigation', $4, $5, $6,
+                  now() + make_interval(secs => $7), $8, $9, $1, $10, $11
+           FROM "Project" p
+           WHERE p."_id" = $2 AND p."deletedAt" IS NULL AND COALESCE(p."enableAi", TRUE)
            RETURNING "_id""#,
     )
     .bind(cluster)
     .bind(fix.project_id)
     .bind(step)
     .bind(text)
-    .bind(read.into_payload(json!({})))
+    .bind(payload)
     .bind(READ_TIMEOUT_MS)
     .bind(CLAIM_TIMEOUT_SECONDS as f64)
     .bind(fix.ai_run_id)
     .bind(fix.id)
+    .bind((!executor.is_legacy_runner).then_some(executor.id))
+    .bind(executor.is_legacy_runner.then_some(executor.id))
     .fetch_optional(pool)
     .await?;
     let Some(job) = job else {
@@ -422,7 +430,8 @@ pub async fn read_through_agent(
     };
     let time = CommandTime::whole(i64::from(READ_TIMEOUT_MS));
     let answer = wait(pool, job, time, &|_, _| {
-        "The cluster's Kubernetes AI agent did not answer this read in time.".to_string()
+        let agent = target.place().agent();
+        format!("The cluster's {agent} did not answer this read in time.")
     })
     .await?;
     let place = CommandPlace::Cluster(cluster);
@@ -436,7 +445,7 @@ pub async fn read_through_agent(
 fn silence(command: &PlanCommand, is_waiting: bool, is_silent: bool) -> String {
     let (who, what, place) = match command.step_type {
         CommandStepType::Kubectl => (
-            "The cluster's Kubernetes AI agent".to_string(),
+            format!("The cluster's {}", place_of(command).agent()),
             "this kubectl command",
             "cluster",
         ),
@@ -534,9 +543,14 @@ pub async fn hand_over(
     .bind(now + chrono::Duration::seconds(CLAIM_TIMEOUT_SECONDS))
     .bind(fix.ai_run_id)
     .bind(fix.id)
-    .bind((command.step_type == CommandStepType::Bash).then_some(agent))
+    .bind(target.is_a_runner.then_some(agent))
     .bind(target.cluster)
-    .bind(target.cluster.map(|_| agent))
+    .bind(
+        target
+            .cluster
+            .filter(|_| !target.is_a_runner)
+            .map(|_| agent),
+    )
     .bind(command.resource_type.map(|kind| kind.as_str()))
     .bind(target.resource)
     .bind(target.resource.map(|_| agent))
@@ -549,6 +563,8 @@ pub async fn hand_over(
 struct Target {
     cluster: Option<Uuid>,
     resource: Option<Uuid>,
+    /// Whether a Runner runs it: the project's own, or the one in the cluster.
+    is_a_runner: bool,
     payload: Value,
 }
 
@@ -567,26 +583,25 @@ impl Target {
             CommandStepType::Kubectl => {
                 let cluster = id_of(command.kubernetes_cluster_id.as_deref())
                     .ok_or_else(|| refused("The kubectl command names no cluster."))?;
-                let identifier: Option<Option<String>> = sqlx::query_scalar(
-                    r#"SELECT c."clusterIdentifier" FROM "KubernetesAiAgent" a
-                       INNER JOIN "KubernetesCluster" c
-                         ON c."_id" = a."kubernetesClusterId" AND c."deletedAt" IS NULL
-                       WHERE a."_id" = $1 AND a."projectId" = $2 AND c."_id" = $3
-                         AND a."deletedAt" IS NULL"#,
-                )
-                .bind(agent)
-                .bind(fix.project_id)
-                .bind(cluster)
-                .fetch_optional(&mut *connection)
-                .await?;
-                let identifier = identifier
-                    .ok_or_else(|| refused("The cluster's Kubernetes AI agent was replaced."))?;
+                let target =
+                    cluster_executor::of_cluster(&mut *connection, fix.project_id, cluster).await?;
+                let reached = target.and_then(|target| {
+                    let executor = target.executor.filter(|executor| executor.id == agent)?;
+                    Some((target.identifier, executor.is_legacy_runner))
+                });
+                let (identifier, is_a_runner) = reached.ok_or_else(|| {
+                    refused(format!(
+                        "The cluster's {} was replaced.",
+                        place_of(command).agent()
+                    ))
+                })?;
                 let judged = JudgedCommand::of_kubectl(text).map_err(|reason| {
                     refused(format!("Denied by the kubectl command policy: {reason}."))
                 })?;
                 Ok(Self {
                     cluster: Some(cluster),
                     resource: None,
+                    is_a_runner,
                     payload: judged.into_payload(json!({
                         "clusterId": cluster,
                         "clusterIdentifier": identifier,
@@ -631,6 +646,7 @@ impl Target {
                 Ok(Self {
                     cluster: None,
                     resource: Some(resource),
+                    is_a_runner: false,
                     payload: judged.into_payload(json!({
                         "resourceType": kind.as_str(),
                         "resourceId": resource,
@@ -656,6 +672,7 @@ impl Target {
                 Ok(Self {
                     cluster: None,
                     resource: None,
+                    is_a_runner: true,
                     payload: json!({ "command": text }),
                 })
             }
