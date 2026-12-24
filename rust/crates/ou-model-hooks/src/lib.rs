@@ -589,6 +589,7 @@ pub fn register_model_hooks(
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
     resource_feeds::register_resource_feed_hooks(registry, deps)?;
     discovered_names::register_discovered_name_hooks(registry)?;
+    unique_name::register_unique_name_hooks(registry)?;
     resource_ai_access::hooks::register_resource_ai_access_hooks(registry, deps)?;
     registry.register_additional(
         "CloudResource",
@@ -730,6 +731,7 @@ mod tests {
         tables.extend(owner_feeds::owner_hook_tables());
         tables.extend(resource_feeds::resource_feed_tables());
         tables.extend(discovered_names::discovered_name_tables());
+        tables.extend(unique_name::UNIQUE_NAME_TABLES.map(|(table, _)| table));
         tables.extend(resource_ai_access::hooks::resource_tables());
         for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
             tables.extend([kind.table, kind.owning_team_table]);
