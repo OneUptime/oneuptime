@@ -582,7 +582,7 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         scoped_val["error"],
         json!({
             "code": JSONRPC_METHOD_NOT_FOUND,
-            "message": "Tool 'list_monitors' is not enabled in the requested toolsets. Connect with ?toolsets=monitors (available in: monitors, infrastructure, core, or use ?toolsets=all) to enable it."
+            "message": "Tool 'list_monitors' is not enabled in the requested toolsets. Connect with ?toolsets=monitors (available in: monitors, slos, infrastructure, setup, core, or use ?toolsets=all) to enable it."
         })
     );
 

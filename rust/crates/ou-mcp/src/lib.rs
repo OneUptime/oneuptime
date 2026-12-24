@@ -36,6 +36,7 @@ pub mod setup_health_tool;
 pub mod setup_tools;
 pub mod telemetry_tools;
 mod toolbox;
+mod toolsets;
 pub mod workflow_runs;
 pub mod workflow_tools;
 
@@ -58,12 +59,10 @@ pub use authorization::{
 pub use catalog::InMemoryMcpBackend;
 pub use catalog::{
     execute_read_with_column_retry, extract_create_data, extract_owners_on_create,
-    extract_update_data, find_closest_tool_names, normalize_toolset_name, not_run_message,
-    parse_toolsets_param, sanitize_tool_suffix, takes_owners_on_create, unknown_toolsets_message,
-    waits_on, BackendReadError, McpCatalog, McpOperation, McpToolAccess, McpToolBackend,
-    McpToolDescriptor, ToolAnnotations, ToolCallRefusal, ToolExecutionContext, WaitsOn,
-    WritePolicy, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, CORE_TOOLSET_MAX_BYTES,
-    CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+    extract_update_data, find_closest_tool_names, not_run_message, takes_owners_on_create,
+    tool_name_form, waits_on, BackendReadError, McpCatalog, McpOperation, McpToolAccess,
+    McpToolBackend, McpToolDescriptor, ToolAnnotations, ToolCallRefusal, ToolExecutionContext,
+    WaitsOn, WritePolicy, CALL_READ_TOOL_NAME, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
     MAX_SELECT_COLUMN_RETRIES, NOT_OFFERED_YET_SUGGESTION, OWNER_TEAMS_ON_CREATE_KEY,
     OWNER_USERS_ON_CREATE_KEY, RETIRED_LEGACY_TOOL_ALIASES, TABLES_TAKING_OWNERS_ON_CREATE,
 };
@@ -155,6 +154,10 @@ pub use server::{
 pub use server::{InMemoryApiKeyVerifier, InMemoryMcpAuditStore};
 pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
 pub use setup_tools::{is_setup_tool, SETUP_TOOL_NAMES};
+pub use toolsets::{
+    normalize_toolset_name, parse_toolsets_param, unknown_toolsets_message, AVAILABLE_TOOLSETS,
+    CORE_TOOLSET_MAX_BYTES, CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES,
+};
 pub use workflow_runs::{McpWorkflowRuns, WorkflowRunAsk, WorkflowRunRefusal};
 
 /// Builds the complete `ou-mcp` Axum router combining Streamable HTTP JSON-RPC 2.0,
