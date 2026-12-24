@@ -5,12 +5,9 @@
 
 use super::{given, join_with_or, refused};
 use crate::js;
+use crate::rule_settings::NEVER_MATCHES;
 use ou_db_pg::{DbError, PgRow};
 use serde_json::Value;
-
-/// A pattern that never matches: the Dashboard writes it in a rule's own pattern column beside its
-/// conditions, and it says nothing.
-const NEVER_MATCHES: &str = "(?!)";
 
 /// The conditions that are a pattern on a text; every other one is a list.
 const PATTERNS: [&str; 3] = ["titlePattern", "descriptionPattern", "serviceNamePattern"];

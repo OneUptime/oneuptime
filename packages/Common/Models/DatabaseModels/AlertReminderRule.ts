@@ -342,7 +342,7 @@ export default class AlertReminderRule extends RelationOnlyRuleBaseModel {
     modelType: AlertSeverity,
     title: "Alert Severities",
     description:
-      "Only apply this reminder rule to alerts with these severities. Leave empty to match alerts of any severity.",
+      "Only apply this reminder rule to alerts with these severities. Leave empty to match alerts of any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -376,7 +376,7 @@ export default class AlertReminderRule extends RelationOnlyRuleBaseModel {
     modelType: Label,
     title: "Labels",
     description:
-      "Only apply this reminder rule to alerts with these labels. Leave empty to match alerts with any labels.",
+      "Only apply this reminder rule to alerts with these labels. Leave empty to match alerts with any labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public labels?: Array<Label> = undefined;
 

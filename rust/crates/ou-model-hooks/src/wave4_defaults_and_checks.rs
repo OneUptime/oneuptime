@@ -67,8 +67,8 @@ use recording_rule::RecordingRuleHooks;
 use user_notification_rule::UserNotificationRuleHooks;
 use validations_and_guards::{
     BlockedEmailDomains, CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks,
-    MonitorTestHooks, ReminderRuleChecks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks,
-    UserEmailChangeHooks, UserNotificationSettingHooks,
+    MonitorTestHooks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks, UserEmailChangeHooks,
+    UserNotificationSettingHooks,
 };
 pub(crate) use validations_and_guards::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
 
@@ -106,13 +106,6 @@ pub const RECORDING_RULE_TABLES: &[&str] = &[
     "MetricRecordingRule",
     "LogRecordingRule",
     "TraceRecordingRule",
-];
-
-/// The tables of reminder rules.
-pub const REMINDER_RULE_TABLES: &[&str] = &[
-    "IncidentReminderRule",
-    "AlertReminderRule",
-    "ScheduledMaintenanceReminderRule",
 ];
 
 /// Tables registered by [`register_wave4_hooks`].
@@ -161,9 +154,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "AlertOnCallRule",
     "IncidentEpisodeOnCallRule",
     "AlertEpisodeOnCallRule",
-    "IncidentReminderRule",
-    "AlertReminderRule",
-    "ScheduledMaintenanceReminderRule",
     "AutoRemediationRule",
     "AIPostmortemRule",
     "CodeRepository",
@@ -277,9 +267,6 @@ pub fn register_wave4_hooks(
                 run_feed: deps.on_call_run_feed.clone(),
             }),
         )?;
-    }
-    for &table in REMINDER_RULE_TABLES {
-        registry.register_additional(table, Arc::new(ReminderRuleChecks))?;
     }
     registry.register_additional("AutoRemediationRule", Arc::new(AutoRemediationRuleHooks))?;
     registry.register_additional("AIPostmortemRule", Arc::new(PostmortemRuleHooks))?;

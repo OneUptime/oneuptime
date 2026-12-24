@@ -13,7 +13,7 @@
 //! [`RuleEvaluation`]: ou_model_hooks::rule_evaluation::RuleEvaluation
 
 use ou_model_hooks::rule_matching::text_pattern;
-use ou_model_hooks::rule_patterns::{ask_regex, NoAnswer};
+use ou_model_hooks::rule_patterns::{ask_pattern, NoAnswer};
 use serde_json::Value;
 
 /// Whether one of the answers is yes; `None` when one that is missing may have been.
@@ -34,13 +34,14 @@ pub(crate) fn all(answers: impl IntoIterator<Item = Option<bool>>) -> Option<boo
     any(answers.into_iter().map(|answer| answer.map(|yes| !yes))).map(|one_is_no| !one_is_no)
 }
 
-/// Whether `text` matches the pattern of a rule's column, a regular expression in any case. An
-/// empty text matches none, and nothing matches a pattern that cannot run.
+/// Whether `text` matches the pattern of a rule's column or condition: a regular expression in any
+/// case, or a `*` wildcard of the whole text. An empty text matches none, and nothing matches a
+/// pattern that cannot run.
 fn matches_pattern(text: &str, pattern: &str) -> Option<bool> {
     if text.is_empty() {
         return Some(false);
     }
-    let no_answer = match ask_regex(pattern, text) {
+    let no_answer = match ask_pattern(pattern, text) {
         Ok(matches) => return Some(matches),
         Err(no_answer) => no_answer,
     };

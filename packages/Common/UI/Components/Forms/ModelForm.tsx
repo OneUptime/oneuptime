@@ -25,10 +25,7 @@ import { ENTITY_DROPDOWN_PAGE_SIZE } from "../EntityDropdown/EntityDropdownPage"
 import DropdownUtil from "../../Utils/Dropdown";
 import Loader, { LoaderType } from "../Loader/Loader";
 import Pill, { PillSize } from "../Pill/Pill";
-import {
-  applyRuleCriteriaLegacySafetyShadow,
-  shouldUseRuleCriteriaBuilder,
-} from "../RuleCriteria/RuleCriteriaLegacyFields";
+import { shouldUseRuleCriteriaBuilder } from "../RuleCriteria/RuleCriteriaLegacyFields";
 import ruleCriteriaModelForm, {
   loadRuleCriteriaModelForm,
   RuleCriteriaModelFormLibrary,
@@ -2250,11 +2247,17 @@ const ModelForm: <TBaseModel extends BaseModel>(
        */
       clearBlankColumnValues(valuesToSend, model);
 
-      applyRuleCriteriaLegacySafetyShadow({
-        model: model,
-        fields: props.fields,
-        values: valuesToSend,
-      });
+      if (shouldUseRuleCriteriaBuilder(model, props.fields)) {
+        const ruleCriteriaForm: RuleCriteriaModelFormLibrary =
+          await loadRuleCriteriaModelForm();
+
+        ruleCriteriaForm.keepRuleCriteriaToSend({
+          fields: props.fields,
+          values: values,
+          storedValues: storedValues.current,
+          valuesToSend: valuesToSend,
+        });
+      }
 
       if (props.formType === FormType.Update && props.modelIdToEdit) {
         (valuesToSend as any)["_id"] = props.modelIdToEdit.toString();

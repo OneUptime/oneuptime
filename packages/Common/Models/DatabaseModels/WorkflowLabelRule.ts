@@ -238,7 +238,7 @@ export default class WorkflowLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Workflow Labels",
     description:
-      "Only trigger for workflows that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for workflows that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public workflowLabels?: Array<Label> = undefined;
 
@@ -269,7 +269,7 @@ export default class WorkflowLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Workflow Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the workflow name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the workflow name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public workflowNamePattern?: string = undefined;
 
@@ -300,7 +300,7 @@ export default class WorkflowLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Workflow Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the workflow description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the workflow description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public workflowDescriptionPattern?: string = undefined;
 

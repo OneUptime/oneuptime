@@ -217,7 +217,7 @@ export default class DashboardLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Dashboard Labels",
     description:
-      "Only trigger for dashboards that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for dashboards that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dashboardLabels?: Array<Label> = undefined;
 
@@ -245,7 +245,7 @@ export default class DashboardLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Dashboard Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the dashboard name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the dashboard name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dashboardNamePattern?: string = undefined;
 
@@ -273,7 +273,7 @@ export default class DashboardLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Dashboard Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the dashboard description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the dashboard description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dashboardDescriptionPattern?: string = undefined;
 

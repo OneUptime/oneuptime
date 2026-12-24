@@ -217,7 +217,7 @@ export default class ProxmoxClusterLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Proxmox Cluster Labels",
     description:
-      "Only trigger for Proxmox clusters that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for Proxmox clusters that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public proxmoxClusterLabels?: Array<Label> = undefined;
 
@@ -245,7 +245,7 @@ export default class ProxmoxClusterLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Proxmox Cluster Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the Proxmox cluster name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the Proxmox cluster name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public proxmoxClusterNamePattern?: string = undefined;
 
@@ -273,7 +273,7 @@ export default class ProxmoxClusterLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Proxmox Cluster Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the Proxmox cluster description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the Proxmox cluster description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public proxmoxClusterDescriptionPattern?: string = undefined;
 

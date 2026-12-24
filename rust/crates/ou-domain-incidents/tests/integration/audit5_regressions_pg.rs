@@ -1095,7 +1095,7 @@ async fn moving_a_reminder_rule_moves_the_next_reminder_of_the_open_records_pg()
         ("AlertReminderRule", "Resolved", "Alert", alert_id),
         (
             "ScheduledMaintenanceReminderRule",
-            "Ended",
+            "Completed",
             "ScheduledMaintenance",
             event_id,
         ),

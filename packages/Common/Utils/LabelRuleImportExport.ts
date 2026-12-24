@@ -46,6 +46,7 @@ import RuleCriteria, {
   RuleCriteriaFilter,
   RuleCriteriaOperator,
 } from "../Types/Rules/RuleCriteria";
+import { getRuleCriteriaFieldsForModel } from "../Types/Rules/RuleCriteriaFieldRegistry";
 import ModelImportExport from "./ModelImportExport";
 import {
   getRuleCriteriaValidationError,
@@ -409,6 +410,17 @@ export default class LabelRuleImportExport {
             throw new BadDataException(
               `${metadata.title || column} is required.`,
             );
+          }
+        }
+        /*
+         * The conditions of a rule decide what it applies to. A setting beside
+         * them says the same, or nothing at all in the file of an older version.
+         */
+        if (json["criteria"]) {
+          for (const setting of getRuleCriteriaFieldsForModel(
+            destination.tableName!,
+          ) || []) {
+            delete json[setting];
           }
         }
         // Explicit defaults prevent a missing optional relation from carrying stale data.

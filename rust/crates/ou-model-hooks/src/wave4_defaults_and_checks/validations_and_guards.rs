@@ -3,14 +3,12 @@
 use super::*;
 use crate::common::select_of;
 use crate::probe_pending_work::{feature, mark_pending};
-use crate::rule_criteria_hooks;
 use crate::scim_team_locks::identity_provider_owns_teams;
 use crate::service_references::table_named;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::query::written_boolean;
 use ou_db_pg::typed_values::email;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
@@ -387,65 +385,6 @@ impl ModelHooks for UserNotificationSettingHooks {
                 check_event_has_a_priority(setting.get("eventType"))?;
             }
         }
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
-pub(super) struct ReminderRuleChecks;
-
-/// Refusal when an update takes a reminder rule's conditions away.
-const CONDITIONS_CLEARED_MESSAGE: &str = "Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.";
-
-/// Refusal when an update of a reminder rule's conditions leaves out whether the rule is on.
-const SWITCH_LEFT_OUT_MESSAGE: &str =
-    "isEnabled must be supplied when updating criteria for this rule.";
-
-/// Settles whether a rule with conditions is on, which both it and its conditions may say. The
-/// conditions win: the Dashboard's form always sends `isEnabled: false` beside them, so that a
-/// server from before conditions does not run the rule on every record
-/// (`DatabaseService.applyRelationOnlyRuleRolloutState`).
-fn settle_reminder_rule_switch(data: &mut PgRow, is_update: bool) -> Result<(), DbError> {
-    let beside_them = data.get("isEnabled").and_then(written_boolean);
-    let criteria = match data.get_mut("criteria") {
-        Some(Value::Object(criteria)) => criteria,
-        Some(Value::Null) if is_update => {
-            return Err(DbError::BadData(CONDITIONS_CLEARED_MESSAGE.to_string()));
-        }
-        _ => return Ok(()),
-    };
-    let sent = criteria.get("isEnabled").and_then(Value::as_bool);
-    let is_on = match sent.or(beside_them) {
-        Some(is_on) => is_on,
-        None if is_update => {
-            return Err(DbError::BadData(SWITCH_LEFT_OUT_MESSAGE.to_string()));
-        }
-        None => true,
-    };
-    criteria.insert("isEnabled".to_string(), Value::Bool(is_on));
-    data.insert("isEnabled".to_string(), Value::Bool(is_on));
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for ReminderRuleChecks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        settle_reminder_rule_switch(&mut create_by.data, false)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        // Conditions that can never match are refused as that, whatever else is left out.
-        rule_criteria_hooks::check(ctx.table, &update_by.data)?;
-        settle_reminder_rule_switch(&mut update_by.data, true)?;
         Ok(OnUpdate::new(update_by))
     }
 }

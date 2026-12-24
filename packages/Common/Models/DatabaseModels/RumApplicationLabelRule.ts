@@ -215,7 +215,7 @@ export default class RumApplicationLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Match Labels",
     description:
-      "Only trigger for applications that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for applications that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public matchLabels?: Array<Label> = undefined;
 
@@ -243,7 +243,7 @@ export default class RumApplicationLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Name Regex Pattern",
     description:
-      "Regex (case-insensitive) matched against the application name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the application name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public nameRegexPattern?: string = undefined;
 
@@ -271,7 +271,7 @@ export default class RumApplicationLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Description Regex Pattern",
     description:
-      "Regex (case-insensitive) matched against the application description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the application description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public descriptionRegexPattern?: string = undefined;
 

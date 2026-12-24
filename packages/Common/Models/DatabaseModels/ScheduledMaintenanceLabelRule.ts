@@ -239,7 +239,7 @@ export default class ScheduledMaintenanceLabelRule extends RuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Only trigger for events on these monitors. Leave empty to match events on any monitor.",
+      "Only trigger for events on these monitors. Leave empty to match events on any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -271,7 +271,7 @@ export default class ScheduledMaintenanceLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Scheduled Maintenance Labels",
     description:
-      "Only trigger for events that already have at least one of these labels. Leave empty to match regardless of event labels.",
+      "Only trigger for events that already have at least one of these labels. Leave empty to match regardless of event labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public scheduledMaintenanceLabels?: Array<Label> = undefined;
 
@@ -303,7 +303,7 @@ export default class ScheduledMaintenanceLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only trigger for events on monitors that have at least one of these labels. Leave empty to match regardless of monitor labels.",
+      "Only trigger for events on monitors that have at least one of these labels. Leave empty to match regardless of monitor labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -334,7 +334,7 @@ export default class ScheduledMaintenanceLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Title Pattern",
     description:
-      "Regex (case-insensitive) matched against the event title. Leave empty to match any title.",
+      "Regex (case-insensitive) matched against the event title. Leave empty to match any title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public titlePattern?: string = undefined;
 
@@ -365,7 +365,7 @@ export default class ScheduledMaintenanceLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the event description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the event description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public descriptionPattern?: string = undefined;
 
@@ -396,7 +396,7 @@ export default class ScheduledMaintenanceLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Regex (case-insensitive) matched against any of the event's monitor names. Leave empty to match any monitor.",
+      "Regex (case-insensitive) matched against any of the event's monitor names. Leave empty to match any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -427,7 +427,7 @@ export default class ScheduledMaintenanceLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Regex (case-insensitive) matched against any of the event's monitor descriptions. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against any of the event's monitor descriptions. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 

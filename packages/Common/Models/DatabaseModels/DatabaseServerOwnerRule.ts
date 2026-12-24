@@ -248,7 +248,7 @@ export default class DatabaseServerOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Database Labels",
     description:
-      "Only trigger for databases that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for databases that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public databaseServerLabels?: Array<Label> = undefined;
 
@@ -276,7 +276,7 @@ export default class DatabaseServerOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Database Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the database name. Discovered databases are named after their engine (e.g. PostgreSQL orders-db:5432), so ^PostgreSQL matches every PostgreSQL database. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the database name. Discovered databases are named after their engine (e.g. PostgreSQL orders-db:5432), so ^PostgreSQL matches every PostgreSQL database. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public databaseServerNamePattern?: string = undefined;
 
@@ -304,7 +304,7 @@ export default class DatabaseServerOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Database Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the database description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the database description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public databaseServerDescriptionPattern?: string = undefined;
 

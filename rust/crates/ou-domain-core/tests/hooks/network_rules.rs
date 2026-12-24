@@ -9,6 +9,7 @@ use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_core::network_rules::register_network_rule_hooks;
+use ou_domain_core::network_site_assignment::{load_site_rules, pick_site, SiteTarget};
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -353,18 +354,81 @@ async fn a_sites_status_history_keeps_its_current_status_and_last_90_days() -> T
     Ok(())
 }
 
+async fn site(api: &Api) -> Res<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'HQ', $3, 1)"#)
+        .bind(id)
+        .bind(api.project)
+        .bind(format!("hq-{id}"))
+        .execute(&api.pool)
+        .await?;
+    Ok(id)
+}
+
+fn criteria(filters: Value) -> Value {
+    json!({ "schemaVersion": 1, "filterCondition": "All", "filters": filters })
+}
+
+/// The site the project's rules put a device named `store-12` at `address` in.
+async fn site_of(api: &Api, address: &str) -> Res<Option<Uuid>> {
+    let rules = load_site_rules(&api.pool, api.project).await?;
+    let device = SiteTarget {
+        hostname: Some(address),
+        sys_name: Some("store-12"),
+        name: None,
+        dns_name: None,
+    };
+    Ok(pick_site(&rules, &device))
+}
+
+/// A subnet written through the API to a rule that the Dashboard gave conditions is the one that
+/// its devices are found by, and the name they are asked for stays.
+#[tokio::test]
+async fn a_subnet_written_to_a_site_rule_with_conditions_counts() -> TestResult {
+    let api = or_skip!(Api::start(register_network_rule_hooks).await?);
+    let site = site(&api).await?;
+    let path = "network-site-assignment-rule";
+    let is_in =
+        json!({ "field": "subnetCidr", "operator": "MatchesPattern", "value": "10.1.0.0/16" });
+    let named = |compared: &str, name: &str| json!({ "field": "hostnamePattern", "operator": compared, "value": name });
+    let subnet = json!({ "subnetCidr": "10.2.0.0/16" });
+
+    let stores = criteria(json!([is_in, named("MatchesPattern", "store-*")]));
+    let (status, created) = api
+        .create(path, json!({ "siteId": site, "criteria": stores }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(site_of(&api, "10.1.2.3").await?, Some(site));
+    assert_eq!(site_of(&api, "10.2.2.3").await?, None);
+    let (status, body) = api.update(path, &id_of(&created), subnet.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(site_of(&api, "10.1.2.3").await?, None);
+    assert_eq!(site_of(&api, "10.2.2.3").await?, Some(site));
+    let labs = json!({ "hostnamePattern": "lab-*" });
+    let (status, body) = api.update(path, &id_of(&created), labs).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(site_of(&api, "10.2.2.3").await?, None);
+
+    // No setting says that a name is another one.
+    let no_labs = criteria(json!([is_in, named("DoesNotMatchPattern", "lab-*")]));
+    let (status, created) = api
+        .create(path, json!({ "siteId": site, "criteria": no_labs }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let (status, body) = api.update(path, &id_of(&created), subnet).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let says = "This rule goes by its criteria, which its settings cannot say: with subnetCidr alone it would lose the rest of what it applies to.";
+    assert!(message_of(&body).starts_with(says), "{body}");
+    assert_eq!(site_of(&api, "10.1.2.3").await?, Some(site));
+    assert_eq!(site_of(&api, "10.2.2.3").await?, None);
+    Ok(())
+}
+
 #[tokio::test]
 async fn site_assignment_rules_need_a_condition_the_engine_can_evaluate() -> TestResult {
     let api = or_skip!(Api::start(register_network_rule_hooks).await?);
-    let site = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'HQ', $3, 1)"#)
-        .bind(site)
-        .bind(api.project)
-        .bind(format!("hq-{site}"))
-        .execute(&api.pool)
-        .await?;
+    let site = site(&api).await?;
     let path = "network-site-assignment-rule";
-    let criteria = |filters: Value| json!({ "schemaVersion": 1, "filterCondition": "All", "filters": filters });
     for (data, message) in [
         (
             json!({ "siteId": site }),

@@ -124,9 +124,9 @@ pub enum Extra {
 /// How a rule's patterns are matched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Patterns {
-    /// As a regular expression, without regard to case (`RulePatternMatchUtil.testRegex`).
+    /// As a regular expression, without regard to case. One that is none is a `*` wildcard.
     Regex,
-    /// As a regular expression, else as a `*` wildcard (`RulePatternMatchUtil.matches`).
+    /// As a regular expression, and one with a `*` as a wildcard too.
     RegexOrWildcard,
 }
 
@@ -1110,7 +1110,7 @@ fn set_text<'a>(rule: &'a PgRow, column: &str) -> Option<&'a str> {
 /// nothing.
 fn pattern_matches(kind: &RuledResource, pattern: &str, value: &str) -> bool {
     match kind.matched_as {
-        Patterns::Regex => rule_patterns::test_regex(pattern, value) == Some(true),
+        Patterns::Regex => rule_patterns::test_pattern(pattern, value) == Some(true),
         Patterns::RegexOrWildcard => rule_patterns::matches(Some(value), Some(pattern)),
     }
 }

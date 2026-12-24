@@ -132,6 +132,39 @@ Una regla guardada antes con uno de ellos no coincide con nada hasta que cambie 
 
 Las reglas de un mismo tipo de un proyecto también comparten un cupo de trabajo para cada recurso que comprueban. Es mucho más de lo que necesitan las reglas reales: caben diez mil patrones sencillos, y cada texto que leen las reglas, como una descripción larga, lo amplía en proporción a su longitud. Una regla cuyos patrones necesiten más de lo que queda no coincide con ese recurso, ni siquiera cuando su condición es que un texto no coincida. Una regla de privacidad que no se puede comprobar del todo cuenta en cambio como coincidente: el incidente, la alerta o el episodio se vuelve privado, y su feed nombra las reglas que no se pudieron comprobar.
 
+## Reglas escritas mediante la API o Terraform
+
+El panel guarda a qué se aplica una regla como condiciones, en el campo `criteria` de la regla. La API, Terraform, la CLI y los workflows también pueden escribirlas, o escribir un ajuste por cada cosa que comprueba la regla, como `hostNamePattern` o `hostLabels` en una regla de hosts. Estas dos formas dicen lo mismo:
+
+```json
+{ "hostNamePattern": "^db-" }
+```
+
+```json
+{
+  "criteria": {
+    "schemaVersion": 1,
+    "filterCondition": "All",
+    "filters": [
+      {
+        "field": "hostNamePattern",
+        "operator": "MatchesPattern",
+        "value": "^db-"
+      }
+    ]
+  }
+}
+```
+
+Una regla que tiene `criteria` se guía solo por ellas, y cuenta lo último que se escribió. Esto vale para toda clase de regla, no solo para las reglas de etiquetas y de propietarios:
+
+- **Un ajuste escrito en una regla con condiciones** sustituye lo que estas decían de él. `criteria` pasa a ser `null`, y los demás ajustes de la regla contienen lo que decían las condiciones.
+- **Los ajustes no pueden decirlo todo**: ni **Coincidir con cualquiera** ni **No contiene**, por ejemplo. Un cambio que perdería una condición así se rechaza, con un mensaje que dice qué enviar en su lugar.
+- **`criteria` y ajustes enviados juntos** tienen que decir lo mismo; si no, la solicitud se rechaza.
+- **Para volver a los ajustes**, envíalos junto con `criteria` como `null`.
+
+Guardar una regla en el panel solo cambia a qué se aplica si cambias sus condiciones. Si alguien lo hace y Terraform gestiona la regla, el siguiente plan muestra la diferencia y el siguiente `terraform apply` devuelve la regla a lo que dice el archivo. Si se rechaza, porque las nuevas condiciones dicen lo que los ajustes no pueden, pon `criteria` en el archivo o sustituye la regla por una nueva: `terraform apply -replace`.
+
 ## Próximos pasos
 
 :::cards

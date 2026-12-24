@@ -7,12 +7,14 @@
 
 use crate::js;
 use crate::linear_pattern::{
-    describe_pattern_problem_reason, linear_regexp, LinearRefusal, PatternProblemReason,
+    describe_pattern_problem_reason, linear_regexp, JsRegExp, LinearRefusal, PatternProblemReason,
 };
 use crate::rule_evaluation::{in_time, note_unanswered};
+use crate::rule_matching::escape_reg_exp;
 use async_trait::async_trait;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// How much of a pattern a refusal quotes (`MAX_QUOTED_PATTERN_LENGTH`): a rule's pattern
 /// column holds 500.
@@ -25,7 +27,7 @@ pub const MAX_WILDCARD_LENGTH: usize = 253;
 /// Why a pattern says nothing about a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoAnswer {
-    /// It is no regular expression, or one that cannot run: no text matches it.
+    /// It is neither a regular expression that can run nor a wildcard: no text matches it.
     CannotRun,
     /// It was stopped, as one built to take longer than a pattern may. The text may match it.
     Stopped,
@@ -34,11 +36,28 @@ pub enum NoAnswer {
     NotAsked,
 }
 
-/// Whether `value` matches `pattern` as a regular expression, without regard to case, in time that
-/// grows with the value alone. The first match answers it, whatever comes after.
-pub fn ask_regex(pattern: &str, value: &str) -> Result<bool, NoAnswer> {
+/// `pattern` as every rule reads one, without regard to case: the regular expression it is or,
+/// where it is none, the `*` wildcard of the whole value.
+fn compiled(pattern: &str) -> Result<Arc<JsRegExp>, LinearRefusal> {
+    match linear_regexp(pattern, "i") {
+        Err(LinearRefusal::Syntax(_)) if pattern.contains('*') => {
+            linear_regexp(&wildcard_as_regex(pattern), "i")
+        }
+        compiled => compiled,
+    }
+}
+
+/// A `*` wildcard as a regular expression of the whole value, each `*` a run of any text.
+fn wildcard_as_regex(wildcard: &str) -> String {
+    let literals: Vec<String> = wildcard.split('*').map(escape_reg_exp).collect();
+    format!("^{}$", literals.join("[\\s\\S]*"))
+}
+
+/// Whether `value` matches `pattern`, in time that grows with the value alone. The first match
+/// answers it, whatever comes after.
+pub fn ask_pattern(pattern: &str, value: &str) -> Result<bool, NoAnswer> {
     let asked = in_time(Some(value), || {
-        let regex = linear_regexp(pattern, "i").map_err(|_| NoAnswer::CannotRun)?;
+        let regex = compiled(pattern).map_err(|_| NoAnswer::CannotRun)?;
         let first = regex.match_ranges_up_to(value, 1);
         first
             .map(|first| !first.is_empty())
@@ -51,9 +70,9 @@ pub fn ask_regex(pattern: &str, value: &str) -> Result<bool, NoAnswer> {
     answer
 }
 
-/// `RulePatternMatchUtil.testRegex`: [`ask_regex`], `None` for a pattern without an answer.
-pub fn test_regex(pattern: &str, value: &str) -> Option<bool> {
-    ask_regex(pattern, value).ok()
+/// [`ask_pattern`], `None` for a pattern without an answer.
+pub fn test_pattern(pattern: &str, value: &str) -> Option<bool> {
+    ask_pattern(pattern, value).ok()
 }
 
 /// `RulePatternMatchUtil.isValidRegex`: a regular expression the rule engines can run. Once the
@@ -144,7 +163,7 @@ pub fn matches(value: Option<&str>, pattern: Option<&str>) -> bool {
     let Some(value) = value.filter(|value| !value.is_empty()) else {
         return false;
     };
-    test_regex(pattern, value) == Some(true)
+    test_pattern(pattern, value) == Some(true)
         || (is_glob_pattern(pattern) && matches_wildcard(value, pattern))
 }
 
@@ -303,6 +322,30 @@ mod tests {
         assert!(!matches_wildcard(&"a".repeat(300), &"a".repeat(254)));
     }
 
+    /// A pattern that is no regular expression is a wildcard, whichever kind of rule it is of.
+    #[test]
+    fn a_wildcard_is_one_of_the_whole_value() {
+        for (value, pattern, matches_it) in [
+            ("checkout api is down", "*api*", true),
+            ("checkout API", "*api", true),
+            ("checkout api is down", "*api", false),
+            ("two\nlines", "*", true),
+            ("a.b", "*.b", true),
+            ("aXb", "*.b", false),
+            ("one two three", "*one*three", true),
+            ("one two three", "*two*one*", false),
+        ] {
+            assert_eq!(
+                ask_pattern(pattern, value),
+                Ok(matches_it),
+                "{value} against {pattern}"
+            );
+        }
+        // A regular expression is read as one, though it has a `*`.
+        assert_eq!(ask_pattern("db-*", "my db"), Ok(true));
+        assert_eq!(ask_pattern("(\\w)\\1*", "aa"), Err(NoAnswer::CannotRun));
+    }
+
     /// As Node's matcher: look-arounds run, and inline flags are no JavaScript.
     #[test]
     fn patterns_are_javascripts() {
@@ -314,21 +357,21 @@ mod tests {
     #[test]
     fn a_pattern_is_answered_at_its_first_match() {
         let text = "a".repeat(6_000);
-        assert_eq!(test_regex("a(?:a?){900}b|a", &text), Some(true));
+        assert_eq!(test_pattern("a(?:a?){900}b|a", &text), Some(true));
         assert!(matches(Some(&text), Some("a(?:a?){900}b|a")));
     }
 
     #[test]
     fn a_long_text_is_read_to_its_end_and_a_pattern_built_to_take_long_is_stopped() {
         let long = format!("{} api", "x".repeat(600_000));
-        assert_eq!(test_regex(r"^(?=.*\bapi\b)", &long), Some(true));
-        assert_eq!(test_regex(r"^(?=.*\bweb\b)", &long), Some(false));
+        assert_eq!(test_pattern(r"^(?=.*\bapi\b)", &long), Some(true));
+        assert_eq!(test_pattern(r"^(?=.*\bweb\b)", &long), Some(false));
         let slow = format!("b{}", "a".repeat(6_000));
-        assert_eq!(test_regex("b(?=a)(?:a?){900}", &slow), None);
+        assert_eq!(test_pattern("b(?=a)(?:a?){900}", &slow), None);
         assert_eq!(
-            ask_regex("b(?=a)(?:a?){900}", &slow),
+            ask_pattern("b(?=a)(?:a?){900}", &slow),
             Err(NoAnswer::Stopped)
         );
-        assert_eq!(ask_regex("[unclosed", "api"), Err(NoAnswer::CannotRun));
+        assert_eq!(ask_pattern("[unclosed", "api"), Err(NoAnswer::CannotRun));
     }
 }

@@ -238,7 +238,7 @@ export default class RunbookLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Runbook Labels",
     description:
-      "Only trigger for runbooks that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for runbooks that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public runbookLabels?: Array<Label> = undefined;
 
@@ -269,7 +269,7 @@ export default class RunbookLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Runbook Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the runbook name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the runbook name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public runbookNamePattern?: string = undefined;
 
@@ -300,7 +300,7 @@ export default class RunbookLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Runbook Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the runbook description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the runbook description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public runbookDescriptionPattern?: string = undefined;
 

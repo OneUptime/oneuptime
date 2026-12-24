@@ -109,6 +109,7 @@ mod rule_criteria_hooks;
 pub mod rule_evaluation;
 pub mod rule_matching;
 pub mod rule_patterns;
+mod rule_settings;
 pub mod rum_application;
 pub mod rum_pages;
 pub mod rum_questions;

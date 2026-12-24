@@ -12,7 +12,7 @@
 use ou_database_agent::js::js_trim;
 use ou_db_pg::PgRow;
 use ou_model_hooks::rule_matching::RuleQuestions;
-use ou_model_hooks::rule_patterns::test_regex;
+use ou_model_hooks::rule_patterns::test_pattern;
 use serde_json::Value;
 
 /// The columns a Data Security AI rule matches on (`AI_RULE_CRITERIA_FIELDS_BY_TRIGGER`'s Data
@@ -150,7 +150,7 @@ pub fn columns_match(rule: &PgRow, issue: &RuleIssue) -> bool {
         if issue.service_name.is_empty() {
             return false;
         }
-        return test_regex(pattern, &issue.service_name).unwrap_or(false);
+        return test_pattern(pattern, &issue.service_name).unwrap_or(false);
     }
     true
 }

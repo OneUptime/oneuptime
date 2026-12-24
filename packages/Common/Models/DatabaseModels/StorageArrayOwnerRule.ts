@@ -248,7 +248,7 @@ export default class StorageArrayOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Storage Array Labels",
     description:
-      "Only trigger for storage arrays that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for storage arrays that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public storageArrayLabels?: Array<Label> = undefined;
 
@@ -276,7 +276,7 @@ export default class StorageArrayOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Storage Array Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the storage array name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the storage array name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public storageArrayNamePattern?: string = undefined;
 
@@ -304,7 +304,7 @@ export default class StorageArrayOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Storage Array Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the storage array description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the storage array description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public storageArrayDescriptionPattern?: string = undefined;
 

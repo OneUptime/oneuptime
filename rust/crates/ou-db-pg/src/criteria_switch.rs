@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// The tables of such rules (Node's `RelationOnlyRuleBaseModel`).
-const TABLES: [&str; 3] = [
+pub const REMINDER_RULE_TABLES: [&str; 3] = [
     "AlertReminderRule",
     "IncidentReminderRule",
     "ScheduledMaintenanceReminderRule",
@@ -28,7 +28,7 @@ pub fn reminder_rule_is_on_sql(alias: &str) -> String {
 
 /// What `col_name` is read as, where that is not what is stored in it.
 pub(crate) fn read_sql(table_name: &str, col_name: &str, alias: &str) -> Option<String> {
-    (col_name == "isEnabled" && TABLES.contains(&table_name))
+    (col_name == "isEnabled" && REMINDER_RULE_TABLES.contains(&table_name))
         .then(|| reminder_rule_is_on_sql(alias))
 }
 
@@ -39,7 +39,7 @@ pub(crate) fn with_switch_in_criteria(
     patch: &Map<String, Value>,
     row_sql: &BTreeMap<String, String>,
 ) -> Option<BTreeMap<String, String>> {
-    if !TABLES.contains(&table_name) || patch.contains_key("criteria") {
+    if !REMINDER_RULE_TABLES.contains(&table_name) || patch.contains_key("criteria") {
         return None;
     }
     let is_on = written_boolean(patch.get("isEnabled")?)?;

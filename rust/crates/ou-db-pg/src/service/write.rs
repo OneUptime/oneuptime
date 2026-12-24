@@ -323,6 +323,7 @@ impl PgService {
         // the row's write is by entry.
         let entry_writes = match update_by.list_changes.take() {
             Some(changes) => {
+                update_by.entries_sent.clone_from(&changes);
                 boxed(|| self.send_lists_whole(table, &mut update_by, changes)).await?
             }
             None => EntryWrites::default(),

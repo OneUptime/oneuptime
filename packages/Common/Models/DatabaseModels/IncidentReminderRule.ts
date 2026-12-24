@@ -410,7 +410,7 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     modelType: IncidentSeverity,
     title: "Incident Severities",
     description:
-      "Only apply this reminder rule to incidents with these severities. Leave empty to match incidents of any severity.",
+      "Only apply this reminder rule to incidents with these severities. Leave empty to match incidents of any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -444,7 +444,7 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     modelType: Label,
     title: "Labels",
     description:
-      "Only apply this reminder rule to incidents with these labels. Leave empty to match incidents with any labels.",
+      "Only apply this reminder rule to incidents with these labels. Leave empty to match incidents with any labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public labels?: Array<Label> = undefined;
 

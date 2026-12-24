@@ -7,7 +7,7 @@ use super::incidents_rules_maintenance_pg::{
 };
 use axum::body::Body;
 use axum::Router;
-use http::{Method, Request, StatusCode};
+use http::{Method, Request};
 use http_body_util::BodyExt as _;
 use ou_base_api::{BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState};
 use ou_db_pg::{
@@ -193,19 +193,33 @@ impl Pages {
     }
 }
 
-/// What the form sends for the switch it shows: false for the rule, always, and what it shows
-/// inside the conditions (`applyRuleCriteriaLegacySafetyShadow`).
+/// What the form sends of a new rule, or of one whose conditions were changed too.
 fn as_the_form_sends(name: &str, minutes: i32, shown: bool) -> Value {
     json!({
         "name": name,
         "reminderIntervalInMinutes": minutes,
-        "isEnabled": false,
-        "criteria": conditions(json!(shown)),
+        "isEnabled": shown,
+        "criteria": conditions(),
     })
 }
 
-fn conditions(is_enabled: Value) -> Value {
-    json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [], "isEnabled": is_enabled })
+/// What the form of an older version sends: false for the rule, always, and what it shows inside
+/// the conditions.
+fn as_an_older_form_sends(name: &str, minutes: i32, shown: bool) -> Value {
+    json!({
+        "name": name,
+        "reminderIntervalInMinutes": minutes,
+        "isEnabled": false,
+        "criteria": conditions_of_a_rule_that_is(shown),
+    })
+}
+
+fn conditions() -> Value {
+    json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [] })
+}
+
+fn conditions_of_a_rule_that_is(on: bool) -> Value {
+    json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [], "isEnabled": on })
 }
 
 /// A rule made in the Dashboard is on, for each kind of record: the list shows it so, an open
@@ -217,10 +231,11 @@ async fn a_rule_the_form_saves_is_on_and_reminds() -> TestResult {
     let project = pages.project.project_id;
     for (route, rules, records) in KINDS {
         assert!(!pages.is_reminded_of(records).await?, "{records}");
-        let mut rule = as_the_form_sends("Hourly", 60, true);
-        rule["projectId"] = json!(project);
-        rule["stopRemindersOnState"] = json!("Resolved");
-        let (rule, answer) = pages.create(route, rule).await?;
+        // The form of a new rule has no switch.
+        let mut rule = obj(as_the_form_sends("Hourly", 60, true));
+        rule.remove("isEnabled");
+        rule.insert("projectId".to_string(), json!(project));
+        let (rule, answer) = pages.create(route, Value::Object(rule)).await?;
         assert_eq!(answer["isEnabled"], json!(true), "{answer}");
         assert_eq!(pages.stored(rules, rule).await?, (None, json!(true)));
         let shown = [("Hourly".to_string(), json!(true))];
@@ -228,14 +243,14 @@ async fn a_rule_the_form_saves_is_on_and_reminds() -> TestResult {
         assert!(pages.is_reminded_of(records).await?, "{records}");
 
         // Only the interval changes.
-        let edit = as_the_form_sends("Hourly", 30, true);
+        let edit = json!({ "reminderIntervalInMinutes": 30, "isEnabled": true });
         assert_eq!(pages.save(route, rule, edit).await?.0, 200);
         assert_eq!(pages.stored(rules, rule).await?, (None, json!(true)));
         assert_eq!(pages.list(route, json!({})).await?, shown);
         assert!(pages.is_reminded_of(records).await?, "{records}");
 
-        // The form's own switch.
-        let edit = as_the_form_sends("Hourly", 30, false);
+        // The form's own switch, in one that was open while the server was updated.
+        let edit = as_an_older_form_sends("Hourly", 30, false);
         assert_eq!(pages.save(route, rule, edit).await?.0, 200);
         assert_eq!(
             pages.stored(rules, rule).await?,
@@ -268,12 +283,12 @@ async fn a_rule_from_before_the_upgrade_reads_as_it_runs() -> TestResult {
     for (route, rules, records) in KINDS {
         let on = Uuid::new_v4();
         for (rule, name, is_enabled, criteria) in [
-            (on, "A: on", None, Some(conditions(json!(true)))),
+            (on, "A: on", None, Some(conditions_of_a_rule_that_is(true))),
             (
                 Uuid::new_v4(),
                 "B: off",
                 Some(false),
-                Some(conditions(json!(false))),
+                Some(conditions_of_a_rule_that_is(false)),
             ),
             (
                 Uuid::new_v4(),
@@ -357,47 +372,72 @@ async fn a_rule_from_before_the_upgrade_reads_as_it_runs() -> TestResult {
     Ok(())
 }
 
-/// What Node's API refuses, in its words: conditions sent without a word on the switch, which
-/// would turn the rule off, and conditions taken away, which would leave a rule for every record.
+/// Conditions that say nothing of the switch, as Terraform sends those it changes, leave it as it
+/// is, and so does taking them off the rule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_update_of_conditions_says_whether_the_rule_is_on() -> TestResult {
+async fn a_change_of_the_conditions_leaves_the_switch_as_it_is() -> TestResult {
     let pages = ou_testkit::or_skip!(Pages::open().await?);
+    let project = pages.project.project_id;
     let (route, rules, _) = KINDS[0];
-    let mut rule = as_the_form_sends("Hourly", 60, true);
-    rule["projectId"] = json!(pages.project.project_id);
-    let (rule, _) = pages.create(route, rule).await?;
-    let mut criteria = obj(conditions(Value::Null));
-    criteria.remove("isEnabled");
-    for (data, says) in [
-        (
-            json!({ "criteria": criteria }),
-            "isEnabled must be supplied when updating criteria for this rule.",
-        ),
-        (
-            json!({ "criteria": null }),
-            "Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.",
-        ),
+    let severe = json!([{
+        "field": "incidentSeverities",
+        "operator": "HasAnyOf",
+        "value": [pages.project.sev_high],
+    }]);
+    let mut criteria = conditions();
+    criteria["filters"] = severe;
+    for (name, is_on, stored) in [
+        ("On", true, (None, json!(true))),
+        ("Off", false, (Some(false), json!(false))),
     ] {
-        let (status, answer) = pages.save(route, rule, data).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST.as_u16(), "{answer}");
-        assert!(answer.to_string().contains(says), "{answer}");
-        assert_eq!(pages.stored(rules, rule).await?, (None, json!(true)));
+        for form in [as_the_form_sends, as_an_older_form_sends] {
+            let mut rule = form(name, 60, is_on);
+            rule["projectId"] = json!(project);
+            let (rule, answer) = pages.create(route, rule).await?;
+            assert_eq!(answer["isEnabled"], json!(is_on), "{answer}");
+            let data = json!({ "criteria": criteria });
+            let (status, answer) = pages.save(route, rule, data).await?;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(pages.stored(rules, rule).await?, stored);
+
+            let severities = json!([{ "_id": pages.project.sev_high }]);
+            let data = json!({ "criteria": null, "incidentSeverities": severities });
+            let (status, answer) = pages.save(route, rule, data).await?;
+            assert_eq!(status, 200, "{answer}");
+            let without = (Some(is_on), Value::Null);
+            assert_eq!(pages.stored(rules, rule).await?, without);
+            let edit = form(name, 60, is_on);
+            assert_eq!(pages.save(route, rule, edit).await?.0, 200);
+            assert_eq!(pages.stored(rules, rule).await?, stored);
+        }
     }
 
-    // The rule itself may say it, as one made with Terraform does.
-    let data = json!({ "criteria": criteria, "isEnabled": false });
-    assert_eq!(pages.save(route, rule, data).await?.0, 200);
-    let stored = pages.stored(rules, rule).await?;
-    assert_eq!(stored, (Some(false), json!(false)));
-    let made_on = json!({
-        "projectId": pages.project.project_id,
-        "name": "Daily",
-        "reminderIntervalInMinutes": 1440,
-        "isEnabled": true,
-        "criteria": criteria,
-    });
-    let (rule, answer) = pages.create(route, made_on).await?;
-    assert_eq!(answer["isEnabled"], json!(true), "{answer}");
-    assert_eq!(pages.stored(rules, rule).await?, (None, json!(true)));
+    // Rules of which some are on: no one answer is right for all of them.
+    let service = build_service(&pages.pool)?;
+    let of_all = |data: Value| {
+        ou_db_pg::UpdateBy::new(
+            obj(json!({ "projectId": project })),
+            obj(data),
+            InteractionProps::root(),
+        )
+    };
+    let given = json!({ "criteria": criteria });
+    let refused = service
+        .update_by(table(rules)?, of_all(given.clone()))
+        .await;
+    let refused = refused.err().ok_or("the rules were changed")?.to_string();
+    let says =
+        "Some of these rules are on and some are off. Send isEnabled together with criteria.";
+    assert!(refused.contains(says), "{refused}");
+    let mut with_switch = given;
+    with_switch["isEnabled"] = json!(false);
+    assert_eq!(
+        service
+            .update_by(table(rules)?, of_all(with_switch))
+            .await?,
+        4
+    );
+    let all = pages.list(route, json!({})).await?;
+    assert!(all.iter().all(|rule| rule.1 == json!(false)), "{all:?}");
     Ok(())
 }

@@ -1,4 +1,5 @@
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import JSONFunctions from "../../../Types/JSONFunctions";
 import RuleCriteria from "../../../Types/Rules/RuleCriteria";
 import { isRuleCriteriaConditionRequired } from "../../../Types/Rules/RuleCriteriaFieldRegistry";
 import {
@@ -22,6 +23,7 @@ import {
   formatRuleCriteriaMessage,
   getAvailableRuleCriteriaFields,
   getRuleCriteriaFormProblem,
+  getShownRuleCriteria,
   RuleCriteriaCopy,
   RuleCriteriaMessage,
 } from "./RuleCriteriaFields";
@@ -37,13 +39,13 @@ import {
  * A rule's form draws its match fields as one condition builder. Whether a
  * form is a rule's, and what every form does about it, are in
  * RuleCriteriaLegacyFields, which every form loads; this file, which builds
- * the builder's field with the checks of a pattern and their sentences, is
- * loaded by a rule's form only (LazyRuleCriteriaModelForm). Those are
- * named here too, for the rule pages that read them with it.
+ * the builder's field with the checks of a pattern and their sentences, and
+ * says what is saved of it, is loaded by a rule's form only
+ * (LazyRuleCriteriaModelForm). Those are named here too, for the rule pages
+ * that read them with it.
  */
 export {
   addRuleCriteriaToSelect,
-  applyRuleCriteriaLegacySafetyShadow,
   getLegacyRuleCriteriaFields,
   MATCH_CRITERIA_STEP_ID,
   RULE_CRITERIA_FIELD_NAME,
@@ -217,4 +219,50 @@ export function replaceLegacyRuleCriteriaFields<TEntity extends BaseModel>(
   }
 
   return result;
+}
+
+/*
+ * Leaves in what a rule's form sends the conditions it shows, and none of the
+ * settings beside them, which the server keeps in step. A stored rule that is
+ * to match what it matched is sent neither: one written through the API or
+ * Terraform goes on being written there.
+ */
+export function keepRuleCriteriaToSend<TEntity>(data: {
+  fields: Fields<TEntity>;
+  values: Record<string, unknown>;
+  // Of the rule that is edited; none of a new one.
+  storedValues: Record<string, unknown> | null;
+  valuesToSend: Record<string, unknown>;
+}): void {
+  const matchFields: Array<Field<TEntity>> = getLegacyRuleCriteriaFields(
+    data.fields,
+  );
+
+  for (const field of matchFields) {
+    delete data.valuesToSend[getRuleCriteriaFieldName(field) || ""];
+  }
+
+  const { schemaVersion, filterCondition, filters }: RuleCriteria =
+    getShownRuleCriteria(matchFields, data.values);
+
+  if (data.storedValues) {
+    const stored: RuleCriteria = getShownRuleCriteria(
+      matchFields,
+      data.storedValues,
+    );
+
+    if (
+      filterCondition === stored.filterCondition &&
+      JSONFunctions.deepEqual(filters, stored.filters)
+    ) {
+      delete data.valuesToSend[RULE_CRITERIA_FIELD_NAME];
+      return;
+    }
+  }
+
+  data.valuesToSend[RULE_CRITERIA_FIELD_NAME] = {
+    schemaVersion,
+    filterCondition,
+    filters,
+  };
 }

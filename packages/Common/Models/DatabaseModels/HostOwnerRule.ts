@@ -248,7 +248,7 @@ export default class HostOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Host Labels",
     description:
-      "Only trigger for hosts that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for hosts that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public hostLabels?: Array<Label> = undefined;
 
@@ -276,7 +276,7 @@ export default class HostOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Host Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the host name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the host name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public hostNamePattern?: string = undefined;
 
@@ -304,7 +304,7 @@ export default class HostOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Host Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the host description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the host description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public hostDescriptionPattern?: string = undefined;
 

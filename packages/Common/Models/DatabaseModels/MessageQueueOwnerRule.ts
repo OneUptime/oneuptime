@@ -248,7 +248,7 @@ export default class MessageQueueOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Queue Labels",
     description:
-      "Only trigger for queues that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for queues that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public messageQueueLabels?: Array<Label> = undefined;
 
@@ -276,7 +276,7 @@ export default class MessageQueueOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Queue Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the queue name. Discovered queues are named after their destination (e.g. orders.created), so ^orders\\. matches every queue whose name starts with orders. - use the messaging system pattern to match by broker. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the queue name. Discovered queues are named after their destination (e.g. orders.created), so ^orders\\. matches every queue whose name starts with orders. - use the messaging system pattern to match by broker. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public messageQueueNamePattern?: string = undefined;
 
@@ -304,7 +304,7 @@ export default class MessageQueueOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Queue Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the queue description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the queue description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public messageQueueDescriptionPattern?: string = undefined;
 
@@ -338,7 +338,7 @@ export default class MessageQueueOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Messaging System Pattern",
     description:
-      "Regex (case-insensitive) matched against the queue's messaging system - both its OpenTelemetry messaging.system value (kafka, rabbitmq, aws_sqs, servicebus, ...) and its display name (Apache Kafka, RabbitMQ, Amazon SQS, Azure Service Bus, ...). ^kafka$ matches every Kafka topic. Leave empty to match any system.",
+      "Regex (case-insensitive) matched against the queue's messaging system - both its OpenTelemetry messaging.system value (kafka, rabbitmq, aws_sqs, servicebus, ...) and its display name (Apache Kafka, RabbitMQ, Amazon SQS, Azure Service Bus, ...). ^kafka$ matches every Kafka topic. Leave empty to match any system. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public messageQueueSystemPattern?: string = undefined;
 

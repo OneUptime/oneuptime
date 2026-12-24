@@ -248,7 +248,7 @@ export default class OpenStackCloudOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "OpenStack Cloud Labels",
     description:
-      "Only trigger for OpenStack clouds that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for OpenStack clouds that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public openStackCloudLabels?: Array<Label> = undefined;
 
@@ -276,7 +276,7 @@ export default class OpenStackCloudOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "OpenStack Cloud Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the OpenStack cloud name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the OpenStack cloud name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public openStackCloudNamePattern?: string = undefined;
 
@@ -304,7 +304,7 @@ export default class OpenStackCloudOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "OpenStack Cloud Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the OpenStack cloud description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the OpenStack cloud description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public openStackCloudDescriptionPattern?: string = undefined;
 

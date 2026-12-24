@@ -237,7 +237,7 @@ export default class IncidentEpisodePrivacyRule extends RuleBaseModel {
     modelType: IncidentSeverity,
     title: "Incident Severities",
     description:
-      "Only trigger for episodes with these severities. Leave empty to match episodes of any severity.",
+      "Only trigger for episodes with these severities. Leave empty to match episodes of any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -269,7 +269,7 @@ export default class IncidentEpisodePrivacyRule extends RuleBaseModel {
     modelType: Label,
     title: "Episode Labels",
     description:
-      "Only trigger for episodes that have at least one of these labels. Leave empty to match regardless of episode labels.",
+      "Only trigger for episodes that have at least one of these labels. Leave empty to match regardless of episode labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public episodeLabels?: Array<Label> = undefined;
 
@@ -300,7 +300,7 @@ export default class IncidentEpisodePrivacyRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Episode Title Pattern",
     description:
-      "Regex (case-insensitive) matched against the episode title. Leave empty to match any title.",
+      "Regex (case-insensitive) matched against the episode title. Leave empty to match any title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public episodeTitlePattern?: string = undefined;
 
@@ -331,7 +331,7 @@ export default class IncidentEpisodePrivacyRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Episode Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the episode description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the episode description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public episodeDescriptionPattern?: string = undefined;
 

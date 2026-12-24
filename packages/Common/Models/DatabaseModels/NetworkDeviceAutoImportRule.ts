@@ -244,7 +244,7 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     type: TableColumnType.ShortText,
     title: "Host IP Is In",
     description:
-      "Only trigger for discovered hosts whose IP is inside this CIDR (192.168.1.0/24) or octet range (10.16-22.0-255.51-66) — the same notations a scan target takes. Leave empty to match any address.",
+      "Only trigger for discovered hosts whose IP is inside this CIDR (192.168.1.0/24) or octet range (10.16-22.0-255.51-66) — the same notations a scan target takes. Leave empty to match any address. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public ipMatchTarget?: string = undefined;
 
@@ -272,7 +272,7 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "System Name Pattern",
     description:
-      "Regex or * wildcard pattern (case-insensitive) matched against the discovered host's SNMP sysName. Leave empty to match any name.",
+      "Regex or * wildcard pattern (case-insensitive) matched against the discovered host's SNMP sysName. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public sysNamePattern?: string = undefined;
 
@@ -300,7 +300,7 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "System Description Pattern",
     description:
-      "Regex or * wildcard pattern (case-insensitive) matched against the discovered host's SNMP sysDescr. Leave empty to match any description.",
+      "Regex or * wildcard pattern (case-insensitive) matched against the discovered host's SNMP sysDescr. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public sysDescrPattern?: string = undefined;
 
@@ -328,7 +328,7 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "System Object ID Pattern",
     description:
-      "An OID prefix (1.3.6.1.4.1.9) or a '*' wildcard OID pattern with literal dots (1.3.6.1.4.1.9.* for Cisco) matched against the discovered host's SNMP sysObjectID — the vendor's registered enterprise OID. Not regex: dots match dots, so 1.3.6.1.4.1.9.* can never match enterprise 94. Leave empty to match any vendor. Only hosts reported by probes new enough to carry sysObjectID can match.",
+      "An OID prefix (1.3.6.1.4.1.9) or a '*' wildcard OID pattern with literal dots (1.3.6.1.4.1.9.* for Cisco) matched against the discovered host's SNMP sysObjectID — the vendor's registered enterprise OID. Not regex: dots match dots, so 1.3.6.1.4.1.9.* can never match enterprise 94. Leave empty to match any vendor. Only hosts reported by probes new enough to carry sysObjectID can match. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public sysObjectIdPattern?: string = undefined;
 

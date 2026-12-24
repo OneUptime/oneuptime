@@ -284,7 +284,7 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Table Labels",
     description:
-      "Only tables with one of these labels. Leave empty to skip the filter.",
+      "Only tables with one of these labels. Leave empty to skip the filter. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public matchLabels?: Array<Label> = undefined;
 
@@ -316,7 +316,8 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     required: false,
     type: TableColumnType.LongText,
     title: "Table Name",
-    description: "Case-insensitive regex matched against the table's name.",
+    description:
+      "Case-insensitive regex matched against the table's name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public nameRegexPattern?: string = undefined;
 
@@ -354,7 +355,8 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     required: false,
     type: TableColumnType.LongText,
     title: "Schema",
-    description: "Case-insensitive regex matched against the table's schema.",
+    description:
+      "Case-insensitive regex matched against the table's schema. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public schemaRegexPattern?: string = undefined;
 
@@ -387,7 +389,7 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Database",
     description:
-      "Case-insensitive regex matched against the name of the database the table is in.",
+      "Case-insensitive regex matched against the name of the database the table is in. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public databaseRegexPattern?: string = undefined;
 

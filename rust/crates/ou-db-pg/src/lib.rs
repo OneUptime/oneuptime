@@ -166,7 +166,7 @@ pub use schema_migrations::{
 };
 pub use sql_script::split_statements;
 
-pub use criteria_switch::reminder_rule_is_on_sql;
+pub use criteria_switch::{reminder_rule_is_on_sql, REMINDER_RULE_TABLES};
 pub use metadata::{
     can_show_markdown_files, custom_field_definition_table, find_column, find_link_table_relation,
     find_relation, find_table, is_count_by_group_column, is_excluded_for_read,

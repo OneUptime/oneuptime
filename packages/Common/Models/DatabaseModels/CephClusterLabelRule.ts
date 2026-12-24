@@ -217,7 +217,7 @@ export default class CephClusterLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Ceph Cluster Labels",
     description:
-      "Only trigger for Ceph clusters that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for Ceph clusters that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public cephClusterLabels?: Array<Label> = undefined;
 
@@ -245,7 +245,7 @@ export default class CephClusterLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Ceph Cluster Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the Ceph cluster name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the Ceph cluster name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public cephClusterNamePattern?: string = undefined;
 
@@ -273,7 +273,7 @@ export default class CephClusterLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Ceph Cluster Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the Ceph cluster description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the Ceph cluster description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public cephClusterDescriptionPattern?: string = undefined;
 

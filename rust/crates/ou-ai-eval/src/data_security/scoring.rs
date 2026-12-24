@@ -57,7 +57,7 @@ use ou_domain_platform::data_security::record_of_processing::{RecordField, Recor
 use ou_domain_platform::data_security::risk::region_matches;
 use ou_domain_platform::production_review::leak_review::read_answer as read_pr_leak_answer;
 use ou_model_hooks::linear_pattern::linear_regexp;
-use ou_model_hooks::rule_patterns::test_regex;
+use ou_model_hooks::rule_patterns::test_pattern;
 use regex_automata::meta::Regex;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -1184,7 +1184,7 @@ fn rule_name_matches(draft: &RuleDraft, name: &str) -> bool {
     if draft.name_regex_pattern.is_empty() {
         return true;
     }
-    test_regex(&draft.name_regex_pattern, name).unwrap_or(false)
+    test_pattern(&draft.name_regex_pattern, name).unwrap_or(false)
 }
 
 fn same_name(left: &str, right: &str) -> bool {

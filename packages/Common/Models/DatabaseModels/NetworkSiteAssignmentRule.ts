@@ -239,7 +239,7 @@ export default class NetworkSiteAssignmentRule extends RuleBaseModel {
     canReadOnRelationQuery: true,
     title: "Subnet CIDR",
     description:
-      "Devices and endpoints with an IP in this CIDR are assigned to the site",
+      "Devices and endpoints with an IP in this CIDR are assigned to the site. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
     example: "10.42.7.0/24",
   })
   public subnetCidr?: string = undefined;
@@ -278,7 +278,7 @@ export default class NetworkSiteAssignmentRule extends RuleBaseModel {
     canReadOnRelationQuery: true,
     title: "Hostname Pattern",
     description:
-      "Devices whose hostname, SNMP system name, display name or DNS name matches this wildcard pattern are assigned to the site",
+      "Devices whose hostname, SNMP system name, display name or DNS name matches this wildcard pattern are assigned to the site. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
     example: "unit-1042-*",
   })
   public hostnamePattern?: string = undefined;

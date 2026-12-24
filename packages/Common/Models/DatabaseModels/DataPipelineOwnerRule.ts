@@ -293,7 +293,7 @@ export default class DataPipelineOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Pipeline Name",
     description:
-      "Case-insensitive regex matched against the pipeline's name, such as orders_daily.load_orders.",
+      "Case-insensitive regex matched against the pipeline's name, such as orders_daily.load_orders. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public nameRegexPattern?: string = undefined;
 
@@ -331,7 +331,7 @@ export default class DataPipelineOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Namespace",
     description:
-      "Case-insensitive regex matched against the pipeline's namespace: where it runs, such as airflow://prod.",
+      "Case-insensitive regex matched against the pipeline's namespace: where it runs, such as airflow://prod. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public namespaceRegexPattern?: string = undefined;
 
