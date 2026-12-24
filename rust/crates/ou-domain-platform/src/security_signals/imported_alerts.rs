@@ -1,6 +1,6 @@
 //! An alert a connected product raised, as a case takes it
 //! (`Server/Utils/SecurityCase/SecurityConnectionCases.ts`): which severity opens cases, what the
-//! alert is about and the detection it becomes.
+//! alert is about, the detection it becomes and what it adds to the risk of who it names.
 
 use super::entities::{
     entities_from_observables, merge_security_entities, SecurityEntity, ENTITY_CONTAINER,
@@ -8,11 +8,13 @@ use super::entities::{
 };
 use super::matched_events::{build_matched_event, MatchedEvents};
 use crate::security_case_ingest::{SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT};
+use crate::security_entity_risk::recorder::RiskFinding;
 use crate::security_entity_risk::score::{entity_risk_key, risk_points_for_severity, Observation};
 use ou_markdown::FeedMarkdown;
 use ou_security::log_parsers::ocsf::OcsfSeverity;
 use ou_security::normalized_event::NormalizedEvent;
 use serde_json::{Map, Value};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -21,6 +23,8 @@ use uuid::Uuid;
 pub const IMPORTED_ALERT_CLASS_UIDS: [i32; 2] = [2004, 2005];
 /// The most cases one poll's alerts open or join, so a backlog does not flood the queue.
 pub const IMPORTED_ALERTS_PER_POLL_LIMIT: usize = 200;
+/// The most alerts one read adds risk from (`IMPORTED_ALERT_RISK_LIMIT`).
+const IMPORTED_ALERT_RISK_LIMIT: usize = 200;
 /// The attribute a container alert names its workload by (`NEUVECTOR_WORKLOAD_ENTITY_ATTRIBUTE`).
 const CONTAINER_WORKLOAD_ATTRIBUTE: &str = "neuvector.workload.entity";
 
@@ -201,22 +205,65 @@ pub fn imported_alert_signal(
     }
 }
 
-/// What an alert adds to the risk of who it names, at any severity - the product judged it
-/// (`riskFindingsForImportedAlerts`); `None` for one that adds nothing. Each of the product's
-/// rules is a source of its own, so one that fires all day counts once.
+/// What the alerts of one read add to the risk of who they name, each as `risk_of` says: the most
+/// severe first, at most [`IMPORTED_ALERT_RISK_LIMIT`].
+pub fn risk_of_alerts(
+    project_id: Uuid,
+    mut alerts: Vec<&NormalizedEvent>,
+    risk_of: impl Fn(&NormalizedEvent) -> Option<Observation>,
+) -> Vec<RiskFinding> {
+    alerts.sort_by_key(|alert| {
+        Reverse(OcsfSeverity::from_text(&alert.severity_name).map_or(0, OcsfSeverity::id))
+    });
+    alerts
+        .into_iter()
+        .take(IMPORTED_ALERT_RISK_LIMIT)
+        .filter_map(|alert| {
+            Some(RiskFinding {
+                project_id,
+                entities: imported_alert_risk_entities(alert)
+                    .into_iter()
+                    .map(|entity| (entity.entity_type, entity.value))
+                    .collect(),
+                observation: risk_of(alert)?,
+            })
+        })
+        .collect()
+}
+
+/// What an alert a connection brought in adds to the risk of who it names
+/// (`riskFindingsForImportedAlerts`); `None` for one that adds nothing.
 pub fn imported_alert_risk(
     source: AlertSource<'_>,
+    event: &NormalizedEvent,
+) -> Option<Observation> {
+    let connection = source.connection_id.to_string();
+    Some(Observation {
+        security_event_connection_id: Some(connection.clone()),
+        ..product_alert_risk(
+            &format!("connection:{connection}"),
+            source.product_name,
+            event,
+        )?
+    })
+}
+
+/// What an alert of `product` adds to the risk of who it names, at any severity - the product
+/// judged it; `None` for one that adds nothing. Each of the product's rules is a source of its
+/// own, by where its alerts `come_from`, so one that fires all day counts once.
+pub fn product_alert_risk(
+    come_from: &str,
+    product: &str,
     event: &NormalizedEvent,
 ) -> Option<Observation> {
     let points = risk_points_for_severity(&event.severity_name);
     if points <= 0 {
         return None;
     }
-    let (connection, product) = (source.connection_id, source.product_name);
     let rule = event.rule_name.trim();
     let named = if rule.is_empty() { product } else { rule };
     Some(Observation {
-        source_key: format!("connection:{connection}:{}", named.to_lowercase()),
+        source_key: format!("{come_from}:{}", named.to_lowercase()),
         source: SOURCE_CONNECTED_PRODUCT.to_string(),
         source_name: if rule.is_empty() {
             product.to_string()
@@ -228,11 +275,7 @@ pub fn imported_alert_risk(
         seen_at: event.time,
         mitre_tactics: event.mitre_tactics.clone(),
         mitre_techniques: event.mitre_techniques.clone(),
-        detection_rule_id: None,
-        threat_intel_feed_id: None,
-        security_event_connection_id: Some(connection.to_string()),
-        firing_key: None,
-        former_firing_keys: Vec::new(),
+        ..Observation::default()
     })
 }
 
@@ -263,6 +306,29 @@ mod tests {
                 is_at_least
             );
         }
+    }
+
+    #[test]
+    fn the_most_severe_alerts_of_a_read_add_risk_first() {
+        let alert = |severity: &str| NormalizedEvent {
+            principal_host: "web-01".to_string(),
+            severity_name: severity.to_string(),
+            ..NormalizedEvent::default()
+        };
+        // `Other` says nothing of how severe an alert is, and ranks lowest.
+        let mut alerts = vec![alert("Other")];
+        alerts.extend((0..IMPORTED_ALERT_RISK_LIMIT).map(|_| alert("Medium")));
+        alerts.push(alert("Critical"));
+        let findings = risk_of_alerts(Uuid::nil(), alerts.iter().collect(), |alert| {
+            product_alert_risk("logs:snort", "Snort", alert)
+        });
+        let severities: Vec<&str> = findings
+            .iter()
+            .map(|finding| finding.observation.severity.as_str())
+            .collect();
+        assert_eq!(severities.len(), IMPORTED_ALERT_RISK_LIMIT);
+        assert_eq!(severities[..2], ["Critical", "Medium"]);
+        assert!(!severities.contains(&"Other"));
     }
 
     #[test]
