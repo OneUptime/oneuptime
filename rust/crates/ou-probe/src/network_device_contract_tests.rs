@@ -5,10 +5,11 @@ use super::*;
 use crate::discovery::{
     build_scan_status_message, sweep_subnet, DiscoverySnmpConfig, SubnetScanParams,
 };
+use crate::monitors::ping::PingProgram;
 use crate::monitors::snmp::{SnmpV3PollAuth, SnmpValue, SnmpVarbind, SnmpVersion};
 use crate::test_support::{
-    held, joined, loopback_ssrf_policy, spawn_mock_snmp_agent_silent_about,
-    spawn_mock_snmp_walk_agent,
+    fake_ping, held, joined, loopback_ssrf_policy, spawn_mock_snmp_agent_silent_about,
+    spawn_mock_snmp_walk_agent, PING_ANSWERED,
 };
 use crate::wire::SnmpSecurityLevel;
 use ou_config::EnvSource;
@@ -258,6 +259,97 @@ async fn a_host_is_found_though_it_does_not_say_all_of_its_hardware() -> TestRes
     );
     let _ = stop.send(());
     joined(serving).await?;
+    Ok(())
+}
+
+/// What Node's probe answered to the Ping button of a device, for the same words of `ping`: the
+/// device's page reads exactly this (issue #17356). A poll counts the packets as well.
+#[tokio::test]
+async fn a_ping_says_how_long_the_answers_took_and_how_many_were_lost() -> TestResult {
+    let header = "PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.";
+    let some_answered = format!(
+        "{header}
+64 bytes from 127.0.0.1: icmp_seq=1 ttl=64 time=12.1 ms
+64 bytes from 127.0.0.1: icmp_seq=3 ttl=64 time=48.3 ms
+64 bytes from 127.0.0.1: icmp_seq=5 ttl=64 time=13.9 ms
+
+--- 127.0.0.1 ping statistics ---
+5 packets transmitted, 3 received, 40% packet loss, time 816ms
+rtt min/avg/max/mdev = 12.100/24.766/48.300/16.656 ms
+"
+    );
+    let none_answered = format!(
+        "{header}
+
+--- 127.0.0.1 ping statistics ---
+5 packets transmitted, 0 received, 100% packet loss, time 820ms
+"
+    );
+    for (output, status, expected) in [
+        (
+            PING_ANSWERED,
+            0,
+            json!({ "isOnline": true, "failureCause": "", "pingResponse": {
+                "packetsSent": 5, "packetsReceived": 5, "packetLossPercent": 0.0,
+                "minRoundTripTimeInMs": 0.041, "avgRoundTripTimeInMs": 0.05,
+                "maxRoundTripTimeInMs": 0.06, "jitterInMs": 0.01,
+            }}),
+        ),
+        (
+            &some_answered,
+            0,
+            json!({ "isOnline": true, "failureCause": "", "pingResponse": {
+                "packetsSent": 5, "packetsReceived": 3, "packetLossPercent": 40.0,
+                "minRoundTripTimeInMs": 12.1, "avgRoundTripTimeInMs": 24.766,
+                "maxRoundTripTimeInMs": 48.3, "jitterInMs": 16.66,
+            }}),
+        ),
+        (
+            &none_answered,
+            1,
+            json!({
+                "isOnline": false,
+                "failureCause": "No ICMP echo reply from 127.0.0.1 (5 sent)",
+                "pingResponse": {
+                    "packetsSent": 5, "packetsReceived": 0, "packetLossPercent": 100.0,
+                },
+            }),
+        ),
+        // Without packets the page shows the reason alone.
+        (
+            "ping: socket: Operation not permitted",
+            2,
+            json!({
+                "isOnline": false,
+                "failureCause":
+                    "ICMP ping is not usable on this probe: ping: socket: Operation not permitted",
+            }),
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", output, status)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let executor = executor()?.with_ping_program(program);
+        let job = json!({ "id": "a-ping", "diagnosticType": "Ping", "hostname": "127.0.0.1" });
+        let report = run_network_device_diagnostic(&executor, &job)
+            .await
+            .ok_or("a report")?;
+        assert_eq!(report["status"], "Completed", "{report}");
+        assert_eq!(report["pingResult"], expected);
+
+        let device = serde_json::from_value(json!({
+            "networkDeviceId": "a-device", "hostname": "127.0.0.1", "pollMode": "ping",
+        }))?;
+        let polled = poll_network_device(&executor, &device)
+            .await
+            .ok_or("a poll")?;
+        let polled = json!(polled.ping_response);
+        let packets = &expected["pingResponse"];
+        assert_eq!(polled["packetLossPercent"], packets["packetLossPercent"]);
+        assert_eq!(polled["avgRttMs"], packets["avgRoundTripTimeInMs"]);
+        let cause = polled["failureCause"].as_str().unwrap_or_default();
+        assert_eq!(cause, expected["failureCause"]);
+    }
     Ok(())
 }
 

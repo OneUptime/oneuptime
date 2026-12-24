@@ -218,9 +218,9 @@ impl PingTarget {
     }
 }
 
-/// How a check pings: with what, waiting how long, trying how often, for which monitor, and
-/// whom it asks whether this probe is online when the host does not answer (`None` for a
-/// reference site's ping, `isOnlineCheckRequest`).
+/// How a check pings: with what, waiting how long, trying how often, for which monitor (`None`
+/// for a network device or a reference site), and whom it asks whether this probe is online
+/// when the host does not answer (`None` for a reference site's ping, `isOnlineCheckRequest`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PingCheck<'a> {
     pub(crate) program: &'a PingProgram,
@@ -247,10 +247,9 @@ pub(crate) struct PingOutcome {
     pub(crate) ping_response: Option<PingMonitorResponse>,
     /// Numeric IP literal resolved by `ping` from its header line (even when dead).
     pub(crate) resolved_address: Option<String>,
-    /// Echo packets sent on the final attempt (when `ping` executed).
-    pub(crate) packets_sent: Option<u32>,
-    /// Echo replies received on the final attempt (when `ping` executed).
-    pub(crate) packets_received: Option<u32>,
+    /// The packets of the last attempt (when `ping` executed), also of a host that answered
+    /// none of them.
+    pub(crate) statistics: Option<PingMonitorResponse>,
 }
 
 /// The wait for each reply of an attempt, in whole seconds (`getReplyWaitInSeconds`): its
@@ -274,8 +273,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
     let mut attempts = Vec::new();
     let mut attempt_number = 1u32;
     let mut last_resolved_address: Option<String> = None;
-    let mut last_packets_sent: Option<u32> = None;
-    let mut last_packets_received: Option<u32> = None;
+    let mut last_statistics: Option<PingMonitorResponse> = None;
     loop {
         let message = format!("Pinging host: {monitor_id}  {host} - Retry: {attempt_number}");
         tracing::debug!("{message}");
@@ -295,8 +293,6 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
                     let message = format!("Pinging host {monitor_id} {host} success: {output}");
                     tracing::debug!("{message}");
                     let statistics = reading.statistics();
-                    let packets_sent = Some(statistics.packets_sent);
-                    let packets_received = Some(statistics.packets_received);
                     let response_time = statistics.avg_round_trip_time_in_ms.map(f64::ceil);
                     attempts.push(ProbeAttempt {
                         attempt_number,
@@ -320,37 +316,38 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
                         response_time_in_ms: response_time,
                         failure_cause: String::new(),
                         probe_attempts: attempts,
-                        ping_response: Some(statistics),
+                        ping_response: Some(statistics.clone()),
                         resolved_address: reading.numeric_host.or(last_resolved_address),
-                        packets_sent,
-                        packets_received,
+                        statistics: Some(statistics),
                     });
                 }
                 if reading.numeric_host.is_some() || reading.packet_loss.is_some() {
-                    last_packets_sent = Some(PING_PACKET_COUNT);
-                    last_packets_received = Some(reading.times.len() as u32);
+                    last_statistics = Some(reading.statistics());
                 }
                 Some(describe_dead_host(target, &output))
             }
             Ok(None) => None,
             Err(dead) => Some(dead),
         };
-        let (error, is_permanent) = match dead {
-            Some(dead) if dead.is_probe_side => (
-                format!("{} Monitor ID: {monitor_id}", dead.cause),
-                dead.is_permanent,
-            ),
-            Some(dead) => (
+        let is_permanent = dead.as_ref().is_some_and(|dead| dead.is_permanent);
+        let error = match (dead, check.monitor_id) {
+            (Some(dead), None) => dead.cause,
+            (Some(dead), Some(id)) if dead.is_probe_side => {
+                format!("{} Monitor ID: {id}", dead.cause)
+            }
+            (Some(dead), Some(id)) => {
                 format!(
-                    "Unable to reach host {host}. {} Monitor ID: {monitor_id}",
+                    "Unable to reach host {host}. {} Monitor ID: {id}",
                     dead.cause
-                ),
-                dead.is_permanent,
-            ),
-            None => (PING_DID_NOT_RUN.to_string(), false),
+                )
+            }
+            (None, _) => PING_DID_NOT_RUN.to_string(),
         };
-        // What the TS probe stores: the thrown error's name and its message.
-        let failure = format!("Error: {error}");
+        // What the TS probe stores of a monitor: the thrown error's name and its message.
+        let failure = match check.monitor_id {
+            Some(_) => format!("Error: {error}"),
+            None => error.clone(),
+        };
         let message = format!("Pinging host {monitor_id} {host} error: {failure}");
         tracing::debug!("{message}");
         let response_received_at = Utc::now();
@@ -402,8 +399,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
             probe_attempts: attempts,
             ping_response: None,
             resolved_address: last_resolved_address,
-            packets_sent: last_packets_sent,
-            packets_received: last_packets_received,
+            statistics: last_statistics,
         });
     }
 }
@@ -1135,11 +1131,7 @@ mod tests {
     async fn a_ping_that_could_not_start_is_tried_again() -> TestResult {
         let dir = tempfile::tempdir()?;
         let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
-        let check = PingCheck {
-            monitor_id: None,
-            ..check(&program, 1)
-        };
-        let res = bounded(ping(&target("192.0.2.1")?, check)).await?;
+        let res = bounded(ping(&target("192.0.2.1")?, check(&program, 1))).await?;
         assert_eq!(res.failure_cause, format!("Error: {PING_DID_NOT_RUN}"));
         assert_eq!(res.probe_attempts.len(), 2);
         Ok(())
