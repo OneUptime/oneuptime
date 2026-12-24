@@ -523,7 +523,9 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                     return plain_answer(self.refusal_message(err));
                 }
             }
-            if let Some(runbook) = loaded.fix.runbook_id {
+            if let (SuggestionType::Runbook, Some(runbook)) =
+                (loaded.fix.suggestion_type, loaded.fix.runbook_id)
+            {
                 if let Err(err) = person
                     .assert_may_run(press.member.project_id, runbook)
                     .await
