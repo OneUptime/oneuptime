@@ -2,7 +2,8 @@
 //! - Contact validation across all 5 channels (Email, SMS, Slack, Microsoft Teams, Webhook)
 //! - Allowed email domains, `limitSubscribersToPrivateUsers`, channel toggles, Free plan limit,
 //!   archived/blocked checks, SSRF public-egress validation on visitor webhooks, and language validation
-//! - Duplicate contact checks (`holdsItsContact`: confirmed or unconfirmed within 24h) + stale replacement
+//! - One subscription of each contact on a page (`holdsItsContact`: confirmed or unconfirmed within 24h),
+//!   decided again as it is saved, + stale replacement
 //! - Confirmation & welcome emails, real manage-subscription link sending (constant generic response)
 //! - Lowercase `/^[0-9a-f]{64}$/` constant-time token matching (with placeholder fallback)
 //! - Read-only `GET /unsubscribe/...` (`getUnsubscribeLinkDetails`) and atomic single-statement
@@ -17,6 +18,7 @@ mod tests;
 mod validation;
 
 pub use notifier::*;
+pub use ou_model_hooks::resource_defaults::ALREADY_SUBSCRIBED_MESSAGE;
 pub use routes::*;
 pub use validation::*;
 
@@ -45,6 +47,8 @@ pub const ALLOWED_SUBSCRIBERS_IN_FREE_PLAN: u64 = 100;
 
 /// Confirmation link validity window (24 hours, matching `StatusPageSubscriberConfirmationCode`).
 pub const CONFIRMATION_LINK_TTL_HOURS: i64 = 24;
+pub(crate) const CONFIRMATION_LINK_TTL_SECS: u64 =
+    CONFIRMATION_LINK_TTL_HOURS.unsigned_abs() * 3600;
 
 /// Maximum subscribers emailed per `manage-subscription` call
 /// (`MAX_SUBSCRIBERS_PER_MANAGE_SUBSCRIPTION_REQUEST`).
@@ -345,7 +349,6 @@ pub(super) fn describe_subscriber_limit(
 
 /// Error messages matching legacy Node `StatusPageSubscriberService.ts`.
 pub const ONE_CONTACT_PER_SIGN_UP_MESSAGE: &str = "Please subscribe with one contact at a time.";
-pub const ALREADY_SUBSCRIBED_MESSAGE: &str = "You are already subscribed to this status page.";
 pub const UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE: &str = "Unsupported subscriber language.";
 pub const CONFIRMATION_LINK_EXPIRED_MESSAGE: &str =
     "This confirmation link has expired. Please subscribe again.";
