@@ -50,7 +50,7 @@ pub(super) async fn datadog_logs(
     .await?;
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let entries = datadog_log_entries(&decoded)?;
     let mut unpacked = Unpacked::default();
     unpacked
@@ -230,7 +230,7 @@ pub(super) async fn datadog_series_v1(
     .await?;
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let req = datadog_series_to_otlp(&decoded, DatadogSeriesVersion::V1, false)?;
     if !req.resource_metrics.is_empty() {
         ingest_otlp_metrics(
@@ -265,7 +265,7 @@ pub(super) async fn datadog_series_v2(
     .await?;
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let is_proto = header_str(&headers, "content-type")
         .unwrap_or("")
         .to_ascii_lowercase()
@@ -603,7 +603,7 @@ pub(super) async fn datadog_sketches(
     .await?;
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let now = Utc::now();
     let now_ns = datetime_to_unix_nano(now);
     let json = read_json(&decoded, &mut Unpacked::default()).map_err(datadog_too_large)?;
@@ -693,7 +693,7 @@ pub(super) async fn datadog_check_run(
     .await?;
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let val = datadog_json(&decoded)?;
     let checks: Vec<Value> = match val {
         Value::Array(arr) => arr,
@@ -897,7 +897,7 @@ pub(super) async fn handle_datadog_traces(
     .await?;
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Traces)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let content_type = header_str(&headers, "content-type").unwrap_or("");
     let is_agent = route == DatadogTracesRoute::Agent;
     let is_v05 = header_str(&headers, "x-datadog-trace-version").is_some_and(|v| v.contains("0.5"));
