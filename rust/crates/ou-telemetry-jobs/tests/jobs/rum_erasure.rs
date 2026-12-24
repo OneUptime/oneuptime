@@ -1,5 +1,5 @@
 //! `Rum:ProcessSessionErasureRequests` against a real ClickHouse, PostgreSQL
-//! and Valkey: recordings, their correlated telemetry and their product
+//! and the server's cache: recordings, their correlated telemetry and their product
 //! analytics are written as ingest writes them, a request is made as the
 //! Dashboard makes it, the job runs as the worker runs it, and what the
 //! request names is gone - every other session's rows are kept. The cases
@@ -8,13 +8,15 @@
 //! `RumProductAnalyticsErasureJob.test.ts`, `SessionReplayErasureCoversTraits.test.ts`).
 
 use crate::common::{
-    clickhouse_with, deps, run_job, unreachable_clickhouse, write_unchecked, AnyError, TestResult,
+    clickhouse_with, deps, run_job, stores_on, unreachable_clickhouse, write_unchecked, AnyError,
+    TestResult,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
-use ou_cache::{CacheBackend, CacheError, ValkeyCacheBackend};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{CacheBackend, CacheError, CacheScript, CacheStructures, ScriptAnswer};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -95,15 +97,20 @@ impl MailTransports for ToMailbox {
     }
 }
 
-/// The worker's stores: PostgreSQL, ClickHouse, the test Valkey, a mailbox
+/// Valkey where the tests have one, and the server's own cache where they do not.
+async fn server_cache() -> Result<Arc<dyn CacheBackend>, AnyError> {
+    Ok(each_server_cache().await?.pop().ok_or("no cache")?)
+}
+
+/// The worker's stores: PostgreSQL, ClickHouse, the server's cache, a mailbox
 /// for what the owners are told, and the secrets user keys are made with.
 fn erasure_deps(
     pool: &PgPool,
     ch: &ClickHouseClient,
-    valkey: &Arc<ValkeyCacheBackend>,
+    cache: &Arc<dyn CacheBackend>,
     mailbox: &Arc<Mailbox>,
 ) -> ExecutorDeps {
-    let base = deps(pool);
+    let base = stores_on(pool, Arc::clone(cache));
     let mail = Arc::new(MailService::new(
         Arc::new(PgEmailStore::new(Arc::clone(&base.service))),
         Arc::new(ToMailbox(Arc::clone(mailbox))),
@@ -117,7 +124,6 @@ fn erasure_deps(
         "https://app.example.com/admin".to_owned(),
     ));
     base.with_clickhouse(ch.clone())
-        .with_valkey(Arc::clone(valkey))
         .with_env(EnvSource::from_pairs([
             ("ENCRYPTION_SECRET", SECRET),
             ("ENCRYPTION_SECRET_PREVIOUS", PREVIOUS_SECRET),
@@ -368,35 +374,11 @@ async fn request_state(
     ))
 }
 
-async fn tombstoned(valkey: &ValkeyCacheBackend, project: Uuid) -> Result<Vec<String>, AnyError> {
-    let mut members: Vec<String> = fred::interfaces::ClientLike::custom(
-        valkey.client(),
-        fred::types::CustomCommand::new_static(
-            "SMEMBERS",
-            fred::types::ClusterHash::FirstKey,
-            false,
-        ),
-        vec![erased_sessions_key(&project.to_string())],
-    )
-    .await?;
+async fn tombstoned(cache: &dyn CacheBackend, project: Uuid) -> Result<Vec<String>, AnyError> {
+    let key = erased_sessions_key(&project.to_string());
+    let mut members = cache.set_members(&key).await?;
     members.sort();
     Ok(members)
-}
-
-async fn forget(valkey: &ValkeyCacheBackend, keys: &[String]) -> TestResult {
-    for key in keys {
-        let _: i64 = fred::interfaces::ClientLike::custom(
-            valkey.client(),
-            fred::types::CustomCommand::new_static(
-                "DEL",
-                fred::types::ClusterHash::FirstKey,
-                false,
-            ),
-            vec![key.clone()],
-        )
-        .await?;
-    }
-    Ok(())
 }
 
 fn of_session(project: Uuid, session: &str) -> String {
@@ -407,12 +389,9 @@ fn of_session(project: Uuid, session: &str) -> String {
 async fn each_request_type_erases_what_it_names_and_keeps_every_other_session() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(ERASURE_TABLES).await?);
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let cache = server_cache().await?;
     let mailbox = Arc::new(Mailbox::default());
-    let deps = erasure_deps(&pool, &ch, &valkey, &mailbox);
+    let deps = erasure_deps(&pool, &ch, &cache, &mailbox);
     let job = ProcessSessionErasureRequests::new(deps);
 
     let project = seed_project(&pool).await?;
@@ -611,7 +590,7 @@ async fn each_request_type_erases_what_it_names_and_keeps_every_other_session() 
 
     // Tombstoned before anything was deleted.
     assert_eq!(
-        tombstoned(&valkey, project).await?,
+        tombstoned(cache.as_ref(), project).await?,
         [
             "alice-new",
             "alice-old",
@@ -718,17 +697,12 @@ async fn each_request_type_erases_what_it_names_and_keeps_every_other_session() 
         1
     );
     // The person's keys are forgotten once their request ended.
-    forget(&valkey, &[erased_sessions_key(&project.to_string())]).await?;
-    let remembered: Vec<String> = fred::interfaces::ClientLike::custom(
-        valkey.client(),
-        fred::types::CustomCommand::new_static(
-            "SMEMBERS",
-            fred::types::ClusterHash::FirstKey,
-            false,
-        ),
-        vec![erasure_user_keys_key(&by_user.to_string())],
-    )
-    .await?;
+    cache
+        .delete(&erased_sessions_key(&project.to_string()))
+        .await?;
+    let remembered = cache
+        .set_members(&erasure_user_keys_key(&by_user.to_string()))
+        .await?;
     assert!(remembered.is_empty(), "{remembered:?}");
     Ok(())
 }
@@ -737,12 +711,9 @@ async fn each_request_type_erases_what_it_names_and_keeps_every_other_session() 
 async fn a_failing_request_is_retried_then_failed_and_its_owners_told() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(&["RumSessionV1"]).await?);
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let cache = server_cache().await?;
     let mailbox = Arc::new(Mailbox::default());
-    let job = ProcessSessionErasureRequests::new(erasure_deps(&pool, &ch, &valkey, &mailbox));
+    let job = ProcessSessionErasureRequests::new(erasure_deps(&pool, &ch, &cache, &mailbox));
     configure_email_server(&pool).await?;
     let project = seed_project(&pool).await?;
     seed_owner(&pool, project, "owner@example.com").await?;
@@ -832,6 +803,14 @@ impl CacheBackend for FailingErasureCache {
     async fn delete(&self, _key: &str) -> Result<(), CacheError> {
         Err(CacheError::Backend("cache unavailable".to_string()))
     }
+    async fn run_script(
+        &self,
+        _script: &CacheScript,
+        _keys: Vec<String>,
+        _args: Vec<String>,
+    ) -> Result<ScriptAnswer, CacheError> {
+        Err(CacheError::Backend("cache unavailable".to_string()))
+    }
 }
 
 #[tokio::test]
@@ -880,8 +859,8 @@ async fn without_valkey_local_cache_erases_and_failing_cache_waits() -> TestResu
         1
     );
 
-    // 2. Zero-Valkey single-node install (`deps.cache` = `LocalCacheBackend`):
-    //    writes tombstones to `deps.cache` and completes erasure (`A4-T4-07`).
+    // 2. A server without Valkey: writes tombstones to its own cache and completes the erasure
+    //    (`A4-T4-07`).
     let local_deps = deps(&pool).with_clickhouse(ch.clone());
     let local_cache = Arc::clone(&local_deps.cache);
     let local_job = ProcessSessionErasureRequests::new(local_deps);
@@ -894,12 +873,7 @@ async fn without_valkey_local_cache_erases_and_failing_cache_waits() -> TestResu
     let (status, _, sessions, _, _, _) = request_state(&pool, request).await?;
     assert_eq!(status, "Completed");
     assert_eq!(sessions, 1);
-    assert_eq!(
-        local_cache
-            .get(&format!("{}:s1", erased_sessions_key(&project.to_string())))
-            .await?,
-        Some("1".to_string())
-    );
+    assert_eq!(tombstoned(local_cache.as_ref(), project).await?, ["s1"]);
     Ok(())
 }
 
@@ -907,13 +881,10 @@ async fn without_valkey_local_cache_erases_and_failing_cache_waits() -> TestResu
 async fn erasure_rejects_missing_targets_missing_clickhouse_and_unreachable_clickhouse(
 ) -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let cache = server_cache().await?;
 
     // Without ClickHouse -> HandlerError::Failed.
-    let no_ch = ProcessSessionErasureRequests::new(deps(&pool).with_valkey(Arc::clone(&valkey)));
+    let no_ch = ProcessSessionErasureRequests::new(stores_on(&pool, Arc::clone(&cache)));
     assert!(run_job(
         &no_ch,
         PROCESS_SESSION_ERASURE_REQUESTS,
@@ -956,9 +927,7 @@ async fn erasure_rejects_missing_targets_missing_clickhouse_and_unreachable_clic
 
     let bad_ch = unreachable_clickhouse()?;
     let job = ProcessSessionErasureRequests::new(
-        deps(&pool)
-            .with_valkey(Arc::clone(&valkey))
-            .with_clickhouse(bad_ch),
+        stores_on(&pool, Arc::clone(&cache)).with_clickhouse(bad_ch),
     );
     run_job(&job, PROCESS_SESSION_ERASURE_REQUESTS, JobDeadline::none()).await??;
 
@@ -980,8 +949,7 @@ async fn erasure_rejects_missing_targets_missing_clickhouse_and_unreachable_clic
     let mut bad_env = EnvSource::new();
     bad_env.set("CLICKHOUSE_CLUSTER_NAME", "bad;cluster");
     let bad_cluster_job = ProcessSessionErasureRequests::new(
-        deps(&pool)
-            .with_valkey(Arc::clone(&valkey))
+        stores_on(&pool, Arc::clone(&cache))
             .with_clickhouse(unreachable_clickhouse()?)
             .with_env(bad_env),
     );
@@ -1004,7 +972,9 @@ async fn erasure_rejects_missing_targets_missing_clickhouse_and_unreachable_clic
     assert_eq!(status_final, "Failed");
     assert_eq!(attempts_final, MAX_ERASURE_ATTEMPTS);
 
-    forget(&valkey, &[erased_sessions_key(&project.to_string())]).await?;
+    cache
+        .delete(&erased_sessions_key(&project.to_string()))
+        .await?;
     Ok(())
 }
 
@@ -1017,10 +987,7 @@ async fn erasure_rejects_missing_targets_missing_clickhouse_and_unreachable_clic
 async fn erasure_deletes_offloaded_session_replay_blobs_and_preserves_neighbors() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(ERASURE_TABLES).await?);
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let cache = server_cache().await?;
 
     let project = seed_project(&pool).await?;
     let app = seed_application(&pool, project).await?;
@@ -1100,9 +1067,8 @@ async fn erasure_deletes_offloaded_session_replay_blobs_and_preserves_neighbors(
         blob_dir.path().to_string_lossy().as_ref(),
     );
     let job = ProcessSessionErasureRequests::new(
-        deps(&pool)
+        stores_on(&pool, Arc::clone(&cache))
             .with_clickhouse(ch.clone())
-            .with_valkey(Arc::clone(&valkey))
             .with_env(env),
     );
     let result = run_job(&job, PROCESS_SESSION_ERASURE_REQUESTS, JobDeadline::none()).await??;
@@ -1135,7 +1101,9 @@ async fn erasure_deletes_offloaded_session_replay_blobs_and_preserves_neighbors(
         b"other-must-survive"
     );
 
-    forget(&valkey, &[erased_sessions_key(&project.to_string())]).await?;
+    cache
+        .delete(&erased_sessions_key(&project.to_string()))
+        .await?;
     Ok(())
 }
 

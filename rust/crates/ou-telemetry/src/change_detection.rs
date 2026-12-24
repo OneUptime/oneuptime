@@ -4,9 +4,9 @@
 //! project, so it is on the service's charts and in front of OneUptime AI when it investigates,
 //! without a pipeline that posts it.
 //!
-//! What each scope - a service in an environment, a Deployment - runs is kept a month, in
-//! Valkey where there is one, under Node's keys. What this process saw within the last minute
-//! asks nothing of it.
+//! What each scope - a service in an environment, a Deployment - runs is kept a month in the
+//! server's cache, under Node's keys. What this process saw within the last minute asks
+//! nothing of it.
 //!
 //! What OneUptime itself changes is recorded by [`OwnChanges`].
 
@@ -23,7 +23,7 @@ use crate::service_resolution::truncate_utf16;
 use crate::ttl_cache::TtlCache;
 use active_version::{ActiveVersion, Report};
 use chrono::{DateTime, Utc};
-use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend};
+use ou_cache::{CacheError, ServerCache};
 use ou_db_ch::change_events::{change_event_attr, ParsedChangeEventEntry};
 use parking_lot::Mutex;
 use serde_json::json;
@@ -77,9 +77,8 @@ struct Transition {
 
 /// Finds the changes in what resources report.
 pub(crate) struct ChangeDetector {
-    shared: Arc<dyn CacheBackend>,
-    /// What each scope runs, where there is no Valkey.
-    local: LocalCacheBackend,
+    /// What each scope runs.
+    cache: Arc<dyn ServerCache>,
     /// When this process last told the shared state of a scope and what it reports.
     seen: Mutex<TtlCache<i64>>,
     /// The scopes with too many changes this process warned of within the hour.
@@ -87,18 +86,17 @@ pub(crate) struct ChangeDetector {
 }
 
 impl ChangeDetector {
-    /// A detector that shares what it knows through `shared` where that is Valkey.
-    pub(crate) fn new(shared: Arc<dyn CacheBackend>) -> Self {
+    /// A detector that keeps what it knows in `cache`.
+    pub(crate) fn new(cache: Arc<dyn ServerCache>) -> Self {
         Self {
-            shared,
-            local: LocalCacheBackend::new(SEEN_MAX_ENTRIES as u64),
+            cache,
             seen: Mutex::new(TtlCache::new(SEEN_MAX_ENTRIES)),
             warned: Mutex::new(TtlCache::new(WARNED_MAX_ENTRIES)),
         }
     }
 
     /// The changes `sighting` tells of first, on any server (`TelemetryChangeDetector.observe`).
-    /// Never fails: without an answer from Valkey there are none, and it is logged.
+    /// Never fails: without an answer from the cache there are none, and it is logged.
     pub(crate) async fn changes(&self, sighting: &Sighting<'_>) -> Vec<ParsedChangeEventEntry> {
         let mut changes = Vec::new();
         if let Some((service_id, service_name)) = sighting.service {
@@ -136,23 +134,20 @@ impl ChangeDetector {
     /// What `scope` ran before `value`, when this report is the one that says it runs that now
     /// and it changed no more often within the hour than anything is deployed.
     async fn transition(&self, scope: &str, value: &str, at: DateTime<Utc>) -> Option<Transition> {
-        let found = match self.shared.as_valkey() {
-            Some(valkey) => self.transition_in(valkey, scope, value, at).await,
-            None => self.transition_in(&self.local, scope, value, at).await,
-        };
+        let found = self.find_transition(scope, value, at).await;
         found.unwrap_or_else(|err| {
             tracing::debug!("a deploy or a rollout may go unrecorded: {err}");
             None
         })
     }
 
-    async fn transition_in<C: CacheBackend + AtomicCacheBackend>(
+    async fn find_transition(
         &self,
-        cache: &C,
         scope: &str,
         value: &str,
         at: DateTime<Utc>,
     ) -> Result<Option<Transition>, CacheError> {
+        let cache = self.cache.as_ref();
         let at_ms = at.timestamp_millis();
         let seen_key = format!("{scope}:{value}");
         let seen = self.seen.lock().get(&seen_key, Instant::now());
@@ -198,7 +193,7 @@ impl ChangeDetector {
             // the state earlier, may have put that one back.
             cache.set(&state_key, next, SCOPE_TTL).await?;
             self.remember(&seen_key, at_ms);
-            let is_told = is_first && self.is_within_the_hours_limit(cache, scope, at).await?;
+            let is_told = is_first && self.is_within_the_hours_limit(scope, at).await?;
             return Ok(is_told.then_some(Transition {
                 previous,
                 is_rollback,
@@ -213,15 +208,14 @@ impl ChangeDetector {
     }
 
     /// `isWithinHourlyBudget`.
-    async fn is_within_the_hours_limit<C: AtomicCacheBackend>(
+    async fn is_within_the_hours_limit(
         &self,
-        cache: &C,
         scope: &str,
         at: DateTime<Utc>,
     ) -> Result<bool, CacheError> {
         let hour = at.timestamp() / 3600;
         let key = format!("change-detection-count-{scope}:{hour}");
-        if cache.increment_with_expiry(&key, HOUR).await? <= MAX_CHANGES_AN_HOUR {
+        if self.cache.increment_with_expiry(&key, HOUR).await? <= MAX_CHANGES_AN_HOUR {
             return Ok(true);
         }
         let mut warned = self.warned.lock();

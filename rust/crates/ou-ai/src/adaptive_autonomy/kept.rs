@@ -147,20 +147,23 @@ fn log_unanswered(key: &str, error: &ou_cache::CacheError) {
     tracing::warn!(key, %error, "adaptive autonomy: the shared cache did not answer");
 }
 
+/// What is kept here starts so.
+pub const ADAPTIVE_AUTONOMY_NAMESPACE: &str = "ai-adaptive";
+
 fn rule_state_key(project_id: Uuid, rule_id: Uuid) -> String {
-    format!("ai-adaptive-rule-state-{project_id}:{rule_id}")
+    format!("{ADAPTIVE_AUTONOMY_NAMESPACE}-rule-state-{project_id}:{rule_id}")
 }
 
 fn tuning_key(project_id: Uuid, detector: &str) -> String {
-    format!("ai-adaptive-detector-tuning-{project_id}:{detector}")
+    format!("{ADAPTIVE_AUTONOMY_NAMESPACE}-detector-tuning-{project_id}:{detector}")
 }
 
 fn ready_rules_key(project_id: Uuid) -> String {
-    format!("ai-adaptive-promotion-recs-{project_id}")
+    format!("{ADAPTIVE_AUTONOMY_NAMESPACE}-promotion-recs-{project_id}")
 }
 
 fn cursor_key(job: &str) -> String {
-    format!("ai-adaptive-autonomy-cursor-{job}")
+    format!("{ADAPTIVE_AUTONOMY_NAMESPACE}-autonomy-cursor-{job}")
 }
 
 /// The time at `key`, when it is one.

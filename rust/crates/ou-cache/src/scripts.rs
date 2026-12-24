@@ -223,15 +223,29 @@ static LIST_RANGE: CacheScript = CacheScript::new(
     },
 );
 
-/// Adds `ARGV[1]` to the set `KEYS[1]`, which expires `ARGV[2]` seconds after.
+/// Adds every member from `ARGV[2]` on to the set `KEYS[1]`, which expires `ARGV[1]` seconds
+/// after.
 static SET_ADD: CacheScript = CacheScript::new(
-    "redis.call('SADD', KEYS[1], ARGV[1])
-redis.call('EXPIRE', KEYS[1], ARGV[2])
+    "for i = 2, #ARGV do
+  redis.call('SADD', KEYS[1], ARGV[i])
+end
+redis.call('EXPIRE', KEYS[1], ARGV[1])
 return 1",
     |own, input| {
-        own.sadd(input.key(1), input.arg(1))?;
-        own.expire(input.key(1), input.seconds(2));
+        for member in input.args_from(2) {
+            own.sadd(input.key(1), member)?;
+        }
+        own.expire(input.key(1), input.seconds(1));
         Ok(Value::Integer(1))
+    },
+);
+
+/// `SISMEMBER KEYS[1] ARGV[1]`.
+static SET_CONTAINS: CacheScript = CacheScript::new(
+    "return redis.call('SISMEMBER', KEYS[1], ARGV[1])",
+    |own, input| {
+        let is_in = own.sismember(input.key(1), input.arg(1))?;
+        Ok(Value::Integer(i64::from(is_in)))
     },
 );
 
@@ -416,23 +430,57 @@ pub trait CacheStructures: CacheBackend {
         member: &str,
         ttl: Duration,
     ) -> Result<(), CacheError> {
-        let args = vec![member.to_string(), expiry(ttl)];
+        self.set_add_all_with_expiry(key, &[member.to_string()], ttl)
+            .await
+    }
+
+    /// Adds `members` to the set at `key`.
+    async fn set_add_all_with_expiry(
+        &self,
+        key: &str,
+        members: &[String],
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        if members.is_empty() {
+            return Ok(());
+        }
+        if let Some(kept) = self.kept_set(key) {
+            return kept.add_members(key, members, ttl).await;
+        }
+        let mut args = vec![expiry(ttl)];
+        args.extend_from_slice(members);
         self.run_script(&SET_ADD, vec![key.to_string()], args)
             .await?;
         Ok(())
     }
 
+    /// Whether the set at `key` holds `member`.
+    async fn set_contains(&self, key: &str, member: &str) -> Result<bool, CacheError> {
+        if let Some(kept) = self.kept_set(key) {
+            return kept.has_member(key, member).await;
+        }
+        let answer = self.run_script(&SET_CONTAINS, vec![key.to_string()], vec![member.into()]);
+        Ok(answer.await?.convert::<i64>()? == 1)
+    }
+
     /// Takes `members` out of the set at `key`.
     async fn set_remove(&self, key: &str, members: &[String]) -> Result<(), CacheError> {
-        if !members.is_empty() {
-            self.run_script(&SET_REMOVE, vec![key.to_string()], members.to_vec())
-                .await?;
+        if members.is_empty() {
+            return Ok(());
         }
+        if let Some(kept) = self.kept_set(key) {
+            return kept.remove_members(key, members).await;
+        }
+        self.run_script(&SET_REMOVE, vec![key.to_string()], members.to_vec())
+            .await?;
         Ok(())
     }
 
     /// Every member of the set at `key`; none when no set is there.
     async fn set_members(&self, key: &str) -> Result<Vec<String>, CacheError> {
+        if let Some(kept) = self.kept_set(key) {
+            return kept.members(key).await;
+        }
         let answer = self.run_script(&SET_MEMBERS, vec![key.to_string()], Vec::new());
         Ok(answer.await?.convert()?)
     }
