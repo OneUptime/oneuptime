@@ -5,12 +5,16 @@ import { JSONObject } from "../JSON";
  *
  * A probe that cannot send ICMP pings - no CAP_NET_RAW and no
  * net.ipv4.ping_group_range, or ICMP blocked on its way out - checks every
- * Ping and IP monitor with a TCP connection to port 80 instead. A router, a
- * switch or a database server answers pings but has nothing on port 80, so
- * it read Offline, and nothing on the result said why. The probe now marks
- * each such result (ProbeMonitorResponse.pingFallback): the port it
+ * Ping and IP monitor with a TCP connection to port 80 instead. The probe
+ * marks each such result (ProbeMonitorResponse.pingFallback): the port it
  * connected to, why it could not ping, and in the probe's own words what
  * its ICMP self-check found. The monitor's latest result shows it.
+ *
+ * A router, a switch or a database server answers pings but has nothing on
+ * port 80. A host that refuses the connection is online all the same. One
+ * that is silent there is offline only if it answered there before
+ * (hasAnsweredBefore); otherwise its result has no isOnline, and nothing is
+ * judged by it (#17751).
  *
  * A global probe is no project's: the server's operator runs it, and it
  * checks the monitors of every project that picks it. Its self-check is
@@ -50,6 +54,8 @@ export default interface PingFallback {
    * probe (#13049).
    */
   isGlobalProbe?: boolean | undefined;
+  // Set by OneUptime: the host, silent now, answered on this port before.
+  hasAnsweredBefore?: boolean | undefined;
 }
 
 export class PingFallbackUtil {
@@ -91,6 +97,9 @@ export class PingFallbackUtil {
           ? reason.trim().slice(0, MAX_PING_FALLBACK_REASON_LENGTH)
           : "",
       ...(json["isGlobalProbe"] === true ? { isGlobalProbe: true } : {}),
+      ...(json["hasAnsweredBefore"] === true
+        ? { hasAnsweredBefore: true }
+        : {}),
     };
   }
 

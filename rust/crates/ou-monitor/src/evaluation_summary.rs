@@ -215,6 +215,16 @@ impl MonitorEvaluationSummary {
         )
     }
 
+    /// The summary of a check whose probe, which cannot ping, connected to TCP port `port` of the
+    /// host instead and heard nothing.
+    pub(crate) fn without_answer(evaluated_at: DateTime<Utc>, port: u64) -> Self {
+        Self::not_evaluated(
+            evaluated_at,
+            "Not evaluated: the probe cannot send pings",
+            &format!("The probe connected to TCP port {port} of the host instead, and nothing came back. That does not say whether the host is up, so this check opened and resolved nothing. Pick a probe that can send pings, or give this one its pings back."),
+        )
+    }
+
     /// The summary of a check that OneUptime failed to evaluate, however often it tried.
     pub(crate) fn given_up(evaluated_at: DateTime<Utc>) -> Self {
         Self::not_evaluated(

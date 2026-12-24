@@ -26,7 +26,7 @@ flowchart TB
 Wanneer een controle mislukt, traceert de sonde ook de route naar de host en zoekt zijn naam op, en voegt wat ze vond aan het resultaat toe als **Netwerkpad op het moment van de storing**, zodat u ziet waar de route brak.
 
 > [!NOTE]
-> Sommige hostingproviders blokkeren ICMP op de machines waarop een sonde draait. Een sonde die helemaal geen pings kan versturen, controleert in plaats daarvan TCP-poort `80` op de host, zodat de monitor toch zegt of de host bereikbaar is. Pakketverlies en jitter worden dan niet gemeten.
+> Sommige hostingproviders blokkeren ICMP op de machines waarop een sonde draait. Een sonde die helemaal geen pings kan versturen, maakt in plaats daarvan verbinding met TCP-poort `80` op de host. Een host die de verbinding accepteert of weigert, is online, en een host die daar niet meer antwoordt, is offline. Pakketverlies en jitter worden dan niet gemeten.
 
 Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en kan uw host dus niet als offline markeren.
 
@@ -140,7 +140,11 @@ Om alleen te waarschuwen wanneer de latentie hoog blijft, zet u **Evalueer deze 
 :::details De host draait, maar de monitor meldt offline
 De host, of een firewall ervoor, beantwoordt geen ICMP-echoverzoeken van de sonde. Veel servers en cloudnetwerken laten ping standaard vallen. Sta ICMP-echoverzoeken van de sondes toe, of bewaak in plaats daarvan een dienst op de host met een [poortmonitor](/docs/monitor/port-monitor). **Netwerkpad op het moment van de storing**, bij de mislukte controle, toont hoe ver de route kwam.
 
-Toont het resultaat van de controle **Gecontroleerd met**, dan kon de sonde geen pings versturen en controleerde ze in plaats daarvan TCP-poort `80`, zodat een host die op pings antwoordt maar niets op poort `80` heeft, zoals een router, als offline wordt gemeld. Laat de monitor draaien op een sonde die pings kan versturen.
+Toont het resultaat van de controle **Gecontroleerd met**, dan kon de sonde geen pings versturen en maakte ze in plaats daarvan verbinding met TCP-poort `80`. Een host die daar eerder antwoordde en nu zwijgt, wordt als offline gemeld. Laat de monitor draaien op een sonde die pings kan versturen.
+:::
+
+:::details Geen sonde kan deze monitor controleren
+Geen van de sondes kan pings versturen, en de host antwoordt ook niet op TCP-poort `80`, dus niets zegt of hij bereikbaar is. De status van de monitor blijft de laatst vastgelegde, en na 15 minuten krijgen de eigenaren bericht. De pagina van de sonde zegt onder **Zelfcontroles** waarom ze niet kan pingen. Laat de monitor draaien op een sonde die dat kan, of geef deze haar pings terug: zie [wat een sonde nodig heeft om te pingen](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details De controle mislukt met "This probe could not resolve" voor de host
