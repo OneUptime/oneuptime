@@ -1035,6 +1035,22 @@ mod tests {
     }
 
     #[test]
+    fn a_public_dashboard_opens_on_the_auto_refresh_that_it_was_saved_with() {
+        let served = |saved: Value| {
+            let config = json!({ "refreshInterval": saved, "components": [] });
+            let view = sanitize_public_dashboard_view_config(&config)?;
+            view.get("refreshInterval").cloned()
+        };
+        for interval in ["off", "5s", "10s", "30s", "1m", "5m", "15m"] {
+            assert_eq!(served(json!(interval)), Some(json!(interval)));
+        }
+        // No interval of a dashboard: it opens as one that names none.
+        for other in [json!("2m"), json!("Off"), json!(5), Value::Null] {
+            assert_eq!(served(other.clone()), None, "{other}");
+        }
+    }
+
+    #[test]
     fn slo_widget_config_history_policy_and_format_record_cover_all_branches(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let slo_id = Uuid::new_v4();
