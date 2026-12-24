@@ -277,6 +277,7 @@ mod tests {
                 &recorded["check"],
                 now,
                 30,
+                &[],
             );
             let mut list = recorded["list"].clone();
             // How long a query took is stored here, where Node only judged it.

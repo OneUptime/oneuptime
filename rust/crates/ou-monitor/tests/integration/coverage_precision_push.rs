@@ -334,6 +334,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
         }),
         monday_noon,
         7,
+        &[],
     );
     assert!(!dns_pts.is_empty());
 
