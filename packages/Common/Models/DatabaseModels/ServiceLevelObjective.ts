@@ -472,7 +472,7 @@ export default class ServiceLevelObjective extends BaseModel {
     allowedValues: Object.values(SliType),
     title: "SLI Type",
     description:
-      "What this objective measures: Monitor Uptime (the share of time its monitors are up), Request Success (the share of its services' requests that did not fail) or Request Latency (the share of its services' requests served within the latency threshold). Metric is reserved and not measured yet.",
+      "What this objective measures: Monitor Uptime (the share of time its monitors are up), Request Success (the share of its services' requests that did not fail), Request Latency (the share of its services' requests served within the latency threshold) or Metric (the share of the events in a counter or a histogram its services send that were good).",
     defaultValue: SliType.MonitorUptime,
     isDefaultValueColumn: true,
     canReadOnRelationQuery: true,
@@ -811,7 +811,7 @@ export default class ServiceLevelObjective extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Target Percentage",
     description:
-      "Target of this Service Level Objective as a percentage (e.g. 99.9). Must be less than 100.",
+      "Target of this Service Level Objective as a percentage (e.g. 99.9). Must be greater than 0 and at most 99.999.",
   })
   public targetPercentage?: number = undefined;
 
@@ -928,7 +928,7 @@ export default class ServiceLevelObjective extends BaseModel {
     type: TableColumnType.Number,
     title: "At-Risk Threshold (%)",
     description:
-      "Percentage of remaining error budget at which the SLO status changes to At Risk. For example, 20 means the status becomes At Risk when less than 20% of the error budget remains.",
+      "Percentage of remaining error budget at which the SLO status changes to At Risk. For example, 20 means the status becomes At Risk when 20% of the error budget or less remains.",
     defaultValue: 20,
     isDefaultValueColumn: true,
   })

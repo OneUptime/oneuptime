@@ -274,7 +274,7 @@ export default class DataStore extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Kind",
     description:
-      "What kind of store it is: an S3 bucket, an RDS instance, a PostgreSQL database, a service's logs.",
+      "What kind of store it is: an S3 bucket, an RDS instance, a PostgreSQL database, a service's logs. A create takes every kind but Security Events, Network Flows, Security Address Vault and Security User Vault: OneUptime adds those stores itself, once the project has such data.",
   })
   public kind?: DataStoreKind = undefined;
 

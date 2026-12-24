@@ -103,6 +103,16 @@ const DELIBERATE_SUBSETS: Readonly<Record<string, string>> = {
     "an automatic response policy challenges or blocks the address a detection is about at the edge, never a file, so never BlockAndQuarantine, which SecurityBlockAction has for a file a person or a playbook blocks on every machine (#10346)",
   "SecurityAutomaticResponsePolicy.duration":
     "an automatic block always ends: a policy's first block lasts 1 hour, 24 hours or 7 days, and the repeat-offender ladder climbs no further than 7 days (SECURITY_REPEAT_OFFENDER_LADDER), while a person's block of the same SecurityBlockDuration may also last 30 days or until lifted",
+  "SecurityProtectedEntity.entityType":
+    "a project protects the users, hosts, containers, addresses, domains and files that playbooks contain or the blocklist blocks (PROTECTED_ENTITY_TYPES): a URL by its domain, and never a process, a data store or another value a case can be about",
+  "DetectionRuleException.entityType":
+    "an entity exception names who a detection is about: a user, a host or an address (DETECTION_RULE_EXCEPTION_ENTITY_TYPES); a domain, a URL or a hash is threat intel's to judge, and a value exception skips one",
+  "SecurityEntityCriticality.entityType":
+    "only what has a risk score matters more or less: users, hosts, addresses and data stores (RISK_ENTITY_TYPES)",
+  "SecurityWatchlist.entityType":
+    "a watchlist holds the kinds of entity a security event names, and Other for any value (SECURITY_WATCHLIST_ENTITY_TYPES): a data store or a container is what a case is about, and no list is of one",
+  "SecurityHunt.timeRange":
+    "a hunt searches back from the time it is opened (SECURITY_HUNT_TIME_RANGES), so never over Custom, whose two times it has no field for",
   "SecurityPlaybook.trigger":
     "a playbook runs when a case opens, a detection joins it, OneUptime AI triages it as likely malicious, or by hand (SECURITY_PLAYBOOK_TRIGGERS); OneUptime AI's own step runs (#10352) say OneUptimeAi and an automatic response policy's (#10350) say AutomaticResponse, neither ever a playbook's trigger, so no playbook can be set to run as OneUptime AI or as a policy",
   "GlobalConfig.smsProvider":

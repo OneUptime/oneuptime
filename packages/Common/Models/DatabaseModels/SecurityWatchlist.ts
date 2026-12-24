@@ -195,7 +195,16 @@ export default class SecurityWatchlist extends BaseModel {
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
-    allowedValues: Object.values(SecurityEntityType),
+    allowedValues: [
+      SecurityEntityType.User,
+      SecurityEntityType.Host,
+      SecurityEntityType.IpAddress,
+      SecurityEntityType.FileHash,
+      SecurityEntityType.Domain,
+      SecurityEntityType.Url,
+      SecurityEntityType.Process,
+      SecurityEntityType.Other,
+    ],
     canReadOnRelationQuery: true,
     title: "Holds",
     description:

@@ -325,3 +325,74 @@ pub fn register_model_hooks(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::data_security::kinds::{DATA_STORE_KINDS, DECLARED_KINDS};
+    use crate::detection_rule_exceptions::EXCEPTION_ENTITY_TYPES;
+    use crate::security_entity_risk::score::{DETECTION_SOURCES, RISK_ENTITY_TYPES};
+    use crate::security_hunts::hunt::SECURITY_HUNT_TIME_RANGES;
+    use crate::security_protected_entities::PROTECTED_ENTITY_TYPES;
+    use ou_schema_ir::{find_pg_table, PgColumnDescriptor};
+
+    /// A column as the API reference, the Terraform provider and the MCP server read it.
+    fn field(table: &str, column: &str) -> Option<&'static PgColumnDescriptor> {
+        find_pg_table(table).and_then(|table| table.find_column(column))
+    }
+
+    #[test]
+    fn the_reference_names_the_words_the_server_takes() {
+        for (table, column, takes) in [
+            (
+                "SecurityProtectedEntity",
+                "entityType",
+                PROTECTED_ENTITY_TYPES.to_vec(),
+            ),
+            (
+                "DetectionRuleException",
+                "entityType",
+                EXCEPTION_ENTITY_TYPES.to_vec(),
+            ),
+            (
+                "SecurityEntityCriticality",
+                "entityType",
+                RISK_ENTITY_TYPES.to_vec(),
+            ),
+            (
+                "SecurityWatchlist",
+                "entityType",
+                super::security_watchlist::ENTITY_TYPES.to_vec(),
+            ),
+            (
+                "SecurityHunt",
+                "timeRange",
+                SECURITY_HUNT_TIME_RANGES.map(|(range, _)| range).to_vec(),
+            ),
+            (
+                "SecurityPlaybook",
+                "detectionSource",
+                DETECTION_SOURCES.to_vec(),
+            ),
+            (
+                "DataStore",
+                "kind",
+                DATA_STORE_KINDS.iter().map(|info| info.kind).collect(),
+            ),
+        ] {
+            let named = field(table, column).map(PgColumnDescriptor::values_it_takes);
+            assert_eq!(named, Some(takes.as_slice()), "{table}.{column}");
+        }
+    }
+
+    /// OneUptime adds some kinds of store itself: the list holds them, a create refuses them.
+    #[test]
+    fn the_reference_says_which_data_stores_nobody_adds() {
+        let [others @ .., last] = &DECLARED_KINDS;
+        let says = format!(
+            "A create takes every kind but {} and {last}:",
+            others.join(", ")
+        );
+        let said = field("DataStore", "kind").and_then(|kind| kind.description);
+        assert!(said.is_some_and(|said| said.contains(&says)), "{said:?}");
+    }
+}

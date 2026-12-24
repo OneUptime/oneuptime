@@ -72,7 +72,7 @@ const UPDATE_PERMS: Array<Permission> = [
   pluralName: "Inventory Item Relationships",
   icon: IconProp.FlowDiagram,
   tableDescription:
-    "Directed relationships between telemetry entities (runs-on, member-of, hosted-on, part-of, instance-of), inferred from resource co-occurrence.",
+    "Directed relationships between telemetry entities (runs-on, member-of, hosted-on, part-of, instance-of, depends-on), inferred from resource co-occurrence.",
 })
 /*
  * Natural key + upsert conflict target for the throttled ingest reconciler,
@@ -143,7 +143,7 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
     canReadOnRelationQuery: true,
     title: "Relationship Type",
     description:
-      "The inferred relationship (runs-on, member-of, hosted-on, part-of, instance-of).",
+      "The inferred relationship (runs-on, member-of, hosted-on, part-of, instance-of, depends-on).",
     example: "runs-on",
   })
   public relationshipType?: EntityRelationshipType = undefined;

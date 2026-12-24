@@ -243,7 +243,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     allowedValues: Object.values(AutoRemediationTriggerEntity),
     title: "Trigger Entity Type",
     description:
-      "Which kind of signal this rule decides about: Incident or Alert - or Profile, the slow code OneUptime finds in a service's profiles, or Trace, the slow and failing operations OneUptime finds in a service's traces, or Exception, the new and rising exceptions OneUptime finds in a service, or Log, the error, missing and noisy logs OneUptime finds in a service's logs, or Metric, the problems OneUptime finds in a service's metrics, or DataSecurityIssue, a Data Security check that failed on a store.",
+      "Which kind of signal this rule decides about: Incident or Alert - or Profile, the slow code OneUptime finds in a service's profiles, or Trace, the slow and failing operations OneUptime finds in a service's traces, or Exception, the new and rising exceptions OneUptime finds in a service, or Log, the error, missing and noisy logs OneUptime finds in a service's logs, or Metric, the problems OneUptime finds in a service's metrics, or DataSecurityIssue, a Data Security check that failed on a store, or CloudSaving, a saving OneUptime finds in a cloud account.",
   })
   public triggerEntityType?: AutoRemediationTriggerEntity = undefined;
 
@@ -1314,7 +1314,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     required: false,
     title: "Cloud Saving: Monthly Limit",
     description:
-      "Savings AI rules only: the most a saving may be worth a month, in its currency, for OneUptime AI to make it without asking. A saving worth more is proposed instead. Empty for no limit.",
+      "Savings AI rules only: the most a saving may be worth a month, in its currency, for OneUptime AI to make it without asking, from 0 to 10000000. A saving worth more is proposed instead. Empty is a limit of 500.",
     example: "500",
   })
   public cloudSavingMonthlyLimit?: number = undefined;

@@ -85,8 +85,11 @@ fn entity_fields(entity_type: &str) -> &'static [&'static str] {
     }
 }
 
+/// The kinds of entity a rule can skip (`DETECTION_RULE_EXCEPTION_ENTITY_TYPES`).
+pub(crate) const EXCEPTION_ENTITY_TYPES: [&str; 3] = ["User", "Host", "IP Address"];
+
 fn is_exception_entity_type(entity_type: Option<&str>) -> bool {
-    matches!(entity_type, Some("User" | "Host" | "IP Address"))
+    entity_type.is_some_and(|entity_type| EXCEPTION_ENTITY_TYPES.contains(&entity_type))
 }
 
 /// Whether `exception` applies to a read of events that happened from `from` to `until`, at

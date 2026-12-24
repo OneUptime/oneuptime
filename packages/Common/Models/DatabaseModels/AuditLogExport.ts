@@ -242,13 +242,14 @@ export default class AuditLogExport extends BaseModel {
 
   /*
    * WHICH VERSION OF THE RECORD THE EXPORT SENDS (AuditLogExportRecord):
-   * 2 also says what changed in a workflow's steps and in JSON
-   * (changes[].summary); 1 is the record as it was first sent. An export
-   * saved before version 2 existed keeps 1 - the column's default, which
-   * the migration gave every such row - so nothing that reads it has to
-   * change. A new export sends the newest version unless it asks for an
-   * older one (AuditLogExportService). A change applies to the entries sent
-   * from then on, each of which says its version.
+   * 3 also says as whom a workflow's step ran, 2 also says what changed in a
+   * workflow's steps and in JSON (changes[].summary); 1 is the record as it
+   * was first sent. An export saved before version 2 existed keeps 1 - the
+   * column's default, which the migration gave every such row - and one
+   * saved before version 3 keeps 2, so nothing that reads it has to change.
+   * A new export sends the newest version unless it asks for an older one.
+   * A change applies to the entries sent from then on, each of which says
+   * its version.
    */
   @ColumnAccessControl({
     create: adminPermissions,
@@ -261,8 +262,8 @@ export default class AuditLogExport extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Record Version",
     description:
-      "Which version of the record each entry is sent as: 2 also says what changed in a workflow's steps and in JSON, 1 is the record as it was first sent. A new export sends 2 unless it asks for 1; an export saved before version 2 keeps 1.",
-    example: 2,
+      "Which version of the record each entry is sent as: 3 says as whom a workflow's step ran, 2 and 3 say what changed in a workflow's steps and in JSON, and 1 is the record as it was first sent. A new export sends 3 unless it asks for an older version; an export saved before version 2 keeps 1, and one saved before version 3 keeps 2.",
+    example: 3,
   })
   public schemaVersion?: number = undefined;
 

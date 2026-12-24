@@ -143,7 +143,12 @@ export default class SecurityEntityCriticality extends BaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
-    allowedValues: Object.values(SecurityEntityType),
+    allowedValues: [
+      SecurityEntityType.User,
+      SecurityEntityType.Host,
+      SecurityEntityType.IpAddress,
+      SecurityEntityType.DataStore,
+    ],
     canReadOnRelationQuery: true,
     title: "Type",
     description:

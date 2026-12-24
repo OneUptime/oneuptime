@@ -156,6 +156,22 @@ impl ModelHooks for InventoryItemHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_schema_ir::find_pg_table;
+
+    /// OneUptime discovers most entities itself: the list holds their types, a create refuses them.
+    #[test]
+    fn the_reference_says_which_entities_people_add() {
+        let [others @ .., last] = MANUAL_ENTITY_TYPES else {
+            return assert!(!MANUAL_ENTITY_TYPES.is_empty());
+        };
+        let says = format!("A create takes {} or {last}:", others.join(", "));
+        let entity_type =
+            find_pg_table("InventoryItem").and_then(|table| table.find_column("entityType"));
+        let said = entity_type.and_then(|column| column.description);
+        assert!(said.is_some_and(|said| said.contains(&says)), "{said:?}");
+        let listed = entity_type.map_or(&[][..], |column| column.values_it_takes());
+        assert!(MANUAL_ENTITY_TYPES.iter().all(|kind| listed.contains(kind)));
+    }
 
     #[test]
     fn manual_entity_key_matches_node_canonical_hash_and_escaping() {
