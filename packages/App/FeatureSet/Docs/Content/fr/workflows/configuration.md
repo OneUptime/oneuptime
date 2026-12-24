@@ -254,6 +254,8 @@ La fenêtre est glissante : chaque exécution enregistrée par le projet, à la 
 
 Le moteur d'exécution vérifie l'échéance avant et après chaque bloc, et marque une exécution en retard **Délai dépassé** dès que la main lui revient. Il ne peut pas interrompre un bloc en cours de route : les blocs qui attendent le réseau ont donc leurs propres délais : une requête Generate Text with AI abandonne au bout de 60 secondes au plus, et une demande de jeton OAuth 2.0 au bout de 20. Une attente sur un bloc **Pause** ne compte pas dans la durée d'une exécution : l'exécution est mise de côté et reçoit 2 nouvelles minutes à son réveil.
 
+Un bloc **Exécuter du JavaScript personnalisé** peut utiliser jusqu'à 128 Mo de mémoire. Un script qui a besoin de plus de 2 Mo prend le reste sur ce que le serveur a pour tous les scripts, 512 Mo. Quand d'autres scripts l'occupent, il attend qu'ils se terminent. Cette attente ne compte pas dans les 5 secondes du bloc, mais elle compte dans les 2 minutes de l'exécution.
+
 ## Limite d'appels entre flux de travail
 
 Le composant **Exécuter un autre flux de travail** permet à un flux de travail d'en démarrer un autre. Pour éviter les boucles où le flux de travail A démarre B, qui redémarre A, une chaîne de flux de travail qui se démarrent les uns les autres est refusée quand elle reviendrait vers un flux de travail qui en fait déjà partie, ou dépasserait 10 flux de travail de profondeur. Le bloc **Exécuter un autre flux de travail** prend alors sa sortie **Erreur**, et l'erreur montre la chaîne.

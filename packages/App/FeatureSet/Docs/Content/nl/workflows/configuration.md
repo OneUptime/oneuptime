@@ -254,6 +254,8 @@ Het venster schuift mee: elke uitvoering die het project vastlegt, handmatig of 
 
 De uitvoerder controleert de deadline vóór en na elk blok en markeert een uitvoering die te laat is als **Time-out** zodra hij weer aan zet is. Hij kan een blok niet halverwege onderbreken, dus blokken die op het netwerk wachten, hebben eigen tijdslimieten: een verzoek van Generate Text with AI geeft het na hooguit 60 seconden op, en een OAuth 2.0-tokenverzoek na 20. Wachten op een **Pauze**-blok telt niet mee voor de tijd van een uitvoering: de uitvoering wordt opzijgezet en krijgt bij het ontwaken weer 2 verse minuten.
 
+Een **Eigen JavaScript uitvoeren**-blok kan tot 128 MB geheugen gebruiken. Een script dat meer dan 2 MB nodig heeft, neemt de rest uit wat de server voor alle scripts heeft, 512 MB. Als andere scripts dat in gebruik hebben, wacht het tot die klaar zijn. Het wachten telt niet mee voor de 5 seconden van het blok, maar wel voor de 2 minuten van de uitvoering.
+
 ## Limiet op het aanroepen van andere workflows
 
 Met het component **Andere workflow uitvoeren** kan de ene workflow een andere starten. Om lussen te voorkomen waarin workflow A B start, die A weer start, wordt een keten van workflows die elkaar starten geweigerd als die zou terugkeren naar een workflow die er al in zit, of dieper zou gaan dan 10 workflows. Het **Andere workflow uitvoeren**-blok neemt dan zijn uitgang **Fout**, en de fout toont de keten.

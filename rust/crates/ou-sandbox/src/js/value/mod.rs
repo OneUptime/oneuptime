@@ -676,7 +676,7 @@ pub const TOO_DEEP_TO_COPY: &str = "RangeError: Maximum call stack size exceeded
 /// with the bytes it would need.
 pub(crate) fn push_within(out: &mut String, text: &str, room: usize) -> Result<(), usize> {
     let needed = out.len().saturating_add(text.len());
-    if needed > room {
+    if needed > room || !heap::may_write(needed) {
         return Err(needed);
     }
     out.push_str(text);

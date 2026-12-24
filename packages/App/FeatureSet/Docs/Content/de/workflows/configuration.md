@@ -254,6 +254,8 @@ Das Fenster rollt: Jede Ausführung, die das Projekt aufzeichnet, von Hand oder 
 
 Der Runner prüft die Frist vor und nach jedem Baustein und markiert eine überfällige Ausführung als **Zeitüberschreitung**, sobald er wieder die Kontrolle hat. Er kann einen Baustein nicht mittendrin unterbrechen, daher haben Bausteine, die auf das Netz warten, eigene Zeitgrenzen: Eine Anfrage von Generate Text with AI gibt nach höchstens 60 Sekunden auf, eine OAuth-2.0-Token-Anfrage nach 20. Das Warten an einem **Pause**-Baustein zählt nicht zur Zeit einer Ausführung: Die Ausführung wird beiseitegelegt und bekommt beim Aufwachen frische 2 Minuten.
 
+Ein **Eigenes JavaScript ausführen**-Baustein kann bis zu 128 MB Speicher verwenden. Ein Skript, das mehr als 2 MB braucht, nimmt den Rest aus dem, was der Server für alle Skripte hat, 512 MB. Wenn andere Skripte diesen Speicher belegen, wartet es, bis sie fertig sind. Das Warten zählt nicht zu den 5 Sekunden des Bausteins, aber zu den 2 Minuten der Ausführung.
+
 ## Grenze beim Aufrufen anderer Workflows
 
 Mit der Komponente **Anderen Arbeitsablauf ausführen** startet ein Workflow einen anderen. Um Schleifen zu verhindern, in denen Workflow A B startet, der wieder A startet, wird eine Kette von Workflows, die einander starten, abgelehnt, wenn sie zu einem Workflow zurückführen würde, der schon in ihr ist, oder tiefer als 10 Workflows ginge. Der **Anderen Arbeitsablauf ausführen**-Baustein nimmt dann seinen Ausgang **Fehler**, und der Fehler zeigt die Kette.
