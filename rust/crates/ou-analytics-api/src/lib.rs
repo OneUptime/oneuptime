@@ -49,7 +49,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use caller::CallerResolver;
-use ou_db_ch::{ClickHouseClient, ClickHouseError};
+use ou_db_ch::{ClickHouseClient, ClickHouseError, READ_TOOK_TOO_LONG};
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
@@ -376,13 +376,24 @@ impl From<ScopeError> for AnalyticsApiError {
 impl From<ClickHouseError> for AnalyticsApiError {
     fn from(err: ClickHouseError) -> Self {
         match err {
-            ClickHouseError::Timeout(m) => Self::Timeout(format!(
-                "This query took longer than allowed and was stopped before it finished. Try a shorter time range or more specific filters. ({m})"
-            )),
+            ClickHouseError::Timeout(detail) => {
+                log_timeout(&detail);
+                Self::Timeout(READ_TOOK_TOO_LONG.to_string())
+            }
             ClickHouseError::BadQuery(m) => Self::BadData(m),
             other => Self::Internal(other.to_string()),
         }
     }
+}
+
+/// Keeps in the log why a read ran out of time: the detail names where ClickHouse runs and what
+/// it was sent, so the answer says only what to do.
+pub(crate) fn log_timeout(detail: &str) {
+    tracing::warn!(
+        error = detail,
+        request_id = current_request_id().as_deref().unwrap_or(""),
+        "a read of telemetry ran out of time"
+    );
 }
 
 impl IntoResponse for AnalyticsApiError {

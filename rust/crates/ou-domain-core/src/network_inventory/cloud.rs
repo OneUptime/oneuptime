@@ -1,6 +1,7 @@
 //! CloudResourceAPI, CloudConnectionAPI, and ResourceAiAccessAPI routes.
 
 use super::*;
+use ou_db_ch::READ_TOOK_TOO_LONG;
 
 pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
     Router::new()
@@ -630,7 +631,11 @@ pub(super) async fn cloud_metrics_unreported(
     )
     .await
     .map_err(|err| match err {
-        ClickHouseError::Timeout(msg) => DomainError::QueryTimeout(msg),
+        ClickHouseError::Timeout(detail) => {
+            // Why is for the log: it names where ClickHouse runs.
+            tracing::warn!(error = %detail, "the read of a cloud resource's metrics ran out of time");
+            DomainError::QueryTimeout(READ_TOOK_TOO_LONG.to_string())
+        }
         other => DomainError::Internal(format!(
             "Failed reading metric history from ClickHouse: {other}"
         )),
