@@ -1,0 +1,104 @@
+<div class="py-8">
+   <article class="prose">
+      <!-- Hero Section -->
+      <div class="mb-7">
+         <div class="mb-3.5 flex items-center gap-2">
+            <span class="ref-eyebrow-pill">
+               <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path>
+               </svg>
+               <span>{{ t("pages.authentication.badge") }}</span>
+            </span>
+         </div>
+         <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl">{{ t("pages.authentication.title") }}</h1>
+         <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]">{{ t("pages.authentication.intro") }}</p>
+      </div>
+
+      <!-- 3-Step Visual Setup Strip -->
+      <div class="not-prose mb-8 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+         <div class="ref-bento-card p-4">
+            <div class="mb-2 flex items-start gap-2">
+               <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-surface-soft font-mono text-[0.6875rem] font-bold text-ink">01</span>
+               <div class="text-sm font-semibold leading-snug text-ink">{{ t("pages.authentication.step1Title") }}</div>
+            </div>
+            <p class="m-0 text-xs leading-relaxed text-ink-subtle">{{ t("pages.authentication.step1Body") }}</p>
+         </div>
+         <div class="ref-bento-card p-4">
+            <div class="mb-2 flex items-start gap-2">
+               <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-surface-soft font-mono text-[0.6875rem] font-bold text-ink">02</span>
+               <div class="text-sm font-semibold leading-snug text-ink">{{ t("pages.authentication.step2Title") }}</div>
+            </div>
+            <p class="m-0 text-xs leading-relaxed text-ink-subtle">{{ t("pages.authentication.step2Body") }}</p>
+         </div>
+         <div class="ref-bento-card p-4">
+            <div class="mb-2 flex items-start gap-2">
+               <span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-surface-soft font-mono text-[0.6875rem] font-bold text-ink">03</span>
+               <div class="text-sm font-semibold leading-snug text-ink">{{ t("pages.authentication.step3Title") }}</div>
+            </div>
+            <p class="m-0 text-xs leading-relaxed text-ink-subtle">{{ t("pages.authentication.step3Body") }}</p>
+         </div>
+      </div>
+
+      <h2 id="generate-api-key" class="mt-12 mb-4 scroll-mt-24 text-xl font-semibold text-ink">
+         {{ t("pages.authentication.generateApiKey") }}
+      </h2>
+      <p class="leading-relaxed text-ink-muted">{{ t("pages.authentication.generateApiKeyBody") | safe }}</p>
+      <a class="mt-4 inline-flex items-center gap-1 font-medium text-accent transition-colors hover:text-accent-strong" href="/reference/{{ lang }}/permissions">
+         {{ t("pages.authentication.readMorePermissions") }}
+         <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" class="rtl-mirror h-5 w-5">
+            <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" d="m11.5 6.5 3 3.5m0 0-3 3.5m3-3.5h-9"></path>
+         </svg>
+      </a>
+
+      <h2 id="project-id" class="mt-12 mb-4 scroll-mt-24 text-xl font-semibold text-ink">
+         {{ t("pages.authentication.projectId") }}
+      </h2>
+      <p class="leading-relaxed text-ink-muted">{{ t("pages.authentication.projectIdBody") | safe }}</p>
+
+      <h2 id="auth-with-api-key" class="mt-12 mb-4 scroll-mt-24 text-xl font-semibold text-ink">
+         {{ t("pages.authentication.authWithApiKey") }}
+      </h2>
+      <p class="mb-6 leading-relaxed text-ink-muted">{{ t("pages.authentication.authWithApiKeyBody") | safe }}</p>
+
+      {% with title = t("pages.authentication.exampleApiRequest"), requestUrl = "/api/monitor/get-list?skip=0&limit=10", requestType = "POST", codeExamples = pageData.authExamples %}{% include "code_tabs.html" %}{% endwith %}
+
+      <div class="mt-6 rounded-xl border border-warn/30 bg-warn-soft p-4">
+         <div class="flex gap-3">
+            <div class="flex-shrink-0">
+               <svg aria-hidden="true" class="h-5 w-5 text-warn" viewBox="0 0 20 20" fill="currentColor">
+                  <path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
+               </svg>
+            </div>
+            <p class="mb-0 text-sm text-warn">{{ t("pages.authentication.warning") }}</p>
+         </div>
+      </div>
+
+      <!-- Auth Troubleshooting Card -->
+      <h2 id="troubleshooting" class="mt-12 mb-4 scroll-mt-24 border-t border-line pt-8 text-xl font-semibold text-ink">
+         {{ t("pages.authentication.troubleshootingTitle") }}
+      </h2>
+      <div class="not-prose grid grid-cols-1 gap-4 sm:grid-cols-3">
+         <div class="rounded-xl border border-line bg-surface p-4">
+            <div class="mb-1.5 flex items-center gap-2">
+               <span class="rounded-md bg-danger-soft px-2 py-0.5 font-mono text-xs font-bold text-danger">401</span>
+               <span class="text-sm font-semibold text-ink">{{ t("pages.authentication.err401Title") }}</span>
+            </div>
+            <p class="text-xs leading-relaxed text-ink-subtle">{{ t("pages.authentication.err401Body") }}</p>
+         </div>
+         <div class="rounded-xl border border-line bg-surface p-4">
+            <div class="mb-1.5 flex items-center gap-2">
+               <span class="rounded-md bg-danger-soft px-2 py-0.5 font-mono text-xs font-bold text-danger">400</span>
+               <span class="text-sm font-semibold text-ink">{{ t("pages.authentication.err400Title") }}</span>
+            </div>
+            <p class="text-xs leading-relaxed text-ink-subtle">{{ t("pages.authentication.err400Body") }}</p>
+         </div>
+         <div class="rounded-xl border border-line bg-surface p-4">
+            <div class="mb-1.5 flex items-center gap-2">
+               <span class="rounded-md bg-warn-soft px-2 py-0.5 font-mono text-xs font-bold text-warn">422</span>
+               <span class="text-sm font-semibold text-ink">{{ t("pages.authentication.err422Title") }}</span>
+            </div>
+            <p class="text-xs leading-relaxed text-ink-subtle">{{ t("pages.authentication.err422Body") }}</p>
+         </div>
+      </div>
+   </article>
+</div>
