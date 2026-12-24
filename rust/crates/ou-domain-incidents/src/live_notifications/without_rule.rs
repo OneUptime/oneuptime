@@ -2,8 +2,9 @@
 //! (`OnCallPageLine.ts`), and the emails to those who can change that, the owners of the policy
 //! and the person (`OnCallNotificationAlertingService`).
 
+use super::unusable::{Reader, UnusableMethod};
 use super::{
-    DispatchChannel, LiveNotificationDispatcher, LoadedPageRow, RuleScope, PAGE_RULE_TYPES,
+    fit, DispatchChannel, LiveNotificationDispatcher, LoadedPageRow, RuleScope, PAGE_RULE_TYPES,
 };
 use crate::on_their_way;
 use crate::paging_feed::text::{STEP_ERROR, STEP_NOTIFICATION_SENT, STEP_SKIPPED};
@@ -15,6 +16,7 @@ use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEma
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::rules::UserOnCallPageStatus;
 use serde_json::{json, Map};
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use std::time::Duration;
 use uuid::Uuid;
@@ -37,6 +39,51 @@ pub(super) enum NoRuleSends {
     NoRule,
     /// Each that is goes through one of these channels, and they are off.
     ChannelsOff(Vec<&'static str>),
+    /// Each that is names one of these `methods`, and none of them can be used, or goes through
+    /// a channel that is `off`.
+    Unusable {
+        methods: Vec<UnusableMethod>,
+        off: Vec<&'static str>,
+    },
+}
+
+impl NoRuleSends {
+    /// Why nothing goes out by rules that go through channels that are `off`, or name `methods`
+    /// that cannot be used.
+    pub(super) fn why(off: Vec<&'static str>, methods: Vec<UnusableMethod>) -> Self {
+        let off = each_once(off);
+        if !methods.is_empty() {
+            Self::Unusable { methods, off }
+        } else if off.is_empty() {
+            Self::NoRule
+        } else {
+            Self::ChannelsOff(off)
+        }
+    }
+
+    /// The channels that are off.
+    fn off(&self) -> &[&'static str] {
+        match self {
+            Self::NoRule => &[],
+            Self::ChannelsOff(off) | Self::Unusable { off, .. } => off,
+        }
+    }
+
+    /// The channels of the rules' methods.
+    fn channels(&self) -> Vec<&'static str> {
+        let unusable = match self {
+            Self::Unusable { methods, .. } => methods.as_slice(),
+            Self::NoRule | Self::ChannelsOff(_) => &[],
+        };
+        let names = unusable.iter().map(|method| method.channel.name());
+        each_once(names.chain(self.off().iter().copied()).collect())
+    }
+}
+
+fn each_once(mut names: Vec<&'static str>) -> Vec<&'static str> {
+    let mut named = HashSet::new();
+    names.retain(|name| named.insert(*name));
+    names
 }
 
 /// Where a page went that none of its person's rules can send.
@@ -109,8 +156,16 @@ impl PageWithoutRule {
     fn message(&self, fallback: &Fallback, person: Option<&str>) -> String {
         let severity = &self.severity;
         let person = person.unwrap_or("This responder");
-        let off = match &self.why {
-            NoRuleSends::ChannelsOff(off) => off.join(", "),
+        let (goes, to_do) = match &self.why {
+            NoRuleSends::ChannelsOff(_) => ("goes through a channel that is switched off", ""),
+            NoRuleSends::Unusable { methods, .. } => (
+                "names a method that cannot be used",
+                if methods.iter().any(UnusableMethod::is_theirs) {
+                    " Ask them to verify it, or to register it again, in User Settings > Notification Methods."
+                } else {
+                    " A server admin can set it right in the Admin Dashboard, under Settings > Notifications > Custom Channels."
+                },
+            ),
             NoRuleSends::NoRule => {
                 return match fallback {
                     Fallback::To(channels) => format!(
@@ -129,19 +184,23 @@ impl PageWithoutRule {
             Fallback::SwitchedOff => ", and this project does not fall back on people's verified methods, so this page was not delivered.".to_string(),
             Fallback::NoMethod => format!(", and {person} has no verified notification method on a channel that is on, so this page could not be delivered."),
         };
-        format!("Every notification rule for {severity} goes through a channel that is switched off ({off}){became}")
+        let channels = self.why.channels().join(", ");
+        format!("Every notification rule for {severity} {goes} ({channels}){became}{to_do}")
     }
 
-    /// Who can turn on the channels that their rules go through, for an email.
-    fn who_turns_them_on(&self) -> Vec<String> {
-        let NoRuleSends::ChannelsOff(off) = &self.why else {
-            return Vec::new();
+    /// What is wrong with the methods that their rules name and who sets it right, for an email
+    /// to `reader`.
+    fn what_to_set_right(&self, reader: Reader) -> Vec<String> {
+        let unusable = match &self.why {
+            NoRuleSends::Unusable { methods, .. } => methods.as_slice(),
+            NoRuleSends::NoRule | NoRuleSends::ChannelsOff(_) => &[],
         };
-        let sentences = who_turns_on(off);
-        sentences
+        let of_methods = unusable.iter().map(|method| method.sentence(reader));
+        let of_channels = who_turns_on(self.why.off());
+        let of_channels = of_channels
             .iter()
-            .map(|sentence| format!("{}.", escape_html(sentence)))
-            .collect()
+            .map(|sentence| format!("{}.", escape_html(sentence)));
+        of_methods.chain(of_channels).collect()
     }
 
     /// Logs that `whom` could not be told of it.
@@ -159,6 +218,7 @@ impl PageWithoutRule {
         let why = match self.why {
             NoRuleSends::NoRule => "without-rule",
             NoRuleSends::ChannelsOff(_) => "channels-off",
+            NoRuleSends::Unusable { .. } => "unusable-methods",
         };
         format!(
             "on-call-page-{why}:{whom}:{}:{}:{}",
@@ -208,13 +268,17 @@ fn list(channels: &[&str]) -> String {
     }
 }
 
-/// What somebody has whose rules for a page all go through the channels `off`.
-fn only_channels_off(off: &[&str]) -> String {
-    let are = match off {
-        [_] => "a channel that is switched off",
-        _ => "channels that are switched off",
+/// What somebody has none of whose rules for a page can send it.
+fn rules_that_send_nothing(why: &NoRuleSends) -> String {
+    let channels = why.channels();
+    let are = match (why, channels.as_slice()) {
+        (NoRuleSends::NoRule, _) => return "no notification rule for it".to_string(),
+        (NoRuleSends::ChannelsOff(_), [_]) => "on a channel that is switched off",
+        (NoRuleSends::ChannelsOff(_), _) => "on channels that are switched off",
+        (NoRuleSends::Unusable { .. }, [_]) => "with a method that cannot be used",
+        (NoRuleSends::Unusable { .. }, _) => "with methods that cannot be used",
     };
-    format!("notification rules for it only on {are} ({})", list(off))
+    format!("notification rules for it only {are} ({})", list(&channels))
 }
 
 /// The names in it are people's, so each is escaped: the template shows a message as it is.
@@ -230,16 +294,20 @@ fn letter_to_owners(
         Some(name) => format!("{} ({})", escape_html(name), escape_html(&paged.email)),
         None => escape_html(&paged.email),
     };
-    let (rules, no_method, to_do) = match &page.why {
+    let rules = rules_that_send_nothing(&page.why);
+    let on_a_channel = ", and no verified notification method on a channel that is on";
+    let (no_method, to_do) = match &page.why {
         NoRuleSends::NoRule => (
-            "no notification rule for it".to_string(),
             " and no verified notification method to fall back on",
             format!("Ask them to add a rule for {severity} {noun} in"),
         ),
-        NoRuleSends::ChannelsOff(off) => (
-            only_channels_off(off),
-            ", and no verified notification method on a channel that is on",
+        NoRuleSends::ChannelsOff(_) => (
+            on_a_channel,
             format!("Switch that on again, or ask them to add a rule for {severity} {noun} on another channel in"),
+        ),
+        NoRuleSends::Unusable { .. } => (
+            on_a_channel,
+            format!("Have that set right, or ask them to add a rule for {severity} {noun} with another method in"),
         ),
     };
     let nowhere = "so this page reached them on no channel at all. If they are the only responder on this escalation level, it reached nobody.";
@@ -248,7 +316,9 @@ fn letter_to_owners(
             format!("On-call fallback used in {}", paged.project),
             match page.why {
                 NoRuleSends::NoRule => ", but has no notification rule configured for it".to_string(),
-                NoRuleSends::ChannelsOff(_) => format!(", but has {rules}"),
+                NoRuleSends::ChannelsOff(_) | NoRuleSends::Unusable { .. } => {
+                    format!(", but has {rules}")
+                }
             },
             format!(
                 "The page was delivered on their verified {} as a fallback, so nobody was dropped this time.",
@@ -270,7 +340,7 @@ fn letter_to_owners(
         format!("{person} was paged for a {severity} {noun} in {project}{went_out}."),
         how,
     ];
-    lines.extend(page.who_turns_them_on());
+    lines.extend(page.what_to_set_right(Reader::AnOwner));
     if let Some((name, link)) = policy {
         lines.push(format!(
             r#"On-call policy: <a href="{}">{}</a>"#,
@@ -303,6 +373,7 @@ fn letter_to_person(
     let link = format!(r#"<a href="{link}">{link}</a>"#);
     let could_not_reach_you = format!("A page in {project} could not reach you");
     let safety_net = "That fallback is a safety net, not a setting: it ignores everything you may have configured about how and when you want to be reached.";
+    let is_off = matches!(page.why, NoRuleSends::ChannelsOff(_));
     let (subject, mut lines, to_do) = match (&page.why, fallback) {
         (NoRuleSends::NoRule, Fallback::To(channels)) => (
             format!("You were paged in {project} without a notification rule"),
@@ -322,26 +393,41 @@ fn letter_to_person(
             vec![format!("{paged} and we could not deliver it. You have no notification rule for it and no verified notification method to fall back on, so nothing was sent anywhere.")],
             "Until you add a verified notification method and a rule, every page routed to you is lost",
         ),
-        (NoRuleSends::ChannelsOff(off), Fallback::To(channels)) => (
-            format!("You were paged in {project} on another channel than your rules name"),
+        (why, Fallback::To(channels)) => (
+            format!(
+                "You were paged in {project} on another {} than your rules name",
+                if is_off { "channel" } else { "method" }
+            ),
             vec![
-                format!("{paged}, but you have {}. We reached you on your verified {} instead.", only_channels_off(off), list(channels)),
+                format!("{paged}, but you have {}. We reached you on your verified {} instead.", rules_that_send_nothing(why), list(channels)),
                 safety_net.to_string(),
             ],
-            "Add a rule on another channel so future pages arrive the way you want them to",
+            if is_off {
+                "Add a rule on another channel so future pages arrive the way you want them to"
+            } else {
+                "Set that right, or add a rule with another method, so future pages arrive the way you want them to"
+            },
         ),
-        (NoRuleSends::ChannelsOff(off), Fallback::SwitchedOff) => (
+        (why, Fallback::SwitchedOff) => (
             could_not_reach_you,
-            vec![format!("{paged} and we could not deliver it. You have {}, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere.", only_channels_off(off))],
-            "Until you add a rule on another channel, every page like it that is routed to you is lost",
+            vec![format!("{paged} and we could not deliver it. You have {}, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere.", rules_that_send_nothing(why))],
+            if is_off {
+                "Until you add a rule on another channel, every page like it that is routed to you is lost"
+            } else {
+                "Until that is set right, or you add a rule with another method, every page like it that is routed to you is lost"
+            },
         ),
-        (NoRuleSends::ChannelsOff(off), Fallback::NoMethod) => (
+        (why, Fallback::NoMethod) => (
             could_not_reach_you,
-            vec![format!("{paged} and we could not deliver it. You have {}, and no verified notification method on a channel that is on, so nothing was sent anywhere.", only_channels_off(off))],
-            "Until you add a verified notification method on another channel, every page like it that is routed to you is lost",
+            vec![format!("{paged} and we could not deliver it. You have {}, and no verified notification method on a channel that is on, so nothing was sent anywhere.", rules_that_send_nothing(why))],
+            if is_off {
+                "Until you add a verified notification method on another channel, every page like it that is routed to you is lost"
+            } else {
+                "Until that is set right, or you add another verified notification method, every page like it that is routed to you is lost"
+            },
         ),
     };
-    lines.extend(page.who_turns_them_on());
+    lines.extend(page.what_to_set_right(Reader::Themselves));
     lines.push(format!("{to_do}: {link}"));
     Letter {
         subject,
@@ -386,6 +472,7 @@ impl LiveNotificationDispatcher {
             Fallback::To(_) | Fallback::SwitchedOff => None,
         };
         let message = without_rule.message(&fallback, person.as_deref());
+        let message = fit(&message, 500);
         let noted = self
             .note_page(page, status, &message, (line_status, &message))
             .await;

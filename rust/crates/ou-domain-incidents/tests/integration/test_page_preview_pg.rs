@@ -346,6 +346,66 @@ async fn a_channel_that_the_project_has_off_is_warned_about() -> TestResult {
     Ok(())
 }
 
+/// Rules that name only a method that is not verified send nothing either (#17996): the dialog
+/// names the method and says what the test does instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rules_that_name_a_method_that_is_not_verified_are_warned_about() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    turn_paid_channels(&w, true).await?;
+    reached_by(&w, BOB, &[SMS], Rules::NameEach).await?;
+    let not_verified =
+        format!(r#"UPDATE "UserSMS" SET "isVerified" = false WHERE "userId" = '{BOB}'"#);
+    run_sql(&w.pool, not_verified).await?;
+    let warned = |ending: &str, becomes: &str| {
+        json!([
+            {
+                "code": format!("UnusableMethods{ending}"), "channels": ["SMS"],
+                "message": format!("Every on-call rule for this severity names a method that cannot be used (SMS), {becomes}"),
+            },
+            {
+                "code": "MethodNotVerified", "channel": "SMS",
+                "message": "This SMS method is not verified, so the test can't use it.",
+            },
+        ])
+    };
+    let to_them = json!({ "userId": BOB });
+    let shown = preview(&w, to_them.clone()).await?;
+    let nothing_left = "and no other verified method can be used instead, so nothing is sent.";
+    assert_eq!(
+        shown["people"][0]["warningCodes"],
+        warned("NothingToFallBackTo", nothing_left)
+    );
+    assert_eq!(shown["people"][0]["hasNoRule"], json!(false));
+
+    let address = json!({
+        "projectId": PROJECT, "userId": BOB, "isVerified": true, "verificationCode": "123456",
+        EMAIL.address_column: EMAIL.address,
+    });
+    written(&w.pool, EMAIL.table, address).await?;
+    for (falls_back, ending, becomes, by) in [
+        (
+            false,
+            "NoFallback",
+            "and this project does not fall back to verified methods, so nothing is sent.",
+            SMS,
+        ),
+        (
+            true,
+            "FallsBack",
+            "so their other verified methods are used instead.",
+            EMAIL,
+        ),
+    ] {
+        fall_back(&w, falls_back).await?;
+        let shown = preview(&w, to_them.clone()).await?;
+        assert_eq!(shown["people"][0]["warningCodes"], warned(ending, becomes));
+        assert_eq!(shown["people"][0]["methods"][0]["channel"], by.channel);
+    }
+    ask(&w, "/on-call-test-page/page-person", to_them).await?;
+    assert_eq!(tried(&w, BOB).await?, [EMAIL.channel, SMS.channel]);
+    Ok(())
+}
+
 /// The first names of whom a level of a policy pages, and through what.
 fn reached(people: &Value) -> Vec<(&str, Option<&str>, Option<&Value>)> {
     people
