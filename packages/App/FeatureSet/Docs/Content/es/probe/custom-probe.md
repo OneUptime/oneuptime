@@ -170,7 +170,7 @@ Una sonda solo comprueba los monitores a los que está añadida. Un monitor nuev
 
 - **Intervalo de monitoreo**: cada cuánto lo comprueba cada una de las sondas del monitor. Elija un intervalo y se guarda al instante. Los monitores sintéticos, Custom Code y de certificado SSL se ofrecen cada 5 minutos o más; uno que ya tiene un intervalo más corto, o una programación definida por la API, la conserva y la muestra en la lista.
 - **Sondas**: haga clic en **Añadir sonda** y elija su sonda personalizada. Para que una sonda deje de comprobar este monitor, desactívela con **Editar** en el menú de la fila, o elimine la fila.
-- **Acuerdo de sondas**: cuántas sondas del monitor deben ver el mismo resultado antes de que cambie su estado, escrito en la frase «Cambiar el estado de este monitor cuando ... sondas coincidan». Deje la casilla vacía para todas. Solo participan las sondas activadas y conectadas, así que un número mayor también significa todas. El número se guarda al salir de la casilla o al pulsar **Enter**.
+- **Acuerdo de sondas**: cuántas sondas del monitor deben ver el mismo resultado antes de que cambie su estado, escrito en la frase «Cambiar el estado de este monitor cuando ... sondas coincidan». Deje la casilla vacía para todas. Solo participan las sondas activadas y conectadas, así que un número mayor también significa todas. Una sonda que lleva 15 minutos o más sin poder comprobar este monitor, como una sin navegador con un monitor sintético, no participa hasta que vuelva a comprobarlo. El número se guarda al salir de la casilla o al pulsar **Enter**.
 
 Los monitores que las sondas no comprueban (Manual, Solicitud entrante, Correo entrante, Servidor, Dispositivo de red y los monitores de telemetría) no tienen página Sondas e intervalo.
 :::

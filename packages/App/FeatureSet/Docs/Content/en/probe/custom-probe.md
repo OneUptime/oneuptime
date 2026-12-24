@@ -170,7 +170,7 @@ A probe checks only the monitors it is added to. A new monitor picks its probes 
 
 - **Monitoring Interval**: how often each of the monitor's probes checks it. Pick an interval and it is saved at once. Synthetic, Custom Code and SSL Certificate monitors are offered every 5 minutes or longer; one already on a shorter interval, or on a schedule set through the API, keeps it and shows it in the list.
 - **Probes**: click **Add Probe** and pick your custom probe. To stop a probe checking this monitor, turn it off with **Edit** in the row's menu, or delete the row.
-- **Probe Agreement**: how many of the monitor's probes must see the same result before its status changes, typed into the sentence "Change this monitor's status when ... probes agree". Leave the box empty for all of them. Only probes that are turned on and connected take part, so a number higher than that also means all of them. The number is saved when you leave the box or press **Enter**.
+- **Probe Agreement**: how many of the monitor's probes must see the same result before its status changes, typed into the sentence "Change this monitor's status when ... probes agree". Leave the box empty for all of them. Only probes that are turned on and connected take part, so a number higher than that also means all of them. A probe that has not been able to check this monitor for 15 minutes or longer, such as one without a browser for a synthetic monitor, takes no part until it checks the monitor again. The number is saved when you leave the box or press **Enter**.
 
 Monitors that probes do not check (Manual, Incoming Request, Incoming Email, Server, Network Device and the telemetry monitors) have no Probes & Interval page.
 :::
