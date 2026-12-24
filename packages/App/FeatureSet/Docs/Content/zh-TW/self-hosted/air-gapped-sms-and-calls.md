@@ -194,14 +194,14 @@ sipVoiceGateway:
 
 在 Docker Compose 中，請於 `config.env` 設定 `SIP_SRTP_MODE=required`（或 `optional`）。內嵌的 `a=crypto` 主金鑰會自動從日誌與錯誤訊息中遮罩移除。
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## OAuth2 與權杖交換驗證（HTTP 範本）
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+如果內部簡訊或語音閘道不允許使用長期有效的靜態 API 金鑰（例如位於 **Keycloak**、**Authentik** 或 **Wazo `wazo-auth`** 之後的閘道），請展開 **HTTP 範本** 供應商的 **進階** 區段，並將 **權杖驗證**（`tokenAuthMode`）設定為下列其中之一：
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **OAuth 2.0 用戶端認證**（`oauth2-client-credentials`）：透過 `application/x-www-form-urlencoded` 或 `application/json`，在 `tokenUrl` 以 `oauth2ClientId` 和加密的 `oauth2ClientSecret`（可選 `oauth2Scope`）換取權杖。
+- **自訂登入端點**（`custom-login`）：將自訂的 JSON 或表單內容（`tokenBodyTemplate`）或 HTTP Basic 認證傳送到 `tokenUrl`，並從任意巢狀的 JSON 路徑（`tokenResponseJsonPath`，例如 `data.token`）中取出工作階段權杖。
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+權杖依供應商設定快取，並在到期前 30 秒更新。大量警示同時到來時，它們共用一次權杖請求；如果簡訊或通話端點傳回 HTTP `401`，快取的權杖會自動作廢並重試一次。所有權杖請求都遵循 `customCaPem` 和叢集的 `ssl.trustedCaBundle`，用戶端密鑰和已核發的權杖都會從日誌與錯誤訊息中清除。
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {

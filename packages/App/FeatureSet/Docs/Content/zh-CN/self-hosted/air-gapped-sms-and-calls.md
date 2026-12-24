@@ -194,14 +194,14 @@ sipVoiceGateway:
 
 在 Docker Compose 中，请在 `config.env` 中设置 `SIP_SRTP_MODE=required`（或 `optional`）。内联 `a=crypto` 主密钥会自动从日志和错误消息中脱敏。
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## OAuth2 和令牌交换身份验证（HTTP 模板）
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+如果内部短信或语音网关不允许使用长期有效的静态 API 密钥（例如位于 **Keycloak**、**Authentik** 或 **Wazo `wazo-auth`** 之后的网关），请展开 **HTTP 模板** 提供商的 **高级** 部分，并将 **令牌身份验证**（`tokenAuthMode`）设置为以下之一：
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **OAuth 2.0 客户端凭据**（`oauth2-client-credentials`）：通过 `application/x-www-form-urlencoded` 或 `application/json`，在 `tokenUrl` 用 `oauth2ClientId` 和加密的 `oauth2ClientSecret`（可选 `oauth2Scope`）换取令牌。
+- **自定义登录端点**（`custom-login`）：将自定义的 JSON 或表单内容（`tokenBodyTemplate`）或 HTTP Basic 凭据发送到 `tokenUrl`，并从任意嵌套的 JSON 路径（`tokenResponseJsonPath`，例如 `data.token`）中提取会话令牌。
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+令牌按提供商配置缓存，并在过期前 30 秒刷新。大量警报同时到来时，它们共用一次令牌请求；如果短信或呼叫端点返回 HTTP `401`，缓存的令牌会自动作废并重试一次。所有令牌请求都遵循 `customCaPem` 和集群的 `ssl.trustedCaBundle`，客户端密钥和已签发的令牌都会从日志和错误消息中清除。
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {

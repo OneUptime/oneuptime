@@ -194,14 +194,14 @@ sipVoiceGateway:
 
 Docker Compose では `config.env` に `SIP_SRTP_MODE=required`（または `optional`）を設定します。インラインの `a=crypto` マスターキーはログやエラーメッセージから自動的にマスクされます。
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## OAuth2 とトークン交換による認証（HTTP テンプレート）
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+社内の SMS または音声ゲートウェイが、長期間有効な固定の API キーを認めない場合（たとえば **Keycloak**、**Authentik**、**Wazo `wazo-auth`** の背後にあるゲートウェイ）は、**HTTP テンプレート** プロバイダーの **詳細** セクションを開き、**トークン認証**（`tokenAuthMode`）を次のどちらかに設定します。
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **OAuth 2.0 クライアント認証情報**（`oauth2-client-credentials`）: `oauth2ClientId` と暗号化された `oauth2ClientSecret`（必要なら `oauth2Scope` も）を、`tokenUrl` で `application/x-www-form-urlencoded` または `application/json` によってトークンに交換します。
+- **カスタムログインエンドポイント**（`custom-login`）: 独自の JSON またはフォームの内容（`tokenBodyTemplate`）か HTTP Basic の認証情報を `tokenUrl` に送り、任意の深さの JSON パス（`tokenResponseJsonPath`、例: `data.token`）からセッショントークンを取り出します。
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+トークンはプロバイダーの設定ごとにキャッシュされ、期限の 30 秒前に更新されます。多数のアラートが同時に来ても、トークンのリクエストは 1 回で済みます。SMS または通話のエンドポイントが HTTP `401` を返すと、キャッシュされたトークンは自動的に破棄され、1 回だけ再試行されます。トークンのリクエストはすべて `customCaPem` とクラスターの `ssl.trustedCaBundle` に従い、クライアントシークレットも発行されたトークンも、ログとエラーメッセージから取り除かれます。
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {
