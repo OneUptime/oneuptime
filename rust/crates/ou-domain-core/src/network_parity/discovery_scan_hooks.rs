@@ -278,7 +278,9 @@ fn to_stored_snmp_version(version: Option<&str>) -> &'static str {
     }
 }
 
-fn parse_snmp_security_level(raw: Option<&str>) -> Option<&'static str> {
+/// A security level under the name every probe reads (`SnmpSecurityLevelUtil.parse`), or none
+/// when nothing reads it.
+pub fn parse_snmp_security_level(raw: Option<&str>) -> Option<&'static str> {
     match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "noauthnopriv" => Some("noAuthNoPriv"),
         "authnopriv" => Some("authNoPriv"),
@@ -287,7 +289,9 @@ fn parse_snmp_security_level(raw: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn parse_snmp_auth_protocol(raw: Option<&str>) -> Option<&'static str> {
+/// An authentication protocol under the name every probe reads (`SnmpAuthProtocolUtil.parse`),
+/// or none when nothing reads it.
+pub fn parse_snmp_auth_protocol(raw: Option<&str>) -> Option<&'static str> {
     match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "md5" => Some("MD5"),
         "sha" | "sha1" | "sha-1" => Some("SHA"),
@@ -297,7 +301,9 @@ fn parse_snmp_auth_protocol(raw: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn parse_snmp_priv_protocol(raw: Option<&str>) -> Option<&'static str> {
+/// A privacy protocol under the name every probe reads (`SnmpPrivProtocolUtil.parse`), or none
+/// when nothing reads it.
+pub fn parse_snmp_priv_protocol(raw: Option<&str>) -> Option<&'static str> {
     match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "des" => Some("DES"),
         "aes" | "aes128" | "aes-128" => Some("AES"),

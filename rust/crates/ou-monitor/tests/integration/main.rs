@@ -1,5 +1,8 @@
 //! Consolidated integration tests for `ou-monitor` (#15509).
 
+#[path = "../../../ou-ingest/tests/logged/mod.rs"]
+mod logged;
+
 mod anomalies;
 mod answered_bodies;
 mod attribute_filters;
@@ -41,6 +44,8 @@ mod security_events;
 mod series_records;
 mod silent_devices;
 mod silent_series;
+mod snmp_trap_order;
+mod snmp_traps;
 mod unread_windows;
 mod watched_resource;
 mod wave3_monitor_metrics_and_server;

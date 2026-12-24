@@ -42,13 +42,13 @@ use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{MonitorLogRecord, MonitorLogWriter};
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::records::MonitorRecords;
-use ou_monitor::snmp_trap_routing::process_snmp_trap;
+use ou_monitor::snmp_trap_queue::{WaitingSnmpTraps, SNMP_TRAP_LISTS_QUEUE};
 use ou_monitor::telemetry_monitor::{
     IncomingEmailIngestJob, ServerMonitorIngestJob, TelemetryMonitorEvaluator,
 };
 use ou_probe::config::ProbeConfig;
 use ou_probe::monitors::MonitorExecutor;
-use ou_workers::cron::WorkerJobContext;
+use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use parking_lot::Mutex;
@@ -411,9 +411,16 @@ impl Project {
                 let report = &job.payload;
                 let probe = || Uuid::parse_str(report["probeId"].as_str().unwrap_or_default());
                 match name {
-                    "probe-snmp-trap" => {
-                        let trap = report["snmpTrap"].clone();
-                        process_snmp_trap(&self.pool, None, &self.evaluator, probe()?, trap)
+                    SNMP_TRAP_LISTS_QUEUE => {
+                        let traps =
+                            WaitingSnmpTraps::new(self.pool.clone(), None, self.evaluator.clone());
+                        traps
+                            .run(WorkerJobContext::new(
+                                name,
+                                QueueName::MonitorIngest,
+                                report.clone(),
+                                JobDeadline::none(),
+                            ))
                             .await?;
                     }
                     "probe-network-device-poll" => {
@@ -698,18 +705,10 @@ async fn reports_are_judged_whatever_characters_they_hold() -> TestResult {
         } else {
             json!({ "checkOn": check_on, "filterType": "Equal To", "value": "1.3.6.1.4.1.999.1" })
         };
-        let monitor = project
-            .monitor("Network Device", json!({}), json!([filter]))
+        let of_device = json!({ "networkDeviceMonitor": { "networkDeviceId": device } });
+        project
+            .monitor("Network Device", of_device, json!([filter]))
             .await?;
-        sqlx::query(
-            r#"INSERT INTO "MonitorNetworkDevice" ("_id", "version", "projectId", "monitorId", "networkDeviceId")
-               VALUES (gen_random_uuid(), 1, $1, $2, $3)"#,
-        )
-        .bind(project.id)
-        .bind(monitor)
-        .bind(device)
-        .execute(&pool)
-        .await?;
     }
     let poll = from_the_probe(json!({
         "networkDeviceId": device,

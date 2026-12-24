@@ -12,10 +12,17 @@
 
 use crate::criteria::stored_id;
 use crate::monitor_keys::KeySecrets;
+use ou_config::js::utf16_len;
+use ou_domain_core::network_parity::{
+    parse_snmp_auth_protocol, parse_snmp_priv_protocol, parse_snmp_security_level,
+};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+/// The longest SNMPv3 user name (`MAX_SNMP_USER_NAME_LENGTH`).
+const MAX_SNMP_USER_NAME_LENGTH: usize = 32;
 
 /// SNMP credential carrier resolved from a device or credential profile.
 #[derive(Clone, Default)]
@@ -43,13 +50,17 @@ impl std::fmt::Debug for SnmpCredentialCarrier {
 }
 
 impl SnmpCredentialCarrier {
+    /// Whether its version is SNMPv3, however that is written (`SnmpVersionUtil.isV3`).
+    pub fn is_v3(&self) -> bool {
+        self.snmp_version
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|version| version.eq_ignore_ascii_case("v3") || version == "3")
+    }
+
     /// Whether this carrier holds usable credentials for its SNMP version.
     pub fn has_usable_credentials(&self) -> bool {
-        let is_v3 = self
-            .snmp_version
-            .as_deref()
-            .is_some_and(|v| v.eq_ignore_ascii_case("V3") || v == "3");
-        if is_v3 {
+        if self.is_v3() {
             self.snmp_v3_username
                 .as_deref()
                 .is_some_and(|u| !u.trim().is_empty())
@@ -64,6 +75,69 @@ impl SnmpCredentialCarrier {
                 .as_deref()
                 .is_some_and(|c| !c.trim().is_empty())
         }
+    }
+}
+
+/// An SNMPv3 login that a trap can be read with: its level and protocols by the names every
+/// probe knows, with every key they need.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct SnmpV3Login {
+    pub user_name: String,
+    pub security_level: &'static str,
+    /// The authentication protocol and its passphrase.
+    pub auth: Option<(&'static str, String)>,
+    /// The privacy protocol and its passphrase.
+    pub privacy: Option<(&'static str, String)>,
+}
+
+impl std::fmt::Debug for SnmpV3Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnmpV3Login")
+            .field("user_name", &self.user_name)
+            .field("security_level", &self.security_level)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SnmpV3Login {
+    /// The login of a carrier, whichever columns hold it (`SnmpTrapReceiverUsers.toUser`). None
+    /// when a poll with it could not work either: a level or protocol nothing reads, or a key
+    /// missing. What is not set is what a poll takes: no authentication, MD5 and DES.
+    pub fn of(carrier: &SnmpCredentialCarrier) -> Option<Self> {
+        let stored = build_snmp_v3_auth(carrier)?;
+        let text = |key: &str| {
+            let text = stored.get(key).and_then(Value::as_str);
+            text.filter(|text| !text.trim().is_empty())
+        };
+        let user_name = text("username")?.trim();
+        if utf16_len(user_name) > MAX_SNMP_USER_NAME_LENGTH {
+            return None;
+        }
+        let security_level = match text("securityLevel") {
+            Some(level) => parse_snmp_security_level(Some(level))?,
+            None => "noAuthNoPriv",
+        };
+        let mut login = Self {
+            user_name: user_name.to_string(),
+            security_level,
+            auth: None,
+            privacy: None,
+        };
+        if security_level != "noAuthNoPriv" {
+            let protocol = match text("authProtocol") {
+                Some(protocol) => parse_snmp_auth_protocol(Some(protocol))?,
+                None => "MD5",
+            };
+            login.auth = Some((protocol, text("authKey")?.to_string()));
+        }
+        if security_level == "authPriv" {
+            let protocol = match text("privProtocol") {
+                Some(protocol) => parse_snmp_priv_protocol(Some(protocol))?,
+                None => "DES",
+            };
+            login.privacy = Some((protocol, text("privKey")?.to_string()));
+        }
+        Some(login)
     }
 }
 
