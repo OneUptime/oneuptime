@@ -565,9 +565,9 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         project_id: &str,
         serverless_function_id: &str,
         instance_name: &str,
-    ) {
+    ) -> Result<(), ServiceResolutionError> {
         // A row seen again within the resighting window is not written again.
-        let result = sqlx::query(
+        sqlx::query(
             r#"INSERT INTO "ServerlessFunctionInstance" AS i
                  ("projectId", "serverlessFunctionId", "instanceName", "lastSeenAt",
                   "version", "createdByActorType")
@@ -583,13 +583,42 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         .bind(crate::inventory::short_text(instance_name))
         .bind(SERVERLESS_INSTANCE_RESIGHTING_WINDOW_MINUTES)
         .execute(&self.pool)
-        .await;
-        if let Err(err) = result {
-            tracing::warn!(
-                error = %err,
-                "ServerlessFunctionInstanceService.recordInstance failed"
-            );
-        }
+        .await
+        .map(|_| ())
+        .map_err(store_error)
+    }
+
+    async fn record_rum_client(
+        &self,
+        project_id: &str,
+        rum_application_id: &str,
+        client_name: &str,
+        kind: RumClientKind,
+    ) -> Result<(), ServiceResolutionError> {
+        // An application deleted while its id was remembered gets no client.
+        sqlx::query(
+            r#"INSERT INTO "RumApplicationClient" AS c
+                 ("projectId", "rumApplicationId", "clientName", "clientType", "lastSeenAt",
+                  "version", "createdByActorType")
+               SELECT a."projectId", a."_id", $3, $4, now(), 1, 'System'
+               FROM "RumApplication" a
+               WHERE a."projectId" = $1::uuid AND a."_id" = $2::uuid AND a."deletedAt" IS NULL
+               ON CONFLICT ("projectId", "rumApplicationId", "clientName")
+               DO UPDATE SET "clientType" = EXCLUDED."clientType",
+                 "lastSeenAt" = EXCLUDED."lastSeenAt",
+                 "updatedAt" = now(),
+                 "version" = c."version" + 1
+               WHERE c."lastSeenAt" < EXCLUDED."lastSeenAt" - make_interval(mins => $5::int)"#,
+        )
+        .bind(project_id)
+        .bind(rum_application_id)
+        .bind(crate::inventory::short_text(client_name))
+        .bind(kind.as_str())
+        .bind(RUM_CLIENT_RESIGHTING_WINDOW_MINUTES)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(store_error)
     }
 
     async fn find_service(

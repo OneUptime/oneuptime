@@ -244,6 +244,25 @@ async fn a_warm_environment_is_listed_under_its_function_once_a_fence_window() -
     Ok(())
 }
 
+/// An instance that lives for a few minutes is not missed because one write failed.
+#[tokio::test]
+async fn an_instance_that_could_not_be_written_is_with_the_next_batch() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let process = h.ingest_process("only")?;
+    sqlx::raw_sql(r#"ALTER TABLE "ServerlessFunctionInstance" RENAME TO "Away""#)
+        .execute(&h.pool)
+        .await?;
+    h.metrics(&process, lambda_resource(Some(INSTANCE))).await?;
+    sqlx::raw_sql(r#"ALTER TABLE "Away" RENAME TO "ServerlessFunctionInstance""#)
+        .execute(&h.pool)
+        .await?;
+    h.metrics(&process, lambda_resource(Some(INSTANCE))).await?;
+    let found = instances(&h.pool, &h.function_id().await?).await?;
+    let names: Vec<&str> = found.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(names, [INSTANCE]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_resource_that_names_no_instance_or_no_function_records_none() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
@@ -324,7 +343,7 @@ async fn a_resighting_within_the_window_writes_nothing_and_a_later_one_moves_it_
 
     store
         .record_serverless_instance(&h.project_id, &function_id, INSTANCE)
-        .await;
+        .await?;
     let first = instances(&h.pool, &function_id).await?;
     assert_eq!(first.len(), 1);
 
@@ -333,13 +352,13 @@ async fn a_resighting_within_the_window_writes_nothing_and_a_later_one_moves_it_
     assert_eq!(SERVERLESS_INSTANCE_RESIGHTING_WINDOW_MINUTES, 4);
     store
         .record_serverless_instance(&h.project_id, &function_id, INSTANCE)
-        .await;
+        .await?;
     assert_eq!(instances(&h.pool, &function_id).await?, first);
     age(&h.pool, &function_id, INSTANCE, 3).await?;
     let aged = instances(&h.pool, &function_id).await?;
     store
         .record_serverless_instance(&h.project_id, &function_id, INSTANCE)
-        .await;
+        .await?;
     assert_eq!(instances(&h.pool, &function_id).await?, aged);
 
     // Past the window: lastSeenAt, updatedAt and version move on, in one statement.
@@ -347,7 +366,7 @@ async fn a_resighting_within_the_window_writes_nothing_and_a_later_one_moves_it_
     let before = Utc::now();
     store
         .record_serverless_instance(&h.project_id, &function_id, INSTANCE)
-        .await;
+        .await?;
     let moved = instances(&h.pool, &function_id).await?;
     let (_, last_seen, version, actor, _) = moved.first().ok_or("no instance")?;
     assert!(*last_seen >= before - ChronoDuration::seconds(5));
@@ -362,7 +381,7 @@ async fn three_workers_that_see_a_new_instance_at_once_make_one_row() -> TestRes
     let store = PgTelemetryServiceStore::new(h.pool.clone());
     let function_id = create_function(&h.pool, &h.project_id, FUNCTION_NAME).await?;
     let record = || store.record_serverless_instance(&h.project_id, &function_id, INSTANCE);
-    tokio::join!(record(), record(), record());
+    tokio::try_join!(record(), record(), record())?;
     let rows = instances(&h.pool, &function_id).await?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows.first().map(|row| row.2), Some(1));
@@ -386,11 +405,11 @@ async fn each_function_and_project_keeps_its_own_instances_and_a_long_name_is_cl
     ] {
         store
             .record_serverless_instance(project, function, INSTANCE)
-            .await;
+            .await?;
     }
     store
         .record_serverless_instance(&h.project_id, &function_id, OTHER_INSTANCE)
-        .await;
+        .await?;
     for (function, expected) in [
         (&function_id, vec![OTHER_INSTANCE, INSTANCE]),
         (&other_function, vec![INSTANCE]),
@@ -409,7 +428,7 @@ async fn each_function_and_project_keeps_its_own_instances_and_a_long_name_is_cl
     let long_name = format!("{}{}", "e".repeat(100), "-overflow");
     store
         .record_serverless_instance(&h.project_id, &other_function, &long_name)
-        .await;
+        .await?;
     let names: Vec<String> = instances(&h.pool, &other_function)
         .await?
         .into_iter()

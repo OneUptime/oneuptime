@@ -58,6 +58,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -119,6 +120,9 @@ pub const RESOURCE_RESOLUTION_CACHE_NAMESPACE: &str = "resource-resolution";
 /// second replica). Far inside the stale threshold (`SERVERLESS_INSTANCE_STALE_MINUTES`,
 /// at least 10), so it never ages a live instance out.
 pub const SERVERLESS_INSTANCE_RESIGHTING_WINDOW_MINUTES: i32 = 4;
+/// A client of a RUM application seen again within this many minutes is not written again
+/// either, whichever server saw it.
+const RUM_CLIENT_RESIGHTING_WINDOW_MINUTES: i32 = 4;
 
 /// Maintenance fence TTL for per-entity `lastSeenAt` and label promotion (5 minutes).
 const MAINTENANCE_FENCE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -654,6 +658,13 @@ impl<'a> RequestFiling<'a> {
             service_name_header,
         }
     }
+
+    /// The kind of RUM client a resource with `attributes` is from: what the request's key is
+    /// for, or else what the resource says; `None` for a backend's.
+    pub(crate) fn rum_client(&self, attributes: &[KeyValue]) -> Option<RumClientKind> {
+        self.public_key_client
+            .or_else(|| rum_client_kind_of_resource(attributes))
+    }
 }
 
 /// The `x-oneuptime-service-name` header as Node reads it: each of its values as Latin-1
@@ -828,14 +839,27 @@ pub trait TelemetryServiceStore: Send + Sync {
     /// (`TelemetryUtil.indexMetricNameServiceNameMap`).
     async fn index_metrics(&self, _project_id: &str, _metrics: &[MetricTypeEntry]) {}
 
-    /// Best-effort: a serverless function's instance was seen now
+    /// A serverless function's instance was seen now
     /// (`ServerlessFunctionInstanceService.recordInstance`).
     async fn record_serverless_instance(
         &self,
         _project_id: &str,
         _serverless_function_id: &str,
         _instance_name: &str,
-    ) {
+    ) -> Result<(), ServiceResolutionError> {
+        Ok(())
+    }
+
+    /// A RUM application was seen now on a client, the platform of a browser or the model of a
+    /// phone (`RumApplicationClientService.recordClient`).
+    async fn record_rum_client(
+        &self,
+        _project_id: &str,
+        _rum_application_id: &str,
+        _client_name: &str,
+        _kind: RumClientKind,
+    ) -> Result<(), ServiceResolutionError> {
+        Ok(())
     }
 
     /// Underlying PostgreSQL pool when this store is backed by PostgreSQL.
