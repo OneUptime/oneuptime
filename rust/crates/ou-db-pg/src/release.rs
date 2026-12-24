@@ -286,6 +286,20 @@ fn newest_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_358_400_000,
+            name: "KeepOneConnectionPerChatTool".to_string(),
+            sql: include_str!("../migrations/1809358400000-KeepOneConnectionPerChatTool.sql")
+                .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_358_420_000,
+            name: "WriteDownDeletedProjects".to_string(),
+            sql: include_str!("../migrations/1809358420000-WriteDownDeletedProjects.sql")
+                .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
             timestamp: 1_809_358_430_000,
             name: "ReadCloudConnectionsPutOffForTheirPlan".to_string(),
             sql: include_str!(
@@ -298,13 +312,6 @@ fn newest_migrations() -> Vec<SqlMigration> {
             timestamp: 1_809_358_440_000,
             name: "AddPlaybookWebhookSecrets".to_string(),
             sql: include_str!("../migrations/1809358440000-AddPlaybookWebhookSecrets.sql")
-                .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_358_420_000,
-            name: "WriteDownDeletedProjects".to_string(),
-            sql: include_str!("../migrations/1809358420000-WriteDownDeletedProjects.sql")
                 .to_string(),
             non_transactional: false,
         },

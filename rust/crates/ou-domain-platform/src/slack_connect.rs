@@ -28,6 +28,7 @@ use base64::Engine;
 use chrono::{SecondsFormat, Utc};
 use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::email_templates::ONEUPTIME_PRODUCT_NAME;
 use ou_notifications::slack::SlackClient;
@@ -59,6 +60,7 @@ use crate::oauth_state::{
 };
 use crate::state::PlatformDomainState;
 use crate::tool_import::support::encode_component;
+use crate::workspace_connecting::{keep_connection, NewConnection};
 use crate::RequestHeaders;
 
 /// The app's manifest, as `Docs/releasing/slack-app-manifest.json` writes it
@@ -250,11 +252,10 @@ pub fn read_installation(answer: &Value) -> Option<SlackInstallation> {
 // The project's connection (`WorkspaceProjectAuthTokenService`)
 // ---------------------------------------------------------------------------
 
-/// The project's Slack connection: its row, what it is stored under, its
-/// decrypted bot token, and its misc data.
+/// The project's Slack connection: what it is stored under, its decrypted bot
+/// token, and its misc data.
 #[derive(Debug, Clone)]
 struct ProjectConnection {
-    id: Uuid,
     workspace_project_id: String,
     auth_token: String,
     misc_data: Value,
@@ -266,7 +267,7 @@ async fn project_connection(
     project: Uuid,
 ) -> Result<Option<ProjectConnection>, sqlx::Error> {
     let row = sqlx::query(
-        r#"SELECT "_id", "workspaceProjectId", "authToken", "miscData" FROM "WorkspaceProjectAuthToken"
+        r#"SELECT "workspaceProjectId", "authToken", "miscData" FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'Slack' AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC LIMIT 1"#,
     )
@@ -278,7 +279,6 @@ async fn project_connection(
     };
     let raw_token: Option<String> = row.try_get("authToken")?;
     Ok(Some(ProjectConnection {
-        id: row.try_get("_id")?,
         workspace_project_id: row
             .try_get::<Option<String>, _>("workspaceProjectId")?
             .unwrap_or_default(),
@@ -498,71 +498,31 @@ async fn installed_connection(
     )
 }
 
-/// `refreshAuthToken` of a project connected again (`isConnecting`): the
-/// project's one connection, created or updated, with what Slack refused
-/// before forgotten. A project connected to another workspace - other than
-/// the one this connection replaces - is never moved.
+/// Keeps the project's one Slack connection, with what Slack refused before forgotten. A project
+/// connected to another workspace - other than the one this connection replaces - is never moved.
 async fn save_project_connection(
     pool: &PgPool,
     project: Uuid,
-    existing: Option<&ProjectConnection>,
     workspace_project_id: &str,
     encrypted_token: &str,
     misc_data: &Value,
     replaces: Option<&str>,
 ) -> Result<(), Refusal> {
-    match existing {
-        Some(connection) => {
-            let connected_to = connection.workspace_project_id.as_str();
-            if !connected_to.is_empty()
-                && connected_to != workspace_project_id
-                && Some(connected_to) != replaces
-            {
-                tracing::error!(
-                    project_id = %project,
-                    "Refusing to repoint Slack for project {project} from workspace {connected_to} to {workspace_project_id}."
-                );
-                return Err(could_not_finish(
-                    "This OneUptime project is already connected to a different Slack workspace. Disconnect the existing Slack connection in Project Settings before connecting a new one.",
-                ));
-            }
-            if let Some(replaced) = replaces {
-                tracing::info!(
-                    project_id = %project,
-                    "Slack connection of project {project} moves from {replaced} to {workspace_project_id}, of the same Enterprise organization."
-                );
-            }
-            sqlx::query(
-                r#"UPDATE "WorkspaceProjectAuthToken"
-                   SET "authToken" = $2, "authTokenExpiresAt" = NULL, "workspaceProjectId" = $3,
-                       "miscData" = $4, "brokenSince" = NULL, "brokenReason" = NULL,
-                       "updatedAt" = NOW(), "version" = "version" + 1
-                   WHERE "_id" = $1"#,
-            )
-            .bind(connection.id)
-            .bind(encrypted_token)
-            .bind(workspace_project_id)
-            .bind(misc_data)
-            .execute(pool)
-            .await
-            .map_err(|err| could_not_finish(err.to_string()))?;
-        }
-        None => {
-            sqlx::query(
-                r#"INSERT INTO "WorkspaceProjectAuthToken" (
-                       "_id", "createdAt", "updatedAt", "version", "projectId", "workspaceType",
-                       "workspaceProjectId", "authToken", "miscData", "createdByActorType"
-                   ) VALUES ($1, NOW(), NOW(), 1, $2, 'Slack', $3, $4, $5, 'System')"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project)
-            .bind(workspace_project_id)
-            .bind(encrypted_token)
-            .bind(misc_data)
-            .execute(pool)
-            .await
-            .map_err(|err| could_not_finish(err.to_string()))?;
-        }
+    let new = NewConnection {
+        workspace_project_id,
+        replaces,
+        encrypted_token,
+        expires_at: None,
+        misc_data,
+    };
+    keep_connection(pool, project, WorkspaceType::Slack, &new)
+        .await
+        .map_err(|err| could_not_finish(err.to_string()))?;
+    if let Some(replaced) = replaces {
+        tracing::info!(
+            project_id = %project,
+            "Slack connection of project {project} moved from {replaced} to {workspace_project_id}, of the same Enterprise organization."
+        );
     }
     Ok(())
 }
@@ -995,7 +955,6 @@ async fn finish_install(
     save_project_connection(
         pool,
         project,
-        existing.as_ref(),
         &installation.workspace_project_id,
         &kept_token(state, &bot_token),
         &misc_data,
@@ -1337,7 +1296,6 @@ mod tests {
 
     fn connection(workspace_project_id: &str, misc_data: Value) -> ProjectConnection {
         ProjectConnection {
-            id: Uuid::nil(),
             workspace_project_id: workspace_project_id.to_owned(),
             auth_token: String::new(),
             misc_data,
@@ -1583,7 +1541,6 @@ mod tests {
         .ok_or("missing org install")?;
 
         let existing_ws = ProjectConnection {
-            id: Uuid::nil(),
             workspace_project_id: "T1".to_owned(),
             auth_token: String::new(),
             misc_data: json!({
@@ -1605,7 +1562,6 @@ mod tests {
 
         // Re-installing same org preserves defaultWorkspaceId, channelCache, and records removedWorkspaces.
         let existing_org = ProjectConnection {
-            id: Uuid::nil(),
             workspace_project_id: "E9".to_owned(),
             auth_token: String::new(),
             misc_data: json!({
@@ -1651,14 +1607,12 @@ mod tests {
         let ws_no_tok = connection("T3", json!({}));
         assert!(!is_same_organization(&ws_no_tok, &org_install, &[], &slack).await);
         let ws_good_tok = ProjectConnection {
-            id: Uuid::nil(),
             workspace_project_id: "T3".to_owned(),
             auth_token: "good-old".to_owned(),
             misc_data: json!({}),
         };
         assert!(is_same_organization(&ws_good_tok, &org_install, &[], &slack).await);
         let ws_bad_tok = ProjectConnection {
-            id: Uuid::nil(),
             workspace_project_id: "T3".to_owned(),
             auth_token: "bad-old".to_owned(),
             misc_data: json!({}),
@@ -1696,7 +1650,7 @@ mod tests {
             .bind(format!("slk-{}", proj.simple()))
             .execute(&pool)
             .await?;
-            save_project_connection(&pool, proj, None, "T1", "enc", &json!({}), None)
+            save_project_connection(&pool, proj, "T1", "enc", &json!({}), None)
                 .await
                 .map_err(|r| format!("insert failed: {}", r.reason))?;
             let state = PlatformDomainState::in_memory();
@@ -1704,22 +1658,15 @@ mod tests {
                 .await?
                 .ok_or("missing connection")?;
             // Refuses moving to an unrelated workspace.
-            assert!(save_project_connection(
-                &pool,
-                proj,
-                Some(&loaded),
-                "T2",
-                "enc2",
-                &json!({}),
-                None
-            )
-            .await
-            .is_err());
+            assert!(
+                save_project_connection(&pool, proj, "T2", "enc2", &json!({}), None)
+                    .await
+                    .is_err()
+            );
             // Allows replacing when `replaces` matches.
             save_project_connection(
                 &pool,
                 proj,
-                Some(&loaded),
                 "E9",
                 "enc3",
                 &json!({

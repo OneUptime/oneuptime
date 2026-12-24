@@ -1,9 +1,10 @@
 use super::super::*;
 use super::matrix::{extract_matrix_hs_token, verify_matrix_hs_token};
-use super::mattermost::encode_path_segment;
+use super::mattermost::{encode_path_segment, normalize_mattermost_server_url};
 use super::*;
 use crate::teams_connect::TeamsConnectApp;
 use crate::video_call_oauth::{self, LiveVideoCallOAuthProvider, VideoCallOAuthConfig};
+use crate::workspace_connecting::{keep_connection, NewConnection};
 use crate::{build_router, PlatformAuth};
 use axum::body::Body;
 use axum::http::Request;
@@ -13,6 +14,7 @@ use axum::Router;
 use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_crypto::encrypt as encrypt_secret;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_http_kit::ssrf::AllowlistEntry;
 use ou_markdown::{FeedMarkdown, MarkdownText};
@@ -82,6 +84,49 @@ async fn call_route(
     let bytes = resp.into_body().collect().await?.to_bytes();
     let json_val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Ok((status, resp_headers, json_val))
+}
+
+/// `#18628`: an address is taken as people type it, and what is wrong with one is said.
+#[test]
+fn a_mattermost_servers_address_is_taken_as_people_type_it() {
+    let address = |typed: &str| normalize_mattermost_server_url(Some(&json!(typed)));
+    for (typed, called) in [
+        ("chat.example.com", "https://chat.example.com"),
+        (" https://chat.example.com/ ", "https://chat.example.com"),
+        ("Chat.Example.com:8065", "https://chat.example.com:8065"),
+        ("http://chat.example.com:80", "http://chat.example.com"),
+        (
+            "example.com/mattermost//?from=mail#top",
+            "https://example.com/mattermost",
+        ),
+    ] {
+        assert_eq!(address(typed).as_deref(), Ok(called), "{typed}");
+    }
+    let not_an_address = "The Mattermost server address is not a valid web address. Please enter it as https://chat.example.com.";
+    let too_long = format!("https://chat.example.com/{}", "a".repeat(2_048));
+    for (typed, said) in [
+        ("chat example com", not_an_address),
+        ("https://", not_an_address),
+        (
+            "ftp://chat.example.com",
+            "The Mattermost server address must start with https:// or http://.",
+        ),
+        (
+            "https://ada:secret@chat.example.com",
+            "Please enter the Mattermost server address without a user name or password in it.",
+        ),
+        (
+            too_long.as_str(),
+            "The Mattermost server address is too long.",
+        ),
+    ] {
+        assert_eq!(address(typed), Err(said), "{typed}");
+    }
+    let missing =
+        "Please enter the address of your Mattermost server, for example https://chat.example.com.";
+    for nothing in [None, Some(&json!("  ")), Some(&json!(7))] {
+        assert_eq!(normalize_mattermost_server_url(nothing), Err(missing));
+    }
 }
 
 #[test]
@@ -731,25 +776,23 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
             "chat-err": { "id": "chat-err", "name": "Gamma Err", "chatType": "groupChat", "addedAt": "2026-01-01T00:00:00Z" }
         }
     });
-    let _tid = upsert_workspace_project_token(
-        &pool,
-        project_id,
-        "MicrosoftTeams",
-        "tenant-1",
-        "tok",
-        &teams_misc,
-    )
-    .await?;
-    // Update same token (covers existing UPDATE branch of upsert_workspace_project_token!)
-    let _tid2 = upsert_workspace_project_token(
-        &pool,
-        project_id,
-        "MicrosoftTeams",
-        "tenant-1",
-        "tok2",
-        &teams_misc,
-    )
-    .await?;
+    // Connected, and connected again.
+    for encrypted_token in ["tok", "tok2"] {
+        let connection = NewConnection {
+            workspace_project_id: "tenant-1",
+            replaces: None,
+            encrypted_token,
+            expires_at: None,
+            misc_data: &teams_misc,
+        };
+        keep_connection(
+            &pool,
+            project_id,
+            WorkspaceType::MicrosoftTeams,
+            &connection,
+        )
+        .await?;
+    }
     let (st, _, j) = call_route(
         &app,
         Method::GET,

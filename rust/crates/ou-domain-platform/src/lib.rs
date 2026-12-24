@@ -178,6 +178,7 @@ pub mod threat_intel;
 pub mod tool_import;
 pub mod topology;
 pub mod video_call_oauth;
+mod workspace_connecting;
 pub mod workspace_routes;
 pub mod workspace_user_group_routes;
 
