@@ -167,6 +167,15 @@ fn entries_are_kept_until_their_time_is_up_and_the_oldest_written_goes_first() {
     cache.clear();
     assert_eq!(cache.get("d", start), None);
 
+    // Every key of a project is forgotten together, and room is made for others.
+    cache.set("shop:web", 8, Duration::from_secs(1), start);
+    cache.set("shops:web", 9, Duration::from_secs(1), start);
+    cache.delete_prefix("shop:");
+    assert_eq!(cache.get("shop:web", start), None);
+    cache.set("e", 10, Duration::from_secs(1), start);
+    assert_eq!(cache.get("shops:web", start), Some(9));
+    assert_eq!(cache.get("e", start), Some(10));
+
     // A cache holds at least one entry.
     let mut one: TtlCache<u32> = TtlCache::new(0);
     one.set("x", 1, Duration::from_secs(1), start);

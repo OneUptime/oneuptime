@@ -16,15 +16,17 @@ use ou_ingest::replay_artifacts::{
 };
 use ou_ingest::replay_liveness::{with_jitter, LAST_SEEN_THROTTLE_SECONDS};
 use ou_ingest::replay_policy::{
-    application_retention_in_days, frustration_signals_config, is_sampled, kill_key, load_policy,
-    normalize_frustration_settings, normalize_user_property_keys, parse_masking_mode,
-    read_nullable_number, read_number, read_page_rules, read_string_array, PolicyReadError,
-    RumApplicationRow, SessionReplayPolicyRefusal, SessionReplayPolicySource,
+    application_retention_in_days, frustration_signals_config, is_sampled, load_policy,
+    normalize_frustration_settings, parse_masking_mode, read_nullable_number, read_number,
+    read_page_rules, read_string_array, PolicyReadError, RumApplicationRow,
+    SessionReplayPolicyRefusal, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_usable_user_ref,
     monthly_application_byte_key, parse_counter_value, target_key, ValkeyReplay,
 };
+use ou_model_hooks::rum_application::normalize_user_property_keys;
+use ou_model_hooks::rum_application::replay_gate::kill_key;
 use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
