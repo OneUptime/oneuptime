@@ -26,6 +26,7 @@ use crate::security_signals::{
     DetectionFingerprintKind, DetectionFingerprintPlaces, DETECTION_FINGERPRINT_KINDS,
     ENRICHMENT_CONFIDENCE_ATTRIBUTE, ERASED_THREAT_INTEL_SEVERITY,
 };
+use crate::security_threats_waiting::unname_waiting_threats;
 use chrono::{DateTime, Utc};
 use ou_db_pg::PgService;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -390,6 +391,9 @@ pub async fn unname_records(
     if valid_names.is_empty() {
         return Ok(SecurityUserErasureRecordCounts::default());
     }
+
+    // First, so that none becomes a detection behind the detections' back.
+    unname_waiting_threats(pool, project_id, &valid_names).await?;
 
     let mut case_ids: HashSet<Uuid> = HashSet::new();
     let detections = unname_detections(pool, encryption_secret, project_id, &valid_names).await?;

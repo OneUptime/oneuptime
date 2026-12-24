@@ -56,6 +56,8 @@ Cada uma dessas ações também pode ser concedida separadamente, de criar um ca
 
 Todas as origens abrem casos por padrão, exceto o risco de entidades em projetos criados antes de ele existir: neles, ative primeiro **Casos de risco** ([Risco de entidades](/docs/telemetry/security-entity-risk)). Uma conexão abre casos para **Alta e acima**, a menos que você escolha outro nível; os alertas abaixo dele continuam sendo importados como eventos. **Seus logs** faz o mesmo com as ameaças dos seus logs.
 
+Quando chegam de uma vez mais ameaças do que é possível abrir em casos na hora, as mais graves abrem os seus primeiro e as outras aguardam. O OneUptime passa por elas minuto a minuto, e **Conexões** mostra quantas ainda aguardam e desde quando, sob a **Integridade** de um produto ou em **Seus logs**. No máximo 10.000 aguardam por uma conexão ou por **Seus logs**: além disso, as menos graves não abrem nenhum caso e ficam apenas como eventos. Dos alertas que um produto já tinha quando você o conectou, só os 200 mais graves abrem casos.
+
 ### Como as detecções são agrupadas
 
 Uma detecção é sobre uma entidade: o valor pelo qual a regra dela agrupa, como o endereço IP de uma regra de força bruta, ou o indicador que uma correspondência de inteligência de ameaças cita. Uma detecção sem entidade fica sozinha.
