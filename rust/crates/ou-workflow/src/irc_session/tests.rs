@@ -166,7 +166,6 @@ fn answering(
 /// What a session is asked to deliver.
 struct Ask {
     settings: IrcSettings,
-    lines: Vec<String>,
     timeout: Duration,
     pace: Pace,
 }
@@ -184,9 +183,8 @@ impl Ask {
                 channel_key: None,
                 server_password: None,
                 sasl: None,
-                text: String::new(),
+                text: "Deploy finished".to_string(),
             },
-            lines: vec!["Deploy finished".to_string()],
             timeout: Duration::from_secs(20),
             pace: Pace {
                 burst: 20,
@@ -199,18 +197,16 @@ impl Ask {
     /// What became of it, and the run's log.
     async fn deliver(&self, server: &FakeServer) -> (Result<(), String>, Vec<String>) {
         let mut logs = StepLog::default();
-        let (settings, lines) = (&self.settings, &self.lines);
         let addresses = [server.address];
         let sent = deliver(
-            settings,
-            lines,
+            &self.settings,
             &addresses,
             None,
             self.timeout,
             self.pace,
             &mut logs,
         );
-        (sent.await, logs.to_vec())
+        (sent.await.map(|_| ()), logs.to_vec())
     }
 }
 
@@ -247,10 +243,7 @@ fn listening_on(ask: &mut Ask) {
 async fn a_message_is_sent_confirmed_and_ended_with_a_quit() -> TestResult {
     let server = FakeServer::start(|_| None).await?;
     let mut ask = Ask::of(&server);
-    ask.lines = vec![
-        "Incident #42 declared".to_string(),
-        "Severity: Critical".to_string(),
-    ];
+    ask.settings.text = "Incident #42 declared\nSeverity: Critical".to_string();
     let (sent, logs) = ask.deliver(&server).await;
     assert_eq!(sent, Ok(()));
     assert_eq!(
@@ -299,11 +292,85 @@ async fn every_line_arrives_at_a_server_that_says_a_lot() -> TestResult {
     for run in 0..50 {
         let server = FakeServer::start(talkative).await?;
         let mut ask = Ask::of(&server);
-        ask.lines = (1..=20).map(|line| format!("line {line} of 20")).collect();
+        let lines: Vec<String> = (1..=IRC_MAX_LINES)
+            .map(|line| format!("line {line} of {IRC_MAX_LINES}"))
+            .collect();
+        ask.settings.text = lines.join("\n");
         let (sent, _) = ask.deliver(&server).await;
         assert_eq!(sent, Ok(()), "run {run}");
-        assert_eq!(server.messages(), ask.lines, "run {run}");
+        assert_eq!(server.messages(), lines, "run {run}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_piece_of_a_long_line_fits_with_all_that_is_put_in_front_of_it() -> TestResult {
+    let longest = "a-much-longer-bouncer-nickname";
+    assert_eq!(longest.len(), 30);
+    let words: Vec<String> = (0..300).map(|word| format!("word{word}")).collect();
+    for (asked, given) in [
+        ("OneUptime", "OneUptime"),
+        (longest, longest),
+        // The server's own choice, as a bouncer's.
+        ("OneUptime", longest),
+    ] {
+        let welcome = format!(":irc.test 001 {given} :Welcome");
+        let script = move |line: &str| line.starts_with("USER").then(|| welcome.clone());
+        let server = FakeServer::start(script).await?;
+        let mut ask = Ask::of(&server);
+        ask.settings.nickname = asked.to_string();
+        ask.settings.target = format!("#{}", "c".repeat(49));
+        ask.settings.join_channel = false;
+        ask.settings.text = words.join(" ");
+        let (sent, _) = ask.deliver(&server).await;
+        assert_eq!(sent, Ok(()), "{asked}, {given}");
+
+        let heard = server.heard();
+        let sent: Vec<&String> = heard
+            .iter()
+            .filter(|line| line.starts_with("PRIVMSG"))
+            .collect();
+        assert!(sent.len() > 5, "{asked}, {given}: {}", sent.len());
+        // As the network passes it on, with the longest user and host name.
+        let (user, host) = ("u".repeat(10), "h".repeat(63));
+        let passed_on = |line: &str| format!(":{given}!{user}@{host} {line}\r\n").len();
+        let command = format!("PRIVMSG {} :", ask.settings.target);
+        let texts: Vec<&str> = sent
+            .iter()
+            .filter_map(|line| line.strip_prefix(&command))
+            .collect();
+        for (index, line) in sent.iter().enumerate() {
+            assert!(passed_on(line) <= 512, "{asked}, {given}: {line}");
+            // The next word did not fit any more.
+            let next = texts.get(index + 1).and_then(|text| text.split(' ').next());
+            if let Some(next) = next {
+                assert!(passed_on(line) + 1 + next.len() > 512, "{asked}: {line}");
+            }
+        }
+        assert_eq!(texts.join(" "), words.join(" "), "{asked}, {given}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_of_too_many_lines_is_cut_short_and_the_log_says_so() -> TestResult {
+    let server = FakeServer::start(|_| None).await?;
+    let mut ask = Ask::of(&server);
+    let lines: Vec<String> = (1..=40).map(|line| format!("line {line}")).collect();
+    ask.settings.text = lines.join("\n");
+    let (sent, logs) = ask.deliver(&server).await;
+    assert_eq!(sent, Ok(()));
+    let messages = server.messages();
+    assert_eq!(messages[..14], lines[..14]);
+    assert_eq!(
+        messages[14..],
+        ["… (message cut short: it is longer than 15 IRC lines)"]
+    );
+    let told = [
+        "Message Text is longer than 15 IRC lines. The first 14 are sent, and a last line says the message was cut short.",
+        "Sent 15 lines to #ops.",
+    ];
+    assert_eq!(logs[logs.len() - 2..], told);
     Ok(())
 }
 
@@ -335,6 +402,25 @@ async fn the_step_goes_on_by_success_only_when_the_whole_message_is_in_the_chann
     assert_eq!(port, "success", "{logs:?}");
     assert_eq!(values, json!({ "delivered": true, "linesSent": 3 }));
     assert_eq!(server.messages().join("\n"), text);
+
+    // A line of the message is never a line of the session.
+    let server = FakeServer::start(|_| None).await?;
+    let text = "bad\r\nQUIT :now\rPRIVMSG alice :\u{1}VERSION\u{1}\n\u{2}fine\u{2}";
+    let (port, values, logs) = step(&server, text).await?;
+    assert_eq!(port, "success", "{logs:?}");
+    assert_eq!(values, json!({ "delivered": true, "linesSent": 4 }));
+    assert_eq!(
+        server.messages(),
+        [
+            "bad",
+            "QUIT :now",
+            "PRIVMSG alice :VERSION",
+            "\u{2}fine\u{2}"
+        ]
+    );
+    let mut heard = server.heard();
+    heard.retain(|line| line.starts_with("QUIT") || line.starts_with("PRIVMSG alice"));
+    assert_eq!(heard, ["QUIT :Sent from OneUptime"]);
 
     let refusal = ":irc.test 404 {nick} #ops :Cannot send to channel";
     let server = FakeServer::start(answering("PRIVMSG", refusal)).await?;
@@ -391,7 +477,7 @@ async fn the_first_refused_line_is_the_last_that_is_sent() -> TestResult {
     let refusal = ":irc.test 404 {nick} #ops :Cannot send to channel";
     let server = FakeServer::start(answering("PRIVMSG", refusal)).await?;
     let mut ask = Ask::of(&server);
-    ask.lines = vec!["one".to_string(), "two".to_string(), "three".to_string()];
+    ask.settings.text = "one\ntwo\nthree".to_string();
     ask.pace.burst = 1;
     ask.pace.interval = Duration::from_secs(5);
     let (sent, _) = ask.deliver(&server).await;
@@ -737,14 +823,13 @@ async fn only_the_addresses_it_was_given_are_dialled() -> TestResult {
     let addresses = [nobody, server.address];
     let sent = deliver(
         &ask.settings,
-        &ask.lines,
         &addresses,
         None,
         ask.timeout,
         ask.pace,
         &mut logs,
     );
-    assert_eq!(sent.await, Ok(()));
+    assert_eq!(sent.await, Ok(1));
 
     let refused = format!("connect ECONNREFUSED 127.0.0.1:{}", nobody.port());
     let addresses = [nobody, nobody];
@@ -755,7 +840,6 @@ async fn only_the_addresses_it_was_given_are_dialled() -> TestResult {
         ask.settings.host = host.to_string();
         let sent = deliver(
             &ask.settings,
-            &ask.lines,
             &addresses,
             None,
             ask.timeout,
