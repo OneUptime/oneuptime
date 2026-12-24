@@ -3531,6 +3531,7 @@ fn reading_traces() -> Vec<Reply> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_members_trace_tools_leave_out_the_company_ai_tools_chats() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
     let (ch_db, clickhouse) =
         ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3"]).await?);
     let server = ch_db.server();
@@ -3627,7 +3628,7 @@ async fn a_members_trace_tools_leave_out_the_company_ai_tools_chats() -> TestRes
     let chat = told_for(&f.llm, "call-get_trace");
     assert!(!chat.contains("refund"), "{chat}");
     assert!(!chat.contains(&assistant.to_string()), "{chat}");
-    assert!(chat.contains(r#""count":0"#), "{chat}");
+    assert!(chat.contains("(0 spans)\n(no data found)"), "{chat}");
 
     // The project's owner reads them, as Node let them.
     let asked = f.ask(the_question("Is the checkout slow?")).await?;

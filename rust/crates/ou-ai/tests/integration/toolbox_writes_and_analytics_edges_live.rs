@@ -1195,7 +1195,13 @@ async fn toolbox_backends_http_ch_and_agent_dispatch_live_pg_ch() -> TestResult 
 async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (ch_db, ch) = ou_testkit::or_skip!(
-        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "RumSessionV1"]).await?
+        ou_db_ch::testing::fresh_clickhouse_tables(&[
+            "SpanItemV3",
+            "RumSessionV1",
+            "LogItemV3",
+            "MetricItemV3",
+        ])
+        .await?
     );
     let project_id = Uuid::new_v4();
     let svc_id = Uuid::new_v4();
@@ -1496,14 +1502,44 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         );
     }
 
-    // 4. clickhouse_tools
+    // 4. The reads shared with the MCP server, with a real native ClickHouse client
+    crate::shared_reads::install();
+    let server = ch_db.server();
+    let real_ch: Arc<dyn ClickHouseQueryClient> = Arc::new(
+        HttpClickHouseQueryClient::new(
+            server.base_url.clone(),
+            server.username.clone(),
+            server.password.clone(),
+            ch_db.database(),
+        )?
+        .with_native_client(ch.clone()),
+    );
+    let real_exec = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        Some(real_ch),
+        ToolCallerContext {
+            project_id,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    );
     for agg in ["Avg", "Max", "Min", "Sum", "Count", "P95", "P99"] {
-        assert!(run_tool(&exec, "query_metrics", json!({ "metricName": "normal_metric", "serviceId": svc_id, "aggregationType": agg })).await.success);
+        assert!(
+            run_tool(
+                &real_exec,
+                "query_metrics",
+                json!({ "metricName": "normal_metric", "entityId": svc_id, "aggregationType": agg })
+            )
+            .await
+            .success
+        );
     }
-    assert!(run_tool(&exec, "search_logs", json!({ "bodySearchText": "err", "traceId": "abc", "serviceId": svc_id, "severityTexts": ["ERROR"] })).await.success);
+    assert!(run_tool(&real_exec, "search_logs", json!({ "bodySearchText": "err", "traceId": "abc", "serviceId": svc_id, "severityTexts": ["ERROR"] })).await.success);
     assert!(
         run_tool(
-            &exec,
+            &real_exec,
             "log_histogram",
             json!({ "bodySearchText": "err", "serviceId": svc_id })
         )
@@ -1512,19 +1548,30 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
     );
     assert!(
         run_tool(
-            &exec,
+            &real_exec,
             "query_traces",
             json!({ "serviceId": svc_id, "nameSearchText": "GET", "hasException": true })
         )
         .await
         .success
     );
-    assert!(!run_tool(&exec, "get_trace", json!({})).await.success);
+    assert!(!run_tool(&real_exec, "get_trace", json!({})).await.success);
     assert!(
-        run_tool(&exec, "get_trace", json!({ "traceId": "trace-1" }))
+        run_tool(&real_exec, "get_trace", json!({ "traceId": "trace-1" }))
             .await
             .success
     );
+    // Without a store of the telemetry nothing is answered as though it had been read.
+    for (tool, arguments) in [
+        ("query_metrics", json!({ "metricName": "normal_metric" })),
+        ("search_logs", json!({})),
+        ("log_histogram", json!({})),
+        ("query_traces", json!({})),
+        ("get_trace", json!({ "traceId": "trace-1" })),
+    ] {
+        let unread = run_tool(&exec, tool, arguments).await;
+        assert!(!unread.success, "{tool}: {unread:?}");
+    }
     assert!(
         !run_tool(&exec, "get_change_details", json!({}))
             .await
@@ -1562,29 +1609,8 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
     );
 
     // query_feature_flag_impact with real native ClickHouse client
-    let server = ch_db.server();
-    let real_ch: Arc<dyn ClickHouseQueryClient> = Arc::new(
-        HttpClickHouseQueryClient::new(
-            server.base_url.clone(),
-            server.username.clone(),
-            server.password.clone(),
-            ch_db.database(),
-        )?
-        .with_native_client(ch.clone()),
-    );
-    let ff_exec = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        Some(real_ch),
-        ToolCallerContext {
-            project_id,
-            user_id: None,
-            ai_run_id: None,
-            allow_mutations: false,
-            shared_report_of: None,
-        },
-    );
     let ff_res = run_tool(
-        &ff_exec,
+        &real_exec,
         "query_feature_flag_impact",
         json!({ "flagKey": "checkout_v2", "onlyRegressions": true, "limit": 5 }),
     )

@@ -78,8 +78,18 @@ pub(crate) fn serialize_rows<K: AsRef<str>>(
     rows: &[Vec<(K, Value)>],
     redaction: RedactionOptions,
 ) -> Serialized {
-    let shown = rows.len().min(MAX_ROWS);
-    let mut is_truncated = rows.len() > MAX_ROWS;
+    serialize_first_rows(rows, MAX_ROWS, redaction)
+}
+
+/// [`serialize_rows`], with the first `most` of them: a chart's points are short, and one without
+/// its beginning or its end answers for another time than the one asked.
+pub(crate) fn serialize_first_rows<K: AsRef<str>>(
+    rows: &[Vec<(K, Value)>],
+    most: usize,
+    redaction: RedactionOptions,
+) -> Serialized {
+    let shown = rows.len().min(most);
+    let mut is_truncated = rows.len() > most;
     let mut redaction_count = 0;
     let mut lines: Vec<String> = Vec::with_capacity(shown);
     for row in &rows[..shown] {
@@ -128,9 +138,9 @@ pub(crate) fn serialize_rows<K: AsRef<str>>(
     if rows.is_empty() {
         text = "(no rows found)".to_owned();
     }
-    if rows.len() > MAX_ROWS {
+    if rows.len() > most {
         text.push_str(&format!(
-            "\n\u{2026} [showing the first {MAX_ROWS} of {} rows; narrow the query \u{2014} a shorter time range or more filters \u{2014} to see the rest]",
+            "\n\u{2026} [showing the first {most} of {} rows; narrow the query \u{2014} a shorter time range or more filters \u{2014} to see the rest]",
             rows.len()
         ));
     }
@@ -265,6 +275,11 @@ mod tests {
         assert!(written.is_truncated);
         assert_eq!(written.text.lines().count(), 51);
         assert!(written.text.contains("- n=49\n\u{2026} [showing the first 50 of 60 rows; narrow the query \u{2014} a shorter time range or more filters \u{2014} to see the rest]"));
+
+        // A chart's points are all shown.
+        let written = serialize_first_rows(&many, 200, HIDE_ALL);
+        assert!(!written.is_truncated);
+        assert!(written.text.ends_with("- n=59"), "{}", written.text);
     }
 
     #[test]

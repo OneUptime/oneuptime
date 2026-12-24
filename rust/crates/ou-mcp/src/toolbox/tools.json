@@ -306,9 +306,17 @@
           "type": "boolean",
           "description": "Include resolved."
         },
+        "serviceId": {
+          "type": "string",
+          "description": "Only the exceptions of this telemetry service (its id, from lookup_context)."
+        },
         "limit": {
           "type": "number",
           "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "How many of the most frequent to skip, to read the next ones."
         }
       },
       "additionalProperties": false
