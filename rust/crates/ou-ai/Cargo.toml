@@ -91,6 +91,8 @@ futures.workspace = true
 # The tests reach a Git server on this machine, which the egress guard never lets them.
 ou-code-host = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
+# What a request to a model's server asks an outbound proxy for.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }

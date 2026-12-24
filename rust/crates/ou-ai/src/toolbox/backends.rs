@@ -175,10 +175,8 @@ impl ClickHouseQueryClient for HttpClickHouseQueryClient {
             allowlist.push(parsed_entry);
         }
         let policy = SsrfPolicy {
-            allowed_protocols: vec!["http".to_string(), "https".to_string()],
-            allow_private_networks: true,
             allowlist,
-            opaque_errors: false,
+            ..SsrfPolicy::egress(false)
         };
         let retry = RetryConfig {
             max_attempts: 2,

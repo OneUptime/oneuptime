@@ -206,11 +206,7 @@ pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
     let mut warnings = Vec::new();
     let block_private =
         should_block_private_addresses(&deps.env, deps.billing_enabled, &mut warnings);
-    SsrfPolicy {
-        allow_private_networks: !block_private,
-        opaque_errors: block_private,
-        ..SsrfPolicy::default()
-    }
+    SsrfPolicy::egress(block_private)
 }
 
 /// What the job is about: the queue hands over its whole entry, which holds this beside the job's
