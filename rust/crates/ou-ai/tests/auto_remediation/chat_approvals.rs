@@ -202,6 +202,11 @@ async fn chat_actions_approve_two_person_approve_and_dismiss_fixes_in_place() ->
     )
     .await?;
 
+    sqlx::query(r#"UPDATE "Incident" SET "incidentNumber" = 42 WHERE "_id" = $1"#)
+        .bind(world.incident_id)
+        .execute(&world.pool)
+        .await?;
+
     // 1. Single-approval safe fix: Review -> Slack modal -> RBAC refusal for viewer -> Approve as Alice.
     let safe_plan = sample_command_plan(CommandTier::SafeWrite, cluster_id, agent_id)?;
     let (safe_id, safe_fp) = seed_command_suggestion(&world, &safe_plan, 1).await?;
@@ -251,6 +256,9 @@ async fn chat_actions_approve_two_person_approve_and_dismiss_fixes_in_place() ->
     assert!(dialog
         .markdown
         .contains("kubectl rollout undo deployment/checkout -n shop"));
+    // The incident of this test has a number, and no text of it with a prefix (#18344).
+    let as_read = dialog.markdown.replace('\\', "");
+    assert!(as_read.contains("Incident #42"), "{as_read}");
 
     // Verify Slack modal & Teams Adaptive Card builders serialize cleanly.
     let modal = build_remediation_approval_modal(&dialog, Some("C_INC"), Some("1700.1"));

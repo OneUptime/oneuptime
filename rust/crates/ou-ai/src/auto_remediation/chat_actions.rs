@@ -336,7 +336,7 @@ impl AiRemediationApprovalPresses {
                 let title: Option<String> = row.try_get("title").ok().flatten();
                 let prefixed: Option<String> =
                     row.try_get("incidentNumberWithPrefix").ok().flatten();
-                let num: Option<i64> = row.try_get("incidentNumber").ok().flatten();
+                let num: Option<i32> = row.try_get("incidentNumber").ok().flatten();
                 let number = prefixed
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| num.map(|n| format!("#{n}")));
@@ -360,7 +360,7 @@ impl AiRemediationApprovalPresses {
             {
                 let title: Option<String> = row.try_get("title").ok().flatten();
                 let prefixed: Option<String> = row.try_get("alertNumberWithPrefix").ok().flatten();
-                let num: Option<i64> = row.try_get("alertNumber").ok().flatten();
+                let num: Option<i32> = row.try_get("alertNumber").ok().flatten();
                 let number = prefixed
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| num.map(|n| format!("#{n}")));
