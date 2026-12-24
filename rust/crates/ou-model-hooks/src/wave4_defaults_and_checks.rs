@@ -76,10 +76,6 @@ pub const MAX_MONITOR_TESTS_PER_PROJECT_IN_WINDOW: i64 = 30;
 /// Rolling window in minutes for `MonitorTest` rate limiting.
 pub const MONITOR_TEST_WINDOW_IN_MINUTES: i64 = 10;
 
-/// Reminder interval bounds in minutes: 1 minute to 1 year.
-pub const MIN_REMINDER_INTERVAL_MINUTES: i64 = 1;
-pub const MAX_REMINDER_INTERVAL_MINUTES: i64 = 365 * 24 * 60;
-
 /// Notification contact tables requiring a `verificationCode` on create.
 pub const VERIFICATION_CODE_TABLES: &[&str] = &[
     "UserEmail",
@@ -118,7 +114,6 @@ pub const REMINDER_RULE_TABLES: &[&str] = &[
 pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IoTDeviceCredential",
     "NetworkDeviceRole",
-    "MessageQueue",
     "InventoryItem",
     "IncomingRequestSecret",
     "AIAgent",
@@ -187,7 +182,6 @@ pub fn register_wave4_hooks(
         }),
     )?;
     registry.register_additional("NetworkDeviceRole", Arc::new(NetworkDeviceRoleHooks))?;
-    registry.register_additional("MessageQueue", Arc::new(MessageQueueHooks))?;
     registry.register_additional("InventoryItem", Arc::new(InventoryItemHooks))?;
     registry.register_additional(
         "IncomingRequestSecret",
@@ -575,45 +569,6 @@ impl ModelHooks for IoTDeviceCredentialHooks {
     ) -> Result<(), DbError> {
         self.forget_credentials(deleted_ids).await;
         Ok(())
-    }
-}
-
-#[derive(Debug, Default)]
-struct MessageQueueHooks;
-
-#[async_trait]
-impl ModelHooks for MessageQueueHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let system = extract_str(create_by.data.get("messagingSystem"))
-            .unwrap_or_else(|| "custom".to_string());
-        let destination = extract_str(create_by.data.get("destinationName")).unwrap_or_default();
-        if is_missing_str(create_by.data.get("queueIdentifier")) {
-            let identifier = if !destination.trim().is_empty() {
-                format!("{}:{}", system.trim(), destination.trim())
-            } else {
-                format!("{}:{}", system.trim(), Uuid::new_v4())
-            };
-            create_by.data.insert(
-                "queueIdentifier".to_string(),
-                Value::String(identifier.chars().take(500).collect()),
-            );
-        }
-        if is_missing_str(create_by.data.get("name")) {
-            let fallback = if !destination.trim().is_empty() {
-                destination.trim().to_string()
-            } else {
-                extract_str(create_by.data.get("queueIdentifier")).unwrap_or_default()
-            };
-            create_by.data.insert(
-                "name".to_string(),
-                Value::String(fallback.chars().take(100).collect()),
-            );
-        }
-        Ok(OnCreate::new(create_by))
     }
 }
 

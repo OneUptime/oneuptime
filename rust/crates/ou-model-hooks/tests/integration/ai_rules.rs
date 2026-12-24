@@ -169,6 +169,11 @@ async fn a_rule_for_data_security_or_savings_says_all_it_does() -> TestResult {
         "A Data Security AI rule must turn on at least one kind of work: analyze, contain, fix or judge."
     );
 
+    // Conditions on its lists of words, as the Dashboard writes them.
+    let public = on("dataSecurityChecks", "HasAnyOf", &json!(["public-read"]));
+    let public = json!({"criteria": public});
+    world.update(RULE, &[security], public, &owner).await?;
+
     let savings = world.add_ai_rule("CloudSaving", json!({})).await?;
     let saved = world.row(RULE, savings).await?;
     let says = (

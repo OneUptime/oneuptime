@@ -15,7 +15,7 @@
 
 mod domain_monitor_maint;
 mod lists_fields_domains;
-mod monitor_lifecycle_helpers;
+pub(crate) mod monitor_lifecycle_helpers;
 mod oncall_schedule_layers;
 mod probe_hooks;
 mod slo_secrets_keys;
