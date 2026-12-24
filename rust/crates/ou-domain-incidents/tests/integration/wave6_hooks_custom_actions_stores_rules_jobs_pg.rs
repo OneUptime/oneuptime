@@ -1523,8 +1523,14 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     )
     .await?;
     assert!(added >= 2);
-    let rb_runs =
-        apply_runbook_rules(&pool, RuleRecordKind::Incident, s.project_id, raw_inc).await?;
+    let rb_runs = apply_runbook_rules(
+        &pool,
+        &service,
+        RuleRecordKind::Incident,
+        s.project_id,
+        raw_inc,
+    )
+    .await?;
     assert_eq!(rb_runs, 1);
 
     // The declared incident's own run is queued as well.
@@ -1575,7 +1581,14 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     assert_eq!(exec_rows[0].3, Some(0));
 
     // Asked for once more, as by a create that goes on after its server stopped: they run once.
-    let again = apply_runbook_rules(&pool, RuleRecordKind::Incident, s.project_id, raw_inc).await?;
+    let again = apply_runbook_rules(
+        &pool,
+        &service,
+        RuleRecordKind::Incident,
+        s.project_id,
+        raw_inc,
+    )
+    .await?;
     assert_eq!(again, 0);
     sqlx::query(r#"DELETE FROM "RunbookExecution" WHERE "incidentId" = $1"#)
         .bind(raw_inc)
@@ -1587,8 +1600,14 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
         .bind(s.project_id)
         .execute(&pool)
         .await?;
-    let blocked_runs =
-        apply_runbook_rules(&pool, RuleRecordKind::Incident, s.project_id, raw_inc).await?;
+    let blocked_runs = apply_runbook_rules(
+        &pool,
+        &service,
+        RuleRecordKind::Incident,
+        s.project_id,
+        raw_inc,
+    )
+    .await?;
     assert_eq!(blocked_runs, 0);
     sqlx::query(r#"UPDATE "Project" SET "isBlocked" = FALSE WHERE "_id" = $1"#)
         .bind(s.project_id)
