@@ -878,9 +878,11 @@ describe("Settings navigation path is stated consistently", () => {
       REPO_ROOT,
       "../rust/crates/ou-notifications/src/router/mod.rs",
     ),
-    path.resolve(
-      REPO_ROOT,
-      "../rust/crates/ou-notifications/src/router/teams_handlers.rs",
+    ...listRustModuleFiles(
+      path.resolve(
+        REPO_ROOT,
+        "../rust/crates/ou-notifications/src/router/teams_handlers.rs",
+      ),
     ),
   ];
 

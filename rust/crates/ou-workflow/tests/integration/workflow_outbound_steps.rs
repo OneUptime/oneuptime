@@ -742,6 +742,42 @@ async fn a_slack_message_goes_to_the_channel_its_step_names() -> TestResult {
     Ok(())
 }
 
+// A channel that was deleted and made again is found again; one that is gone is said not to be there.
+#[tokio::test]
+async fn a_slack_channel_that_was_made_again_is_found_again() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let slack: SharedSlack = Arc::new(Mutex::new(FakeSlack {
+        channels: vec![("C0DEPLOYS1", "deployments", "T1", false)],
+        ..FakeSlack::default()
+    }));
+    let (project, backend) = connected_to(&slack, &pool, &json!({})).await?;
+    assert_eq!(
+        post_to(&backend, &project, "deployments").await,
+        "C0DEPLOYS1"
+    );
+
+    slack.lock().channels = vec![("C0DEPLOYS2", "deployments", "T1", false)];
+    assert_eq!(
+        post_to(&backend, &project, "deployments").await,
+        "C0DEPLOYS2"
+    );
+    assert_eq!(slack.lock().listed.len(), 2);
+    assert_eq!(
+        kept_channels(&pool, &project).await?,
+        kept_as(&[("deployments", "C0DEPLOYS2", "")])
+    );
+
+    slack.lock().channels.clear();
+    assert_eq!(
+        post_to(&backend, &project, "deployments").await,
+        "The Slack channel #deployments was not found. If it is a private channel, invite OneUptime's bot to it in Slack."
+    );
+    assert!(kept_channels(&pool, &project).await?.is_empty());
+    Ok(())
+}
+
 // An approver who is told nowhere cannot approve: an approval's card finds its channel, and joins
 // it, as a message does.
 #[tokio::test]

@@ -33,6 +33,7 @@ use ou_security::{
     SlackAuthorization, WrongClusterKeyLimit,
 };
 use push_relay::push_relay_routes;
+use seen_deliveries::SeenDeliveries;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
@@ -51,6 +52,7 @@ pub mod incoming_call;
 mod messaging_handlers;
 pub mod project_test_sends;
 mod push_relay;
+mod seen_deliveries;
 mod send_checks;
 mod slack_handlers;
 mod sms_call_handlers;
@@ -281,7 +283,11 @@ pub struct NotificationRouterState {
     pub product_name: Option<String>,
     /// Optional shared cache for workspace conversation/answer project memory.
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// The messages Microsoft Teams delivered, each answered once.
+    pub seen_teams_messages: SeenDeliveries,
     pub email_event_secrets: EmailEventSecrets,
+    /// The events the email providers sent, each recorded once.
+    pub seen_email_events: SeenDeliveries,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
     /// Asks AWS which identity the server signs in as (`GET /server-aws-identity`).
@@ -427,7 +433,9 @@ impl NotificationRouterState {
             chat_ai: None,
             product_name: None,
             cache: None,
+            seen_teams_messages: SeenDeliveries::default(),
             email_event_secrets: EmailEventSecrets::default(),
+            seen_email_events: SeenDeliveries::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
             server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck::default(),

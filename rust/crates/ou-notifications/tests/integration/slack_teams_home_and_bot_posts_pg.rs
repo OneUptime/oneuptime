@@ -1838,6 +1838,7 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
                     "team": { "id": "19:team-thread@thread.tacv2", "aadGroupId": "graph-team-1" },
                     "channel": { "id": "19:ch@thread.tacv2" }
                 },
+                "entities": [{ "type": "mention", "mentioned": { "id": BOT_APP_ID, "name": "OneUptime" }, "text": "<at>OneUptime</at>" }],
                 "text": "<at>OneUptime</at> ask what happened?"
             })
         )
@@ -1855,6 +1856,7 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
                 "id": "cur-msg-2",
                 "type": "message", "channelId": "msteams", "serviceUrl": teams_url,
                 "from": { "id": "29:u1", "aadObjectId": TEAMS_RESPONDER },
+                "recipient": { "id": BOT_APP_ID, "name": "OneUptime" },
                 "conversation": {
                     "id": "19:ch@thread.tacv2;messageid=1700000000000",
                     "conversationType": "channel",
@@ -1864,7 +1866,8 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
                     "team": { "id": "19:team-thread@thread.tacv2", "aadGroupId": "graph-team-1" },
                     "channel": { "id": "19:ch@thread.tacv2" }
                 },
-                "text": "check again"
+                "entities": [{ "type": "mention", "mentioned": { "id": BOT_APP_ID, "name": "OneUptime" }, "text": "<at>OneUptime</at>" }],
+                "text": "<at>OneUptime</at> check again"
             })
         )
         .await?
@@ -1874,19 +1877,25 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
     *fail_put_update.lock() = false;
 
     // Personal DM with Answered, Refused, Failed (captures personalConversationId too!)
-    for outcome in [
-        ChatAiOutcome::Answered(ChatAiAnswer {
-            content_in_markdown: "All good.".to_owned(),
-            citations: vec![],
-            stop_note_in_markdown: None,
-        }),
-        ChatAiOutcome::Refused("AI disabled.".to_owned()),
-        ChatAiOutcome::Failed,
+    for (id, outcome) in [
+        (
+            "dm-msg-1",
+            ChatAiOutcome::Answered(ChatAiAnswer {
+                content_in_markdown: "All good.".to_owned(),
+                citations: vec![],
+                stop_note_in_markdown: None,
+            }),
+        ),
+        (
+            "dm-msg-2",
+            ChatAiOutcome::Refused("AI disabled.".to_owned()),
+        ),
+        ("dm-msg-3", ChatAiOutcome::Failed),
     ] {
         mock_ai.set_outcome(outcome);
         assert_eq!(
             post_bot(&app, json!({
-                "id": "dm-msg-1",
+                "id": id,
                 "type": "message", "channelId": "msteams", "serviceUrl": teams_url,
                 "from": { "id": "29:u1", "aadObjectId": TEAMS_RESPONDER },
                 "conversation": { "id": "19:personal-chat", "conversationType": "personal", "tenantId": TEAMS_TENANT },

@@ -165,14 +165,22 @@ pub(super) fn incoming_webhook_sections(text: &str) -> Vec<Value> {
         .collect()
 }
 
+/// How many channels a page of `conversations.list` holds: the most Slack gives. A workspace is
+/// listed about 20 pages a minute.
+const SLACK_CHANNELS_PER_PAGE: &str = "999";
+
 /// Default number of retries for transient 429 / 5xx / transport failures.
-pub(super) const DEFAULT_SLACK_RETRY_MAX_ATTEMPTS: usize = 2;
+pub(super) const DEFAULT_SLACK_RETRY_MAX_ATTEMPTS: usize = 3;
 
-/// Default base backoff delay for Slack retries.
-pub(super) const DEFAULT_SLACK_RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
+/// The least Node waits before the first of them, when Slack does not say how long.
+pub(super) const DEFAULT_SLACK_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 
-/// Maximum backoff delay honored from `Retry-After` or exponential backoff.
-pub(super) const DEFAULT_SLACK_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+/// Maximum backoff delay honored from `Retry-After` or exponential backoff: Slack counts what a
+/// workspace is asked for by the minute.
+pub(super) const DEFAULT_SLACK_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+
+/// The least a `Retry-After` is waited, as "0" would spend every retry at once.
+const SLACK_RETRY_AFTER_MIN: Duration = Duration::from_secs(1);
 
 pub(super) fn is_retryable_slack_status(status: reqwest::StatusCode) -> bool {
     let code = status.as_u16();
@@ -185,15 +193,17 @@ pub(super) fn slack_retry_delay(
     base: Duration,
     max_delay: Duration,
 ) -> Duration {
-    if let Some(secs) = headers
-        .and_then(|h| h.get(reqwest::header::RETRY_AFTER))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-    {
-        return Duration::from_secs(secs).min(max_delay);
+    let asked = headers
+        .and_then(|headers| headers.get(reqwest::header::RETRY_AFTER))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| parse_retry_after(value, Utc::now(), max_delay));
+    if let Some(asked) = asked {
+        return asked.max(SLACK_RETRY_AFTER_MIN).min(max_delay);
     }
     let factor = 1u32.checked_shl(attempt.min(10) as u32).unwrap_or(u32::MAX);
-    base.saturating_mul(factor).min(max_delay)
+    let least = base.saturating_mul(factor);
+    // Up to twice as long, at random: what failed together is not all sent again together.
+    (least + least.mul_f64(rand::random())).min(max_delay)
 }
 
 /// A message of a channel's history, its attachments' text with it. `None` for one that says
@@ -488,6 +498,29 @@ impl SlackClient {
         }
     }
 
+    /// Whether a request Slack could not take is sent again, once it has waited as long as Slack
+    /// asks, else longer each time.
+    async fn waits_for_next_try(
+        &self,
+        attempt: &mut usize,
+        headers: Option<&reqwest::header::HeaderMap>,
+    ) -> bool {
+        if *attempt >= self.retry_max_attempts {
+            return false;
+        }
+        let delay = slack_retry_delay(
+            headers,
+            *attempt,
+            self.retry_base_delay,
+            self.retry_max_delay,
+        );
+        *attempt += 1;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).outside().await;
+        }
+        true
+    }
+
     pub(super) async fn post_form_api(
         &self,
         url: &str,
@@ -507,17 +540,7 @@ impl SlackClient {
             {
                 Ok(resp) => resp,
                 Err(err) => {
-                    if attempt < self.retry_max_attempts {
-                        let delay = slack_retry_delay(
-                            None,
-                            attempt,
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                        );
-                        attempt += 1;
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
+                    if self.waits_for_next_try(&mut attempt, None).await {
                         continue;
                     }
                     return Err(err.to_string());
@@ -525,17 +548,11 @@ impl SlackClient {
             };
             let status = resp.status();
             if !status.is_success() {
-                if attempt < self.retry_max_attempts && is_retryable_slack_status(status) {
-                    let delay = slack_retry_delay(
-                        Some(resp.headers()),
-                        attempt,
-                        self.retry_base_delay,
-                        self.retry_max_delay,
-                    );
-                    attempt += 1;
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
-                    }
+                if is_retryable_slack_status(status)
+                    && self
+                        .waits_for_next_try(&mut attempt, Some(resp.headers()))
+                        .await
+                {
                     continue;
                 }
                 return Err(format!("HTTP {}", status.as_u16()));
@@ -573,17 +590,7 @@ impl SlackClient {
             {
                 Ok(resp) => resp,
                 Err(err) => {
-                    if attempt < self.retry_max_attempts {
-                        let delay = slack_retry_delay(
-                            None,
-                            attempt,
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                        );
-                        attempt += 1;
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
+                    if self.waits_for_next_try(&mut attempt, None).await {
                         continue;
                     }
                     return Err(SlackError::Transport(err.to_string()));
@@ -593,17 +600,11 @@ impl SlackClient {
             // A non-2xx answer is its HTTP status whatever its body (an HTML page
             // from a proxy included), as Node reads an `HTTPErrorResponse`.
             if !status.is_success() {
-                if attempt < self.retry_max_attempts && is_retryable_slack_status(status) {
-                    let delay = slack_retry_delay(
-                        Some(resp.headers()),
-                        attempt,
-                        self.retry_base_delay,
-                        self.retry_max_delay,
-                    );
-                    attempt += 1;
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
-                    }
+                if is_retryable_slack_status(status)
+                    && self
+                        .waits_for_next_try(&mut attempt, Some(resp.headers()))
+                        .await
+                {
                     continue;
                 }
                 return Err(SlackError::Api {
@@ -850,17 +851,7 @@ impl SlackClient {
             {
                 Ok(resp) => resp,
                 Err(err) => {
-                    if attempt < self.retry_max_attempts {
-                        let delay = slack_retry_delay(
-                            None,
-                            attempt,
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                        );
-                        attempt += 1;
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
+                    if self.waits_for_next_try(&mut attempt, None).await {
                         continue;
                     }
                     return Err(SlackError::Transport(err.to_string()));
@@ -868,17 +859,11 @@ impl SlackClient {
             };
             let status = resp.status();
             if !status.is_success() {
-                if attempt < self.retry_max_attempts && is_retryable_slack_status(status) {
-                    let delay = slack_retry_delay(
-                        Some(resp.headers()),
-                        attempt,
-                        self.retry_base_delay,
-                        self.retry_max_delay,
-                    );
-                    attempt += 1;
-                    if !delay.is_zero() {
-                        tokio::time::sleep(delay).await;
-                    }
+                if is_retryable_slack_status(status)
+                    && self
+                        .waits_for_next_try(&mut attempt, Some(resp.headers()))
+                        .await
+                {
                     continue;
                 }
                 let code = status.as_u16();
@@ -1065,7 +1050,7 @@ impl SlackClient {
         let mut form = vec![
             ("types", types.to_owned()),
             ("exclude_archived", "true".to_owned()),
-            ("limit", "200".to_owned()),
+            ("limit", SLACK_CHANNELS_PER_PAGE.to_owned()),
         ];
         if let Some(team_id) = team_id.filter(|s| !s.is_empty()) {
             form.push(("team_id", team_id.to_owned()));

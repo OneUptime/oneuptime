@@ -12,7 +12,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
-use ou_cache::AtomicCacheBackend;
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -66,22 +65,10 @@ fn sns_cert_cache() -> &'static RwLock<HashMap<String, String>> {
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-/// 2-day deduplication window for verified email delivery/bounce/complaint events (`#14452` F4).
-const EMAIL_EVENT_DEDUPE_TTL_SECS: i64 = 2 * 24 * 60 * 60;
-/// Maximum entries kept in the process-local fallback dedupe map (single-node / unit tests).
-const MAX_LOCAL_EMAIL_DEDUPE_ENTRIES: usize = 10_000;
+/// How long a verified event of an email provider is remembered as taken (`#14452` F4).
+const EMAIL_EVENT_KEPT_FOR: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 /// Maximum byte length allowed for an Amazon SNS signing certificate PEM response (64 KiB).
 const MAX_SNS_CERT_BYTES: usize = 64 * 1024;
-
-fn email_event_dedupe_cache() -> &'static RwLock<HashMap<String, i64>> {
-    static CACHE: OnceLock<RwLock<HashMap<String, i64>>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
-}
-
-fn email_event_local_cache_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
 
 fn email_event_dedupe_key(provider: &str, ev: &ParsedEmailEvent) -> String {
     let raw = format!(
@@ -96,33 +83,8 @@ fn email_event_dedupe_key(provider: &str, ev: &ParsedEmailEvent) -> String {
     )
 }
 
-fn claim_email_event_dedupe_local(key: &str) -> bool {
-    let now = Utc::now().timestamp();
-    if let Ok(mut guard) = email_event_dedupe_cache().write() {
-        if guard.len() >= MAX_LOCAL_EMAIL_DEDUPE_ENTRIES {
-            guard.retain(|_, seen_at| now - *seen_at < EMAIL_EVENT_DEDUPE_TTL_SECS);
-            if guard.len() >= MAX_LOCAL_EMAIL_DEDUPE_ENTRIES {
-                // Still full within the 48h window: evict the oldest half to bound memory.
-                let mut entries: Vec<(String, i64)> =
-                    guard.iter().map(|(k, v)| (k.clone(), *v)).collect();
-                entries.sort_by_key(|(_, ts)| *ts);
-                let drop_count = guard.len() / 2;
-                for (old_key, _) in entries.into_iter().take(drop_count) {
-                    guard.remove(&old_key);
-                }
-            }
-        }
-        if let Some(&seen_at) = guard.get(key) {
-            if now - seen_at < EMAIL_EVENT_DEDUPE_TTL_SECS {
-                return false;
-            }
-        }
-        guard.insert(key.to_owned(), now);
-    }
-    true
-}
-
-async fn claim_email_event_dedupe(
+/// Whether the event did not come before. One that names no message cannot be told apart.
+async fn is_first_email_event(
     state: &NotificationRouterState,
     provider: &str,
     ev: &ParsedEmailEvent,
@@ -130,45 +92,14 @@ async fn claim_email_event_dedupe(
     if ev.message_ids.is_empty() {
         return true;
     }
-    let key = email_event_dedupe_key(provider, ev);
-    let ttl = Duration::from_secs(u64::try_from(EMAIL_EVENT_DEDUPE_TTL_SECS).unwrap_or(172_800));
-    if let Some(cache) = &state.cache {
-        if let Some(valkey) = cache.as_valkey() {
-            match valkey.set_if_absent(&key, "1".to_owned(), ttl).await {
-                Ok(claimed) => return claimed,
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        provider,
-                        "Valkey email event dedupe failed; falling back to bounded local cache"
-                    );
-                }
-            }
-        } else {
-            let _guard = email_event_local_cache_lock().lock().await;
-            match cache.get(&key).await {
-                Ok(Some(_)) => return false,
-                Ok(None) => match cache.set(&key, "1".to_owned(), ttl).await {
-                    Ok(()) => return true,
-                    Err(err) => {
-                        tracing::warn!(
-                            error = %err,
-                            provider,
-                            "CacheBackend email event dedupe set failed; falling back to local cache"
-                        );
-                    }
-                },
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        provider,
-                        "CacheBackend email event dedupe get failed; falling back to local cache"
-                    );
-                }
-            }
-        }
-    }
-    claim_email_event_dedupe_local(&key)
+    state
+        .seen_email_events
+        .is_first(
+            state.cache.as_deref(),
+            &email_event_dedupe_key(provider, ev),
+            EMAIL_EVENT_KEPT_FOR,
+        )
+        .await
 }
 
 /// Validates that an AWS SNS `SigningCertURL` points to an official AWS SNS `.pem` URL
@@ -671,7 +602,7 @@ pub(super) async fn handle_email_events(
 
     if let Some(store) = &state.data_store {
         for ev in parse_verified_email_events(&provider, &body) {
-            if !claim_email_event_dedupe(&state, &provider, &ev).await {
+            if !is_first_email_event(&state, &provider, &ev).await {
                 continue;
             }
             if let Err(err) = store
@@ -857,25 +788,7 @@ mod sns_cert_and_dedupe_tests {
             fetch_or_cached_sns_cert("https://evil.example.com/cert.pem", &HashMap::new()).await;
         assert!(invalid.is_err_and(|e| e.contains("not a valid amazon sns pem url")));
 
-        // 3. Local dedupe duplicate rejection and bounded eviction when full.
-        let unique_key = format!("test-dedupe-{}", Uuid::new_v4().simple());
-        assert!(claim_email_event_dedupe_local(&unique_key));
-        assert!(!claim_email_event_dedupe_local(&unique_key));
-        {
-            let now = Utc::now().timestamp();
-            if let Ok(mut guard) = email_event_dedupe_cache().write() {
-                for i in 0..MAX_LOCAL_EMAIL_DEDUPE_ENTRIES {
-                    guard.insert(
-                        format!("bulk-evict-{i}"),
-                        now - i64::try_from(i).unwrap_or(0),
-                    );
-                }
-            }
-        }
-        let after_evict = format!("test-after-evict-{}", Uuid::new_v4().simple());
-        assert!(claim_email_event_dedupe_local(&after_evict));
-
-        // 4. CacheBackend get/set error fallback to bounded local dedupe.
+        // 3. An event is recorded once by a server whose cache does not work.
         let ev_get = ParsedEmailEvent {
             kind: EmailDeliveryEventKind::Delivered,
             message_ids: vec![format!("msg-get-{}", Uuid::new_v4().simple())],
@@ -887,8 +800,8 @@ mod sns_cert_and_dedupe_tests {
             cache: Some(Arc::new(FailingCache { fail_get: true })),
             ..NotificationRouterState::default()
         };
-        assert!(claim_email_event_dedupe(&s_get, "sendgrid", &ev_get).await);
-        assert!(!claim_email_event_dedupe(&s_get, "sendgrid", &ev_get).await);
+        assert!(is_first_email_event(&s_get, "sendgrid", &ev_get).await);
+        assert!(!is_first_email_event(&s_get, "sendgrid", &ev_get).await);
 
         let ev_set = ParsedEmailEvent {
             kind: EmailDeliveryEventKind::Bounced,
@@ -901,10 +814,10 @@ mod sns_cert_and_dedupe_tests {
             cache: Some(Arc::new(FailingCache { fail_get: false })),
             ..NotificationRouterState::default()
         };
-        assert!(claim_email_event_dedupe(&s_set, "sendgrid", &ev_set).await);
-        assert!(!claim_email_event_dedupe(&s_set, "sendgrid", &ev_set).await);
+        assert!(is_first_email_event(&s_set, "sendgrid", &ev_set).await);
+        assert!(!is_first_email_event(&s_set, "sendgrid", &ev_set).await);
 
-        // 5. parse_verified_email_events for mailgun, resend, and amazon-ses (Delivery/Bounce/Reject/Complaint/unknown).
+        // 4. parse_verified_email_events for mailgun, resend, and amazon-ses (Delivery/Bounce/Reject/Complaint/unknown).
         let mg_delivered = serde_json::to_vec(&json!({
             "event-data": {
                 "event": "delivered",

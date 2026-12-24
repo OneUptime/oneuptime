@@ -1177,6 +1177,11 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
             "team": { "id": "team-123" },
             "channel": { "id": teams_channel }
         },
+        "entities": [{
+            "type": "mention",
+            "mentioned": { "id": BOT_APP_ID, "name": "OneUptime" },
+            "text": "<at id=\"0\">OneUptime</at>"
+        }],
         "text": "<at id=\"0\">OneUptime</at> why is checkout failing?"
     });
     let (ch_status, _) = send_req(
@@ -1520,6 +1525,11 @@ async fn refusals_before_placeholder_private_isolation_and_stop_note() -> TestRe
             "tenantId": seeded.teams_tenant_id
         },
         "channelData": { "tenant": { "id": seeded.teams_tenant_id } },
+        "entities": [{
+            "type": "mention",
+            "mentioned": { "id": BOT_APP_ID, "name": "OneUptime" },
+            "text": "<at>OneUptime</at>"
+        }],
         "text": "<at>OneUptime</at> are any monitors down?"
     });
     let (t_status, _) = send_req(
