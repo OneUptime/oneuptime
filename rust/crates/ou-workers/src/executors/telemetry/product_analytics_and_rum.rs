@@ -830,6 +830,79 @@ fn aggregate_rum_chunks(chunks: &[Value]) -> RumChunkAggregates {
     agg
 }
 
+/// What the recorder says of a session only with some pieces of the recording, and which versions
+/// of the header have it.
+const SAID_BY_SOME_PIECES: [(&str, &str); 12] = [
+    ("identifiedUserKey", "identifiedUserKey != ''"),
+    ("identifiedUserLabel", "identifiedUserKey != ''"),
+    ("identifiedUserTraits", "identifiedUserKey != ''"),
+    ("tags", "notEmpty(mapKeys(tags))"),
+    ("visitorId", "visitorId != ''"),
+    ("browserName", "browserName != ''"),
+    ("browserVersion", "browserVersion != ''"),
+    ("osName", "osName != ''"),
+    ("deviceType", "deviceType != ''"),
+    ("viewportWidth", "viewportWidth > 0"),
+    ("viewportHeight", "viewportHeight > 0"),
+    ("appVersion", "appVersion != ''"),
+];
+
+/// The newest version of the session's header, with the first start that any version has and with
+/// what the newest of them that says it says of the visitor. Every server that takes a piece of
+/// the recording writes a version of what it knows: one that did not take the first piece can have
+/// a later start (it takes the time a piece arrived when the visitor's clock is far off), and does
+/// not know who the visitor is.
+async fn read_rum_session_header(
+    ch: &ClickHouseClient,
+    db: &str,
+    cand: &WaitingSession,
+) -> Result<Option<Value>, HandlerError> {
+    let mut stmt = Statement::from_sql("SELECT *, min(startTime) OVER () AS said_startTime");
+    for (column, has_it) in SAID_BY_SOME_PIECES {
+        stmt.push_sql(&format!(
+            ", argMaxIf({column}, version, {has_it}) OVER () AS said_{column}"
+        ));
+    }
+    stmt.push_sql(" FROM ");
+    stmt.push_identifier(db);
+    stmt.push_sql(".RumSessionV1 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, &cand.project_id);
+    stmt.push_sql(" AND rumApplicationId = ");
+    stmt.push_param(ChParamType::String, &cand.rum_application_id);
+    stmt.push_sql(" AND sessionId = ");
+    stmt.push_param(ChParamType::String, &cand.session_id);
+    // The session was found by some of its versions: the others start within the longest a session
+    // records.
+    stmt.push_sql(" AND startTime >= ");
+    stmt.push_param(ChParamType::DateTime64, &cand.first_start);
+    stmt.push_sql(&format!(
+        " - toIntervalMillisecond({SESSION_REPLAY_MAX_SESSION_MS}) AND startTime <= "
+    ));
+    stmt.push_param(ChParamType::DateTime64, &cand.last_start);
+    stmt.push_sql(&format!(
+        " + toIntervalMillisecond({SESSION_REPLAY_MAX_SESSION_MS}) \
+         AND retentionDate >= now() ORDER BY version DESC LIMIT 1"
+    ));
+    let settings = QuerySettings {
+        max_execution_time_secs: Some(15),
+        ..QuerySettings::default()
+    };
+    let rows = ch
+        .query_readonly_statement_json_values(&stmt, &settings)
+        .await
+        .map_err(failed)?;
+    let mut newest = rows.into_iter().next();
+    if let Some(header) = newest.as_mut().and_then(Value::as_object_mut) {
+        let columns = SAID_BY_SOME_PIECES.map(|(column, _)| column);
+        for column in columns.into_iter().chain(["startTime"]) {
+            if let Some(said) = header.remove(&format!("said_{column}")) {
+                header.insert(column.to_string(), said);
+            }
+        }
+    }
+    Ok(newest)
+}
+
 async fn build_finalized_rum_session_row(
     deps: &ExecutorDeps,
     ch: &ou_db_ch::ClickHouseClient,
@@ -854,29 +927,7 @@ async fn build_finalized_rum_session_row(
             return Ok(None);
         }
     }
-    // Read newest existing header row so we preserve device/identity/tags/retentionDate.
-    let mut hdr_stmt = Statement::from_sql("SELECT * FROM ");
-    hdr_stmt.push_identifier(db);
-    hdr_stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    hdr_stmt.push_param(ChParamType::String, &cand.project_id);
-    hdr_stmt.push_sql(" AND rumApplicationId = ");
-    hdr_stmt.push_param(ChParamType::String, &cand.rum_application_id);
-    hdr_stmt.push_sql(" AND sessionId = ");
-    hdr_stmt.push_param(ChParamType::String, &cand.session_id);
-    hdr_stmt.push_sql(" AND startTime >= ");
-    hdr_stmt.push_param(ChParamType::DateTime64, &cand.first_start);
-    hdr_stmt.push_sql(" AND startTime <= ");
-    hdr_stmt.push_param(ChParamType::DateTime64, &cand.last_start);
-    hdr_stmt.push_sql(" AND retentionDate >= now() ORDER BY version DESC LIMIT 1");
-    let hdr_settings = QuerySettings {
-        max_execution_time_secs: Some(15),
-        ..QuerySettings::default()
-    };
-    let hdr_rows = ch
-        .query_readonly_statement_json_values(&hdr_stmt, &hdr_settings)
-        .await
-        .map_err(failed)?;
-    let Some(mut hdr_val) = hdr_rows.into_iter().next() else {
+    let Some(mut hdr_val) = read_rum_session_header(ch, db, cand).await? else {
         return Ok(None);
     };
     let Some(hdr_obj) = hdr_val.as_object_mut() else {
