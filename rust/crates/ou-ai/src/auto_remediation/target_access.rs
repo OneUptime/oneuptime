@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use ou_code_host::declared_code::managed_as_code;
+use ou_model_hooks::resource_ai_access::readiness;
 use ou_resource_policy::cloud_catalog::CloudProvider;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -146,7 +147,7 @@ pub struct AiAccessGap {
     pub code: &'static str,
     /// Short title.
     pub title: String,
-    /// Explanation.
+    /// Explanation: a cluster's gap has one, a resource's none.
     pub description: String,
     /// Actionable next step.
     pub next_step: String,
@@ -155,6 +156,23 @@ pub struct AiAccessGap {
 }
 
 impl AiAccessGap {
+    /// The gap of a resource, when it blocks something.
+    fn of(gap: readiness::Gap) -> Option<Self> {
+        let blocks = match (gap.blocks_investigation, gap.blocks_fixes) {
+            (true, true) => GapBlocks::Both,
+            (true, false) => GapBlocks::Investigation,
+            (false, true) => GapBlocks::Remediation,
+            (false, false) => return None,
+        };
+        Some(Self {
+            code: gap.code,
+            title: gap.title,
+            description: String::new(),
+            next_step: gap.next_step,
+            blocks,
+        })
+    }
+
     /// Whether this gap blocks remediation.
     pub const fn blocks_remediation(&self) -> bool {
         matches!(self.blocks, GapBlocks::Remediation | GapBlocks::Both)
@@ -697,6 +715,10 @@ pub struct ResourceRow {
     pub id: Uuid,
     /// Resource display name.
     pub name: String,
+    /// The name its collector reports, which its agent registers with.
+    pub identifier: Option<String>,
+    /// Whether somebody chose its AI settings on its AI agent page.
+    pub is_configured: bool,
     /// Whether AI investigation is enabled on the resource.
     pub is_ai_investigation_enabled: bool,
     /// Configured AI remediation mode.
@@ -788,8 +810,10 @@ pub async fn load_resource_row(
         r#"FALSE AS "hasCloudConnection""#
     };
 
+    let identity = resource_type.identity_column();
     let row = sqlx::query(AssertSqlSafe(format!(
-        r#"SELECT "_id", "name",
+        r#"SELECT "_id", "name", "{identity}" AS "identifier",
+                  ("aiAccessConfiguredAt" IS NOT NULL) AS "isConfigured",
                   COALESCE("isAiInvestigationEnabled", TRUE) AS "isAiInvestigationEnabled",
                   "aiRemediationMode", "aiCommandAllowlist",
                   {archive_select}, {connection_select}
@@ -814,6 +838,8 @@ pub async fn load_resource_row(
         name: name
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| resource_type.display_name().to_string()),
+        identifier: row.try_get("identifier")?,
+        is_configured: row.try_get("isConfigured")?,
         is_ai_investigation_enabled: row.try_get("isAiInvestigationEnabled")?,
         ai_remediation_mode: TargetRemediationMode::parse(mode_raw.as_deref()),
         ai_command_allowlist: parse_string_array(allowlist.as_ref()),
@@ -822,12 +848,21 @@ pub async fn load_resource_row(
     }))
 }
 
+/// A resource's agent, as its row holds it.
+struct AgentRow {
+    id: Uuid,
+    connection_status: Option<String>,
+    resource_identifier: Option<String>,
+    posture: Option<Value>,
+    last_alive_at: Option<DateTime<Utc>>,
+}
+
 async fn load_resource_agent(
     pool: &PgPool,
     project_id: Uuid,
     resource_type: AiResourceType,
     resource_id: Uuid,
-) -> Result<Option<ResourceAiAgentSummary>, sqlx::Error> {
+) -> Result<Option<AgentRow>, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "_id", "connectionStatus", "resourceIdentifier", "posture", "lastAliveAt"
              FROM "ResourceAiAgent"
@@ -847,13 +882,11 @@ async fn load_resource_agent(
     let Some(row) = row else {
         return Ok(None);
     };
-    let status: Option<String> = row.try_get("connectionStatus")?;
-    let posture: Option<Value> = row.try_get("posture")?;
-    Ok(Some(ResourceAiAgentSummary {
+    Ok(Some(AgentRow {
         id: row.try_get("_id")?,
-        is_online: status.as_deref() == Some("connected"),
+        connection_status: row.try_get("connectionStatus")?,
         resource_identifier: row.try_get("resourceIdentifier")?,
-        posture: ResourceAiAgentPosture::parse(posture.as_ref()),
+        posture: row.try_get("posture")?,
         last_alive_at: row.try_get("lastAliveAt")?,
     }))
 }
@@ -884,6 +917,8 @@ pub async fn get_status_for_resource(
     ))
 }
 
+/// The status of `resource`. What is missing is what the resource's AI agent page says of it, too:
+/// both ask [`readiness`].
 async fn build_resource_status(
     pool: &PgPool,
     project_id: Uuid,
@@ -892,157 +927,37 @@ async fn build_resource_status(
 ) -> Result<ResourceAiAccessStatus, sqlx::Error> {
     let kind = resource.resource_type;
     let agent = load_resource_agent(pool, project_id, kind, resource.id).await?;
-    let is_read_only = kind.is_read_only();
-    let remediation_mode = if is_read_only {
+    let remediation_mode = if kind.is_read_only() {
         TargetRemediationMode::Disabled
     } else {
         resource.ai_remediation_mode
     };
-    let agent_name = kind.agent_display_name();
-    let noun = kind.noun();
-    // An investigation reads a cloud account on the server, through its read-only connection: its
-    // agent is for the fixes alone.
-    let blocked_without_agent = if kind.is_cloud() {
-        GapBlocks::Remediation
-    } else {
-        GapBlocks::Both
-    };
-    let mut gaps = Vec::new();
-
-    match &agent {
-        None => {
-            gaps.push(AiAccessGap {
-                code: "agent_missing",
-                title: format!("{agent_name} is not connected"),
-                description: format!(
-                    "No {agent_name} is connected for {noun} \"{}\".",
-                    resource.name
-                ),
-                next_step: format!(
-                    "Install and connect the {agent_name} on the {noun}'s AI agent page."
-                ),
-                blocks: blocked_without_agent,
-            });
-        }
-        Some(summary) => {
-            if !summary.is_online {
-                gaps.push(AiAccessGap {
-                    code: "agent_offline",
-                    title: format!("{agent_name} is disconnected"),
-                    description: format!(
-                        "The {agent_name} for {noun} \"{}\" is not connected right now.",
-                        resource.name
-                    ),
-                    next_step: format!(
-                        "Check the {agent_name} process and reconnect it on the {noun}'s AI agent page."
-                    ),
-                    blocks: blocked_without_agent,
-                });
-            }
-            if let Some(posture) = &summary.posture {
-                if !posture.reachable {
-                    gaps.push(AiAccessGap {
-                        code: "resource_unreachable",
-                        title: format!("{agent_name} cannot reach the {noun}"),
-                        description: posture.reach_error.clone().unwrap_or_else(|| {
-                            format!(
-                                "The {agent_name} reported that {noun} \"{}\" is currently unreachable.",
-                                resource.name
-                            )
-                        }),
-                        next_step: format!(
-                            "Verify network connectivity and credentials for the {agent_name}."
-                        ),
-                        blocks: blocked_without_agent,
-                    });
-                }
-                if remediation_mode != TargetRemediationMode::Disabled && !posture.allow_writes {
-                    gaps.push(AiAccessGap {
-                        code: "agent_read_only",
-                        title: format!("{agent_name} is read-only"),
-                        description: posture.writes_off_reason.clone().unwrap_or_else(|| {
-                            format!(
-                                "The {agent_name} for {noun} \"{}\" does not allow write commands (ONEUPTIME_AI_ALLOW_WRITES=true is not set).",
-                                resource.name
-                            )
-                        }),
-                        next_step: format!(
-                            "Set ONEUPTIME_AI_ALLOW_WRITES=true on the {agent_name} and restart it."
-                        ),
-                        blocks: GapBlocks::Remediation,
-                    });
-                }
-            }
-        }
-    }
-
-    if kind.is_cloud() && !resource.has_cloud_connection {
-        gaps.push(AiAccessGap {
-            code: "cloud_connection_missing",
-            title: format!("No cloud connection reads this {noun}"),
-            description: format!(
-                "OneUptime AI cannot look at {noun} \"{}\": no connection of the project reads it.",
-                resource.name
-            ),
-            next_step: "Connect it under Cloud → Connect: investigations read the account live through its read-only connection.".to_string(),
-            blocks: GapBlocks::Investigation,
-        });
-    }
-
-    if !resource.is_ai_investigation_enabled {
-        gaps.push(AiAccessGap {
-            code: "investigation_disabled",
-            title: format!("AI investigation is turned off for this {noun}"),
-            description: format!(
-                "OneUptime AI will not run commands on {noun} \"{}\" during investigations.",
-                resource.name
-            ),
-            next_step: format!("Turn on AI investigation on the {noun}'s AI agent page."),
-            blocks: GapBlocks::Investigation,
-        });
-    }
-
-    if remediation_mode == TargetRemediationMode::Disabled {
-        gaps.push(AiAccessGap {
-            code: "remediation_disabled",
-            title: format!("AI fixes are turned off for this {noun}"),
-            description: format!(
-                "OneUptime AI will diagnose but never propose or apply a fix on {noun} \"{}\".",
-                resource.name
-            ),
-            next_step: format!(
-                "Set \"Fixes\" to \"Ask for approval\", \"Automatic\" or \"Bypass approval\" on the {noun}'s AI agent page."
-            ),
-            blocks: GapBlocks::Remediation,
-        });
-    }
-
-    if !gates.is_ai_enabled {
-        gaps.push(AiAccessGap {
-            code: "project_ai_disabled",
-            title: "AI is disabled for this project".to_string(),
-            description: "OneUptime AI is switched off at the project level.".to_string(),
-            next_step: "Enable AI under Project Settings → AI → AI Features.".to_string(),
-            blocks: GapBlocks::Both,
-        });
-    }
-
-    if !gates.has_llm_provider {
-        gaps.push(AiAccessGap {
-            code: "llm_provider_missing",
-            title: "No LLM provider is configured".to_string(),
-            description:
-                "OneUptime AI needs an LLM provider to investigate or remediate anything."
-                    .to_string(),
-            next_step:
-                "Add an LLM provider under Project Settings → AI → LLM Providers (or use OneUptime AI credits)."
-                    .to_string(),
-            blocks: GapBlocks::Both,
-        });
-    }
-
-    let blocks_investigation = gaps.iter().any(AiAccessGap::blocks_investigation);
-    let blocks_remediation = gaps.iter().any(AiAccessGap::blocks_remediation);
+    let now = Utc::now();
+    let gaps = readiness::gaps(
+        &readiness::Resource {
+            kind: kind.to_policy_type(),
+            id: resource.id,
+            identifier: resource.identifier.as_deref(),
+            is_investigated: resource.is_ai_investigation_enabled,
+            is_fixed: remediation_mode != TargetRemediationMode::Disabled,
+            is_configured: resource.is_configured,
+            has_cloud_connection: resource.has_cloud_connection,
+            agent: agent.as_ref().map(|agent| readiness::Agent {
+                connection_status: agent.connection_status.as_deref(),
+                last_alive_at: agent.last_alive_at,
+                posture: agent.posture.as_ref(),
+            }),
+            project: readiness::Project {
+                is_ai_enabled: gates.is_ai_enabled,
+                has_llm_provider: gates.has_llm_provider,
+                // A run of a project without credits is refused as a whole, before it gets here.
+                is_out_of_credits: false,
+            },
+        },
+        now,
+    );
+    let is_investigation_ready = !gaps.iter().any(|gap| gap.blocks_investigation);
+    let is_remediation_ready = !gaps.iter().any(|gap| gap.blocks_fixes);
 
     Ok(ResourceAiAccessStatus {
         resource_type: kind,
@@ -1051,12 +966,20 @@ async fn build_resource_status(
         is_ai_investigation_enabled: resource.is_ai_investigation_enabled,
         ai_remediation_mode: remediation_mode,
         ai_command_allowlist: resource.ai_command_allowlist,
-        agent,
-        gaps,
-        is_investigation_ready: resource.is_ai_investigation_enabled && !blocks_investigation,
-        is_remediation_ready: !is_read_only
-            && remediation_mode != TargetRemediationMode::Disabled
-            && !blocks_remediation,
+        agent: agent.map(|agent| ResourceAiAgentSummary {
+            id: agent.id,
+            is_online: readiness::is_online(
+                agent.connection_status.as_deref(),
+                agent.last_alive_at,
+                now,
+            ),
+            resource_identifier: agent.resource_identifier,
+            posture: ResourceAiAgentPosture::parse(agent.posture.as_ref()),
+            last_alive_at: agent.last_alive_at,
+        }),
+        gaps: gaps.into_iter().filter_map(AiAccessGap::of).collect(),
+        is_investigation_ready,
+        is_remediation_ready,
     })
 }
 
@@ -1472,5 +1395,66 @@ mod tests {
             assert_eq!(mode.lets_round_run_unattended(1), first, "{mode:?}");
             assert_eq!(mode.lets_round_run_unattended(2), second, "{mode:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn cloud_resources_lead_to_their_clouds_accounts_once_each(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'Shop', 'shop')"#,
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        let (first, second) = ("111111111111", "222222222222");
+        let subscription = "00000000-0000-0000-0000-0000000000ab";
+        let mut accounts: Vec<Uuid> = Vec::new();
+        for (provider, account) in [("aws", first), ("aws", second), ("azure", subscription)] {
+            let id = sqlx::query_scalar(
+                r#"INSERT INTO "CloudAccount" (version, "projectId", name, provider, "accountId")
+                   VALUES (1, $1, 'prod', $2, $3) RETURNING "_id""#,
+            )
+            .bind(project)
+            .bind(provider)
+            .bind(account)
+            .fetch_one(&pool)
+            .await?;
+            accounts.push(id);
+        }
+        let mut resources: Vec<Uuid> = Vec::new();
+        // An account is its cloud's, and is the same in capital letters.
+        for (provider, account) in [
+            ("aws", second),
+            ("aws", first),
+            ("aws", second),
+            ("azure", &*subscription.to_uppercase()),
+            ("gcp", second),
+            ("", ""),
+        ] {
+            let id = sqlx::query_scalar(
+                r#"INSERT INTO "CloudResource" (version, "projectId", name, slug,
+                          "resourceIdentifier", "cloudProvider", "cloudAccountId")
+                   VALUES (1, $1, 'api', $2, $2, $3, $4) RETURNING "_id""#,
+            )
+            .bind(project)
+            .bind(format!("api-{}", resources.len()))
+            .bind(provider)
+            .bind(account)
+            .fetch_one(&pool)
+            .await?;
+            resources.push(id);
+        }
+
+        let led_to = get_cloud_accounts_of_resources(&pool, project, &resources).await?;
+        let expected = HashMap::from([
+            (AiResourceType::AwsAccount, vec![accounts[1], accounts[0]]),
+            (AiResourceType::AzureSubscription, vec![accounts[2]]),
+        ]);
+        assert_eq!(led_to, expected);
+        let of_none = get_cloud_accounts_of_resources(&pool, project, &[]).await?;
+        assert!(of_none.is_empty());
+        Ok(())
     }
 }

@@ -280,12 +280,13 @@ async fn fix_rules_lanes_budgets_breakers_holds_and_policy_gateway_live_pg() -> 
     for (hid, ident) in [(h_r1, "h-r1"), (h_r2, "h-r2")] {
         sqlx::query(
             r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
-               VALUES (gen_random_uuid(), 1, $1, 'Host', $2, $3, 'connected', $4, '{"reachable":true,"allowWrites":true}'::jsonb)"#,
+               VALUES (gen_random_uuid(), 1, $1, 'Host', $2, $3, 'connected', $4, $5)"#,
         )
         .bind(project_id)
         .bind(hid)
         .bind(ident)
         .bind(now)
+        .bind(json!({"resourceType": "Host", "resourceIdentifier": ident, "reachable": true, "allowWrites": true}))
         .execute(&pool)
         .await?;
     }

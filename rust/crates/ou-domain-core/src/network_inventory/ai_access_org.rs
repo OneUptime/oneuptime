@@ -5,8 +5,7 @@
 use super::ai_access_status::iso_ms;
 use super::ai_access_types::{
     assert_ai_resource_product_is_on, aws_org_management_account_id, parse_resource_ai_target,
-    AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS, AI_AGENT_ONLINE_WINDOW_MINUTES,
-    CLOUD_ORGANIZATION_MAX_ACCOUNTS,
+    AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS, CLOUD_ORGANIZATION_MAX_ACCOUNTS,
 };
 use super::rbac::{
     assert_caller_may_read_row, assert_caller_may_update_row, caller_can_update_row,
@@ -25,6 +24,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{InteractionProps, RecordChange};
 use ou_model_hooks::resource_ai_access::agent_keys::{AccountAgentKeys, PENDING_KEY_HOURS};
+use ou_model_hooks::resource_ai_access::readiness;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -411,7 +411,6 @@ pub(super) async fn resource_ai_organization(
             .await?;
     let member_ids: Vec<Uuid> = members.iter().map(|m| m.cloud_account_id).collect();
     let now = Utc::now();
-    let cutoff = now - Duration::minutes(AI_AGENT_ONLINE_WINDOW_MINUTES);
 
     let mut agent_by_account: HashMap<Uuid, (&'static str, Option<String>)> = HashMap::new();
     if !member_ids.is_empty() {
@@ -438,15 +437,9 @@ pub(super) async fn resource_ai_organization(
             if !seen.insert(rid) {
                 continue;
             }
-            let conn = row
-                .try_get::<Option<String>, _>("connectionStatus")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
+            let conn: Option<String> = row.try_get("connectionStatus").ok().flatten();
             let last_alive: Option<DateTime<Utc>> = row.try_get("lastAliveAt").ok().flatten();
-            let state_str = if conn.eq_ignore_ascii_case("connected")
-                && last_alive.is_some_and(|t| t >= cutoff)
-            {
+            let state_str = if readiness::is_online(conn.as_deref(), last_alive, now) {
                 "connected"
             } else {
                 "offline"

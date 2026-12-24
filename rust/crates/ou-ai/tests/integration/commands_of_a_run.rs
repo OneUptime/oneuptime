@@ -157,12 +157,13 @@ async fn docker_host(pool: &PgPool, project: Uuid, name: &str) -> Result<Uuid, s
     .execute(pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "ResourceAiAgent" (version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt")
-           VALUES (1, $1, 'DockerHost', $2, $3, 'connected', now())"#,
+        r#"INSERT INTO "ResourceAiAgent" (version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
+           VALUES (1, $1, 'DockerHost', $2, $3, 'connected', now(), $4)"#,
     )
     .bind(project)
     .bind(id)
     .bind(name)
+    .bind(json!({ "resourceType": "DockerHost", "resourceIdentifier": name }))
     .execute(pool)
     .await?;
     sqlx::query(
