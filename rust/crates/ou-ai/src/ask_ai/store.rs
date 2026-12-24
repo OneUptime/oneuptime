@@ -464,10 +464,33 @@ impl AskAiStore {
             .await
     }
 
-    /// A conversation's title.
+    /// A conversation's title, as a person gives it.
     pub async fn set_conversation_title(&self, id: Uuid, title: &str) -> Result<(), DbError> {
         self.set_conversation(id, "title", Value::String(title.to_string()))
             .await
+    }
+
+    /// A conversation's title, as OneUptime AI gives it: only while it is still called
+    /// `first_title`, so a name a person gave it stays.
+    pub async fn name_conversation(
+        &self,
+        id: Uuid,
+        first_title: &str,
+        title: &str,
+    ) -> Result<(), DbError> {
+        let sql = format!(
+            r#"UPDATE "AIConversation" SET "title" = $3, {}
+                WHERE "_id" = $1 AND "title" = $2 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(first_title)
+            .bind(title)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversation"))?;
+        Ok(())
     }
 
     /// The page a conversation is about, or none.
