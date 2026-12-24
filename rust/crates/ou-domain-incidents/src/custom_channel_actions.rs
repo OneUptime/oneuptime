@@ -19,7 +19,7 @@
 //! gateway.
 
 use crate::call_keypad::record_acknowledgement;
-use crate::escalation::{PassOnReader, PassOnWords};
+use crate::escalation::{PassOnReader, PassOnWords, RECORD_LEFT_OPEN_MESSAGE};
 use crate::page_links::decode_signed_claims;
 use crate::state::{DomainError, IncidentsDomainState};
 use chrono::{DateTime, Utc};
@@ -186,7 +186,6 @@ struct PagedNotification {
     id: Uuid,
     project_id: Uuid,
     user_id: Uuid,
-    is_acknowledged: bool,
     execution_log_id: Option<Uuid>,
     /// Whether it went out with action links: on a custom channel, or as an SMS or a call.
     carries_links: bool,
@@ -200,8 +199,7 @@ async fn read_notification(
     id: Uuid,
 ) -> Result<Option<PagedNotification>, DomainError> {
     let row = sqlx::query(
-        r#"SELECT "projectId", "userId", COALESCE("isAcknowledged", false) AS "isAcknowledged",
-                  "onCallDutyPolicyExecutionLogId",
+        r#"SELECT "projectId", "userId", "onCallDutyPolicyExecutionLogId",
                   ("customNotificationChannelId" IS NOT NULL OR "userSmsId" IS NOT NULL
                    OR "userCallId" IS NOT NULL) AS "carriesLinks",
                   "triggeredByIncidentId", "triggeredByAlertId",
@@ -237,7 +235,6 @@ async fn read_notification(
         id,
         project_id,
         user_id,
-        is_acknowledged: row.try_get::<bool, _>("isAcknowledged").unwrap_or(false),
         execution_log_id: of("onCallDutyPolicyExecutionLogId"),
         carries_links: row.try_get::<bool, _>("carriesLinks").unwrap_or(false),
         record,
@@ -309,9 +306,6 @@ async fn acknowledge(
             "This page was already acknowledged.",
         )
     };
-    if notification.is_acknowledged {
-        return Ok(already());
-    }
     let item = state
         .oncall_store
         .get_user_on_call_log_timeline(&notification.id.to_string())
@@ -319,7 +313,12 @@ async fn acknowledge(
         .ok_or_else(|| {
             DomainError::NotAuthorized(CUSTOM_CHANNEL_INVALID_LINK_MESSAGE.to_string())
         })?;
-    if record_acknowledgement(state, &item).await?.is_some() {
+    if let Some(answered) = record_acknowledgement(state, &item).await? {
+        if answered.is_record_left_open {
+            return Err(DomainError::ServiceUnavailable(
+                RECORD_LEFT_OPEN_MESSAGE.to_string(),
+            ));
+        }
         return Ok(CustomChannelActionAnswer::new(
             action,
             CustomChannelActionResult::Acknowledged,

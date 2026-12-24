@@ -521,7 +521,7 @@ pub(super) async fn test_page_person(
     // The page's notification the dispatcher wrote, if any: what its links answer.
     let message_id = state
         .oncall_store
-        .list_user_on_call_log_timelines(&project_id)
+        .list_notifications_of_run(&exec_id)
         .await?
         .into_iter()
         .find(|message| {
@@ -1090,14 +1090,10 @@ pub(super) async fn is_test_page_answered(
 ) -> Result<bool, DomainError> {
     Ok(state
         .oncall_store
-        .list_user_on_call_log_timelines(&message.project_id)
+        .list_notifications_of_run(&message.execution_log_id)
         .await?
         .iter()
-        .any(|m| {
-            m.execution_log_id == message.execution_log_id
-                && m.user_id == message.user_id
-                && m.acknowledged_at.is_some()
-        }))
+        .any(|m| m.user_id == message.user_id && m.acknowledged_at.is_some()))
 }
 
 /// `GET /on-call-test-page/acknowledge/:id`: whether the signed-in person acknowledged their
@@ -1161,10 +1157,10 @@ pub(super) async fn test_page_result(
     let sent_it = log.started_by_user_id.as_deref() == Some(user_id.as_str());
     let was_paged = state
         .oncall_store
-        .list_user_on_call_logs(&project_id)
+        .list_pages_of_run(&log.id)
         .await?
         .iter()
-        .any(|page| page.execution_log_id == log.id && page.user_id == user_id);
+        .any(|page| page.user_id == user_id);
     if !sent_it
         && !was_paged
         && !holds_any_permission(&props, &project_id, TEST_PAGE_RESULT_READ_PERMS)
@@ -1175,13 +1171,10 @@ pub(super) async fn test_page_result(
         .oncall_store
         .list_execution_log_timelines(&log.id)
         .await?;
-    let user_timelines: Vec<UserOnCallLogTimelineRecord> = state
+    let user_timelines = state
         .oncall_store
-        .list_user_on_call_log_timelines(&project_id)
-        .await?
-        .into_iter()
-        .filter(|m| m.execution_log_id.eq_ignore_ascii_case(&log.id))
-        .collect();
+        .list_notifications_of_run(&log.id)
+        .await?;
 
     let mut profile_ids: Vec<String> = Vec::new();
     if let Some(ref uid) = log.acknowledged_by_user_id {
