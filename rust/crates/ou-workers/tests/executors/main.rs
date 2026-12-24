@@ -10,6 +10,7 @@ mod criteria_not_judged;
 mod domains;
 mod external_calendars;
 mod fixtures;
+mod former_monitor_logs;
 mod given_up;
 mod health_record;
 mod inventory_counts;

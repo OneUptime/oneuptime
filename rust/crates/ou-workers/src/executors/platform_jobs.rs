@@ -50,13 +50,12 @@ const RETRY_COOLDOWN_MINUTES: i64 = 60;
 
 /// Prunable ClickHouse local storage tables (date-partitioned high-volume telemetry tables).
 /// Excludes audit logs, mutable lifecycle tables, and monthly rollups (Node `ClickhouseCapacity.ts`).
-pub const PRUNABLE_LOCAL_TABLES: [&str; 8] = [
+pub const PRUNABLE_LOCAL_TABLES: [&str; 7] = [
     "LogItemV3Local",
     "MetricItemV3Local",
     "SpanItemV3Local",
     "ExceptionItemV3Local",
     "MonitorLogV4Local",
-    "MonitorLogV3Local",
     "ProfileItemV3Local",
     "ProfileSampleItemV3Local",
 ];

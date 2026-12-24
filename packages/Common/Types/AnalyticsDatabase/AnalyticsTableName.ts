@@ -58,8 +58,7 @@ enum AnalyticsTableName {
   Span = "SpanItemV3",
   /*
    * Sorted by (projectId, monitorId, time), the way it is read: one
-   * monitor's logs, newest first (#12229). Its rows were in
-   * FORMER_MONITOR_LOG_TABLE_NAME before.
+   * monitor's logs, newest first (#12229).
    */
   MonitorLog = "MonitorLogV4",
   NetworkFlow = "NetworkFlowV1",
@@ -171,16 +170,6 @@ enum AnalyticsTableName {
    */
   RumProductAnalyticsEvent = "RumProductAnalyticsEventV1",
 }
-
-/*
- * Where monitor logs were kept until #12229 moved them to MonitorLogV4:
- * sorted by (projectId, time, monitorId), so a read of one monitor's logs
- * went through the project's. Nothing makes it on a new install, and
- * nothing writes it once MonitorLogV4 is there. Its rows leave as they
- * always did, when the monitor log retention ends; until then reads take
- * them as well (MonitorLogService).
- */
-export const FORMER_MONITOR_LOG_TABLE_NAME: string = "MonitorLogV3";
 
 /*
  * ClickHouse tables intentionally excluded from ClickHouse backups (#10506):

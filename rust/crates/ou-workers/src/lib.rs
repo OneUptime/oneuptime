@@ -78,6 +78,7 @@ pub mod executors {
     pub mod domain_sweeps;
     pub(crate) mod emails_to_all_users;
     pub mod finding_alerts;
+    pub mod former_monitor_logs;
     pub mod health_record;
     pub(crate) mod incident_custom_fields;
     pub mod incidents;
@@ -166,6 +167,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     executors::user_on_call_log::register(registry, deps);
     executors::owed_emails::register(registry, deps);
     executors::emails_to_all_users::register(registry, deps);
+    executors::former_monitor_logs::register(registry, deps);
     owed_notices::register_notice::<owed_notices::ProjectOwnersEmail>(registry, deps);
 }
 

@@ -358,6 +358,7 @@ async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> Te
         return Ok(());
     };
     let pool = services.db.connect().await?;
+    workers::ensure_queue(&pool).await?;
     let names = REPAIRS.map(str::to_string);
     sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" = ANY($1)"#)
         .bind(&names)
@@ -394,6 +395,37 @@ async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> Te
     }
     assert!(ran > 0 && left > 0, "{ran} ran, {left} left");
     assert_eq!(ran + left, REPAIRS.len());
+    pool.close().await;
+    Ok(())
+}
+
+/// A job moves what checks logged before 18.4.0, so that no start waits for a long log: the repair
+/// queues it, once however often an upgrade is begun again (#12646).
+#[tokio::test]
+async fn the_logs_of_checks_from_before_are_left_to_a_job() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    workers::ensure_queue(&pool).await?;
+    let runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        None,
+        None,
+        &services.env(&[]),
+        ENCRYPTION_SECRET.to_string(),
+        None,
+    );
+    for _ in 0..2 {
+        runner
+            .run_domain_migration("Repair:FormerMonitorLogsAreMoved")
+            .await?;
+    }
+    let queued: Vec<String> =
+        sqlx::query_scalar(r#"SELECT "payload" ->> 'jobName' FROM "ou_jobs""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(queued, ["MonitorLog:MoveLogsOfFormerTable"]);
     pool.close().await;
     Ok(())
 }
