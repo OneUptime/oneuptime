@@ -4597,7 +4597,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
- "fancy-regex",
  "flate2",
  "fred",
  "futures",

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
 use ou_telemetry::otlp_codec::{
@@ -2767,4 +2767,43 @@ fn a4_t4_15_otlp_json_parses_all_25_severity_number_enum_names(
         assert_eq!(rec.severity_number, *expected, "enum {name}");
     }
     Ok(())
+}
+
+/// A row keeps every attribute as a text, and knows which of them were sent as lists: a scrub rule
+/// hides in a list's texts and leaves its keys, and reads a text that says the same whole (#17165).
+#[test]
+fn a_row_knows_which_of_its_attributes_were_sent_as_lists() {
+    let list = AnyValue::Array(vec![AnyValue::KvList(vec![KeyValue {
+        key: "city".to_string(),
+        value: AnyValue::String("Oslo".to_string()),
+    }])]);
+    let text = r#"[{"city":"Oslo"}]"#;
+    let attributes = vec![
+        KeyValue {
+            key: "a list".to_string(),
+            value: list,
+        },
+        KeyValue {
+            key: "a text".to_string(),
+            value: AnyValue::String(text.to_string()),
+        },
+    ];
+    let log = OtlpLogRecord {
+        attributes: attributes.clone(),
+        ..OtlpLogRecord::default()
+    };
+    let span = OtlpSpan {
+        attributes,
+        ..OtlpSpan::default()
+    };
+    let log = log_record_to_row(&log, None, None, &sample_ctx());
+    let span = span_to_row(&span, None, None, &sample_ctx());
+    for (stored, lists) in [
+        (log.attributes, log.nested_attributes),
+        (span.attributes, span.nested_attributes),
+    ] {
+        assert_eq!(stored["a list"], text);
+        assert_eq!(stored["a text"], text);
+        assert_eq!(lists, BTreeSet::from(["a list".to_string()]));
+    }
 }

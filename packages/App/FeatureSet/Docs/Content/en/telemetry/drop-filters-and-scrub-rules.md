@@ -182,7 +182,11 @@ Look at the **Dropped** count and **Last Dropped** time of each drop filter. Tur
 :::
 
 :::details A custom scrub rule says Scrubs nothing
-Its pattern is empty, is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`, so it scrubs nothing. Edit the rule and give it a pattern that matches at least one character.
+Its pattern is empty, so it scrubs nothing. Edit the rule and give it a pattern that matches at least one character.
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details Old records still show the data a new rule scrubs

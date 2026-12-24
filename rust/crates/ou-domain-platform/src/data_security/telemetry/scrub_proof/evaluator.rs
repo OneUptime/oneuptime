@@ -36,7 +36,7 @@ use ou_telemetry::pipelines::{
     TraceScrubRuleService,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// Checks if a plan can be proven on ClickHouse records (`isProvablePlan`).
@@ -420,6 +420,7 @@ pub(super) fn empty_span(project_id: &str, owner_id: &str) -> SpanItemV3 {
         parent_span_id: None,
         trace_state: None,
         attributes: BTreeMap::new(),
+        nested_attributes: BTreeSet::new(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -466,6 +467,7 @@ pub(super) fn empty_log(project_id: &str, owner_id: &str) -> LogItemV3 {
         severity_text: String::new(),
         severity_number: 0,
         attributes: BTreeMap::new(),
+        nested_attributes: BTreeSet::new(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),

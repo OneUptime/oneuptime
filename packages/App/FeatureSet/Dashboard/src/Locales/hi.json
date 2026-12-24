@@ -70259,5 +70259,7 @@
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "इस वर्कफ़्लो को इस भूमिका की {{count}} में से {{applied}} अनुमतियाँ मिलती हैं: “{{scope}}” दायरे वाली अनुमतियाँ वर्कफ़्लो पर लागू नहीं होतीं क्योंकि वर्कफ़्लो किसी संसाधन का स्वामी नहीं होता।",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "इस वर्कफ़्लो को इस भूमिका की {{count}} में से {{applied}} अनुमति मिलती है: “{{scope}}” दायरे वाली अनुमतियाँ वर्कफ़्लो पर लागू नहीं होतीं क्योंकि वर्कफ़्लो किसी संसाधन का स्वामी नहीं होता।",
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "मानदंड लिखते समय OIDs और तालिकाएँ ब्राउज़ करने के लिए वैकल्पिक नमूना डिवाइस। प्रत्येक मॉनिटर को उसके अपने डिवाइस से जोड़ने के लिए इसे खाली छोड़ दें।",
-  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "वैकल्पिक। आयात या अलर्ट नीति सिंक के समय प्रत्येक मॉनिटर को उसके अपने डिवाइस से जोड़ने के लिए इसे खाली छोड़ दें।"
+  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "वैकल्पिक। आयात या अलर्ट नीति सिंक के समय प्रत्येक मॉनिटर को उसके अपने डिवाइस से जोड़ने के लिए इसे खाली छोड़ दें।",
+  "Hides whole values": "पूरे मान छिपाता है",
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime इस नियम का पैटर्न नहीं चला सकता, इसलिए नियम जो भी मान पढ़ता है उसे पूरा छिपा देता है। पैटर्न संपादित करें, या नियम हटा दें।"
 }

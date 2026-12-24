@@ -5,7 +5,9 @@
 //!   whether a kind of configuration changed, on any server, Node's or Rust's.
 //!   Each kind has a generation (`<kind>`) and a generation for every project
 //!   (`<kind>:*`), and each project a version of each kind, all in Valkey under
-//!   Node's keys (#12534).
+//!   Node's keys (#12534). Every write of the tables a kind is read from
+//!   ([`TelemetryConfigKind::tables`]) moves them once it is committed
+//!   ([`announce_writes`]), so the next batch goes by it.
 //! - [`ProjectSet`] and [`ConfiguredProjects`] (`ProjectSet.ts`,
 //!   `ConfiguredProjects.ts`): which projects have an enabled row of a kind, so
 //!   a project with none is never read (#12281).
@@ -19,8 +21,11 @@
 
 use crate::cache_generations::{is_shared_generation, new_generation_token, CacheGenerations};
 use crate::ttl_cache::{CacheClock, TtlCache};
+use async_trait::async_trait;
 use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_cache::{CacheBackend, PubSubBackend};
+use ou_db_pg::written_rows::{RowsWritten, WrittenRowsListener};
+use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use parking_lot::Mutex;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -86,7 +91,53 @@ pub enum TelemetryConfigKind {
     LlmModelPrices,
 }
 
+/// Columns that ingest keeps counting and never reads: a drop filter's count of what it dropped,
+/// and when it last did. A write of these alone changes no configuration
+/// (`COLUMNS_INGEST_NEVER_READS`).
+const COLUMNS_INGEST_NEVER_READS: [&str; 2] = ["droppedCount", "lastDroppedAt"];
+
 impl TelemetryConfigKind {
+    /// Every kind.
+    pub const ALL: [Self; 8] = [
+        Self::LogPipelines,
+        Self::LogDropFilters,
+        Self::LogScrubRules,
+        Self::TracePipelines,
+        Self::TraceDropFilters,
+        Self::TraceScrubRules,
+        Self::MetricPipelineRules,
+        Self::LlmModelPrices,
+    ];
+
+    /// The tables ingest reads the kind from (`TELEMETRY_CONFIG_TABLES`): the one that holds it,
+    /// and the one of a pipeline's processors, which are read with it. Every read of a project's
+    /// configuration takes its tables from here, as every write of them is announced from here.
+    pub const fn tables(self) -> &'static [&'static str] {
+        match self {
+            Self::LogPipelines => &["LogPipeline", "LogPipelineProcessor"],
+            Self::LogDropFilters => &["LogDropFilter"],
+            Self::LogScrubRules => &["LogScrubRule"],
+            Self::TracePipelines => &["TracePipeline", "TracePipelineProcessor"],
+            Self::TraceDropFilters => &["TraceDropFilter"],
+            Self::TraceScrubRules => &["TraceScrubRule"],
+            Self::MetricPipelineRules => &["MetricPipelineRule"],
+            Self::LlmModelPrices => &["LlmModelPrice"],
+        }
+    }
+
+    /// The table that holds the kind.
+    pub const fn table(self) -> &'static str {
+        self.tables()[0]
+    }
+
+    /// The kind the rows of `table_name` belong to, if ingest reads any from it
+    /// (`TelemetryConfigVersions.getKindOfTable`).
+    pub fn of_table(table_name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.tables().contains(&table_name))
+    }
+
     /// The kind's name in its Valkey keys.
     pub const fn slug(self) -> &'static str {
         match self {
@@ -320,6 +371,39 @@ impl TelemetryConfigVersions {
             }
         });
     }
+}
+
+/// A committed write of a table ingest reads configuration from: the projects of its rows have
+/// changed, or every project where the write does not say whose they are
+/// (`TelemetryConfigVersions.afterCreate`, `afterUpdate`, `afterDelete`, `afterWriteWithoutHooks`).
+#[async_trait]
+impl WrittenRowsListener for TelemetryConfigVersions {
+    async fn rows_written(&self, written: RowsWritten<'_>) {
+        let Some(kind) = TelemetryConfigKind::of_table(written.table_name) else {
+            return;
+        };
+        let is_only_counted = !written.columns.is_empty()
+            && (written.columns.iter()).all(|column| COLUMNS_INGEST_NEVER_READS.contains(column));
+        if !is_only_counted {
+            self.changed(kind, &written.project_ids).await;
+        }
+    }
+}
+
+/// Has `versions` told of every write of the tables ingest reads configuration from, by any
+/// service `registry` is handed to.
+pub fn announce_writes(
+    registry: &mut PgHookRegistry,
+    versions: &Arc<TelemetryConfigVersions>,
+) -> Result<(), HookRegistryError> {
+    for table in TelemetryConfigKind::ALL
+        .iter()
+        .flat_map(|kind| kind.tables())
+    {
+        let listener = Arc::clone(versions) as Arc<dyn WrittenRowsListener>;
+        registry.tell_of_writes(table, listener)?;
+    }
+    Ok(())
 }
 
 /// How long after a change Valkey did not take it is told again, each time

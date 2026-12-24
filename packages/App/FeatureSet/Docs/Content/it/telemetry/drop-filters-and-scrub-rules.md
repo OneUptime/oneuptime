@@ -182,7 +182,11 @@ Guardate il conteggio **Scartati** e l'ora del **Last Dropped** di ogni filtro d
 :::
 
 :::details Una regola di mascheramento personalizzata indica Non pulisce nulla
-Il suo pattern è vuoto, non è un'espressione regolare valida o non può essere eseguito, per esempio perché contiene un riferimento all'indietro come `\1`, quindi non maschera nulla. Modificate la regola e datele un pattern che corrisponda ad almeno un carattere.
+Il suo pattern è vuoto, quindi non maschera nulla. Modificate la regola e datele un pattern che corrisponda ad almeno un carattere.
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details I record vecchi mostrano ancora i dati che una nuova regola maschera

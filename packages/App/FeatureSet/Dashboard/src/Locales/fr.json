@@ -70259,5 +70259,7 @@
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "Ce flux de travail reçoit {{applied}} des {{count}} autorisations de ce rôle : celles ayant la portée « {{scope}} » ne s'appliquent pas à un flux de travail, car un flux de travail ne possède rien.",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "Ce flux de travail reçoit {{applied}} de la {{count}} autorisation de ce rôle : celles ayant la portée « {{scope}} » ne s'appliquent pas à un flux de travail, car un flux de travail ne possède rien.",
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.",
-  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync."
+  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
+  "Hides whole values": "Masque des valeurs entières",
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime ne peut pas exécuter le modèle de cette règle, elle masque donc en entier chaque valeur qu'elle lit. Modifiez le modèle, ou supprimez la règle."
 }

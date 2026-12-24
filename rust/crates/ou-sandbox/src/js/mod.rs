@@ -12,6 +12,7 @@ pub mod parser;
 pub mod regexp;
 pub mod regexp_backtrack;
 pub mod regexp_case;
+mod regexp_linear;
 pub mod utf16;
 pub mod value;
 

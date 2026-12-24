@@ -182,7 +182,11 @@ Regardez le compteur **Abandonné** et la date du **Dernier abandon** de chaque 
 :::
 
 :::details Une règle de masquage personnalisée indique Ne nettoie rien
-Son modèle est vide, n'est pas une expression régulière valide ou ne peut pas s'exécuter, par exemple parce qu'il contient une référence arrière comme `\1`, elle ne masque donc rien. Modifiez la règle et donnez-lui un modèle qui correspond à au moins un caractère.
+Son modèle est vide, elle ne masque donc rien. Modifiez la règle et donnez-lui un modèle qui correspond à au moins un caractère.
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details D'anciens enregistrements montrent encore les données qu'une nouvelle règle masque

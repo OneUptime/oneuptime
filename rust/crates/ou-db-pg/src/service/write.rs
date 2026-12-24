@@ -390,7 +390,11 @@ impl PgService {
             .replica_router
             .mark_write(props, table.table_name, &[])
             .await;
-        let record_tenants = self.tenants_of_ids(table, &update_row_ids).await;
+        let mut record_tenants = self.tenants_of_ids(table, &update_row_ids).await;
+        // And the project the update moves them to.
+        if !record_tenants.is_empty() {
+            record_tenants.extend(Self::tenant_of_row(table, &update_by.data));
+        }
 
         let write_spec = UpdateWriteSpec {
             written_scalars: &written_scalars,
@@ -462,7 +466,7 @@ impl PgService {
                 props,
             )?;
             *statement = FailedStatement::write(true);
-            let affected = self
+            let written = self
                 .executor
                 .update(&UpdateExecRequest {
                     table,
@@ -473,7 +477,22 @@ impl PgService {
                     list_changes: update_by.list_changes.clone(),
                     props: props.clone(),
                 })
-                .await?;
+                .await;
+            let affected = match written {
+                Ok(affected) => affected,
+                Err(error) => {
+                    // The rows written before this one stay written.
+                    if !updated_ids.is_empty() {
+                        self.tell_of_written_rows(
+                            table,
+                            &record_tenants,
+                            columns_written(update_by),
+                        )
+                        .await;
+                    }
+                    return Err(error);
+                }
+            };
             *statement = FailedStatement::AROUND_WRITE;
             if affected > 0 {
                 updated_ids.push(id);
@@ -507,6 +526,8 @@ impl PgService {
             .await;
 
         if !updated_ids.is_empty() {
+            self.tell_of_written_rows(table, &record_tenants, columns_written(update_by))
+                .await;
             boxed(|| {
                 self.after_update_media(table, &updated_ids, &written_scalars, before_published)
             })
@@ -938,6 +959,8 @@ impl PgService {
         if affected == 0 {
             return Ok((0, Vec::new()));
         }
+        self.tell_of_written_rows(table, &record_tenants, Vec::new())
+            .await;
 
         // In the audit log at once, so that nothing that comes after can leave rows gone that it
         // never saw go (Node's `recordDeleteInAuditLog`).
@@ -1253,6 +1276,8 @@ impl PgService {
                 .replica_router
                 .mark_write(props, table.table_name, &record_tenants)
                 .await;
+            self.tell_of_written_rows(table, &record_tenants, Vec::new())
+                .await;
             // In the audit log, each row given another number as an update by the caller
             // (Node's `ContiguousOrder.recordInAuditLog`).
             let tenant_id = Self::event_tenant_id(table, &target_row, props);
@@ -1395,6 +1420,7 @@ impl PgService {
         let mut patch = checked.data;
         self.protect_write_columns(table, &mut patch, true)?;
         normalize_bytea_for_wire(table, &mut patch);
+        let columns: Vec<String> = patch.keys().cloned().collect();
         let compiled = compile_update(table, &checked.branches, &patch, &props)?;
         // OneUptime's own write, by no one and in no project: no mark (Node marks none).
         self.config
@@ -1413,8 +1439,23 @@ impl PgService {
                 props,
             })
             .await?;
+        if written > 0 {
+            // It does not say whose the record is (Node's `afterWriteWithoutHooks`).
+            let columns = columns.iter().map(String::as_str).collect();
+            self.tell_of_written_rows(table, &[], columns).await;
+        }
         Ok(written > 0)
     }
+}
+
+/// The columns `update_by` writes.
+fn columns_written(update_by: &UpdateBy) -> Vec<&str> {
+    let lists = update_by.list_changes.iter().flat_map(ListChanges::keys);
+    (update_by.data.keys())
+        .chain(lists)
+        .chain(update_by.row_write_sql.keys())
+        .map(String::as_str)
+        .collect()
 }
 
 fn trim_unchanged_row_patch(

@@ -1,0 +1,134 @@
+//! `JsRegExp::match_ranges`: every match of a pattern in a text, as V8's `replace` finds them with
+//! the `g` flag, in time that grows with the text alone - with look-aheads and look-behinds too,
+//! which the backtracking engine reads in steps it runs out of.
+
+use ou_sandbox::js::regexp::JsRegExp;
+use std::time::{Duration, Instant};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Random patterns and texts, most with a look-around, and where V8 (Node.js 26) finds each match, in
+/// bytes: `[pattern, flags, text, [[start, end], ...]]`.
+const NODE: &str = include_str!("../fixtures/node_regexp_match_ranges.json");
+
+type Case = (String, String, String, Vec<(usize, usize)>);
+
+/// The matches of `pattern` in `text`, as the text of each.
+fn found<'t>(pattern: &str, flags: &str, text: &'t str) -> Result<Vec<&'t str>, String> {
+    JsRegExp::compile(pattern, flags)
+        .and_then(|regex| regex.match_ranges(text))
+        .map(|ranges| {
+            ranges
+                .iter()
+                .map(|&(start, end)| &text[start..end])
+                .collect()
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn every_match_is_where_v8_finds_it() -> TestResult {
+    let cases: Vec<Case> = serde_json::from_str(NODE)?;
+    assert!(cases.len() > 500);
+    let mut differences = Vec::new();
+    for (pattern, flags, text, expected) in &cases {
+        let ranges = JsRegExp::compile(pattern, flags)?.match_ranges(text)?;
+        if ranges != *expected {
+            differences.push(format!(
+                "/{pattern}/{flags} in {text:?}: {ranges:?}, and in V8 {expected:?}"
+            ));
+        }
+    }
+    assert_eq!(differences, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn the_match_is_the_one_a_backtracking_engine_takes() {
+    for (pattern, flags, text, expected) in [
+        // The first branch that leads to a match, not the longest.
+        (r"(?=a)(?:a|ab)", "", "ab", vec!["a"]),
+        (r"(?=a)(?:a|ab)(?=c|$)", "", "abc ab", vec!["ab", "ab"]),
+        // As much as it can, and as little.
+        (r"(?<=<)[^]*>", "", "<a> <b>", vec!["a> <b>"]),
+        (r"(?<=<)[^]*?>", "", "<a> <b>", vec!["a>", "b>"]),
+        // One look-around in another, and one that must not hold.
+        (r"\w+(?=:(?! ))", "", "a:1 bc: 2 d:3", vec!["a", "d"]),
+        (r"(?<!\d(?=\d))\d", "", "12 3", vec!["1", "3"]),
+        // A look-behind of any length.
+        (
+            r"(?<=password\s*[:=]\s*)\S+",
+            "i",
+            "Password =  a1; password:b2",
+            vec!["a1;", "b2"],
+        ),
+        // A repeated part that can match nothing: on to its next choice where it has read nothing.
+        (
+            r"token=(?:[a-z]*|\d)+",
+            "",
+            "token=1ab2 token=c",
+            vec!["token=1ab2", "token=c"],
+        ),
+        (r"card (?:|\d)*", "", "card 4111;", vec!["card 4111"]),
+        (r"x(?:-||\d)?", "", "x1 x-", vec!["x1", "x-"]),
+        // The word and the lines JavaScript knows.
+        (r"\b\d+\b(?!-)", "", "電話03123です 5-6", vec!["03123", "6"]),
+        (r"^(?=.*!)\w+", "m", "ab!\ncd\r\nef !", vec!["ab", "ef"]),
+        (r"(?i:k)(?=1)", "", "K1 k1 \u{212A}1", vec!["K", "k"]),
+        (r"(?i:k)(?=1)", "u", "K1 \u{212A}1", vec!["K", "\u{212A}"]),
+    ] {
+        assert_eq!(
+            found(pattern, flags, text),
+            Ok(expected),
+            "/{pattern}/{flags}"
+        );
+    }
+}
+
+#[test]
+fn a_long_text_is_read_to_its_end() {
+    let started = Instant::now();
+    // Every word might be the password, and the backtracking engine reads the rest of the line
+    // from each.
+    let line = format!("{}Password1 {}", "word ".repeat(12_000), "x".repeat(4_000));
+    assert_eq!(
+        found(r"\b(?=\w*\d)(?=\w*[A-Z])\w{8,}\b", "", &line),
+        Ok(vec!["Password1"])
+    );
+    assert_eq!(
+        found(r"(?=.*\d)(?=.*[A-Z])[A-Za-z\d]{9}(?= )", "", &line),
+        Ok(vec!["Password1"])
+    );
+    // Two ways for every character: a time that doubles with each, to the backtracking engine.
+    let line = "a".repeat(64_000);
+    assert_eq!(found(r"(?:a|(?=a)a)*b", "", &line), Ok(Vec::new()));
+    assert_eq!(
+        found(r"(?:a+)+(?!a|b)$", "", &line),
+        Ok(vec![line.as_str()])
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_pattern_built_to_take_long_is_given_up() {
+    let started = Instant::now();
+    let line = format!("b{}", "a".repeat(64_000));
+    let refused = found(r"b(?=a)(?:a?){900}", "", &line);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.contains("step limit exceeded")),
+        "{refused:?}"
+    );
+    assert_eq!(found(r"b(?=a)(?:a?){900}", "", "baa"), Ok(vec!["baa"]));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_pattern_that_refers_back_is_read_as_before() {
+    // No linear machine runs it: the backtracking engine does.
+    assert_eq!(
+        found(r"(\w)\1(?!\w)", "", "aa bcc dde"),
+        Ok(vec!["aa", "cc"])
+    );
+}

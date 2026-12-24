@@ -2,9 +2,9 @@
 //! Metric Pipeline Rules, LLM Pricing Catalog & GenAI Extractor, and
 //! `ou-cache` + Pub/Sub Rule Caching (`pipelines.rs`).
 //!
-//! All regex evaluation uses `regex_automata::meta::Regex`, guaranteeing linear
-//! `O(n)` runtime immune to catastrophic backtracking even on 16 MiB single-line
-//! log payloads.
+//! OneUptime's own patterns run on `regex_automata::meta::Regex`, the patterns people write as
+//! the JavaScript regular expressions they are (`ou_model_hooks::linear_pattern`): both read a
+//! text in time that grows with it alone, even a 16 MiB single-line log payload.
 
 mod log_trace_pipelines;
 mod metric_llm;
@@ -27,6 +27,9 @@ pub(super) use crate::scrub_built_in_patterns::{
     does_key_name, utf16_ranges_to_bytes, BuiltInFinder,
 };
 pub(super) use crate::scrub_json_keys::{hide_under_sensitive_keys, JsonKeysRule};
+pub(super) use crate::scrub_json_text::{
+    numbers_of_json_text, scrub_list_or_map, scrub_text, PatternRule,
+};
 pub(super) use crate::security_vault::{
     is_user_token_recently_written, read_hashed_user_pair, read_hashed_users_of_log_line,
     read_log_row_hash_tokens, record_hashed_address_into, record_hashed_user_into,

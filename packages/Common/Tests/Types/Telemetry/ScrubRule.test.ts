@@ -4,6 +4,7 @@ import LogScrubPatternType from "../../../Types/Log/LogScrubPatternType";
 import {
   checkScrubRuleCustomRegex,
   compileScrubRuleCustomRegex,
+  doesScrubRuleHideWholeValues,
   doesScrubRuleScrubNothing,
   getRegexSyntaxErrorReason,
   LOG_SCRUB_FIELDS,
@@ -291,6 +292,14 @@ describe("getRegexSyntaxErrorReason", () => {
   });
 });
 
+// One that does not compile, and one that refers back to an earlier group.
+const PATTERNS_THAT_CANNOT_RUN: ReadonlyArray<string> = [
+  "(",
+  "[a-",
+  "(?i)secret",
+  "(\\w)\\1",
+];
+
 describe("doesScrubRuleScrubNothing - the rules table's flag", () => {
   const known: ReadonlyArray<string> = LOG_SCRUB_PATTERN_TYPES;
 
@@ -308,11 +317,20 @@ describe("doesScrubRuleScrubNothing - the rules table's flag", () => {
     });
   }
 
-  test("flags a custom rule with no pattern, or one that does not compile", () => {
-    for (const customRegex of [undefined, null, "", "(", "[a-"]) {
+  test("flags a custom rule with no pattern", () => {
+    for (const customRegex of [undefined, null, ""]) {
       expect(
         scrubsNothing({ patternType: LogScrubPatternType.Custom, customRegex }),
       ).toBe(true);
+    }
+  });
+
+  // It hides every value it reads: see doesScrubRuleHideWholeValues.
+  test("does not flag a custom rule whose pattern cannot run", () => {
+    for (const customRegex of PATTERNS_THAT_CANNOT_RUN) {
+      expect(
+        scrubsNothing({ patternType: LogScrubPatternType.Custom, customRegex }),
+      ).toBe(false);
     }
   });
 
@@ -403,6 +421,58 @@ describe("doesScrubRuleScrubNothing - the rules table's flag", () => {
         attributeKeys: ["customer_name"],
         knownPatternTypes: LOG_SCRUB_PATTERN_TYPES,
         knownFieldsToScrub: LOG_SCRUB_FIELDS,
+      }),
+    ).toBe(false);
+  });
+});
+
+/*
+ * Issue #17133: ingest hides every value a rule reads when it cannot run the
+ * rule's own pattern, and nothing said so: a project's logs read [REDACTED]
+ * and no page told why.
+ */
+describe("doesScrubRuleHideWholeValues - the rules table's other flag", () => {
+  function hidesWholeValues(rule: {
+    patternType?: unknown;
+    customRegex: unknown;
+    fieldsToScrub?: unknown;
+  }): boolean {
+    return doesScrubRuleHideWholeValues({
+      patternType: LogScrubPatternType.Custom,
+      knownPatternTypes: LOG_SCRUB_PATTERN_TYPES,
+      knownFieldsToScrub: LOG_SCRUB_FIELDS,
+      fieldsToScrub: "both",
+      ...rule,
+    });
+  }
+
+  test("flags a custom rule whose pattern cannot run", () => {
+    for (const customRegex of PATTERNS_THAT_CANNOT_RUN) {
+      expect(hidesWholeValues({ customRegex })).toBe(true);
+    }
+  });
+
+  test("does not flag a pattern that runs, matches empty text or is none", () => {
+    for (const customRegex of [
+      "SECRET-[0-9]+",
+      "[\\w-\\.]+@[\\w-]+\\.\\w+",
+      "\\d*",
+      "",
+      undefined,
+      null,
+    ]) {
+      expect(hidesWholeValues({ customRegex })).toBe(false);
+    }
+  });
+
+  test("does not flag a rule that hides nothing, or one with a pattern of OneUptime's", () => {
+    expect(hidesWholeValues({ customRegex: "(", fieldsToScrub: "Body" })).toBe(
+      false,
+    );
+    expect(
+      hidesWholeValues({
+        customRegex: "(",
+        patternType: LogScrubPatternType.Email,
       }),
     ).toBe(false);
   });

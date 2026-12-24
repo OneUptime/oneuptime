@@ -70259,5 +70259,7 @@
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "يحصل سير العمل هذا على {{applied}} من أذونات هذا الدور (العدد: {{count}}): فالأذونات المقصورة على «{{scope}}» لا تنطبق على سير العمل لأنه لا يملك أي موارد.",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "يحصل سير العمل هذا على {{applied}} من أذونات هذا الدور (العدد: {{count}}): فالأذونات المقصورة على «{{scope}}» لا تنطبق على سير العمل لأنه لا يملك أي موارد.",
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "جهاز نموذجي اختياري لتصفح معرفات OID والجداول أثناء كتابة المعايير. اتركه فارغًا لربط كل مراقبة بجهازها الخاص.",
-  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "اختياري. اتركه فارغًا لربط كل مراقبة بجهازها الخاص عند الاستيراد أو مزامنة سياسة التنبيه."
+  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "اختياري. اتركه فارغًا لربط كل مراقبة بجهازها الخاص عند الاستيراد أو مزامنة سياسة التنبيه.",
+  "Hides whole values": "تُخفي القيم كاملةً",
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "لا يستطيع OneUptime تشغيل نمط هذه القاعدة، لذا تُخفي القاعدة كل قيمة تقرؤها كاملةً. عدّل النمط، أو احذف القاعدة."
 }

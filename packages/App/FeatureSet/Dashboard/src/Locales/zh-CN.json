@@ -70259,5 +70259,7 @@
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing.": "此工作流将获得此角色 {{count}} 项权限中的 {{applied}} 项：范围为“{{scope}}”的权限不适用于工作流，因为工作流不拥有任何资源。",
   "This workflow gets {{applied}} of this role's {{count}} permissions: those scoped to “{{scope}}” don't apply to a workflow because a workflow owns nothing._one": "此工作流将获得此角色 {{count}} 项权限中的 {{applied}} 项：范围为“{{scope}}”的权限不适用于工作流，因为工作流不拥有任何资源。",
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.",
-  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync."
+  "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
+  "Hides whole values": "隐藏整个值",
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime 无法运行此规则的模式，因此该规则会将其读取的每个值整个隐藏。请编辑模式，或删除该规则。"
 }

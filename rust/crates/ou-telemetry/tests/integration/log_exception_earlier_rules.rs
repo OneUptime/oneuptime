@@ -35,7 +35,7 @@ use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryService
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -369,6 +369,7 @@ fn log_of(message: &str) -> LogItemV3 {
         session_id: String::new(),
         flags: None,
         attributes: BTreeMap::from([("exception.message".to_string(), message.to_string())]),
+        nested_attributes: BTreeSet::new(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),

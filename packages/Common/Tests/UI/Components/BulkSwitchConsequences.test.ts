@@ -362,8 +362,12 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     );
 
     expect(pipelineConfig).toContain('AND "isEnabled" = true');
-    expect(pipelineConfig).toContain('"LogDropFilter"');
-    expect(pipelineConfig).toContain('"TraceDropFilter"');
+    expect(telemetryConfig).toContain(
+      'Self::LogDropFilters => &["LogDropFilter"],',
+    );
+    expect(telemetryConfig).toContain(
+      'Self::TraceDropFilters => &["TraceDropFilter"],',
+    );
     expect(pipelineConfig).toContain("TelemetryConfigKind::LogDropFilters");
     expect(pipelineConfig).toContain("TelemetryConfigKind::TraceDropFilters");
     expect(telemetryConfig).toContain(

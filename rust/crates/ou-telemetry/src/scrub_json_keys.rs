@@ -49,7 +49,7 @@ const COMMA: u8 = b',';
 const COLON: u8 = b':';
 
 /// What JSON reads as space: a space, a tab, a line feed, a return.
-fn is_json_space(byte: u8) -> bool {
+pub(crate) fn is_json_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
@@ -61,7 +61,7 @@ fn ends_scalar(byte: u8) -> bool {
     ) || is_json_space(byte)
 }
 
-fn skip_space(text: &[u8], mut at: usize) -> usize {
+pub(crate) fn skip_space(text: &[u8], mut at: usize) -> usize {
     while text.get(at).copied().is_some_and(is_json_space) {
         at += 1;
     }
@@ -69,7 +69,7 @@ fn skip_space(text: &[u8], mut at: usize) -> usize {
 }
 
 /// Where the string that opens at `at` ends: after its closing quote.
-fn string_end(text: &[u8], at: usize) -> usize {
+pub(crate) fn string_end(text: &[u8], at: usize) -> usize {
     let mut from = at + 1;
     loop {
         let Some(quote) = text
@@ -94,7 +94,7 @@ fn string_end(text: &[u8], at: usize) -> usize {
     }
 }
 
-fn scalar_end(text: &[u8], at: usize) -> usize {
+pub(crate) fn scalar_end(text: &[u8], at: usize) -> usize {
     let mut end = at + 1;
     while text.get(end).is_some_and(|byte| !ends_scalar(*byte)) {
         end += 1;

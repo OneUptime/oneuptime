@@ -6,8 +6,11 @@
 //! override that cannot work can be saved silently.
 
 use crate::pipelines::{
-    compile_grok_pattern_checked, compile_look_around_scrub_pattern, is_reserved_metric_name,
-    refers_back_to_a_group, resolve_key_value_parser_options, ScrubPatternType,
+    compile_grok_pattern_checked, is_reserved_metric_name, resolve_key_value_parser_options,
+    ScrubPatternType,
+};
+use ou_model_hooks::linear_pattern::{
+    check_scrub_rule_custom_regex, describe_pattern_problem_reason, PatternCheck,
 };
 use regex_automata::meta::Regex;
 use serde_json::Value;
@@ -17,8 +20,6 @@ use thiserror::Error;
 pub const TELEMETRY_RETENTION_MIN_DAYS: i64 = 1;
 /// Hard ceiling for configurable telemetry retention in days (`TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS`).
 pub const TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS: i64 = 3650;
-/// Maximum allowed custom regex pattern length in characters.
-pub const MAX_CUSTOM_SCRUB_REGEX_LEN: usize = 1024;
 /// Maximum allowed metric recording rule output metric name length.
 pub const MAX_RECORDING_RULE_OUTPUT_NAME_LEN: usize = 256;
 
@@ -51,84 +52,21 @@ const VALID_LOG_SCRUB_FIELDS: &[&str] = &["body", "attributes", "both"];
 const VALID_TRACE_SCRUB_FIELDS: &[&str] = &["name", "events", "attributes", "all", "both"];
 const VALID_SCRUB_ACTIONS: &[&str] = &["mask", "hash", "redact"];
 
-/// Node's refusal of a custom pattern that refers back to what a group matched
-/// (`ScrubRuleValidation.getScrubRuleCustomRegexRefusal`, `PatternProblemReason.BackReference`).
-pub const CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE: &str = "The custom pattern refers back to what an earlier group matched (\\1 or \\k<name>). Patterns are run in time that grows only in line with the text they read, which a back-reference cannot do. Write the pattern without it. Until then the rule would scrub nothing.";
-
-/// Node's refusal of a custom pattern too large to run (`PatternProblemReason.TooLarge`).
-pub const CUSTOM_SCRUB_REGEX_TOO_LARGE_MESSAGE: &str = "The custom pattern is too large to run. Shorten it, or repeat its parts fewer times. Until then the rule would scrub nothing.";
-
-/// Text that holds what scrubbed values sit among (Node's `EMPTY_MATCH_PROBES`), so a pattern
-/// that matches nothing but a position in a record (`(?=@)`, `(?<=:)\s*`, `x*(?=y)`) is caught as
-/// surely as one that matches empty text on its own.
-const EMPTY_MATCH_PROBES: &[&str] = &[
-    "",
-    "a",
-    "token=abc123; user@example.com",
-    "key: value, x y z",
-    "Aa1 -_.,:;=/\\@#$%&*+?!()[]{}<>'\"`|^~\t\n",
-];
-
-/// Validates a custom regex for a scrub rule: must be non-empty, bounded length,
-/// compile cleanly under linear-time `regex-automata` - or, with a look-ahead or a
-/// look-behind, which Node's `LinearRegExp` ran, under the bounded matcher ingest runs such
-/// a pattern with - and MUST NOT match empty text (e.g. `.*`, `^`, `a*`, `|foo`), which would
-/// corrupt or redact every value. A pattern that refers back to a group (`\1`) is refused in
-/// Node's words.
-pub fn validate_custom_scrub_regex(pattern: &str) -> Result<(), TelemetryValidationError> {
-    let trimmed = pattern.trim();
-    if trimmed.is_empty() {
-        return Err(err(
-            "A Custom Regex scrub rule requires a non-empty regular expression pattern.",
-        ));
-    }
-    if trimmed.len() > MAX_CUSTOM_SCRUB_REGEX_LEN {
-        return Err(err(format!(
-            "Custom regex pattern cannot exceed {MAX_CUSTOM_SCRUB_REGEX_LEN} characters."
-        )));
-    }
-    let matches_empty_text = match Regex::new(trimmed) {
-        Ok(compiled) => compiled.is_match(""),
-        Err(e) => {
-            if refers_back_to_a_group(trimmed) {
-                return Err(err(CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE));
-            }
-            let look_around = compile_look_around_scrub_pattern(trimmed)
-                .ok_or_else(|| err(format!("Invalid custom scrub regular expression: {e}")))?;
-            look_around_matches_empty_text(&look_around)?
-        }
+/// Refuses the pattern of a Custom Regex rule that ingest could not scrub with, in words a person
+/// can act on (`getScrubRuleCustomRegexRefusal`).
+fn validate_custom_scrub_regex(
+    pattern: Option<&str>,
+    record_noun: &str,
+) -> Result<(), TelemetryValidationError> {
+    let Some(problem) = check_scrub_rule_custom_regex(pattern) else {
+        return Ok(());
     };
-    if matches_empty_text {
-        return Err(err(
-            "Custom scrub regular expression cannot match empty strings (such as `.*` or `a*`), because it would redact every character of every field.",
-        ));
-    }
-    // Also reject patterns that trivially match arbitrary single characters / entire strings like `.+` or `[\s\S]+`.
-    if matches!(trimmed, ".+" | "(?s).+" | "[\\s\\S]+" | "^.+$") {
-        return Err(err(
-            "Custom scrub regular expression is too broad and would match every value.",
-        ));
-    }
-    Ok(())
-}
-
-/// Whether a look-around pattern ever matches no text at all in [`EMPTY_MATCH_PROBES`] (Node's
-/// `matchesEmptyText`); refused as too large to run when a probe takes it past its limit.
-fn look_around_matches_empty_text(
-    pattern: &fancy_regex::Regex,
-) -> Result<bool, TelemetryValidationError> {
-    for probe in EMPTY_MATCH_PROBES {
-        let mut from = 0usize;
-        while from <= probe.len() {
-            match pattern.find_from_pos(*probe, from) {
-                Ok(Some(found)) if found.start() == found.end() => return Ok(true),
-                Ok(Some(found)) => from = found.end(),
-                Ok(None) => break,
-                Err(_) => return Err(err(CUSTOM_SCRUB_REGEX_TOO_LARGE_MESSAGE)),
-            }
-        }
-    }
-    Ok(false)
+    Err(err(match problem {
+        PatternCheck::Missing => "A Custom Regex rule needs a regular expression to match. Without one it scrubs nothing. Enter the pattern, or pick another pattern type.".to_string(),
+        PatternCheck::Invalid(reason) => format!("The custom pattern is not a valid regular expression ({reason}), so the rule would scrub nothing. Fix the pattern, or pick another pattern type."),
+        PatternCheck::CannotRun(reason) => format!("The custom pattern {} Until then the rule would scrub nothing.", describe_pattern_problem_reason(reason)),
+        PatternCheck::MatchesEmptyText => format!("The custom pattern matches empty text, so it would put its replacement between every character of your {record_noun}. Make it match at least one character."),
+    }))
 }
 
 fn validate_scrub_rule_inner(
@@ -171,8 +109,7 @@ fn validate_scrub_rule_inner(
 
     match parsed_type {
         ScrubPatternType::Custom => {
-            let pat = candidate.custom_regex.unwrap_or_default();
-            validate_custom_scrub_regex(pat)?;
+            validate_custom_scrub_regex(candidate.custom_regex, record_noun)?;
         }
         ScrubPatternType::NamedKeys => {
             let has_key = candidate
@@ -220,7 +157,7 @@ pub fn validate_log_scrub_rule(
 pub fn validate_trace_scrub_rule(
     candidate: &ScrubRuleValidationCandidate<'_>,
 ) -> Result<(), TelemetryValidationError> {
-    validate_scrub_rule_inner(candidate, VALID_TRACE_SCRUB_FIELDS, "traces")
+    validate_scrub_rule_inner(candidate, VALID_TRACE_SCRUB_FIELDS, "spans")
 }
 
 /// Candidate fields for validating a `LogDropFilter` or `TraceDropFilter`.
@@ -622,25 +559,6 @@ mod tests {
 
     #[test]
     fn scrub_rule_validation_covers_all_types_fields_actions_and_regex_guards() {
-        let too_long = "a".repeat(MAX_CUSTOM_SCRUB_REGEX_LEN + 1);
-        assert!(validate_custom_scrub_regex(&too_long).is_err());
-
-        // Back-reference refusal in Node's exact words.
-        assert_eq!(
-            validate_custom_scrub_regex(r"(foo)\1").err().map(|e| e.0),
-            Some(CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE.to_string())
-        );
-
-        // Look-around valid vs zero-width empty match.
-        assert!(validate_custom_scrub_regex(r"(?<=token=)[a-z0-9]+").is_ok());
-        assert!(validate_custom_scrub_regex(r"(?=@)").is_err());
-        assert!(validate_custom_scrub_regex(r"(?<=:)\s*").is_err());
-
-        // Overbroad matchers rejected.
-        for broad in [".+", "(?s).+", r"[\s\S]+", "^.+$"] {
-            assert!(validate_custom_scrub_regex(broad).is_err(), "{broad}");
-        }
-
         // Unsupported pattern type, invalid fields, invalid action, named keys empty vs valid.
         fn mk<'a>(
             pattern_type: &'a str,

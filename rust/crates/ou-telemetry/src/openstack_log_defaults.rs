@@ -20,7 +20,7 @@
 use crate::inventory::heartbeat;
 use crate::telemetry_config::{TelemetryConfigKind, TelemetryConfigVersions};
 use crate::ttl_cache::SystemClock;
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, PubSubBackend};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -151,10 +151,13 @@ pub async fn ensure_for_project(pool: &PgPool, project_id: &str) {
     }
 }
 
-/// Where a change of a project's telemetry configuration is said: the cache every server reads.
+/// Where a change of a project's telemetry configuration is said: the cache every server reads,
+/// and the channel that has them read it at once.
 fn config_versions() -> TelemetryConfigVersions {
-    let cache = heartbeat::valkey().map(|valkey| valkey as Arc<dyn CacheBackend>);
-    TelemetryConfigVersions::new(cache, None, Arc::new(SystemClock))
+    let valkey = heartbeat::valkey();
+    let cache = valkey.clone().map(|valkey| valkey as Arc<dyn CacheBackend>);
+    let pubsub = valkey.map(|valkey| valkey as Arc<dyn PubSubBackend>);
+    TelemetryConfigVersions::new(cache, pubsub, Arc::new(SystemClock))
 }
 
 /// Whether `table` of `project` holds a row named as a default is.

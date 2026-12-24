@@ -17,7 +17,9 @@
 use crate::error::SandboxError;
 use crate::host::HostRuntime;
 use crate::js::regexp_case;
+use crate::js::regexp_linear::{self, LinearRegex};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy)]
 struct RepeatSpec<'r> {
@@ -122,6 +124,7 @@ pub struct BacktrackRegex {
     pub multiline: bool,
     pub dot_all: bool,
     pub unicode: bool,
+    linear: OnceLock<Option<LinearRegex>>,
 }
 
 #[derive(Debug, Clone)]
@@ -131,8 +134,8 @@ pub struct BacktrackMatch {
     pub groups: Vec<Option<(usize, usize)>>,
 }
 
-#[derive(Debug, Clone)]
-enum Node {
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Node {
     Empty,
     Seq(Vec<Node>),
     Alt(Vec<Node>),
@@ -170,14 +173,14 @@ enum Node {
 
 /// The flags a part of a pattern is read with: the expression's own, or a modifier group's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Flags {
-    ignore_case: bool,
-    multiline: bool,
-    dot_all: bool,
+pub(super) struct Flags {
+    pub(super) ignore_case: bool,
+    pub(super) multiline: bool,
+    pub(super) dot_all: bool,
 }
 
-#[derive(Debug, Clone)]
-enum ClassItem {
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ClassItem {
     Single(char),
     Range(char, char),
     Digit(bool),
@@ -185,19 +188,19 @@ enum ClassItem {
     Space(bool),
 }
 
-#[derive(Debug, Clone, Copy)]
-enum AnchorKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AnchorKind {
     Start,
     End,
     WordBoundary,
     NonWordBoundary,
 }
 
-fn is_line_terminator(ch: char) -> bool {
+pub(super) fn is_line_terminator(ch: char) -> bool {
     matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
-fn is_ascii_word(ch: char) -> bool {
+pub(super) fn is_ascii_word(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
 
@@ -262,6 +265,22 @@ fn class_item_matches(item: &ClassItem, ch: char, case: CaseMatching) -> bool {
         ClassItem::Digit(neg) => ch.is_ascii_digit() ^ *neg,
         ClassItem::Word(neg) => is_ascii_word(ch) ^ *neg,
         ClassItem::Space(neg) => is_js_whitespace(ch) ^ *neg,
+    }
+}
+
+impl Node {
+    /// Whether a part of the pattern that reads one character reads `ch`, with these flags and
+    /// with the `u` flag or without it.
+    pub(super) fn reads(&self, ch: char, flags: Flags, unicode: bool) -> bool {
+        let case = CaseMatching::of(flags.ignore_case, unicode);
+        match self {
+            Node::Literal(expected) => chars_equal(*expected, ch, case),
+            Node::Dot => flags.dot_all || !is_line_terminator(ch),
+            Node::CharClass { negated, items } => {
+                items.iter().any(|item| class_item_matches(item, ch, case)) ^ *negated
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1067,20 +1086,9 @@ impl<'a> Matcher<'a> {
     }
 
     fn matches_single_char(&self, node: &Node, pos: usize) -> bool {
-        let Some(&(_, ch)) = self.chars.get(pos) else {
-            return false;
-        };
-        match node {
-            Node::Literal(expected) => chars_equal(*expected, ch, self.case_matching()),
-            Node::Dot => self.flags.dot_all || !is_line_terminator(ch),
-            Node::CharClass { negated, items } => {
-                let hit = items
-                    .iter()
-                    .any(|it| class_item_matches(it, ch, self.case_matching()));
-                hit ^ *negated
-            }
-            _ => false,
-        }
+        self.chars
+            .get(pos)
+            .is_some_and(|&(_, ch)| node.reads(ch, self.flags, self.unicode))
     }
 
     /// Evaluates `node` starting at `pos` with current `caps`, invoking `cont` with
@@ -1537,7 +1545,26 @@ impl BacktrackRegex {
             multiline,
             dot_all,
             unicode,
+            linear: OnceLock::new(),
         })
+    }
+
+    /// Whether the pattern repeats a part that can match nothing.
+    pub(super) fn repeats_nothing(&self) -> bool {
+        regexp_linear::repeats_nothing(&self.root)
+    }
+
+    /// The pattern as `regexp_linear` runs it, compiled when it is first asked for; none for one
+    /// that cannot be run so.
+    pub(super) fn linear(&self) -> Option<&LinearRegex> {
+        let flags = Flags {
+            ignore_case: self.ignore_case,
+            multiline: self.multiline,
+            dot_all: self.dot_all,
+        };
+        self.linear
+            .get_or_init(|| LinearRegex::compile(&self.root, flags, self.unicode))
+            .as_ref()
     }
 
     pub fn match_at(

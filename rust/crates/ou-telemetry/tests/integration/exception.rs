@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::Utc;
 use ou_telemetry::exception::{
@@ -298,6 +298,7 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
                 "span-env".to_string(),
             ),
         ]),
+        nested_attributes: BTreeSet::new(),
         attribute_keys: Vec::new(),
         entity_keys: vec!["ek1".to_string()],
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -383,6 +384,7 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
                 "    at pay (/app/src/pay.ts:10:2)".to_string(),
             ),
         ]),
+        nested_attributes: BTreeSet::new(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -539,6 +541,7 @@ fn exception_final_edge_cases_anonymous_empty_frames_and_span_extract() {
         parent_span_id: None,
         trace_state: None,
         attributes: BTreeMap::new(),
+        nested_attributes: BTreeSet::new(),
         attribute_keys: vec![],
         entity_keys: vec![],
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -596,6 +599,7 @@ fn exception_final_edge_cases_anonymous_empty_frames_and_span_extract() {
             ("exception.type".into(), "Err".into()),
             ("exception.escaped".into(), "true".into()),
         ]),
+        nested_attributes: BTreeSet::new(),
         attribute_keys: vec![],
         entity_keys: vec![],
         scalar_entity_keys: ScalarEntityKeys::default(),

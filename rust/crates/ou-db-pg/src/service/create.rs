@@ -403,6 +403,8 @@ impl PgService {
             .replica_router
             .mark_write(&props, table.table_name, &record_tenants)
             .await;
+        self.tell_of_written_rows(table, &record_tenants, Vec::new())
+            .await;
 
         self.after_create_insert(AfterCreateInsert {
             ctx,

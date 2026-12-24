@@ -182,7 +182,11 @@ Hash:   Payment failed for [HASHED:5e29db14e508e09a]
 :::
 
 :::details 사용자 지정 스크럽 규칙에 '아무것도 스크럽하지 않음'이 표시됩니다
-패턴이 비어 있거나, 유효한 정규식이 아니거나, `\1` 같은 역참조가 있는 것처럼 실행할 수 없어서 아무것도 스크럽하지 않습니다. 규칙을 편집해 적어도 한 글자와 일치하는 패턴을 지정하세요.
+패턴이 비어 있어서 아무것도 스크럽하지 않습니다. 규칙을 편집해 적어도 한 글자와 일치하는 패턴을 지정하세요.
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details 오래된 레코드에 새 규칙이 스크럽하는 데이터가 아직 보입니다

@@ -56,8 +56,12 @@ const PIPELINE_COLUMNS: &str = r#"_id::text AS id, _id AS pipeline_uuid, name, "
 /// The most rows one read returns (`LIMIT_MAX`).
 const READ_LIMIT: usize = 10_000;
 const METRIC_RULE_COLUMNS: &str = r#"_id::text AS id, "serviceId"::text AS service_id, "ruleType" AS rule_type, "filterCondition" AS filter_condition, filters, "renameFromKey" AS rename_from_key, "renameToKey" AS rename_to_key, "addAttributeKey" AS add_attribute_key, "addAttributeValue" AS add_attribute_value, "redactReplacement" AS redact_replacement, "samplePercentage"::float8 AS sample_percentage, "sortOrder" AS sort_order"#;
-// The prices as the text Node's decimalTransformer reads (`parseFloat`).
-const LLM_PRICES_SQL: &str = r#"SELECT "modelPrefix" AS model_prefix, "inputPricePerMillionTokensInUSD"::text AS input_price, "outputPricePerMillionTokensInUSD"::text AS output_price FROM "LlmModelPrice" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL ORDER BY "modelPrefix" ASC, _id ASC LIMIT 10000"#;
+/// A project's prices, as the text Node's decimalTransformer reads (`parseFloat`).
+fn llm_prices_sql(table: &str) -> String {
+    format!(
+        r#"SELECT "modelPrefix" AS model_prefix, "inputPricePerMillionTokensInUSD"::text AS input_price, "outputPricePerMillionTokensInUSD"::text AS output_price FROM "{table}" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL ORDER BY "modelPrefix" ASC, _id ASC LIMIT 10000"#
+    )
+}
 const SECURITY_LOG_SOURCE_SQL: &str = r#"SELECT _id::text FROM "SecurityLogSource" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL LIMIT 1"#;
 
 /// One of a pipeline's processors, as read before it is understood.
@@ -126,7 +130,6 @@ struct Kind<T> {
 impl<T: Clone + Default + Send + Sync + 'static> Kind<T> {
     fn new(
         kind: TelemetryConfigKind,
-        table: &str,
         pool: &PgPool,
         versions: &Arc<TelemetryConfigVersions>,
         reads_only_its_kind: fn(&T) -> bool,
@@ -136,7 +139,7 @@ impl<T: Clone + Default + Send + Sync + 'static> Kind<T> {
             configured: ConfiguredProjects::new(
                 kind,
                 Arc::clone(versions),
-                pg_project_set_read(pool.clone(), table),
+                pg_project_set_read(pool.clone(), kind.table()),
                 Arc::clone(clock),
             ),
             cache: PipelineCache::new(
@@ -244,7 +247,6 @@ impl PgPipelineConfigProvider {
         Self {
             log_pipelines: Kind::new(
                 TelemetryConfigKind::LogPipelines,
-                "LogPipeline",
                 &pool,
                 &versions,
                 reads_only_its_kind,
@@ -252,7 +254,6 @@ impl PgPipelineConfigProvider {
             ),
             trace_pipelines: Kind::new(
                 TelemetryConfigKind::TracePipelines,
-                "TracePipeline",
                 &pool,
                 &versions,
                 reads_only_its_kind,
@@ -260,7 +261,6 @@ impl PgPipelineConfigProvider {
             ),
             log_drop_filters: Kind::new(
                 TelemetryConfigKind::LogDropFilters,
-                "LogDropFilter",
                 &pool,
                 &versions,
                 reads_only_log_drop_filters,
@@ -268,7 +268,6 @@ impl PgPipelineConfigProvider {
             ),
             trace_drop_filters: Kind::new(
                 TelemetryConfigKind::TraceDropFilters,
-                "TraceDropFilter",
                 &pool,
                 &versions,
                 reads_only_its_kind,
@@ -276,7 +275,6 @@ impl PgPipelineConfigProvider {
             ),
             metric_rules: Kind::new(
                 TelemetryConfigKind::MetricPipelineRules,
-                "MetricPipelineRule",
                 &pool,
                 &versions,
                 reads_only_its_kind,
@@ -284,7 +282,6 @@ impl PgPipelineConfigProvider {
             ),
             llm_prices: Kind::new(
                 TelemetryConfigKind::LlmModelPrices,
-                "LlmModelPrice",
                 &pool,
                 &versions,
                 reads_only_its_kind,
@@ -429,7 +426,8 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
                         &self.trace_drop_filters,
                         project_id,
                         |pool, project| {
-                            read_drop_filters(pool, project, "TraceDropFilter").boxed()
+                            read_drop_filters(pool, project, TelemetryConfigKind::TraceDropFilters)
+                                .boxed()
                         },
                     ),
                     self.load_or_none(
@@ -488,9 +486,9 @@ fn drop_filter(row: &PgRow) -> Result<Option<DropFilterRule>, sqlx::Error> {
 async fn read_drop_filters(
     pool: PgPool,
     project: Uuid,
-    table: &'static str,
+    kind: TelemetryConfigKind,
 ) -> Result<Vec<DropFilterRule>, ConfigReadError> {
-    let sql = list_sql(DROP_FILTER_COLUMNS, table, r#""projectId" = $1"#);
+    let sql = list_sql(DROP_FILTER_COLUMNS, kind.table(), r#""projectId" = $1"#);
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project)
         .fetch_all(&pool)
@@ -507,7 +505,7 @@ async fn read_log_drop_filters(
     project: Uuid,
     security_events: Arc<SecurityEventsReads>,
 ) -> Result<LogDropFilters, ConfigReadError> {
-    let rules = read_drop_filters(pool, project, "LogDropFilter").await?;
+    let rules = read_drop_filters(pool, project, TelemetryConfigKind::LogDropFilters).await?;
     // Asked only of a project with one of OneUptime's own filters.
     let security_events_reads_logs = rules.iter().any(is_openstack_default_drop_filter)
         && security_events.reads_logs(project).await;
@@ -523,10 +521,15 @@ async fn read_log_drop_filters(
 async fn read_pipeline_rows(
     pool: &PgPool,
     project: Uuid,
-    pipeline_table: &str,
-    processor_table: &str,
+    kind: TelemetryConfigKind,
     pipeline_column: &str,
 ) -> Result<(Vec<PgRow>, HashMap<String, Vec<ProcessorRow>>), ConfigReadError> {
+    let &[pipeline_table, processor_table] = kind.tables() else {
+        return Err(ConfigReadError(format!(
+            "{} have no processors.",
+            kind.what()
+        )));
+    };
     let pipelines = sqlx::query(sqlx::AssertSqlSafe(list_sql(
         PIPELINE_COLUMNS,
         pipeline_table,
@@ -593,8 +596,7 @@ async fn read_log_pipelines(
     let (pipelines, mut processors) = read_pipeline_rows(
         &pool,
         project,
-        "LogPipeline",
-        "LogPipelineProcessor",
+        TelemetryConfigKind::LogPipelines,
         "logPipelineId",
     )
     .await?;
@@ -623,8 +625,7 @@ async fn read_trace_pipelines(
     let (pipelines, mut processors) = read_pipeline_rows(
         &pool,
         project,
-        "TracePipeline",
-        "TracePipelineProcessor",
+        TelemetryConfigKind::TracePipelines,
         "tracePipelineId",
     )
     .await?;
@@ -941,7 +942,7 @@ async fn read_metric_rules(
 ) -> Result<Vec<MetricPipelineRule>, ConfigReadError> {
     let sql = list_sql(
         METRIC_RULE_COLUMNS,
-        "MetricPipelineRule",
+        TelemetryConfigKind::MetricPipelineRules.table(),
         r#""projectId" = $1"#,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -962,7 +963,8 @@ pub async fn read_llm_prices(
     pool: PgPool,
     project: Uuid,
 ) -> Result<Vec<LlmModelPrice>, ConfigReadError> {
-    let rows = sqlx::query(LLM_PRICES_SQL)
+    let sql = llm_prices_sql(TelemetryConfigKind::LlmModelPrices.table());
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project)
         .fetch_all(&pool)
         .await?;

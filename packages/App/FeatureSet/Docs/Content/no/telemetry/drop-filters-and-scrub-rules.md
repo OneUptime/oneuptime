@@ -182,7 +182,11 @@ Se på **Forkastet**-telleren og tidspunktet for **Last Dropped** for hvert drop
 :::
 
 :::details En egendefinert scrub-regel sier Maskerer ingenting
-Mønsteret er tomt, ikke et gyldig regulært uttrykk eller kan ikke kjøres, for eksempel fordi det har en tilbakereferanse som `\1`, så den renser ingenting. Rediger regelen, og gi den et mønster som treffer minst ett tegn.
+Mønsteret er tomt, så den renser ingenting. Rediger regelen, og gi den et mønster som treffer minst ett tegn.
+:::
+
+:::details A custom scrub rule says Hides whole values
+Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
 :::
 
 :::details Gamle poster viser fortsatt dataene en ny regel renser

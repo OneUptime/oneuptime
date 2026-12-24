@@ -12,6 +12,7 @@ use crate::project_references::ProjectReferenceWrite;
 use crate::props::{DbError, InteractionProps};
 use crate::query::{extract_uuid, ScopePredicate};
 use crate::service::{ListChanges, MovedRow, PgHooks, PgRow, PgService};
+use crate::written_rows::WrittenRowsListener;
 use async_trait::async_trait;
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
@@ -814,6 +815,8 @@ pub struct PgHookRegistry {
     /// Additional hooks composed after the table's own hooks, regardless of whether
     /// `register` is called before or after `register_additional`.
     additional: HashMap<&'static str, Arc<dyn ModelHooks>>,
+    /// What is told of the tables' committed writes.
+    listeners: HashMap<&'static str, Arc<dyn WrittenRowsListener>>,
 }
 
 impl PgHookRegistry {
@@ -877,6 +880,28 @@ impl PgHookRegistry {
         self.bases.insert(table.table_name, hooks);
         self.compose(table.table_name);
         Ok(())
+    }
+
+    /// Has `listener` told of every write of `table_name` once it is committed, one that skips
+    /// the hooks too. A table no model has, and a table something is told of already, are
+    /// refused.
+    pub fn tell_of_writes(
+        &mut self,
+        table_name: &str,
+        listener: Arc<dyn WrittenRowsListener>,
+    ) -> Result<(), HookRegistryError> {
+        let table = find_table(table_name)
+            .ok_or_else(|| HookRegistryError::UnknownTable(table_name.to_string()))?;
+        if self.listeners.contains_key(table.table_name) {
+            return Err(HookRegistryError::AlreadyRegistered(table.table_name));
+        }
+        self.listeners.insert(table.table_name, listener);
+        Ok(())
+    }
+
+    /// What is told of the writes of `table_name`, if anything is.
+    pub fn told_of_writes(&self, table_name: &str) -> Option<&Arc<dyn WrittenRowsListener>> {
+        self.listeners.get(table_name)
     }
 
     /// The hooks that run for `table_name`: its base class's, then its own, then any additional hooks.

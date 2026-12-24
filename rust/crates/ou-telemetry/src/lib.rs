@@ -60,6 +60,7 @@ pub mod profile_frames;
 pub mod retention_edition;
 pub mod scrub_built_in_patterns;
 pub mod scrub_json_keys;
+mod scrub_json_text;
 pub mod scrub_rules;
 pub mod security_vault;
 pub mod service_resolution;
@@ -239,13 +240,13 @@ pub use stack_trace_parser::{
 };
 pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
 pub use validation::{
-    effective_telemetry_retention_max_days, validate_custom_scrub_regex, validate_drop_filter,
-    validate_filter_query_syntax, validate_log_pipeline_processor, validate_log_scrub_rule,
-    validate_metric_pipeline_rule, validate_metric_recording_rule_output_name,
-    validate_telemetry_retention_days, validate_trace_scrub_rule, DropFilterValidationCandidate,
+    effective_telemetry_retention_max_days, validate_drop_filter, validate_filter_query_syntax,
+    validate_log_pipeline_processor, validate_log_scrub_rule, validate_metric_pipeline_rule,
+    validate_metric_recording_rule_output_name, validate_telemetry_retention_days,
+    validate_trace_scrub_rule, DropFilterValidationCandidate,
     MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate, TelemetryValidationError,
-    MAX_CUSTOM_SCRUB_REGEX_LEN, MAX_RECORDING_RULE_OUTPUT_NAME_LEN,
-    TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS, TELEMETRY_RETENTION_MIN_DAYS,
+    MAX_RECORDING_RULE_OUTPUT_NAME_LEN, TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
+    TELEMETRY_RETENTION_MIN_DAYS,
 };
 pub use valkey_gates::{
     budget_signal_for_job_type, is_clickhouse_pushing_back, is_retryable_clickhouse_insert_error,

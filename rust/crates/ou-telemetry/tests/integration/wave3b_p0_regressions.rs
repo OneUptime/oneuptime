@@ -39,7 +39,6 @@ use ou_telemetry::validation::{
     validate_metric_pipeline_rule, validate_metric_recording_rule_output_name,
     validate_telemetry_retention_days, DropFilterValidationCandidate,
     MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate,
-    CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE,
 };
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use serde_json::{json, Value};
@@ -637,14 +636,9 @@ fn a_custom_pattern_with_a_look_around_is_saved_and_one_that_refers_back_is_refu
     assert_eq!(check(r"\w+(?=@example\.com)"), Ok(()));
     assert_eq!(check(r"(?<!pk_)key_[0-9]+"), Ok(()));
     // A back-reference, refused in Node's words.
-    assert_eq!(
-        check(r"(\w)\1"),
-        Err(CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE.to_string())
-    );
-    assert_eq!(
-        check(r"(?<k>\w)\k<k>"),
-        Err(CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE.to_string())
-    );
+    let refers_back = "The custom pattern refers back to what an earlier group matched (\\1 or \\k<name>). Patterns are run in time that grows only in line with the text they read, which a back-reference cannot do. Write the pattern without it. Until then the rule would scrub nothing.";
+    assert_eq!(check(r"(\w)\1"), Err(refers_back.to_string()));
+    assert_eq!(check(r"(?<k>\w)\k<k>"), Err(refers_back.to_string()));
     // One that matches only a position in a record matches empty text.
     assert!(check(r"(?<=:)\s*").is_err());
     assert!(check("(?=@)").is_err());
