@@ -1190,6 +1190,7 @@ mod tests {
             },
             Route::Direct,
             Tls::Checked(Arc::new(roots.clone())),
+            None,
         )
         .await?;
         tls_server.abort();

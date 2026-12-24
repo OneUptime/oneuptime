@@ -733,10 +733,11 @@ async fn only_the_addresses_it_was_given_are_dialled() -> TestResult {
     let nobody = closed.local_addr()?;
     drop(closed);
     let mut logs = Vec::new();
+    let addresses = [nobody, server.address];
     let sent = deliver(
         &ask.settings,
         &ask.lines,
-        &[nobody, server.address],
+        &addresses,
         None,
         ask.timeout,
         ask.pace,
@@ -745,6 +746,7 @@ async fn only_the_addresses_it_was_given_are_dialled() -> TestResult {
     assert_eq!(sent.await, Ok(()));
 
     let refused = format!("connect ECONNREFUSED 127.0.0.1:{}", nobody.port());
+    let addresses = [nobody, nobody];
     for (host, name) in [
         ("irc.test.invalid", format!("irc.test.invalid:{port}")),
         ("::1", format!("[::1]:{port}")),
@@ -753,7 +755,7 @@ async fn only_the_addresses_it_was_given_are_dialled() -> TestResult {
         let sent = deliver(
             &ask.settings,
             &ask.lines,
-            &[nobody, nobody],
+            &addresses,
             None,
             ask.timeout,
             ask.pace,
