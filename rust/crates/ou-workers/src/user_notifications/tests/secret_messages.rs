@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use url::Url;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -204,7 +205,7 @@ async fn a_gateway_is_told_that_a_code_is_a_secret() -> TestResult {
         json!({
             "name": "Our gateway",
             "providerType": "CallAndSmsGateway",
-            "providerConfig": { "gatewayUrl": gateway },
+            "providerConfig": { "url": gateway },
             "providerSecrets": "{\"secret\":\"gateway-secret\"}",
             "usedFor": "Calls and SMS"
         }),
@@ -252,8 +253,10 @@ async fn the_words_of_a_call_that_is_not_logged_are_kept_for_its_provider() -> T
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let address = serve(mock_telephony_and_chat_router()).await?;
     let cache = Arc::new(LocalCacheBackend::new(64));
-    let dispatcher =
+    let mut dispatcher =
         dispatcher(&pool, address).with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>);
+    dispatcher.alternative_dispatcher = std::mem::take(&mut dispatcher.alternative_dispatcher)
+        .asking_instead(Url::parse(&format!("http://{address}"))?);
     let project = project(&pool, json!({})).await?;
     let plivo = seed_row(
         &pool,
@@ -263,9 +266,8 @@ async fn the_words_of_a_call_that_is_not_logged_are_kept_for_its_provider() -> T
             "name": "Plivo",
             "providerType": "Plivo",
             "providerConfig": {
-                "baseUrl": format!("http://{address}"),
                 "authId": "PLIVO_OK",
-                "from": "+15559990001"
+                "fromNumber": "+15559990001"
             },
             "providerSecrets": "{\"authToken\":\"plivo-token\"}",
             "usedFor": "Calls and SMS"

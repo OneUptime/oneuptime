@@ -9,6 +9,8 @@ mod logs_support;
 mod router_support;
 #[path = "../support/mod.rs"]
 mod support;
+#[path = "../telephony_support/mod.rs"]
+mod telephony_support;
 
 mod account_mailer;
 mod admin_email_users;
@@ -16,6 +18,7 @@ mod alt_provider_dispatch_and_callbacks;
 mod alternative_telephony;
 mod audit_p1_16128;
 mod aws_credentials;
+mod azure_calls_pg;
 mod behind_a_proxy;
 mod blocked_projects;
 mod call_and_sms_gateway;
@@ -70,6 +73,8 @@ mod on_call_page_merge;
 mod on_call_rule_claims;
 mod pg_and_valkey_stores;
 mod phone_numbers_pg;
+mod provider_answers;
+mod provider_requests;
 mod provider_servers_pg;
 mod provider_webhooks;
 mod push_through_relay;
@@ -94,6 +99,7 @@ mod router_whatsapp_admin;
 mod router_workspace_endpoints;
 mod server_credentials_checks;
 mod server_email_credentials_checks;
+mod server_providers_pg;
 mod signed_webhook;
 mod sip_voice_gateway_contract;
 mod slack_blocks;

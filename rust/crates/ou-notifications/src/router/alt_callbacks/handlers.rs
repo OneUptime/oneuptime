@@ -8,7 +8,7 @@ use crate::secret_messages::{kept_call_words, CALL_NOT_LOGGED};
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::voice_sms::{
     build_plivo_voice_xml, verify_plivo_v3_signature, verify_sip_voice_gateway_signature,
-    TelephonyProviderKind,
+    AlternativeCallGather, TelephonyProviderKind,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, RawQuery, State};
@@ -314,7 +314,7 @@ impl crate::smpp_session::SmppReceipts for StoreSmppReceipts {
     }
 }
 
-async fn apply_call_callback_update(
+pub(super) async fn apply_call_callback_update(
     store: &dyn crate::router::stores::NotificationDataStore,
     log: &crate::router::stores::CallLogCallbackRecord,
     next_status: &str,
@@ -353,6 +353,39 @@ async fn apply_call_callback_update(
             written_at: log.created_at,
         },
     );
+    tell_of_call_outcome(store, log, next_status, status_message, error_code, config).await;
+}
+
+/// Writes `reason` why a call that was answered was no page after all, over the outcome its log
+/// has. It was counted as answered, and is not counted again.
+pub(super) async fn correct_call_outcome(
+    store: &dyn crate::router::stores::NotificationDataStore,
+    log: &crate::router::stores::CallLogCallbackRecord,
+    reason: &str,
+    config: DeliveryConfig,
+) {
+    let was = log.status.as_deref();
+    let moved = store
+        .move_call_log_status(&log.id, was, "Error", Some(reason), None)
+        .await;
+    match moved {
+        Ok(true) => tell_of_call_outcome(store, log, "Error", Some(reason), None, config).await,
+        Ok(false) => {}
+        Err(error) => {
+            tracing::error!(%error, call_log_id = %log.id, "That a call said nothing could not be written down");
+        }
+    }
+}
+
+/// Tells the on-call page a call was made for, and the server's own sending health, how it ended.
+async fn tell_of_call_outcome(
+    store: &dyn crate::router::stores::NotificationDataStore,
+    log: &crate::router::stores::CallLogCallbackRecord,
+    next_status: &str,
+    status_message: Option<&str>,
+    error_code: Option<&str>,
+    config: DeliveryConfig,
+) {
     if let (Some(tid), Some((tl_status, tl_default_msg))) = (
         log.user_on_call_log_timeline_id.as_deref(),
         timeline_outcome_for_call_status(next_status),
@@ -1106,112 +1139,16 @@ pub async fn handle_plivo_call_status_callback(
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
-/// `POST /call/azure-acs-events/{call_log_id}/{token}` (`AzureAcsEventCallback.ts`).
-pub async fn handle_azure_acs_call_events(
-    State(state): State<Arc<NotificationRouterState>>,
-    Path((call_log_id, token)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
-    body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
-    };
-    let Ok(Some(log)) = store.find_call_log_for_callback(&call_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
-    let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
-        return json_error(StatusCode::BAD_REQUEST, "invalid json");
-    };
-    let events: Vec<&Value> = match parsed.as_array() {
-        Some(arr) => arr.iter().collect(),
-        None => vec![&parsed],
-    };
-    for ev in &events {
-        let ev_type = ev
-            .get("type")
-            .or_else(|| ev.get("eventType"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if ev_type == "Microsoft.EventGrid.SubscriptionValidationEvent" {
-            if let Some(code) = ev.pointer("/data/validationCode").and_then(Value::as_str) {
-                return (StatusCode::OK, Json(json!({ "validationResponse": code })))
-                    .into_response();
-            }
-        }
-        if ev_type == "Microsoft.Communication.RecognizeCompleted" {
-            let tone = ev
-                .pointer("/data/recognizeResult/dtmfResult/tones/0")
-                .or_else(|| ev.pointer("/data/dtmfResult/tones/0"))
-                .or_else(|| ev.pointer("/data/tones/0"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if let (Some(digit), Some(tid)) = (
-                map_azure_dtmf_tone(tone),
-                log.user_on_call_log_timeline_id.as_deref(),
-            ) {
-                if let Err(err) = store.apply_on_call_keypad_digit(tid, digit).await {
-                    tracing::error!(
-                        error = %err,
-                        timeline_id = tid,
-                        digit,
-                        call_log_id = %log.id,
-                        "Failed to apply Azure ACS DTMF keypad digit on on-call timeline"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "failed to apply keypad action",
-                    );
-                }
-            }
-            continue;
-        }
-        if ev_type == "Microsoft.Communication.CreateCallFailed" {
-            let sub_code = ev
-                .pointer("/data/resultInformation/subCode")
-                .or_else(|| ev.pointer("/data/resultInformation/code"))
-                .and_then(Value::as_u64);
-            let reason = ev
-                .pointer("/data/resultInformation/message")
-                .and_then(Value::as_str);
-            let next_status = match sub_code {
-                Some(486) => "Busy",
-                Some(480) | Some(408) => "Missed Call",
-                _ => "Error",
-            };
-            let code_str = sub_code.map(|c| c.to_string());
-            apply_call_callback_update(
-                store.as_ref(),
-                &log,
-                next_status,
-                reason,
-                code_str.as_deref(),
-                crate::delivery_reports::provider_config_of_query(query.as_deref()),
-                DeliveryProvider::AzureCommunicationServices,
-            )
-            .await;
-            continue;
-        }
-        if let Some(next_status) = map_azure_call_event_status(ev_type) {
-            apply_call_callback_update(
-                store.as_ref(),
-                &log,
-                next_status,
-                None,
-                None,
-                crate::delivery_reports::provider_config_of_query(query.as_deref()),
-                DeliveryProvider::AzureCommunicationServices,
-            )
-            .await;
-        }
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+/// The application the calls of these settings of Sinch are placed with.
+fn sinch_voice_app(
+    saved: &ProviderSettings,
+    project_id: Option<String>,
+) -> Option<SinchVoiceAppSecret> {
+    Some(SinchVoiceAppSecret {
+        application_key: saved.setting("applicationKey")?,
+        application_secret: saved.secret("applicationSecret")?,
+        project_id,
+    })
 }
 
 /// `POST /call/sinch-voice-callback` (`SinchDeliveryCallback.ts`).
@@ -1229,36 +1166,13 @@ pub async fn handle_sinch_voice_callback(
                 .as_ref()
                 .filter(|c| c.kind == TelephonyProviderKind::Sinch)
             {
-                if !alt.api_key.is_empty() {
-                    if let Some(secret) = alt.api_secret.as_deref().filter(|s| !s.is_empty()) {
-                        apps.push(SinchVoiceAppSecret {
-                            application_key: alt.api_key.clone(),
-                            application_secret: secret.to_owned(),
-                            project_id: None,
-                        });
-                    }
-                }
+                apps.extend(sinch_voice_app(&alt.saved, None));
             }
         }
         if let Ok(configs) = store.list_call_sms_configs_by_provider(None, "Sinch").await {
             for cfg in configs {
-                let sec = parse_secrets_object(cfg.provider_secrets.as_deref());
-                let cfg_map = cfg
-                    .provider_config
-                    .as_ref()
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                if let (Some(app_key), Some(app_secret)) = (
-                    read_json_str(&cfg_map, &["applicationKey", "application_key"]),
-                    read_json_str(&sec, &["applicationSecret", "application_secret"]),
-                ) {
-                    apps.push(SinchVoiceAppSecret {
-                        application_key: app_key,
-                        application_secret: app_secret,
-                        project_id: Some(cfg.project_id),
-                    });
-                }
+                let saved = ProviderSettings::of(&cfg);
+                apps.extend(sinch_voice_app(&saved, Some(cfg.project_id)));
             }
         }
     }
@@ -1409,23 +1323,7 @@ pub async fn handle_sinch_voice_callback(
                 if let Some(steps) = call_data.get("steps").and_then(|v| {
                     serde_json::from_value::<Vec<crate::voice_sms::TwimlStep>>(v.clone()).ok()
                 }) {
-                    if let Some(gather) = steps.iter().find_map(|s| match s {
-                        crate::voice_sms::TwimlStep::Gather {
-                            action_url,
-                            num_digits,
-                            timeout_seconds,
-                            intro_message,
-                            no_input_message,
-                        } if *num_digits > 0 => Some(crate::voice_sms::AlternativeCallGather {
-                            num_digits: *num_digits,
-                            timeout_seconds: *timeout_seconds,
-                            action_url: (!action_url.trim().is_empty()).then(|| action_url.clone()),
-                            intro_message: (!intro_message.trim().is_empty())
-                                .then(|| intro_message.clone()),
-                            no_input_message: no_input_message.clone(),
-                        }),
-                        _ => None,
-                    }) {
+                    if let Some(gather) = AlternativeCallGather::of(&steps) {
                         dtmf_svaml = Some(crate::voice_sms::build_sinch_ace_dtmf_svaml(
                             &spoken, lang, &gather,
                         ));

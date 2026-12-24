@@ -27,6 +27,8 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
+use crate::telephony_support::loopback_dispatcher;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
@@ -464,8 +466,8 @@ async fn an_smpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
             "providerSecrets": { "password": "secret", "customCaPem": "secrets-ca" }
         }
     });
-    let cfg = ou_notifications::router::parse_custom_provider_config(&body, false)
-        .ok_or("no SMPP config")?;
+    let cfg =
+        ou_notifications::router::parse_custom_provider_config(&body).ok_or("no SMPP config")?;
     assert_eq!(cfg.kind, TelephonyProviderKind::Smpp);
     assert_eq!(cfg.base_url, "smpp://smsc.internal:2776");
     assert!(cfg.use_tls);
@@ -497,7 +499,6 @@ async fn an_smpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
                 "providerSecrets": { "password": "secret" }
             }
         }),
-        false,
     )
     .ok_or("no plain SMPP config")?;
     assert_eq!(plain.base_url, "smpp://smsc.internal:2775");
@@ -505,16 +506,13 @@ async fn an_smpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
     assert_eq!(plain.smpp, SmppSettings::default());
 
     let account = |config: serde_json::Value, password: &str| {
-        ou_notifications::router::parse_custom_provider_config(
-            &json!({
-                "customProviderConfig": {
-                    "providerType": "SMPP",
-                    "providerConfig": config,
-                    "providerSecrets": { "password": password }
-                }
-            }),
-            false,
-        )
+        ou_notifications::router::parse_custom_provider_config(&json!({
+            "customProviderConfig": {
+                "providerType": "SMPP",
+                "providerConfig": config,
+                "providerSecrets": { "password": password }
+            }
+        }))
         .ok_or("no SMPP config")
     };
     // The password is sent as it was written, its spaces too (`readRawString`).
@@ -721,13 +719,6 @@ fn snpp_account(port: u16, settings: SnppSettings) -> AlternativeProviderConfig 
     }
 }
 
-fn loopback_dispatcher() -> AlternativeTelephonyDispatcher {
-    AlternativeTelephonyDispatcher::new().with_ssrf_policy(SsrfPolicy {
-        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-        ..SsrfPolicy::default()
-    })
-}
-
 fn lines_of(lines: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
     lines.lock().map(|kept| kept.clone()).unwrap_or_default()
 }
@@ -870,25 +861,22 @@ async fn an_snpp_gateway_over_tls_is_trusted_by_the_account_s_own_ca() -> TestRe
 /// port Node refused is refused in its words.
 #[tokio::test]
 async fn an_snpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
-    let cfg = ou_notifications::router::parse_custom_provider_config(
-        &json!({
-            "customProviderConfig": {
-                "providerType": "SNPP",
-                "providerConfig": {
-                    "host": "pager.internal",
-                    "port": "4444",
-                    "loginId": "ops",
-                    "useTls": "true",
-                    "useMultiLineData": "true",
-                    "timeoutMs": "5000",
-                    "rejectUnauthorized": "false",
-                    "customCaPem": "config-ca"
-                },
-                "providerSecrets": { "password": " pass word ", "customCaPem": "secrets-ca" }
-            }
-        }),
-        false,
-    )
+    let cfg = ou_notifications::router::parse_custom_provider_config(&json!({
+        "customProviderConfig": {
+            "providerType": "SNPP",
+            "providerConfig": {
+                "host": "pager.internal",
+                "port": "4444",
+                "loginId": "ops",
+                "useTls": "true",
+                "useMultiLineData": "true",
+                "timeoutMs": "5000",
+                "rejectUnauthorized": "false",
+                "customCaPem": "config-ca"
+            },
+            "providerSecrets": { "password": " pass word ", "customCaPem": "secrets-ca" }
+        }
+    }))
     .ok_or("no SNPP config")?;
     assert_eq!(cfg.kind, TelephonyProviderKind::Snpp);
     assert_eq!(cfg.base_url, "snpp://pager.internal:4444");
@@ -905,15 +893,12 @@ async fn an_snpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
         }
     );
 
-    let bad_port = ou_notifications::router::parse_custom_provider_config(
-        &json!({
-            "customProviderConfig": {
-                "providerType": "SNPP",
-                "providerConfig": { "host": "pager.internal", "port": -1 }
-            }
-        }),
-        false,
-    )
+    let bad_port = ou_notifications::router::parse_custom_provider_config(&json!({
+        "customProviderConfig": {
+            "providerType": "SNPP",
+            "providerConfig": { "host": "pager.internal", "port": -1 }
+        }
+    }))
     .ok_or("no SNPP config")?;
     let refused = AlternativeTelephonyDispatcher::new()
         .dispatch(&bad_port, "5551234", "Pump warning", false)
