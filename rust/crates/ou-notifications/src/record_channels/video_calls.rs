@@ -23,7 +23,6 @@ use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
 use super::log::{self, Action, Entry};
-use super::owed::Owed;
 use super::reads::{rules_for, Unread, CONNECTIONS, RECORD, RULES, VIDEO_CALLS};
 use super::record::{owner_ids_for, RecordFacts};
 use super::rule::{is_channel_of_rule, ChannelRule};
@@ -187,14 +186,10 @@ async fn load_existing_calls(
 
 impl RecordChannels {
     /// Starts the video calls matching Slack and Microsoft Teams notification rules ask for on an
-    /// incident or alert (`VideoCallRuleExecutor.startCallsForIncident` / `startCallsForAlert`), by
-    /// a job when that cannot be done yet. Never fails the caller: a call that cannot be started is
-    /// announced in the record's feed.
-    pub(crate) async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
-        self.do_or_owe(Owed::VideoCalls(record.clone())).await;
-    }
-
-    pub(crate) async fn start_video_calls_now(
+    /// incident or alert (`VideoCallRuleExecutor.startCallsForIncident` / `startCallsForAlert`). A
+    /// call that cannot be started is announced in the record's feed. It fails when what the calls
+    /// go by cannot be read, before any is started.
+    pub(crate) async fn start_video_calls_for_record(
         &self,
         record: &WorkspaceRecord,
     ) -> Result<(), Unread> {

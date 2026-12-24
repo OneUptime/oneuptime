@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::episode_causes::STATE_CHANGED_BY_EPISODE;
+use ou_workers::consumers::record_created_follow_up::queue_video_calls;
 
 /// A row of an incident's or an alert's state timeline (`IncidentStateTimelineService`,
 /// `AlertStateTimelineService`).
@@ -369,11 +370,22 @@ impl ModelHooks for TimelineHooks {
             &steps,
         )
         .await;
-        let ws_record_for_calls = change.record.clone();
         let by = TakenAlongBy {
             record: change.record,
             posted_as,
         };
+        // A rule that asks for a call in this state may match now, and its channel is there.
+        let is_ongoing = is_current && had_before && !incident_stage.is_resolved;
+        if let Some(pool) = &self.postgres {
+            if self.record == Record::Incident && is_ongoing {
+                let queued = queue_video_calls(pool, &by.record).await;
+                steps.left().or_left(
+                    queued.map_err(|error| error.to_string()),
+                    (),
+                    &format!("The video calls of incident {rec_id_str} could not be queued"),
+                );
+            }
+        }
         // Notify followers of any public form request tied to this record when its current state
         // moves — never on its initial state (`FormFollowUp.tellOfStateChangeInBackground`,
         // `A4-T3-02`).
@@ -398,19 +410,6 @@ impl ModelHooks for TimelineHooks {
             _ => {
                 steps.end().await;
             }
-        }
-        // A workspace rule conditioned on a later state (for example, Acknowledged) may now match:
-        // start its video call while the incident is still open (`startVideoCallsOnStateTransition`,
-        // #15694). Runs after `tell_state_changed` so any newly matching rule's channel exists.
-        if self.record == Record::Incident
-            && is_current
-            && had_before
-            && !incident_stage.is_resolved
-        {
-            self.feeds
-                .workspace_messaging
-                .start_video_calls_for_record(&ws_record_for_calls)
-                .await;
         }
         // When `!had_before` no neighbour row was updated, so emit the initial measurement &
         // analytics refresh here; when `had_before` is true, the neighbour update triggers

@@ -167,11 +167,8 @@ impl WorkspaceMessaging for Recording {
         self.ask(format!("run {run_id} later"));
     }
 
-    async fn start_video_calls_of_new_record(
-        &self,
-        record: &WorkspaceRecord,
-    ) -> Result<(), String> {
-        self.ask(format!("calls of new {}", record.id));
+    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        self.ask(format!("calls of {}", record.id));
         Ok(())
     }
 
@@ -342,7 +339,7 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
     let waiting = WaitingPosts::Owed("a line");
     assert_eq!(relay.post_waiting(waiting, true).await, Ok(()));
     relay.draw_on_call_run_later("run-1").await;
-    assert_eq!(relay.start_video_calls_of_new_record(&record).await, Ok(()));
+    assert_eq!(relay.start_video_calls_for_record(&record).await, Ok(()));
 
     assert_eq!(
         engine.asked.lock().clone(),
@@ -366,7 +363,7 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
             "announce incident-7 true",
             "post Owed(\"a line\") true",
             "run run-1 later",
-            "calls of new incident-7",
+            "calls of incident-7",
         ]
     );
     Ok(())

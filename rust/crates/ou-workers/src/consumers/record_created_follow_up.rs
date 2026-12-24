@@ -21,6 +21,9 @@
 //!   declared it asked, where the server that did so did not get to all of them.
 //! - `WorkspacePostsOwed`: what was asked for in the chats and could not be done then, as what it
 //!   goes by could not be read.
+//! - `RecordVideoCalls`: the video calls that the project's rules ask for on an incident or an
+//!   alert, new or changed, so that nobody waits for Zoom, Google or Microsoft. One at a time for
+//!   each record: the next one finds the calls of the one before.
 
 use crate::bullmq_cutover::kept_creates::create_kept_by_node;
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
@@ -29,7 +32,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::interfaces::LuaInterface;
 use ou_db_pg::hooks::CreateBy;
-use ou_db_pg::job_with_record::take_gathered;
+use ou_db_pg::job_with_record::{next_turn, take_gathered};
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, NewRecordPost, WaitingPosts, WorkspaceChannelNameSource,
     WorkspaceEventType, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessaging,
@@ -37,6 +40,7 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow};
 use ou_delivery_ledger::as_last_attempt;
+use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_model_hooks::created_entries::created_entry;
 use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -49,7 +53,7 @@ use ou_runtime::again::until_it_works;
 use ou_schema_ir::PgTableDescriptor;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -67,6 +71,8 @@ pub const EPISODE_MEMBERS_ADDED_POST_JOB: &str = "EpisodeMembersAddedPost";
 pub const RECORD_CHANGED_PAGING_JOB: &str = "RecordChangedPaging";
 /// Job name for the alerts an incident was declared from, which are acknowledged behind it.
 pub const DECLARED_ALERTS_FOLLOW_UP_JOB: &str = "DeclaredAlertsFollowUp";
+/// Job name for the video calls that the project's rules ask for on an incident or an alert.
+pub const RECORD_VIDEO_CALLS_JOB: &str = "RecordVideoCalls";
 
 const STATE_CHANGE_LINE_PREFIX: &str = "record-state-change-follow-up:line:";
 const EPISODE_MEMBERS_LINE_PREFIX: &str = "episode-members-added-post:line:";
@@ -91,6 +97,8 @@ pub enum FollowUpHandlerKind {
     DeclaredAlerts,
     /// What is still owed to the chats (`WorkspacePostsOwed`).
     OwedPosts,
+    /// The video calls that the project's rules ask for (`RecordVideoCalls`).
+    RecordVideoCalls,
 }
 
 /// The runs the job of a new record has for all but what its chats are told.
@@ -191,8 +199,47 @@ impl RecordCreatedFollowUpConsumer {
             FollowUpHandlerKind::OwedPosts => {
                 self.do_what_is_owed(data, ctx.is_last_attempt()).await
             }
+            FollowUpHandlerKind::RecordVideoCalls => self.start_video_calls(data).await,
         }
     }
+}
+
+/// Has a job start the video calls that the project's rules ask for on `record`, an incident or an
+/// alert that is new or has changed. There is none where no rule of the project asks for one.
+pub async fn queue_video_calls(pool: &PgPool, record: &WorkspaceRecord) -> Result<(), JobError> {
+    let mut connection = pool.acquire().await?;
+    let is_one_asked_for: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "WorkspaceNotificationRule"
+               WHERE "projectId" = $1::uuid AND "eventType" = $2 AND "deletedAt" IS NULL
+                   AND "notificationRule"->>'shouldStartVideoCall' = 'true')"#,
+    )
+    .bind(&record.project_id)
+    .bind(record.event_type.as_str())
+    .fetch_one(&mut *connection)
+    .await?;
+    if !is_one_asked_for {
+        return Ok(());
+    }
+    let record_id = record.id.to_ascii_lowercase();
+    let mut job = EnqueueJob::new(
+        RECORD_FOLLOW_UP_QUEUE,
+        json!({
+            "jobName": RECORD_VIDEO_CALLS_JOB,
+            "data": {
+                "recordType": record.event_type.table(),
+                "recordId": record_id,
+                "projectId": record.project_id,
+            },
+        }),
+    );
+    job.waiting_dedup_key = Some(format!("record-video-calls:{record_id}"));
+    // It is tried as long as what else a record's chats are owed.
+    job.max_attempts = TRIES_OF_OWED_POSTS;
+    job.priority = next_turn(&mut connection, &job.queue, &job.payload).await?;
+    drop(connection);
+    PgJobQueue::new(pool.clone()).enqueue(&job).await?;
+    Ok(())
 }
 
 fn unwrap_data(payload: &Value) -> &Value {
@@ -770,8 +817,9 @@ impl RecordCreatedFollowUpConsumer {
                 WorkspaceEventType::Incident | WorkspaceEventType::Alert
             )
         {
-            let started = messaging.start_video_calls_of_new_record(record).await;
-            started.map_err(failed)?;
+            queue_video_calls(&self.deps.pool, record)
+                .await
+                .map_err(failed)?;
         }
         announced
     }
@@ -801,6 +849,28 @@ impl RecordCreatedFollowUpConsumer {
             self.note_created_posted(record).await?;
         }
         Ok(())
+    }
+
+    /// Starts the video calls that the project's rules ask for on a record, unless it is resolved.
+    /// When what that goes by cannot be read it fails, for the job to be run again.
+    async fn start_video_calls(&self, data: &Value) -> Result<(), HandlerError> {
+        let kind = data
+            .get("recordType")
+            .and_then(Value::as_str)
+            .and_then(WorkspaceEventType::from_table);
+        let (Some(kind), Some(id)) = (kind, parse_uuid(data, &["recordId"])) else {
+            return Ok(());
+        };
+        let Some(row) = self.read(kind, id).await? else {
+            return Ok(());
+        };
+        let project_id = text(&row, "projectId").unwrap_or_default();
+        let record = WorkspaceRecord::new(project_id, kind, id.to_string());
+        if self.is_resolved(&record, &row).await? {
+            return Ok(());
+        }
+        let started = self.messaging.start_video_calls_for_record(&record).await;
+        started.map_err(failed)
     }
 
     /// The message that says what a new record is, with its card.
@@ -1033,7 +1103,6 @@ mod tests {
     use crate::test_helpers::seed_row;
     use ou_cache::{CacheBackend, LocalCacheBackend};
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-    use ou_jobs::PgJobQueue;
 
     /// The create that is gone on with is of whoever made the record, by the words a record has
     /// for them, Node's too.
