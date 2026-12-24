@@ -8,6 +8,7 @@
 //! and policies' real pages, its status-page scope updates, and the state each row its timeline
 //! gains (or loses on delete) moves it to.
 
+mod declared_from_alerts;
 mod episodes;
 mod helpers;
 mod record_hooks;
@@ -16,6 +17,7 @@ mod status_page_scope;
 mod tests;
 mod timelines;
 
+use declared_from_alerts::apply_carried_incident_alerts;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};

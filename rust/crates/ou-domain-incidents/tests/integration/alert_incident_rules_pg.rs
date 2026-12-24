@@ -20,6 +20,22 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// From here on the database refuses new rows of `table`: those for which `only` holds.
+pub(crate) async fn refuse_rows(pool: &PgPool, table: &str, only: &str) -> TestResult {
+    for sql in [
+        r#"CREATE OR REPLACE FUNCTION is_busy() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RAISE EXCEPTION 'the database is busy'; END $$"#
+            .to_string(),
+        format!(
+            r#"CREATE TRIGGER is_busy BEFORE INSERT ON "{table}"
+               FOR EACH ROW WHEN ({only}) EXECUTE FUNCTION is_busy()"#
+        ),
+    ] {
+        execute(pool, &sql).await?;
+    }
+    Ok(())
+}
+
 /// A project with one rule that declares incidents, and one that pages for each.
 struct World {
     pool: PgPool,
@@ -279,14 +295,7 @@ async fn a_declaration_that_fails() -> TestResult {
     let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
     let world = World::new(&pool, json!({})).await?;
-    for sql in [
-        r#"CREATE FUNCTION is_busy() RETURNS trigger LANGUAGE plpgsql AS
-           $$ BEGIN RAISE EXCEPTION 'the database is busy'; END $$"#,
-        r#"CREATE TRIGGER is_busy BEFORE INSERT ON "Incident"
-           FOR EACH ROW EXECUTE FUNCTION is_busy()"#,
-    ] {
-        execute(&pool, sql).await?;
-    }
+    refuse_rows(&pool, "Incident", "TRUE").await?;
     let alert = world.alert(json!({})).await?;
     assert_eq!(world.incidents_and_pages().await?, (0, 0));
     assert_eq!(world.next_check(&alert).await?, Some(5));
@@ -301,6 +310,27 @@ async fn a_declaration_that_fails() -> TestResult {
     world.wait(&alert).await?;
     assert_eq!(world.run_job().await?, 1);
     assert!(world.incident_of(&alert).await?.is_some());
+    assert_eq!(world.incidents_and_pages().await?, (1, 1));
+    assert_eq!(world.next_check(&alert).await?, None);
+    assert_eq!(world.run_job().await?, 0);
+    assert_eq!(world.incidents_and_pages().await?, (1, 1));
+    Ok(())
+}
+
+/// The incident is there and has paged, though the alert cannot be linked to it: it is not
+/// declared again (#17513).
+#[test]
+fn an_incident_whose_alert_cannot_be_linked_is_declared_once_pg() -> TestResult {
+    on_a_deep_stack(an_incident_whose_alert_cannot_be_linked)
+}
+
+async fn an_incident_whose_alert_cannot_be_linked() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let world = World::new(&pool, json!({ "groupAlertsIntoExistingIncident": false })).await?;
+    refuse_rows(&pool, "IncidentAlert", "TRUE").await?;
+    let alert = world.alert(json!({})).await?;
+    assert_eq!(world.incident_of(&alert).await?, None);
     assert_eq!(world.incidents_and_pages().await?, (1, 1));
     assert_eq!(world.next_check(&alert).await?, None);
     assert_eq!(world.run_job().await?, 0);
