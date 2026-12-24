@@ -42741,6 +42741,7 @@
   "SSL certificate has been revoked. The certificate's issuer has withdrawn it, so browsers refuse it even though it has not expired. Install a new certificate on the server.": "SSL 証明書が失効しています。発行者が証明書を取り消したため、有効期限内でもブラウザーは拒否します。サーバーに新しい証明書をインストールしてください。",
   "SSL certificate has expired. The server's SSL certificate is no longer valid. The certificate needs to be renewed.": "SSL 証明書の有効期限が切れています。サーバーの SSL 証明書はもう有効ではありません。証明書を更新する必要があります。",
   "SSL certificate signed by unknown authority. The certificate chain could not be verified against known Certificate Authorities.": "SSL 証明書が不明な認証局によって署名されています。証明書チェーンを既知の認証局で検証できませんでした。",
+  "SSL checks": "SSL のチェック",
   "SSL renewal failing": "SSL 更新に失敗中",
   "SSN": "社会保障番号（SSN）",
   "SSN (Social Security Number)": "SSN (社会保障番号)",
@@ -62632,6 +62633,7 @@
   "completed": "完了",
   "completed, selected range": "完了、選択した範囲",
   "compliance rule": "コンプライアンスルール",
+  "component groups": "コンポーネントグループ",
   "components": "コンポーネント",
   "compute-01 · RegionTwo": "compute-01 · RegionTwo",
   "compute-07 · RegionOne": "compute-07 · RegionOne",
@@ -63233,6 +63235,7 @@
   },
   "health insurance numbers": "健康保険番号",
   "healthy": "正常",
+  "heartbeat checks": "ハートビートのチェック",
   "heartbeat presence": "ハートビートの有無",
   "held on this OSD": "この OSD 上",
   "help": {

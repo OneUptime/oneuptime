@@ -30,7 +30,7 @@
 //!   first alert; heartbeat checks are Incoming Request monitors.
 //!
 //! SSL checks, heartbeats and maintenance windows the key or the account's
-//! plan may not read are read as none, as Node read them.
+//! plan may not read are read as none, and a note names each.
 
 use crate::tool_import::http::{HttpErrorKind, ReadError, ToolImportHttpClient};
 use crate::tool_import::monitor_mapping::{
@@ -39,14 +39,14 @@ use crate::tool_import::monitor_mapping::{
     CertificateCheckInput, HttpCheckHeader, HttpCheckInput, UnsupportedCheckInput,
 };
 use crate::tool_import::support::{
-    as_array, as_boolean, as_number, as_string, cap_records, clean_name, create_client,
-    encode_component, field, is_list_not_available, non_zero_number, to_fatal_read_error,
-    whole_port, ReadContext, ReadSettings,
+    as_array, as_boolean, as_number, as_string, cap_records, clean_name, could_not_read,
+    create_client, encode_component, field, is_list_not_available, non_zero_number,
+    to_fatal_read_error, whole_port, ReadContext, ReadSettings,
 };
 use crate::tool_import::types::{
-    note, note_with, ImportedKeyword, ImportedMonitor, NoteCode, NoteValue,
-    ToolImportResourceKind as Kind, ToolImportSnapshot, ToolImportSource,
-    TOOL_IMPORT_MAX_RECORDS_PER_KIND,
+    note, note_with, ImportedKeyword, ImportedMonitor, NoteCode, NoteValue, ToolImportNote,
+    ToolImportOtherList as List, ToolImportResourceKind as Kind, ToolImportSnapshot,
+    ToolImportSource, TOOL_IMPORT_MAX_RECORDS_PER_KIND,
 };
 use chrono::{DateTime, Utc};
 use ou_config::js::trim;
@@ -99,19 +99,22 @@ pub async fn read(
             }
             monitors.push(monitor);
         }
-        let ssl_tests = read_optional(&mut client, "/v1/ssl").await?;
-        let heartbeats = read_optional(&mut client, "/v1/heartbeat").await?;
+        let notes = &mut snapshot.notes;
+        let ssl_tests = read_optional(&mut client, "/v1/ssl", List::SslCheck, notes).await?;
+        let heartbeats =
+            read_optional(&mut client, "/v1/heartbeat", List::HeartbeatCheck, notes).await?;
         // The uptime checks, then the heartbeats, then the SSL checks, then
         // the certificates the uptime checks watch.
         monitors.extend(heartbeats.iter().filter_map(to_heartbeat_monitor));
         monitors.extend(ssl_tests.iter().filter_map(to_ssl_monitor));
         monitors.extend(certificates);
         snapshot.monitors = monitors;
-        let windows = read_optional(&mut client, "/v1/maintenance-windows")
+        let path = "/v1/maintenance-windows";
+        let windows = read_optional(&mut client, path, List::MaintenanceWindow, notes)
             .await?
             .len();
         if windows > 0 {
-            snapshot.notes.push(note_with(
+            notes.push(note_with(
                 NoteCode::MaintenanceWindowsNotRead,
                 [("count", NoteValue::from(windows))],
             ));
@@ -203,15 +206,20 @@ async fn read_uptime_test(
 }
 
 /// `readOptional`: a list the key or the account's plan may not read (a 402,
-/// 403 or 404) is an empty one, as Node read it - a plan without SSL checks
-/// or heartbeats has none to bring over. Anything else stops the read.
+/// 403 or 404) is an empty one, and a note says that it was left out. Anything
+/// else stops the read.
 async fn read_optional(
     client: &mut ToolImportHttpClient,
     path: &str,
+    list: List,
+    notes: &mut Vec<ToolImportNote>,
 ) -> Result<Vec<Value>, ReadError> {
     match read_paged(client, path).await {
         Ok((records, _)) => Ok(records),
-        Err(error) if is_list_not_available(&error) => Ok(Vec::new()),
+        Err(error) if is_list_not_available(&error) => {
+            notes.push(could_not_read(list.as_str()));
+            Ok(Vec::new())
+        }
         Err(error) => Err(error),
     }
 }
@@ -558,7 +566,7 @@ mod tests {
         STATUSCAKE_KEY,
     };
     use crate::tool_import::catalog::{ToolImportCredentials, STATUSCAKE_HOST};
-    use crate::tool_import::types::{ImportedStatusCodeRange, ToolImportNote};
+    use crate::tool_import::types::ImportedStatusCodeRange;
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -1019,7 +1027,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ssl_checks_heartbeats_and_maintenance_windows_the_plan_does_not_have_are_read_as_none(
+    async fn ssl_checks_heartbeats_and_maintenance_windows_the_plan_does_not_have_are_named(
     ) -> TestResult {
         let api = status_cake_api();
         api.route(
@@ -1035,7 +1043,15 @@ mod tests {
             vec![json_status(status_cake_error("Forbidden"), 403)],
         );
         let (snapshot, _) = read_with(&api).await?;
-        assert!(snapshot.notes.is_empty(), "{:?}", snapshot.notes);
+        assert_eq!(
+            snapshot.notes,
+            [
+                List::SslCheck,
+                List::HeartbeatCheck,
+                List::MaintenanceWindow,
+            ]
+            .map(|list| could_not_read(list.as_str()))
+        );
         // The uptime checks, and the certificate one of them watches.
         assert_eq!(snapshot.monitors.len(), status_cake_uptime().len() + 1);
         Ok(())
