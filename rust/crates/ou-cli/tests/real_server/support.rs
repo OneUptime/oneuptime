@@ -492,6 +492,7 @@ impl RealServer {
                 longest_retry: Duration::from_millis(100),
             },
             datastore_wait: Duration::from_secs(5),
+            clickhouse_tables: Default::default(),
             health_interval: Duration::from_secs(5),
             enterprise: None,
             // Nothing to migrate, as above.

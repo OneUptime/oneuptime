@@ -292,11 +292,11 @@ tests:
         documentSelector:
           path: kind
           value: Deployment
-        contains:
+        notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: CLICKHOUSE_CONNECT_NON_FATAL
-            value: "true"
+          any: true
       - template: templates/ingest.yaml
         documentSelector:
           path: kind

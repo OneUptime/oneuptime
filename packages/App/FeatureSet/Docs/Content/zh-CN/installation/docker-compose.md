@@ -1785,7 +1785,7 @@ npm run --silent doctor -- --quiet
 
 OneUptime 的后台任务每 5 分钟检查一次它对自身的观察，并把发现保留 90 天。**OneUptime 健康状况** 显示最近一次检查，以及每个问题从何时开始存在、过去 24 小时内哪些问题已消除；它的“历史记录”页面显示过去 30 天：每个问题何时开始、何时消除，以及每天没有发现需要修复的问题的检查所占的比例。“历史记录”页面还会显示服务器上发生的变化：每个启动的 `app` 或 `worker` 进程及其运行的版本、每次版本变更、每次迁移运行，以及每次保存服务器设置（包括设置的名称和保存者，但绝不包括它们的值）。在版本变更、设置变更或迁移运行之后 2 小时内开始的问题会与之一起显示。如果最近一次检查已超过 15 分钟，两个页面都会指出这一点：请检查 `app` 服务（或扩展覆盖配置的 `worker` 服务）是否在运行。页面上的“重新检查”、`npm run doctor` 和 `diagnose.sh` 始终会立即检查。
 
-应用启动时会等待 PostgreSQL、ClickHouse 以及（如果使用）Valkey，直到每一个都有响应，而不是重启。每次重试时，它的日志都会说明在等哪一个、原因以及要检查什么。doctor 也会显示同样的原因：
+应用启动时会等待 PostgreSQL，直到它有响应，而不是重启。ClickHouse 以及（如果使用）Valkey 有几秒钟的时间响应，之后应用会在没有它们的情况下启动：监视器、事件和值班呼叫继续运行，`/status/ready` 和 **OneUptime 健康状况** 会说明缺少哪一个。每次重试时，它的日志都会说明在等哪一个、原因以及要检查什么。doctor 也会显示同样的原因：
 
 ```text
 Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.

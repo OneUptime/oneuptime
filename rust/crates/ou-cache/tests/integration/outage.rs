@@ -271,6 +271,63 @@ async fn what_is_asked_while_valkey_is_away_is_refused_at_once() -> TestResult {
     Ok(())
 }
 
+/// A server that starts while Valkey is away goes on, and uses it from the moment it is there:
+/// what is kept in it, and the channels it was asked to listen on meanwhile (#17777).
+#[tokio::test]
+async fn a_server_that_starts_does_not_wait_for_a_valkey_that_is_away() -> TestResult {
+    let Some((direct, through, relay)) = relay().await? else {
+        return Ok(());
+    };
+    let other = ValkeyCacheBackend::connect(&direct).await?;
+    let (tls, timeouts) = (ValkeyTls::default(), ValkeyTimeouts::default());
+    let at_most = Duration::from_millis(400);
+    for away in [Relay::Closed, Relay::Silent] {
+        relay.send(away)?;
+        let started = Instant::now();
+        let valkey =
+            ValkeyCacheBackend::connect_or_go_on(&through, &tls, timeouts, at_most).await?;
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "it took {took:?}");
+        assert!(valkey.is_away());
+        let key = format!("ou-cache-test:{}:started-without", Uuid::new_v4());
+        let error = refused_at_once("get", valkey.get(&key)).await?;
+        assert!(error.is_away(), "{error}");
+        let mut heard = valkey.subscribe_events(&key).await?;
+
+        relay.send(Relay::Open)?;
+        until_back(&valkey, Duration::from_secs(5)).await?;
+        assert!(!valkey.is_away());
+        let ttl = Duration::from_secs(60);
+        valkey.set(&key, "value".to_string(), ttl).await?;
+        assert_eq!(other.get(&key).await?.as_deref(), Some("value"));
+        valkey.delete(&key).await?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            other.publish(&key, "after".to_string()).await?;
+            match tokio::time::timeout(Duration::from_millis(200), heard.recv()).await {
+                Ok(Some(PubSubEvent::Message(said))) => {
+                    assert_eq!(said, "after");
+                    break;
+                }
+                // It is told to read again what it could not hear.
+                Ok(Some(PubSubEvent::ResyncRequired)) | Err(_) => {}
+                Ok(None) => return Err("nobody listens any more".into()),
+            }
+            assert!(Instant::now() < deadline, "what is published is not heard");
+        }
+    }
+
+    // One that is there is used at once, and one whose settings are wrong ends the start.
+    let started = Instant::now();
+    let minute = Duration::from_secs(60);
+    let valkey = ValkeyCacheBackend::connect_or_go_on(&through, &tls, timeouts, minute).await?;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!valkey.is_away());
+    let nonsense = ValkeyCacheBackend::connect_or_go_on("nonsense", &tls, timeouts, minute).await;
+    assert!(nonsense.is_err());
+    Ok(())
+}
+
 /// The permissions of somebody who left a project while Valkey was away do not come back with
 /// it: what could not be replaced or deleted there is gone when it is read again.
 #[tokio::test]
