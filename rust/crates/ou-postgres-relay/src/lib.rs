@@ -18,7 +18,7 @@ mod way;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgSslMode};
 use sqlx::ConnectOptions;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::pin::pin;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -40,14 +40,30 @@ const NOT_LET_IN: &str = "28000";
 /// Connects to the server `options` name as the driver does itself, and answers as it does when
 /// that fails.
 pub async fn connect(options: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> {
+    reach(options, None).await
+}
+
+/// The same at the first of `approved` that answers: addresses of the host `options` name, which
+/// the caller looked up and may connect to.
+pub async fn connect_at(
+    options: &PgConnectOptions,
+    approved: &[IpAddr],
+) -> Result<PgConnection, sqlx::Error> {
+    reach(options, Some(approved)).await
+}
+
+async fn reach(
+    options: &PgConnectOptions,
+    approved: Option<&[IpAddr]>,
+) -> Result<PgConnection, sqlx::Error> {
     // A server of this machine's own, reached by a file, is nobody else's.
     if options.get_socket().is_some() || options.get_host().starts_with('/') {
         return options.connect().await;
     }
     let is_preferred = matches!(options.get_ssl_mode(), PgSslMode::Prefer);
-    match through_a_port(options).await {
+    match through_a_port(options, approved).await {
         Err(error) if is_preferred && is_because_of_tls(&error) => {
-            through_a_port(&options.clone().ssl_mode(PgSslMode::Disable)).await
+            through_a_port(&options.clone().ssl_mode(PgSslMode::Disable), approved).await
         }
         connected => connected,
     }
@@ -63,8 +79,11 @@ fn is_because_of_tls(error: &sqlx::Error) -> bool {
     }
 }
 
-async fn through_a_port(options: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> {
-    let server = way::to_server(options).await?;
+async fn through_a_port(
+    options: &PgConnectOptions,
+    approved: Option<&[IpAddr]>,
+) -> Result<PgConnection, sqlx::Error> {
+    let server = way::to_server(options, approved).await?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let through = options
         .clone()

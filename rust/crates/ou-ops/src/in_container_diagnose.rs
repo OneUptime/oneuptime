@@ -6,7 +6,6 @@
 
 use std::io::Write;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -16,16 +15,10 @@ use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http2;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::WebPkiServerVerifier;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
-};
+use ou_http_kit::{node_tls_config_with, CertificateCheck, NameMismatch, TrustRoots};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
@@ -712,77 +705,12 @@ pub fn otlp_grpc_finding_of(
 // 3. `oneuptime in-container external-address`
 // ============================================================================
 
-#[derive(Debug)]
-struct InspectingCertVerifier {
-    inner: Arc<WebPkiServerVerifier>,
-    captured: Arc<Mutex<Option<CapturedCert>>>,
-}
-
 #[derive(Debug, Clone)]
 struct CapturedCert {
     leaf_der: Vec<u8>,
     authorized: bool,
     reason: String,
     wrong_name: bool,
-}
-
-impl ServerCertVerifier for InspectingCertVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, RustlsError> {
-        let verified = self.inner.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        );
-        let (authorized, reason, wrong_name) = match verified {
-            Ok(_) => (true, String::new(), false),
-            Err(ref err) => {
-                let text = err.to_string();
-                let is_wrong_name =
-                    text.contains("not valid for name") || text.contains("NotValidForName");
-                (false, text, is_wrong_name)
-            }
-        };
-        if let Ok(mut guard) = self.captured.lock() {
-            *guard = Some(CapturedCert {
-                leaf_der: end_entity.as_ref().to_vec(),
-                authorized,
-                reason,
-                wrong_name,
-            });
-        }
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        self.inner.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        self.inner.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.inner.supported_verify_schemes()
-    }
 }
 
 fn parse_host_port(host: &str, default_port: u16) -> Option<(String, u16)> {
@@ -842,29 +770,9 @@ fn say_ext(out: &mut dyn Write, level: &str, title: &str, sentence: &str, fix: &
 }
 
 async fn inspect_tls_cert(hostname: &str, port: u16) -> Result<CapturedCert, String> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let native = rustls_native_certs::load_native_certs();
-    for cert in native.certs {
-        let _ = roots.add(cert);
-    }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let captured = Arc::new(Mutex::new(None));
-    let verifier = Arc::new(InspectingCertVerifier {
-        inner,
-        captured: Arc::clone(&captured),
-    });
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
-    let connector = TlsConnector::from(Arc::new(config));
-    let server_name = ServerName::try_from(hostname.to_string()).map_err(|e| e.to_string())?;
+    let store = rustls_native_certs::load_native_certs().certs;
+    let roots = TrustRoots::web_pki().with_extra(store);
+    let tls = node_tls_config_with(CertificateCheck::Skipped, &roots)?.offering(&[])?;
 
     let stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect((hostname, port)))
         .await
@@ -876,20 +784,22 @@ async fn inspect_tls_cert(hostname: &str, port: u16) -> Result<CapturedCert, Str
             _ => err.to_string(),
         })?;
 
-    let _tls = tokio::time::timeout(
-        Duration::from_secs(5),
-        connector.connect(server_name, stream),
-    )
-    .await
-    .map_err(|_| "ETIMEDOUT".to_string())?
-    .map_err(|err| err.to_string())?;
-
-    let cert = captured
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone())
+    let presented = tokio::time::timeout(Duration::from_secs(5), tls.connect(hostname, stream))
+        .await
+        .map_err(|_| "ETIMEDOUT".to_string())?
+        .map_err(|err| err.to_string())?
+        .presented();
+    let leaf = presented
+        .chain
+        .first()
         .ok_or_else(|| "no peer certificate".to_string())?;
-    Ok(cert)
+    let refusal = presented.authorization_error.as_deref();
+    Ok(CapturedCert {
+        leaf_der: leaf.to_vec(),
+        authorized: refusal.is_none(),
+        reason: refusal.unwrap_or_default().to_string(),
+        wrong_name: refusal == Some(NameMismatch::CODE),
+    })
 }
 
 async fn check_external_dns(hostname: &str, port: u16, out: &mut dyn Write) -> bool {
@@ -1580,6 +1490,7 @@ pub async fn run_diagnose_bundle(env: EnvLookup<'_>, out: &mut dyn Write) -> i32
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::sync::{Arc, Mutex};
 
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{get, post};

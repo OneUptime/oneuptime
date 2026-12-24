@@ -38,15 +38,14 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 url.workspace = true
-webpki-roots.workspace = true
 x509-parser.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
 # A CA made at run time, and a test run again with NODE_EXTRA_CA_CERTS set.
-ou-http-kit = { workspace = true, features = ["testing"] }
+ou-http-kit = { workspace = true, features = ["openssl", "testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
+tokio-rustls.workspace = true

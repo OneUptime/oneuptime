@@ -29,7 +29,7 @@ ou-crypto.workspace = true
 # What a Database Agent says of Data Observability in its posture, read as it writes it.
 ou-database-agent.workspace = true
 ou-db-pg.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-jobs.workspace = true
 # What keeps a global Runner's JavaScript steps apart: the programs' paths, the steps' users and
@@ -70,6 +70,7 @@ ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS test are made when it runs: no key is committed.
 rcgen.workspace = true
 rustls.workspace = true

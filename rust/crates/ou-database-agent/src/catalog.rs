@@ -391,7 +391,7 @@ mod tests {
             .username("root")
             .password("")
             .ssl_mode(MySqlSslMode::Disabled);
-        let mut session = ReadOnlySession::open_mysql(opts, SessionError::from).await?;
+        let mut session = ReadOnlySession::open_mysql(opts, None, SessionError::from).await?;
 
         let full = read_mysql_catalog(&mut session, 100, 1000).await?;
         assert_eq!(full.tables.len(), 1);

@@ -33,6 +33,7 @@ use ou_data_classifier::unplaced_fields::{
     UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN, MAX_UNPLACED_LOCATION_LENGTH,
 };
 use ou_domain_core::cloud_savings::cloud::URI_COMPONENT;
+use ou_http_kit::{trusting_only, trusting_process_roots};
 use percent_encoding::utf8_percent_encode;
 use reqwest::{Certificate, Client};
 use serde_json::{json, Map, Value};
@@ -809,7 +810,16 @@ async fn build_search_http_client(
     }
     let is_https = connection.base_url.starts_with("https://");
 
-    let mut builder = ou_http_kit::trusting_process_roots(Client::builder())
+    let builder = match &connection.tls {
+        // Its own CA alone, as Node's client given one.
+        ClusterTls::Ca(pem) if is_https => {
+            Certificate::from_pem(pem.as_bytes())
+                .map_err(|e| format!("Could not read the connection: {}", clean(&e.to_string())))?;
+            trusting_only(Client::builder(), pem.as_bytes())
+        }
+        _ => trusting_process_roots(Client::builder()),
+    };
+    let mut builder = builder
         .redirect(reqwest::redirect::Policy::none())
         .timeout(STATEMENT_TIMEOUT);
     let bare_host = host.trim_matches(['[', ']']);
@@ -821,19 +831,8 @@ async fn build_search_http_client(
             .collect();
         builder = builder.resolve_to_addrs(host, &addrs);
     }
-    if is_https {
-        match &connection.tls {
-            ClusterTls::Default => {}
-            ClusterTls::Unverified => {
-                builder = builder.danger_accept_invalid_certs(true);
-            }
-            ClusterTls::Ca(pem) => {
-                let cert = Certificate::from_pem(pem.as_bytes()).map_err(|e| {
-                    format!("Could not read the connection: {}", clean(&e.to_string()))
-                })?;
-                builder = builder.add_root_certificate(cert);
-            }
-        }
+    if is_https && matches!(connection.tls, ClusterTls::Unverified) {
+        builder = builder.danger_accept_invalid_certs(true);
     }
     builder.build().map_err(|e| {
         format!(
@@ -1455,6 +1454,7 @@ mod tests {
     use ou_data_classifier::recognized_entity::{RecognizedDataType, RecognizedEntity};
     use ou_data_classifier::shadow_count::{compile_shadow_detectors, ShadowDraft};
     use ou_data_classifier::{Scanner, ScannerOptions};
+    use ou_tls::testing::{Certificate as SignedBy, Server, Speaks, TestError, Wanted};
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1961,6 +1961,31 @@ mod tests {
         assert!(build_search_http_client(&good_ca, &LocalhostGuard, &[])
             .await
             .is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn every_ca_of_a_cluster_s_connection_is_trusted() -> Result<(), TestError> {
+        let ca = |name| SignedBy::self_signed(Wanted::authority(name));
+        let (first, second, other) = (ca("First CA")?, ca("Second CA")?, ca("Other CA")?);
+        let bundle = format!("{}{}", first.pem()?, second.pem()?);
+        let good = Wanted {
+            names: &["localhost"],
+            ..Wanted::default()
+        };
+        for (signer, is_taken) in [(first, true), (second, true), (other, false)] {
+            let context = Speaks::Tls13.server(&signer.sign(good)?, None)?;
+            let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            let server = Server::answering(context, answer).await?;
+            let connection = SearchConnection {
+                base_url: format!("https://localhost:{}", server.port()),
+                authorization: None,
+                tls: ClusterTls::Ca(bundle.clone()),
+            };
+            let client = build_search_http_client(&connection, &LocalhostGuard, &[]).await?;
+            let read = client.get(&connection.base_url).send().await;
+            assert_eq!(read.is_ok(), is_taken, "{read:?}");
+        }
         Ok(())
     }
 

@@ -298,6 +298,7 @@ fn request_to(path: &str) -> HttpBridgeRequest {
         max_response_bytes: MAX_HTTP_RESPONSE_BYTES,
         reject_unauthorized: true,
         tls_options: AgentTlsOptions::default(),
+        connect_within_ms: 30_000,
     }
 }
 
@@ -1035,6 +1036,9 @@ async fn a_script_may_try_again_more_often_than_it_may_have_calls_in_flight() ->
         r#"Return: {"timeout of 2ms exceeded":130}https://example.test/up"#
     );
     assert_eq!(network.running(), 0);
+    // Its server's addresses have to share the try's own time.
+    let first = network.seen.lock().first().cloned();
+    assert_eq!(first.map(|request| request.connect_within_ms), Some(2));
     Ok(())
 }
 

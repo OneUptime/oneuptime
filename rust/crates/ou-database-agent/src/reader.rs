@@ -140,7 +140,7 @@ pub async fn open_session(
             if let (DatabaseTlsMode::Verify, Some(ca)) = (settings.tls, &settings.ca_pem) {
                 options = options.ssl_root_cert_from_pem(ca.clone());
             }
-            ReadOnlySession::open_postgres(options, SessionError::from).await
+            ReadOnlySession::open_postgres(options, None, SessionError::from).await
         }
         DatabaseAgentEngine::Mysql => {
             let mut options = MySqlConnectOptions::new()
@@ -159,7 +159,7 @@ pub async fn open_session(
             if let (DatabaseTlsMode::Verify, Some(ca)) = (settings.tls, &settings.ca_pem) {
                 options = options.ssl_ca_from_pem(ca.clone());
             }
-            ReadOnlySession::open_mysql(options, SessionError::from).await
+            ReadOnlySession::open_mysql(options, None, SessionError::from).await
         }
     }
 }
