@@ -326,11 +326,13 @@ impl<'a> StatementGenerator<'a> {
                     .collect()
             })
             .unwrap_or_default();
+        // The resource's names and addresses: no record ClickHouse keeps of the query may hold
+        // them.
         if !observables.is_empty() {
             let mut b = Statement::from_sql("hasAny(");
             b.push_column_ref("observables", table_alias);
             b.push_sql(", ");
-            b.push_text_array_param(&observables, ParamOptions::plain());
+            b.push_text_array_param(&observables, ParamOptions::read_by_index());
             b.push_sql(")");
             branches.push(b);
         }
@@ -374,10 +376,10 @@ impl<'a> StatementGenerator<'a> {
             b.push_text_param(attr_key, ParamOptions::plain());
             if attr_values.len() == 1 {
                 b.push_sql("] = ");
-                b.push_text_param(&attr_values[0], ParamOptions::plain());
+                b.push_text_param(&attr_values[0], ParamOptions::keep_out_of_plan());
             } else {
                 b.push_sql("] IN ");
-                b.push_text_array_param(&attr_values, ParamOptions::plain());
+                b.push_hex_set_param(&attr_values);
             }
             b.push_sql(")");
             branches.push(b);
