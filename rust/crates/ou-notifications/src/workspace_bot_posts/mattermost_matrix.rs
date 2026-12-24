@@ -383,7 +383,7 @@ impl WorkspaceBotPosts {
             }
         }
         let signing_key = self.mattermost_signing_key().await;
-        let interactive_url = format!("{}/mattermost/interactive", self.interactive_api_base);
+        let interactive_url = self.mattermost_interactive_url();
         let mut posted_in: Vec<String> = Vec::new();
         for channel in channels {
             if !post.goes_to(&channel) || posted_in.contains(&channel.id) {
