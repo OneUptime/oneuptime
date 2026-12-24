@@ -34291,6 +34291,7 @@
   "OneUptime does not connect to this address": "OneUptime maakt geen verbinding met dit adres",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "OneUptime kent de tijdzone {{timezone}} niet, dus het schema gebruikt UTC.",
   "OneUptime does not know this status.": "OneUptime kent deze status niet.",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "OneUptime kent deze tijdzone niet en leest daarom alle tijden hieronder in UTC. Kies een andere.",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "OneUptime beheert de collector van deze host niet. Hij is handmatig geïnstalleerd, en zijn config.yaml staat op de host.",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "OneUptime meet dit SLI-type niet. Kies onder Instellingen wat deze SLO meet: beschikbaarheid van monitoren, succes van aanvragen, latentie van aanvragen of een metriek.",
   "OneUptime does not measure this SLO's SLI type, so there is nothing to report. Choose what it measures in Settings.": "OneUptime meet het SLI-type van deze SLO niet, dus er is niets te rapporteren. Kies onder Instellingen wat hij meet.",

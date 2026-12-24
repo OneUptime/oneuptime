@@ -34291,6 +34291,7 @@
   "OneUptime does not connect to this address": "OneUptime не подключается к этому адресу",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "OneUptime не знает часовой пояс {{timezone}}, поэтому расписание использует UTC.",
   "OneUptime does not know this status.": "OneUptime не знает этот статус.",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "OneUptime не знает этот часовой пояс, поэтому всё время ниже читается в UTC. Выберите другой.",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "OneUptime не управляет коллектором этого хоста. Он установлен вручную, и его config.yaml хранится на хосте.",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "OneUptime не измеряет этот тип SLI. Выберите в настройках, что измеряет этот SLO: время работы мониторов, успешность запросов, задержку запросов или метрику.",
   "OneUptime does not measure this SLO's SLI type, so there is nothing to report. Choose what it measures in Settings.": "OneUptime не измеряет тип SLI этого SLO, поэтому отчитываться не о чем. Выберите в настройках, что он измеряет.",

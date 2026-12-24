@@ -34291,6 +34291,7 @@
   "OneUptime does not connect to this address": "OneUptime はこのアドレスに接続しません",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "OneUptime はタイムゾーン {{timezone}} を認識できないため、スケジュールは UTC を使います。",
   "OneUptime does not know this status.": "OneUptime はこのステータスを認識していません。",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "OneUptime はこのタイムゾーンを認識できないため、以下の時刻はすべて UTC として読み取られます。別のタイムゾーンを選択してください。",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "OneUptime はこのホストのコレクターを管理していません。手動でインストールされ、その config.yaml はホスト上にあります。",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "OneUptime はこの SLI の種類を測定しません。この SLO で測定する対象を設定で選択してください: モニターの稼働率、リクエストの成功率、リクエストのレイテンシ、またはメトリクス。",
   "OneUptime does not measure this SLO's SLI type, so there is nothing to report. Choose what it measures in Settings.": "OneUptime はこの SLO の SLI の種類を測定しないため、レポートする内容がありません。測定する対象を設定で選択してください。",

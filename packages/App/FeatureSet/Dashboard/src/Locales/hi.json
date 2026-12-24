@@ -34291,6 +34291,7 @@
   "OneUptime does not connect to this address": "OneUptime इस पते से कनेक्ट नहीं होता",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "OneUptime समय क्षेत्र {{timezone}} को नहीं जानता, इसलिए अनुसूची UTC इस्तेमाल करती है।",
   "OneUptime does not know this status.": "OneUptime इस स्थिति को नहीं जानता।",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "OneUptime इस टाइमज़ोन को नहीं पहचानता, इसलिए नीचे के सभी समय UTC में पढ़े जाते हैं। कोई दूसरा चुनें।",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "OneUptime इस होस्ट के कलेक्टर का प्रबंधन नहीं करता। इसे हाथ से इंस्टॉल किया गया था, और इसकी config.yaml होस्ट पर रखी है।",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "OneUptime इस SLI प्रकार को नहीं मापता। सेटिंग्स में चुनें कि यह SLO क्या मापे: मॉनिटर अपटाइम, अनुरोध सफलता, अनुरोध लेटेंसी या कोई मेट्रिक।",
   "OneUptime does not measure this SLO's SLI type, so there is nothing to report. Choose what it measures in Settings.": "OneUptime इस SLO के SLI प्रकार को नहीं मापता, इसलिए रिपोर्ट करने को कुछ नहीं है। सेटिंग्स में चुनें कि यह क्या मापे।",
