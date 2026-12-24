@@ -538,6 +538,7 @@ impl<'a> Resolve<'a> {
         Ok(ResolvedCardEvent {
             template_id: opening.template_id.to_string(),
             title: opening.title.to_string(),
+            description: opening.description.to_string(),
             severity_id,
             severity_name,
             shows_on_status_pages: opening.shows_on_status_pages,
@@ -877,6 +878,7 @@ pub(crate) struct OwnerMatch {
 pub(crate) struct ResolvedCardEvent {
     pub(crate) template_id: String,
     pub(crate) title: String,
+    pub(crate) description: String,
     pub(crate) severity_id: String,
     pub(crate) severity_name: String,
     pub(crate) shows_on_status_pages: bool,
