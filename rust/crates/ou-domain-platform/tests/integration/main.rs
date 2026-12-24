@@ -119,6 +119,7 @@ mod status_page_master_page;
 mod status_page_shared_reads_pg;
 mod status_page_subscriber_sms_pg;
 mod status_page_test_report;
+mod status_page_uptime_figures;
 mod status_page_uptime_pg;
 mod status_pages_maintenance_forms;
 mod subscriber_confirmation_links_pg;

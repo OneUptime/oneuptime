@@ -8,6 +8,7 @@ use crate::execution::{DeadlineReason, JobDeadline};
 use crate::executors::incident_custom_fields::IncidentCustomField;
 use crate::executors::support::ExecutorDeps;
 use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
+use crate::uptime_precision::UptimePrecision;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State as AxumState};
 use axum::http::StatusCode;
@@ -32,6 +33,7 @@ use tokio::sync::Mutex as TokioMutex;
 
 mod first_states;
 mod postmortems;
+mod report_figures;
 mod skip_reasons;
 mod subscribed;
 mod webhook_addresses;
@@ -1990,17 +1992,20 @@ async fn live_pg_announcements_and_grouped_reports_with_monitor_groups_and_incid
 
     let m1 = Uuid::new_v4();
     let m2 = Uuid::new_v4();
+    let day_start = now - ChronoDuration::hours(24);
     for (mid, name) in [(m1, "Edge EU"), (m2, "Edge US")] {
         sqlx::query(
             r#"INSERT INTO "Monitor"
-               ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
-               VALUES ($1, 1, $2, $3, $4, 'Website', $5)"#,
+               ("_id", "version", "projectId", "name", "slug", "monitorType",
+                "currentMonitorStatusId", "firstMeasuredAt")
+               VALUES ($1, 1, $2, $3, $4, 'Website', $5, $6)"#,
         )
         .bind(mid)
         .bind(project_id)
         .bind(name)
         .bind(format!("m-{}", mid.simple()))
         .bind(mon_ok)
+        .bind(day_start)
         .execute(&pool)
         .await?;
     }
@@ -2028,7 +2033,6 @@ async fn live_pg_announcements_and_grouped_reports_with_monitor_groups_and_incid
     }
 
     // Overlapping downtime: m1 down [now-2h, now-1h], m2 down [now-90m, now-30m] -> union = 90m!
-    let day_start = now - ChronoDuration::hours(24);
     for (mid, d_start, d_end) in [
         (
             m1,
@@ -2188,12 +2192,8 @@ async fn live_pg_announcements_and_grouped_reports_with_monitor_groups_and_incid
             row["downtimeInHoursAndMinutes"],
             "1\u{00a0}Stunde, 30\u{00a0}Minuten"
         );
-        assert!(
-            row["uptimePercentAsString"]
-                .as_str()
-                .is_some_and(|text| text.contains(',') && text.ends_with("\u{00a0}%")),
-            "{row}"
-        );
+        // 90 minutes of the day it was measured.
+        assert_eq!(row["uptimePercentAsString"], "93,75\u{00a0}%");
     }
 
     let rendered = render_email_template("StatusPageSubscriberReport.hbs", &Value::Object(vars))?;
@@ -2894,12 +2894,7 @@ fn localized_copy_all_job_kinds_report_periods_and_pure_helpers() {
     );
     assert!(parse_recurring_duration(&json!({"intervalType": "Bogus"})).is_none());
 
-    // Precision, merge_time_intervals_secs, round_uptime_percent, TestReportRefusal messages
-    assert_eq!(precision_decimals(Some("99% (No Decimal)")), 0);
-    assert_eq!(precision_decimals(Some("99.9% (One Decimal)")), 1);
-    assert_eq!(precision_decimals(Some("99.999% (Three Decimal)")), 3);
-    assert_eq!(precision_decimals(None), 2);
-    assert!(round_uptime_percent(0.0, 0.0, 2).is_none());
+    // merge_time_intervals_secs, TestReportRefusal messages
     assert_eq!(merge_time_intervals_secs(&[]), 0.0);
     assert_eq!(merge_time_intervals_secs(&[(now, now)]), 0.0);
     assert_eq!(
@@ -2950,11 +2945,13 @@ fn localized_copy_all_job_kinds_report_periods_and_pure_helpers() {
                 id: g1,
                 name: "Group A".to_string(),
                 parent_id: Some(g2),
+                precision: UptimePrecision::TwoDecimal,
             },
             ReportGroupRow {
                 id: g2,
                 name: "Group B".to_string(),
                 parent_id: Some(g1),
+                precision: UptimePrecision::TwoDecimal,
             },
         ],
         group_metrics: HashMap::new(),
