@@ -16,6 +16,7 @@ use crate::security_signals::entities::{
     SecurityEntity, ENTITY_DOMAIN, ENTITY_FILE_HASH, ENTITY_HOST, ENTITY_IP_ADDRESS, ENTITY_USER,
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_ai::report_text::next_steps_section;
 use ou_security::log_parsers::client_address_trust::{
     canonical_address, get_security_address_scope, read_claimed_client_address,
     SecurityAddressScope,
@@ -449,7 +450,7 @@ pub fn to_plain_step_text(line: &str) -> String {
         if ch == ' '
             && chars
                 .get(idx + 1)
-                .is_some_and(|next| matches!(next, '.' | ',' | ';' | ':' | '!' | '?'))
+                .is_some_and(|next| ".,;:!?。，；：！？".contains(*next))
         {
             continue;
         }
@@ -467,107 +468,26 @@ pub fn to_plain_step_text(line: &str) -> String {
     }
 }
 
-pub(super) fn match_next_steps_heading(line: &str) -> Option<String> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let stripped_hashes = trimmed.trim_start_matches('#').trim_start();
-    let is_hash_heading = stripped_hashes.len() < trimmed.len();
-    let lower = stripped_hashes.to_lowercase();
-    let labels = ["suggested next steps", "next steps"];
-    for label in labels {
-        if is_hash_heading {
-            if let Some(rest) = lower.strip_prefix(label) {
-                let after = stripped_hashes[label.len()..].trim();
-                if rest.is_empty()
-                    || rest.starts_with(':')
-                    || rest.starts_with('—')
-                    || rest.starts_with('-')
-                {
-                    let body = after
-                        .trim_start_matches([':', '—', '–', '-'])
-                        .trim()
-                        .to_string();
-                    return Some(body);
-                }
-            }
-        }
-        if let Some(after_open) = stripped_hashes.strip_prefix("**") {
-            let after_open_lower = after_open.to_lowercase();
-            if after_open_lower.starts_with(label) {
-                let tail = &after_open[label.len()..];
-                let after_close = tail.trim_start_matches([':', '—', '–', '-', ' ']);
-                if let Some(rest) = after_close.strip_prefix("**") {
-                    let body = rest
-                        .trim_start_matches([':', '—', '–', '-', ' '])
-                        .trim()
-                        .to_string();
-                    return Some(body);
-                }
-            }
-        }
-    }
-    None
-}
-
-pub(super) fn is_other_report_section_heading(line: &str) -> bool {
-    let trimmed = line.trim();
-    if trimmed.starts_with("---") || trimmed.starts_with("###") || trimmed.starts_with("##") {
-        return true;
-    }
-    if let Some(after) = trimmed.strip_prefix("**") {
-        let lower = after.to_lowercase();
-        for heading in [
-            "summary",
-            "impact",
-            "most likely root cause",
-            "root cause",
-            "evidence checked",
-            "evidence",
-            "ruled out",
-        ] {
-            if lower.starts_with(heading) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Extracts the "Suggested next steps" section from an investigation/triage report.
+/// The next steps an investigation's or a triage's report suggests, in whatever language it is
+/// written. A block of code goes on with the step above it, up to a rule across the page.
 pub fn extract_report_next_steps(report: &str) -> Option<String> {
-    let normalised = report.replace("\r\n", "\n");
-    let mut collecting = false;
-    let mut in_fence = false;
-    let mut collected: Vec<String> = Vec::new();
-    for line in normalised.split('\n') {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_fence = !in_fence;
-            if collecting && in_fence {
-                break;
-            }
+    let section = next_steps_section(report)?;
+    let mut steps = String::with_capacity(section.len());
+    let mut in_code = false;
+    for line in section.lines() {
+        let text = line.trim_start();
+        if text.starts_with("```") || text.starts_with("~~~") {
+            in_code = !in_code;
             continue;
         }
-        if in_fence {
-            continue;
-        }
-        if !collecting {
-            if let Some(inline_body) = match_next_steps_heading(line) {
-                collecting = true;
-                if !inline_body.is_empty() {
-                    collected.push(inline_body);
-                }
-            }
-        } else if is_other_report_section_heading(line) {
+        if !in_code && text.starts_with("---") {
             break;
-        } else {
-            collected.push(line.to_string());
         }
+        steps.push(if in_code { ' ' } else { '\n' });
+        steps.push_str(line);
     }
-    let joined = collected.join("\n").trim().to_string();
-    (!joined.is_empty()).then_some(joined)
+    let steps = steps.trim();
+    (!steps.is_empty()).then(|| steps.to_string())
 }
 
 /// Extracts AI-suggested steps from a triage report (`readAiSuggestedSteps`).
