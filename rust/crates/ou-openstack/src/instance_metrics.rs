@@ -1,10 +1,32 @@
-//! THE BUSIEST INSTANCES ON A HYPERVISOR (pure ranking & merging from Node's
-//! `Types/OpenStack/OpenStackInstanceMetrics.ts`).
+//! WHICH INSTANCES' SERIES A CLOUD KEEPS, AND THE BUSIEST INSTANCES ON A HYPERVISOR (the choice's
+//! words, and pure ranking & merging, from Node's `Types/OpenStack/OpenStackInstanceMetrics.ts`).
 
 use ou_kubernetes::js_builtins::locale_compare_default;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
+
+/// Which instances' series a cloud keeps (`OpenStackInstanceMetricsMode`), in the words that its
+/// settings hold and a probe is handed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstanceMetricsMode {
+    /// Every one while the cloud is small, and none past that.
+    #[default]
+    Automatic,
+    All,
+    /// Those of the projects and aggregates somebody chose.
+    Selected,
+    Off,
+}
+
+impl InstanceMetricsMode {
+    /// The mode that this word is for.
+    pub fn of(word: &str) -> Option<Self> {
+        Self::deserialize(Value::from(word)).ok()
+    }
+}
 
 /// Hypervisor attribute on instance/hypervisor usage series (`OPENSTACK_HYPERVISOR_ATTRIBUTE`).
 pub const HYPERVISOR_ATTRIBUTE: &str = "hostname";
@@ -132,6 +154,27 @@ pub fn is_hypervisor_usage_monitor(metric_names: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// A cloud's settings, the server and every probe go by these words.
+    #[test]
+    fn which_instances_series_a_cloud_keeps_is_said_in_four_words() {
+        let words = ["automatic", "all", "selected", "off"];
+        let modes = words.map(InstanceMetricsMode::of);
+        assert_eq!(
+            modes,
+            [
+                Some(InstanceMetricsMode::Automatic),
+                Some(InstanceMetricsMode::All),
+                Some(InstanceMetricsMode::Selected),
+                Some(InstanceMetricsMode::Off),
+            ]
+        );
+        assert_eq!(json!(modes), json!(words));
+        for word in ["", "All", "everything"] {
+            assert_eq!(InstanceMetricsMode::of(word), None);
+        }
+    }
 
     #[test]
     fn merges_and_ranks_busiest_instances_by_cpu_then_memory() {

@@ -40,14 +40,13 @@ use ou_db_pg::{
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{FeedTable, BLUE_500, GRAY_500, YELLOW_500};
 use ou_model_hooks::js;
+use ou_openstack::instance_metrics::InstanceMetricsMode;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
 /// `MAX_OPENSTACK_INSTANCE_METRICS_SELECTIONS`.
 const MAX_INSTANCE_METRICS_SELECTIONS: usize = 200;
-/// `OpenStackInstanceMetricsMode`.
-const INSTANCE_METRICS_MODES: &[&str] = &["automatic", "all", "selected", "off"];
 
 const SECRET_ONLY_FOR_A_PROBE_MESSAGE: &str = "A credential is only saved for a cloud a probe collects. Set the collection method to Probe, or leave the credential out.";
 const PROJECT_MISSING_MESSAGE: &str = "The cloud's project is missing.";
@@ -585,7 +584,8 @@ fn clean_names(value: Option<&Value>) -> Option<Vec<String>> {
 fn normalize_instance_metrics_options(value: &Value) -> Result<Value, DbError> {
     let raw = match value {
         Value::Null => {
-            return Ok(json!({ "mode": "automatic", "projectIds": [], "aggregates": [] }))
+            let mode = InstanceMetricsMode::default();
+            return Ok(json!({ "mode": mode, "projectIds": [], "aggregates": [] }));
         }
         Value::Object(raw) => raw,
         _ => {
@@ -595,10 +595,10 @@ fn normalize_instance_metrics_options(value: &Value) -> Result<Value, DbError> {
         }
     };
     let mode = match raw.get("mode") {
-        mode if js::is_falsy(mode) => "automatic",
+        mode if js::is_falsy(mode) => InstanceMetricsMode::default(),
         mode => mode
             .and_then(Value::as_str)
-            .filter(|mode| INSTANCE_METRICS_MODES.contains(mode))
+            .and_then(InstanceMetricsMode::of)
             .ok_or_else(|| refuse("Choose automatic, all, selected or off."))?,
     };
     let (Some(projects), Some(aggregates)) = (

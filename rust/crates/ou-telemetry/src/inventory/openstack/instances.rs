@@ -20,6 +20,7 @@ use crate::otlp_codec::{
 use crate::server_cache::server_cache;
 use crate::ttl_cache::TtlCache;
 use ou_cache::CacheError;
+use ou_openstack::instance_metrics::InstanceMetricsMode;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,20 +64,10 @@ const MAX_SELECTIONS: usize = 200;
 static PLACEMENTS: LazyLock<Mutex<TtlCache<Option<Placement>>>> =
     LazyLock::new(|| Mutex::new(TtlCache::new(MAX_PLACEMENTS)));
 
-/// `OpenStackInstanceMetricsMode`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Mode {
-    #[default]
-    Automatic,
-    All,
-    Selected,
-    Off,
-}
-
 /// `OpenStackInstanceMetricsOptions`: which instances' series a cloud keeps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstanceMetricsOptions {
-    mode: Mode,
+    mode: InstanceMetricsMode,
     /// The projects whose instances' series are kept.
     pub project_ids: Vec<String>,
     aggregates: Vec<String>,
@@ -92,13 +83,10 @@ impl InstanceMetricsOptions {
     fn read(value: Option<&Value>) -> Option<Self> {
         let raw = value?.as_object()?;
         let mode = match raw.get("mode") {
-            None | Some(Value::Null) => Mode::Automatic,
+            None | Some(Value::Null) => InstanceMetricsMode::default(),
             Some(mode) => match mode.as_str()? {
-                "" | "automatic" => Mode::Automatic,
-                "all" => Mode::All,
-                "selected" => Mode::Selected,
-                "off" => Mode::Off,
-                _ => return None,
+                "" => InstanceMetricsMode::default(),
+                word => InstanceMetricsMode::of(word)?,
             },
         };
         let project_ids = clean_names(raw.get("projectIds"))?;
@@ -112,16 +100,16 @@ impl InstanceMetricsOptions {
 
     /// Whether every instance's series are kept, however many there are.
     pub fn keeps_all(&self) -> bool {
-        self.mode == Mode::All
+        self.mode == InstanceMetricsMode::All
     }
 
     /// `isOpenStackInstanceMetricsKept`.
     fn keeps(&self, instance_count: i64, project_id: Option<&str>, aggregates: &[String]) -> bool {
         match self.mode {
-            Mode::Off => false,
-            Mode::Automatic => instance_count <= AUTOMATIC_LIMIT,
-            Mode::All => true,
-            Mode::Selected => {
+            InstanceMetricsMode::Off => false,
+            InstanceMetricsMode::Automatic => instance_count <= AUTOMATIC_LIMIT,
+            InstanceMetricsMode::All => true,
+            InstanceMetricsMode::Selected => {
                 project_id.is_some_and(|id| self.project_ids.iter().any(|kept| kept == id))
                     || aggregates
                         .iter()
