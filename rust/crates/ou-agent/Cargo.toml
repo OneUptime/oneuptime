@@ -86,5 +86,7 @@ ou-testkit.workspace = true
 # Xen Orchestra's certificates in the XCP-ng transport's tests.
 rcgen.workspace = true
 tempfile.workspace = true
+# The paused clock of the AI agents' loop (ai_agent): a day of waiting in a moment.
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 tracing-subscriber.workspace = true

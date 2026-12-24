@@ -94,6 +94,7 @@ fn runtime_fn(
             now_ms: Arc::new(|| 1_440_938_160_000),
             sleep: Arc::new(|_| Box::pin(async {})),
             user_agent: "oneuptime-resource-ai-agent/test".to_string(),
+            stop: StopRequest::never(),
         },
         sent,
     )
