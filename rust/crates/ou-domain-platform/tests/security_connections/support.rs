@@ -12,7 +12,7 @@ use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::SecurityDetectionAndOpsExecutor;
 use ou_jobs::PgJobQueue;
-use ou_security_connectors::testing::{answer, path_of, FakeApi};
+use ou_security_connectors::testing::{answer, json_of, path_of, query_of, FakeApi};
 use ou_security_connectors::{iso, HttpRequest, HttpResponse};
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use ou_workers::catalog::DomainExecutorRegistry;
@@ -311,6 +311,38 @@ pub fn falcon(alerts: Vec<Value>) -> Arc<FakeApi> {
             }
             "/alerts/entities/alerts/v2" => answer(200, &json!({ "resources": alerts })),
             other => answer(404, &json!({ "path": other })),
+        }
+    };
+    FakeApi::new(move |request, _| Ok(respond(request)))
+}
+
+/// A Falcon that answers with those of its `alerts` that were created in the window it is asked
+/// for.
+pub fn falcon_by_window(alerts: Vec<Value>) -> Arc<FakeApi> {
+    let respond = move |request: &HttpRequest| -> HttpResponse {
+        let filter = query_of(request, "filter").unwrap_or_default();
+        // `created_timestamp:>='…'+created_timestamp:<'…'`
+        let bounds: Vec<&str> = filter.split('\'').skip(1).step_by(2).collect();
+        let asked_for = json_of(request)["composite_ids"].clone();
+        let is_asked_for = |alert: &&Value| match bounds.as_slice() {
+            [start, end] => (*start..*end).contains(&text(alert, "created_timestamp")),
+            _ => {
+                (asked_for.as_array().into_iter().flatten()).any(|id| *id == alert["composite_id"])
+            }
+        };
+        let asked: Vec<Value> = alerts.iter().filter(is_asked_for).cloned().collect();
+        match path_of(request).as_str() {
+            "/oauth2/token" => answer(
+                201,
+                &json!({ "access_token": "falcon-token", "expires_in": 1799 }),
+            ),
+            "/alerts/queries/alerts/v2" => {
+                let ids: Vec<&Value> = asked.iter().map(|alert| &alert["composite_id"]).collect();
+                let page =
+                    json!({ "pagination": { "total": ids.len(), "offset": 0, "limit": 1000 } });
+                answer(200, &json!({ "meta": page, "resources": ids }))
+            }
+            _ => answer(200, &json!({ "resources": asked })),
         }
     };
     FakeApi::new(move |request, _| Ok(respond(request)))
