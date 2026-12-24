@@ -1,12 +1,14 @@
-//! Whether somebody can still be paged once a notification method of theirs is removed
-//! (`UserNotificationRuleService.resolveReachability`): what an administrator reads before
-//! removing it. It is worked out from their readiness, so that the two never disagree.
+//! What readiness says to those that cannot reach it ([`PagingMethods`]). Among it whether
+//! somebody can still be paged once a notification method of theirs is removed
+//! (`UserNotificationRuleService.resolveReachability`), which an administrator reads before
+//! removing it: it is worked out from their readiness, so that the two never disagree.
 
-use super::{assess, Methods, ReadinessFacts, Status};
-use crate::state::{DomainError, OnCallStore, ProjectReadinessSettings, ReadinessMethodRecord};
+use super::{assess, reach_of, reaches_somebody, Methods, ReadinessFacts, Status};
+use crate::state::{DomainError, OnCallStore, ProjectReadinessSettings};
 use async_trait::async_trait;
+use chrono::Utc;
 use ou_db_pg::DbError;
-use ou_notifications::paging_methods::{MethodsLeft, PagingMethods, Reachability};
+use ou_notifications::paging_methods::{MethodsLeft, PagingMethods, Reach, Reachability};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -56,8 +58,35 @@ impl PagingMethods for DomainPagingMethods {
             &method_id.to_string(),
         )
         .await
-        .map_err(|error| DbError::Database(error.to_string()))
+        .map_err(unread)
     }
+
+    async fn reach_of(&self, project_id: Uuid, user_id: Uuid) -> Result<Option<Reach>, DbError> {
+        reach_of(
+            self.store.as_ref(),
+            &project_id.to_string(),
+            &user_id.to_string(),
+        )
+        .await
+        .map_err(unread)
+    }
+
+    async fn reaches_somebody(&self, project_id: Uuid, policies: &[Uuid]) -> Result<bool, DbError> {
+        let policies: Vec<String> = policies.iter().map(Uuid::to_string).collect();
+        reaches_somebody(
+            self.store.as_ref(),
+            &project_id.to_string(),
+            &policies,
+            Utc::now(),
+        )
+        .await
+        .map_err(unread)
+    }
+}
+
+/// Readiness that could not be read, for a domain that knows none of this one's errors.
+fn unread(error: DomainError) -> DbError {
+    DbError::Database(error.to_string())
 }
 
 /// What pages `person` without the method `removed`.
@@ -75,25 +104,21 @@ fn left_without(
     let left = Methods::of(&person, settings);
     // One whose last pages did not arrive reaches nobody, whichever channel it is on. Node took
     // an address that bounces for one that no setting turns off.
-    let arrives =
-        |method: &&ReadinessMethodRecord| !person.undelivered.contains_key(&method.method_id);
-    let reaching: Vec<&str> = left
-        .usable
-        .iter()
-        .copied()
-        .filter(arrives)
-        .map(|method| method.method_type.as_str())
-        .collect();
     let reachability = if !was_reachable {
         Reachability::AlreadyNotReachable
-    } else if reaching
+    } else if left
+        .reaching
         .iter()
-        .any(|channel| !PROJECT_CHANNELS.contains(channel))
+        .any(|method| !PROJECT_CHANNELS.contains(&method.method_type.as_str()))
     {
         Reachability::Reachable
-    } else if !reaching.is_empty() {
+    } else if !left.reaching.is_empty() {
         Reachability::DependsOnProjectSettings
-    } else if left.verified.iter().any(arrives) {
+    } else if left
+        .verified
+        .iter()
+        .any(|method| !person.undelivered.contains_key(&method.method_id))
+    {
         Reachability::ChannelsSwitchedOff
     } else {
         Reachability::NotReachable
@@ -107,7 +132,7 @@ fn left_without(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::UserReadinessProfile;
+    use crate::state::{ReadinessMethodRecord, UserReadinessProfile};
     use Reachability::{
         AlreadyNotReachable, ChannelsSwitchedOff, DependsOnProjectSettings, NotReachable, Reachable,
     };

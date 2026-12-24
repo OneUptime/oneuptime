@@ -710,25 +710,11 @@ impl ProjectStore for PgCoreStore {
         self.has_finished_tool_import_impl(project_id).await
     }
 
-    async fn has_policy_that_pages_someone(
-        &self,
-        project_id: &str,
-        custom_channels_are_active: bool,
-    ) -> Result<bool, DomainError> {
-        self.has_policy_that_pages_someone_impl(project_id, custom_channels_are_active)
-            .await
+    async fn list_policies_that_run(&self, project_id: &str) -> Result<Vec<Uuid>, DomainError> {
+        self.list_policies_that_run_impl(project_id).await
     }
 
     async fn has_pending_project_invitation(&self, project_id: &str) -> Result<bool, DomainError> {
         self.has_pending_project_invitation_impl(project_id).await
-    }
-
-    async fn can_user_be_paged_by_phone_or_app(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<Option<bool>, DomainError> {
-        self.can_user_be_paged_by_phone_or_app_impl(project_id, user_id)
-            .await
     }
 }

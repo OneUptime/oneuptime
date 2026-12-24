@@ -1,11 +1,10 @@
-//! User project wire listing, welcome checklist, milestones, and paging reachability
-//! queries for PostgreSQL `ProjectStore`.
+//! User project wire listing, welcome checklist, milestones, and which on-call policies
+//! something runs: queries for PostgreSQL `ProjectStore`.
 
 use super::super::{failed, id_of, PgCoreStore};
 use crate::state::{LegacyChecklistCounts, ProjectWelcomeChecklistRow, WelcomeChecklistMutation};
 use crate::welcome_checklist::{
     apply_welcome_checklist_mutation, extract_operative_on_call_policy_ids, MAX_MONITORS_READ,
-    MAX_POLICIES_CHECKED_FOR_RESPONDERS,
 };
 use crate::DomainError;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -343,13 +342,12 @@ impl PgCoreStore {
         Ok(exists)
     }
 
-    pub(super) async fn has_policy_that_pages_someone_impl(
+    pub(super) async fn list_policies_that_run_impl(
         &self,
         project_id: &str,
-        custom_channels_are_active: bool,
-    ) -> Result<bool, DomainError> {
+    ) -> Result<Vec<Uuid>, DomainError> {
         let Some(pid) = id_of(project_id) else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         let rule_policy_ids: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT DISTINCT j."onCallDutyPolicyId"
@@ -402,27 +400,18 @@ impl PgCoreStore {
         .await
         .map_err(failed)?;
 
-        let mut candidate_ids: Vec<Uuid> = Vec::new();
-        let mut seen: HashSet<Uuid> = HashSet::new();
-        for id in rule_policy_ids {
-            if seen.insert(id) {
-                candidate_ids.push(id);
-            }
-        }
+        let mut that_run: HashSet<Uuid> = rule_policy_ids.into_iter().collect();
         for steps in monitor_steps_rows.into_iter().flatten() {
-            for raw_id in extract_operative_on_call_policy_ids(&steps) {
-                if let Some(id) = id_of(&raw_id) {
-                    if seen.insert(id) {
-                        candidate_ids.push(id);
-                    }
-                }
-            }
+            let named = extract_operative_on_call_policy_ids(&steps);
+            that_run.extend(named.iter().filter_map(|id| id_of(id)));
         }
-        if candidate_ids.is_empty() {
-            return Ok(false);
+        if that_run.is_empty() {
+            return Ok(Vec::new());
         }
+        let that_run: Vec<Uuid> = that_run.into_iter().collect();
 
-        let active_rows: Vec<Uuid> = sqlx::query_scalar(
+        // An archived policy pages nobody.
+        sqlx::query_scalar(
             r#"SELECT "_id"
                FROM "OnCallDutyPolicy"
                WHERE "projectId" = $1
@@ -431,140 +420,10 @@ impl PgCoreStore {
                  AND "deletedAt" IS NULL"#,
         )
         .bind(pid)
-        .bind(&candidate_ids)
+        .bind(&that_run)
         .fetch_all(&self.pool)
         .await
-        .map_err(failed)?;
-        let active_set: HashSet<Uuid> = active_rows.into_iter().collect();
-        let in_service: Vec<Uuid> = candidate_ids
-            .into_iter()
-            .filter(|id| active_set.contains(id))
-            .take(MAX_POLICIES_CHECKED_FOR_RESPONDERS)
-            .collect();
-        if in_service.is_empty() {
-            return Ok(false);
-        }
-
-        let allow_unverified_admin_phone: bool = sqlx::query_scalar(
-            r#"SELECT "allowUnverifiedAdminPhoneNotifications"
-               FROM "GlobalConfig"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(Uuid::nil())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?
-        .unwrap_or(false);
-
-        // A custom channel paging everyone reaches every responder, while custom channels are
-        // active: none does otherwise, as readiness counts none (`getChannelsThatAreOn`).
-        let has_default_custom_channel: bool = custom_channels_are_active
-            && sqlx::query_scalar(
-                r#"SELECT EXISTS (
-                     SELECT 1 FROM "CustomNotificationChannel"
-                     WHERE "isEnabled" = TRUE
-                       AND "pageEveryoneByDefault" = TRUE
-                       AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .fetch_one(&self.pool)
-            .await
-            .map_err(failed)?;
-
-        for policy_id in in_service {
-            let responder_ids: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT DISTINCT tm."userId"
-                   FROM "TeamMember" tm
-                   WHERE tm."projectId" = $1
-                     AND tm."hasAcceptedInvitation" = TRUE
-                     AND tm."deletedAt" IS NULL
-                     AND tm."userId" IN (
-                       SELECT u."userId"
-                       FROM "OnCallDutyPolicyEscalationRuleUser" u
-                       JOIN "OnCallDutyPolicyEscalationRule" r
-                         ON r."_id" = u."onCallDutyPolicyEscalationRuleId"
-                       WHERE r."onCallDutyPolicyId" = $2
-                         AND r."deletedAt" IS NULL
-                         AND u."deletedAt" IS NULL
-                         AND u."userId" IS NOT NULL
-                       UNION
-                       SELECT m."userId"
-                       FROM "OnCallDutyPolicyEscalationRuleTeam" t
-                       JOIN "OnCallDutyPolicyEscalationRule" r
-                         ON r."_id" = t."onCallDutyPolicyEscalationRuleId"
-                       JOIN "TeamMember" m
-                         ON m."teamId" = t."teamId"
-                         AND m."projectId" = $1
-                         AND m."hasAcceptedInvitation" = TRUE
-                         AND m."deletedAt" IS NULL
-                       WHERE r."onCallDutyPolicyId" = $2
-                         AND r."deletedAt" IS NULL
-                         AND t."deletedAt" IS NULL
-                         AND t."teamId" IS NOT NULL
-                       UNION
-                       SELECT lu."userId"
-                       FROM "OnCallDutyPolicyEscalationRuleSchedule" s
-                       JOIN "OnCallDutyPolicyEscalationRule" r
-                         ON r."_id" = s."onCallDutyPolicyEscalationRuleId"
-                       JOIN "OnCallDutyPolicySchedule" sc
-                         ON sc."_id" = s."onCallDutyPolicyScheduleId"
-                         AND sc."deletedAt" IS NULL
-                       JOIN "OnCallDutyPolicyScheduleLayer" sl
-                         ON sl."onCallDutyPolicyScheduleId" = sc."_id"
-                         AND sl."deletedAt" IS NULL
-                       JOIN "OnCallDutyPolicyScheduleLayerUser" lu
-                         ON lu."onCallDutyPolicyScheduleLayerId" = sl."_id"
-                         AND lu."deletedAt" IS NULL
-                       WHERE r."onCallDutyPolicyId" = $2
-                         AND r."deletedAt" IS NULL
-                         AND s."deletedAt" IS NULL
-                         AND s."onCallDutyPolicyScheduleId" IS NOT NULL
-                     )"#,
-            )
-            .bind(pid)
-            .bind(policy_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
-            if responder_ids.is_empty() {
-                continue;
-            }
-            if has_default_custom_channel {
-                return Ok(true);
-            }
-            let reachable: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS (
-                     SELECT 1
-                     FROM "UserNotificationRule" nr
-                     WHERE nr."projectId" = $1
-                       AND nr."userId" = ANY($2)
-                       AND COALESCE(nr."isOptOut", FALSE) = FALSE
-                       AND nr."deletedAt" IS NULL
-                       AND (
-                         EXISTS (SELECT 1 FROM "UserEmail" e WHERE e."projectId" = $1 AND e."userId" = nr."userId" AND e."isVerified" = TRUE AND e."deletedAt" IS NULL)
-                         OR EXISTS (SELECT 1 FROM "UserPush" p WHERE p."projectId" = $1 AND p."userId" = nr."userId" AND p."isVerified" = TRUE AND p."deletedAt" IS NULL)
-                         OR EXISTS (SELECT 1 FROM "UserSMS" s WHERE s."projectId" = $1 AND s."userId" = nr."userId" AND (s."isVerified" = TRUE OR ($3 AND s."isAddedByAdmin" = TRUE)) AND s."deletedAt" IS NULL)
-                         OR EXISTS (SELECT 1 FROM "UserCall" c WHERE c."projectId" = $1 AND c."userId" = nr."userId" AND (c."isVerified" = TRUE OR ($3 AND c."isAddedByAdmin" = TRUE)) AND c."deletedAt" IS NULL)
-                         OR EXISTS (SELECT 1 FROM "UserWhatsApp" w WHERE w."projectId" = $1 AND w."userId" = nr."userId" AND w."isVerified" = TRUE AND w."deletedAt" IS NULL)
-                         OR EXISTS (SELECT 1 FROM "UserSlack" sk WHERE sk."projectId" = $1 AND sk."userId" = nr."userId" AND sk."isVerified" = TRUE AND sk."deletedAt" IS NULL)
-                         OR EXISTS (SELECT 1 FROM "UserMicrosoftTeams" mt WHERE mt."projectId" = $1 AND mt."userId" = nr."userId" AND mt."isVerified" = TRUE AND mt."deletedAt" IS NULL)
-                         OR EXISTS (SELECT 1 FROM "UserMattermost" mm WHERE mm."projectId" = $1 AND mm."userId" = nr."userId" AND mm."isVerified" = TRUE AND mm."deletedAt" IS NULL)
-                         OR EXISTS (SELECT 1 FROM "UserTelegram" tg WHERE tg."projectId" = $1 AND tg."userId" = nr."userId" AND tg."isVerified" = TRUE AND tg."deletedAt" IS NULL)
-                         OR EXISTS (SELECT 1 FROM "UserWebhook" wh WHERE wh."projectId" = $1 AND wh."userId" = nr."userId" AND wh."deletedAt" IS NULL)
-                       )
-                   )"#,
-            )
-            .bind(pid)
-            .bind(&responder_ids)
-            .bind(allow_unverified_admin_phone)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(failed)?;
-            if reachable {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        .map_err(failed)
     }
 
     pub(super) async fn has_pending_project_invitation_impl(
@@ -587,46 +446,5 @@ impl PgCoreStore {
         .await
         .map_err(failed)?;
         Ok(exists)
-    }
-
-    pub(super) async fn can_user_be_paged_by_phone_or_app_impl(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<Option<bool>, DomainError> {
-        let (Some(pid), Some(uid)) = (id_of(project_id), id_of(user_id)) else {
-            return Ok(None);
-        };
-        let is_member: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                 SELECT 1 FROM "TeamMember"
-                 WHERE "projectId" = $1
-                   AND "userId" = $2
-                   AND "hasAcceptedInvitation" = TRUE
-                   AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(pid)
-        .bind(uid)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed)?;
-        if !is_member {
-            return Ok(None);
-        }
-        let reachable: bool = sqlx::query_scalar(
-            r#"SELECT (
-                 EXISTS (SELECT 1 FROM "UserSMS" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                 OR EXISTS (SELECT 1 FROM "UserCall" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                 OR EXISTS (SELECT 1 FROM "UserWhatsApp" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                 OR EXISTS (SELECT 1 FROM "UserPush" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-               )"#,
-        )
-        .bind(pid)
-        .bind(uid)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(Some(reachable))
     }
 }

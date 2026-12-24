@@ -1,5 +1,6 @@
 //! What OneUptime AI's toolbox reads of this domain (`ou_ai::incidents_tool_reads`), as Node's
-//! toolbox read it, as whoever asks may see it:
+//! toolbox read it: how pages reach the person whose paging it sets up ([`crate::readiness`]),
+//! and, as whoever asks may see it:
 //!
 //! - `get_setup_health`: the project's Setup Health (`SetupHealthService.getForCaller`), each
 //!   finding with the page that fixes it ([`crate::setup_health::tool`]);
@@ -16,10 +17,12 @@ use async_trait::async_trait;
 use ou_ai::incidents_tool_reads::{no_monitor_named, IncidentsToolRead, IncidentsToolReader};
 use ou_ai::setup_actions::monitor_records::parse_website_address;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::paging_methods::Reach;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::incidents_api::monitor_who_is_told;
+use crate::readiness;
 use crate::setup_health::service::answer_for_caller;
 use crate::setup_health::tool::tool_data;
 use crate::state::IncidentsDomainState;
@@ -217,6 +220,16 @@ impl IncidentsToolReader for IncidentsAiToolReader {
             row_count: criteria,
             found_monitor: Some(monitor_id),
         })
+    }
+
+    async fn reach_of(&self, project_id: Uuid, user_id: Uuid) -> Result<Option<Reach>, String> {
+        readiness::reach_of(
+            self.state.oncall_store.as_ref(),
+            &project_id.to_string(),
+            &user_id.to_string(),
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 }
 

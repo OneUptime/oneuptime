@@ -6,6 +6,9 @@
 //! - `who_is_told` (Node's `WhoIsToldTool`): who a monitor's criteria tell when it goes down, and
 //!   where that breaks (`WhoIsToldService.getForMonitor`), the monitor's "When this goes down".
 //!
+//! And how pages reach somebody, by On-Call Readiness, which `set_up_paging` tells the person
+//! it pages.
+//!
 //! The reading is `ou-domain-incidents`' (Setup Health's findings and the pages that fix them;
 //! the monitor's whole chain); this crate does not depend on it, so the app installs it at boot
 //! ([`install_incidents_tool_reader`]). A server that installed none says so and reads nothing.
@@ -17,6 +20,7 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use ou_db_pg::InteractionProps;
+use ou_notifications::paging_methods::Reach;
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -95,6 +99,10 @@ pub trait IncidentsToolReader: Send + Sync + std::fmt::Debug {
         props: &InteractionProps,
         monitor: &str,
     ) -> Result<IncidentsToolRead, String>;
+
+    /// How pages reach `user_id`, as On-Call Readiness says it; `None` for anybody who is no
+    /// member of the project (`OnCallReadinessService.getReadinessForUser`).
+    async fn reach_of(&self, project_id: Uuid, user_id: Uuid) -> Result<Option<Reach>, String>;
 }
 
 static READER: OnceLock<Arc<dyn IncidentsToolReader>> = OnceLock::new();
