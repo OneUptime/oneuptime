@@ -143,7 +143,7 @@ fn blank_suggestion(project_id: Uuid, incident_id: Uuid) -> Suggestion {
 }
 
 #[tokio::test]
-async fn prepare_resource_round_fails_closed_when_iac_cloud_resource_lookup_errors(
+async fn prepare_resource_round_fails_closed_when_what_it_must_tell_cannot_be_read(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = Uuid::new_v4();
@@ -178,13 +178,6 @@ async fn prepare_resource_round_fails_closed_when_iac_cloud_resource_lookup_erro
     .execute(&pool)
     .await?;
 
-    // Drop the tags of cloud resources in this isolated test DB so that
-    // load_linked_cloud_resources_for_account fails with a real PostgreSQL error, while what the
-    // incident is linked to, CloudAccount and the hold and breaker queries are still read.
-    sqlx::query(r#"ALTER TABLE "CloudResource" DROP COLUMN "cloudTags" CASCADE"#)
-        .execute(&pool)
-        .await?;
-
     let (services, remediation) = test_services(&pool);
     let mut fix = blank_suggestion(project_id, incident_id);
     fix.resource_type = Some("AwsAccount".to_string());
@@ -210,14 +203,29 @@ async fn prepare_resource_round_fails_closed_when_iac_cloud_resource_lookup_erro
         round_ref,
         gates: &gates,
     };
-    let result = prepare_resource_round(&prep_ctx, AiResourceType::AwsAccount, account_id).await;
-    let err = result
-        .err()
-        .ok_or("expected prepare_resource_round to fail closed on IaC lookup error")?;
-    assert!(
-        err.contains("IaC protection check"),
-        "unexpected error: {err}"
-    );
+    // Each in turn fails with a real PostgreSQL error, while the account, the hold and the breaker
+    // are still read: the rounds before this one, and the tags of what the incident is linked to.
+    for (broken, mended, expected) in [
+        (
+            r#"ALTER TABLE "AutoRemediationSuggestion" RENAME COLUMN "verificationNote" TO gone"#,
+            r#"ALTER TABLE "AutoRemediationSuggestion" RENAME COLUMN gone TO "verificationNote""#,
+            "could not read the earlier remediation rounds",
+        ),
+        (
+            r#"ALTER TABLE "CloudResource" RENAME COLUMN "cloudTags" TO gone"#,
+            r#"ALTER TABLE "CloudResource" RENAME COLUMN gone TO "cloudTags""#,
+            "IaC protection check",
+        ),
+    ] {
+        sqlx::query(broken).execute(&pool).await?;
+        let result =
+            prepare_resource_round(&prep_ctx, AiResourceType::AwsAccount, account_id).await;
+        let err = result
+            .err()
+            .ok_or("expected prepare_resource_round to fail closed")?;
+        assert!(err.contains(expected), "unexpected error: {err}");
+        sqlx::query(mended).execute(&pool).await?;
+    }
     Ok(())
 }
 
@@ -574,85 +582,6 @@ async fn a_rules_commands_reach_only_the_runners_it_names() -> Result<(), Box<dy
     Ok(())
 }
 
-/// What a change touches, as its plan keeps it: `instances` of `projects`.
-fn reach(kind: &str, instances: usize, projects: &[&str]) -> Option<OpenStackChangeReach> {
-    let projects: Vec<Value> = projects
-        .iter()
-        .map(|id| serde_json::json!({ "id": id }))
-        .collect();
-    OpenStackChangeReach::parse_stored(&serde_json::json!({
-        "route": "server evacuate",
-        "kind": kind,
-        "instanceCount": instances,
-        "projectCount": projects.len(),
-        "projects": projects,
-        "isComplete": true,
-    }))
-}
-
-#[test]
-fn personas_questions_and_feed_descriptions_cover_all_variants() {
-    let rollback_first = "\n- Rollback first: when the Recent changes below mark a Kubernetes rollout on this cluster SUSPECT and what you find agrees that it caused the signal, roll it back with roll_back_change (its changeId) before any other change.";
-    for mode in [ToolkitMode::Suggest, ToolkitMode::FullAuto] {
-        assert!(cluster_persona(mode, true).contains(rollback_first));
-        assert!(!cluster_persona(mode, false).contains("roll_back_change"));
-    }
-    assert!(cluster_persona(ToolkitMode::FullAuto, true).contains("execute_remediation_command"));
-    assert!(resource_persona(ToolkitMode::Suggest, AiResourceType::Host)
-        .contains("propose_remediation_commands"));
-    assert!(
-        resource_persona(ToolkitMode::FullAuto, AiResourceType::AwsAccount)
-            .contains("execute_remediation_command")
-    );
-    assert!(rule_persona(ToolkitMode::Suggest).contains("propose_remediation_commands"));
-    assert!(rule_persona(ToolkitMode::FullAuto).contains("execute_remediation_command"));
-    assert!(command_question(ToolkitMode::Suggest, "cluster \"prod\"").contains("propose"));
-    assert!(command_question(ToolkitMode::FullAuto, "cluster \"prod\"").contains("execute"));
-
-    let mut cmd = PlanCommand {
-        sequence: 1,
-        step_type: CommandStepType::ResourceCommand,
-        runner_id: Uuid::new_v4().to_string(),
-        runner_name_snapshot: "OpenStack agent".to_string(),
-        kubernetes_cluster_id: None,
-        kubernetes_cluster_name_snapshot: None,
-        kubectl_tier: None,
-        resource_type: Some(AiResourceType::OpenStackCloud),
-        resource_id: Some(Uuid::new_v4().to_string()),
-        resource_name_snapshot: Some("os-prod".to_string()),
-        resource_command_tier: None,
-        managed_as_code: None,
-        command: "openstack compute migrate".to_string(),
-        rationale: "Evacuate hot host".to_string(),
-        expected_effect: "Instances moved".to_string(),
-        rollback_command: None,
-        timeout_in_ms: 30_000,
-        policy_verdict: super::super::command_plan::PolicyVerdict::RequiresApproval,
-        was_auto_executed: false,
-        execution: None,
-        rollback_execution: None,
-        git_ops: None,
-        revert_watch: None,
-        git_ops_lasting_fix: None,
-        rolled_back_change_id: None,
-        dry_run: None,
-        reach: reach("changes", 1, &["p1"]),
-        track_record: None,
-    };
-    assert_eq!(
-        describe_openstack_reach_for_feed(&[cmd.clone()]),
-        " It changes 1 instance in 1 project."
-    );
-    let first = cmd.clone();
-    cmd.reach = reach("changes", 3, &["p1", "p2"]);
-    assert_eq!(
-        describe_openstack_reach_for_feed(&[first, cmd.clone()]),
-        " It changes 4 instances in 2 projects."
-    );
-    cmd.reach = reach("on-host", 3, &["p1"]);
-    assert_eq!(describe_openstack_reach_for_feed(&[cmd.clone()]), "");
-}
-
 #[tokio::test]
 async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -886,7 +815,7 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
 
     let (services, remediation) = test_services(&pool);
     let gates = get_project_gates(&pool, project_id).await?;
-    let mut fix = blank_suggestion(project_id, incident_id);
+    let fix = blank_suggestion(project_id, incident_id);
     // Insert a Planning suggestion so downgrade_suggestion_to_suggest updates a real row.
     sqlx::query(
         r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", status, "executionMode", "suggestionType")
@@ -924,12 +853,14 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
         PreparedRound::NoneApplicable(_)
     ));
     let r_ready = prepare_cluster_round(&prep_ctx, cluster_ready).await?;
+    let earlier_rounds = "# Previous remediation attempts on this cluster for this signal";
+    // The incident's earlier round was on another cluster.
     assert!(
-        matches!(r_ready, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest && rr.brief.contains("Previous remediation rounds"))
+        matches!(r_ready, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest && !rr.brief.contains(earlier_rounds))
     );
     let r_held = prepare_cluster_round(&prep_ctx, cluster_held).await?;
     assert!(
-        matches!(r_held, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest && rr.brief.contains("currently held"))
+        matches!(r_held, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest && rr.brief.contains("currently held") && rr.brief.contains(earlier_rounds))
     );
     let r_trip = prepare_cluster_round(&prep_ctx, cluster_tripped).await?;
     assert!(
@@ -953,7 +884,7 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     assert!(matches!(h_ready, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest));
     let aws_ready = prepare_resource_round(&prep_ctx, AiResourceType::AwsAccount, aws_acct).await?;
     assert!(
-        matches!(aws_ready, PreparedRound::Ready(ref rr) if rr.brief.contains("managed as code: Terraform"))
+        matches!(aws_ready, PreparedRound::Ready(ref rr) if rr.brief.contains("declared as code by Terraform"))
     );
 
     // Rule prepare branches: missing, disabled, runbooks-only, empty-allowlist downgrade, legacy with ready/held/breaker clusters
@@ -986,7 +917,7 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     let r_leg = prepare_rule_round(&prep_ctx, rule_legacy).await?;
     assert!(matches!(r_leg, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::FullAuto));
 
-    // is_proposed_command_target_still_ready for Kubectl, ResourceCommand, Bash, Ssh
+    // why_not_allowed_now for Kubectl, ResourceCommand, Bash, Ssh
     let base_cmd = PlanCommand {
         sequence: 1,
         step_type: CommandStepType::Kubectl,
@@ -1017,35 +948,38 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
         reach: None,
         track_record: None,
     };
-    assert!(is_proposed_command_target_still_ready(&pool, project_id, &base_cmd).await?);
+    let why_not = why_not_allowed_now(&pool, project_id, &base_cmd).await?;
+    assert_eq!(why_not, None);
     let mut res_cmd = base_cmd.clone();
     res_cmd.step_type = CommandStepType::ResourceCommand;
     res_cmd.resource_type = Some(AiResourceType::Host);
     res_cmd.resource_id = Some(host_ready.to_string());
     res_cmd.runner_id = host_agent_id.to_string();
-    assert!(is_proposed_command_target_still_ready(&pool, project_id, &res_cmd).await?);
+    let why_not = why_not_allowed_now(&pool, project_id, &res_cmd).await?;
+    assert_eq!(why_not, None);
     let mut bash_cmd = base_cmd.clone();
     bash_cmd.step_type = CommandStepType::Bash;
-    assert!(is_proposed_command_target_still_ready(&pool, project_id, &bash_cmd).await?);
+    let why_not = why_not_allowed_now(&pool, project_id, &bash_cmd).await?;
+    assert_eq!(why_not, None);
     let mut ssh_cmd = base_cmd.clone();
     ssh_cmd.step_type = CommandStepType::Ssh;
-    assert!(!is_proposed_command_target_still_ready(&pool, project_id, &ssh_cmd).await?);
-
-    // describe_proposed_plan_for_feed (AI vs Workflow)
-    let plan = CommandPlan::parse(Some(&prior_plan)).ok_or("parse prior plan")?;
-    fix.rule_name_snapshot = Some("Deploy Workflow".to_string());
-    assert!(
-        describe_proposed_plan_for_feed(&remediation, &fix, &plan, None, true)
-            .contains("Deploy Workflow")
+    let why_not = why_not_allowed_now(&pool, project_id, &ssh_cmd).await?;
+    assert_eq!(
+        why_not.as_deref(),
+        Some("OneUptime AI runs no command over SSH")
     );
-    assert!(describe_proposed_plan_for_feed(
-        &remediation,
-        &fix,
-        &plan,
-        Some("cluster \"c-ready\""),
-        false
-    )
-    .contains("1 command(s)"));
+    // Its cluster is gone, or is reached through another agent now.
+    let mut gone_cmd = base_cmd.clone();
+    gone_cmd.kubernetes_cluster_id = Some(Uuid::new_v4().to_string());
+    let why_not = why_not_allowed_now(&pool, project_id, &gone_cmd).await?;
+    assert_eq!(why_not.as_deref(), Some("cluster \"c-ready\" was deleted"));
+    let mut moved_cmd = base_cmd.clone();
+    moved_cmd.runner_id = Uuid::new_v4().to_string();
+    let why_not = why_not_allowed_now(&pool, project_id, &moved_cmd).await?;
+    assert_eq!(
+        why_not.as_deref(),
+        Some("cluster \"c-ready\" is reached through another agent now than the one this round composed the change for")
+    );
 
     // execute_command_plan early exits: non-Planning, missing subject, deleted cluster round
     let ai_run_id = Uuid::new_v4();
@@ -1469,18 +1403,24 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     settle_proposed_for_approval(
         &remediation,
         &stale_fix,
-        vec![stale_cmd],
+        Proposal::Plan(vec![stale_cmd]),
         "cluster \"c-off\"",
-        "analysis",
-        false,
+        RoundText::new("analysis"),
     )
     .await?;
-    let st_stale: String =
-        sqlx::query_scalar(r#"SELECT status FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#)
-            .bind(sug_stale)
-            .fetch_one(&pool)
-            .await?;
+    let (st_stale, stale_text): (String, String) = sqlx::query_as(
+        r#"SELECT status, "rationaleMarkdown" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+    )
+    .bind(sug_stale)
+    .fetch_one(&pool)
+    .await?;
     assert_eq!(st_stale, "NoneApplicable");
+    // What the round found stays, with the change it does not propose and why.
+    assert!(
+        stale_text.starts_with("OneUptime AI does not propose this change after all:\n- `kubectl rollout restart deploy/api -n prod`: cluster \"c-ready\" stopped allowing AI remediation during this round (")
+            && stale_text.ends_with("\n\nanalysis"),
+        "{stale_text}"
+    );
 
     // (6) Regression for #16412: if downgrade_suggestion_to_suggest fails during
     // FullAuto -> Suggested fallback, settle_proposed_for_approval MUST return Err
@@ -1519,13 +1459,18 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     fail_fix.id = sug_downgrade_fail;
     let mut ready_cmd = base_cmd.clone();
     ready_cmd.kubernetes_cluster_id = Some(cluster_ready.to_string());
+    let kept_back = || {
+        Proposal::LeftToAPerson(vec![HeldChange {
+            command: ready_cmd.clone(),
+            reason: "it is a riskier change".to_string(),
+        }])
+    };
     let settle_err = settle_proposed_for_approval(
         &remediation,
         &fail_fix,
-        vec![ready_cmd.clone()],
+        kept_back(),
         "cluster \"c-on\"",
-        "analysis",
-        true,
+        RoundText::new("analysis"),
     )
     .await;
     assert!(
@@ -1548,20 +1493,20 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     settle_proposed_for_approval(
         &remediation,
         &fail_fix,
-        vec![ready_cmd],
+        kept_back(),
         "cluster \"c-on\"",
-        "analysis",
-        true,
+        RoundText::new("analysis"),
     )
     .await?;
-    let (st_after_ok, mode_after_ok): (String, String) = sqlx::query_as(
-        r#"SELECT status, "executionMode" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+    let (st_after_ok, mode_after_ok, text_after_ok): (String, String, String) = sqlx::query_as(
+        r#"SELECT status, "executionMode", "rationaleMarkdown" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
     )
     .bind(sug_downgrade_fail)
     .fetch_one(&pool)
     .await?;
     assert_eq!(st_after_ok, "Suggested");
     assert_eq!(mode_after_ok, "Suggest");
+    assert_eq!(text_after_ok, "OneUptime AI did not run this change on its own, and proposes it here for approval:\n- `kubectl rollout restart deploy/api -n prod`: it is a riskier change.\n\nanalysis");
 
     // Exercise execute_remediation early-exit guards:
     // (a) non-Planning status completes quietly,
