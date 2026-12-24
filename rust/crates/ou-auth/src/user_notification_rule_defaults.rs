@@ -13,6 +13,7 @@
 //! severity and rule type is skipped where one exists.
 
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool};
 use std::collections::HashSet;
@@ -69,7 +70,8 @@ const SHIFT_RULE_TYPES: [&str; 2] = ["When user goes on call", "When user goes o
 
 /// A way to be reached that was just verified (or a custom channel added to
 /// everyone's rules).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id")]
 pub enum VerifiedNotificationMethod {
     /// A `UserEmail` row.
     Email(Uuid),
@@ -96,6 +98,23 @@ pub enum VerifiedNotificationMethod {
 }
 
 impl VerifiedNotificationMethod {
+    /// The table of its row.
+    pub(crate) const fn table(self) -> &'static str {
+        match self {
+            Self::Email(_) => "UserEmail",
+            Self::Sms(_) => "UserSMS",
+            Self::Call(_) => "UserCall",
+            Self::WhatsApp(_) => "UserWhatsApp",
+            Self::Telegram(_) => "UserTelegram",
+            Self::Push(_) => "UserPush",
+            Self::Slack(_) => "UserSlack",
+            Self::MicrosoftTeams(_) => "UserMicrosoftTeams",
+            Self::Mattermost(_) => "UserMattermost",
+            Self::Webhook(_) => "UserWebhook",
+            Self::CustomChannel(_) => "CustomNotificationChannel",
+        }
+    }
+
     /// The `UserNotificationRule` column that names it.
     pub const fn column(self) -> &'static str {
         match self {
@@ -547,8 +566,8 @@ pub(crate) async fn insert_default_rules(
 
 /// Adds the default rules of a method just verified through `service`, reading
 /// `Project.defaultPagingLadder` from `pool`, and answers how many it added.
-/// A project's ladder that cannot be read pages at once, as Node's does: a
-/// verification never fails for it.
+/// A ladder that cannot be read never counts as none: nothing is added, and this
+/// fails.
 pub async fn add_default_notification_rules_for_verified_method(
     pool: &PgPool,
     service: &PgService,
@@ -581,12 +600,10 @@ pub async fn add_default_notification_rules_for_verified_method_with_options(
 ) -> Result<u32, DbError> {
     let steps = {
         let mut conn = pool.acquire().await.map_err(db)?;
-        default_steps(&mut conn, project_id, method.channel(), ladder).await
+        default_steps(&mut conn, project_id, method.channel(), ladder)
+            .await
+            .map_err(db)?
     };
-    let steps = steps.unwrap_or_else(|error| {
-        tracing::error!(%error, "Could not read the project's default ladder.");
-        vec![DefaultRuleStep::immediate()]
-    });
     let Some(service) = service else {
         let mut tx = pool.begin().await.map_err(db)?;
         lock_defaults(&mut tx, project_id, user_id)

@@ -26,6 +26,7 @@ use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use md5::{Digest as _, Md5};
+use ou_auth::way_to_be_paged::{WayToBePaged, GIVE_RULES_JOB};
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -389,6 +390,11 @@ async fn telegram_setup_routes_gate_master_admin_and_webhook_links_user_from_glo
     .await?;
     assert_eq!(bad_wh.status, StatusCode::FORBIDDEN);
 
+    let no_room = r#"CREATE FUNCTION no_room() RETURNS trigger LANGUAGE plpgsql
+                       AS $$ BEGIN RAISE EXCEPTION 'could not extend file: No space left'; END $$;
+                     CREATE TRIGGER no_room BEFORE INSERT ON "UserNotificationRule"
+                       FOR EACH ROW EXECUTE FUNCTION no_room();"#;
+    sqlx::raw_sql(no_room).execute(&pool).await?;
     let good_wh = post_json_with_headers(
         &app,
         "/api/notification/telegram/webhook",
@@ -419,6 +425,28 @@ async fn telegram_setup_routes_gate_master_admin_and_webhook_links_user_from_glo
             .as_deref(),
         Some("55512345")
     );
+
+    // No rule could be written for the chat just then: the job that was saved as it was linked
+    // does it (#18856).
+    let take_again = r#"DROP TRIGGER no_room ON "UserNotificationRule""#;
+    sqlx::raw_sql(take_again).execute(&pool).await?;
+    let way: Value = sqlx::query_scalar(
+        r#"SELECT "payload"->'data' FROM "ou_jobs" WHERE "payload"->>'jobName' = $1"#,
+    )
+    .bind(GIVE_RULES_JOB)
+    .fetch_one(&pool)
+    .await?;
+    let way: WayToBePaged = serde_json::from_value(way)?;
+    way.give_rules_later(&pool, Some(&*service)).await?;
+    let (rules, jobs): (i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT count(*) FROM "UserNotificationRule" WHERE "userTelegramId" = $1),
+                  (SELECT count(*) FROM "ou_jobs" WHERE "payload"->>'jobName' = $2)"#,
+    )
+    .bind(ut_id)
+    .bind(GIVE_RULES_JOB)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((rules, jobs), (2, 0));
 
     // Also verify Telegram linking info helper builds deep link & command
     let link_info = build_telegram_verification_info(
