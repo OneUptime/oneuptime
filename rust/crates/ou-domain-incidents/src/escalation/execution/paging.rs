@@ -2,7 +2,9 @@
 
 use super::super::*;
 use super::*;
+use crate::escalation::targets::OffHours;
 use crate::paging_feed::run_text::PAGE_AGAIN_MESSAGE_START;
+use crate::paging_feed::RunFeedNews;
 use crate::record_locks::{LockName, LockTimes, RecordLock};
 use crate::state::DispatchPageOutcome;
 use futures::future::BoxFuture;
@@ -380,8 +382,6 @@ impl EscalationEngine {
             .collect();
 
         let mut skipped_rule_ids: Vec<String> = Vec::new();
-        // Until when the first schedule nobody is on call in is on call again.
-        let mut off_hours: Option<PagingHold> = None;
         let LevelsAhead {
             levels: mut candidates,
             mut pass_reached,
@@ -421,13 +421,9 @@ impl EscalationEngine {
             for rule in candidates {
                 let first = std::mem::take(&mut first_user_ids);
                 let named = NamedTargets::of_level(&rule, &first);
-                let mut targets = self
+                let targets = self
                     .resolve_targets(&policy.project_id, Some(&policy.id), named, &overrides, now)
                     .await?;
-                off_hours = off_hours
-                    .into_iter()
-                    .chain(targets.off_hours.take())
-                    .reduce(PagingHold::earlier);
                 // Recorded before it pages: a server that stops part way is taken over from
                 // here (#14414 F2), and nobody else starts the level.
                 cur_log.last_executed_escalation_rule_order = rule.order;
@@ -559,15 +555,33 @@ impl EscalationEngine {
             candidates = rules.to_vec();
         }
 
-        // A pass that reached nobody waits for the on-call hours of its schedules to begin.
-        if let Some(hold) = off_hours.filter(|_| !pass_reached && !cur_log.is_test_page) {
+        let has_no_levels = rules.is_empty() && cur_log.last_executed_escalation_rule_id.is_none();
+        let (status, message) = if has_no_levels {
+            (
+                OnCallDutyPolicyStatus::Error,
+                POLICY_HAS_NO_ESCALATION_RULES_MESSAGE,
+            )
+        } else {
+            self.ending_of(&cur_log).await?
+        };
+        // A run that reached nobody, in this pass or at all, while a schedule of its policy is in
+        // its off hours waits for its on-call hours to begin. A test says what a page does now,
+        // and does not wait.
+        let reached_nobody =
+            !pass_reached || status == OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified;
+        let off_hours = if reached_nobody && !cur_log.is_test_page {
+            self.first_off_hours(policy, rules, &overrides, now).await?
+        } else {
+            None
+        };
+        if let Some(off) = &off_hours {
             cur_log.status = OnCallDutyPolicyStatus::Waiting;
-            cur_log.wait_until = Some(hold.until);
+            cur_log.wait_until = Some(off.hold.until);
             cur_log.last_executed_escalation_rule_order = 0;
             cur_log.last_executed_escalation_rule_id = None;
-            cur_log.status_message = hold.message(now);
+            cur_log.last_escalation_rule_executed_at = None;
+            cur_log.status_message = off.hold.message(now);
         } else {
-            let (status, message) = self.ending_of(&cur_log).await?;
             cur_log.status = status;
             cur_log.status_message = message.to_string();
         }
@@ -577,6 +591,10 @@ impl EscalationEngine {
             .await?
         {
             return self.superseded(cur_log, skipped_rule_ids).await;
+        }
+        if let Some(OffHours { schedule_name, .. }) = off_hours {
+            let news = RunFeedNews::HeldForOnCallHours { schedule_name };
+            self.oncall_store.tell_run_feed(&cur_log.id, news).await;
         }
 
         Ok(AdvanceOutcome {
