@@ -649,7 +649,7 @@ fn capacity_limits(
     }
 }
 
-fn workers_setting_template(
+pub(super) fn workers_setting_template(
     install_kind: Option<InstallKind>,
     run_by: Option<QueueJobsRunBy>,
 ) -> (&'static str, &'static [(&'static str, &'static str)]) {

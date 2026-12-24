@@ -48,6 +48,9 @@ use crate::probe_behind::BEHIND_ON_DEVICE_POLLS;
 use crate::probe_fleet::{probe_fleet_findings, FleetProbe, ReplicaDiagnostics, PROBE_FLEET_CHECK};
 use crate::probe_work_refusals::{probe_work_findings, read_work_refusals};
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK};
+use crate::queue_health::{
+    queue_of, read_waiting_jobs, JobsWaitFor, QueueFindings, QueueLoad, WaitingJobs,
+};
 use crate::realtime_connections::{
     realtime_connection_findings_behind, RealtimeConnections, REALTIME_CONNECTIONS_CHECK,
 };
@@ -1229,7 +1232,7 @@ impl PgInstallationHealthFindings {
         }
     }
 
-    /// The queues: the one furthest behind (`queueFindings`), the queues no
+    /// The queues: those the workers are behind on (`queueFindings`), those no
     /// server works and the one with the most scheduled jobs overdue
     /// (`queueWorkerFindings`), and the queue whose jobs keep failing
     /// (`queueJobFailureFindings`).
@@ -1253,7 +1256,7 @@ impl PgInstallationHealthFindings {
         {
             Ok(rows) => {
                 for row in rows {
-                    let queue: String = row.try_get("queue").unwrap_or_default();
+                    let name: String = row.try_get("queue").unwrap_or_default();
                     let queued =
                         u64::try_from(row.try_get::<i64, _>("queued_cnt").unwrap_or(0).max(0))
                             .unwrap_or(0);
@@ -1262,14 +1265,12 @@ impl PgInstallationHealthFindings {
                             .unwrap_or(0);
                     status.queued = status.queued.saturating_add(queued);
                     status.running = status.running.saturating_add(running);
-                    status.by_queue.insert(
-                        queue,
-                        QueueBacklogEntry {
-                            queued,
-                            running,
-                            ..QueueBacklogEntry::default()
-                        },
-                    );
+                    let entry = status
+                        .by_queue
+                        .entry(queue_of(&name).to_string())
+                        .or_default();
+                    entry.queued = entry.queued.saturating_add(queued);
+                    entry.running = entry.running.saturating_add(running);
                 }
             }
             Err(err) => {
@@ -1282,30 +1283,44 @@ impl PgInstallationHealthFindings {
         }
 
         let failing = self.read_job_failures(&mut status, checks).await;
-        let without_workers = self.read_queue_liveness(&mut status, checks).await;
-
-        // The queue furthest behind, of those a server works.
-        let behind = status
+        let waiting = match read_waiting_jobs(&self.pool, Utc::now()).await {
+            Ok(waiting) => Some(waiting),
+            Err(err) => {
+                // How many jobs a queue has says less than how long they have waited.
+                checks.failed("queues", err);
+                None
+            }
+        };
+        let is_found = |id: &str| checks.findings.iter().any(|found| found.id == id);
+        let findings = QueueFindings {
+            workers: &self.queue_workers,
+            install_kind: self.install_kind,
+            jobs_wait_for: JobsWaitFor {
+                postgres: is_found("postgres-connections"),
+                clickhouse: is_found("clickhouse-insert-backpressure"),
+            },
+            admin_path: self.queues_admin_path(catalogue().admin_path("capacity")),
+        };
+        let without_workers = self
+            .read_queue_liveness(&mut status, waiting.as_ref(), &findings, checks)
+            .await;
+        let loads: Vec<QueueLoad> = status
             .by_queue
             .iter()
-            .filter(|(queue, entry)| {
-                entry.queued > self.thresholds.queue_backlog && !without_workers.contains(*queue)
+            .filter(|(queue, _)| !without_workers.contains(*queue))
+            .map(|(queue, entry)| {
+                let jobs = waiting
+                    .as_ref()
+                    .map(|waiting| waiting.get(queue).copied().unwrap_or_default());
+                QueueLoad {
+                    queue: queue.clone(),
+                    waiting: jobs.map_or(entry.queued, |jobs| jobs.count),
+                    oldest_ms: jobs.map(|jobs| jobs.oldest_ms),
+                }
             })
-            .max_by_key(|(_, entry)| entry.queued);
-        if let Some((queue, entry)) = behind {
-            let catalogue = catalogue();
-            checks.push(
-                finding(
-                    "queue-backlog",
-                    InstallationHealthLevel::Warn,
-                    self.install_kind,
-                )
-                .value("count", entry.queued.to_string())
-                .value("queue", queue.clone())
-                .admin_path(self.queues_admin_path(catalogue.admin_path("capacity")))
-                .guide_path(catalogue.guide("queueWorkers"))
-                .build(),
-            );
+            .collect();
+        for found in findings.behind(&loads, self.thresholds.queue_backlog) {
+            checks.push(found);
         }
 
         if let Some(found) = failing {
@@ -1466,15 +1481,24 @@ impl PgInstallationHealthFindings {
 
     /// Who works each queue, and the scheduled jobs overdue: the
     /// `no-queue-workers` and `scheduled-jobs-overdue` findings. Answers the
-    /// monitored queues no server works.
+    /// queues that a server should work and none does: the monitored ones, and
+    /// those in which jobs wait.
     pub(super) async fn read_queue_liveness(
         &self,
         status: &mut QueueHealthStatus,
+        waiting: Option<&BTreeMap<String, WaitingJobs>>,
+        findings: &QueueFindings<'_>,
         checks: &mut Checks,
     ) -> BTreeSet<String> {
         let mut without_workers: Vec<String> = Vec::new();
         let mut liveness_queues: BTreeSet<String> = self.monitored_queues.iter().cloned().collect();
         liveness_queues.extend(status.by_queue.keys().cloned());
+        liveness_queues.extend(
+            waiting
+                .into_iter()
+                .flatten()
+                .map(|(queue, _)| queue.clone()),
+        );
         if liveness_queues.is_empty() {
             return BTreeSet::new();
         }
@@ -1498,10 +1522,12 @@ impl PgInstallationHealthFindings {
             entry.worker_releases = snap.releases;
             entry.overdue = snap.overdue;
 
-            let is_monitored = self.monitored_queues.contains(&snap.queue);
-            if is_monitored && snap.workers == Some(0) {
+            let needs_workers = self.monitored_queues.contains(&snap.queue)
+                || waiting.is_some_and(|waiting| waiting.contains_key(&snap.queue));
+            if needs_workers && snap.workers == Some(0) {
                 without_workers.push(snap.queue);
-            } else if snap.workers != Some(0) {
+            } else if snap.workers != Some(0) && entry.running == 0 {
+                // While its jobs run, a server takes them: it is behind at most.
                 let overdue = snap.overdue.unwrap_or(0);
                 if overdue > 0
                     && worst_overdue
@@ -1513,32 +1539,11 @@ impl PgInstallationHealthFindings {
             }
         }
 
-        let catalogue = catalogue();
-        if !without_workers.is_empty() {
-            without_workers.sort_by_key(|name| {
-                QUEUE_PRIORITY_ORDER
-                    .iter()
-                    .position(|p| p == name)
-                    .unwrap_or(QUEUE_PRIORITY_ORDER.len())
-            });
-            let (words, level) = if without_workers.iter().any(|q| q == PAGING_QUEUE) {
-                ("noQueueWorkers.paging", InstallationHealthLevel::Fix)
-            } else if without_workers.iter().any(|q| q == NOTIFICATIONS_QUEUE) {
-                ("noQueueWorkers.notifications", InstallationHealthLevel::Fix)
-            } else {
-                ("noQueueWorkers.other", InstallationHealthLevel::Warn)
-            };
-            checks.push(
-                finding("no-queue-workers", level, self.install_kind)
-                    .words(catalogue.word(words))
-                    .value("queues", without_workers.join(", "))
-                    .admin_path(catalogue.admin_path("queues"))
-                    .guide_path(catalogue.guide("queueWorkers"))
-                    .build(),
-            );
+        if let Some(found) = findings.without_workers(without_workers.clone()) {
+            checks.push(found);
         }
-
         if let Some((queue, count)) = worst_overdue {
+            let catalogue = catalogue();
             checks.push(
                 finding(
                     "scheduled-jobs-overdue",

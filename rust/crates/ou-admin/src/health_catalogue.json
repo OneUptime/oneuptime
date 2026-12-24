@@ -1375,6 +1375,15 @@
     "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
     "noQueueWorkers.other": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
     "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running.",
+    "noQueueWorkersFix.criticalWorkers": "WORKER_QUEUES leaves these queues to critical workers of their own, and none of them takes jobs. Start them, such as the critical-worker containers (COMPOSE_PROFILES=critical-worker) or the critical worker pods (criticalWorker.enabled in the Helm values), and read their log for why they stopped.",
+    "noQueueWorkersFix.criticalWorkersOnDockerCompose": "WORKER_QUEUES in config.env leaves these queues to the critical-worker containers, and none of them takes jobs. Check that COMPOSE_PROFILES in config.env names critical-worker, run npm start, and read their log with npm run logs -- critical-worker.",
+    "noQueueWorkersFix.criticalWorkersOnKubernetes": "The critical worker pods work these queues here (criticalWorker.enabled), and none of them takes jobs. See why with kubectl get pods -l app={{criticalWorkerDeployment}} and kubectl logs deploy/{{criticalWorkerDeployment}}.",
+    "noQueueWorkersFix.criticalWorkersOnQuickstart": "WORKER_QUEUES in .env beside compose.quickstart.yml leaves the critical queues to critical workers of their own, which the quickstart does not run. Remove WORKER_QUEUES from .env so the app works them too, then run docker compose -f compose.quickstart.yml up -d.",
+    "noQueueWorkersFix.dockerCompose": "In config.env, set DISABLE_QUEUE_WORKERS=false so the app works the queues itself, or set COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml and COMPOSE_PROFILES=worker to run the worker containers. Then run npm start.",
+    "noQueueWorkersFix.kubernetes": "The worker pods work the queues here (worker.enabled), and none of them takes jobs. See why with kubectl get pods -l app={{workerDeployment}} and kubectl logs deploy/{{workerDeployment}}.",
+    "noQueueWorkersFix.quickstart": "In .env beside compose.quickstart.yml, set DISABLE_QUEUE_WORKERS=false and leave WORKER_QUEUES out, so the app works every queue itself: the quickstart runs no worker containers. Then run docker compose -f compose.quickstart.yml up -d.",
+    "noQueueWorkersFix.unknown": "Start a server that works the queues: one without DISABLE_QUEUE_WORKERS=true, such as the worker containers (COMPOSE_PROFILES=worker) or the worker pods (worker.enabled in the Helm values), and read its log for why it stopped.",
+    "noQueueWorkersFix.worksHere": "This server works these queues itself, yet none of its workers takes jobs. Restart OneUptime, and read its log for why.",
     "postgresDisk.chartFix": "Raise {{setting}} in your Helm values and run helm upgrade: PostgreSQL's volume grows in place when its StorageClass allows volume expansion.",
     "postgresDisk.cnpgFix": "Raise {{setting}} in your Helm values and run helm upgrade: CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.",
     "postgresDisk.refused": "PostgreSQL refused a write of OneUptime's at {{time}} because its disk is full ({{error}}). While it is full, it refuses every write, and OneUptime stops working.",
@@ -1487,6 +1496,15 @@
     "proxyFixOnQuickstart.grpc.traefik": "Open OneUptime's port 4317 with ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. In Traefik, add a router for PathPrefix(`/opentelemetry.proto.collector.`) to a service whose server URL is h2c://127.0.0.1:4317, then restart Traefik.",
     "proxyFixOnQuickstart.request-size.any": "Raise the proxy's limit on request bodies to 50 MB: client_max_body_size 50M; in Nginx, the nginx.ingress.kubernetes.io/proxy-body-size: 50m annotation with ingress-nginx, LimitRequestBody 52428800 in Apache. Caddy, Traefik and HAProxy set no limit unless told to.",
     "proxyFixOnQuickstart.request-size.ingress-nginx": "Raise the proxy's limit on request bodies to 50 MB: client_max_body_size 50M; in Nginx, the nginx.ingress.kubernetes.io/proxy-body-size: 50m annotation with ingress-nginx, LimitRequestBody 52428800 in Apache. Caddy, Traefik and HAProxy set no limit unless told to.",
+    "queueBacklogFix.clickhouseFirst": "The telemetry jobs wait while ClickHouse refuses inserts: fix that first (ClickHouse insert backpressure), since more workers would only send it more.",
+    "queueBacklogFix.criticalWorkers": "The critical workers work the queue: give them more memory and CPU, or run more of them (CRITICAL_WORKER_REPLICAS on Docker Compose, criticalWorker.replicaCount in the Helm values), and read their log for jobs that keep failing.",
+    "queueBacklogFix.postgresFirst": "The jobs wait for PostgreSQL, which is near its connection limit: fix that first (PostgreSQL connections), since more workers would ask it for more connections.",
+    "queueBacklogFix.telemetryWriters": "The workers hand this queue's telemetry to the telemetry writers, which insert it into ClickHouse: run more of them (TELEMETRY_WRITER_REPLICAS on Docker Compose, telemetryWriter.replicaCount in the Helm values), and give the workers more memory and CPU.",
+    "queueBacklogFix.telemetryWritersOnQuickstart": "The app hands this queue's telemetry to the telemetry writers at TELEMETRY_WRITER_URL, which insert it into ClickHouse. The quickstart runs no telemetry writers: remove TELEMETRY_WRITER_URL from .env beside compose.quickstart.yml so the app inserts it itself, then run docker compose -f compose.quickstart.yml up -d.",
+    "queueBacklogFix.workerTier": "The worker containers or pods work the queue: give them more memory and CPU, or run more of them (WORKER_REPLICAS on Docker Compose, worker.replicaCount in the Helm values), and read their log for jobs that keep failing.",
+    "queueBacklogFix.worksHere": "This server works the queue itself: give it more memory and CPU, or move the queues to worker containers or pods of their own, and read its log for jobs that keep failing.",
+    "queueWaited.withCount": "The oldest job in the {{queue}} queue has waited {{waited}} ({{count}} waiting), so the workers are behind.",
+    "queueWaited.withoutCount": "The oldest job in the {{queue}} queue has waited {{waited}}, so the workers are behind.",
     "quickstartProbeMoreFix.devicePollsCopies": "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, which takes more than one copy of it. To keep up, set {{setting}} in .env beside compose.quickstart.yml to {{value}}, then run docker compose -f compose.quickstart.yml up -d, and give it the CPU to match. Then run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}.",
     "quickstartProbeMoreFix.invertedBatching": "Raise {{fetchLimitSetting}} (for example 50) and lower {{workersSetting}} in .env beside compose.quickstart.yml to keep throughput with fewer database queries, then run docker compose -f compose.quickstart.yml up -d.",
     "raisedLogLevelAudit.ended": "{{who}} ended the raise of the log level of {{service}} to {{level}} before {{until}}: back to LOG_LEVEL.",
@@ -1610,6 +1628,8 @@
     "telemetryLost.queue-lost": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: the release that ran then kept it in Valkey, which lost what it held, as when it restarts without keeping its data.",
     "telemetryLost.scrub-rules-unreadable": "OneUptime accepted telemetry between {{from}} and {{to}} and did not store it: its project's scrub rules could not be read, and OneUptime never stores telemetry without them.",
     "telemetryLost.storage-refused": "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up.",
+    "telemetryQueueLosing.withCount": "The oldest batch in the Telemetry queue has waited {{waited}} ({{count}} waiting), longer than OneUptime keeps a batch ({{lifetime}}): telemetry that waits that long is lost before it is stored.",
+    "telemetryQueueLosing.withoutCount": "The oldest batch in the Telemetry queue has waited {{waited}}, longer than OneUptime keeps a batch ({{lifetime}}): telemetry that waits that long is lost before it is stored.",
     "twilioCallbacksNotReaching.both": "{{sms}} and {{calls}} sent in the last day got no status from Twilio, the newest sent on {{time}}. SMS stay at Sending, OneUptime cannot tell whether calls were answered, and pressing 1 to acknowledge an on-call call does not work.",
     "twilioCallbacksNotReaching.calls": "{{calls}} placed in the last day got no status from Twilio, the newest placed on {{time}}. OneUptime cannot tell whether calls were answered, and pressing 1 to acknowledge an on-call call does not work.",
     "twilioCallbacksNotReaching.sms": "{{sms}} sent in the last day got no delivery status from Twilio, the newest sent on {{time}}. SMS stay at Sending, and pressing 1 to acknowledge an on-call call does not work.",
@@ -1983,6 +2003,69 @@
     "workspaceAppFix.tenant-not-found": {
       "both": "Set MICROSOFT_TEAMS_APP_TENANT_ID (Helm: microsoftTeamsApp.tenantId) to the Directory (tenant) ID on the app's Overview in Microsoft Entra ID, then restart OneUptime.",
       "docker-compose-quickstart": "Set MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml to the Directory (tenant) ID on the app's Overview in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d."
+    }
+  },
+  "queueJobsSettings": {
+    "docker-compose": {
+      "app": {
+        "template": "The app runs the background jobs: give it more memory and CPU, or start the worker profile of docker-compose.scale.yml to run them on workers of their own ({{composeFile}} and {{composeProfiles}} in config.env, with {{disableQueueWorkers}}).",
+        "slots": {
+          "composeFile": "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+          "composeProfiles": "COMPOSE_PROFILES=worker",
+          "disableQueueWorkers": "DISABLE_QUEUE_WORKERS=true"
+        }
+      },
+      "critical-workers": {
+        "template": "Let more critical workers run: raise {{criticalWorkerReplicas}} in config.env, and give them the memory and CPU to match.",
+        "slots": {
+          "criticalWorkerReplicas": "CRITICAL_WORKER_REPLICAS"
+        }
+      },
+      "workers": {
+        "template": "Let more workers run: raise {{workerReplicas}} in config.env, or let each run more jobs at once with {{workerConcurrency}}, and give them the memory and CPU to match.",
+        "slots": {
+          "workerReplicas": "WORKER_REPLICAS",
+          "workerConcurrency": "WORKER_CONCURRENCY"
+        }
+      }
+    },
+    "docker-compose-quickstart": {
+      "app": {
+        "template": "The app works the queue itself: give the server more memory and CPU, and read the app's log for jobs that keep failing with docker compose -f compose.quickstart.yml logs app.",
+        "slots": {}
+      },
+      "critical-workers": {
+        "template": "WORKER_QUEUES in .env beside compose.quickstart.yml leaves the critical queues to critical workers of their own, which the quickstart does not run. Remove WORKER_QUEUES from .env so the app works them too, then run docker compose -f compose.quickstart.yml up -d.",
+        "slots": {}
+      },
+      "workers": {
+        "template": "In .env beside compose.quickstart.yml, set DISABLE_QUEUE_WORKERS=false and leave WORKER_QUEUES out, so the app works every queue itself: the quickstart runs no worker containers. Then run docker compose -f compose.quickstart.yml up -d.",
+        "slots": {}
+      }
+    },
+    "kubernetes": {
+      "app": {
+        "template": "The app pods run the background jobs while {{workerEnabled}} is false: raise {{appReplicaCount}} ({{appKedaMaxReplicas}} with KEDA), or turn the worker tier on.",
+        "slots": {
+          "workerEnabled": "worker.enabled",
+          "appReplicaCount": "app.replicaCount",
+          "appKedaMaxReplicas": "app.keda.maxReplicas"
+        }
+      },
+      "critical-workers": {
+        "template": "Let more critical workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}.",
+        "slots": {
+          "kedaMaxReplicas": "criticalWorker.keda.maxReplicas",
+          "replicaCount": "criticalWorker.replicaCount"
+        }
+      },
+      "workers": {
+        "template": "Let more workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}.",
+        "slots": {
+          "kedaMaxReplicas": "worker.keda.maxReplicas",
+          "replicaCount": "worker.replicaCount"
+        }
+      }
     }
   },
   "tlsFixByCause": {
