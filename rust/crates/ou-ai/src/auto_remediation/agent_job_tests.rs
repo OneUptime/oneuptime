@@ -451,7 +451,7 @@ async fn a_command_and_its_undo_go_to_the_agent_as_its_policy_reads_them() -> Te
     let start = "govc vm.power -on '/DC1/vm/Windows Server 2019'";
     let odd = "govc vm.power -on '/DC1/vm/web|01'";
     let stop = "govc vm.power -off -force '/DC1/vm/Prod VMs/web-01'";
-    let patch = "kubectl patch deployment web -n web -p 'spec: {replicas: 2}'";
+    let patch = r#"kubectl patch deployment web -n web -p '{"spec": {"replicas": 2}}'"#;
 
     for (change, text, args, tier) in [
         // A name with a blank, and one with a character a shell would take for its own.
@@ -490,7 +490,7 @@ async fn a_command_and_its_undo_go_to_the_agent_as_its_policy_reads_them() -> Te
                 "-n",
                 "web",
                 "-p",
-                "spec: {replicas: 2}",
+                r#"{"spec": {"replicas": 2}}"#,
             ],
             "RiskyWrite",
         ),
