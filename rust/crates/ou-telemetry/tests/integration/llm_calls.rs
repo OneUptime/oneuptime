@@ -7,7 +7,7 @@
 
 use chrono::Utc;
 use ou_telemetry::llm_calls::{
-    read_call_content, LlmCallContent, LlmCallKind, LlmMessage, LlmToolRun,
+    message_text, read_call_content, LlmCallContent, LlmCallKind, LlmMessage, LlmToolRun,
 };
 use ou_telemetry::otlp_codec::{
     span_to_row, AnyValue, KeyValue, OtlpResource, OtlpSpan, OtlpSpanEvent, RowMaterializeContext,
@@ -29,6 +29,11 @@ const NODE: &str = include_str!("../fixtures/node_llm_calls.json");
 /// The names under which Node's server, and the dashboard still, read an AI call.
 const CONVENTIONS: &str =
     include_str!("../../../../../packages/Common/Types/Telemetry/LlmConventions.ts");
+
+/// The page that says where prompts and answers are read from.
+const DOCUMENTATION: &str = include_str!(
+    "../../../../../packages/App/FeatureSet/Docs/Content/en/telemetry/ai-llm-observability.md"
+);
 
 #[derive(Deserialize)]
 struct NodeResults {
@@ -250,10 +255,18 @@ fn the_conversation_page_reads_a_call_as_node_does() -> TestResult {
     let mut read = 0;
     let mut differences = Vec::new();
     for call in node.calls {
-        let Some(in_node) = call.content else {
+        let Some(mut in_node) = call.content else {
             continue;
         };
         read += 1;
+        // One call has an answer in both its event and its attributes. The documentation names
+        // the event first, and Node took the attribute.
+        let key = "gen_ai.output.messages";
+        let of_event = call.events.first().map(|event| &event["attributes"][key]);
+        if call.attributes.contains_key(key) && of_event.is_some_and(Value::is_string) {
+            assert_eq!(in_node["output"][0]["parts"][0]["text"], "From span");
+            in_node["output"][0]["parts"][0]["text"] = json!("From event");
+        }
         let attributes = Value::Object(call.attributes);
         let here = content_as_json(&read_call_content(Some(&attributes), &call.events));
         let (here, in_node) = (with_json_texts_read(here), with_json_texts_read(in_node));
@@ -266,6 +279,296 @@ fn the_conversation_page_reads_a_call_as_node_does() -> TestResult {
     assert!(read > 150);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
     Ok(())
+}
+
+/// The attributes and the events of a span that has a message of `text` at the place that the
+/// documentation calls `name`. Without a text the place is there, and says nothing.
+fn said_at(name: &str, list_key: &str, text: Option<&str>) -> (Map<String, Value>, Vec<Value>) {
+    let content = text.map(|text| json!({ "content": text }));
+    let list = json!(Value::from_iter(content.clone()).to_string());
+    let of_event = |attributes: Value| json!({ "name": name, "attributes": attributes });
+    let attribute = |key: String, value: Value| (Map::from_iter([(key, value)]), Vec::new());
+    match name {
+        "gen_ai.client.inference.operation.details" => {
+            (Map::new(), vec![of_event(json!({ (list_key): list }))])
+        }
+        "gen_ai.user.message" | "gen_ai.choice" => {
+            (Map::new(), vec![of_event(content.unwrap_or_default())])
+        }
+        indexed if indexed.contains(".N.") => {
+            attribute(indexed.replace(".N.", ".0."), json!(text.unwrap_or("")))
+        }
+        list_of_messages => attribute(list_of_messages.to_string(), list),
+    }
+}
+
+#[test]
+fn messages_are_looked_for_in_the_order_that_the_documentation_tells() {
+    let section = DOCUMENTATION
+        .split_once("### Where prompts and answers are read from")
+        .and_then(|(_, page)| page.split_once("\n## "))
+        .map_or("", |(section, _)| section);
+    let prompt = [
+        "gen_ai.client.inference.operation.details",
+        "gen_ai.input.messages",
+        "gen_ai.user.message",
+        "gen_ai.prompt.N.content",
+        "llm.input_messages.N.message.content",
+        "gen_ai.prompt",
+        "ai.prompt.messages",
+        "input.value",
+    ];
+    let answer = [
+        "gen_ai.client.inference.operation.details",
+        "gen_ai.output.messages",
+        "gen_ai.choice",
+        "gen_ai.completion.N.content",
+        "llm.output_messages.N.message.content",
+        "gen_ai.completion",
+        "ai.response.text",
+        "output.value",
+    ];
+    for (list_key, names) in [
+        ("gen_ai.input.messages", prompt),
+        ("gen_ai.output.messages", answer),
+    ] {
+        let on_the_page = names.map(|name| section.find(&format!("`{name}`")));
+        assert!(on_the_page[0].is_some(), "{names:?}");
+        assert!(on_the_page.is_sorted(), "{names:?} are at {on_the_page:?}");
+        // The places before the first that says something are not there, or say nothing.
+        for (first, are_there) in (0..=names.len()).flat_map(|at| [(at, false), (at, true)]) {
+            let mut attributes = Map::new();
+            let mut events = Vec::new();
+            for (at, name) in names.into_iter().enumerate() {
+                if at >= first || are_there {
+                    let said = said_at(name, list_key, (at >= first).then_some(name));
+                    attributes.extend(said.0);
+                    events.extend(said.1);
+                }
+            }
+            let call = read_call_content(Some(&Value::Object(attributes)), &events);
+            let messages = if list_key == "gen_ai.input.messages" {
+                call.input
+            } else {
+                call.output
+            };
+            let read: Vec<String> = messages
+                .iter()
+                .map(message_text)
+                .filter(|text| !text.is_empty())
+                .collect();
+            let expected: Vec<&str> = names.get(first).copied().into_iter().collect();
+            assert_eq!(read, expected, "those before it are there: {are_there}");
+        }
+    }
+
+    // The instructions sent apart from the chat are looked for in the same order.
+    let key = "gen_ai.system_instructions";
+    for (in_the_event, read) in [(Some("Be brief."), "Be brief."), (None, "Be kind.")] {
+        let event = json!({
+            "name": "gen_ai.client.inference.operation.details",
+            "attributes": { (key): json!([{ "type": "text", "content": in_the_event }]).to_string() },
+        });
+        let call = read_call_content(Some(&json!({ (key): "Be kind." })), &[event]);
+        assert_eq!(call.system_instructions, read);
+    }
+}
+
+/// A message as LangChain writes it down.
+fn langchain_message(class: &str, type_name: &str, text: &str) -> Value {
+    json!({
+        "lc": 1,
+        "type": "constructor",
+        "id": ["langchain", "schema", "messages", class],
+        "kwargs": { "content": text, "type": type_name },
+    })
+}
+
+/// A model call of LangChain as OpenInference's instrumentation sends it: its messages in indexed
+/// attributes, and beside them what LangChain was given and returned.
+fn langchain_call(answer: &str, stopped: &str) -> Map<String, Value> {
+    let question = "Where is my order 4711?";
+    let given = json!({ "messages": [[
+        langchain_message("SystemMessage", "system", "You help with orders."),
+        langchain_message("HumanMessage", "human", question),
+    ]] });
+    let mut said = langchain_message("AIMessage", "ai", answer);
+    said["kwargs"]["response_metadata"] = json!({
+        "token_usage": { "completion_tokens": 12, "prompt_tokens": 30, "total_tokens": 42 },
+        "model_name": "gpt-4o",
+        "finish_reason": stopped,
+    });
+    said["kwargs"]["tool_calls"] = json!([]);
+    let returned = json!({
+        "generations": [[{
+            "text": answer,
+            "generation_info": { "finish_reason": stopped, "logprobs": null },
+            "type": "ChatGeneration",
+            "message": said,
+        }]],
+        "llm_output": { "model_name": "gpt-4o", "id": "chatcmpl-1" },
+        "run": null,
+        "type": "LLMResult",
+    });
+    let call = json!({
+        "openinference.span.kind": "LLM",
+        "llm.model_name": "gpt-4o",
+        "llm.input_messages.0.message.role": "system",
+        "llm.input_messages.0.message.content": "You help with orders.",
+        "llm.input_messages.1.message.role": "user",
+        "llm.input_messages.1.message.content": question,
+        "llm.output_messages.0.message.role": "assistant",
+        "llm.output_messages.0.message.content": answer,
+        "input.value": given.to_string(),
+        "input.mime_type": "application/json",
+        "output.value": returned.to_string(),
+        "output.mime_type": "application/json",
+    });
+    call.as_object().cloned().unwrap_or_default()
+}
+
+/// Whose each message is, and its text.
+fn roles_and_texts(messages: &[LlmMessage]) -> Vec<(&str, String)> {
+    messages
+        .iter()
+        .map(|message| (message.role.as_str(), message_text(message)))
+        .collect()
+}
+
+/// The page, the list's preview and the checks of an answer read the same question and the same
+/// answer of a call of LangChain, each only its text (#18639).
+#[test]
+fn a_langchain_call_is_read_as_its_question_and_its_answer() {
+    let question = "Where is my order 4711?";
+    for (answer, stopped, issues) in [
+        ("It is on its way.", "stop", vec![]),
+        (
+            "I'm sorry, but I can't help with that.",
+            "stop",
+            vec!["refused"],
+        ),
+        ("It is on its", "length", vec!["cut_off"]),
+        ("", "stop", vec!["empty"]),
+    ] {
+        let whole = langchain_call(answer, stopped);
+        // Without the indexed attributes, as OpenInference sends it when it is told to hide them.
+        let mut own_values_only = whole.clone();
+        own_values_only.retain(|key, _| !key.contains("_messages."));
+        for attributes in [whole, own_values_only] {
+            let page = read_call_content(Some(&Value::Object(attributes.clone())), &[]);
+            assert_eq!(
+                roles_and_texts(&page.input),
+                [
+                    ("system", "You help with orders.".to_string()),
+                    ("user", question.to_string())
+                ]
+            );
+            assert_eq!(
+                roles_and_texts(&page.output),
+                [("assistant", answer.to_string())]
+            );
+            assert_eq!(page.finish_reasons, [stopped]);
+            let row = row_of(&attributes, &[], 1);
+            assert_eq!(stored(&row, 1), (issues_of(&issues), question.to_string()));
+        }
+    }
+}
+
+fn issues_of(names: &[&str]) -> Vec<String> {
+    names.iter().map(ToString::to_string).collect()
+}
+
+/// What a step of a LangChain app was given and returned, in the forms it has beside a chat
+/// model's: a model that completes a text, and messages with a type in place of a role.
+#[test]
+fn what_a_step_of_a_langchain_app_was_given_and_returned_is_read() {
+    let read = |given: Value, returned: Value| {
+        let step = json!({
+            "openinference.span.kind": "CHAIN",
+            "input.value": given.to_string(),
+            "output.value": returned.to_string(),
+        });
+        let call = read_call_content(Some(&step), &[]);
+        let owned = |messages: &[LlmMessage]| -> Vec<(String, String)> {
+            let read = roles_and_texts(messages).into_iter();
+            read.map(|(role, text)| (role.to_string(), text)).collect()
+        };
+        (owned(&call.input), owned(&call.output), call.finish_reasons)
+    };
+    let said = |role: &str, text: &str| (role.to_string(), text.to_string());
+
+    let completion = json!({ "generations": [[{
+        "text": "Paris.",
+        "generation_info": { "finish_reason": "length" },
+        "type": "Generation",
+    }]] });
+    assert_eq!(
+        read(
+            json!({ "prompts": ["The capital of France is"] }),
+            completion
+        ),
+        (
+            vec![said("user", "The capital of France is")],
+            vec![said("assistant", "Paris.")],
+            vec!["length".to_string()]
+        )
+    );
+
+    let chat = json!({ "messages": [
+        { "type": "human", "content": "Where is my order?", "additional_kwargs": {} },
+        { "type": "ai", "content": "Let me look.", "tool_calls": [] },
+    ] });
+    let answer =
+        json!({ "type": "AIMessageChunk", "content": [{ "type": "text", "text": "It shipped." }] });
+    assert_eq!(
+        read(chat, answer),
+        (
+            vec![
+                said("user", "Where is my order?"),
+                said("assistant", "Let me look.")
+            ],
+            vec![said("assistant", "It shipped.")],
+            vec![]
+        )
+    );
+}
+
+/// OpenInference has the text of an answer in indexed attributes. That the model refused, and why
+/// it stopped, are in the provider's answer alone.
+#[test]
+fn what_only_the_providers_answer_says_is_read_beside_the_indexed_one() {
+    for (text, message, stopped, issues) in [
+        (
+            Some("It is on its"),
+            json!({ "content": "It is on its" }),
+            "length",
+            ["cut_off"],
+        ),
+        (
+            None,
+            json!({ "refusal": "I can't help with that." }),
+            "stop",
+            ["refused"],
+        ),
+    ] {
+        let mut call = json!({
+            "openinference.span.kind": "LLM",
+            "llm.model_name": "gpt-4o",
+            "llm.output_messages.0.message.role": "assistant",
+            "output.value": json!({
+                "choices": [{ "index": 0, "message": message, "finish_reason": stopped }],
+            }).to_string(),
+        });
+        if let Some(text) = text {
+            call["llm.output_messages.0.message.content"] = json!(text);
+        }
+        let row = row_of_json(&call);
+        assert_eq!(stored(&row, 1).0, issues);
+        assert_eq!(
+            read_call_content(Some(&call), &[]).finish_reasons,
+            [stopped]
+        );
+    }
 }
 
 /// A name is taken apart at its dots into a map for each of its parts. It is read on a thread with
