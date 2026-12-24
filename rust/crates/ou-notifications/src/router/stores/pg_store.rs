@@ -1097,6 +1097,12 @@ impl NotificationDataStore for PgNotificationDataStore {
         Ok(())
     }
 
+    async fn project_name(&self, project_id: &str) -> Result<Option<String>, DbError> {
+        crate::project_messaging::project_name(&self.pool, parse_uuid(project_id)?)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))
+    }
+
     async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
         Ok(
             load_server_telephony_config_via_service(&self.service, &|k| std::env::var(k).ok())

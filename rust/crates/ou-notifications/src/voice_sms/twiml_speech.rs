@@ -1006,7 +1006,7 @@ fn twiml_text_length(text: &str) -> usize {
 
 /// The seconds a prompt listens for a key: its step's, at most a minute, or 5 when
 /// it names none (Node `CallService.ts`: `timeoutInSeconds || 5`).
-fn prompt_timeout_seconds(timeout_seconds: u32) -> u32 {
+pub(super) fn prompt_timeout_seconds(timeout_seconds: u32) -> u32 {
     match timeout_seconds {
         0 => CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS,
         seconds => seconds.min(MAX_PROMPT_TIMEOUT_SECONDS),

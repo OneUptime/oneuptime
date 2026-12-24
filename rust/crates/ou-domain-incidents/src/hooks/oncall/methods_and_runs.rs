@@ -42,7 +42,8 @@ pub(super) struct NotificationMethodHooks {
     pub(super) postgres: Option<PgPool>,
     pub(super) encryption_secret: String,
     pub(super) billing_enabled: bool,
-    /// Where the words of a call that holds a code are kept for the provider that says them.
+    /// What the servers of the installation share, where another of them finds what a call that
+    /// rings is to say.
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
 }
 

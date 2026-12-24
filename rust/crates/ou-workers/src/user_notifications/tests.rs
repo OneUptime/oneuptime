@@ -22,7 +22,7 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{ExpoPushTarget, PushDeliveryLevel};
 use ou_notifications::smtp_egress::HostResolver;
-use ou_notifications::telephony_config::{ServerGatewayConfig, ServerTwilioConfig};
+use ou_notifications::telephony_config::ServerTwilioConfig;
 use ou_notifications::voice_sms::{AlternativeProviderConfig, TelephonyProviderKind, TwimlStep};
 use parking_lot::Mutex;
 use serde_json::{json, Map};
@@ -31,6 +31,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use tokio::net::TcpListener;
 
 mod blocked_project;
+mod failed_pages;
 mod secret_messages;
 
 #[derive(Debug, Default)]
@@ -893,19 +894,13 @@ async fn pure_helpers_formatting_labels_callbacks_and_resolver(
     assert!(unconfigured
         .twilio_call_amd_callback_url(Some(log_id), "tok", &about_tl)
         .is_none());
-    assert!(dispatcher
-        .gateway_status_callback_url("sms", Some(log_id), "tok")
-        .is_some());
-    assert!(unconfigured
-        .gateway_status_callback_url("call", Some(log_id), "tok")
-        .is_none());
 
     // Provider label resolution across all precedence branches
+    const TO: &str = "+15552223333";
     let sc_alt = ServerTelephonyConfig {
         sms_alt_provider: Some(AlternativeProviderConfig {
-            kind: TelephonyProviderKind::Plivo,
-            base_url: "https://plivo.test".to_string(),
-            api_key: "k".to_string(),
+            kind: TelephonyProviderKind::Smpp,
+            base_url: "smpp://smsc.test:2775".to_string(),
             from: "+15551110000".to_string(),
             ..AlternativeProviderConfig::default()
         }),
@@ -918,27 +913,31 @@ async fn pure_helpers_formatting_labels_callbacks_and_resolver(
         ..ServerTelephonyConfig::default()
     };
     assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, Some(&sc_alt)),
-        ("Plivo".to_string(), Some("+15551110000".to_string()))
+        dispatcher.resolve_sms_provider_label(&None, Some(&sc_alt), TO),
+        ("SMPP".to_string(), Some("+15551110000".to_string()))
     );
     assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, Some(&sc_alt)),
-        ("SipVoiceGateway".to_string(), None)
+        dispatcher.resolve_call_provider_label(&None, Some(&sc_alt), TO),
+        ("SIP Voice Gateway".to_string(), None)
     );
+    let gateway = AlternativeProviderConfig {
+        kind: TelephonyProviderKind::Gateway,
+        base_url: "https://gw.test".to_string(),
+        api_key: "sec".to_string(),
+        ..AlternativeProviderConfig::default()
+    };
     let sc_gw = ServerTelephonyConfig {
-        gateway: Some(ServerGatewayConfig {
-            url: "https://gw.test".to_string(),
-            secret: "sec".to_string(),
-        }),
+        sms_alt_provider: Some(gateway.clone()),
+        call_alt_provider: Some(gateway),
         ..ServerTelephonyConfig::default()
     };
     assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, Some(&sc_gw)),
-        ("CallAndSmsGateway".to_string(), None)
+        dispatcher.resolve_sms_provider_label(&None, Some(&sc_gw), TO),
+        ("Gateway".to_string(), None)
     );
     assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, Some(&sc_gw)),
-        ("CallAndSmsGateway".to_string(), None)
+        dispatcher.resolve_call_provider_label(&None, Some(&sc_gw), TO),
+        ("Gateway".to_string(), None)
     );
     let sc_tw = ServerTelephonyConfig {
         twilio: Some(ServerTwilioConfig {
@@ -953,44 +952,44 @@ async fn pure_helpers_formatting_labels_callbacks_and_resolver(
         ..ServerTelephonyConfig::default()
     };
     assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, Some(&sc_tw)),
+        dispatcher.resolve_sms_provider_label(&None, Some(&sc_tw), TO),
         ("Twilio".to_string(), Some("+1888".to_string()))
     );
     assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, Some(&sc_tw)),
+        dispatcher.resolve_call_provider_label(&None, Some(&sc_tw), TO),
         ("Twilio".to_string(), Some("+1999".to_string()))
     );
     let sc_empty = ServerTelephonyConfig::default();
     assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, Some(&sc_empty)),
+        dispatcher.resolve_sms_provider_label(&None, Some(&sc_empty), TO),
         ("Twilio".to_string(), Some("+15550002222".to_string()))
     );
     assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, Some(&sc_empty)),
+        dispatcher.resolve_call_provider_label(&None, Some(&sc_empty), TO),
         ("Twilio".to_string(), Some("+15550001111".to_string()))
     );
     assert_eq!(
-        dispatcher.resolve_sms_provider_label(&None, None),
+        dispatcher.resolve_sms_provider_label(&None, None, TO),
         ("Twilio".to_string(), Some("+15550002222".to_string()))
     );
     assert_eq!(
-        dispatcher.resolve_call_provider_label(&None, None),
+        dispatcher.resolve_call_provider_label(&None, None, TO),
         ("Twilio".to_string(), Some("+15550001111".to_string()))
     );
     assert_eq!(
-        unconfigured.resolve_sms_provider_label(&None, Some(&sc_empty)),
+        unconfigured.resolve_sms_provider_label(&None, Some(&sc_empty), TO),
         ("Twilio".to_string(), None)
     );
     assert_eq!(
-        unconfigured.resolve_call_provider_label(&None, Some(&sc_empty)),
+        unconfigured.resolve_call_provider_label(&None, Some(&sc_empty), TO),
         ("Twilio".to_string(), None)
     );
     assert_eq!(
-        unconfigured.resolve_sms_provider_label(&None, None),
+        unconfigured.resolve_sms_provider_label(&None, None, TO),
         ("Twilio".to_string(), None)
     );
     assert_eq!(
-        unconfigured.resolve_call_provider_label(&None, None),
+        unconfigured.resolve_call_provider_label(&None, None, TO),
         ("Twilio".to_string(), None)
     );
 
@@ -1113,7 +1112,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     let mut env = EnvSource::new();
     env.set("SMS_DEFAULT_COST_IN_CENTS", "10");
     env.set("CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE", "20");
-    let base_dispatcher = ChannelDispatcher::new(
+    let mut base_dispatcher = ChannelDispatcher::new(
         pool.clone(),
         Some(Arc::clone(&mail_svc)),
         &env,
@@ -1123,6 +1122,9 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     .with_twilio_base_url(format!("http://{addr}"))
     .with_ssrf_policy(local_ssrf_policy())
     .with_send_result_observer(Arc::clone(&observer) as Arc<dyn SendResultObserver>);
+    let stand_in = Url::parse(&format!("http://{addr}"))?;
+    base_dispatcher.alternative_dispatcher =
+        std::mem::take(&mut base_dispatcher.alternative_dispatcher).asking_instead(stand_in);
 
     for (proj, expected_status) in [
         (blocked_proj, "Error"),
@@ -1370,9 +1372,8 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "name": "ProjPlivo",
                 "providerType": "Plivo",
                 "providerConfig": {
-                    "baseUrl": format!("http://{addr}"),
                     "authId": "PLIVO_OK",
-                    "from": "+15559990001"
+                    "fromNumber": "+15559990001"
                 },
                 "providerSecrets": "{\"authToken\":\"plivo-sec\"}",
                 "usedFor": "Calls and SMS"
@@ -1421,10 +1422,10 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "name": "ProjSip",
                 "providerType": "SipVoiceGateway",
                 "providerConfig": {
-                    "baseUrl": format!("http://{addr}/sip"),
-                    "from": "+15559990002"
+                    "gatewayUrl": format!("http://{addr}/sip"),
+                    "fromNumber": "+15559990002"
                 },
-                "providerSecrets": "{\"secret\":\"sip-sec\"}",
+                "providerSecrets": "{\"gatewaySecret\":\"sip-sec\"}",
                 "usedFor": "Calls only"
             }),
         )
@@ -1528,11 +1529,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     }
 
     // Server alt provider (Plivo SMS + Plivo Call + SipVoiceGateway Call) via GlobalConfig
-    let plivo_json = json!({
-        "baseUrl": format!("http://{addr}"),
-        "authId": "SRV_PLIVO",
-        "from": "+15550009999"
-    });
+    let plivo_json = json!({ "authId": "SRV_PLIVO", "fromNumber": "+15550009999" });
     let enc_sec = encrypt_secret_value(
         "{\"authToken\":\"srv-plivo-tok\"}",
         &env.encryption_secret_or_default(),
@@ -1587,14 +1584,14 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
 
     // Server SipVoiceGateway call via GlobalConfig
     let sip_json = json!({
-        "baseUrl": format!("http://{addr}/sip"),
-        "from": "+15550008888"
+        "gatewayUrl": format!("http://{addr}/sip"),
+        "fromNumber": "+15550008888"
     });
     sqlx::query(
         r#"UPDATE "GlobalConfig"
            SET "callProvider" = 'SipVoiceGateway',
                "callProviderConfig" = $2,
-               "callProviderSecrets" = '{"secret":"srv-sip"}'
+               "callProviderSecrets" = '{"gatewaySecret":"srv-sip"}'
            WHERE "_id" = $1"#,
     )
     .bind(GLOBAL_CONFIG_ID)
@@ -1705,21 +1702,25 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     );
 
     // Direct dispatch_sms_provider / dispatch_call_provider branches:
-    // server_cfg.gateway (without alt_provider), server_cfg = None + global_twilio, and unconfigured!
+    // a gateway, server_cfg = None + global_twilio, and unconfigured!
     let mut delivery = DeliveryDispatch::start(DeliveryChannel::Sms);
     for (gw_path, expect_ok) in [
         ("/gw-ok", true),
         ("/gw-fail-empty", false),
         ("/gw-fail-msg", false),
     ] {
+        let gateway = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Gateway,
+            base_url: format!("http://{addr}{gw_path}"),
+            api_key: "gw-sec".into(),
+            ..AlternativeProviderConfig::default()
+        };
         let gw_sc = ServerTelephonyConfig {
-            gateway: Some(ServerGatewayConfig {
-                url: format!("http://{addr}{gw_path}"),
-                secret: "gw-sec".into(),
-            }),
+            sms_alt_provider: Some(gateway.clone()),
+            call_alt_provider: Some(gateway),
             ..ServerTelephonyConfig::default()
         };
-        let sms_r = env_disp
+        let sms_r = base_dispatcher
             .dispatch_sms_provider(
                 &SmsDispatchInput {
                     project_cfg: &None,
@@ -1738,7 +1739,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             )
             .await;
         assert_eq!(sms_r.is_ok(), expect_ok);
-        let call_r = env_disp
+        let call_r = base_dispatcher
             .dispatch_call_provider(
                 &CallDispatchInput {
                     project_cfg: &None,

@@ -8,7 +8,6 @@ use base64::Engine as _;
 use ou_delivery_ledger::reason::ReasonSource;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
-use sha2::Digest as _;
 use std::io::Read as _;
 use std::time::Duration;
 use thiserror::Error;
@@ -56,7 +55,7 @@ const CALL_AND_SMS_GATEWAY_RETRY_DELAYS: [Duration; 2] =
 /// Errors returned by voice, SMS, telephony gateway, and phone number operations. As text, each
 /// is what the people of a project read of it: in a test's answer, the message's log and the
 /// on-call timeline.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum TelephonyError {
     /// Invalid request parameter or configuration.
     #[error("{0}")]
@@ -88,7 +87,7 @@ fn refusal_words(provider: &str, status_code: u16, message: &str) -> String {
 /// Why a call or an SMS failed, as OneUptime Health > Delivery counts it
 /// (`NotificationDeliveryReason.fromError`, Twilio's source): Twilio's error code from its
 /// answer, else the HTTP status the provider answered. `None` when it says neither, as for a
-/// provider that was never reached.
+/// provider that was never reached, or one that answers 200 and says that it did not send.
 pub fn telephony_failure_reason(error: &TelephonyError) -> Option<String> {
     let TelephonyError::Provider {
         provider,
@@ -111,6 +110,9 @@ pub fn telephony_failure_reason(error: &TelephonyError) -> Option<String> {
         {
             return Some(reason);
         }
+    }
+    if (200..300).contains(status_code) {
+        return None;
     }
     ou_delivery_ledger::reason::of_http_status(*status_code)
 }
@@ -145,7 +147,11 @@ mod alternative_providers;
 mod alternative_signing;
 mod gateway_client;
 mod provider_address;
+mod provider_config;
+mod provider_settings;
+pub(crate) mod provider_tries;
 mod provider_words;
+mod providers;
 #[cfg(test)]
 #[path = "voice_sms_tests.rs"]
 mod tests;
@@ -157,8 +163,8 @@ pub use alternative_providers::{
     build_polly_ssml, build_sinch_ace_dtmf_svaml, build_telnyx_texml,
     build_telnyx_texml_with_gather, resolve_polly_voice_id, sign_sinch_voice_request,
     sign_sip_voice_gateway_payload, sign_vonage_jwt, strip_leading_plus, verify_plivo_v3_signature,
-    verify_sip_voice_gateway_signature, AlternativeCallGather, AlternativeProviderConfig,
-    AlternativeTelephonyDispatcher, ProviderDispatchResult, TelephonyProviderKind,
+    verify_sip_voice_gateway_signature, AlternativeTelephonyDispatcher, ProviderDispatchResult,
+    TelephonyProviderKind,
 };
 pub use gateway_client::{
     build_call_and_sms_gateway_payload, verify_gateway_status_callback, CallAndSmsGatewayClient,
@@ -166,7 +172,13 @@ pub use gateway_client::{
     GatewaySendOutcome,
 };
 pub(crate) use provider_address::allowed_target;
+pub use provider_config::{
+    AlternativeCallGather, AlternativeProviderConfig, MessageAbout, OutgoingMessage, ProviderOwner,
+};
+pub use provider_settings::ProviderSettings;
+pub(crate) use provider_settings::{parse_secrets_object, read_json_str};
 pub(crate) use provider_words::{scrubbed_provider_text, unanswered};
+pub(crate) use providers::azure::{hang_up as hang_up_azure_call, PlacedCall as PlacedAzureCall};
 pub use twilio_client::{
     compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
     verify_twilio_webhook_signature, with_twilio_callback_retry_fragment, AvailableNumberSearch,
