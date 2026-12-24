@@ -2,11 +2,17 @@
 
 use super::egress::resolve_and_pin_host;
 use super::*;
-use ou_http_kit::{pinned_client, trusting_process_roots, SsrfPolicy};
+use ou_http_kit::{
+    pinned_client, read_answer, trusting_process_roots, PinnedRequestError, SsrfPolicy,
+};
 
 // ============================================================================
 // ClickHouse over HTTP (`ClickHouseHttpApi.ts` + `ClickHouseCatalog`)
 // ============================================================================
+
+/// How much of an answer is read, in MB: a read of [`MAX_COLUMNS_PER_COLLECTION`] columns comes
+/// to some 45.
+const MAX_ANSWER_MB: usize = 64;
 
 pub(super) const CLICKHOUSE_SECURE_PORT: u16 = 8443;
 pub(super) const CLICKHOUSE_PLAIN_PORT: u16 = 8123;
@@ -370,7 +376,15 @@ impl ClickHouseHttpClient {
                 .get("x-clickhouse-exception-code")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.trim().parse::<u32>().ok());
-            let resp_text = resp.text().await.unwrap_or_default();
+            let resp_text = match read_answer(resp, MAX_ANSWER_MB * 1024 * 1024).await {
+                Ok(body) => String::from_utf8_lossy(&body).into_owned(),
+                Err(PinnedRequestError::TooLarge { .. }) => {
+                    return Err(format!(
+                        "ClickHouse's answer while {operation} was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
+                    ))
+                }
+                Err(_) => String::new(),
+            };
 
             if status.is_redirection() {
                 return Err(format!(

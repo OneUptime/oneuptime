@@ -883,6 +883,21 @@ fn chain_words(error: &reqwest::Error) -> String {
     words
 }
 
+/// The body of `answer`, which a client of the caller's own got: up to
+/// `max_bytes`, unpacked where it was sent packed.
+///
+/// # Errors
+///
+/// [`PinnedRequestError::TooLarge`] when it is over that, and as a pinned
+/// request's when it stops before its end or cannot be unpacked.
+pub async fn read_answer(
+    answer: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Bytes, PinnedRequestError> {
+    let headers = answer.headers().clone();
+    read_bounded_body(answer, &headers, max_bytes, None).await
+}
+
 /// The response's body, up to `max_bytes`: a body over that is refused by its
 /// `Content-Length` before any of it is read, else once the bytes read pass it.
 /// One that shares a `budget` with others may hold what is left of it when its

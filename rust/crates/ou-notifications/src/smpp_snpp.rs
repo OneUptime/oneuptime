@@ -635,21 +635,30 @@ impl std::fmt::Debug for SnppSendRequest {
     }
 }
 
+/// How long an SNPP server's answer may be, in KB: a code and a short sentence on one line.
+const MAX_SNPP_REPLY_KB: u64 = 4;
+
 /// The server's next answer, waited for `timeout` at most (`readLine`).
 async fn read_snpp_reply<S: AsyncRead + Unpin>(
     reader: &mut BufReader<S>,
     timeout: Duration,
 ) -> Result<SnppResponse, TelephonyError> {
     let mut line = String::new();
-    let n = tokio::time::timeout(timeout, reader.read_line(&mut line))
+    let mut reply = reader.take(MAX_SNPP_REPLY_KB * 1024);
+    let read = tokio::time::timeout(timeout, reply.read_line(&mut line))
         .await
         .map_err(|_| {
             TelephonyError::Transport(format!(
                 "SNPP: Timed out after {}ms waiting for server response.",
                 timeout.as_millis()
             ))
-        })?
-        .map_err(|e| TelephonyError::Transport(format!("SNPP read failed: {e}")))?;
+        })?;
+    if reply.limit() == 0 && !line.ends_with('\n') {
+        return Err(TelephonyError::Transport(format!(
+            "SNPP: The server's answer was longer than {MAX_SNPP_REPLY_KB}\u{a0}KB, so it was not read."
+        )));
+    }
+    let n = read.map_err(|e| TelephonyError::Transport(format!("SNPP read failed: {e}")))?;
     if n == 0 {
         return Err(TelephonyError::Transport(
             "SNPP: Server closed connection unexpectedly.".to_owned(),

@@ -2,6 +2,7 @@
 
 use super::sql_sampler::push_warning;
 use super::*;
+use ou_http_kit::{read_answer, PinnedRequestError};
 
 // ============================================================================
 // Search Cluster Sampler (`SearchStoreConnection`, `SearchEndpointCheck`,
@@ -787,20 +788,13 @@ pub(super) async fn search_get(
             "HTTP {status} redirect is not followed"
         )));
     }
-    if resp
-        .content_length()
-        .is_some_and(|len| len as usize > MAX_SEARCH_RESPONSE_BYTES)
-    {
-        return Err(SearchGetError::TooLarge);
-    }
-    let bytes = resp
-        .bytes()
+    let body = read_answer(resp, MAX_SEARCH_RESPONSE_BYTES)
         .await
-        .map_err(|err| SearchGetError::Transport(err.to_string()))?;
-    if bytes.len() > MAX_SEARCH_RESPONSE_BYTES {
-        return Err(SearchGetError::TooLarge);
-    }
-    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+        .map_err(|error| match error {
+            PinnedRequestError::TooLarge { .. } => SearchGetError::TooLarge,
+            error => SearchGetError::Transport(error.to_string()),
+        })?;
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
 pub(super) async fn check_search_endpoint_from_probe(
