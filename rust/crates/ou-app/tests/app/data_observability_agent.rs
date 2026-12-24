@@ -244,7 +244,7 @@ async fn a_database_agent_reads_the_databases_of_its_server_and_the_server_recor
     let config = ResourceAiConfig::from_env(&on, None);
     let client = client_of(&config)?;
     let answer = client
-        .register_with_continuity(&config, &[], answer.agent_key.as_deref(), None)
+        .register_with_continuity(&config, &[], answer.agent_key.as_deref())
         .await?;
     assert_eq!(answer.agent_id.as_deref(), Some(agent_id.as_str()));
     let posture: Option<Value> =

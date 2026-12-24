@@ -6,6 +6,7 @@ use super::*;
 use crate::cloud_ai::http::{
     CloudHttpRequest, CloudHttpResponse, CloudTransport, CloudTransportFuture,
 };
+use crate::cloud_ai::identity::ask_account;
 use crate::resource_ai::{evaluate_resource_argv, GuardedCommand, PrepareGuard};
 use base64::Engine as _;
 use ou_resource_policy::{tokenize_resource_command, AiResourceType};
@@ -496,6 +497,82 @@ async fn a_google_cloud_agents_look_reads_the_metadata_server_and_finds_its_own_
     // No settings problem is said while the cloud does not answer.
     assert_eq!(details.get("settingsProblem"), None);
     Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_whose_settings_name_no_account_asks_its_cloud_which_one_it_is_in() {
+    let ask = |provider, env: &EnvSource, cloud: &FakeCloud| {
+        let (env, runtime) = (env.clone(), cloud.runtime.clone());
+        async move { ask_account(provider, &env, runtime).await }
+    };
+    let account = |id: &str| Ok(id.to_string());
+
+    // Amazon: the account its credentials are of, asked in the Region its task runs in.
+    let env = aws_env("identity-aws", &[]);
+    let cloud = fake_aws(json!({
+        "TaskARN": "arn:aws:ecs:eu-west-1:123456789012:task/agents/0123456789abcdef"
+    }));
+    let asked = ask(CloudProvider::Aws, &env, &cloud).await;
+    assert_eq!(asked, account("123456789012"));
+    let urls = cloud.urls();
+    assert_eq!(
+        urls.last().map(String::as_str),
+        Some("https://sts.eu-west-1.amazonaws.com/")
+    );
+
+    // Azure: the one subscription its managed identity can read, and none of several.
+    let env = EnvSource::from_pairs([("AZURE_CLIENT_ID", "0b0b0b0b-a201-4000-8000-00000000a202")]);
+    let own = azure_token("11111111-1111-1111-1111-111111111111");
+    let azure = |ids: &'static [&'static str]| {
+        let own = own.clone();
+        fake_cloud(move |request| {
+            if request.url.starts_with("http://169.254.169.254/") {
+                let token = json!({ "access_token": own, "expires_in": "3599" });
+                return answer(200, &token.to_string(), &[]);
+            }
+            let read: Vec<_> = ids
+                .iter()
+                .map(|id| json!({ "subscriptionId": id }))
+                .collect();
+            answer(200, &json!({ "value": read }).to_string(), &[])
+        })
+    };
+    let one = azure(&["0000000A-0000-4000-8000-0000000000A1"]);
+    assert_eq!(
+        ask(CloudProvider::Azure, &env, &one).await,
+        account("0000000a-0000-4000-8000-0000000000a1")
+    );
+    let urls = one.urls();
+    let url = urls.last().map(String::as_str).unwrap_or_default();
+    assert!(
+        url.starts_with("https://management.azure.com/subscriptions?"),
+        "{url}"
+    );
+    let two = azure(&[
+        "0000000a-0000-4000-8000-0000000000a1",
+        "0000000b-0000-4000-8000-0000000000b2",
+    ]);
+    let cannot_tell = |count: &str| {
+        Err(format!("the agent's managed identity can read {count} subscriptions, so it cannot tell which one it serves. Set AZURE_SUBSCRIPTION_ID."))
+    };
+    let asked = ask(CloudProvider::Azure, &env, &two).await;
+    assert_eq!(asked, cannot_tell("2"));
+    let asked = ask(CloudProvider::Azure, &env, &azure(&[])).await;
+    assert_eq!(asked, cannot_tell("0"));
+
+    // Google Cloud: the project of the metadata server.
+    let env = EnvSource::from_pairs([(K_SERVICE_ENV, "ai-agent-identity")]);
+    let cloud = fake_google((200, "agent@prod-project.iam.gserviceaccount.com"));
+    let asked = ask(CloudProvider::Gcp, &env, &cloud).await;
+    assert_eq!(asked, account("prod-project"));
+
+    // A cloud that does not answer names no account, and nothing stands in for it.
+    let down = fake_cloud(|_| answer(503, "", &[]));
+    for provider in CloudProvider::ALL {
+        let env = aws_env("identity-down", &[("HOSTNAME", "box-1")]);
+        let asked = ask(provider, &env, &down).await;
+        assert!(asked.is_err(), "{provider:?}: {asked:?}");
+    }
 }
 
 #[test]

@@ -6,6 +6,7 @@ use crate::posture::{PostureProber, DEFAULT_PROBE_REFRESH};
 use super::before_change::refusal_before_change;
 use super::client_and_proxmox::*;
 use super::*;
+use std::future::Future;
 
 // ---------------------------------------------------------------------------
 
@@ -589,6 +590,46 @@ impl RecentJobs {
     }
 }
 
+/// How long an agent waits before it asks again which resource it serves: doubling from the
+/// first wait to the last, for as long as it runs (`IDENTITY_RETRY_*_MS`).
+const IDENTITY_RETRY_INITIAL: Duration = Duration::from_secs(5);
+const IDENTITY_RETRY_MAX: Duration = Duration::from_secs(300);
+
+/// Which resource the agent serves, asked with `ask` until something knows, and how often it was
+/// asked: `None` when the agent shuts down first. `unknown` tells the log what is missing.
+pub(crate) async fn await_identity<Answer>(
+    unknown: &str,
+    shutdown: &mut watch::Receiver<bool>,
+    ask: impl Fn() -> Answer,
+) -> Option<(String, u32)>
+where
+    Answer: Future<Output = Result<String, String>>,
+{
+    let mut wait = IDENTITY_RETRY_INITIAL;
+    let mut attempts: u32 = 1;
+    loop {
+        match ask().await {
+            Ok(identity) => return Some((identity, attempts)),
+            Err(problem) => {
+                warn!(error = %problem, "{unknown} It asks again, less and less often, until it can.");
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            changed = shutdown.changed() => {
+                if changed.is_err() {
+                    return None;
+                }
+            }
+        }
+        if *shutdown.borrow() {
+            return None;
+        }
+        attempts += 1;
+        wait = (wait * 2).min(IDENTITY_RETRY_MAX);
+    }
+}
+
 /// Shared collector runner for both `resource-ai` and `host-ai`.
 pub(super) async fn run_resource_ai_loop(
     collector_name: &'static str,
@@ -602,18 +643,24 @@ pub(super) async fn run_resource_ai_loop(
         )));
     }
     if let Some(problem) = &config.identity_problem {
+        let variables = config
+            .resource_type
+            .map(|kind| kind.info().identity_env_vars);
         return Err(AgentError::Config(ConfigError::InvalidValue {
-            key: crate::xcp_ng_ai::XCP_NG_POOL_ID_ENV.to_string(),
+            key: variables.unwrap_or_default().join(" / "),
             reason: problem.clone(),
         }));
     }
     let mut config = config;
-    if config.resource_type == Some(AiResourceType::XcpNgPool)
-        && config.resource_identifier.is_empty()
-    {
+    if config.resource_identifier.is_empty() {
         ctx.health.set_phase("resolving identity");
-        match crate::xcp_ng_ai::await_pool_id(&config, &ctx.env, &mut shutdown).await {
-            Some(pool) => config.adopt_resource_identifier(&pool),
+        let served = if config.resource_type == Some(AiResourceType::XcpNgPool) {
+            crate::xcp_ng_ai::await_pool_id(&config, &ctx.env, &mut shutdown).await
+        } else {
+            crate::cloud_ai::identity::await_account(&config, &ctx.env, &mut shutdown).await
+        };
+        match served {
+            Some(served) => config.adopt_resource_identifier(&served),
             // Shut down while it was still asking.
             None => return Ok(()),
         }
@@ -732,7 +779,6 @@ pub(super) async fn run_resource_ai_loop(
                     &protected_targets,
                     posture,
                     previous_agent_key.as_deref(),
-                    resource_id.as_deref(),
                 )
                 .await
             {
