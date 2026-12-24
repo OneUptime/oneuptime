@@ -1,5 +1,4 @@
-//! Network devices, sites, discovery imports, linked appliances,
-//! hosts, host log sessions, OpenStack notices, cloud connections, cloud
+//! Network devices, sites, discovery imports, hosts, host log sessions, OpenStack notices, cloud connections, cloud
 //! resource metrics, and resource AI agents on PostgreSQL through `PgCoreStore`
 //! (see `twin.rs`).
 
@@ -113,18 +112,8 @@ impl NetworkSeed {
         let pool = store.pool();
         match self {
             Self::Site(site) => seed_site(pool, &site).await,
-            Self::Device(mut dev) => {
-                // Insert device without neighbor links first; links are added at rank 6.
-                dev.neighbor_device_ids.clear();
-                store.upsert_network_device(dev).await
-            }
-            Self::DeviceLinks(dev) => {
-                if dev.neighbor_device_ids.is_empty() {
-                    Ok(())
-                } else {
-                    store.upsert_network_device(dev).await
-                }
-            }
+            Self::Device(dev) => seed_device(pool, &dev).await,
+            Self::DeviceLinks(dev) => seed_device_links(pool, &dev).await,
             Self::Host(host) => seed_host(pool, &host).await,
             Self::HostLogSession(session) => seed_host_log_session(pool, &session).await,
             Self::OpenStackNotice(notice) => seed_openstack_notice(pool, &notice).await,
@@ -256,6 +245,63 @@ async fn ensure_discovery_scan(
     .execute(pool)
     .await
     .map_err(sql)?;
+    Ok(())
+}
+
+async fn seed_device(pool: &PgPool, device: &NetworkDeviceRecord) -> Result<(), DomainError> {
+    let id = uuid(&device.id)?;
+    let is_reachable = match device.status.as_str() {
+        "Up" => Some(true),
+        "Down" => Some(false),
+        _ => None,
+    };
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug", "hostname", "siteId",
+           "isReachable", "serialNumber", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, now(), now())
+           ON CONFLICT ("_id") DO UPDATE SET
+             "name" = EXCLUDED."name",
+             "hostname" = EXCLUDED."hostname",
+             "siteId" = EXCLUDED."siteId",
+             "isReachable" = EXCLUDED."isReachable",
+             "serialNumber" = EXCLUDED."serialNumber",
+             "deletedAt" = NULL,
+             "updatedAt" = now()"#,
+    )
+    .bind(id)
+    .bind(uuid(&device.project_id)?)
+    .bind(&device.name)
+    .bind(format!("device-{}", id.simple()))
+    .bind(&device.ip_address)
+    .bind(device.site_id.as_deref().map(uuid).transpose()?)
+    .bind(is_reachable)
+    .bind(device.serial_number.as_deref())
+    .execute(pool)
+    .await
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// The links of a device to its neighbors, once they are there, oldest first as they are named.
+async fn seed_device_links(pool: &PgPool, device: &NetworkDeviceRecord) -> Result<(), DomainError> {
+    let from = uuid(&device.id)?;
+    for (at, neighbor) in (0_i64..).zip(&device.neighbor_device_ids) {
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceLink" ("_id", "projectId", "fromDeviceId", "toDeviceId",
+               "version", "createdAt", "updatedAt")
+               SELECT $1, $2, $3, $4, 1, now() + $5 * interval '1 microsecond', now()
+               WHERE NOT EXISTS (SELECT 1 FROM "NetworkDeviceLink"
+                 WHERE "fromDeviceId" = $3 AND "toDeviceId" = $4 AND "deletedAt" IS NULL)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(uuid(&device.project_id)?)
+        .bind(from)
+        .bind(uuid(neighbor)?)
+        .bind(at)
+        .execute(pool)
+        .await
+        .map_err(sql)?;
+    }
     Ok(())
 }
 
@@ -609,16 +655,6 @@ impl NetworkInventoryStore for TwinStore {
             .map(|d| self.overlay_device(d)))
     }
 
-    async fn upsert_network_device(&self, device: NetworkDeviceRecord) -> Result<(), DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self.memory().upsert_network_device(device).await;
-        };
-        if let Some(mut w) = self.written() {
-            w.network.devices.insert(key(&device.id), device.clone());
-        }
-        pg.upsert_network_device(device).await
-    }
-
     async fn list_network_sites(
         &self,
         project_id: &str,
@@ -662,19 +698,6 @@ impl NetworkInventoryStore for TwinStore {
                 .await;
         };
         pg.delete_empty_network_sites(project_id, site_ids).await
-    }
-
-    async fn list_controller_connection_names(
-        &self,
-        project_id: &str,
-    ) -> Result<HashMap<String, String>, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self
-                .memory()
-                .list_controller_connection_names(project_id)
-                .await;
-        };
-        pg.list_controller_connection_names(project_id).await
     }
 
     async fn get_host_cloud_machine(
@@ -777,29 +800,6 @@ impl NetworkInventoryStore for TwinStore {
             w.network.imports.insert(key(&job.id), job.clone());
         }
         pg.upsert_discovery_import(job).await
-    }
-
-    async fn list_linked_appliances(&self, project_id: &str) -> Result<Vec<Value>, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self.memory().list_linked_appliances(project_id).await;
-        };
-        pg.list_linked_appliances(project_id).await
-    }
-
-    async fn set_linked_appliance(
-        &self,
-        project_id: &str,
-        appliance_id: &str,
-        device_id: Option<String>,
-    ) -> Result<(), DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self
-                .memory()
-                .set_linked_appliance(project_id, appliance_id, device_id)
-                .await;
-        };
-        pg.set_linked_appliance(project_id, appliance_id, device_id)
-            .await
     }
 
     async fn list_hosts(&self, project_id: &str) -> Result<Vec<HostRecord>, DomainError> {
