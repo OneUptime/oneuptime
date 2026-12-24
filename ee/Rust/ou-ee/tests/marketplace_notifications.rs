@@ -14,6 +14,8 @@ mod fake_marketplace;
 mod google_service_account;
 #[path = "support/identity.rs"]
 mod identity;
+#[path = "support/put_off_check.rs"]
+mod put_off_check;
 
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::RsaKeyPair;
@@ -48,6 +50,7 @@ use ou_ee::plan_change_notices::{OperatorSlack, SubscriptionNotices};
 use ou_notifications::slack::SlackClient;
 use ou_telemetry::{PgBillingProjectAdmission, SystemClock};
 use ou_testkit::TestPgDatabase;
+use put_off_check::{PutOffChecks, SERVED_AGAIN};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -247,6 +250,21 @@ impl World {
             push.to_string().as_bytes(),
         )
         .await
+    }
+
+    /// Microsoft's call that `action` happened to the subscription, which is in `state` when it
+    /// is read back.
+    async fn azure_says(&self, action: &str, state: &str) -> TestResult<(StatusCode, String)> {
+        self.microsoft
+            .answer_json(404, json!({ "error": "Operation not found" }));
+        self.microsoft
+            .answer_json(200, subscription(state, "pay-as-you-go", 1));
+        let call = json!({
+            "id": format!("op-{action}"),
+            "subscriptionId": AZURE_SUBSCRIPTION,
+            "action": action,
+        });
+        Ok(said(self.azure_webhook(call).await?))
     }
 
     fn entra_answers_a_token(&self) {
@@ -1532,15 +1550,7 @@ async fn a_change_of_a_purchase_is_told_and_decides_at_once_what_the_project_may
     for (action, state, status, verdict) in steps {
         // Each is delivered twice, and changes something once.
         for _ in 0..2 {
-            let answers = &world.microsoft;
-            answers.answer_json(404, json!({ "error": "Operation not found" }));
-            answers.answer_json(200, subscription(state, "pay-as-you-go", 1));
-            let call = json!({
-                "id": format!("op-{action}"),
-                "subscriptionId": AZURE_SUBSCRIPTION,
-                "action": action,
-            });
-            assert_eq!(said(world.azure_webhook(call).await?), received());
+            assert_eq!(world.azure_says(action, state).await?, received());
         }
         let allowed = verdict != PaygVerdict::None;
         assert_eq!(may_use().await?, (verdict, allowed), "{action}");
@@ -1550,6 +1560,90 @@ async fn a_change_of_a_purchase_is_told_and_decides_at_once_what_the_project_may
     }
     told.sort();
     assert_eq!(world.slack.slack_texts(3).await, told);
+    Ok(())
+}
+
+/// Has `body` decide on every update of a row of `table`, until [`let_update`].
+async fn before_update(pool: &PgPool, table: &str, body: &str) -> TestResult {
+    for sql in [
+        format!(
+            "CREATE FUNCTION decide() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {body} END $$"
+        ),
+        format!(
+            r#"CREATE TRIGGER decide BEFORE UPDATE ON "{table}"
+               FOR EACH ROW EXECUTE FUNCTION decide()"#
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
+    }
+    Ok(())
+}
+
+async fn let_update(pool: &PgPool) -> TestResult {
+    let drop = "DROP FUNCTION decide() CASCADE";
+    sqlx::query(drop).execute(pool).await?;
+    Ok(())
+}
+
+/// A purchase and the project it pays for take a new status together or not at all (#17593).
+/// While the project cannot be written, its purchase keeps its status too: Microsoft is asked to
+/// call again, and that call changes both. A purchase that is gone by the time it is written
+/// changes no project. And the checks of a project that is paid for again are due at once.
+#[tokio::test]
+async fn a_purchase_and_its_project_change_together_or_not_at_all() -> TestResult {
+    let (_db, world) = ou_testkit::or_skip!(world().await?);
+    let pool = &world.pool;
+    let project = project(pool, "Azure").await?;
+    let id = seed(pool, Seed::azure(Some(project))).await?;
+    let checks = PutOffChecks::of(pool, project).await?;
+    world.entra_answers_a_token();
+    let statuses = || async {
+        let purchase = purchase(pool, id).await?.status;
+        let project = project_status(pool, project).await?.unwrap_or_default();
+        Ok::<_, Box<dyn std::error::Error>>((purchase, project))
+    };
+    let are = |purchase: &str, project: &str| (purchase.to_string(), project.to_string());
+    let again = json!({ "message": "Please retry." }).to_string();
+
+    let mut before = are("Active", "active");
+    for (action, state, after, checked) in [
+        (
+            "Suspend",
+            "Suspended",
+            are("Suspended", "unpaid"),
+            [(false, false); 2],
+        ),
+        (
+            "Reinstate",
+            "Subscribed",
+            are("Active", "active"),
+            SERVED_AGAIN,
+        ),
+        (
+            "Unsubscribe",
+            "Unsubscribed",
+            are("Cancelled", "canceled"),
+            SERVED_AGAIN,
+        ),
+    ] {
+        before_update(pool, "Project", "RAISE EXCEPTION 'not now';").await?;
+        let answered = world.azure_says(action, state).await?;
+        assert_eq!(answered, (StatusCode::SERVICE_UNAVAILABLE, again.clone()));
+        assert_eq!(statuses().await?, before, "{action}, the project refused");
+        let_update(pool).await?;
+
+        before_update(pool, "MarketplaceSubscription", "RETURN NULL;").await?;
+        assert_eq!(world.azure_says(action, state).await?, received());
+        assert_eq!(statuses().await?, before, "{action}, the purchase gone");
+        let_update(pool).await?;
+
+        assert_eq!(world.azure_says(action, state).await?, received());
+        assert_eq!(statuses().await?, after, "{action}");
+        let cache = world.cache.as_ref();
+        assert_eq!(checks.due_and_told(pool, cache).await?, checked, "{action}");
+        before = after;
+    }
+    assert_eq!(world.slack.slack_texts(3).await.len(), 3);
     Ok(())
 }
 

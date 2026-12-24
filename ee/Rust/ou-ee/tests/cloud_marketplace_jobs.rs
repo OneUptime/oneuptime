@@ -2085,6 +2085,97 @@ async fn a_purchase_read_back_unchanged_changes_nothing_but_when_it_was_read() -
     Ok(())
 }
 
+/// The daily read-back gives a project the status of the purchase that bills it, where a server
+/// left it with another (#17593): nothing the marketplace says would, as the purchase has its
+/// status already. A project that cannot be written is found again by the next day's run.
+#[tokio::test]
+async fn a_project_left_behind_takes_the_status_of_its_purchase_within_a_day() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let both = |status: &str| (status.to_string(), status.to_string());
+    let mut projects = Vec::new();
+    for (purchases, before, after) in [
+        (vec!["Cancelled"], both("active"), both("canceled")),
+        (vec!["Active"], both("unpaid"), both("active")),
+        (
+            vec!["Suspended"],
+            ("unpaid".to_string(), "active".to_string()),
+            both("unpaid"),
+        ),
+        // The one in force bills it, whatever became of another.
+        (vec!["Cancelled", "Active"], both("active"), both("active")),
+        // No status a marketplace's purchase has here.
+        (vec!["Refunded"], both("active"), both("active")),
+    ] {
+        let project = seed_project(&pool, "AWS", 0, Some(0)).await?;
+        sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = $2,
+                   "paymentProviderMeteredSubscriptionStatus" = $3 WHERE _id = $1"#,
+        )
+        .bind(project)
+        .bind(&before.0)
+        .bind(&before.1)
+        .execute(&pool)
+        .await?;
+        for status in purchases {
+            // Without an agreement, AWS cannot be asked about it.
+            let purchase = Purchase {
+                external_id: &format!("arn:aws:license-manager::1:license:{status}-{project}"),
+                entitlement: None,
+                status,
+                ..aws_purchase(project)
+            };
+            seed_purchase(&pool, purchase).await?;
+        }
+        projects.push((project, before, after));
+    }
+    // One that pays Stripe since.
+    let paid = seed_project(&pool, "AWS", 0, Some(0)).await?;
+    seed_purchase(
+        &pool,
+        Purchase {
+            status: "Cancelled",
+            ..aws_purchase(paid)
+        },
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "Project" SET "billingMarketplace" = NULL WHERE _id = $1"#)
+        .bind(paid)
+        .execute(&pool)
+        .await?;
+    projects.push((paid, both("active"), both("active")));
+
+    let mut marketplaces = marketplaces().await?;
+    let executor = marketplaces.executor(&pool, cloud_env())?;
+    refuse(&pool, "Project", "UPDATE", "not now").await?;
+    let (_, context) = run(&executor, "Marketplace:SyncPurchases").await?;
+    assert!(!context.report.has_failed());
+    for (project, before, _) in &projects {
+        assert_eq!(&project_statuses(&pool, *project).await?, before);
+    }
+    sqlx::query("DROP FUNCTION refuse_UPDATE() CASCADE")
+        .execute(&pool)
+        .await?;
+
+    let written = || {
+        sqlx::query_scalar::<_, DateTime<Utc>>(r#"SELECT "updatedAt" FROM "Project" ORDER BY _id"#)
+            .fetch_all(&pool)
+    };
+    let mut writes = Vec::new();
+    for _ in 0..2 {
+        run(&executor, "Marketplace:SyncPurchases").await?;
+        for (project, _, after) in &projects {
+            assert_eq!(&project_statuses(&pool, *project).await?, after);
+        }
+        writes.push(written().await?);
+    }
+    assert_eq!(writes[0], writes[1], "nothing is left to write");
+    let mut told = marketplaces.told(3).await;
+    told.sort();
+    assert_eq!(told, ["active", "canceled", "unpaid"]);
+    assert!(marketplaces.aws.seen().is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_purchase_ends_even_when_its_last_usage_cannot_be_billed() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
