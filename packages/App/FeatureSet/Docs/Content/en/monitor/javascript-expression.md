@@ -22,7 +22,7 @@ flowchart TB
     result -->|"No, or an error"| nomatch["Filter does not match"]
 ```
 
-Because placeholders are replaced as text, `{{responseBody.item}}` becomes the raw value. A string has to be wrapped in quotes to be a JavaScript string; a number or boolean does not — see [Quoting rules](#quoting-rules). Expressions run on the OneUptime server, in an isolated sandbox.
+A placeholder stands for its value. In quotes it becomes part of the string; without quotes it is the value itself, such as a number or a boolean — see [Quoting rules](#quoting-rules). Expressions run on the OneUptime server, in an isolated sandbox.
 
 ## Add a JavaScript Expression filter
 
@@ -82,7 +82,7 @@ JavaScript expressions are offered for Website, API, Incoming Request, Incoming 
 
 ### Incoming Email monitors
 
-The filter is offered, but no email fields are bound to it: an expression cannot read the subject, sender, body or recipient. Use the email filter types instead — see [Incoming Email Monitor](/docs/monitor/incoming-email-monitor#available-filter-types).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` and `emailHeaders` hold the email. Most checks need no expression: use the email filter types — see [Incoming Email Monitor](/docs/monitor/incoming-email-monitor#available-filter-types).
 
 ## Examples
 
@@ -131,7 +131,7 @@ For a Database Health monitor, read one metric by putting its dotted series name
 
 ## Quoting rules
 
-`{{var}}` is replaced with the value, as text. To compare a string, wrap it in quotes, as in `"{{responseBody.item}}" === "hello"`; to compare a number, leave it bare, as in `{{responseStatusCode}} === 200`.
+`{{var}}` is replaced with the value. To compare a string, wrap it in quotes, as in `"{{responseBody.item}}" === "hello"`; to compare a number, leave it bare, as in `{{responseStatusCode}} === 200`.
 
 | Value type | Write it as | Example |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ For a Database Health monitor, read one metric by putting its dotted series name
 Three things to watch:
 
 - **A quoted placeholder on its own is always true.** `"{{responseBody.healthy}}"` is the non-empty string `"false"` when the field is `false`. Compare it: `"{{responseBody.healthy}}" === "true"`, or leave it bare: `{{responseBody.healthy}} === true`.
-- **Values are not escaped.** A value that contains a double quote or a line break ends the string early, and the expression fails. To look for text in an HTML page, use the **Response Body** filter instead.
+- **Values are escaped.** A double quote or a line break in a value does not end the string early, so `"{{responseBody}}".includes("Sign in")` finds text in a whole HTML page. Without an expression, the **Response Body** filter does the same.
 - **A missing path stays as written.** If the check has no such field, `{{responseBody.item}}` is left in the expression as it is, which is usually a syntax error — so the filter does not match.
 
 ## Limits
@@ -153,7 +153,7 @@ An expression has 5 seconds to run. One that takes longer, or throws an error, d
 ## Troubleshooting
 
 :::details The expression never matches
-Check the quoting first: an unquoted string placeholder becomes a bare word, which is a syntax error, and an error never matches. Then check that the path exists in the check result — a placeholder for a path that is not there is not filled in.
+Check the path first: a placeholder for a path that is not in the check result is not filled in, which is usually a syntax error, and an error never matches. Then check the quoting: in quotes a number is a string, so `"{{responseStatusCode}}" === 200` never matches.
 :::
 
 :::details The expression always matches

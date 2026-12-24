@@ -223,7 +223,7 @@ Add one filter per field you want to check; each can have its own condition and 
 
 | Name | What it is |
 | --- | --- |
-| `axios` | A promise-based HTTP client: call `axios(...)`, or `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` and `create`. Request and response sizes are limited (10 MB each), redirects are not followed, and a probe's proxy is not used. |
+| `axios` | A promise-based HTTP client: call `axios(...)`, or `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` and `create`. All requests of one run together are limited to 10 MB, and so are all its answers, redirects are not followed, and a probe's proxy is not used. |
 | `crypto` | `createHash` and `createHmac` (call `update()` with each chunk, then `digest()`), `randomBytes`, `randomInt` and `randomUUID`. It is not Node.js's `crypto` module: there are no ciphers or signatures. |
 | `http`, `https` | Only their `Agent` class, to pass to `axios` — for example `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. There is no `request` or `get`. |
 | `console.log` | Logs data for debugging. Only `console.log` exists; `console.error` and the others do not. |

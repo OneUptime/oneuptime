@@ -155,7 +155,7 @@ Un moniteur d'exceptions créé dans « Créer un moniteur » commence avec la r
 | **Une exception résolue revient** | **Exceptions revenues**: **Plus de** `0` sur **Dernières 10 minutes** | Crée une alerte, qui se résout d'elle-même |
 | **Pic d'exceptions** | **Anormalement haut** sur **Dernières 15 minutes** | Crée une alerte, qui se résout d'elle-même |
 
-Un moniteur d'exceptions créé via l'API ou Terraform sans critères commence avec ces critères :
+Un moniteur d'exceptions créé via l'API ou Terraform n'a que les critères que vous lui donnez. Sans critère, il n'est jamais évalué et garde le statut avec lequel il a commencé. Ces deux-ci sont un point de départ :
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |

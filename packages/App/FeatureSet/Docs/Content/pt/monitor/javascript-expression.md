@@ -22,7 +22,7 @@ flowchart TB
     result -->|"Não, ou um erro"| nomatch["O filtro não corresponde"]
 ```
 
-Como os marcadores são substituídos como texto, `{{responseBody.item}}` vira o valor bruto. Uma string precisa estar entre aspas para ser uma string JavaScript; um número ou um booleano não — veja [Regras de aspas](#regras-de-aspas). As expressões são executadas no servidor do OneUptime, num sandbox isolado.
+Um marcador representa o seu valor. Entre aspas, ele vira parte da string; sem aspas, ele é o próprio valor, como um número ou um booleano — veja [Regras de aspas](#regras-de-aspas). As expressões são executadas no servidor do OneUptime, num sandbox isolado.
 
 ## Adicionar um filtro Expressão JavaScript
 
@@ -82,7 +82,7 @@ As expressões JavaScript são oferecidas para monitores do tipo Site, API, Requ
 
 ### Monitores de e-mails recebidos
 
-O filtro é oferecido, mas nenhum campo de e-mail está ligado a ele: uma expressão não consegue ler o assunto, o remetente, o corpo nem o destinatário. Use os tipos de filtro de e-mail em vez disso — veja [Monitor de e-mails recebidos](/docs/monitor/incoming-email-monitor#tipos-de-filtro-disponíveis).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` e `emailHeaders` contêm o e-mail. A maioria das verificações não precisa de uma expressão: use os tipos de filtro de e-mail — veja [Monitor de e-mails recebidos](/docs/monitor/incoming-email-monitor#tipos-de-filtro-disponíveis).
 
 ## Exemplos
 
@@ -131,7 +131,7 @@ Para um monitor de saúde de banco de dados, leia uma métrica escrevendo o nome
 
 ## Regras de aspas
 
-`{{var}}` é substituído pelo valor, como texto. Para comparar uma string, coloque-a entre aspas, como em `"{{responseBody.item}}" === "hello"`; para comparar um número, deixe-o sem aspas, como em `{{responseStatusCode}} === 200`.
+`{{var}}` é substituído pelo valor. Para comparar uma string, coloque-a entre aspas, como em `"{{responseBody.item}}" === "hello"`; para comparar um número, deixe-o sem aspas, como em `{{responseStatusCode}} === 200`.
 
 | Tipo de valor | Como escrever | Exemplo |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ Para um monitor de saúde de banco de dados, leia uma métrica escrevendo o nome
 Três coisas para observar:
 
 - **Um marcador sozinho entre aspas é sempre verdadeiro.** `"{{responseBody.healthy}}"` é a string não vazia `"false"` quando o campo é `false`. Compare-o: `"{{responseBody.healthy}}" === "true"`, ou deixe-o sem aspas: `{{responseBody.healthy}} === true`.
-- **Os valores não são escapados.** Um valor que contém aspas duplas ou uma quebra de linha termina a string antes da hora, e a expressão falha. Para procurar texto numa página HTML, use o filtro **Corpo da Resposta** em vez disso.
+- **Os valores são escapados.** Aspas duplas ou uma quebra de linha em um valor não terminam a string antes da hora, então `"{{responseBody}}".includes("Sign in")` encontra texto em uma página HTML inteira. Sem uma expressão, o filtro **Corpo da Resposta** faz o mesmo.
 - **Um caminho que não existe fica como está escrito.** Se a verificação não tiver esse campo, `{{responseBody.item}}` fica como está na expressão, o que normalmente é um erro de sintaxe — então o filtro não corresponde.
 
 ## Limites
@@ -153,7 +153,7 @@ Uma expressão tem 5 segundos para ser executada. Uma que leva mais tempo, ou qu
 ## Solução de problemas
 
 :::details A expressão nunca corresponde
-Confira primeiro as aspas: um marcador de string sem aspas vira uma palavra solta, o que é um erro de sintaxe, e um erro nunca corresponde. Depois, confira se o caminho existe no resultado da verificação — um marcador de um caminho que não existe não é preenchido.
+Confira primeiro o caminho: um marcador de um caminho que não existe no resultado da verificação não é preenchido, o que geralmente é um erro de sintaxe, e um erro nunca corresponde. Depois, confira as aspas: entre aspas um número é uma string, então `"{{responseStatusCode}}" === 200` nunca corresponde.
 :::
 
 :::details A expressão sempre corresponde

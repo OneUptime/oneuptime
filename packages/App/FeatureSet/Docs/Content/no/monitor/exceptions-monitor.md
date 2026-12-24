@@ -155,7 +155,7 @@ En unntaksmonitor som er opprettet i Opprett monitor, starter med regelen for de
 | **Et løst unntak kommer tilbake** | **Unntak som kom tilbake**: **Mer enn** `0` i **Siste 10 minutter** | Oppretter et varsel, som løser seg selv |
 | **Unntakene topper seg** | **Uvanlig høy** i **Siste 15 minutter** | Oppretter et varsel, som løser seg selv |
 
-En unntaksmonitor som er opprettet via API-et eller Terraform uten kriterier, starter med disse kriteriene:
+En unntaksmonitor som er opprettet via API-et eller Terraform, har bare kriteriene du gir den. Uten kriterier blir den aldri vurdert og blir stående i statusen den startet i. Disse to er en begynnelse:
 
 | Kriterium | Filter | Virkning |
 | --- | --- | --- |

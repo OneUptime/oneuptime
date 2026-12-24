@@ -155,7 +155,7 @@ An Exceptions monitor made in Create Monitor starts on the rule of what you pick
 | **A resolved exception comes back** | **Exceptions that came back**: **More than** `0` in **Last 10 minutes** | Creates an alert, which resolves itself |
 | **Exceptions spike** | **Unusually high** in **Last 15 minutes** | Creates an alert, which resolves itself |
 
-An Exceptions monitor created through the API or Terraform without criteria starts with these criteria:
+An Exceptions monitor created through the API or Terraform has only the criteria you give it. Without any, it is never judged and stays in the status it started in. These two are a start:
 
 | Criteria | Filter | Effect |
 | --- | --- | --- |

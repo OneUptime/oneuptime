@@ -223,7 +223,7 @@ Fügen Sie pro Feld, das Sie prüfen möchten, einen Filter hinzu; jeder kann ei
 
 | Name | Was es ist |
 | --- | --- |
-| `axios` | Ein Promise-basierter HTTP-Client: Rufen Sie `axios(...)` auf, oder `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` und `create`. Anfrage- und Antwortgröße sind begrenzt (je 10 MB), Weiterleitungen werden nicht verfolgt, und der Proxy einer Sonde wird nicht verwendet. |
+| `axios` | Ein Promise-basierter HTTP-Client: Rufen Sie `axios(...)` auf, oder `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` und `create`. Alle Anfragen eines Laufs zusammen sind auf 10 MB begrenzt, ebenso alle Antworten, Weiterleitungen werden nicht verfolgt, und der Proxy einer Sonde wird nicht verwendet. |
 | `crypto` | `createHash` und `createHmac` (`update()` mit jedem Teil aufrufen, dann `digest()`), `randomBytes`, `randomInt` und `randomUUID`. Es ist nicht das `crypto`-Modul von Node.js: Es gibt keine Chiffren und keine Signaturen. |
 | `http`, `https` | Nur ihre Klasse `Agent`, um sie an `axios` zu übergeben — zum Beispiel `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Es gibt kein `request` und kein `get`. |
 | `console.log` | Protokolliert Daten zur Fehlersuche. Es gibt nur `console.log`; `console.error` und die anderen gibt es nicht. |

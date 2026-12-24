@@ -89,7 +89,7 @@ Stuur **GET**- of **POST**-verzoeken naar deze URL. HEAD wordt geaccepteerd en a
 
 ### Een verzoeklichaam sturen
 
-Wilt u velden in de body aanspreken (`{{requestBody.status}}` in een incidenttitel, een JSON-pad bij het groeperen van incidenten of een criterium met een JavaScript-expressie), stuur dan `Content-Type: application/json`. Daar gaan deze pagina's overal van uit. De body moet een JSON-object of -array zijn: ongeldige JSON, of een losse waarde zoals `"error"`, wordt geweigerd met een `500`.
+Wilt u velden in de body aanspreken (`{{requestBody.status}}` in een incidenttitel, een JSON-pad bij het groeperen van incidenten of een criterium met een JavaScript-expressie), stuur dan `Content-Type: application/json`. Daar gaan deze pagina's overal van uit. De body moet een JSON-object of -array zijn: ongeldige JSON, of een losse waarde zoals `"error"`, wordt geweigerd met een `400`.
 
 | Contenttype | Wat criteria en sjablonen zien |
 | --- | --- |
@@ -558,7 +558,7 @@ Headernamen en -waarden worden in hun geheel vergeleken. Geef de volledige waard
 Klik op **Abonnement bevestigen** in de kaart **Monitorsamenvatting** op het **Overzicht** van de monitor. Zijn er intussen nieuwere verzoeken binnengekomen, open dan **Monitoringlogboeken** en klik op **Samenvatting bekijken** in de rij van de bevestiging. Staat **Verzoekinhoud bewaren** uit, dan bewaart de monitor geen body, en dus ook geen link: zet het aan in de **Instellingen** van de monitor, dan wordt het laatste verzoek weer met zijn link getoond.
 :::
 
-:::details De afzender krijgt een 500
+:::details De afzender krijgt een 400
 Het verzoek zegt `Content-Type: application/json`, maar de body is geen JSON-object of -array. Stuur geldige JSON, of een ander contenttype.
 :::
 
