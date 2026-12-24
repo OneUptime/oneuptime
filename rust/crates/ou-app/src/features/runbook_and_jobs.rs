@@ -189,14 +189,9 @@ impl AiBackedRunbookStepExecutor {
         }
     }
 
-    pub(crate) fn with_ssrf_policy(mut self, ssrf_policy: SsrfPolicy) -> Self {
-        self.http.ssrf_policy = ssrf_policy;
-        self
-    }
-
-    /// The version its HTTP steps say they are sent by.
-    fn with_app_version(mut self, app_version: String) -> Self {
-        self.http.app_version = app_version;
+    /// What sends its HTTP steps ([`runbook_http_steps`]).
+    fn with_http_steps(mut self, http: DefaultWorkerStepExecutor) -> Self {
+        self.http = http;
         self
     }
 
@@ -1103,6 +1098,16 @@ pub(crate) fn runbook_http_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     }
 }
 
+/// What sends a Runbook's HTTP Request steps: where [`runbook_http_ssrf_policy`] lets it, saying
+/// that this version of OneUptime asks.
+fn runbook_http_steps(env: &EnvSource) -> DefaultWorkerStepExecutor {
+    DefaultWorkerStepExecutor {
+        ssrf_policy: runbook_http_ssrf_policy(env),
+        app_version: env.app_version(),
+        ..DefaultWorkerStepExecutor::default()
+    }
+}
+
 fn escape_runbook_untrusted_context(text: &str) -> String {
     text.replace("</untrusted_context>", "<\\/untrusted_context>")
         .replace("<untrusted_context", "<\\untrusted_context")
@@ -1214,7 +1219,7 @@ impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
 /// What carries out a runbook's steps on the server itself, for its routes and for the jobs that
 /// run it: an AI step asks the project's AI through `ai_service`, with what triggered the run,
 /// the read-only observability and External MCP tools, and an eye on the run being cancelled; an
-/// HTTP Request step is held to [`runbook_http_ssrf_policy`].
+/// HTTP Request step is sent by [`runbook_http_steps`].
 pub(crate) fn runbook_step_executor(
     parts: WiringParts<'_>,
     ai_service: Arc<ou_ai::AiService>,
@@ -1231,8 +1236,7 @@ pub(crate) fn runbook_step_executor(
     };
     Arc::new(
         AiBackedRunbookStepExecutor::new(ai_service)
-            .with_ssrf_policy(runbook_http_ssrf_policy(parts.env))
-            .with_app_version(parts.env.app_version())
+            .with_http_steps(runbook_http_steps(parts.env))
             .with_runtime(runtime),
     )
 }
@@ -1556,6 +1560,16 @@ mod tests {
             ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
         ]));
         assert!(!cloud_override.allow_private_networks);
+    }
+
+    #[test]
+    fn a_runbooks_http_steps_say_which_oneuptime_sends_them() {
+        let steps = runbook_http_steps(&EnvSource::from_pairs([
+            ("APP_VERSION", "18.8.1"),
+            ("BILLING_ENABLED", "true"),
+        ]));
+        assert_eq!(steps.app_version, "18.8.1");
+        assert!(!steps.ssrf_policy.allow_private_networks);
     }
 
     #[derive(Debug)]

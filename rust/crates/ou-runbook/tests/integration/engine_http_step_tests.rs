@@ -307,17 +307,6 @@ fn answers() -> Router {
         )
         .route("/big", get(|| async { "x".repeat(60_000) }))
         .route("/huge", get(|| async { vec![b'y'; 10 * 1024 * 1024 + 1] }))
-        .route(
-            "/echo-type",
-            post(|headers: HeaderMap| async move {
-                headers
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("none")
-                    .to_string()
-                    .into_response()
-            }),
-        )
 }
 
 #[tokio::test]
@@ -432,53 +421,95 @@ async fn the_output_reads_as_node_writes_it() -> TestResult {
     Ok(())
 }
 
+/// What the request `step` sends says of who asks, what it reads and what its body is: the lines
+/// of these headers as they come over the socket.
+async fn asked_as(mut step: Value) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let head = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await?;
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(socket.read_u8().await?);
+        }
+        socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await?;
+        // The rest of the request, until the step has its answer.
+        let _ = tokio::io::copy(&mut socket, &mut tokio::io::sink()).await;
+        std::io::Result::Ok(String::from_utf8_lossy(&head).into_owned())
+    });
+    let worker = DefaultWorkerStepExecutor {
+        ssrf_policy: SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost("api.test".to_string())],
+            ..SsrfPolicy::default()
+        },
+        fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        app_version: "18.8.0".to_string(),
+    };
+    step["url"] = json!(format!("http://api.test:{port}/"));
+    let result = worker.execute_http_step(&http_step(step)).await;
+    assert!(result.success, "{result:?}");
+    let mut lines: Vec<String> = head
+        .await??
+        .lines()
+        .filter(|line| {
+            let name = line.split(':').next().unwrap_or_default();
+            ["accept", "content-type", "user-agent"].contains(&name.to_lowercase().as_str())
+        })
+        .map(str::to_string)
+        .collect();
+    lines.sort();
+    Ok(lines)
+}
+
+/// #17044: a server that refuses who does not say who asks, or reads a form only when it is
+/// called one, takes the step's call as it took Node's.
 #[tokio::test]
-async fn a_json_body_is_sent_as_json() -> TestResult {
-    let (worker, port, server) = worker_for(answers()).await?;
-    let url = format!("http://api.test:{port}/echo-type");
-    let (_, _, step) = run_http_step(
-        worker.clone_for_test(),
-        json!({ "url": url, "method": "POST", "body": "{\"restart\": true}" }),
-    )
-    .await?;
-    assert!(
-        step.output
-            .unwrap_or_default()
-            .ends_with("\nBody: application/json"),
-        "a JSON object goes as application/json"
-    );
-    let (_, _, step) = run_http_step(
-        worker.clone_for_test(),
-        json!({ "url": url, "method": "POST", "body": "[1, 2]" }),
-    )
-    .await?;
-    assert!(step
-        .output
-        .unwrap_or_default()
-        .ends_with("\nBody: application/json"));
-    // A content type the step names wins.
-    let (_, _, step) = run_http_step(
-        worker.clone_for_test(),
-        json!({
-            "url": url,
-            "method": "POST",
-            "body": "{}",
-            "headers": { "Content-Type": "application/merge-patch+json" },
-        }),
-    )
-    .await?;
-    assert!(step
-        .output
-        .unwrap_or_default()
-        .ends_with("\nBody: application/merge-patch+json"));
-    // Text that is no JSON object goes as it is.
-    let (_, _, step) = run_http_step(
-        worker.clone_for_test(),
-        json!({ "url": url, "method": "POST", "body": "restart=1" }),
-    )
-    .await?;
-    server.abort();
-    assert!(step.output.unwrap_or_default().ends_with("\nBody: none"));
+async fn a_step_says_who_asks_what_it_reads_and_what_its_body_is() -> TestResult {
+    let accept = "accept: application/json, text/plain, */*";
+    let user_agent = "user-agent: OneUptime/18.8.0 (+https://oneuptime.com)";
+    let json = Some("content-type: application/json");
+    let form = Some("content-type: application/x-www-form-urlencoded");
+    for (step, content_type) in [
+        (json!({ "method": "GET" }), None),
+        (
+            json!({ "method": "POST", "body": "{\"restart\": true}" }),
+            json,
+        ),
+        (json!({ "method": "put", "body": "[1, 2]" }), json),
+        (json!({ "method": "DELETE", "body": "{\"id\": 1}" }), json),
+        (json!({ "method": "POST", "body": "a=1&b=2" }), form),
+        (json!({ "method": "PATCH", "body": "plain text" }), form),
+        (json!({ "method": "PUT", "body": "\"a=1\"" }), form),
+    ] {
+        let expected: Vec<&str> = [Some(accept), content_type, Some(user_agent)]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(asked_as(step.clone()).await?, expected, "{step}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_header_a_step_names_wins_whatever_its_case() -> TestResult {
+    let named = json!({
+        "ACCEPT": "text/csv", "Content-type": "text/plain", "user-AGENT": "acme-bot/2.1",
+    });
+    let expected = [
+        "accept: text/csv",
+        "content-type: text/plain",
+        "user-agent: acme-bot/2.1",
+    ];
+    for body in ["a=1", "{}"] {
+        let step = json!({ "method": "POST", "body": body, "headers": named });
+        assert_eq!(asked_as(step).await?, expected);
+        let step = json!({ "method": "POST", "body": body, "headersJson": named.to_string() });
+        assert_eq!(asked_as(step).await?, expected);
+    }
+    // One it takes away stays away; the client itself then says that it reads anything.
+    let named = json!({ "accept": null, "Content-Type": false, "User-Agent": null });
+    let step = json!({ "method": "POST", "body": "a=1", "headers": named });
+    assert_eq!(asked_as(step).await?, ["accept: */*"]);
     Ok(())
 }
 
