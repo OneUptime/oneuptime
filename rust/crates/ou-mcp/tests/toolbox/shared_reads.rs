@@ -4,9 +4,10 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_ai::hooks::register_model_hooks;
-use ou_ai::shared_tool_reads::{SharedRead, SharedToolReader as _, NOT_READ_HERE};
+use ou_ai::shared_tool_reads::{SharedRead, SharedToolReader, NOT_READ_HERE};
 use ou_ai::{ToolExecutionOutcome, MAX_TOOL_RESULT_CHARS};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ServerProducts, ServerProductsSource};
@@ -18,6 +19,7 @@ use ou_mcp::SharedToolReads;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::harness::{insert_row, iso, TestResult, PROJECT_A, STOREFRONT_LABEL, USER};
@@ -130,6 +132,55 @@ pub(crate) fn a_run_about(records: &[(&str, &str)]) -> Result<InteractionProps, 
         named.push(id(title));
     }
     Ok(readers.read_props())
+}
+
+/// The reads of another domain, which keep who asked.
+#[derive(Debug, Default)]
+struct AnotherDomain {
+    askers: Mutex<Vec<InteractionProps>>,
+}
+
+#[async_trait]
+impl SharedToolReader for AnotherDomain {
+    async fn read(&self, read: SharedRead<'_>) -> Result<ToolExecutionOutcome, String> {
+        self.askers.lock().await.push(read.props.clone());
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: format!("{} {}", read.tool_name, json!(read.arguments)),
+            row_count: None,
+            error_message: None,
+            details: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn what_another_domain_reads_is_asked_of_it_and_in_the_same_project() -> TestResult {
+    let mut server = ou_testkit::or_skip!(Server::new().await?);
+    let other = Arc::new(AnotherDomain::default());
+    server.reads = SharedToolReads::default().with_reads_of(other.clone());
+    let everywhere = InteractionProps {
+        is_multi_tenant_request: true,
+        ..InteractionProps::root()
+    };
+    for props in [&everywhere, &member()] {
+        let told = server
+            .told(props, "query_data_stores", json!({ "limit": 3 }))
+            .await?;
+        assert_eq!(told, r#"query_data_stores {"limit":3}"#);
+        // What this crate reads is not asked of it.
+        let active = json!({ "state": "active" });
+        let own = server.told(props, "query_incidents", active).await?;
+        assert!(own.starts_with("Active incidents"), "{own}");
+    }
+    let askers = other.askers.lock().await;
+    assert_eq!(askers.len(), 2);
+    for props in askers.iter() {
+        assert_eq!(props.tenant_id.as_deref(), Some(PROJECT_A));
+        assert!(!props.is_multi_tenant_request);
+        assert!(props.is_read_only_credential);
+    }
+    Ok(())
 }
 
 /// The titles of the records an answer lists, in its order.

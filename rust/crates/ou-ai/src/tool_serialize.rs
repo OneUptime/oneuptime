@@ -59,6 +59,79 @@ pub fn arg_string<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str
         .filter(|text| !text.is_empty())
 }
 
+/// Which rows of a list a tool is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Page {
+    pub skip: u32,
+    pub limit: u32,
+}
+
+impl Page {
+    /// The first `limit` rows.
+    pub const fn first(limit: u32) -> Self {
+        Self { skip: 0, limit }
+    }
+
+    /// The rows the arguments `limit` and `skip` ask for: `usual` of them when they do not say,
+    /// at most `most`, and after 500 others at most.
+    pub fn asked(args: &Map<String, Value>, usual: u32, most: u32) -> Self {
+        let number = |key: &str, usual: u32, least: u32, most: u32| {
+            u32::try_from(arg_number(
+                args,
+                key,
+                usual.into(),
+                least.into(),
+                most.into(),
+            ))
+            .unwrap_or(usual)
+        };
+        Self {
+            skip: number("skip", 0, 0, 500),
+            limit: number("limit", usual, 1, most),
+        }
+    }
+
+    /// How a label counts the `shown` rows of this page of `total`: "3 found", or "10 of 34" of
+    /// more than the page holds.
+    pub fn count_words(shown: usize, total: u64) -> String {
+        match total > shown as u64 {
+            true => format!("{shown} of {total}"),
+            false => format!("{shown} found"),
+        }
+    }
+
+    /// `text`, the `shown` rows of a page of `total`, after a sentence that says which rows these
+    /// are and how the next are read; past the last of them, how many there are. A page that is
+    /// all there is needs none.
+    pub fn saying_which_rows(self, shown: usize, total: u64, text: &str) -> String {
+        let skip = u64::from(self.skip);
+        let shown = shown as u64;
+        match shown {
+            _ if total <= shown => text.to_owned(),
+            0 => format!(
+                "No rows at skip={skip}; there are {total} total. Lower skip to page back.\n{text}"
+            ),
+            _ => format!(
+                "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.\n{text}",
+                skip + 1,
+                skip + shown,
+            ),
+        }
+    }
+}
+
+/// `text` after a sentence naming what of it its reader may not read, which would be taken for
+/// missing otherwise.
+pub fn saying_what_is_hidden(hidden: &[&str], text: String) -> String {
+    match hidden.is_empty() {
+        true => text,
+        false => format!(
+            "Left out, because this reader has no permission to read them: {}.\n{text}",
+            hidden.join(", ")
+        ),
+    }
+}
+
 /// `ToolArgs.getNumber`: finite integer/number clamped to `[min, max]`, or `default`.
 pub fn arg_number(args: &Map<String, Value>, key: &str, default: i64, min: i64, max: i64) -> i64 {
     let raw = match args.get(key) {

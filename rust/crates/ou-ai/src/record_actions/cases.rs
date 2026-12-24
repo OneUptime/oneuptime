@@ -156,6 +156,18 @@ fn steps_in_words(steps: &[PlaybookStep]) -> String {
         .join(", then ")
 }
 
+/// What is told of steps that cannot be read.
+const UNREADABLE_STEPS: &str = "(its steps could not be read)";
+
+/// The steps a playbook keeps, in a line, for whoever is told of the playbook (Node's
+/// `describePlaybookSteps`). Steps that cannot be read say so, and the rest is told all the same.
+pub fn playbook_steps_in_words(steps: Option<&Value>) -> String {
+    parse_steps(steps, playbook_action).map_or_else(
+        |_| UNREADABLE_STEPS.to_string(),
+        |steps| steps_in_words(&steps),
+    )
+}
+
 pub(super) async fn run_playbook(
     args: &Map<String, Value>,
     ctx: &SetupActionContext,
@@ -192,7 +204,7 @@ pub(super) async fn run_playbook(
     let steps_told = match &steps {
         Ok(steps) if steps.is_empty() => "none".to_string(),
         Ok(steps) => steps_in_words(steps),
-        Err(_) => "(its steps could not be read)".to_string(),
+        Err(_) => UNREADABLE_STEPS.to_string(),
     };
     let mut line = vec![LinePart::Sentence(Sentence::of(
         "Started playbook {{playbook}}",
