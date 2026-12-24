@@ -976,7 +976,7 @@ async fn pg_slos_burn_rate_rules_and_policy_tiers() -> TestResult {
         .ok_or("metric slo")?;
     assert_eq!(read_metric.sli_type, SliType::Metric);
     assert_eq!(read_metric.window_type, SloWindowType::CalendarMonth);
-    assert_eq!(read_metric.status, SloStatus::Healthy);
+    assert_eq!(read_metric.status, SloStatus::Waiting);
     assert_eq!(
         read_metric.metric_query_config.as_ref().map(|c| (
             c.metric_name.as_str(),

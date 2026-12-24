@@ -37,6 +37,7 @@ use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_db_pg::{DbError, InteractionProps};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use ou_workflow::{ComparedVersions, ReleaseComparison, ReleaseVerdict, WorseMetric};
+pub(crate) use payload::{read_body, read_query};
 use payload::{Fields, GateRequest, Rollout};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
