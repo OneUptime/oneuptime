@@ -544,7 +544,8 @@ impl OtlpIngestService {
         req: Cow<'_, OtlpTracesRequest>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let req = as_kept(req, &authorized.policy);
+        // What its key makes of a request comes after, so that a pinned service keeps its name.
+        let req = as_kept(repair_request(req), &authorized.policy);
         let mut meter = self.meter(authorized, BudgetSignal::Traces).await;
         let stored = self
             .store_traces(authorized, &req, service_name_header, &mut meter)
@@ -618,6 +619,7 @@ impl OtlpIngestService {
                         stats.dropped_rows += 1;
                         continue;
                     }
+                    let is_openstack = is_openstack_span(&row);
 
                     // Extract first-class LLM/GenAI columns BEFORE drop filters so
                     // drop filters and pipeline filters can match on `isLlmSpan`,
@@ -649,7 +651,9 @@ impl OtlpIngestService {
                     );
                     db_keys.append_to_span(&mut row);
                     msg_keys.append_to_span(&mut row);
-                    os_keys.append_to_span(&mut row);
+                    if is_openstack {
+                        os_keys.append_to_span(&mut row);
+                    }
 
                     let status_bucket = span_status_retention_bucket(row.status_code.unwrap_or(0));
                     let row_retention = resolve_telemetry_retention_days(
