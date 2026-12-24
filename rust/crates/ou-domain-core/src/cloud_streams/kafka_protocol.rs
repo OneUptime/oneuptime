@@ -24,8 +24,7 @@
 //! Nothing here opens a socket; every read is bounded by the bytes it is given, and malformed
 //! bytes are a [`KafkaProtocolError`].
 
-use flate2::read::GzDecoder;
-use std::io::Read;
+use ou_telemetry::decompress::{gunzip, DecompressError};
 
 /// Bytes that are not a message this reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -614,6 +613,22 @@ pub struct KafkaRecord {
     pub value: Option<Vec<u8>>,
 }
 
+/// Batches whose events could not be read, which are passed over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SkippedBatches {
+    /// How many.
+    pub count: u32,
+    /// The offset the first one starts at, and what kept it from being read.
+    pub first: Option<(i64, &'static str)>,
+}
+
+impl SkippedBatches {
+    fn add(&mut self, offset: i64, why: &'static str) {
+        self.count += 1;
+        self.first = self.first.or(Some((offset, why)));
+    }
+}
+
 /// One partition of a fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KafkaFetchedPartition {
@@ -628,8 +643,8 @@ pub struct KafkaFetchedPartition {
     /// The offset to fetch from next: past the last whole batch read - which may be past the
     /// last record, when a batch held only control records or records compacted away.
     pub next_offset: Option<i64>,
-    /// Batches left out: a compression this does not read, or a broken checksum.
-    pub skipped_batches: u32,
+    /// The batches passed over.
+    pub skipped: SkippedBatches,
 }
 
 /// What a record set held.
@@ -639,8 +654,8 @@ pub struct RecordSet {
     pub records: Vec<KafkaRecord>,
     /// The offset to fetch from next.
     pub next_offset: Option<i64>,
-    /// The batches left out.
-    pub skipped_batches: u32,
+    /// The batches passed over.
+    pub skipped: SkippedBatches,
 }
 
 /// A Fetch v4 answer: how long the broker asks the reader to wait, and each partition.
@@ -669,7 +684,7 @@ pub fn decode_fetch(body: &[u8]) -> Result<(i32, Vec<KafkaFetchedPartition>), Ka
                 high_watermark,
                 records: set.records,
                 next_offset: set.next_offset,
-                skipped_batches: set.skipped_batches,
+                skipped: set.skipped,
             });
         }
     }
@@ -680,7 +695,11 @@ const COMPRESSION_NONE: i16 = 0;
 const COMPRESSION_GZIP: i16 = 1;
 const CONTROL_BATCH: i16 = 0x20;
 /// A batch's records, once decompressed, are at most this many bytes.
-pub const MAX_DECOMPRESSED_BATCH_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_DECOMPRESSED_BATCH_BYTES: usize = 16 * 1024 * 1024;
+
+const DAMAGED: &str = "is damaged";
+const TOO_LARGE: &str = "is larger than OneUptime takes";
+const PACKED_OTHERWISE: &str = "is packed in a way that OneUptime does not read";
 
 /// The records of a fetch's record set, every whole batch of it: v2 batches, and v0 and v1
 /// message sets. A batch the set cuts off at its end is left for the next fetch
@@ -704,17 +723,17 @@ pub fn decode_record_set(data: &[u8]) -> Result<RecordSet, KafkaProtocolError> {
         let magic = batch.get(4).map_or(-1, |byte| i8::from_be_bytes([*byte]));
         match magic {
             2 => {
-                let (records, last_offset, is_skipped) = decode_batch_v2(base_offset, batch)?;
-                set.records.extend(records);
-                set.next_offset = Some(last_offset + 1);
-                if is_skipped {
-                    set.skipped_batches += 1;
+                let (records, last_offset) = decode_batch_v2(base_offset, batch)?;
+                match records {
+                    Ok(records) => set.records.extend(records),
+                    Err(why) => set.skipped.add(base_offset, why),
                 }
+                set.next_offset = Some(last_offset + 1);
             }
             0 | 1 => {
                 match decode_message_v0_v1(base_offset, batch, magic)? {
                     Some(record) => set.records.push(record),
-                    None => set.skipped_batches += 1,
+                    None => set.skipped.add(base_offset, PACKED_OTHERWISE),
                 }
                 set.next_offset = Some(base_offset + 1);
             }
@@ -725,20 +744,11 @@ pub fn decode_record_set(data: &[u8]) -> Result<RecordSet, KafkaProtocolError> {
     Ok(set)
 }
 
-fn gunzip(body: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let read = GzDecoder::new(body)
-        .take(MAX_DECOMPRESSED_BATCH_BYTES + 1)
-        .read_to_end(&mut out)
-        .ok()?;
-    (u64::try_from(read).unwrap_or(u64::MAX) <= MAX_DECOMPRESSED_BATCH_BYTES).then_some(out)
-}
-
-/// A v2 batch's records, the offset of its last one, and whether it was left out.
+/// A v2 batch's records, or what keeps them from being read, and the offset of the last one.
 fn decode_batch_v2(
     base_offset: i64,
     batch: &[u8],
-) -> Result<(Vec<KafkaRecord>, i64, bool), KafkaProtocolError> {
+) -> Result<(Result<Vec<KafkaRecord>, &'static str>, i64), KafkaProtocolError> {
     let mut reader = KafkaReader::new(batch, 0);
     reader.int32()?; // partition leader epoch
     reader.int8()?; // magic
@@ -756,25 +766,28 @@ fn decode_batch_v2(
     let count = reader.int32()?;
     let last_offset = base_offset + i64::from(last_offset_delta);
     if crc32c(checked) != crc {
-        return Ok((Vec::new(), last_offset, true));
+        return Ok((Err(DAMAGED), last_offset));
     }
     // Transaction markers hold no event.
     if attributes & CONTROL_BATCH != 0 {
-        return Ok((Vec::new(), last_offset, false));
+        return Ok((Ok(Vec::new()), last_offset));
     }
-    let compression = attributes & 0x07;
     let rest = batch
         .get(reader.position()..)
         .ok_or_else(|| error("The message ends before what it says it holds."))?;
-    let body: Vec<u8> = if compression == COMPRESSION_GZIP {
-        match gunzip(rest) {
-            Some(body) => body,
-            None => return Ok((Vec::new(), last_offset, true)),
+    let body = match attributes & 0x07 {
+        COMPRESSION_NONE => Ok(rest.to_vec()),
+        COMPRESSION_GZIP => {
+            gunzip(rest, MAX_DECOMPRESSED_BATCH_BYTES).map_err(|error| match error {
+                DecompressError::DecompressedTooLarge { .. } => TOO_LARGE,
+                _ => DAMAGED,
+            })
         }
-    } else if compression == COMPRESSION_NONE {
-        rest.to_vec()
-    } else {
-        return Ok((Vec::new(), last_offset, true));
+        _ => Err(PACKED_OTHERWISE),
+    };
+    let body = match body {
+        Ok(body) => body,
+        Err(why) => return Ok((Err(why), last_offset)),
     };
     let count = usize::try_from(count)
         .ok()
@@ -810,7 +823,7 @@ fn decode_batch_v2(
             value,
         });
     }
-    Ok((records, last_offset, false))
+    Ok((Ok(records), last_offset))
 }
 
 /// A v0 or v1 message: its record, or none when it wraps a compressed set this does not read.
@@ -905,8 +918,8 @@ mod tests {
         }
     }
 
-    /// A v2 batch of `values`, from `base_offset`, as Event Hubs writes one.
-    fn batch_v2(base_offset: i64, values: &[&str], break_crc: bool) -> Vec<u8> {
+    /// The records of a v2 batch of `values`, not packed.
+    fn records_of(values: &[&str]) -> Vec<u8> {
         let mut records = Vec::new();
         for (index, value) in values.iter().enumerate() {
             let mut record = vec![0u8]; // attributes
@@ -919,17 +932,41 @@ mod tests {
             records.extend(varint(i64::try_from(record.len()).unwrap_or(0)));
             records.extend(record);
         }
+        records
+    }
+
+    /// `data` packed with gzip, as one stream.
+    fn gzip(data: &[u8]) -> Result<Vec<u8>, KafkaProtocolError> {
+        let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+        packed.write_all(data).map_err(|e| error(e.to_string()))?;
+        packed.finish().map_err(|e| error(e.to_string()))
+    }
+
+    /// A v2 batch of `values`, from `base_offset`, as Event Hubs writes one.
+    fn batch_v2(base_offset: i64, values: &[&str], break_crc: bool) -> Vec<u8> {
+        let count = i32::try_from(values.len()).unwrap_or(1);
+        framed(base_offset, 0, count, &records_of(values), break_crc)
+    }
+
+    /// A v2 batch of `count` records from `base_offset`, packed as its `attributes` say.
+    fn framed(
+        base_offset: i64,
+        attributes: i16,
+        count: i32,
+        records: &[u8],
+        break_crc: bool,
+    ) -> Vec<u8> {
         let mut checked = KafkaWriter::new();
         checked
-            .int16(0) // attributes
-            .int32(i32::try_from(values.len()).unwrap_or(1) - 1)
+            .int16(attributes)
+            .int32(count - 1)
             .int64(1_766_000_000_000)
             .int64(1_766_000_000_000)
             .int64(-1)
             .int16(-1)
             .int32(-1)
-            .int32(i32::try_from(values.len()).unwrap_or(0))
-            .raw(&records);
+            .int32(count)
+            .raw(records);
         let checked = checked.into_bytes();
         let crc = crc32c(&checked) ^ u32::from(break_crc);
         let mut batch = KafkaWriter::new();
@@ -967,7 +1004,57 @@ mod tests {
         );
         // Past the broken batch, which is counted; the cut one is fetched again.
         assert_eq!(set.next_offset, Some(43));
-        assert_eq!(set.skipped_batches, 1);
+        assert_eq!(set.skipped.first, Some((42, "is damaged")));
+        assert_eq!(set.skipped.count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_batch_packed_in_several_gzip_streams_is_read_whole() -> TestResult {
+        let values = ["a", "bc", "def"];
+        let plain = decode_record_set(&batch_v2(40, &values, false))?;
+        assert_eq!(plain.records.len(), 3);
+        let records = records_of(&values);
+        for streams in [1, 2, 5] {
+            let parts = records.chunks(records.len().div_ceil(streams));
+            let packed = parts.map(gzip).collect::<Result<Vec<_>, _>>()?.concat();
+            let batch = framed(40, COMPRESSION_GZIP, 3, &packed, false);
+            assert_eq!(decode_record_set(&batch)?, plain, "{streams} streams");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_batch_that_cannot_be_read_is_passed_over_with_the_reason() -> TestResult {
+        let records = records_of(&["a"]);
+        let too_large = gzip(&vec![0u8; MAX_DECOMPRESSED_BATCH_BYTES + 1])?;
+        let cut = gzip(&records)?;
+        for (attributes, packed, why) in [
+            (COMPRESSION_GZIP, &cut[..cut.len() - 1], "is damaged"),
+            (
+                COMPRESSION_GZIP,
+                too_large.as_slice(),
+                "is larger than OneUptime takes",
+            ),
+            (
+                2,
+                records.as_slice(),
+                "is packed in a way that OneUptime does not read",
+            ),
+        ] {
+            let mut data = framed(12, attributes, 1, packed, false);
+            data.extend(framed(13, attributes, 1, packed, false));
+            data.extend(batch_v2(14, &["next"], false));
+            let set = decode_record_set(&data)?;
+            // The first of them is told, and what stands behind them is read.
+            let skipped = SkippedBatches {
+                count: 2,
+                first: Some((12, why)),
+            };
+            assert_eq!(set.skipped, skipped);
+            let read: Vec<_> = set.records.iter().map(|record| record.offset).collect();
+            assert_eq!((read, set.next_offset), (vec![14], Some(15)), "{why}");
+        }
         Ok(())
     }
 
@@ -1179,13 +1266,13 @@ mod tests {
 
         // Corrupt gzip -> skipped
         let bad_gz = decode_record_set(&build_v2(11, COMPRESSION_GZIP, 1, b"not-gzip"))?;
-        assert_eq!(bad_gz.skipped_batches, 1);
+        assert_eq!(bad_gz.skipped.count, 1);
         // Unsupported compression (2 = snappy) -> skipped
         let snappy = decode_record_set(&build_v2(12, 2, 1, b"x"))?;
-        assert_eq!(snappy.skipped_batches, 1);
+        assert_eq!(snappy.skipped.count, 1);
         // Control batch -> 0 records, 0 skipped
         let ctrl = decode_record_set(&build_v2(13, CONTROL_BATCH, 0, b""))?;
-        assert_eq!(ctrl.skipped_batches, 0);
+        assert_eq!(ctrl.skipped.count, 0);
         assert_eq!(ctrl.next_offset, Some(14));
 
         // v0 & v1 message sets (uncompressed & compressed)
@@ -1221,7 +1308,7 @@ mod tests {
             .int32(i32::try_from(msg_v1_comp.len()).unwrap_or(0))
             .raw(&msg_v1_comp);
         let s1 = decode_record_set(&frame_v1.into_bytes())?;
-        assert_eq!(s1.skipped_batches, 1);
+        assert_eq!(s1.skipped.count, 1);
         assert_eq!(s1.next_offset, Some(22));
 
         // Bad magic -> error

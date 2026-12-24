@@ -455,6 +455,13 @@ impl EventHubsDelivery for Delivery<'_> {
         // Kept at once, so the next read does not count the same events again.
         self.on_offset(&namespace.name, partition, first).await;
     }
+
+    fn on_skipped(&self, namespace: &str, batches: u32, first: &str) {
+        tracing::warn!(
+            connection_id = %self.connection_id,
+            "Cloud stream: batches of events in {namespace} could not be read and were passed over: {batches}. {first}"
+        );
+    }
 }
 
 /// The offsets reached and what the next read begins with, kept with the event hubs'
@@ -550,6 +557,10 @@ impl EventHubsDelivery for LockedDelivery<'_> {
             .insert(partition, first);
         let counted = self.delivery.on_lost(namespace, partition, events, first);
         counted.await;
+    }
+
+    fn on_skipped(&self, namespace: &str, batches: u32, first: &str) {
+        self.delivery.on_skipped(namespace, batches, first);
     }
 }
 
