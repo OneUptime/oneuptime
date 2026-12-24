@@ -6,6 +6,7 @@
 //! steps no check could judge are refused with the reason, whoever writes them: the Dashboard,
 //! the API, Terraform, a workflow, an assistant, an import rule or a template's changes.
 
+mod addresses;
 mod references;
 mod request_body;
 mod rolling_time;
@@ -70,6 +71,7 @@ fn read_steps(steps: &mut Value) -> Result<(), DbError> {
 
 fn read_step(step: &mut Value) -> Result<(), DbError> {
     let step = opened(step, "MonitorStep").ok_or_else(|| refused("Invalid monitor step"))?;
+    addresses::read_step(step)?;
     rolling_time::read_step(step);
     request_body::read_step(step);
     let criteria = step

@@ -175,6 +175,121 @@ fn a_number_of_a_window_and_a_body_are_saved_as_a_probe_reads_them() -> TestResu
     Ok(())
 }
 
+/// What is saved at `key` of a step that is written with it, or why the step is refused.
+fn read_at(
+    key: &str,
+    written: &Value,
+) -> Result<(Option<Value>, Option<String>), Box<dyn std::error::Error>> {
+    let mut steps = steps_with(&fixture()?, &json!({ key: written }), &json!({}));
+    let refusal = refusal_of("Port", &mut steps)?;
+    let saved = steps.pointer(&format!("{FIRST_STEP}/{key}")).cloned();
+    Ok((saved.filter(|_| refusal.is_none()), refusal))
+}
+
+#[test]
+fn an_address_and_a_port_are_the_ones_the_form_takes() -> TestResult {
+    let fixture = fixture()?;
+    for (cases, key) in [
+        ("addresses", "monitorDestination"),
+        ("ports", "monitorDestinationPort"),
+    ] {
+        for case in list(&fixture, cases)? {
+            let (saved, refusal) = read_at(key, &case["written"])?;
+            assert_eq!(json!(refusal), case["refusal"], "{case}");
+            assert_eq!(json!(saved), case["saved"], "{case}");
+        }
+    }
+    Ok(())
+}
+
+/// A secret is filled in when a probe is given the monitor: until then nobody knows the host.
+#[test]
+fn an_address_written_another_way_is_saved_as_the_one_it_means() -> TestResult {
+    let host = |value: &str| json!({ "_type": "Hostname", "value": value });
+    let ip = |value: &str| json!({ "_type": "IP", "value": value });
+    let url = |value: &str| json!({ "_type": "URL", "value": value });
+    for (written, saved) in [
+        (json!("db.example.com"), host("db.example.com")),
+        (json!(" 192.0.2.7 "), ip("192.0.2.7")),
+        (json!({ "value": "2001:db8::7" }), ip("2001:db8::7")),
+        (json!({ "_type": "Host", "value": "db" }), host("db")),
+        (json!("https://example.com"), url("https://example.com")),
+        (
+            host("{{monitorSecrets.Host}}"),
+            host("{{monitorSecrets.Host}}"),
+        ),
+        (
+            ip(" {{monitorSecrets.Host}} "),
+            ip("{{monitorSecrets.Host}}"),
+        ),
+        (
+            url("https://{{monitorSecrets.Host}}/a//b"),
+            url("https://{{monitorSecrets.Host}}/a//b"),
+        ),
+        // No address at all.
+        (json!(null), json!(null)),
+        (json!({}), json!({})),
+        (json!({ "_type": "Hostname", "value": null }), host("")),
+        (url(""), url("")),
+    ] {
+        let read = read_at("monitorDestination", &written)?;
+        assert_eq!(read, (Some(saved), None), "{written}");
+    }
+    for (written, refusal) in [
+        (
+            json!("my server"),
+            "Hostname my server is not in valid format.",
+        ),
+        (
+            host("{{Host}}"),
+            "Hostname {{Host}} is not in valid format.",
+        ),
+        (
+            json!({ "_type": "Hostname", "value": 7 }),
+            "Hostname 7 is not in valid format.",
+        ),
+        (
+            json!({ "_type": "IP", "value": 7 }),
+            "IP is not a valid address",
+        ),
+        (json!({ "_type": "IP" }), "IP is not a valid address"),
+    ] {
+        let read = read_at("monitorDestination", &written)?;
+        assert_eq!(read, (None, Some(refusal.to_string())), "{written}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bare_port_is_saved_as_the_object_the_dashboard_reads() -> TestResult {
+    for written in [
+        json!(443),
+        json!(443.0),
+        json!("443"),
+        json!({ "value": 443 }),
+    ] {
+        let saved = json!({ "_type": "Port", "value": 443 });
+        let read = read_at("monitorDestinationPort", &written)?;
+        assert_eq!(read, (Some(saved), None), "{written}");
+    }
+    for none in [json!(null), json!(0), json!("")] {
+        assert_eq!(read_at("monitorDestinationPort", &none)?, (None, None));
+    }
+    for written in [
+        json!(70000),
+        json!(443.5),
+        json!(1e21),
+        json!(true),
+        json!([443]),
+        json!({ "_type": "Port", "value": 0 }),
+    ] {
+        let refusal = "Port is not in valid format.".to_string();
+        let read = read_at("monitorDestinationPort", &written)?;
+        assert_eq!(read, (None, Some(refusal)), "{written}");
+    }
+    Ok(())
+}
+
 #[test]
 fn steps_no_check_could_read_are_refused_in_the_forms_words() -> TestResult {
     let fixture = fixture()?;
