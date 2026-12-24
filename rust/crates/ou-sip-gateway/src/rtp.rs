@@ -16,6 +16,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
 
 use crate::g711::{decode_alaw, decode_mulaw, encode_alaw, encode_mulaw};
 use crate::goertzel::GoertzelDtmfStream;
@@ -190,6 +191,8 @@ struct RtpInner {
     state: Mutex<RtpState>,
     /// Counts up each time playback is stopped, so a frame wait wakes.
     stop_signal: watch::Sender<u64>,
+    /// Cancelled with the first sound of the other end.
+    heard: CancellationToken,
     receiver: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -339,6 +342,7 @@ impl RtpInner {
             (frame, raw_listeners, digits, st.dtmf_listeners.clone())
         };
 
+        self.heard.cancel();
         for listener in raw_listeners {
             listener(&frame);
         }
@@ -431,6 +435,7 @@ impl RtpSession {
                     is_closed: false,
                 }),
                 stop_signal,
+                heard: CancellationToken::new(),
                 receiver: Mutex::new(None),
             }),
         }
@@ -535,6 +540,11 @@ impl RtpSession {
 
     pub fn local_port(&self) -> u16 {
         self.inner.state().local_port
+    }
+
+    /// Waits for the first sound of the other end.
+    pub(crate) async fn heard(&self) {
+        self.inner.heard.cancelled().await;
     }
 
     pub fn codec(&self) -> NegotiatedCodec {
