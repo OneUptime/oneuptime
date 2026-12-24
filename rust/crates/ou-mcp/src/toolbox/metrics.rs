@@ -2,7 +2,7 @@
 //! value of its attributes (`Common/Server/Utils/AI/Toolbox/{MetricTools,GroupedMetricSeries}.ts`).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use ou_sandbox::js::value::number_to_js_string;
@@ -15,7 +15,7 @@ use super::azure_metrics::choose_aggregation;
 use super::citation::{window_words, CitationTarget};
 use super::error::ToolError;
 use super::read::{between, moment, number, rows_of, wire_date, Reader};
-use super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::serialize::{serialize_first_rows, serialize_rows, Row, HIDE_ALL};
 use super::ToolOutput;
 
 /// How a metric may be aggregated (`AggregationType`).
@@ -30,6 +30,10 @@ pub(super) fn is_aggregation(name: &str) -> bool {
 
 /// The most series one grouped read hands back, the highest peak first.
 const MAX_SERIES: usize = 10;
+
+/// The most buckets of a metric read as one number: more than any window is cut in, so that all
+/// of it is told.
+const MAX_BUCKETS: usize = 200;
 
 /// How a bucket with no data reads in a trend.
 const TREND_GAP: &str = "\u{b7}";
@@ -56,7 +60,7 @@ pub(super) async fn aggregate(
         "startTimestamp": wire_date(window.start),
         "endTimestamp": wire_date(window.end),
         "query": query,
-        "limit": 200,
+        "limit": MAX_BUCKETS,
         "skip": 0,
     });
     if let (Some(request), Value::Object(more)) = (aggregate_by.as_object_mut(), more) {
@@ -150,7 +154,7 @@ pub(super) async fn query_metrics(
             ]
         })
         .collect();
-    let mut result = serialize_rows(&rows, HIDE_ALL);
+    let mut result = serialize_first_rows(&rows, MAX_BUCKETS, HIDE_ALL);
     let notes: Vec<String> = plan_note
         .into_iter()
         .chain(interval.calendar_note())
@@ -185,6 +189,17 @@ impl Series {
 
     fn peak(&self) -> Option<f64> {
         self.values().reduce(f64::max)
+    }
+
+    /// Puts a gap in each of `buckets` the series has no point in, so that a place in its trend is
+    /// a moment: one that ended an hour ago ends in an hour of gaps.
+    fn fill(&mut self, buckets: &[DateTime<Utc>]) {
+        for at in buckets {
+            if self.points.iter().all(|(time, _)| time != at) {
+                self.points.push((*at, None));
+            }
+        }
+        self.points.sort_by_key(|(time, _)| *time);
     }
 
     /// A line of the answer (`toLlmRow`): its summary and its trend, or its one value.
@@ -228,7 +243,8 @@ fn short_number(value: Option<f64>) -> String {
 }
 
 /// The series of a read's rows (`toSeries`), the highest peak first: a bucket no data point was
-/// counted in is one without data, whatever it was filled with.
+/// counted in is one without data, whatever it was filled with. A series the counts do not name,
+/// as they can be of other series where not all are kept, is taken at its word.
 fn series_of(
     values: &[Map<String, Value>],
     counts: &[Map<String, Value>],
@@ -260,13 +276,16 @@ fn series_of(
         })
         .collect();
 
+    let is_counted: HashSet<Vec<String>> = counts.iter().map(attributes).collect();
+
     let mut all: Vec<Series> = Vec::new();
     for row in values {
         let Some(time) = at(row) else { continue };
         let of = attributes(row);
-        let has_data = counted
-            .get(&(of.clone(), time))
-            .is_some_and(|count| *count > 0.0);
+        let has_data = !is_counted.contains(&of)
+            || counted
+                .get(&(of.clone(), time))
+                .is_some_and(|count| *count > 0.0);
         let point = (time, number(row, "value").filter(|_| has_data));
         match all.iter_mut().find(|series| series.attributes == of) {
             Some(series) => series.points.push(point),
@@ -344,6 +363,10 @@ pub(super) async fn read_grouped(
         &group_by,
     );
     series.truncate(MAX_SERIES);
+    let buckets = interval.starts_in(window);
+    for series in &mut series {
+        series.fill(&buckets);
+    }
     let total = values
         .get("totalGroups")
         .and_then(Value::as_u64)
@@ -419,16 +442,44 @@ impl GroupedRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
 
-    fn bucket(minute: u32, state: &str, value: Value) -> Map<String, Value> {
-        json!({
-            "timestamp": format!("2026-01-01T00:{minute:02}:00.000Z"),
-            "attributes": { "state": state },
+    fn minute(minute: i64) -> DateTime<Utc> {
+        DateTime::<Utc>::from_timestamp(1_767_225_600, 0).unwrap_or_default()
+            + Duration::minutes(minute)
+    }
+
+    fn row(minutes: i64, attributes: Value, value: Value) -> Map<String, Value> {
+        let row = json!({
+            "timestamp": iso(minute(minutes)),
+            "attributes": attributes,
             "value": value,
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default()
+        });
+        row.as_object().cloned().unwrap_or_default()
+    }
+
+    fn bucket(minutes: i64, state: &str, value: Value) -> Map<String, Value> {
+        row(minutes, json!({ "state": state }), value)
+    }
+
+    fn keys(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|key| (*key).to_owned()).collect()
+    }
+
+    /// What a grouped read of these rows is, in `interval`s from the first minute to the tenth.
+    fn read_of(rows: &[Map<String, Value>], by: &[&str], interval: Interval) -> GroupedRead {
+        let series = series_of(rows, &[], &keys(by));
+        GroupedRead {
+            total: series.len(),
+            series,
+            is_cut: false,
+            group_by: keys(by),
+            interval,
+            window: TimeRange {
+                start: minute(0),
+                end: minute(10),
+            },
+        }
     }
 
     #[test]
@@ -447,7 +498,7 @@ mod tests {
             bucket(5, "user", json!(0)),
             bucket(5, "", json!(1)),
         ];
-        let series = series_of(&values, &counts, &["state".to_owned()]);
+        let series = series_of(&values, &counts, &keys(&["state"]));
         let rows: Vec<Row> = series.iter().map(Series::row).collect();
         let written = serialize_rows(&rows, HIDE_ALL);
         assert_eq!(
@@ -459,17 +510,167 @@ mod tests {
     }
 
     #[test]
+    fn rows_come_in_any_order_and_a_series_is_in_order_of_time() {
+        let of = |name: &str| json!({ "resource.container.name": name });
+        let mut series = series_of(
+            &[
+                row(2, of("worker"), json!(5)),
+                row(1, of("api"), json!(90)),
+                row(0, of("worker"), json!(7)),
+                row(0, of("db"), json!(7)),
+                row(0, of("api"), json!(80)),
+            ],
+            &[],
+            &keys(&["resource.container.name"]),
+        );
+        let labels: Vec<&str> = series.iter().map(|series| series.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "resource.container.name=api",
+                "resource.container.name=db",
+                "resource.container.name=worker"
+            ]
+        );
+        let worker = &mut series[2];
+        assert_eq!(
+            worker.points,
+            [(minute(0), Some(7.0)), (minute(2), Some(5.0))]
+        );
+        assert_eq!(worker.values().last(), Some(5.0));
+        // Each place in the trend is a minute, one without data too.
+        worker.fill(&[minute(0), minute(1), minute(2), minute(3)]);
+        assert_eq!(
+            worker.points,
+            [
+                (minute(0), Some(7.0)),
+                (minute(1), None),
+                (minute(2), Some(5.0)),
+                (minute(3), None)
+            ]
+        );
+    }
+
+    /// Zero is a value, and what is no number is none. The counts may name other series, where
+    /// there are more than are kept: that says nothing of this one.
+    #[test]
+    fn a_zero_is_kept_and_only_a_counted_series_has_empty_buckets() {
+        let values = [bucket(0, "idle", json!(0)), bucket(1, "idle", Value::Null)];
+        for counts in [vec![], vec![bucket(0, "user", json!(4))]] {
+            let series = series_of(&values, &counts, &keys(&["state"]));
+            assert_eq!(
+                series[0].points,
+                [(minute(0), Some(0.0)), (minute(1), None)],
+                "{counts:?}"
+            );
+        }
+        let counts = [bucket(1, "idle", json!(4))];
+        let series = series_of(&values, &counts, &keys(&["state"]));
+        assert_eq!(series[0].points, [(minute(0), None), (minute(1), None)]);
+    }
+
+    /// A metric that is split is grouped by an attribute's old name and its new one: a collector
+    /// sends one of them, and it is the one that is named.
+    #[test]
+    fn a_series_is_named_by_the_attributes_its_rows_carry() {
+        let label = |attributes: Value, by: &[&str]| {
+            series_of(&[row(0, attributes, json!(1))], &[], &keys(by))
+                .first()
+                .map(|series| series.label.clone())
+        };
+        for (attributes, by, wanted) in [
+            (
+                json!({ "state": "user", "cpu.mode": "" }),
+                vec!["state", "cpu.mode"],
+                "state=user",
+            ),
+            (
+                json!({ "state": "", "cpu.mode": "user" }),
+                vec!["state", "cpu.mode"],
+                "cpu.mode=user",
+            ),
+            (
+                json!({ "resource.host.name": "web-1", "state": "used" }),
+                vec!["resource.host.name", "state"],
+                "resource.host.name=web-1, state=used",
+            ),
+            (json!({ "state": "" }), vec!["state"], "(no value)"),
+            (Value::Null, vec!["state"], "(no value)"),
+        ] {
+            assert_eq!(label(attributes, &by).as_deref(), Some(wanted));
+        }
+
+        let by =
+            |rows: &[Map<String, Value>], by: &[&str]| read_of(rows, by, Interval::Minute).by();
+        let both = ["state", "cpu.mode"];
+        assert_eq!(by(&[bucket(0, "user", json!(0.9))], &both), "state");
+        let mode = row(0, json!({ "cpu.mode": "user" }), json!(0.9));
+        assert_eq!(by(&[mode], &both), "cpu.mode");
+        assert_eq!(by(&[row(0, json!({}), json!(1))], &both), "state, cpu.mode");
+        let services = [
+            row(0, json!({ "service.name": "api" }), json!(1)),
+            row(
+                0,
+                json!({ "service.name": "web", "region": "eu" }),
+                json!(2),
+            ),
+        ];
+        assert_eq!(
+            by(&services, &["region", "service.name"]),
+            "region, service.name"
+        );
+    }
+
+    #[test]
+    fn a_read_says_which_series_it_holds_and_what_is_missing() {
+        let rows = [bucket(0, "user", json!(0.5))];
+        let by = ["state", "cpu.mode"];
+        let whole = read_of(&rows, &by, Interval::FiveMinutes);
+        assert_eq!(
+            whole.description(),
+            "1 series by state, cpu.mode, the highest peak first. Each trend lists one value per 5-minute bucket from 2026-01-01T00:00:00.000Z, oldest first (\u{b7} = no data in that bucket)."
+        );
+        assert_eq!(
+            read_of(&rows, &["state"], Interval::Total).description(),
+            "1 series by state, the highest peak first. Each value covers the whole window."
+        );
+        let some = GroupedRead {
+            total: 37,
+            is_cut: true,
+            ..read_of(&rows, &["state"], Interval::Total)
+        };
+        assert!(some.description().contains(
+            " 37 matched; these are the 1 with the highest peak - filter attributes to see the others."
+        ));
+        assert!(!some.description().contains("row limit"));
+        let cut = GroupedRead {
+            is_cut: true,
+            ..read_of(&rows, &["state"], Interval::Total)
+        };
+        assert!(cut.description().ends_with(
+            "The read reached its row limit, so some buckets may be missing: use a shorter window."
+        ));
+        assert_eq!(
+            read_of(&[], &["state"], Interval::Minute).description(),
+            "No data points matched, so there is no series by state. Missing data is not evidence of health."
+        );
+    }
+
+    #[test]
     fn a_number_keeps_four_significant_digits() {
         for (value, wanted) in [
             (1234567.0, "1235000"),
+            (1234567890.0, "1235000000"),
             (0.000123456, "0.0001235"),
-            (42.0, "42"),
+            (0.123456, "0.1235"),
+            (97.0, "97"),
             (0.0, "0"),
             (-1.23456, "-1.235"),
         ] {
             assert_eq!(short_number(Some(value)), wanted);
         }
-        assert_eq!(short_number(None), "no data");
-        assert_eq!(short_number(Some(f64::NAN)), "no data");
+        for none in [None, Some(f64::NAN), Some(f64::INFINITY)] {
+            assert_eq!(short_number(none), "no data");
+        }
     }
 }

@@ -2,24 +2,31 @@
 //! person who asks, for an investigation, a repair and a runbook's AI step as OneUptime itself
 //! ([`ou_ai::shared_tool_reads`]). A question is answered alike wherever it is asked, with the
 //! words, the label and the dashboard's page an MCP client gets.
+//!
+//! An MCP client's credential goes with every request for telemetry. Nobody has one here: the
+//! same routes are asked in this process for whoever reads ([`AnalyticsReads`]).
 
 use async_trait::async_trait;
 use ou_ai::setup_actions::permission_refusal;
 use ou_ai::shared_tool_reads::{SharedRead, SharedToolReader, NOT_READ_HERE};
 use ou_ai::{ReadDetails, ToolExecutionOutcome};
+use ou_analytics_api::in_process::AnalyticsReads;
 use ou_db_pg::rbac::RbacEngine;
 use ou_db_pg::server_products::ServerProducts;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, ReadAudience};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::citation::CitationTarget;
 use super::{definition, redact_again, taken_arguments, NotRun, Tool, ToolOutput, Toolbox, TOOLS};
+use crate::api_client::{McpApiClient, McpApiResponse};
 use crate::caller::ToolCaller;
 
 /// This crate's tools as the reads OneUptime AI shares with it.
 #[derive(Debug, Clone, Default)]
 pub struct SharedToolReads {
     products: Option<ServerProducts>,
+    telemetry: Option<AnalyticsReads>,
 }
 
 impl SharedToolReads {
@@ -28,7 +35,55 @@ impl SharedToolReads {
     pub fn of(products: ServerProducts) -> Self {
         Self {
             products: Some(products),
+            telemetry: None,
         }
+    }
+
+    /// Reads the telemetry through `routes`, a server's own, and no longer in the stores each
+    /// read names.
+    #[must_use]
+    pub fn with_telemetry(mut self, routes: AnalyticsReads) -> Self {
+        self.telemetry = Some(routes);
+        self
+    }
+
+    /// The telemetry's routes, asked for whoever `read` is for; none without a store of it.
+    fn telemetry_for(&self, read: &SharedRead<'_>, caller: &ToolCaller) -> Option<TelemetryFor> {
+        let routes = match (&self.telemetry, read.clickhouse) {
+            (Some(routes), _) => routes.clone(),
+            (None, Some(client)) => AnalyticsReads::over_stores(client.clone(), read.pool),
+            (None, None) => return None,
+        };
+        // The routes leave out what a company's people wrote to its AI tools for anybody who may
+        // not read it, but OneUptime itself they give everything unless it reads for an audience.
+        let reads_everything = caller.props.reads_everything();
+        let asker = match reads_everything && !read.reads_company_ai_chats {
+            true => ReadAudience::of_project(read.project_id).read_props(),
+            false => caller.props.clone(),
+        };
+        Some(TelemetryFor { routes, asker })
+    }
+}
+
+/// The telemetry's routes, asked in this process for one asker.
+#[derive(Debug)]
+struct TelemetryFor {
+    routes: AnalyticsReads,
+    asker: InteractionProps,
+}
+
+#[async_trait]
+impl McpApiClient for TelemetryFor {
+    async fn post_json(
+        &self,
+        path: &str,
+        body: Value,
+        _headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        // The app serves them under /api.
+        let path = path.strip_prefix("/api").unwrap_or(path);
+        let (status, body) = self.routes.post(&self.asker, path, &body).await?;
+        Ok(McpApiResponse { status, body })
     }
 }
 
@@ -102,17 +157,20 @@ impl SharedToolReader for SharedToolReads {
         ) else {
             return Err(NOT_READ_HERE.to_owned());
         };
+        let caller = caller_in(read.project_id, read.props);
+        let telemetry = self.telemetry_for(&read, &caller);
         let toolbox = Toolbox {
             service: read.service,
             auth: None,
-            api: None,
+            api: telemetry
+                .as_ref()
+                .map(|telemetry| telemetry as &dyn McpApiClient),
             analytics: None,
             products: self.products.as_ref(),
             dashboard_base_url: None,
             code_commits: None,
             code_readers: None,
         };
-        let caller = caller_in(read.project_id, read.props);
         let taken = taken_arguments(definition, read.arguments);
         // Refused in the words of Node's `AIToolbox.executeTool`.
         match toolbox.run_as(tool, &caller, &taken).await {
