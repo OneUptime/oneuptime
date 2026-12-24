@@ -30,7 +30,7 @@ flowchart TB
 - **OneUptime's own telemetry is not counted.** Monitor, alert, incident and SLO readings, Data Observability readings and the session replay budget metrics are written by OneUptime itself.
 - **On OneUptime Cloud, these rows are what telemetry is billed from.** On an installation without billing, usage is counted at no cost, and nothing is charged for it, even if billing is turned on later.
 - **Exceptions are billed with what they were found in.** On OneUptime Cloud, an exception found in a span is billed with **Traces**, and one found in a log record with **Logs**. Logs and traces cost the same per GB, so each exception is billed once, at the same price, and a project that sends only logs is never billed for traces. A day counted before exceptions found in logs moved to **Logs** keeps them in **Traces**.
-- **A budget is counted apart from usage.** An [ingestion budget](/docs/telemetry/ingestion-budgets) counts telemetry as it arrives, decompressed, so it can stop a day's telemetry the same day. While one is set, this page opens with today's budgets. Exceptions have no budget of their own: they count in the budget of the traces or logs they arrive in.
+- **A budget counts the same bytes, the same day.** An [ingestion budget](/docs/telemetry/ingestion-budgets) counts telemetry at the size it is stored in, as soon as it is stored, so it can stop a day's telemetry the same day. While one is set, this page opens with today's budgets. Exceptions have no budget of their own: they count in the budget of the traces or logs they arrive in.
 
 ## Before you begin
 
@@ -96,7 +96,7 @@ Each point carries these attributes:
 | `resourceId` | The ID of the service or resource. |
 | `resourceName` | Its name when the point was written. |
 
-- **Counted as it arrives.** Each point is the resource's share of what arrived, decompressed, as ingestion budgets count it, so it can read more than the usage rows, which count what was stored.
+- **Counted as it is stored.** Each point is the size of the rows that the resource's telemetry was stored in, as ingestion budgets and the usage rows count it.
 - **What is counted.** The logs, traces, metrics and profiles sent over OTLP are counted, and so are the logs from Fluent Bit, Fluentd or syslog, including the syslog network devices send to a probe. Security events and session replays are not.
 - **Each point is its resource's.** Whoever may read a service's or a resource's telemetry reads its points: a role limited to some labels sees only theirs.
 - **They cost nothing.** These points are not counted against any budget or as usage, and are kept as long as monitor metrics: 30 days unless the instance admin changes it. Metric names that start with `oneuptime.telemetry.usage.` are reserved for them: metrics your applications send under such a name are dropped.

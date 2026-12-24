@@ -66,7 +66,7 @@ export const TELEMETRY_INGESTION_BUDGET_STATUS_TEST_ID: string =
 
 export const BUDGETS_CARD_TITLE: string = translationKey("Ingestion Budgets");
 export const BUDGETS_CARD_DESCRIPTION: string = translationKey(
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.",
 );
 export const KEY_BUDGETS_CARD_TITLE: string = translationKey(
   "Ingestion Key Budgets",
