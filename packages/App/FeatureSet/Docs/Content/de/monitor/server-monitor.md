@@ -216,6 +216,8 @@ Jeder Bericht enthält den Hostnamen des Servers und:
 
 Werte, die das Betriebssystem nicht liefert, werden weggelassen, und ein Kriterium für einen Wert, den der Bericht nicht enthält, ist nicht erfüllt: Ein fehlender Wert ist nicht 0. Der Tab **Metriken** des Monitors stellt Verfügbarkeit, CPU, Arbeitsspeicher, Festplattenauslastung und I/O, Lastdurchschnitte, Swap, Netzwerkverkehr und -fehler, Verbindungen, Betriebszeit und die Anzahl der Prozesse in Diagrammen dar.
 
+On macOS, the volumes of a disk share its free space, so the usage of each, such as `/`, is that of the whole disk. `df` there counts only the files of the one volume as used.
+
 ## Überwachungskriterien
 
 Kriterien entscheiden, wann der Monitor online, beeinträchtigt oder offline ist und wann er eine Warnung oder einen Vorfall auslöst. Jeder Filter in einem Kriterium hat einen **Filtertyp**, eine **Filterbedingung** und bei den meisten Typen einen Wert.

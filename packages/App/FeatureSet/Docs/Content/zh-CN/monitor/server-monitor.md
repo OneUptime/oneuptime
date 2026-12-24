@@ -216,6 +216,8 @@ Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binarie
 
 操作系统不提供的值会被省略，针对报告中没有的值的条件不会满足：缺失的值不等于 0。监视器的 **指标** 选项卡会绘制可用性、CPU、内存、磁盘使用量和磁盘 I/O、平均负载、交换空间、网络流量和错误、连接、运行时间以及进程数的图表。
 
+On macOS, the volumes of a disk share its free space, so the usage of each, such as `/`, is that of the whole disk. `df` there counts only the files of the one volume as used.
+
 ## 监控条件
 
 条件决定监视器何时在线、降级或离线，以及何时创建警报或事件。条件中的每个过滤器都有 **过滤器类型**、**过滤条件**，大多数类型还有一个值。

@@ -72,10 +72,11 @@ webpki-roots.workspace = true
 # What a Xen Orchestra certificate names and when it is valid (xcp_ng_ai::transport).
 x509-parser.workspace = true
 
-# Kills a command's whole process group at its timeout, and reads the agent's own uid to check
-# the private job directories' parent (spawn_sandbox).
+# Kills a command's whole process group at its timeout, reads the agent's own uid to check
+# the private job directories' parent (spawn_sandbox), and asks a Mac or a BSD for the usage of
+# its disks (host::mac_bsd).
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
 ou-http-kit = { workspace = true, features = ["testing"] }

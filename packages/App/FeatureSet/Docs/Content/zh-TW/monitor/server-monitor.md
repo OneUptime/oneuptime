@@ -216,6 +216,8 @@ Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binarie
 
 作業系統不提供的值會被省略，針對報告中沒有的值的條件不會成立：缺少的值不等於 0。監測器的 **指標** 分頁會繪製可用性、CPU、記憶體、磁碟使用量和磁碟 I/O、平均負載、置換空間、網路流量和錯誤、連線、運行時間以及處理程序數的圖表。
 
+On macOS, the volumes of a disk share its free space, so the usage of each, such as `/`, is that of the whole disk. `df` there counts only the files of the one volume as used.
+
 ## 監控條件
 
 條件決定監測器何時上線、降級或離線，以及何時建立警示或事件。條件中的每個篩選器都有 **篩選器類型**、**篩選條件**，大多數類型還有一個值。

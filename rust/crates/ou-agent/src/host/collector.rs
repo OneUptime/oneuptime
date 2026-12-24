@@ -394,8 +394,8 @@ impl Collector for HostCollector {
         // Prime initial CPU reading and sample for 1s (matching Go cpu.go:139) so the first report
         // carries a real CPU reading rather than ~0% (or lifetime average on BSD).
         let _ = active_reader.read_cpu();
-        #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
-        prime_bsd_cpu_tracker();
+        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
+        THIS_HOST.read_cpu_ticks();
         if !self.initial_cpu_sample_delay.is_zero() {
             tokio::select! {
                 _ = tokio::time::sleep(self.initial_cpu_sample_delay) => {}
@@ -464,8 +464,7 @@ impl Collector for HostCollector {
 
 /// Collects a platform-appropriate [`ServerMonitorReport`]:
 /// - Linux: uses `reader` (`/proc` & `/etc`, honoring `HOST_PROC`).
-/// - FreeBSD / OpenBSD: uses native `sysctl`, `df -kP`, `ps`, `uname`, and `hostname`.
-/// - macOS: uses native `sysctl`, `vm_stat`, `top`, `df -kP`, `ps`, `sw_vers`, and `hostname`.
+/// - macOS / FreeBSD / OpenBSD: uses `statfs` and the system's commands (`mac_bsd`).
 /// - Windows: uses PowerShell CIM (`Win32_*`) queries and `COMPUTERNAME`.
 #[cfg(not(any(
     target_os = "macos",
@@ -482,29 +481,22 @@ pub fn collect_platform_report(
     reader.collect_report(secret_key, agent_version, watched)
 }
 
-/// Collects a platform-appropriate [`ServerMonitorReport`] on FreeBSD and OpenBSD
-/// using native `sysctl`, `df -kP`, `ps`, `uname`, and `hostname` (without `/proc`).
-#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
+/// Collects the [`ServerMonitorReport`] of a Mac, a FreeBSD or an OpenBSD server
+/// (`mac_bsd`; `reader`, Linux's `/proc`, is not read).
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
 pub fn collect_platform_report(
     _reader: &LinuxMetricsReader,
     secret_key: &str,
     agent_version: &str,
     watched: Option<&WatchedProcesses>,
 ) -> ServerMonitorReport {
-    collect_bsd_report(secret_key, agent_version, watched)
-}
-
-/// Collects a platform-appropriate [`ServerMonitorReport`]: on macOS, from
-/// native `sysctl`, `vm_stat`, `top`, `df -kP`, `ps`, `sw_vers`, and
-/// `hostname` (`reader`, Linux's `/proc`, is not read).
-#[cfg(target_os = "macos")]
-pub fn collect_platform_report(
-    _reader: &LinuxMetricsReader,
-    secret_key: &str,
-    agent_version: &str,
-    watched: Option<&WatchedProcesses>,
-) -> ServerMonitorReport {
-    collect_macos_report(secret_key, agent_version, watched)
+    THIS_HOST.report(
+        secret_key,
+        agent_version,
+        watched,
+        Instant::now(),
+        Utc::now(),
+    )
 }
 
 /// Collects a platform-appropriate [`ServerMonitorReport`]: on Windows, from
@@ -520,7 +512,7 @@ pub fn collect_platform_report(
     collect_windows_report(secret_key, agent_version, watched)
 }
 
-/// Maximum duration a host metrics OS helper command (macOS/BSD `df`/`ps`/`sysctl`)
+/// Maximum duration a host metrics OS helper command (macOS/BSD `ps`/`sysctl`)
 /// may run before being killed to prevent collection-loop hangs.
 pub const HOST_METRICS_CMD_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -529,81 +521,111 @@ pub const HOST_METRICS_CMD_TIMEOUT: Duration = Duration::from_secs(15);
 /// PowerShell execution on Windows ARM64 hosts.
 pub const WINDOWS_METRICS_CMD_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// Maximum stdout bytes captured from a host metrics OS helper command (`8 MiB`).
-const MAX_HOST_CMD_STDOUT_BYTES: u64 = 8 * 1024 * 1024;
+/// Maximum stdout bytes captured from a host metrics OS helper command. The arguments of every process of a large
+/// server are some megabytes.
+const MAX_HOST_CMD_STDOUT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Maximum stderr bytes captured for diagnostic logging when a helper command fails (`4 KiB`).
 const MAX_HOST_CMD_STDERR_BYTES: u64 = 4 * 1024;
 
+/// What a command of the system printed, and why it failed, if it did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct CommandOutput {
+    pub(super) stdout: String,
+    pub(super) failure: Option<String>,
+}
+
+/// Commands that were ended at their time limit and are still there: the system holds whoever asks it for a network
+/// share whose server is gone. Such a command is not started a second time meanwhile.
+pub(super) static HELD_COMMANDS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+/// Runs a command of the system for at most `timeout`. What it printed is kept when it fails: `sysctl` fails when the
+/// system does not know one of many values, and prints the others.
+pub(super) fn run_command(mut command: Command, timeout: Duration) -> CommandOutput {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let line = format!("{command:?}");
+    let failed = |failure: String| CommandOutput {
+        failure: Some(failure),
+        ..CommandOutput::default()
+    };
+    if HELD_COMMANDS.lock().contains(&line) {
+        return failed(format!(
+            "{program} was started before and has not ended yet"
+        ));
+    }
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(err) => return failed(format!("spawn {program} failed: {err}")),
+    };
+    let stdout = read_beside(child.stdout.take(), MAX_HOST_CMD_STDOUT_BYTES);
+    let stderr = read_beside(child.stderr.take(), MAX_HOST_CMD_STDERR_BYTES);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        let failure = match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Ok(None) => format!("{program} timed out after {}s", timeout.as_secs()),
+            Err(err) => format!("wait {program} failed: {err}"),
+        };
+        let _ = child.kill();
+        HELD_COMMANDS.lock().insert(line.clone());
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            HELD_COMMANDS.lock().remove(&line);
+        });
+        return failed(failure);
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    let failure = (!status.success()).then(|| match stderr.trim() {
+        "" => format!("{program} exited with {status}"),
+        reason => format!("{program} exited with {status}: {reason}"),
+    });
+    CommandOutput { stdout, failure }
+}
+
+/// Reads what a command prints while it runs, so that it does not wait for a reader. A letter that is not UTF-8, as in
+/// the name of a process that the system cut, is replaced.
+fn read_beside(
+    pipe: Option<impl Read + Send + 'static>,
+    limit: u64,
+) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(pipe) = pipe {
+            let _ = pipe.take(limit).read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
 /// Runs a host-metrics subprocess with a hard wall-clock `timeout` and bounded stdout/stderr
-/// capture, killing and reaping the child process if it stalls, and returns a concise
-/// diagnostic reason on failure.
+/// capture, killing the child process if it stalls, and returns a concise diagnostic reason on
+/// failure.
 pub(super) fn run_command_with_timeout_result(
     program: &str,
     args: &[&str],
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("spawn {program} failed: {err}"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| format!("{program} stdout pipe unavailable"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| format!("{program} stderr pipe unavailable"))?;
-    let stdout_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.take(MAX_HOST_CMD_STDOUT_BYTES).read_to_end(&mut buf);
-        buf
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr.take(MAX_HOST_CMD_STDERR_BYTES).read_to_end(&mut buf);
-        buf
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("{program} timed out after {}s", timeout.as_secs()));
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("wait {program} failed: {err}"));
-            }
-        }
-    };
-    let output = stdout_reader
-        .join()
-        .map_err(|_| format!("{program} stdout reader panicked"))?;
-    let stderr_bytes = stderr_reader.join().unwrap_or_default();
-    if !status.success() {
-        let err_snippet = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
-        return Err(if err_snippet.is_empty() {
-            format!("{program} exited with {status}")
-        } else {
-            format!("{program} exited with {status}: {err_snippet}")
-        });
+    let mut command = Command::new(program);
+    command.args(args);
+    let output = run_command(command, timeout);
+    match output.failure {
+        Some(failure) => Err(failure),
+        None => Ok(output.stdout),
     }
-    String::from_utf8(output).map_err(|err| format!("{program} stdout was not valid UTF-8: {err}"))
 }
 
 /// Runs a host-metrics subprocess with a hard wall-clock `timeout` and bounded stdout capture,
-/// killing and reaping the child process if it stalls (e.g., hung NFS `df -kP` or stalled WMI).
+/// killing the child process if it stalls (e.g., stalled WMI).
 pub fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
     run_command_with_timeout_result(program, args, timeout).ok()
 }
@@ -791,273 +813,6 @@ pub(super) fn windows_powershell_candidates() -> Vec<&'static str> {
     }
     candidates.push("powershell");
     candidates
-}
-
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
-pub(super) fn run_text_cmd(program: &str, args: &[&str]) -> Option<String> {
-    run_command_with_timeout(program, args, HOST_METRICS_CMD_TIMEOUT)
-}
-
-#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
-static BSD_CPU_TRACKER: LazyLock<BsdCpuDeltaTracker> = LazyLock::new(BsdCpuDeltaTracker::new);
-
-#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
-fn prime_bsd_cpu_tracker() {
-    let cores = run_text_cmd("sysctl", &["-n", "hw.ncpu"])
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(1)
-        .max(1);
-    if let Some(raw) = run_text_cmd("sysctl", &["-n", "kern.cp_time"]) {
-        let _ = BSD_CPU_TRACKER.sample(&raw, cores);
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
-fn collect_bsd_network_metrics() -> Option<NetworkMetrics> {
-    let iface_raw = run_text_cmd("netstat", &["-ibn"]);
-    let sock_raw = run_text_cmd("netstat", &["-an"]);
-    if iface_raw.is_none() && sock_raw.is_none() {
-        return None;
-    }
-    let mut metrics = iface_raw
-        .as_deref()
-        .map(parse_bsd_netstat_interfaces)
-        .unwrap_or_default();
-    if let Some(raw) = sock_raw.as_deref() {
-        let (total, established, listen) = parse_bsd_netstat_sockets(raw);
-        metrics.connections_total = total;
-        metrics.connections_established = established;
-        metrics.connections_listen = listen;
-    }
-    Some(metrics)
-}
-
-#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
-pub(super) fn collect_bsd_report(
-    secret_key: &str,
-    agent_version: &str,
-    watched: Option<&WatchedProcesses>,
-) -> ServerMonitorReport {
-    let hostname = run_text_cmd("hostname", &[])
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
-    let cores = run_text_cmd("sysctl", &["-n", "hw.ncpu"])
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(1)
-        .max(1);
-    let total_mem = run_text_cmd("sysctl", &["-n", "hw.physmem"])
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    let cpu_metrics = run_text_cmd("sysctl", &["-n", "kern.cp_time"])
-        .and_then(|s| BSD_CPU_TRACKER.sample(&s, cores));
-    let memory_metrics = if cfg!(target_os = "freebsd") {
-        let sysctl_u64 = |key: &str| {
-            run_text_cmd("sysctl", &["-n", key])
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .unwrap_or(0)
-        };
-        let page_size = sysctl_u64("vm.stats.vm.v_page_size")
-            .max(sysctl_u64("hw.pagesize"))
-            .max(4096);
-        parse_freebsd_vm_memory(
-            total_mem,
-            page_size,
-            sysctl_u64("vm.stats.vm.v_free_count"),
-            sysctl_u64("vm.stats.vm.v_inactive_count"),
-            sysctl_u64("vm.stats.vm.v_cache_count"),
-            sysctl_u64("vm.stats.vm.v_laundry_count"),
-        )
-    } else {
-        run_text_cmd("top", &["-b", "-d1"]).and_then(|s| parse_openbsd_top_memory(total_mem, &s))
-    };
-    let load_metrics =
-        run_text_cmd("sysctl", &["-n", "vm.loadavg"]).and_then(|s| parse_bsd_loadavg(&s));
-    let disk_metrics = run_text_cmd("df", &["-kP"]).map(|s| parse_df_posix_disks(&s));
-    let all_procs = run_text_cmd("ps", &["-axo", "pid=,pcpu=,rss=,state=,user=,comm=,args="])
-        .map(|s| parse_ps_processes(&s, total_mem))
-        .unwrap_or_default();
-    let proc_count = all_procs.len() as u64;
-    let processes = if all_procs.is_empty() {
-        None
-    } else {
-        let mut sorted = all_procs;
-        sorted.sort_by(|a, b| {
-            b.cpu_percent
-                .total_cmp(&a.cpu_percent)
-                .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
-                .then_with(|| a.pid.cmp(&b.pid))
-        });
-        Some(select_top_and_watched_processes(
-            sorted,
-            watched,
-            MAX_REPORTED_PROCESSES,
-        ))
-    };
-    let now_secs = Utc::now().timestamp().max(0) as u64;
-    let (boot_time, uptime_seconds) = run_text_cmd("sysctl", &["-n", "kern.boottime"])
-        .and_then(|s| parse_bsd_boottime(&s, now_secs))
-        .unwrap_or((0, 0));
-    let kernel_version = run_text_cmd("uname", &["-r"])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let host_id = if cfg!(target_os = "freebsd") {
-        fs::read_to_string("/etc/hostid")
-            .ok()
-            .and_then(|s| parse_host_id_text(&s))
-            .or_else(|| {
-                run_text_cmd("sysctl", &["-n", "kern.hostuuid"])
-                    .and_then(|s| parse_host_id_text(&s))
-            })
-    } else {
-        run_text_cmd("sysctl", &["-n", "hw.uuid"])
-            .and_then(|s| parse_host_id_text(&s))
-            .or_else(|| {
-                fs::read_to_string("/etc/hostid")
-                    .ok()
-                    .and_then(|s| parse_host_id_text(&s))
-            })
-    }
-    .or_else(|| {
-        fs::read_to_string("/etc/machine-id")
-            .ok()
-            .and_then(|s| parse_host_id_text(&s))
-    })
-    .unwrap_or_default();
-    let os_name = std::env::consts::OS.to_string();
-    let host_metrics = Some(HostMetrics {
-        platform: os_name.clone(),
-        platform_family: "bsd".to_string(),
-        platform_version: kernel_version.clone(),
-        kernel_version,
-        kernel_arch: std::env::consts::ARCH.to_string(),
-        os: os_name,
-        uptime_seconds,
-        boot_time,
-        host_id,
-        virtualization_system: String::new(),
-        virtualization_role: String::new(),
-        num_processes: proc_count,
-    });
-    let network_metrics = collect_bsd_network_metrics();
-    let watched_out = if processes.is_some() {
-        watched.cloned()
-    } else {
-        None
-    };
-    ServerMonitorReport {
-        secret_key: secret_key.to_string(),
-        basic_infrastructure_metrics: BasicInfrastructureMetrics {
-            cpu_metrics,
-            memory_metrics,
-            disk_metrics,
-            network_metrics,
-            load_metrics,
-            host_metrics,
-        },
-        request_received_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        only_check_request_received_at: false,
-        processes,
-        watched_processes: watched_out,
-        hostname,
-        agent_version: agent_version.to_string(),
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn collect_macos_report(
-    secret_key: &str,
-    agent_version: &str,
-    watched: Option<&WatchedProcesses>,
-) -> ServerMonitorReport {
-    let hostname = run_text_cmd("hostname", &[])
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
-    let cores = run_text_cmd("sysctl", &["-n", "hw.ncpu"])
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(1)
-        .max(1);
-    let total_mem = run_text_cmd("sysctl", &["-n", "hw.memsize"])
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    let memory_metrics =
-        run_text_cmd("vm_stat", &[]).and_then(|s| parse_macos_vm_stat(&s, total_mem));
-    let cpu_metrics =
-        run_text_cmd("top", &["-l", "1", "-n", "0"]).and_then(|s| parse_macos_top_cpu(&s, cores));
-    let load_metrics =
-        run_text_cmd("sysctl", &["-n", "vm.loadavg"]).and_then(|s| parse_macos_loadavg(&s));
-    let disk_metrics = run_text_cmd("df", &["-kP"]).map(|s| parse_df_posix_disks(&s));
-    let all_procs = run_text_cmd("ps", &["-axo", "pid=,pcpu=,rss=,state=,user=,comm=,args="])
-        .map(|s| parse_ps_processes(&s, total_mem))
-        .unwrap_or_default();
-    let proc_count = all_procs.len() as u64;
-    let processes = if all_procs.is_empty() {
-        None
-    } else {
-        let mut sorted = all_procs;
-        sorted.sort_by(|a, b| {
-            b.cpu_percent
-                .total_cmp(&a.cpu_percent)
-                .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
-                .then_with(|| a.pid.cmp(&b.pid))
-        });
-        Some(select_top_and_watched_processes(
-            sorted,
-            watched,
-            MAX_REPORTED_PROCESSES,
-        ))
-    };
-    let now_secs = Utc::now().timestamp().max(0) as u64;
-    let (boot_time, uptime_seconds) = run_text_cmd("sysctl", &["-n", "kern.boottime"])
-        .and_then(|s| parse_bsd_boottime(&s, now_secs))
-        .unwrap_or((0, 0));
-    let host_id = run_text_cmd("ioreg", &["-rd1", "-c", "IOPlatformExpertDevice"])
-        .and_then(|s| parse_macos_platform_uuid(&s))
-        .unwrap_or_default();
-    let platform_version = run_text_cmd("sw_vers", &["-productVersion"])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let kernel_version = run_text_cmd("uname", &["-r"])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let host_metrics = Some(HostMetrics {
-        platform: "darwin".to_string(),
-        platform_family: "Standalone Workstation".to_string(),
-        platform_version,
-        kernel_version,
-        kernel_arch: std::env::consts::ARCH.to_string(),
-        os: "darwin".to_string(),
-        uptime_seconds,
-        boot_time,
-        host_id,
-        virtualization_system: String::new(),
-        virtualization_role: String::new(),
-        num_processes: proc_count,
-    });
-    let network_metrics = collect_bsd_network_metrics();
-    let watched_out = if processes.is_some() {
-        watched.cloned()
-    } else {
-        None
-    };
-    ServerMonitorReport {
-        secret_key: secret_key.to_string(),
-        basic_infrastructure_metrics: BasicInfrastructureMetrics {
-            cpu_metrics,
-            memory_metrics,
-            disk_metrics,
-            network_metrics,
-            load_metrics,
-            host_metrics,
-        },
-        request_received_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        only_check_request_received_at: false,
-        processes,
-        watched_processes: watched_out,
-        hostname,
-        agent_version: agent_version.to_string(),
-    }
 }
 
 #[cfg(target_os = "windows")]
