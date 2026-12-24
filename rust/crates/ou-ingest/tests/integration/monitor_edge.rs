@@ -24,7 +24,7 @@ use ou_db_pg::testing::fresh_pool;
 use ou_ingest::auth::MemoryJobEnqueuer;
 use ou_ingest::monitor_ingest::{
     self, refusal_message, IncomingMonitorAtEdge, IncomingRequestMonitorPolicy, LookupError,
-    MonitorIngestState, MonitorKeyLookup, PgMonitorKeys, ServerMonitorRecord,
+    MonitorIngestState, MonitorKeyLookup, PgMonitorKeys, ServerAtEdge, ServerMonitorRecord,
     WrongIncomingRequestSecretLimit, INCOMING_REQUEST_NOT_QUEUED_MESSAGE,
     INCOMING_REQUEST_SECRET_MISSING_MESSAGE, INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
     INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE, INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE,
@@ -235,12 +235,11 @@ impl MonitorKeyLookup for ScenarioKeys {
         }));
     }
 
-    async fn find_server(
-        &self,
-        _secret_key: &str,
-    ) -> Result<Option<WatchedProcesses>, LookupError> {
+    async fn find_server(&self, _secret_key: &str) -> Result<Option<ServerAtEdge>, LookupError> {
         Ok(None)
     }
+
+    async fn record_server_report(&self, _monitor: &ServerAtEdge, _received_at: DateTime<Utc>) {}
 }
 
 /// One `check_and_add_distinct` call.
@@ -1191,12 +1190,20 @@ async fn checks_a_server_monitors_key_over_nodes_tables() -> TestResult {
     let (status, _, answer) = send(&app, verify("%20")?).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer, json!({ "error": "Invalid Secret Key" }));
-    // A blocked project's monitors are not found.
-    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
-        .bind(project)
-        .execute(&pool)
-        .await?;
-    assert_eq!(send(&app, verify(&key)?).await?.0, StatusCode::BAD_REQUEST);
+    // The key stays right while the project is blocked: its agents go on running (#18192). A
+    // deleted project has no monitors.
+    for (set, expected) in [
+        (r#""isBlocked" = true"#, StatusCode::OK),
+        (r#""deletedAt" = now()"#, StatusCode::BAD_REQUEST),
+    ] {
+        let sql = format!(r#"UPDATE "Project" SET {set} WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        let (status, _, answer) = send(&app, verify(&key)?).await?;
+        assert_eq!(status, expected, "{set}: {answer}");
+    }
     // The database unreachable: the check fails, as Node's does.
     pool.close().await;
     let (status, _, answer) = send(&app, verify(&key)?).await?;

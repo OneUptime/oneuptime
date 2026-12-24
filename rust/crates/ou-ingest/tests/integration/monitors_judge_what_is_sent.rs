@@ -44,10 +44,13 @@ use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::snmp_trap_queue::{WaitingSnmpTraps, SNMP_TRAP_LISTS_QUEUE};
 use ou_monitor::telemetry_monitor::{
-    IncomingEmailIngestJob, ServerMonitorIngestJob, TelemetryMonitorEvaluator,
+    CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ServerMonitorIngestJob,
+    TelemetryMonitorEvaluator, SERVER_MONITOR_CHECK_ONLINE_STATUS_JOB,
 };
 use ou_probe::config::ProbeConfig;
 use ou_probe::monitors::MonitorExecutor;
+use ou_security::ClientIpResolver;
+use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
@@ -752,6 +755,95 @@ async fn reports_are_judged_whatever_characters_they_hold() -> TestResult {
     );
     assert_eq!(project.judge_reports().await?, 1);
     assert_eq!(project.incidents().await?, 6);
+    Ok(())
+}
+
+/// The payment of a project fails, and its servers' agents go on reporting. None is refused, which it
+/// would take for a wrong key and report less and less often, and nothing is judged. Once the
+/// project has paid, nobody is paged for a server that is up, its next report counts at once, and
+/// the one that went down in the meantime is found (#18192).
+#[tokio::test]
+async fn servers_are_judged_at_once_when_their_project_has_paid_again() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let mut project = Project::new(pool.clone()).await?;
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    project.evaluator = project.evaluator.clone().with_cache(cache.clone());
+    let app = monitor_ingest::router(MonitorIngestState::on_postgres(
+        pool.clone(),
+        key_secrets(),
+        Some(cache.clone()),
+        "signing-key-of-the-test",
+        ClientIpResolver::default(),
+    ));
+
+    let is_silent = json!([{ "checkOn": "Is Online", "filterType": "False" }]);
+    let is_busy =
+        json!([{ "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90 }]);
+    let mut keys = Vec::new();
+    for (filters, title) in [
+        (&is_silent, "web-1 is silent"),
+        (&is_busy, "web-1 is busy"),
+        (&is_silent, "db-1 is silent"),
+    ] {
+        let monitor = project
+            .monitor_titled("Server", json!({}), filters.clone(), title)
+            .await?;
+        keys.push(project.give_key(monitor, "serverMonitorSecretKey").await?);
+    }
+    // All reported until the payment failed.
+    sqlx::query(
+        r#"UPDATE "Monitor" SET "serverMonitorRequestReceivedAt" = now() - interval '9 days'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let subscription = |status: &'static str| {
+        sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(project.id)
+        .bind(status)
+        .execute(&pool)
+    };
+    let report = json!({ "serverMonitorResponse": {
+        "hostname": "web-1",
+        "basicInfrastructureMetrics": {
+            "cpuMetrics": { "percentUsed": 99, "cores": 4 },
+            "memoryMetrics": { "percentUsed": 10, "total": 8, "free": 7, "used": 1 },
+            "diskMetrics": [],
+        },
+    } })
+    .to_string();
+    let report_of = |key: Uuid| format!("/server-monitor/response/ingest/{key}");
+    let search = CheckServerOnlineStatusExecutor::new(
+        pool.clone(),
+        project.evaluator.clone(),
+        cache.clone(),
+        cache,
+    );
+    let job = find_job_spec(SERVER_MONITOR_CHECK_ONLINE_STATUS_JOB, false).ok_or("the job")?;
+    let run = WorkerJobContext::new(job.name, job.queue, json!({}), JobDeadline::none());
+
+    subscription("unpaid").await?;
+    // web-1 is up all the time, db-1 went down.
+    for key in &keys[..2] {
+        let answer = posted(&app, &report_of(*key), report.clone()).await?;
+        assert_eq!(answer, (StatusCode::OK, json!({})));
+    }
+    assert_eq!(project.judge_reports().await?, 0);
+    assert_eq!(search.execute(job, &run).await?.records_processed, 0);
+    assert_eq!(project.incidents().await?, 0);
+
+    subscription("active").await?;
+    // The search may come before the next report does.
+    assert_eq!(search.execute(job, &run).await?.records_processed, 1);
+    assert_eq!(project.titles().await?, ["db-1 is silent"]);
+    for key in &keys[..2] {
+        let answer = posted(&app, &report_of(*key), report.clone()).await?;
+        assert_eq!(answer, (StatusCode::OK, json!({})));
+    }
+    assert_eq!(project.judge_reports().await?, 2);
+    assert_eq!(project.titles().await?, ["db-1 is silent", "web-1 is busy"]);
     Ok(())
 }
 

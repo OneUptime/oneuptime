@@ -17,6 +17,7 @@
 //! `IncomingRequestReceivedAtStore` (#14207) is not ported, so a key is
 //! never placed because its heartbeat is tracked there.
 
+use crate::heartbeat_state::MonitorHeartbeatState;
 use crate::incoming_request::INCOMING_REQUEST;
 use crate::incoming_secrets::{
     hash_secret, monitor_access, PolicyMonitor, SecretDecision, SecretGate, SecretPolicy,
@@ -189,6 +190,9 @@ pub enum SignatureMemory {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerMonitorAtEdge {
     pub monitor_id: Uuid,
+    /// Whether its project is active. The reports to one that is blocked or
+    /// has not paid are not judged.
+    pub is_project_active: bool,
     pub watched_processes: WatchedProcesses,
 }
 
@@ -200,16 +204,19 @@ struct KeptValues {
     values: HashMap<String, (String, String)>,
 }
 
-/// The monitors of an Active project, as Node's key check reads them
-/// (`ProjectService.getActiveProjectStatusQuery`), with their steps.
-const ACTIVE_SERVER_MONITOR_STEPS_SQL: &str = r#"
-    SELECT m."monitorSteps" FROM "Monitor" m
+/// A monitor's steps, and whether its project is active
+/// (`ProjectService.getActiveProjectStatusQuery`); nothing for a deleted
+/// project.
+const SERVER_MONITOR_STEPS_SQL: &str = r#"
+    SELECT m."monitorSteps",
+           p."isBlocked" = false
+             AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($2::text[]))
+             AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($2::text[]))
+             AS "isProjectActive"
+    FROM "Monitor" m
     JOIN "Project" p ON p."_id" = m."projectId"
     WHERE m."_id" = $1
-      AND p."deletedAt" IS NULL
-      AND p."isBlocked" = false
-      AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($2::text[]))
-      AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($2::text[]))"#;
+      AND p."deletedAt" IS NULL"#;
 
 /// What the ingest endpoint reads of monitors' keys and their projects'
 /// secrets.
@@ -556,9 +563,9 @@ impl EdgeKeys {
         }
     }
 
-    /// The Server monitor of an Active project that `secret_key` names, and
-    /// what its process filters name (`/server-monitor/secret-key/verify`);
-    /// `None` when there is none.
+    /// The Server monitor that `secret_key` names, whether or not its
+    /// project is active, and what its process filters name
+    /// (`/server-monitor/secret-key/verify`); `None` when there is none.
     pub async fn find_server(
         &self,
         secret_key: &str,
@@ -574,14 +581,30 @@ impl EdgeKeys {
             .iter()
             .map(|status| (*status).to_string())
             .collect();
-        let steps: Option<Option<Value>> = sqlx::query_scalar(ACTIVE_SERVER_MONITOR_STEPS_SQL)
+        let row = sqlx::query(SERVER_MONITOR_STEPS_SQL)
             .bind(found.monitor_id)
             .bind(&statuses)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(steps.map(|steps| ServerMonitorAtEdge {
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let steps: Option<Value> = row.try_get("monitorSteps")?;
+        Ok(Some(ServerMonitorAtEdge {
             monitor_id: found.monitor_id,
+            is_project_active: row.try_get("isProjectActive")?,
             watched_processes: from_monitor_steps(&steps.unwrap_or(Value::Null)),
         }))
+    }
+
+    /// Keeps that the server of `monitor_id` reported at `received_at`, for
+    /// a report that is not judged: the search for silent servers goes by it
+    /// as soon as the project is active again.
+    pub async fn record_server_report(&self, monitor_id: Uuid, received_at: DateTime<Utc>) {
+        if let Some(cache) = &self.cache {
+            MonitorHeartbeatState::with_cache(Arc::clone(cache))
+                .record_server_report(monitor_id, received_at)
+                .await;
+        }
     }
 }

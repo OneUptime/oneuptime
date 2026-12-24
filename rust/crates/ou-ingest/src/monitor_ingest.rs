@@ -175,6 +175,19 @@ pub struct IncomingMonitorAtEdge {
     pub monitor: PolicyMonitor,
 }
 
+/// A Server monitor that the key of an agent names, as the endpoint answers
+/// the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerAtEdge {
+    /// The monitor's id, as one spelling.
+    pub monitor_id: String,
+    /// Whether its reports are judged: those to a project that is blocked or
+    /// has not paid are not.
+    pub is_judged: bool,
+    /// What its process filters name.
+    pub watched_processes: WatchedProcesses,
+}
+
 /// Why a lookup could not answer: the database, say.
 pub type LookupError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -207,9 +220,12 @@ pub trait MonitorKeyLookup: Send + Sync + fmt::Debug {
     /// (`recordRefusal`).
     async fn record_refusal(&self, monitor: &IncomingMonitorAtEdge, decision: &SecretDecision);
 
-    /// What the process filters of the Server monitor that `secret_key`
-    /// names, of an active project, name; `None` when there is none.
-    async fn find_server(&self, secret_key: &str) -> Result<Option<WatchedProcesses>, LookupError>;
+    /// The Server monitor that `secret_key` names; `None` when there is none.
+    async fn find_server(&self, secret_key: &str) -> Result<Option<ServerAtEdge>, LookupError>;
+
+    /// Keeps when the server of `monitor` reported, for a report that is not
+    /// judged: once it is judged again, it is not taken for a silent one.
+    async fn record_server_report(&self, monitor: &ServerAtEdge, received_at: DateTime<Utc>);
 }
 
 /// The id a secret registered in memory has: its place in the list.
@@ -326,13 +342,20 @@ impl MonitorKeyLookup for MemoryMonitorKeys {
     /// Nothing is written down of a monitor registered in memory.
     async fn record_refusal(&self, _monitor: &IncomingMonitorAtEdge, _decision: &SecretDecision) {}
 
-    async fn find_server(&self, secret_key: &str) -> Result<Option<WatchedProcesses>, LookupError> {
+    async fn find_server(&self, secret_key: &str) -> Result<Option<ServerAtEdge>, LookupError> {
         let guard = self.server_monitors.read();
         Ok(guard
             .iter()
             .find(|rec| ct_eq_bytes(rec.secret_key.as_bytes(), secret_key.as_bytes()))
-            .map(|rec| rec.watched_processes.clone()))
+            .map(|rec| ServerAtEdge {
+                monitor_id: rec.monitor_id.clone(),
+                is_judged: true,
+                watched_processes: rec.watched_processes.clone(),
+            }))
     }
+
+    /// Every monitor registered in memory is judged.
+    async fn record_server_report(&self, _monitor: &ServerAtEdge, _received_at: DateTime<Utc>) {}
 }
 
 /// Monitors as Node keeps them: their rows in PostgreSQL, and what Node
@@ -396,12 +419,23 @@ impl MonitorKeyLookup for PgMonitorKeys {
             .await;
     }
 
-    async fn find_server(&self, secret_key: &str) -> Result<Option<WatchedProcesses>, LookupError> {
+    async fn find_server(&self, secret_key: &str) -> Result<Option<ServerAtEdge>, LookupError> {
         Ok(self
             .edge
             .find_server(secret_key)
             .await?
-            .map(|monitor| monitor.watched_processes))
+            .map(|monitor| ServerAtEdge {
+                monitor_id: monitor.monitor_id.to_string(),
+                is_judged: monitor.is_project_active,
+                watched_processes: monitor.watched_processes,
+            }))
+    }
+
+    async fn record_server_report(&self, monitor: &ServerAtEdge, received_at: DateTime<Utc>) {
+        let monitor_id = Uuid::parse_str(&monitor.monitor_id).unwrap_or_default();
+        self.edge
+            .record_server_report(monitor_id, received_at)
+            .await;
     }
 }
 
@@ -801,10 +835,14 @@ async fn verify_server_monitor_secret(
     }
     match state.keys.find_server(trimmed).await {
         // With the answer, what the monitor's process filters name, for the
-        // agent to look for among every process (#12655).
-        Ok(Some(watched)) => {
-            (StatusCode::OK, Json(json!({ "watchedProcesses": watched }))).into_response()
-        }
+        // agent to look for among every process (#12655). The key is right
+        // while the project is not active, too: an agent that is started then
+        // would end, and its server be silent once the project is active again.
+        Ok(Some(server)) => (
+            StatusCode::OK,
+            Json(json!({ "watchedProcesses": server.watched_processes })),
+        )
+            .into_response(),
         Ok(None) => json_refusal(StatusCode::BAD_REQUEST, MONITOR_NOT_FOUND_MESSAGE),
         Err(error) => {
             tracing::error!(%error, "Could not look up a server monitor's key.");
@@ -830,8 +868,8 @@ async fn ingest_server_monitor_response(
     // Verify `secretkey` against the cached server monitor registry BEFORE reading
     // or decompressing up to 50 MiB of request body or inserting JSONB into
     // PostgreSQL `ou_jobs` (#16416).
-    match state.keys.find_server(trimmed_key).await {
-        Ok(Some(_)) => {}
+    let server = match state.keys.find_server(trimmed_key).await {
+        Ok(Some(server)) => server,
         Ok(None) => return json_refusal(StatusCode::BAD_REQUEST, MONITOR_NOT_FOUND_MESSAGE),
         Err(error) => {
             tracing::error!(%error, "Could not look up a server monitor's key during ingest.");
@@ -841,7 +879,7 @@ async fn ingest_server_monitor_response(
                 MONITOR_INGEST_RETRY_AFTER_SECS,
             );
         }
-    }
+    };
 
     let raw_body = match read_body_within(&headers, body, LARGE_BODY_LIMIT).await {
         Ok(bytes) => bytes,
@@ -855,6 +893,18 @@ async fn ingest_server_monitor_response(
             return json_refusal(StatusCode::BAD_REQUEST, "Could not read request body.");
         }
     };
+
+    // An agent that is refused takes its key for a wrong one and reports less
+    // and less often, up to every half an hour. So a report that is not judged
+    // is taken, and when it came is kept: once the project is active again, its
+    // servers are judged by their next reports, and none counts as silent.
+    if !server.is_judged {
+        state
+            .keys
+            .record_server_report(&server, (state.clock)())
+            .await;
+        return (StatusCode::OK, Json(json!({}))).into_response();
+    }
 
     let decoded = match decode_http_body(
         &headers,
