@@ -3,6 +3,8 @@
 //! Where a route ports a Node route, the test pins what Node does.
 
 mod channel_verification;
+mod dns_server;
+mod domain_lookups;
 mod errors_and_guards;
 mod files_settings;
 mod monitors_probes;
