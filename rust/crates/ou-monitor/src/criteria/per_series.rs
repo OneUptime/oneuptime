@@ -3,6 +3,7 @@
 //! trace search. Each part that meets a criteria opens a record of its own.
 //!
 //! - this file: what all of them share, and the disks of a server;
+//! - `behind_status`: which of them a monitor keeps its status for;
 //! - `device_parts`: the parts of a network device;
 //! - `grouped`: the series and groups of a telemetry query;
 //! - `series_gone`: a metric query that found no series at all.
@@ -10,13 +11,16 @@
 //! Whether a monitor is judged so says its configuration, not what one check of it found: a
 //! device whose ports could not be read is still judged on every criteria.
 
+use super::recovery::{role_of, CriteriaRole};
 use super::*;
 use std::collections::HashMap;
 
+mod behind_status;
 mod device_parts;
 mod grouped;
 mod series_gone;
 
+use behind_status::{wait_for_series_behind_status, JudgedOn};
 use device_parts::parts_of_device;
 use grouped::judge_step_grouped_check;
 use series_gone::NO_SERIES_MET_IT;
@@ -252,9 +256,15 @@ async fn judge_criteria_with_recovery(
     series: &JudgedSeries<'_>,
 ) -> Result<JudgedCriteria, NotJudged> {
     let ctx = input.ctx;
-    let criteria_already_in_effect = ctx.criteria_in_effect.is_some_and(|in_effect| {
+    let in_effect = ctx.criteria_in_effect;
+    let criteria_already_in_effect = in_effect.is_some_and(|in_effect| {
         in_effect.is_in_effect_for_series(series.stored_criteria, Some(series.fingerprint))
     });
+    let holds_series = || {
+        in_effect.is_some_and(|in_effect| {
+            in_effect.holds_series(series.stored_criteria, series.fingerprint)
+        })
+    };
     let mut judged = judge_criteria_async(
         ctx,
         &AsyncCriteriaEvalInput {
@@ -270,7 +280,7 @@ async fn judge_criteria_with_recovery(
 
     if judged.finding.is_none()
         && crate::retry_hints::has_recovery_condition(series.stored_criteria)
-        && criteria_already_in_effect
+        && holds_series()
     {
         let recovery_criteria = to_recovery_criteria(series.criteria);
         let recovery = judge_criteria_async(
@@ -311,8 +321,13 @@ struct CriteriaOverSeries<'a> {
     /// it, or, when none did, of the first one it could not be judged on, or of the first.
     result: Option<MonitorEvaluationCriteriaResult>,
     hits: Vec<SeriesHit>,
+    /// The series it was in effect for until they met its recovery condition on this check.
+    recovered: Vec<String>,
     /// Why it is met although the check has no series at all, when it is.
     met_without_series: Option<String>,
+    /// Which series it waits for, when it would bring the monitor back too soon: it is not met
+    /// then, whatever the other series make of it.
+    waits: Option<String>,
     /// Whether it might be met on a series whose earlier checks or weeks could not be read.
     is_undecided: bool,
 }
@@ -333,7 +348,9 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
                 result: (!is_active)
                     .then(|| not_met_result(criteria, "Skipped: outside configured active hours.")),
                 hits: Vec::new(),
+                recovered: Vec::new(),
                 met_without_series: None,
+                waits: None,
                 is_undecided: false,
             }
         })
@@ -351,6 +368,16 @@ impl CriteriaOverSeries<'_> {
         self.is_undecided |= judged.is_undecided;
     }
 
+    /// Whether a series met it, or the check did that has none.
+    fn is_met(&self) -> bool {
+        !self.hits.is_empty() || self.met_without_series.is_some()
+    }
+
+    /// Whether it is met and waits for no other series.
+    fn stands(&self) -> bool {
+        self.is_met() && self.waits.is_none()
+    }
+
     /// Adds the criteria and the series that met it to the verdict. The criteria is copied once
     /// for all of them.
     fn write_down(self, verdict: &mut StepVerdict, summary: &mut MonitorEvaluationSummary) {
@@ -361,9 +388,14 @@ impl CriteriaOverSeries<'_> {
             verdict.undecided_criteria_ids.push(self.id.clone());
         }
         let result = self.result;
-        summary
-            .criteria_results
-            .push(result.unwrap_or_else(|| not_met_result(self.criteria, NO_SERIES_MET_IT)));
+        let mut result = result.unwrap_or_else(|| not_met_result(self.criteria, NO_SERIES_MET_IT));
+        if let Some(waits) = self.waits {
+            result.met = false;
+            result.message = waits;
+            summary.criteria_results.push(result);
+            return;
+        }
+        summary.criteria_results.push(result);
         let first = self.hits.first().map(|hit| hit.root_cause.clone());
         let Some(root_cause) = first.or(self.met_without_series) else {
             return;
@@ -412,32 +444,42 @@ fn default_status(input: &PerSeriesStepInput<'_>) -> Option<String> {
 }
 
 /// The series of a check as its evaluation keeps them for the Series card
-/// (`MonitorSeriesTable.build`): those that met a criteria that sets a problem status first, then
-/// those that met another one, then the rest, each in the check's order, and the number of all.
+/// (`MonitorSeriesTable.build`): those that met a criteria that sets a problem status or keep the
+/// monitor's status first, then those that met another criteria, then the rest, each in the
+/// check's order, and the number of all.
 fn series_card(
     mut rows: Vec<MonitorEvaluationSeriesRow>,
     judged: &[CriteriaOverSeries<'_>],
     default_status: Option<&str>,
+    keeping_status: &[SeriesOfCheck],
 ) -> MonitorEvaluationSeries {
+    let keeping: HashSet<&str> = keeping_status
+        .iter()
+        .map(|series| series.fingerprint.as_str())
+        .collect();
     // By fingerprint: whether the series met a problem's criteria, and all the criteria it met.
     let mut met: HashMap<&str, (bool, Vec<String>)> = HashMap::new();
     for criteria in judged {
-        let is_problem = sets_a_problem_status(criteria.criteria, default_status);
+        let is_problem = role_of(criteria.criteria, default_status) == CriteriaRole::Problem;
         for hit in &criteria.hits {
             let (has_problem, ids) = met.entry(&hit.fingerprint).or_default();
             *has_problem |= is_problem;
             ids.push(criteria.id.clone());
         }
     }
+    let keeps_status =
+        |row: &MonitorEvaluationSeriesRow| keeping.contains(row.fingerprint.as_str());
     // A series that stopped reporting read nothing: it is listed only when it met a criteria, as
-    // one that fires on silence does.
+    // one that fires on silence does, or keeps the status.
     rows.retain(|row| {
         row.value.is_some()
             || row.value_kind != METRIC_VALUE_KIND
             || met.contains_key(row.fingerprint.as_str())
+            || keeps_status(row)
     });
     let count = rows.len();
     rows.sort_by_key(|row| match met.get(row.fingerprint.as_str()) {
+        _ if keeps_status(row) => 0,
         Some((true, _)) => 0,
         Some((false, _)) => 1,
         None => 2,
@@ -447,6 +489,7 @@ fn series_card(
         if let Some((_, ids)) = met.get(row.fingerprint.as_str()) {
             row.met_criteria_ids.clone_from(ids);
         }
+        row.is_keeping_status = keeps_status(row).then_some(true);
     }
     MonitorEvaluationSeries { count, rows }
 }
@@ -544,6 +587,9 @@ async fn judge_step_part_by_part(
                 fingerprint: &part.fingerprint,
             };
             let on_series = judge_criteria_with_recovery(input, &series).await?;
+            if on_series.has_recovered {
+                judged.recovered.push(part.fingerprint.clone());
+            }
             let root_cause = on_series.finding.as_ref().map(|finding| {
                 let finding = named_finding(part.heading, &part.name, finding);
                 render_root_cause(judged.criteria, &finding, context.as_ref(), failure_cause)
@@ -558,7 +604,16 @@ async fn judge_step_part_by_part(
             judged.add(on_series, hit);
         }
     }
-    write_down_series(input, out, criteria, rows);
+    let judged_on = |criteria: &Map<String, Value>| {
+        let parts = parts_of(criteria)?.into_iter();
+        let series = parts.map(|part| SeriesOfCheck {
+            fingerprint: part.fingerprint,
+            labels: part.labels,
+            context: None,
+        });
+        Some(series.collect())
+    };
+    write_down_series(input, out, criteria, rows, &judged_on);
     Ok(())
 }
 
@@ -589,13 +644,18 @@ fn named_finding(heading: &str, name: &str, finding: &str) -> String {
 fn write_down_series(
     input: &PerSeriesStepInput<'_>,
     out: &mut PerSeriesStepOut<'_>,
-    criteria: Vec<CriteriaOverSeries<'_>>,
+    mut criteria: Vec<CriteriaOverSeries<'_>>,
     rows: Option<Vec<MonitorEvaluationSeriesRow>>,
+    judged_on: JudgedOn<'_>,
 ) {
+    let behind = wait_for_series_behind_status(input, &mut criteria, judged_on);
     let default_status = default_status(input);
     out.verdict.per_series_mode = true;
     out.summary.series_judged = rows.as_ref().map(Vec::len);
-    out.summary.series = rows.map(|rows| series_card(rows, &criteria, default_status.as_deref()));
+    out.summary.series =
+        rows.map(|rows| series_card(rows, &criteria, default_status.as_deref(), &behind.keeping));
+    out.verdict.series_keeping_status = behind.keeping;
+    out.verdict.series_behind_status = behind.after;
     for judged in criteria {
         judged.write_down(out.verdict, out.summary);
     }

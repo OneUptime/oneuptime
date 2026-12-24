@@ -816,6 +816,7 @@ mod helpers_unit_tests {
                 current: None,
                 default_status: None,
                 hold_status: false,
+                keeping_status: None,
                 resources: MonitorRecordResources::for_evaluation(None),
                 acted_on: HashSet::new(),
                 is_event: false,
