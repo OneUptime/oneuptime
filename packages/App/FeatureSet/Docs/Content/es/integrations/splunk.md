@@ -167,7 +167,10 @@ Haz clic en **Enviar un evento de prueba**: un evento informativo va a Splunk co
 :::
 
 - La **URL de HEC** debe usar `https`, con un certificado en el que OneUptime confíe: las comprobaciones de certificado nunca se omiten.
-- Los eventos van en lotes de hasta 500. Un evento que Splunk rechaza se deja fuera y se nombra en **Ver error**, un colector ocupado (`503`) se reintenta, y un token o un índice rechazado detiene el envío hasta que lo corrijas.
+- Los eventos van en lotes de hasta 500, y un colector ocupado (`503`) se reintenta.
+- Un evento que Splunk rechaza se nombra en **Ver error**, y el **Estado** indica **Algunos eventos sin enviar**. OneUptime lo vuelve a enviar a los cinco minutos, y después con menos frecuencia, durante un máximo de 7 días; esperan hasta 200 eventos a la vez.
+- Cuando Splunk no responde, o rechaza la configuración o todos los eventos, el destino conserva su posición y vuelve a intentarlo en la siguiente ejecución. Su **Estado** indica **Fallando**, y **Ver error** muestra lo que respondió Splunk. Al cabo de una hora, tus Administradores de seguridad, o tus Propietarios del proyecto si no hay ninguno, reciben un correo.
+- Lo que llegó hace más de un día y aún no se pudo enviar ya no se envía. **Ver error** indica cuántos eventos fueron y cuándo llegaron.
 - Los notable events que OneUptime importó de Splunk nunca se le devuelven.
 
 ## Solución de problemas

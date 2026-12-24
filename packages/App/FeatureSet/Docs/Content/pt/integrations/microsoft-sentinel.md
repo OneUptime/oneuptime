@@ -224,7 +224,10 @@ O arquivo de exemplo, uma linha com todas as colunas da tabela:
 ]
 ```
 
-- A Logs Ingestion API aceita até 1 MB por chamada, então as linhas vão em lotes de até 500. Um lote que o Azure recusa é dividido até que a linha que ele não aceita seja encontrada e deixada de fora, e a limitação (`429`) é tentada de novo.
+- A Logs Ingestion API aceita até 1 MB por chamada, então as linhas vão em lotes de até 500. Um lote que o Azure recusa é dividido até que a linha que ele não aceita seja encontrada, e a limitação (`429`) é tentada de novo.
+- Um evento que o Azure recusa é citado em **Ver erro**, e o **Status** indica **Alguns eventos não enviados**. O OneUptime o envia de novo depois de cinco minutos, e depois com menos frequência, por até 7 dias; até 200 eventos esperam ao mesmo tempo.
+- Quando o Azure não responde, ou recusa as configurações ou todos os eventos, o destino mantém sua posição e tenta de novo na próxima execução. Seu **Status** passa a indicar **Com falha**, e **Ver erro** mostra o que o Azure respondeu. Depois de uma hora, os seus Administradores de segurança, ou os seus Proprietários do projeto quando não há nenhum, recebem um e-mail.
+- O que chegou há mais de um dia e ainda não pôde ser enviado não é mais enviado. **Ver erro** indica quantos eventos foram e quando chegaram.
 - Um `403` significa que falta ao aplicativo o **Monitoring Metrics Publisher** na regra, e um `404`, um ID imutável ou um fluxo errado.
 - Os incidentes que o OneUptime importou do Microsoft Sentinel nunca são enviados de volta a ele.
 

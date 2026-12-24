@@ -182,7 +182,10 @@ I privilegi della chiave, per il data stream predefinito:
 ```
 
 - I documenti partono in lotti di massimo 500, ciascuno con l'id del proprio evento, così un evento inviato due volte viene salvato una volta sola.
-- Un documento che Elasticsearch non riesce a mappare viene escluso e indicato in **Visualizza errore**, e uno che per ora non può accettare (`429`) viene inviato di nuovo.
+- Un documento che Elasticsearch per ora non può accettare (`429`) viene riprovato.
+- Un documento che Elasticsearch non riesce a mappare viene indicato in **Visualizza errore**, e lo **Stato** indica **Alcuni eventi non inviati**. OneUptime lo invia di nuovo dopo cinque minuti, poi meno spesso, per un massimo di 7 giorni; attendono fino a 200 eventi alla volta.
+- Quando Elasticsearch non risponde, o rifiuta le impostazioni o tutti gli eventi, la destinazione mantiene la sua posizione e riprova all'esecuzione successiva. Il suo **Stato** indica **In errore**, e **Visualizza errore** mostra cosa ha risposto Elasticsearch. Dopo un'ora, i tuoi Amministratori della sicurezza, o i tuoi Proprietari del progetto se non ce ne sono, ricevono un'email.
+- Ciò che è arrivato da più di un giorno e non è stato ancora possibile inviare non viene più inviato. **Visualizza errore** indica quanti eventi erano e quando sono arrivati.
 - Gli avvisi che OneUptime ha importato da Elastic Security non gli vengono mai rimandati.
 
 ## Risoluzione dei problemi

@@ -182,7 +182,10 @@ Los privilegios de la clave, para el flujo de datos por defecto:
 ```
 
 - Los documentos van en lotes de hasta 500, cada uno con el id propio de su evento, así que un evento enviado dos veces se guarda una sola vez.
-- Un documento que Elasticsearch no puede mapear se deja fuera y se nombra en **Ver error**, y uno que no puede aceptar por ahora (`429`) se vuelve a enviar.
+- Un documento que Elasticsearch no puede aceptar por ahora (`429`) se reintenta.
+- Un documento que Elasticsearch no puede mapear se nombra en **Ver error**, y el **Estado** indica **Algunos eventos sin enviar**. OneUptime lo vuelve a enviar a los cinco minutos, y después con menos frecuencia, durante un máximo de 7 días; esperan hasta 200 eventos a la vez.
+- Cuando Elasticsearch no responde, o rechaza la configuración o todos los eventos, el destino conserva su posición y vuelve a intentarlo en la siguiente ejecución. Su **Estado** indica **Fallando**, y **Ver error** muestra lo que respondió Elasticsearch. Al cabo de una hora, tus Administradores de seguridad, o tus Propietarios del proyecto si no hay ninguno, reciben un correo.
+- Lo que llegó hace más de un día y aún no se pudo enviar ya no se envía. **Ver error** indica cuántos eventos fueron y cuándo llegaron.
 - Las alertas que OneUptime importó de Elastic Security nunca se le devuelven.
 
 ## Solución de problemas
