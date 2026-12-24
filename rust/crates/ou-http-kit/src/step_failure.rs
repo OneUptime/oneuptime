@@ -84,17 +84,35 @@ pub fn not_sent(error: &PinnedRequestError, url: &Url) -> Option<String> {
 
 /// What the client's `words` say of an outbound proxy that opened no connection to `url`'s server
 /// (`ProxyTunnelRefusal`), for want of a login or not, or that was itself not reached.
-fn proxy_refused(words: &str, url: &Url) -> Option<String> {
+pub(crate) fn proxy_refused(words: &str, url: &Url) -> Option<String> {
     let (_, why) = words.split_once("tunnel error: ")?;
+    Some(if why.starts_with("proxy authorization required") {
+        proxy_wants_a_login(url)
+    } else if why.starts_with("failed to create underlying connection") {
+        proxy_not_reached(url)
+    } else {
+        let server = server_of(url);
+        format!("The outbound proxy did not open a connection to {server}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.")
+    })
+}
+
+/// What a request to `url` says when the outbound proxy did not take the login it was given.
+pub(crate) fn proxy_wants_a_login(url: &Url) -> String {
+    let server = server_of(url);
+    format!("The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to {server} was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.")
+}
+
+/// What a request to `url` says when there was no connection to the outbound proxy.
+pub(crate) fn proxy_not_reached(url: &Url) -> String {
+    let server = server_of(url);
+    format!("The outbound proxy could not be reached, so the request to {server} was not sent. Ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.")
+}
+
+/// `api.example.com:443`.
+fn server_of(url: &Url) -> String {
     let host = url.host_str().unwrap_or_default();
     let port = url.port_or_known_default().unwrap_or_default();
-    Some(if why.starts_with("proxy authorization required") {
-        format!("The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to {host}:{port} was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.")
-    } else if why.starts_with("failed to create underlying connection") {
-        format!("The outbound proxy could not be reached, so the request to {host}:{port} was not sent. Ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.")
-    } else {
-        format!("The outbound proxy did not open a connection to {host}:{port}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.")
-    })
+    format!("{host}:{port}")
 }
 
 impl StepRequest<'_> {

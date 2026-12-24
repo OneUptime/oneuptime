@@ -375,14 +375,16 @@ mod tests {
     use crate::state::{OAuthProvider, PlatformConfig, PlatformDomainState};
     use crate::PlatformError;
     use axum::http::{HeaderMap, HeaderValue, StatusCode};
-    use axum::routing::{get, post};
+    use axum::routing::{any, get, post};
     use axum::{Json, Router};
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
     use chrono::Utc;
     use ou_http_kit::ssrf::AllowlistEntry;
+    use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
     use serde_json::{json, Value};
     use std::collections::HashMap;
+    use std::future::IntoFuture as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::net::TcpListener;
@@ -595,6 +597,55 @@ mod tests {
             resolve_zoom_api_base(Some("https://evil.example.com"), "https://def"),
             "https://def"
         );
+    }
+
+    /// What a provider's three requests come to when it is at `url`: the one for tokens, the one
+    /// for who signed in, and the one that takes a sign-in back.
+    async fn asked_at(url: &str, ssrf_policy: SsrfPolicy) -> [Result<Value, String>; 3] {
+        let provider = LiveVideoCallOAuthProvider::new(VideoCallOAuthConfig {
+            ssrf_policy,
+            ..VideoCallOAuthConfig::default()
+        });
+        let tokens = provider.post_json(url, HeaderMap::new(), String::new());
+        let tokens = tokens.await.map_err(|failure| format!("{failure:?}"));
+        let person = provider.get_json(url, HeaderMap::new());
+        let person = person.await.map_err(|failure| format!("{failure:?}"));
+        let taken_back = provider.post_allow_empty(url, HeaderMap::new(), String::new());
+        [tokens, person, taken_back.await.map(|()| Value::Null)]
+    }
+
+    /// #17553: a provider is asked through the outbound proxy the environment names, and directly
+    /// when it is in `NO_PROXY`. The test runs itself again as a child process behind such a proxy.
+    #[tokio::test]
+    async fn a_provider_is_asked_through_the_proxy() -> Result<(), TestError> {
+        if is_behind_a_proxy() {
+            // An address on the internet. The test's proxy opens no connection to it.
+            let refused = "HTTP request failed: The outbound proxy did not open a connection to 93.184.216.34:443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.";
+            for said in asked_at("https://93.184.216.34", SsrfPolicy::default()).await {
+                let said = said.err().ok_or("the proxy let it through")?;
+                assert!(said.contains(refused), "{said}");
+            }
+
+            let person = json!({ "id": "user-1" });
+            let answer = person.clone();
+            let app = Router::new().fallback(any(|| async move { Json(answer) }));
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let near = format!("http://{}", listener.local_addr()?);
+            tokio::spawn(axum::serve(listener, app).into_future());
+            assert_eq!(
+                asked_at(&near, loopback_ssrf()).await,
+                [Ok(person.clone()), Ok(person), Ok(Value::Null)]
+            );
+
+            // Refused before anybody is asked, as without a proxy.
+            let private = asked_at("https://10.0.0.5", SsrfPolicy::default()).await;
+            assert!(private.iter().all(Result::is_err), "{private:?}");
+            return Ok(());
+        }
+        let test = "video_call_oauth::tests::a_provider_is_asked_through_the_proxy";
+        let asked = run_behind_a_proxy(test, "127.0.0.1").await?;
+        assert_eq!(asked, ["CONNECT 93.184.216.34:443"; 3]);
+        Ok(())
     }
 
     #[tokio::test]
