@@ -9,7 +9,7 @@
 
 use crate::state::ProbeRecord;
 use chrono::{DateTime, Utc};
-use ou_cache::{CacheBackend, CacheStructures};
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, CacheStructures};
 use ou_model_hooks::probe_disagreement::{self, ProbeDisagreement};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -37,6 +37,8 @@ const LIVE_COPY_WITHIN_MS: i64 = 180_000;
 const RECENT_PROBLEMS_FRESH_MS: i64 = 86_400_000;
 const POLL_MINUTES_COUNTED: i64 = 10;
 const POLL_MIN_MINUTES_COUNTED: usize = 3;
+/// How long a minute's claimed polls are kept: the minutes that are read, twice over.
+const POLLS_CLAIMED_KEPT_FOR: Duration = Duration::from_secs(POLL_MINUTES_COUNTED as u64 * 2 * 60);
 const POLL_HEADROOM: f64 = 1.25;
 const MAX_POLLS_AT_ONCE_PER_COPY: u64 = 250;
 const POLLS_AT_ONCE_STEP: u64 = 5;
@@ -368,6 +370,57 @@ fn round_up_step(val: u64, step: u64) -> u64 {
     val.div_ceil(step).saturating_mul(step)
 }
 
+fn polls_claimed_key(probe_id: &str, minute: i64) -> String {
+    let probe_id = probe_id.trim().to_ascii_lowercase();
+    format!("{PROBE_DEVICE_POLLS_CLAIMED_PREFIX}{probe_id}:{minute}")
+}
+
+/// Adds the network devices that a probe claimed at `now_ms` to its count of that minute
+/// (`ProbeDevicePollRate.recordClaimed`). All copies of a probe add to the same count.
+pub async fn count_claimed_device_polls(
+    cache: &dyn AtomicCacheBackend,
+    probe_id: &str,
+    claimed: u64,
+    now_ms: i64,
+) -> Result<(), CacheError> {
+    let key = polls_claimed_key(probe_id, now_ms / 60_000);
+    cache
+        .increment_by_with_expiry(&key, claimed, POLLS_CLAIMED_KEPT_FOR)
+        .await?;
+    Ok(())
+}
+
+/// The devices that a probe polled a minute since `since_ms`, over the last
+/// [`POLL_MINUTES_COUNTED`] whole minutes at most (`ProbeDevicePollRate.getPollsPerMinute`): the
+/// minutes before the first one with a claim are not counted. None when too few are.
+async fn device_polls_per_minute(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    probe_id: &str,
+    since_ms: i64,
+    now_ms: i64,
+) -> Option<f64> {
+    let current_minute = now_ms / 60_000;
+    let first_minute = (since_ms / 60_000 + 1).max(current_minute - POLL_MINUTES_COUNTED);
+    let keys: Vec<String> = (first_minute..current_minute)
+        .map(|minute| polls_claimed_key(probe_id, minute))
+        .collect();
+    if keys.len() < POLL_MIN_MINUTES_COUNTED {
+        return None;
+    }
+    let read = cache?.get_many(&keys);
+    let read = tokio::time::timeout(VALKEY_READ_TIMEOUT, read).await;
+    let counted: Vec<u64> = read
+        .ok()?
+        .ok()?
+        .into_iter()
+        .map(|count| count.and_then(|count| count.trim().parse().ok()))
+        .map(Option::unwrap_or_default)
+        .skip_while(|count| *count == 0)
+        .collect();
+    let total = counted.iter().copied().fold(0, u64::saturating_add);
+    (counted.len() >= POLL_MIN_MINUTES_COUNTED).then_some(total as f64 / counted.len() as f64)
+}
+
 /// Computes `GET /probe/:id/device-poll-capacity` matching Node's `ProbeDevicePollCapacity`.
 pub async fn compute_probe_device_poll_capacity(
     cache: Option<&Arc<dyn CacheBackend>>,
@@ -402,33 +455,11 @@ pub async fn compute_probe_device_poll_capacity(
     }
 
     let pid_lower = probe.id.trim().to_ascii_lowercase();
-    let current_minute = now_ms / 60_000;
-    let first_minute = (behind_since_ms / 60_000 + 1).max(current_minute - POLL_MINUTES_COUNTED);
-    let last_minute = current_minute - 1;
-    if last_minute < first_minute {
+    let polls_per_minute =
+        device_polls_per_minute(cache, &pid_lower, behind_since_ms, now_ms).await;
+    let Some(polls_per_minute) = polls_per_minute else {
         return unknown(device_count, polls_due_per_minute, 0.0);
-    }
-
-    let mut total_claimed = 0u64;
-    let mut minutes_counted = 0usize;
-    for minute in first_minute..=last_minute {
-        let key = format!("{PROBE_DEVICE_POLLS_CLAIMED_PREFIX}{pid_lower}:{minute}");
-        if let Some(raw) = read_string(cache, &key).await {
-            if let Ok(n) = raw.trim().parse::<u64>() {
-                total_claimed = total_claimed.saturating_add(n);
-            }
-        }
-        minutes_counted += 1;
-    }
-
-    if minutes_counted < POLL_MIN_MINUTES_COUNTED {
-        return unknown(device_count, polls_due_per_minute, 0.0);
-    }
-
-    let polls_per_minute = (total_claimed as f64) / (minutes_counted as f64);
-    if polls_per_minute <= 0.0 {
-        return unknown(device_count, polls_due_per_minute, 0.0);
-    }
+    };
 
     let rounded_due = (polls_due_per_minute * 100.0).round() / 100.0;
     let rounded_rate = (polls_per_minute * 100.0).round() / 100.0;
@@ -541,7 +572,7 @@ pub fn sanitize_snmp_trap_receiver(raw: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_cache::{CacheError, LocalCacheBackend};
+    use ou_cache::LocalCacheBackend;
     use ou_model_hooks::probe_disagreement::ProbeCheck;
 
     /// Keeps `fields` as the hash at `key`.
@@ -700,21 +731,24 @@ mod tests {
         // Clear refusal so capacity evaluates
         mem.delete(PROBE_SCHEDULING_METRICS_KEY).await?;
         let cur_min = now_ms / 60_000;
-        for off in 1..=5 {
-            mem.set(
-                &format!("{PROBE_DEVICE_POLLS_CLAIMED_PREFIX}{pid}:{}", cur_min - off),
-                "40".to_string(),
-                ttl,
-            )
-            .await?;
+        // Two copies of the probe claim devices, for the last five minutes, and in this one.
+        for off in 0..=5 {
+            for claimed in [25, 15] {
+                let at = now_ms - off * 60_000;
+                count_claimed_device_polls(mem.as_ref(), &pid.to_uppercase(), claimed, at).await?;
+            }
         }
+        let last = format!("{PROBE_DEVICE_POLLS_CLAIMED_PREFIX}{pid}:{}", cur_min - 1);
+        assert_eq!(mem.get(&last).await?.as_deref(), Some("40"));
         let needs =
             compute_probe_device_poll_capacity(Some(&cache), &probe, 50, 100.0, now_ms).await;
         assert_eq!(needs["verdict"], "NeedsMore");
+        // The minutes before the first claim are not counted.
+        assert_eq!(needs["pollsPerMinute"], 40.0);
         assert!(needs["suggestedCopies"].as_u64().unwrap_or(0) >= 1);
         assert!(needs["suggestedPollsAtOnceEach"].as_u64().is_some());
 
-        // CatchingUp when rate >= due (5 * 40 / 9 = 22.22 >= 20.0)
+        // CatchingUp when rate >= due (40 >= 20)
         let catching =
             compute_probe_device_poll_capacity(Some(&cache), &probe, 50, 20.0, now_ms).await;
         assert_eq!(catching["verdict"], "CatchingUp");
