@@ -165,7 +165,7 @@ impl ProjectLlm for ScriptedModel {
 
 impl World {
     /// A runbook of the project, turned on with a step, or turned off.
-    async fn described_runbook(
+    pub(crate) async fn described_runbook(
         &self,
         name: &str,
         description: &str,
@@ -186,7 +186,12 @@ impl World {
     }
 
     /// An AI rule of incidents that leaves the fix to OneUptime AI, in `mode`, naming `runbooks`.
-    async fn picking_rule(&self, name: &str, mode: &str, runbooks: &[Uuid]) -> TestResult<Uuid> {
+    pub(crate) async fn picking_rule(
+        &self,
+        name: &str,
+        mode: &str,
+        runbooks: &[Uuid],
+    ) -> TestResult<Uuid> {
         let rule = self.ai_rule("Incident", name).await?;
         sqlx::query(r#"UPDATE "AutoRemediationRule" SET "executionMode" = $2 WHERE "_id" = $1"#)
             .bind(rule)
@@ -238,7 +243,7 @@ impl World {
     pub(crate) async fn work(
         &self,
         run_id: Uuid,
-        model: &Arc<ScriptedModel>,
+        model: &Arc<impl ProjectLlm + 'static>,
     ) -> TestResult<String> {
         self.work_reaching(run_id, model, None).await
     }
@@ -247,7 +252,7 @@ impl World {
     pub(crate) async fn work_reaching(
         &self,
         run_id: Uuid,
-        model: &Arc<ScriptedModel>,
+        model: &Arc<impl ProjectLlm + 'static>,
         external_mcp: Option<ExternalMcpAccess>,
     ) -> TestResult<String> {
         sqlx::query(
