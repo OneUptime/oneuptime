@@ -78,13 +78,50 @@ impl JobWithRecord {
             return Ok(());
         }
         let is_new = self.gather(conn, list, most).await;
-        let outcome = match &is_new {
+        self.count_queued(&is_new);
+        is_new.map(|_| ())
+    }
+
+    /// Counts the job as queued if it `is_new`, and not one that was there.
+    fn count_queued(&self, is_new: &Result<bool, sqlx::Error>) {
+        let outcome = match is_new {
             Ok(true) => Enqueued::Enqueued,
             Ok(false) => Enqueued::Deduplicated,
             Err(_) => Enqueued::Error,
         };
         count_enqueue(self.queue, outcome);
-        is_new.map(|_| ())
+    }
+
+    /// [`Self::queue_on`] for a job that is told more as time goes on: where one of its name waits
+    /// or runs, `part`, a path in its payload, becomes what it is in this one's. One that runs is
+    /// handed that when it is tried another time.
+    pub async fn queue_or_tell_on(
+        &self,
+        conn: &mut PgConnection,
+        part: &[&str],
+    ) -> Result<(), sqlx::Error> {
+        if !self.has_queue(conn).await? {
+            return Ok(());
+        }
+        let is_new = sqlx::query_scalar(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4))
+               ON CONFLICT ("queue", "idempotency_key")
+               WHERE "idempotency_key" IS NOT NULL AND "status" IN ('queued', 'running')
+               DO UPDATE SET
+                   "payload" = jsonb_set("ou_jobs"."payload", $5, EXCLUDED."payload" #> $5),
+                   "updated_at" = NOW()
+               RETURNING (xmax = 0)"#,
+        )
+        .bind(self.queue)
+        .bind(&*with_queueing_trace(Cow::Borrowed(&self.payload)))
+        .bind(&self.idempotency_key)
+        .bind(self.held_for.as_secs_f64())
+        .bind(part)
+        .fetch_one(conn)
+        .await;
+        self.count_queued(&is_new);
+        is_new.map(|_: bool| ())
     }
 
     /// Whether the job is a new one, and not one that waited.
