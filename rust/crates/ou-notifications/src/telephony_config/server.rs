@@ -56,8 +56,23 @@ pub enum SentThrough {
     Twilio,
     /// Another provider, or the server's own SMS and call gateway.
     Other(Box<AlternativeProviderConfig>),
-    /// Nothing, and why: what was chosen is not set up right.
-    Nothing(String),
+    /// Nothing: what was chosen is not set up right.
+    Nothing(NotSetUp),
+}
+
+/// What was chosen, and why it cannot send.
+#[derive(Debug, Clone)]
+pub struct NotSetUp {
+    why: String,
+    /// What was typed for the provider. Its webhooks are checked with this all the same: it may
+    /// still report on what it sent before.
+    typed: Option<(TelephonyProviderKind, ProviderSettings)>,
+}
+
+impl From<String> for NotSetUp {
+    fn from(why: String) -> Self {
+        Self { why, typed: None }
+    }
 }
 
 impl SentThrough {
@@ -82,7 +97,7 @@ impl SentThrough {
 
 /// How the server sends messages of its own, and those of the projects without an account of
 /// theirs. Read again for every message, so that a change in the Admin Dashboard counts at once.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ServerTelephonyConfig {
     pub sms: SentThrough,
     pub calls: SentThrough,
@@ -95,6 +110,18 @@ pub struct ServerTelephonyConfig {
     pub gateway_secrets: Vec<String>,
     pub whatsapp: ServerWhatsAppConfig,
     pub telegram: ServerTelegramConfig,
+}
+
+impl std::fmt::Debug for ServerTelephonyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Without the secrets.
+        f.debug_struct("ServerTelephonyConfig")
+            .field("sms", &self.sms)
+            .field("calls", &self.calls)
+            .field("twilio", &self.twilio)
+            .field("twilio_problem", &self.twilio_problem)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ServerTelephonyConfig {
@@ -171,7 +198,7 @@ impl ServerTelephonyConfig {
     ) -> Result<Sender, String> {
         match self.channel(is_call) {
             SentThrough::Other(config) => Ok(Sender::Other(config.clone())),
-            SentThrough::Nothing(why) => Err(why.clone()),
+            SentThrough::Nothing(chosen) => Err(chosen.why.clone()),
             SentThrough::Twilio => {
                 if let Some(problem) = &self.twilio_problem {
                     return Err(problem.clone());
@@ -190,7 +217,7 @@ impl ServerTelephonyConfig {
     pub fn set_up_problem(&self, is_call: bool) -> Option<String> {
         match self.channel(is_call) {
             SentThrough::Other(_) => None,
-            SentThrough::Nothing(why) => Some(why.clone()),
+            SentThrough::Nothing(chosen) => Some(chosen.why.clone()),
             SentThrough::Twilio => self.twilio_problem.clone().or_else(|| match &self.twilio {
                 Some(account) => account.numbers.cannot_send_reason(is_call),
                 None => Some(nothing_set_up(is_call)),
@@ -242,10 +269,17 @@ impl ServerTelephonyConfig {
     /// What the webhooks of `kind` about the messages this server sends on its own account (its
     /// calls, when `is_call`) are checked with. None when that channel is another provider's, or
     /// has no such secret.
-    pub fn webhook_secret(&self, kind: TelephonyProviderKind, is_call: bool) -> Option<&str> {
-        let provider = self.channel(is_call).other();
-        let provider = provider.filter(|provider| provider.kind == kind)?;
-        provider.webhook_secret.as_deref()
+    pub fn webhook_secret(&self, kind: TelephonyProviderKind, is_call: bool) -> Option<String> {
+        match self.channel(is_call) {
+            SentThrough::Other(provider) if provider.kind == kind => {
+                provider.webhook_secret.clone()
+            }
+            SentThrough::Nothing(NotSetUp {
+                typed: Some((typed_for, typed)),
+                ..
+            }) if *typed_for == kind => typed.webhook_secret(kind),
+            _ => None,
+        }
     }
 }
 
@@ -413,7 +447,10 @@ impl Saved {
         if kind != TelephonyProviderKind::Gateway {
             let saved = ProviderSettings::new(settings, secrets);
             return match settings_problem(kind, &saved, false, is_call) {
-                Some(problem) => SentThrough::Nothing(problem),
+                Some(why) => SentThrough::Nothing(NotSetUp {
+                    why,
+                    typed: Some((kind, saved)),
+                }),
                 None => SentThrough::provider(kind, saved),
             };
         }
@@ -423,7 +460,7 @@ impl Saved {
         };
         if !has_url(&settings) {
             let Some(url) = &self.gateway_url else {
-                return SentThrough::Nothing(nothing_set_up(is_call));
+                return SentThrough::Nothing(nothing_set_up(is_call).into());
             };
             settings.insert("url".to_owned(), Value::from(url.as_str()));
             let secret = self.gateway_secret.as_deref().unwrap_or_default();
@@ -463,15 +500,15 @@ fn read_named(
     variable: &str,
     written: &str,
     is_call: bool,
-) -> Result<SentThrough, String> {
+) -> Result<SentThrough, NotSetUp> {
     let kind = parse_telephony_provider_kind(written)
         .ok_or_else(|| format!("{variable} is set to an unknown provider \"{written}\"."))?;
     let provider = provider_kind_db_name(kind);
     if !kind.can(is_call) {
         let channel = if is_call { "Call" } else { "SMS" };
-        return Err(format!(
+        return Err(NotSetUp::from(format!(
             "{variable} is set to {provider}, which does not support {channel}."
-        ));
+        )));
     }
     if kind == TelephonyProviderKind::Twilio {
         return Ok(SentThrough::Twilio);
@@ -489,16 +526,22 @@ fn read_named(
     };
     let settings = object("CONFIG", "must be valid JSON.");
     let secrets = object("SECRETS", "is not valid JSON.");
-    let (settings, secrets) = match (settings, secrets) {
-        (Ok(settings), Ok(secrets)) => (settings, secrets),
-        (settings, secrets) => {
-            let problems = [settings.err(), secrets.err()];
-            return Err(problems.into_iter().flatten().collect::<Vec<_>>().join(" "));
-        }
+    let unread: Vec<String> = [&settings, &secrets]
+        .into_iter()
+        .filter_map(|read| read.as_ref().err().cloned())
+        .collect();
+    let typed = ProviderSettings::new(settings.unwrap_or_default(), secrets.unwrap_or_default());
+    let why = if unread.is_empty() {
+        settings_problem(kind, &typed, false, is_call)
+            .map(|problem| format!("{variable} ({provider}): {problem}"))
+    } else {
+        Some(unread.join(" "))
     };
-    let saved = ProviderSettings::new(settings, secrets);
-    match settings_problem(kind, &saved, false, is_call) {
-        Some(problem) => Err(format!("{variable} ({provider}): {problem}")),
-        None => Ok(SentThrough::provider(kind, saved)),
+    match why {
+        Some(why) => Err(NotSetUp {
+            why,
+            typed: Some((kind, typed)),
+        }),
+        None => Ok(SentThrough::provider(kind, typed)),
     }
 }

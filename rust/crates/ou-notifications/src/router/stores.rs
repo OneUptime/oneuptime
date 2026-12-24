@@ -537,7 +537,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         is_call: bool,
     ) -> Result<Option<String>, DbError> {
         let config = self.load_server_telephony_config().await?;
-        Ok(config.webhook_secret(provider, is_call).map(str::to_owned))
+        Ok(config.webhook_secret(provider, is_call))
     }
 
     /// Loads `GlobalConfig` Telegram settings (decrypted) per request.
