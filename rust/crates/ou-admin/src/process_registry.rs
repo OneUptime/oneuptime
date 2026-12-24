@@ -4,8 +4,8 @@
 //! A server process starts this once its routes are mounted (`ou-app`). From
 //! then on:
 //!
-//! - every [`PROCESS_REPORT_EVERY_MS`] it rewrites its view in one Valkey
-//!   hash ([`PROCESS_VIEWS_KEY`]), under its host and role: its release, when
+//! - every [`PROCESS_REPORT_EVERY_MS`] it rewrites its view in one hash of the
+//!   server's cache ([`PROCESS_VIEWS_KEY`]), under its host and role: its release, when
 //!   it started, the memory it holds against its container's limit, and its
 //!   last reports' longest stall ([`StallWatch`]);
 //! - at its start it pushes a start onto a list of boots
@@ -19,9 +19,13 @@
 //! - a boot that fails pushes "failed to start", and a server that ends on
 //!   an error "crashed", each with the error's first line, redacted as a log
 //!   line is ([`record_fatal_end`]): through its registry when it runs one,
-//!   else through a Valkey connection of its own, for a boot that failed
-//!   before it connected. Once the cause is fixed, Health > Processes still
-//!   says why the boots before failed.
+//!   else through a connection of its own, for a boot that failed before it
+//!   connected. Once the cause is fixed, Health > Processes still says why the
+//!   boots before failed.
+//!
+//! Without a Valkey the server's cache ends with its process, so `ou-app` copies
+//! these two keys to PostgreSQL ([`PROCESS_REGISTRY_KEYS`]), and the next process
+//! goes on with the copy: how this one ended is known after it has.
 //!
 //! Its view also says what it reads of its own settings ([`process_config`]):
 //! the runtime checks OneUptime Health makes, a fingerprint of each setting
@@ -34,7 +38,7 @@
 //!
 //! Health > Processes reads both ([`read_fleet`]), with the reading process's
 //! own view taken live. None of it may hold a process up: every command is
-//! bounded and a failed one is dropped; with Valkey away the page says that
+//! bounded and a failed one is dropped; with the cache away the page says that
 //! the processes cannot be read.
 //!
 //! This release's processes have no heap limit of their own, as a Node.js
@@ -43,16 +47,19 @@
 
 use ou_runtime::faults::caught;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ou_cache::{CacheMode, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheMode, CacheStructures, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_db_pg::copied_values::PgCopiedValues;
 use parking_lot::Mutex;
 use serde_json::Value;
+use sqlx::PgPool;
 
 use crate::health_history::iso;
 use crate::process_health::{
@@ -67,6 +74,8 @@ use crate::runtime_config::RuntimeConfigFacts;
 pub const PROCESS_VIEWS_KEY: &str = "process-registry:views";
 /// The list of boots, newest first (`PROCESS_BOOTS_KEY`).
 pub const PROCESS_BOOTS_KEY: &str = "process-registry:boots";
+/// What the next process of a server reads of this one.
+pub const PROCESS_REGISTRY_KEYS: [&str; 2] = [PROCESS_VIEWS_KEY, PROCESS_BOOTS_KEY];
 /// The boots kept: a day of an install's restarts, or the last of a crash
 /// loop (`BOOTS_KEPT_AT_MOST`).
 pub const BOOTS_KEPT_AT_MOST: usize = 400;
@@ -79,7 +88,7 @@ pub const SETTINGS_FINGERPRINT_CONTEXT: &str = "oneuptime:process-settings:v1:";
 const VIEWS_KEY_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long the boots outlive their last push: twice the day they are read for.
 const BOOTS_KEY_TTL: Duration = Duration::from_secs(2 * 24 * 60 * 60);
-/// No Valkey command here may take longer than this (`COMMAND_TIMEOUT_MS`).
+/// No command here may take longer than this (`COMMAND_TIMEOUT_MS`).
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(1500);
 /// A fatal end is recorded within this, or not at all (`FATAL_END_TIMEOUT_MS`).
 pub const FATAL_END_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -361,17 +370,25 @@ impl StallWatch {
     }
 }
 
-/// This process's own record in Valkey (`ProcessRegistry`).
-#[derive(Debug)]
+/// This process's own record in the server's cache (`ProcessRegistry`).
 pub struct ProcessRegistry {
     identity: ProcessIdentity,
     config: ProcessConfig,
-    valkey: Arc<ValkeyCacheBackend>,
+    cache: Arc<dyn CacheBackend>,
     keys: ProcessRegistryKeys,
     memory_limit_bytes: Option<u64>,
     stalls: Arc<StallWatch>,
     samples: Mutex<Vec<ProcessSample>>,
     stopped: tokio::sync::OnceCell<()>,
+}
+
+impl fmt::Debug for ProcessRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProcessRegistry")
+            .field("identity", &self.identity)
+            .field("keys", &self.keys)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The registry this process runs, once started: Health > Processes takes
@@ -417,17 +434,17 @@ pub fn start(registry: ProcessRegistry, stop: impl Future<Output = ()> + Send + 
 }
 
 impl ProcessRegistry {
-    /// The record of `identity`, written to `valkey` under `keys`.
+    /// The record of `identity`, written to `cache` under `keys`.
     pub fn new(
         identity: ProcessIdentity,
         config: ProcessConfig,
-        valkey: Arc<ValkeyCacheBackend>,
+        cache: impl CacheBackend + 'static,
         keys: ProcessRegistryKeys,
     ) -> Self {
         Self {
             identity,
             config,
-            valkey,
+            cache: Arc::new(cache),
             keys,
             memory_limit_bytes: container_memory_limit_bytes(|path| {
                 std::fs::read_to_string(path).ok()
@@ -497,7 +514,7 @@ impl ProcessRegistry {
         }
         self.take_sample();
         let view = serde_json::to_string(&self.own_view(now)).map_err(|err| err.to_string())?;
-        bounded(self.valkey.hash_set_with_expiry(
+        bounded(self.cache.hash_set_with_expiry(
             &self.keys.views,
             &self.identity.view_field(),
             &view,
@@ -509,7 +526,7 @@ impl ProcessRegistry {
     /// The start at `now`, with what the boot before it on this host last
     /// reported: the view it is about to replace (`announceStart`).
     pub async fn announce_start(&self, now: DateTime<Utc>) -> Result<(), String> {
-        let views = bounded(self.valkey.hash_entries(&self.keys.views)).await?;
+        let views = bounded(self.cache.hash_entries(&self.keys.views)).await?;
         let previous = views
             .get(&self.identity.view_field())
             .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -557,7 +574,7 @@ impl ProcessRegistry {
                     tracing::debug!("Could not record how this process ends: {err}");
                 }
                 let field = [self.identity.view_field()];
-                if let Err(err) = bounded(self.valkey.hash_delete(&self.keys.views, &field)).await {
+                if let Err(err) = bounded(self.cache.hash_delete(&self.keys.views, &field)).await {
                     tracing::debug!("Could not take this process's view away: {err}");
                 }
             })
@@ -565,7 +582,7 @@ impl ProcessRegistry {
     }
 
     async fn push(&self, record: &ProcessBootRecord) -> Result<(), String> {
-        push_boot(&self.valkey, &self.keys, record).await
+        push_boot(&self.cache, &self.keys, record).await
     }
 
     /// The start, then a report every [`PROCESS_REPORT_EVERY_MS`] until
@@ -597,13 +614,28 @@ impl ProcessRegistry {
 
 /// `record` pushed onto the boots, the newest [`BOOTS_KEPT_AT_MOST`] kept.
 async fn push_boot(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     keys: &ProcessRegistryKeys,
     record: &ProcessBootRecord,
 ) -> Result<(), String> {
     let text = serde_json::to_string(record).map_err(|err| err.to_string())?;
-    bounded(valkey.list_push_front_kept(&keys.boots, &text, BOOTS_KEPT_AT_MOST, BOOTS_KEY_TTL))
-        .await
+    bounded(cache.list_push_front_kept(&keys.boots, &text, BOOTS_KEPT_AT_MOST, BOOTS_KEY_TTL)).await
+}
+
+/// Adds `record` to the copy of the boots in the database `pool` connects to: a process that
+/// never came to have the server's own cache says there how it ended, where the next one reads it.
+async fn push_boot_to_the_copy(
+    pool: &PgPool,
+    keys: &ProcessRegistryKeys,
+    record: &ProcessBootRecord,
+) -> Result<(), String> {
+    let copies = PgCopiedValues::new(pool.clone());
+    let own = LocalCacheBackend::new(10).with_a_copy_of([""]);
+    let kept = copies.read_one(&keys.boots).await;
+    own.take_back(kept.map_err(|err| err.to_string())?.into_iter().collect());
+    push_boot(&own, keys, record).await?;
+    let written = copies.write(&own.changed()).await;
+    written.map_err(|err| err.to_string())
 }
 
 /// Whether this process said how it ended on an error already.
@@ -612,12 +644,13 @@ static FATAL_END_RECORDED: AtomicBool = AtomicBool::new(false);
 /// Records that this server process ends on `error` (Node's
 /// `ProcessRegistry.recordFailedStart` and `recordCrash`, #12763), where
 /// [`record_this_process`] said it is one, and once: through its registry
-/// when it runs one, else through a Valkey connection of its own, made from
-/// `env`, for a boot that failed before it connected. At most
-/// [`FATAL_END_TIMEOUT`]; a record that cannot be written is dropped, and
-/// never what fails the exit.
+/// when it runs one, else, for a boot that failed before it connected, through
+/// a Valkey connection of its own, made from `env`, or without a Valkey in the
+/// database `pool` connects to. At most [`FATAL_END_TIMEOUT`]; a record that
+/// cannot be written is dropped, and never what fails the exit.
 pub async fn record_fatal_end(
     env: &EnvSource,
+    pool: &PgPool,
     role: &str,
     version: &str,
     end: FatalEnd,
@@ -628,6 +661,7 @@ pub async fn record_fatal_end(
     }
     record_fatal_end_under(
         env,
+        pool,
         &ProcessRegistryKeys::default(),
         running(),
         ProcessIdentity::new(role, version, env, crate::own_work::process_started_at()),
@@ -637,10 +671,10 @@ pub async fn record_fatal_end(
     .await;
 }
 
-/// [`record_fatal_end`] under `keys`: through `registry` when there is one,
-/// else as `identity`, through a Valkey connection of its own.
+/// [`record_fatal_end`] under `keys`: through `registry` when there is one, else as `identity`.
 pub async fn record_fatal_end_under(
     env: &EnvSource,
+    pool: &PgPool,
     keys: &ProcessRegistryKeys,
     registry: Option<Arc<ProcessRegistry>>,
     identity: ProcessIdentity,
@@ -650,28 +684,21 @@ pub async fn record_fatal_end_under(
     let record = async {
         if let Some(registry) = registry {
             registry.record_fatal_end(end, error).await;
-            return;
+            return Ok(());
         }
-        let Ok(CacheMode::Valkey { url, tls }) = CacheMode::from_env(env) else {
-            return;
-        };
-        match ValkeyCacheBackend::connect_with_tls(&url, &tls).await {
-            Ok(valkey) => {
-                let ended = identity.fatal_record(end, Utc::now(), error);
-                if let Err(err) = push_boot(&valkey, keys, &ended).await {
-                    tracing::debug!("Could not record how this process ends: {err}");
-                }
+        let ended = identity.fatal_record(end, Utc::now(), error);
+        match CacheMode::from_env(env).map_err(|err| err.to_string())? {
+            CacheMode::Valkey { url, tls } => {
+                let valkey = ValkeyCacheBackend::connect_with_tls(&url, &tls).await;
+                push_boot(&valkey.map_err(|err| err.to_string())?, keys, &ended).await
             }
-            Err(err) => {
-                tracing::debug!("Could not reach Valkey to record how this process ends: {err}")
-            }
+            CacheMode::InProcess { .. } => push_boot_to_the_copy(pool, keys, &ended).await,
         }
     };
-    if tokio::time::timeout(FATAL_END_TIMEOUT, record)
-        .await
-        .is_err()
-    {
-        tracing::debug!("Could not record how this process ends in time");
+    match tokio::time::timeout(FATAL_END_TIMEOUT, record).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => tracing::debug!("Could not record how this process ends: {err}"),
+        Err(_) => tracing::debug!("Could not record how this process ends in time"),
     }
 }
 
@@ -683,19 +710,19 @@ async fn bounded<T>(
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(err)) => Err(err.to_string()),
         Err(_) => Err(format!(
-            "Valkey did not answer within {} ms",
+            "the cache did not answer within {} ms",
             COMMAND_TIMEOUT.as_millis()
         )),
     }
 }
 
-/// Every process, as Valkey holds them under `keys`, with `own` - the
+/// Every process, as the server's cache holds them under `keys`, with `own` - the
 /// reading process's view, taken live - in place of what it last wrote
 /// (`ProcessRegistry.read`). Views no process rewrote for an hour are taken
-/// away. An error when Valkey cannot be read: the page says the processes
+/// away. An error when the cache cannot be read: the page says the processes
 /// cannot be listed, never that none runs.
 pub async fn read_fleet(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     keys: &ProcessRegistryKeys,
     own: Option<ProcessView>,
     now: DateTime<Utc>,
@@ -704,8 +731,8 @@ pub async fn read_fleet(
     let last = i64::try_from(BOOTS_KEPT_AT_MOST).unwrap_or(i64::MAX) - 1;
     let (stored_views, stored_boots) = bounded(async {
         tokio::try_join!(
-            valkey.hash_entries(&keys.views),
-            valkey.list_range(&keys.boots, 0, last)
+            cache.hash_entries(&keys.views),
+            cache.list_range(&keys.boots, 0, last)
         )
     })
     .await?;
@@ -733,7 +760,7 @@ pub async fn read_fleet(
     }
     views.extend(own);
     if !forgotten.is_empty() {
-        if let Err(err) = bounded(valkey.hash_delete(&keys.views, &forgotten)).await {
+        if let Err(err) = bounded(cache.hash_delete(&keys.views, &forgotten)).await {
             // Taken away on the next read.
             tracing::debug!("Could not forget the views no process rewrote: {err}");
         }

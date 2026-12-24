@@ -355,7 +355,7 @@ pub(crate) async fn handle_get_running_processes(State(state): State<AdminState>
 /// Every server process, with its release, its memory and its restarts,
 /// and the boots that ended in the last day with how each ended, as the
 /// Node release answered `GET /api/admin/health/processes`
-/// ([`crate::process_registry`]): `{ processes }`, `null` while Valkey cannot
+/// ([`crate::process_registry`]): `{ processes }`, `null` while the cache cannot
 /// be read, as each process reports to it. The settings' fingerprints are
 /// compared on the server, and never sent.
 pub(crate) async fn collect_processes(state: &AdminState) -> Value {
@@ -367,16 +367,16 @@ pub(crate) async fn collect_processes(state: &AdminState) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Every server process as Valkey holds them, this process's own view taken
-/// live (`ProcessRegistry.read`); `None` while Valkey cannot be read.
+/// Every server process as the cache holds them, this process's own view taken
+/// live (`ProcessRegistry.read`); `None` while the cache cannot be read.
 pub(crate) async fn read_process_fleet(
     state: &AdminState,
 ) -> Option<crate::process_health::ProcessFleet> {
-    let valkey = state.cache_backend()?.as_valkey()?;
+    let cache = state.cache_backend()?;
     let now = Utc::now();
     let own = crate::process_registry::running().map(|registry| registry.own_view(now));
     crate::process_registry::read_fleet(
-        valkey,
+        cache,
         state.process_registry_keys(),
         own,
         now,
@@ -422,8 +422,8 @@ pub(crate) async fn handle_get_capacity_plan(State(state): State<AdminState>) ->
 // ---------------------------------------------------------------------------
 
 /// How every project's notifications went in the last hour and the last 24
-/// hours (`getDeliveryAnswer`), from what each sender counted in Valkey:
-/// nothing is said of delivery when Valkey could not be read.
+/// hours (`getDeliveryAnswer`), from what each sender counted in the cache:
+/// nothing is said of delivery when it could not be read.
 async fn collect_delivery(state: &AdminState) -> delivery_ledger::DeliveryAnswer {
     let now = Utc::now();
     let Some(ledger) = state.delivery_ledger() else {
