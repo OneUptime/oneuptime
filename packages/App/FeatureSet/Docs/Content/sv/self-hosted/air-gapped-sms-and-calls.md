@@ -61,6 +61,7 @@ Den fristående **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) gör vilken
 
 - **Signalering:** RFC 3261 SIP över UDP, TCP eller TLS med RFC 2617 MD5- och RFC 7616 SHA-256 Digest-autentisering.
 - **Media:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) och PCMA (`PT 8`) RTP-strömning.
+- **Ringtid:** Telefonen hos den som larmas ringer i 30 sekunder. Om ingen svarar under den tiden avbryter gatewayen ringningen och meddelar OneUptime att ingen svarade.
 - **Interaktiv DTMF:** Fångar både RFC 4733 `telephone-event`-paket och in-band Goertzel-ljudtoner med omedelbar avbrytning av uppspelningen (`1` Bekräfta, `2` Eskalera, `3` Lös).
 - **Offline-talsyntes:** Använder lokala neurala röstmodeller från Piper ONNX monterade på `/voices` när de finns, och faller automatiskt tillbaka på inbyggd flerspråkig talsyntes via eSpeak-NG.
 - **Autentisering:** Alla förfrågningar till `/call`, `/test`, åtgärdslänkar och webhooks för samtalsstatus signeras med HMAC-SHA256 (`X-OneUptime-Signature`).
