@@ -24,6 +24,7 @@ use crate::consumers::probe_offline::{ProbeOfflineReportConsumer, PROBE_OFFLINE_
 use crate::consumers::record_created_follow_up::{
     FollowUpHandlerKind, RecordCreatedFollowUpConsumer, EPISODE_MEMBERS_ADDED_POST_JOB,
     RECORD_CHANGED_PAGING_JOB, RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+    RECORD_STATE_CHANGE_STEPS_JOB,
 };
 use crate::consumers::telemetry::{
     TelemetryConsumer, PROCESS_TELEMETRY_JOB_NAME, TELEMETRY_HANDLER_NAME,
@@ -100,6 +101,14 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
         Arc::new(RecordCreatedFollowUpConsumer::new(
             deps.clone(),
             FollowUpHandlerKind::RecordStateChange,
+        )),
+    );
+    dict.register_handler(
+        RECORD_STATE_CHANGE_STEPS_JOB,
+        follow_up_timeout,
+        Arc::new(RecordCreatedFollowUpConsumer::new(
+            deps.clone(),
+            FollowUpHandlerKind::RecordStateChangeSteps,
         )),
     );
     dict.register_handler(
