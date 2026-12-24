@@ -193,6 +193,8 @@ pub(in crate::promql_loki) struct Evaluation<'e> {
     query_ms: (i64, i64),
     /// How old the latest sample of a series may be.
     lookback_ms: i64,
+    /// How many series it may answer, if there is a limit.
+    most_series: Option<usize>,
     time: &'e WorkTime,
     /// How many steps are worked out at once.
     steps_at_once: usize,
@@ -223,6 +225,7 @@ impl<'e> Evaluation<'e> {
             series,
             query_ms,
             lookback_ms: DEFAULT_PROMQL_LOOKBACK_MS,
+            most_series: None,
             time,
             steps_at_once: (SAMPLES_AT_ONCE / most_series).max(1),
             subqueries: HashMap::new(),
@@ -240,12 +243,32 @@ impl<'e> Evaluation<'e> {
         }
     }
 
+    /// Refuses to answer more than `most` series. What it reads may be more.
+    pub(in crate::promql_loki) fn answering_at_most(self, most: usize) -> Self {
+        Self {
+            most_series: Some(most),
+            ..self
+        }
+    }
+
+    /// Whether so many series may be answered, or the refusal, which begins with Loki's words.
+    fn check_answered(&self, series: usize) -> Result<(), PromEvalError> {
+        match self.most_series {
+            Some(most) if series > most => Err(PromEvalError::Execution(format!(
+                "maximum of series ({most}) reached for a single query. Aggregate it, such as \
+                 sum by (level) (...), or ask for the largest, such as topk(10, ...)."
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     /// What the expression is at one time.
     pub(in crate::promql_loki) fn at(mut self, time_ms: i64) -> Result<EvalValue, PromEvalError> {
         match self.value(self.expr, &[time_ms])? {
             EvalValue::Vector(series) => {
                 let mut joined = JoinedSeries::default();
                 joined.add(series)?;
+                self.check_answered(joined.all.len())?;
                 Ok(EvalValue::Vector(joined.all))
             }
             value => Ok(value),
@@ -272,6 +295,7 @@ impl<'e> Evaluation<'e> {
                 }],
                 EvalValue::String(_) => Vec::new(),
             })?;
+            self.check_answered(joined.all.len())?;
         }
         let mut series = joined.all;
         series.sort_by(|a, b| a.labels.cmp(&b.labels));

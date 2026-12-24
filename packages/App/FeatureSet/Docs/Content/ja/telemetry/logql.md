@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## 対応している LogQL の機能
 
-- **ログクエリ**：`=`、`!=`、`=~`、`!~` を使うストリームセレクター。`or` を使える行フィルター `|=`、`!=`、`|~`、`!~`。パーサー `json` と `logfmt`。テキスト、数値、期間、サイズに対するラベルフィルター（`and`、`or`、`__error__` 付き）。`{{.label}}` を使う `line_format`。`drop`、`keep`、`decolorize`。
+- **ログクエリ**：`=`、`!=`、`=~`、`!~` を使うストリームセレクター。`or` を使える行フィルター `|=`、`!=`、`|~`、`!~`。パーサー `json` と `logfmt`。テキスト、数値、期間、サイズに対するラベルフィルター（`and`、`or`、`__error__` 付き）。`{{.label}}` と `{{__line__}}` を使う `line_format`。`drop`、`keep`、`decolorize`。
 - **メトリクスクエリ**：`count_over_time`、`rate`、`bytes_over_time`、`bytes_rate`、`absent_over_time`。`unwrap`（`duration()` または `bytes()` 付き）で取り出したラベルに対する `rate`、`sum_over_time`、`avg_over_time`、`min_over_time`、`max_over_time`、`first_over_time`、`last_over_time`、`stddev_over_time`、`stdvar_over_time`、`quantile_over_time`。そして `offset`。
 - **その周り**：`by` または `without` を付けた `sum`、`avg`、`min`、`max`、`count`、`stddev`、`stdvar`、`topk`、`bottomk`。算術演算、比較（`bool` 付き）、`and`、`or`、`unless` と、`on`、`ignoring`、`group_left`、`group_right`。`sort`、`sort_desc`、`label_replace`、`vector()`。
 
-パーサー `pattern`、`regexp`、`unpack`、`label_format`、名前付きフィールドを使う `json`、`ip()` フィルター、`{{.label}}` を超える `line_format` のテンプレートには、まだ対応していません。これらを使うクエリは、その名前を示すメッセージとともに拒否されます。
+パーサー `pattern`、`regexp`、`unpack`、`label_format`、名前付きフィールドやフラグを使う `json` と `logfmt`、値を指定する `drop` と `keep`、`ip()` フィルター、`{{.label}}` と `{{__line__}}` を超える `line_format` のテンプレートには、まだ対応していません。これらを使うクエリは、その名前を示すメッセージとともに拒否されます。
 
 ## API
 

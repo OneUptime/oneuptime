@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Cosa copre LogQL
 
-- **Query di log**: selettori di stream con `=`, `!=`, `=~` e `!~`; filtri di riga `|=`, `!=`, `|~` e `!~`, con `or`; i parser `json` e `logfmt`; filtri di etichette su testo, numeri, durate e dimensioni, con `and`, `or` e `__error__`; `line_format` con `{{.label}}`; `drop`, `keep` e `decolorize`.
+- **Query di log**: selettori di stream con `=`, `!=`, `=~` e `!~`; filtri di riga `|=`, `!=`, `|~` e `!~`, con `or`; i parser `json` e `logfmt`; filtri di etichette su testo, numeri, durate e dimensioni, con `and`, `or` e `__error__`; `line_format` con `{{.label}}` e `{{__line__}}`; `drop`, `keep` e `decolorize`.
 - **Query di metriche**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` e `absent_over_time`; su un'etichetta presa con `unwrap` (con `duration()` o `bytes()`), `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` e `quantile_over_time`; e `offset`.
 - **Intorno a esse**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` e `bottomk`, con `by` o `without`; aritmetica, confronti (con `bool`), `and`, `or` e `unless`, con `on`, `ignoring`, `group_left` e `group_right`; `sort`, `sort_desc`, `label_replace` e `vector()`.
 
-I parser `pattern`, `regexp` e `unpack`, `label_format`, `json` con campi con nome, i filtri `ip()` e i modelli di `line_format` oltre `{{.label}}` non sono ancora disponibili. Una query che ne usa uno viene rifiutata con un messaggio che lo nomina.
+I parser `pattern`, `regexp` e `unpack`, `label_format`, `json` e `logfmt` con campi con nome o flag, `drop` e `keep` con un valore, i filtri `ip()` e i modelli di `line_format` oltre `{{.label}}` e `{{__line__}}` non sono ancora disponibili. Una query che ne usa uno viene rifiutata con un messaggio che lo nomina.
 
 ## L'API
 
