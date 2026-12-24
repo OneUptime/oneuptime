@@ -309,3 +309,59 @@ async fn lasting_fix_pg_paths_cover_read_stored_is_ai_on_skip_and_withdraw() -> 
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a_fix_may_read_the_code_repositories_its_rule_names() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Acme', $1) RETURNING "_id""#,
+    )
+    .bind(format!("acme-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let rule: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType")
+           VALUES (1, $1, 'Fix checkout', 'Incident') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let allowed = |rule| repositories_of_rule(&pool, project_id, rule);
+
+    // Without a rule, and with one that names none, every connected one.
+    assert_eq!(allowed(None).await, EVERY_CODE_REPOSITORY);
+    assert_eq!(allowed(Some(rule)).await, EVERY_CODE_REPOSITORY);
+
+    let shop: Uuid = sqlx::query_scalar(
+        r#"WITH shop AS (
+               INSERT INTO "CodeRepository" (version, "projectId", name, slug,
+                      "repositoryHostedAt", "organizationName", "repositoryName")
+               VALUES (1, $1, 'shop', 'shop', 'GitHub', 'acme', 'shop') RETURNING "_id")
+           INSERT INTO "AutoRemediationRuleCodeRepository" ("autoRemediationRuleId", "codeRepositoryId")
+           SELECT $2, "_id" FROM shop RETURNING "codeRepositoryId""#,
+    )
+    .bind(project_id)
+    .bind(rule)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        allowed(Some(rule)).await,
+        CodeRepositoryAllowance {
+            is_every_repository: false,
+            repository_ids: vec![shop.to_string()],
+        }
+    );
+
+    // A rule that is not there might have kept a repository out: another project's, one that
+    // was deleted, and one that cannot be read.
+    assert_eq!(
+        repositories_of_rule(&pool, Uuid::new_v4(), Some(rule)).await,
+        NO_CODE_REPOSITORY
+    );
+    assert_eq!(allowed(Some(Uuid::new_v4())).await, NO_CODE_REPOSITORY);
+    sqlx::query(r#"ALTER TABLE "AutoRemediationRule" RENAME TO "RulesElsewhere""#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(allowed(Some(rule)).await, NO_CODE_REPOSITORY);
+    Ok(())
+}

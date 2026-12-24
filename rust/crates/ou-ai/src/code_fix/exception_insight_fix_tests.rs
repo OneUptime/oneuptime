@@ -90,6 +90,7 @@ async fn start_exception_fix_covers_all_skip_and_refusal_gates() -> TestResult {
         fix: RuleFix::WithoutAsking,
         wait_minutes: 0,
         llm_provider_id: None,
+        investigation_repositories: EVERY_CODE_REPOSITORY,
         repositories: EVERY_CODE_REPOSITORY.clone(),
     };
 
