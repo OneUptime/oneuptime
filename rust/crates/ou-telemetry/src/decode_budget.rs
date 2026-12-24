@@ -11,6 +11,8 @@
 //! - What a packed body comes to is known only once it is unpacked. That is done in one of a few
 //!   places ([`TelemetryDecodeByteBudget::place_to_unpack`]), which a request keeps until there is
 //!   room for it: the others wait as they were sent.
+//! - One project holds three quarters of it at most, unless a single request does. Its further
+//!   requests wait for its own, and those of other projects do not wait behind them.
 //! - When nothing is currently in flight, a single payload larger than
 //!   `max_bytes` is still admitted so one oversized payload never deadlocks the
 //!   server.
@@ -20,7 +22,7 @@
 use ou_config::{ConfigWarning, EnvSource};
 use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::{Mutex, RwLock};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -62,16 +64,41 @@ pub fn telemetry_decode_max_inflight_bytes(
 #[error("OneUptime is reading as many requests as it has memory for. Send this one again in a few seconds.")]
 pub struct TelemetryDecodeBudgetTimeoutError;
 
+/// Whose a request is, as far as that is known.
+type Project = Option<Arc<str>>;
+
 struct Waiter {
     id: u64,
     bytes: usize,
     tx: oneshot::Sender<usize>,
 }
 
+/// What the requests of a project hold, and those of them that wait, the first to come first.
+#[derive(Default)]
+struct OfProject {
+    held: usize,
+    waiters: VecDeque<Waiter>,
+}
+
+#[derive(Default)]
 struct BudgetState {
     in_flight: usize,
+    /// `in_flight` as it counts for those who wait: what one project holds beyond its part is not
+    /// at the expense of the others.
+    counted: usize,
     next_waiter_id: u64,
-    waiters: VecDeque<Waiter>,
+    projects: HashMap<Project, OfProject>,
+}
+
+impl BudgetState {
+    fn held_by(&self, project: &Project) -> usize {
+        self.projects.get(project).map_or(0, |of_it| of_it.held)
+    }
+
+    fn waiting(&self) -> usize {
+        let projects = self.projects.values();
+        projects.map(|of_it| of_it.waiters.len()).sum()
+    }
 }
 
 struct BudgetInner {
@@ -85,53 +112,102 @@ impl BudgetInner {
         Arc::new(Self {
             max_bytes,
             record_metrics,
-            state: Mutex::new(BudgetState {
-                in_flight: 0,
-                next_waiter_id: 1,
-                waiters: VecDeque::new(),
-            }),
+            state: Mutex::default(),
         })
     }
 
-    fn can_admit(&self, in_flight: usize, bytes: usize) -> bool {
-        if in_flight == 0 {
-            return true;
-        }
-        in_flight.saturating_add(bytes) <= self.max_bytes
+    /// The most that several requests of one project hold. The rest is for other projects.
+    fn part(&self) -> usize {
+        self.max_bytes - self.max_bytes / 4
     }
 
+    /// Makes what a lease of `project` holds `now` where it held `before`.
+    fn change(&self, state: &mut BudgetState, project: &Project, before: usize, now: usize) {
+        let of_it = state.projects.entry(project.clone()).or_default();
+        let held = of_it.held;
+        let held_now = held.saturating_sub(before).saturating_add(now);
+        of_it.held = held_now;
+        if held_now == 0 && of_it.waiters.is_empty() {
+            state.projects.remove(project);
+        }
+        let most = if project.is_some() {
+            self.part()
+        } else {
+            usize::MAX
+        };
+        let counted = state.counted.saturating_sub(held.min(most));
+        state.counted = counted.saturating_add(held_now.min(most));
+        state.in_flight = state
+            .in_flight
+            .saturating_sub(held)
+            .saturating_add(held_now);
+    }
+
+    /// Whether `project` may have `bytes` more, however much room there is.
+    fn is_in_its_part(&self, state: &BudgetState, project: &Project, bytes: usize) -> bool {
+        let held = state.held_by(project);
+        project.is_none() || held == 0 || held.saturating_add(bytes) <= self.part()
+    }
+
+    fn can_admit(&self, state: &BudgetState, bytes: usize) -> bool {
+        state.in_flight == 0 || state.counted.saturating_add(bytes) <= self.max_bytes
+    }
+
+    /// Gives the waiters their turns, the first to come first, but for those whose projects have
+    /// their part already.
     fn drain_waiters_locked(&self, state: &mut BudgetState) {
-        while let Some(front) = state.waiters.front() {
-            if !self.can_admit(state.in_flight, front.bytes) {
-                break;
-            }
-            let Some(waiter) = state.waiters.pop_front() else {
-                break;
+        loop {
+            let projects = state.projects.iter();
+            let first = projects
+                .filter_map(|(project, of_it)| Some((project, of_it.waiters.front()?)))
+                .filter(|(project, waiter)| self.is_in_its_part(state, project, waiter.bytes))
+                .min_by_key(|(_, waiter)| waiter.id)
+                .filter(|(_, waiter)| self.can_admit(state, waiter.bytes));
+            let Some(project) = first.map(|(project, _)| project.clone()) else {
+                return;
+            };
+            let of_it = state.projects.get_mut(&project);
+            let Some(waiter) = of_it.and_then(|of_it| of_it.waiters.pop_front()) else {
+                return;
             };
             // Only account bytes if the receiver is still waiting; a cancelled
             // or timed-out waiter drops its Receiver and `send` returns Err.
-            if waiter.tx.send(waiter.bytes).is_ok() {
-                state.in_flight = state.in_flight.saturating_add(waiter.bytes);
-            }
+            let is_waiting = waiter.tx.send(waiter.bytes).is_ok();
+            let granted = if is_waiting { waiter.bytes } else { 0 };
+            self.change(state, &project, 0, granted);
         }
     }
 
     /// Takes a waiter out of the queue. `false` where its turn has come already.
-    fn remove_waiter(&self, waiter_id: u64) -> bool {
+    fn remove_waiter(&self, project: &Project, waiter_id: u64) -> bool {
         let mut state = self.state.lock();
-        let Some(pos) = state.waiters.iter().position(|w| w.id == waiter_id) else {
+        let of_it = state.projects.get_mut(project);
+        let removed = of_it.and_then(|of_it| {
+            let place = of_it.waiters.binary_search_by_key(&waiter_id, |w| w.id);
+            of_it.waiters.remove(place.ok()?)
+        });
+        if removed.is_none() {
             return false;
-        };
-        state.waiters.remove(pos);
+        }
+        self.change(&mut state, project, 0, 0);
         // Removing a large head waiter can unblock smaller waiters queued behind it.
         self.drain_waiters_locked(&mut state);
         true
     }
 
-    fn release_bytes(&self, bytes: usize) {
+    fn release_bytes(&self, project: &Project, bytes: usize) {
         let mut state = self.state.lock();
-        state.in_flight = state.in_flight.saturating_sub(bytes);
+        self.change(&mut state, project, bytes, 0);
         self.drain_waiters_locked(&mut state);
+    }
+
+    fn lease(self: &Arc<Self>, project: Project, held_bytes: usize) -> DecodeByteLease {
+        DecodeByteLease {
+            inner: Arc::clone(self),
+            project,
+            held_bytes,
+            released: false,
+        }
     }
 }
 
@@ -185,7 +261,7 @@ impl TelemetryDecodeByteBudget {
 
     /// Number of callers currently waiting, for a place or for bytes.
     pub fn waiting_count(&self) -> usize {
-        let waiting = |queue: &BudgetInner| queue.state.lock().waiters.len();
+        let waiting = |queue: &BudgetInner| queue.state.lock().waiting();
         waiting(&self.places) + waiting(&self.inner)
     }
 
@@ -194,18 +270,16 @@ impl TelemetryDecodeByteBudget {
     /// wait for its room.
     pub(crate) async fn place_to_unpack(
         &self,
+        project_id: Option<&str>,
     ) -> Result<DecodeByteLease, TelemetryDecodeBudgetTimeoutError> {
         let timeout = Some(DEFAULT_DECODE_BUDGET_TIMEOUT);
-        self.places.acquire(1, timeout).await
+        let project = project_id.map(Arc::from);
+        self.places.acquire(project, 1, timeout).await
     }
 
     /// A lease of nothing, to grow.
-    pub(crate) fn empty_lease(&self) -> DecodeByteLease {
-        DecodeByteLease {
-            inner: Arc::clone(&self.inner),
-            held_bytes: 0,
-            released: false,
-        }
+    pub(crate) fn empty_lease(&self, project_id: Option<&str>) -> DecodeByteLease {
+        self.inner.lease(project_id.map(Arc::from), 0)
     }
 
     /// Acquires `requested_bytes` of decode budget, waiting in FIFO order if
@@ -215,41 +289,52 @@ impl TelemetryDecodeByteBudget {
         requested_bytes: usize,
         timeout: Option<Duration>,
     ) -> Result<DecodeByteLease, TelemetryDecodeBudgetTimeoutError> {
-        self.inner.acquire(requested_bytes, timeout).await
+        self.acquire_of(None, requested_bytes, timeout).await
+    }
+
+    /// As [`Self::acquire`], for a request of `project_id`: where the others of its project hold
+    /// as much as one may, it waits for one of them.
+    pub async fn acquire_of(
+        &self,
+        project_id: Option<&str>,
+        requested_bytes: usize,
+        timeout: Option<Duration>,
+    ) -> Result<DecodeByteLease, TelemetryDecodeBudgetTimeoutError> {
+        let project = project_id.map(Arc::from);
+        self.inner.acquire(project, requested_bytes, timeout).await
     }
 }
 
 impl BudgetInner {
-    /// [`TelemetryDecodeByteBudget::acquire`].
+    /// [`TelemetryDecodeByteBudget::acquire_of`].
     async fn acquire(
         self: &Arc<Self>,
+        project: Project,
         requested_bytes: usize,
         timeout: Option<Duration>,
     ) -> Result<DecodeByteLease, TelemetryDecodeBudgetTimeoutError> {
         let (waiter_id, mut rx) = {
             let mut state = self.state.lock();
-            if state.waiters.is_empty() && self.can_admit(state.in_flight, requested_bytes) {
-                state.in_flight = state.in_flight.saturating_add(requested_bytes);
-                return Ok(DecodeByteLease {
-                    inner: Arc::clone(self),
-                    held_bytes: requested_bytes,
-                    released: false,
-                });
-            }
             let id = state.next_waiter_id;
             state.next_waiter_id = state.next_waiter_id.wrapping_add(1);
             let (tx, rx) = oneshot::channel();
-            state.waiters.push_back(Waiter {
+            let of_it = state.projects.entry(project.clone()).or_default();
+            of_it.waiters.push_back(Waiter {
                 id,
                 bytes: requested_bytes,
                 tx,
             });
+            self.drain_waiters_locked(&mut state);
             (id, rx)
         };
+        if let Ok(granted) = rx.try_recv() {
+            return Ok(self.lease(project, granted));
+        }
 
         let wait_started = Instant::now();
         let mut guard = WaiterCancelGuard {
             inner: Arc::clone(self),
+            project: project.clone(),
             waiter_id,
             bytes: requested_bytes,
             armed: true,
@@ -261,11 +346,11 @@ impl BudgetInner {
                 Ok(Err(_closed)) => Err(TelemetryDecodeBudgetTimeoutError),
                 Err(_elapsed) => {
                     guard.disarm();
-                    self.remove_waiter(waiter_id);
+                    self.remove_waiter(&project, waiter_id);
                     // Handle the narrow race where `drain_waiters_locked` sent a
                     // grant just as the timeout fired so we never leak bytes.
                     if let Ok(granted) = rx.try_recv() {
-                        self.release_bytes(granted);
+                        self.release_bytes(&project, granted);
                     }
                     Err(TelemetryDecodeBudgetTimeoutError)
                 }
@@ -282,11 +367,7 @@ impl BudgetInner {
         }
 
         let granted_bytes = wait_result?;
-        Ok(DecodeByteLease {
-            inner: Arc::clone(self),
-            held_bytes: granted_bytes,
-            released: false,
-        })
+        Ok(self.lease(project, granted_bytes))
     }
 }
 
@@ -295,6 +376,7 @@ impl BudgetInner {
 /// was granted if its turn came just before.
 struct WaiterCancelGuard {
     inner: Arc<BudgetInner>,
+    project: Project,
     waiter_id: u64,
     bytes: usize,
     armed: bool,
@@ -308,8 +390,8 @@ impl WaiterCancelGuard {
 
 impl Drop for WaiterCancelGuard {
     fn drop(&mut self) {
-        if self.armed && !self.inner.remove_waiter(self.waiter_id) {
-            self.inner.release_bytes(self.bytes);
+        if self.armed && !self.inner.remove_waiter(&self.project, self.waiter_id) {
+            self.inner.release_bytes(&self.project, self.bytes);
         }
     }
 }
@@ -317,6 +399,7 @@ impl Drop for WaiterCancelGuard {
 /// RAII lease representing bytes currently held in a [`TelemetryDecodeByteBudget`].
 pub struct DecodeByteLease {
     inner: Arc<BudgetInner>,
+    project: Project,
     held_bytes: usize,
     released: bool,
 }
@@ -337,18 +420,26 @@ impl DecodeByteLease {
     }
 
     /// Makes this lease one of `bytes`, for a request that is read already and turns out to take
-    /// more than it waited for. All leases may come to twice the budget that way: held to the
-    /// budget itself, none could grow while others wait, as those take all that is given back.
-    /// `false`, with nothing changed, where there is no room.
+    /// more than it waited for. All leases may come to twice the budget that way, and those of
+    /// one project to twice its part: held to the budget itself, none could grow while others
+    /// wait, as those take all that is given back. `false`, with nothing changed, where there is
+    /// no room.
     #[must_use]
     pub(crate) fn grow(&mut self, bytes: usize) -> bool {
         let mut state = self.inner.state.lock();
-        let others = state.in_flight.saturating_sub(self.held_bytes);
-        let max_bytes = self.inner.max_bytes.saturating_mul(2);
-        if others > 0 && others.saturating_add(bytes) > max_bytes {
+        let has_room = |held: usize, most: usize| {
+            let others = held.saturating_sub(self.held_bytes);
+            others == 0 || others.saturating_add(bytes) <= most.saturating_mul(2)
+        };
+        let of_project = self.project.is_some().then(|| state.held_by(&self.project));
+        if !has_room(state.in_flight, self.inner.max_bytes)
+            || !has_room(of_project.unwrap_or_default(), self.inner.part())
+        {
             return false;
         }
-        state.in_flight = others.saturating_add(bytes);
+        let project = &self.project;
+        self.inner
+            .change(&mut state, project, self.held_bytes, bytes);
         self.held_bytes = bytes;
         true
     }
@@ -365,7 +456,7 @@ impl DecodeByteLease {
         self.released = true;
         let held = self.held_bytes;
         self.held_bytes = 0;
-        self.inner.release_bytes(held);
+        self.inner.release_bytes(&self.project, held);
     }
 }
 
@@ -543,6 +634,66 @@ mod tests {
             drop(waiting);
             assert_eq!(budget.in_flight_bytes(), 0);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_project_leaves_a_part_to_the_others() -> Result<(), Box<dyn std::error::Error>> {
+        let budget = TelemetryDecodeByteBudget::new(100);
+        let minute = Some(Duration::from_secs(60));
+        let of_shop = |bytes| budget.acquire_of(Some("shop"), bytes, minute);
+        let of_bank = |bytes| budget.acquire_of(Some("bank"), bytes, minute);
+        let soon = Duration::from_millis(1);
+
+        let first = of_shop(40).await?;
+        let second = of_shop(35).await?;
+        let mut third = Box::pin(of_shop(30));
+        let mut fourth = Box::pin(of_shop(1));
+        for waiting in [&mut third, &mut fourth] {
+            let answered = tokio::time::timeout(soon, waiting).await;
+            assert!(answered.is_err());
+        }
+        // Another project does not wait behind these.
+        let other = of_bank(25).await?;
+        assert_eq!((budget.in_flight_bytes(), budget.waiting_count()), (100, 2));
+
+        // They wait for one of their own, and have their turns as they came.
+        drop(other);
+        assert_eq!((budget.in_flight_bytes(), budget.waiting_count()), (75, 2));
+        drop(second);
+        let (third, fourth) = (third.await?, fourth.await?);
+        assert_eq!((third.bytes(), fourth.bytes()), (30, 1));
+        assert_eq!(budget.in_flight_bytes(), 71);
+        drop((first, third, fourth));
+
+        // One request may take it all, as before.
+        assert_eq!(of_shop(100).await?.bytes(), 100);
+        assert_eq!(budget.in_flight_bytes(), 0);
+        assert!(budget.inner.state.lock().projects.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn what_a_project_grows_to_is_not_at_the_expense_of_the_others(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let budget = TelemetryDecodeByteBudget::new(100);
+        let soon = Some(Duration::from_millis(1));
+        let of_shop = |bytes| budget.acquire_of(Some("shop"), bytes, soon);
+        let of_bank = |bytes| budget.acquire_of(Some("bank"), bytes, soon);
+
+        let (mut large, small) = (of_shop(40).await?, of_shop(30).await?);
+        // Both together come to twice the project's part at most.
+        assert!(!large.grow(121) && large.grow(120));
+        assert_eq!(budget.in_flight_bytes(), 150);
+        assert!(of_shop(1).await.is_err());
+        let other = of_bank(25).await?;
+        assert!(of_bank(1).await.is_err());
+
+        drop(large);
+        assert!(of_bank(45).await.is_ok());
+        drop((small, other));
+        assert_eq!(budget.in_flight_bytes(), 0);
+        assert_eq!(budget.inner.state.lock().counted, 0);
         Ok(())
     }
 

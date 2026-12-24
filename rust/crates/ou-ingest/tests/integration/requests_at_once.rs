@@ -2,7 +2,7 @@
 //! (`TELEMETRY_DECODE_MAX_INFLIGHT_BYTES`), whichever protocol they come by: one that does not fit
 //! beside the others waits, and one that turns out to take more than is left is to come again.
 
-use crate::shared_texts::{answer, sent, Sent, TestResult, JSON, PROTOBUF};
+use crate::shared_texts::{answer, sent, Sent, TestResult, JSON, PROJECT, PROTOBUF};
 use crate::small_records::{requests, Records};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -44,11 +44,25 @@ async fn a_request_waits_until_others_leave_room_for_it() -> TestResult {
         messages: 3,
     };
     let budget = decode_budget::global();
+    // Others hold all that there is, or those of its project all that one may have.
+    let all_of_a_project = budget.max_bytes() / 4 * 3;
     // Every protocol that has it wrong is named.
     let mut wrong = Vec::new();
-    for request in requests(&few)?.into_iter().chain(small_requests()) {
-        let named = format!("{} as {}", request.uri, request.content_type);
-        let others = budget.acquire(budget.max_bytes(), None).await?;
+    let mut all = Vec::new();
+    for others in [
+        (None, budget.max_bytes()),
+        (Some(PROJECT), all_of_a_project),
+    ] {
+        let requests = requests(&few)?.into_iter().chain(small_requests());
+        all.extend(requests.map(|request| (others, request)));
+    }
+    for ((project, held), request) in all {
+        let whose = project.map_or("others", |_| "others of its project");
+        let named = format!(
+            "{} as {}, beside {whose},",
+            request.uri, request.content_type
+        );
+        let others = budget.acquire_of(project, held, None).await?;
         let answering = answer(request);
         tokio::pin!(answering);
         tokio::select! {
