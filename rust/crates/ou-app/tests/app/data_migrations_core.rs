@@ -1004,3 +1004,110 @@ async fn stored_page_paths_that_match_no_page_are_put_right_at_the_upgrade() -> 
     }
     Ok(())
 }
+
+/// The log of a push nobody answered had the whole address of the phone or the browser, which its
+/// owner alone may know. The next start takes it out of the push log, the lines of pages and what
+/// the server knows of its own sending, once, and leaves every other text alone.
+#[tokio::test]
+async fn the_addresses_of_devices_leave_the_logs_at_the_upgrade() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let (runner, datastores) = runner_for(&services, &[], false).await?;
+    let pool = &datastores.postgres;
+    let quoted = |address: &str| {
+        format!("messaging transport error: error sending request for url ({address})")
+    };
+    let refused = |address: &str| {
+        format!("messaging validation error: Web Push endpoint '{address}' is not on an allowed browser push service host")
+    };
+    let cut = |address: &str| {
+        format!(
+            "{}: error sending request for url ({address}",
+            "x".repeat(400)
+        )
+    };
+    let kept = "Expo refused the push. See https://docs.example.com/push/limits".to_owned();
+    // Each text as it was stored, and as it is after the upgrade.
+    let cases = [
+        (
+            quoted("https://push.example.com:8443/upSECRET?up=1"),
+            quoted("https://push.example.com:8443/•••"),
+        ),
+        (
+            format!(
+                "{} (tried 3 times)",
+                quoted("https://push.example.com/w/?token=SECRET%3d")
+            ),
+            format!("{} (tried 3 times)", quoted("https://push.example.com/•••")),
+        ),
+        (
+            refused("https://push.example.net/wpush/v2/SECRET"),
+            refused("https://push.example.net/•••"),
+        ),
+        (
+            cut("https://push.example.com/upSECRET…"),
+            cut("https://push.example.com/•••"),
+        ),
+        (kept.clone(), kept),
+    ];
+    // The records these rows name are not there: only their texts are read and written here.
+    let mut rows = pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *rows)
+        .await?;
+    for (stored, _) in &cases {
+        sqlx::query(
+            r#"INSERT INTO "PushNotificationLog" ("version", "projectId", "title", "status", "statusMessage")
+               VALUES (1, uuid_generate_v4(), 'API is down', 'Error', $1)"#,
+        )
+        .bind(stored)
+        .execute(&mut *rows)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "UserOnCallLogTimeline" ("version", "projectId", "userId",
+                 "userNotificationLogId", "onCallDutyPolicyExecutionLogId",
+                 "onCallDutyPolicyExecutionLogTimelineId", "userNotificationEventType",
+                 "status", "statusMessage")
+               VALUES (1, uuid_generate_v4(), uuid_generate_v4(), uuid_generate_v4(),
+                 uuid_generate_v4(), uuid_generate_v4(), 'Incident Created', 'Error', $1)"#,
+        )
+        .bind(stored)
+        .execute(&mut *rows)
+        .await?;
+    }
+    let known = |push: &str| json!({"email": {"lastError": "It said \"no\"."}, "push": {"lastError": push}});
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&mut *rows)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "serverSendingHealth") VALUES ($1, 1, $2)"#,
+    )
+    .bind(Uuid::nil())
+    .bind(known(&cases[0].0))
+    .execute(&mut *rows)
+    .await?;
+    rows.commit().await?;
+
+    let mut expected: Vec<&str> = cases.iter().map(|(_, after)| after.as_str()).collect();
+    expected.sort_unstable();
+    for run in ["the first run", "a second run"] {
+        runner
+            .run_domain_migration("Repair:LogsWithoutTheAddressesOfDevices")
+            .await?;
+        for table in ["PushNotificationLog", "UserOnCallLogTimeline"] {
+            let read = format!(r#"SELECT "statusMessage" FROM "{table}""#);
+            let mut texts: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(read))
+                .fetch_all(pool)
+                .await?;
+            texts.sort_unstable();
+            assert_eq!(texts, expected, "{table}, {run}");
+        }
+        let health: serde_json::Value =
+            sqlx::query_scalar(r#"SELECT "serverSendingHealth" FROM "GlobalConfig""#)
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(health, known(&cases[0].1), "{run}");
+    }
+    Ok(())
+}

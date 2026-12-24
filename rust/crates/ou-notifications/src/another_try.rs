@@ -213,7 +213,7 @@ impl TeamsError {
             | Self::UntrustedGraphNextLink(_)
             | Self::InvalidBotToken(_)
             | Self::TokenExchange(_) => AnotherTry::Never,
-            Self::SignInNotAnswered(_) => AnotherTry::Soon,
+            Self::SignInNotAnswered(_) | Self::SignInNotReached(_) => AnotherTry::Soon,
             Self::Api { status_code, .. } => AnotherTry::after_status(*status_code),
             Self::Transport(_) => AnotherTry::Seldom,
         }
@@ -359,6 +359,10 @@ mod tests {
             (TeamsError::Transport(why.clone()).another_try(), Seldom),
             (
                 TeamsError::SignInNotAnswered(why.clone()).another_try(),
+                Soon,
+            ),
+            (
+                TeamsError::SignInNotReached(why.clone()).another_try(),
                 Soon,
             ),
             (TeamsError::TokenExchange(why.clone()).another_try(), Never),
