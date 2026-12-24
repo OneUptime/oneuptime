@@ -111,6 +111,7 @@ mod threat_intel_matches;
 mod threat_intel_stamps;
 mod tool_import_policy_announcement_pg;
 mod topology;
+mod video_call_test_route;
 mod watchlist_readers_pg_ch;
 mod wave3_data_sources_slo_passwords;
 mod wave3_mysql_mssql_connectors;

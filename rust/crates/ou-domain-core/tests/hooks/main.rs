@@ -16,4 +16,5 @@ mod openstack;
 mod probe_work;
 mod storage_arrays;
 mod vcenters;
+mod video_calls;
 mod xcp_ng;

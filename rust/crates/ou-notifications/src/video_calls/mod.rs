@@ -26,12 +26,14 @@ pub(super) use uuid::Uuid;
 
 pub(super) use crate::teams::MicrosoftTeamsCloud;
 
+mod connection_settings;
 mod hooks;
 mod providers;
 #[cfg(test)]
 mod tests;
 mod token_store;
 
+pub use connection_settings::*;
 pub use hooks::*;
 use ou_runtime::job_places::WaitsOutside;
 use providers::*;

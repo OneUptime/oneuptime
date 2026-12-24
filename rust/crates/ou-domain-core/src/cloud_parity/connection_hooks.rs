@@ -3,6 +3,7 @@ use crate::device_management::check_ins::ReadConnection;
 use crate::device_management::gone;
 use crate::network_controller::inventory::forget_readings;
 use ou_db_pg::{find_table, PgService};
+use ou_notifications::video_calls;
 
 // ============================================================================
 // Connection & Credential Model Hooks (`#14467` Findings 3, 4, 6, 7)
@@ -1821,6 +1822,7 @@ impl ModelHooks for AuditLogExportHooks {
 
 // ---------- 8. VideoCallConnectionHooks ----------
 
+/// Node `VideoCallConnectionService`: only settings a call can be started with are saved.
 pub(super) struct VideoCallConnectionHooks;
 
 #[async_trait]
@@ -1830,27 +1832,51 @@ impl ModelHooks for VideoCallConnectionHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let auth_method = row_str(&create_by.data, "authMethod").to_string();
-        if auth_method.eq_ignore_ascii_case("oauth") && !create_by.props.is_root {
-            return Err(DbError::BadData(
-                "OAuth video call connections are created by signing in with the provider."
-                    .to_string(),
-            ));
-        }
-        if row_str(&create_by.data, "provider").is_empty() {
-            return Err(DbError::BadData("provider is required.".to_string()));
-        }
-        let cfg = parse_json_object(create_by.data.get("config"), "config")?;
-        validate_config_urls(&cfg, false)?;
-        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
-        create_by
-            .data
-            .insert("config".to_string(), Value::Object(cfg));
-        if !sec.is_empty() {
-            create_by
-                .data
-                .insert("secrets".to_string(), row_to_json_string(&sec));
-        }
+        let data = &mut create_by.data;
+        let provider = data
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let config = video_calls::read_connection_settings(data.get("config"), "Configuration")
+            .map_err(DbError::BadData)?;
+        let secrets = video_calls::read_connection_settings(data.get("secrets"), "Credentials")
+            .map_err(DbError::BadData)?;
+        let (config, auth_method) = match data.get("authMethod") {
+            Some(Value::String(method)) if method == video_calls::SIGNED_IN => {
+                if !create_by.props.is_root {
+                    return Err(DbError::BadData(format!(
+                        "A connection made by signing in is created by signing in: use Connect on {} in Project Settings > Workspace > Video Calls.",
+                        video_calls::provider_title(&provider)
+                    )));
+                }
+                if row_str(&secrets, "refreshToken").is_empty() {
+                    return Err(DbError::BadData(
+                        "A connection made by signing in needs the sign-in's tokens.".to_string(),
+                    ));
+                }
+                let config = video_calls::check_settings_after_sign_in(&provider, config);
+                (config, json!(video_calls::SIGNED_IN))
+            }
+            Some(method) if !method.is_null() && method != video_calls::OWN_APP => {
+                return Err(DbError::BadData(format!(
+                    "Auth method must be {}. A connection made by signing in is created by signing in.",
+                    video_calls::OWN_APP
+                )));
+            }
+            _ => {
+                let config = video_calls::check_connection_settings(&provider, config, &secrets);
+                // A standing link signs in to nothing.
+                let is_link = provider == video_calls::CUSTOM_LINK_PROVIDER;
+                (config, json!((!is_link).then_some(video_calls::OWN_APP)))
+            }
+        };
+        data.insert(
+            "config".to_string(),
+            Value::Object(config.map_err(DbError::BadData)?),
+        );
+        data.insert("secrets".to_string(), row_to_json_string(&secrets));
+        data.insert("authMethod".to_string(), auth_method);
         Ok(OnCreate::new(create_by))
     }
 
@@ -1871,39 +1897,53 @@ impl ModelHooks for VideoCallConnectionHooks {
         else {
             return Ok(OnUpdate::new(update_by));
         };
-        let stored_prov = row_str(&current, "provider").to_string();
-        let stored_auth = row_str(&current, "authMethod").to_string();
-        if touches_prov {
-            let inc_prov = row_str(&update_by.data, "provider");
-            if !inc_prov.eq_ignore_ascii_case(&stored_prov) {
-                return Err(DbError::BadData(
-                    "The provider of a connection cannot be changed. Create a new connection instead."
-                        .to_string(),
-                ));
-            }
-        }
-        if touches_sec && stored_auth.eq_ignore_ascii_case("oauth") && !update_by.props.is_root {
+        let provider = row_str(&current, "provider").to_string();
+        if touches_prov && row_str(&update_by.data, "provider") != provider {
             return Err(DbError::BadData(
-                "The credentials of a connection made by signing in are kept by OneUptime."
+                "The provider of a video call connection cannot be changed. Create a new connection instead."
                     .to_string(),
             ));
         }
-        if touches_cfg {
-            let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
-            let inc_cfg = parse_json_object(update_by.data.get("config"), "config")?;
-            let merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
-            validate_config_urls(&merged_cfg, false)?;
-            update_by
-                .data
-                .insert("config".to_string(), Value::Object(merged_cfg));
+        if !touches_cfg && !touches_sec {
+            return Ok(OnUpdate::new(update_by));
         }
-        if touches_sec {
-            let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
-            let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
-            let merged_sec = merge_secrets_json(&stored_sec, &inc_sec, None, &stored_prov)?;
+        let is_signed_in = row_str(&current, "authMethod") == video_calls::SIGNED_IN;
+        if touches_sec && is_signed_in {
+            return Err(DbError::BadData(format!(
+                "The credentials of a connection made by signing in are kept by OneUptime. To sign in again, reconnect {} in Project Settings > Workspace > Video Calls.",
+                video_calls::provider_title(&provider)
+            )));
+        }
+        // What is sent replaces the stored settings, and what stays has to go with it.
+        let read = |row: &PgRow, column: &str, label: &str| {
+            video_calls::read_connection_settings(row.get(column), label).map_err(DbError::BadData)
+        };
+        let config_from = if touches_cfg {
+            &update_by.data
+        } else {
+            &current
+        };
+        let config = read(config_from, "config", "Configuration")?;
+        let checked = if is_signed_in {
+            video_calls::check_settings_after_sign_in(&provider, config)
+        } else {
+            let stored = read(&current, "secrets", "Credentials")?;
+            let sent = read(&update_by.data, "secrets", "Credentials")?;
+            let secrets = video_calls::merge_connection_secrets(&provider, &stored, &sent)
+                .map_err(DbError::BadData)?;
+            let checked = video_calls::check_connection_settings(&provider, config, &secrets);
+            if touches_sec {
+                update_by
+                    .data
+                    .insert("secrets".to_string(), row_to_json_string(&secrets));
+            }
+            checked
+        };
+        let config = checked.map_err(DbError::BadData)?;
+        if touches_cfg {
             update_by
                 .data
-                .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+                .insert("config".to_string(), Value::Object(config));
         }
         Ok(OnUpdate::new(update_by))
     }
