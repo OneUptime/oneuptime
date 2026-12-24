@@ -46,7 +46,7 @@ use crate::catalog::{
     execute_read_with_column_retry_reporting_status, extract_create_data, extract_owners_on_create,
     extract_update_data, extract_written, not_run_message, BackendReadError, McpCatalog,
     McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, McpToolFailure,
-    ToolExecutionContext, AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+    ToolExecutionContext, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
 };
 use crate::closed_loop_tools::ClosedLoopTools;
 use crate::consent::ProjectDirectory;
@@ -62,6 +62,7 @@ use crate::setup_health_tool::run_setup_health_tool;
 use crate::setup_tools::run_setup_tool;
 use crate::telemetry_tools::{refused_column, run_telemetry_tool};
 use crate::toolbox::Toolbox;
+use crate::toolsets::AVAILABLE_TOOLSETS;
 use crate::workflow_runs::McpWorkflowRuns;
 use crate::workflow_tools::{find_movable_list, is_workflow_tool, run_workflow_tool};
 

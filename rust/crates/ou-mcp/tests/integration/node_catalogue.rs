@@ -1,0 +1,106 @@
+//! What the server offers and says of itself, against what Node's server did.
+//! `fixtures/node_mcp_server.json.gz` holds that server's tools and toolsets and the answers of
+//! its helper tools, recorded from its own code.
+
+use flate2::read::GzDecoder;
+use ou_mcp::{McpCatalog, WritePolicy, AVAILABLE_TOOLSETS, CORE_TOOL_NAMES};
+use serde_json::Value;
+use std::io::Read as _;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn node() -> Result<Value, Box<dyn std::error::Error>> {
+    let packed = include_bytes!("../fixtures/node_mcp_server.json.gz");
+    let mut text = String::new();
+    GzDecoder::new(packed.as_slice()).read_to_string(&mut text)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// Tools Node listed that nobody may use, so that each could only refuse.
+const TOOLS_NOBODY_MAY_USE: [&str; 13] = [
+    "create_security_detection",
+    "create_data_store_finding",
+    "create_data_store_access_entry",
+    "create_data_security_identity",
+    "delete_data_security_identity",
+    "create_data_flow",
+    "create_data_security_issue",
+    "create_data_security_scan",
+    "create_data_pipeline",
+    "create_bi_dashboard",
+    "delete_bi_dashboard",
+    "create_warehouse_job",
+    "delete_warehouse_job",
+];
+
+fn listed<'a>(catalog: &'a McpCatalog, toolsets: Option<&[&str]>) -> Vec<&'a str> {
+    catalog
+        .list_tools(toolsets, WritePolicy::default())
+        .into_iter()
+        .map(|tool| tool.name.as_str())
+        .collect()
+}
+
+#[test]
+fn every_toolset_lists_the_tools_node_listed_in_its_order() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let node = node()?;
+    for toolset in AVAILABLE_TOOLSETS {
+        let names = node["toolsets"][*toolset].as_array().ok_or(*toolset)?;
+        let wanted: Vec<&str> = names
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|name| !TOOLS_NOBODY_MAY_USE.contains(name))
+            .collect();
+        assert_eq!(listed(&catalog, Some(&[*toolset])), wanted, "{toolset}");
+    }
+    // A request that names no toolset is offered the curated ones.
+    assert_eq!(listed(&catalog, None), listed(&catalog, Some(&["core"])));
+    Ok(())
+}
+
+#[test]
+fn every_core_tool_exists() {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let offered = listed(&catalog, None);
+    for name in CORE_TOOL_NAMES {
+        assert!(offered.contains(name), "no tool is named {name}");
+    }
+}
+
+#[test]
+fn a_call_takes_the_names_of_the_first_releases_and_no_list_has_them() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let all = listed(&catalog, Some(&["all"]));
+    for (first, name) in [
+        ("list_on_call_policies", "list_on_call_duty_policies"),
+        ("count_on_call_policies", "count_on_call_duty_policies"),
+        (
+            "list_on_call_schedules",
+            "list_on_call_duty_policy_schedules",
+        ),
+        (
+            "count_on_call_schedules",
+            "count_on_call_duty_policy_schedules",
+        ),
+        (
+            "list_maintenance_events",
+            "list_scheduled_maintenance_events",
+        ),
+        (
+            "count_maintenance_events",
+            "count_scheduled_maintenance_events",
+        ),
+    ] {
+        assert!(!all.contains(&first), "{first}");
+        let called = catalog
+            .resolve_callable_tool(first, None, WritePolicy::default())
+            .map_err(|refusal| refusal.message())?;
+        assert_eq!(called.name, name);
+        assert_eq!(
+            catalog.resolve_resource(first),
+            catalog.resolve_resource(name)
+        );
+    }
+    Ok(())
+}

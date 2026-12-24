@@ -8,7 +8,8 @@
 //! hooks move the incident and notify as the dashboard's button does.
 
 use crate::catalog::{
-    McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure, ToolAnnotations,
+    listed_order, tool_name_form, McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure,
+    ToolAnnotations,
 };
 use ou_db_pg::{find_table, list_order_spec, CreateBy, InteractionProps, PgService};
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
@@ -85,11 +86,9 @@ fn id_schema(key: &str, description: &str) -> Value {
     })
 }
 
-/// The tools this module runs, as Node's `WORKFLOW_TOOL_DEFINITIONS` and
-/// `getMoveInListToolDefinition` describe them.
+/// The tools that act on incidents and alerts, as Node's `WORKFLOW_TOOL_DEFINITIONS` describe
+/// them.
 pub fn workflow_tool_descriptors() -> Vec<McpToolDescriptor> {
-    let lists = movable_lists();
-    let resources: Vec<&str> = lists.iter().map(|list| list.singular_name).collect();
     vec![
         write_tool(
             ACKNOWLEDGE_INCIDENT_TOOL_NAME,
@@ -168,26 +167,32 @@ pub fn workflow_tool_descriptors() -> Vec<McpToolDescriptor> {
             }),
             false,
         ),
-        write_tool(
-            MOVE_IN_LIST_TOOL_NAME,
-            "Move Row in List",
-            "Move a row of an ordered list, such as an incident severity or a monitor status, to another row's place in it, as dragging it in the OneUptime dashboard does: it lands just above that row when it comes from below, just below it when it comes from above, and the list is numbered from the top again. Returns each row whose number changed. An update_ tool's write of the number places only that row and moves no other.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "resource": { "type": "string", "enum": resources },
-                    "id": { "type": "string", "description": "ID of the row to move." },
-                    "placeOfId": { "type": "string", "description": "ID of the row whose place it takes, in the same list." },
-                },
-                "required": ["resource", "id", "placeOfId"],
-                "additionalProperties": false,
-            }),
-            // A move of a status page's groups or resources changes what the page shows.
-            lists
-                .iter()
-                .any(|list| list.table.table_name.starts_with("StatusPage")),
-        ),
     ]
+}
+
+/// `oneuptime_move_in_list`, as Node's `getMoveInListToolDefinition` describes it.
+pub fn move_in_list_tool_descriptor() -> McpToolDescriptor {
+    let lists = movable_lists();
+    let resources: Vec<&str> = lists.iter().map(|list| list.singular_name).collect();
+    write_tool(
+        MOVE_IN_LIST_TOOL_NAME,
+        "Move Row in List",
+        "Move a row of an ordered list, such as an incident severity or a monitor status, to another row's place in it, as dragging it in the OneUptime dashboard does: it lands just above that row when it comes from below, just below it when it comes from above, and the list is numbered from the top again. Returns each row whose number changed. An update_ tool's write of the number places only that row and moves no other.",
+        json!({
+            "type": "object",
+            "properties": {
+                "resource": { "type": "string", "enum": resources },
+                "id": { "type": "string", "description": "ID of the row to move." },
+                "placeOfId": { "type": "string", "description": "ID of the row whose place it takes, in the same list." },
+            },
+            "required": ["resource", "id", "placeOfId"],
+            "additionalProperties": false,
+        }),
+        // A move of a status page's groups or resources changes what the page shows.
+        lists
+            .iter()
+            .any(|list| list.table.table_name.starts_with("StatusPage")),
+    )
 }
 
 // ============================================================================
@@ -618,31 +623,6 @@ async fn add_alert_note(
 // Move in list (MoveInList.ts)
 // ============================================================================
 
-/// A name as Node's `sanitizeToolName` writes it: camelCase split, lowercased, every run of other
-/// characters one underscore, none at either end.
-pub fn tool_name_form(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 4);
-    let mut previous_lower = false;
-    for ch in name.chars() {
-        if ch.is_ascii_uppercase() && previous_lower {
-            out.push('_');
-        }
-        previous_lower = ch.is_ascii_lowercase();
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push('_');
-        }
-    }
-    let mut collapsed = String::with_capacity(out.len());
-    for ch in out.chars() {
-        if !(ch == '_' && collapsed.ends_with('_')) {
-            collapsed.push(ch);
-        }
-    }
-    collapsed.trim_matches('_').to_owned()
-}
-
 /// A list whose rows `oneuptime_move_in_list` moves (`MovableList`).
 #[derive(Debug, Clone)]
 pub struct MovableList {
@@ -658,9 +638,13 @@ pub struct MovableList {
 /// The lists the tool moves rows of: each model the MCP server offers, with an API and a
 /// numbered list (`getMovableLists`).
 pub fn movable_lists() -> Vec<MovableList> {
-    pg_tables()
+    let mut tables: Vec<&'static PgTableDescriptor> = pg_tables()
         .iter()
         .filter(|table| table.enable_mcp && table.crud_api_path.is_some())
+        .collect();
+    tables.sort_by_key(|table| listed_order::place_of(table.table_name));
+    tables
+        .into_iter()
         .filter_map(|table| {
             let spec = list_order_spec(table.table_name)?;
             let singular = tool_name_form(table.singular_name);
