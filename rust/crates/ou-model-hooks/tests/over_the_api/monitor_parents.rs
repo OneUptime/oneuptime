@@ -177,7 +177,8 @@ async fn parents_are_taken_away_whatever_is_left() -> TestResult {
         let (status, answer) = update(&server, &owner, monitor, body).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
     }
-    assert_eq!(stored(&server, network).await?.1, [api.clone()]);
+    let (_, parents) = stored(&server, network).await?;
+    assert_eq!(parents, std::slice::from_ref(api));
     Ok(())
 }
 

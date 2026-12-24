@@ -139,9 +139,12 @@ async fn a_monitor_made_from_a_recommendation_covers_it() -> TestResult {
         });
     }
     let monitors = covering(&fx, &recommended).await?;
-    for (number, (each, monitor)) in recommended.iter().zip(monitors).enumerate() {
-        assert_eq!(monitor, id(number), "{}", each.key);
-    }
+    let numbered = recommended.iter().zip(monitors).enumerate();
+    let missed: Vec<&str> = numbered
+        .filter(|(number, (_, monitor))| *monitor != id(*number))
+        .map(|(_, (each, _))| each.key.as_str())
+        .collect();
+    assert!(missed.is_empty(), "{missed:?}");
     Ok(())
 }
 

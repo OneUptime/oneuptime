@@ -61,7 +61,7 @@ fn parse_question(question: &Value) -> Result<RecommendationQuestion, DomainErro
     let monitor_type = text("monitorType").ok_or_else(|| {
         refused("Each recommendation asked about needs the type of monitor that would cover it.")
     })?;
-    let fingerprints = question
+    let fingerprints: Vec<Vec<String>> = question
         .get("fingerprints")
         .and_then(Value::as_array)
         .filter(|texts| (1..=MAX_FINGERPRINTS).contains(&texts.len()))
@@ -72,19 +72,41 @@ fn parse_question(question: &Value) -> Result<RecommendationQuestion, DomainErro
     Ok(RecommendationQuestion {
         key,
         monitor_type,
-        fingerprints,
+        fingerprints: fingerprints.concat(),
     })
 }
 
-/// A fingerprint, or none for anything a page would not have written as one.
-fn read_fingerprint(text: &Value) -> Option<String> {
+/// A fingerprint, or none for anything a page would not have written as one. Where a number in
+/// it is read as another one here, its text with that number follows, which a monitor's step has.
+fn read_fingerprint(text: &Value) -> Option<Vec<String>> {
     type Texts = Vec<String>;
     type Fingerprint = (String, String, Texts, Texts, Texts, Texts, Texts, Texts);
     let text = text
         .as_str()
         .filter(|text| js::length(text) <= MAX_FINGERPRINT_LENGTH)?;
-    serde_json::from_str::<Fingerprint>(text).ok()?;
-    Some(text.to_string())
+    let mut fingerprint: Fingerprint = serde_json::from_str(text).ok()?;
+    let conditions = &mut fingerprint.6;
+    let asked = conditions.clone();
+    for condition in conditions.iter_mut() {
+        let parts: Vec<String> = condition.split('|').map(number_as_read).collect();
+        *condition = parts.join("|");
+    }
+    let mut texts = vec![text.to_string()];
+    if *conditions != asked {
+        conditions.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        texts.push(serde_json::to_string(&fingerprint).ok()?);
+    }
+    Some(texts)
+}
+
+/// A number that JavaScript wrote, as it is once it was read from JSON here. That can lose the
+/// last of 17 digits: `0.1 * 1.1`, or 0.11000000000000001, is 0.11 in a monitor's steps.
+fn number_as_read(text: &str) -> String {
+    let written = |number: f64| js::to_string(&Value::from(number));
+    match (text.parse(), serde_json::from_str(text)) {
+        (Ok(exact), Ok(read)) if written(exact) == text => written(read),
+        _ => text.to_string(),
+    }
 }
 
 /// The monitor that covers each question that has one, by the question's key: the first of
