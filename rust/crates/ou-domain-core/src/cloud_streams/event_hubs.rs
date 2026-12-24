@@ -24,7 +24,9 @@
 //! slowly is waited for. What an event hub let go of before it was read is told
 //! ([`EventHubsDelivery::on_lost`]). An answer is at most
 //! [`CLOUD_STREAM_EVENT_HUB_MAX_FETCH_BYTES`] and a little more, and an event past
-//! [`CLOUD_STREAM_EVENT_HUB_MAX_EVENT_BYTES`] is left out. Trouble is said per namespace:
+//! [`CLOUD_STREAM_EVENT_HUB_MAX_EVENT_BYTES`] is left out. A batch whose events cannot be read
+//! is passed over, which is told too ([`EventHubsDelivery::on_skipped`]). Trouble is said per
+//! namespace:
 //! [`EventHubsProblem::NoAccess`] when the token or the role is refused (Azure can take
 //! minutes to put a new role in force), [`EventHubsProblem::Unreachable`] when the namespace
 //! could not be reached or answered something else.
@@ -134,6 +136,10 @@ pub struct NamespaceRead {
     /// Its turn was over before it was read to its end: how long until it can be read on - at
     /// once, or after the time it asked for.
     pub read_on_after: Option<Duration>,
+    /// The batches passed over, as their events could not be read.
+    pub skipped_batches: u32,
+    /// Where the first of them stands, and what kept it from being read.
+    pub first_skipped: Option<String>,
 }
 
 /// Events an event hub holds that were not read yet.
@@ -190,6 +196,10 @@ pub trait EventHubsDelivery: Send + Sync {
     /// The event hub let go of `events` of a partition before they were read, and holds what
     /// comes from `first` on.
     async fn on_lost(&self, namespace: &EventHubNamespace, partition: i32, events: i64, first: i64);
+
+    /// So many batches of a namespace were passed over, as their events could not be read:
+    /// `first` says where the first of them stands, and why.
+    fn on_skipped(&self, namespace: &str, batches: u32, first: &str);
 }
 
 /// A stream a Kafka client talks on.
@@ -509,6 +519,8 @@ impl EventHubsStream<'_> {
             is_waiting: false,
             left: None,
             read_on_after: None,
+            skipped_batches: 0,
+            first_skipped: None,
         };
         let mut failed = None;
         match self.read_namespace(&turn, &mut offsets, &mut read).await {
@@ -526,6 +538,11 @@ impl EventHubsStream<'_> {
                 read.problem = Some(describe_cloud_error(&error));
                 read.message = Some(error.message);
             }
+        }
+        // Also of a turn that ends with an error: the next one begins behind them.
+        if let Some(first) = &read.first_skipped {
+            turn.delivery
+                .on_skipped(&turn.namespace.name, read.skipped_batches, first);
         }
         (read, offsets, failed)
     }
@@ -811,6 +828,12 @@ impl OpenHub {
                 .map_err(|error| Failure::Delivery(DeliveryFailed(error)))?;
             read.bytes += i64::try_from(bytes).unwrap_or(i64::MAX);
             read.events += events;
+        }
+        if let Some((offset, why)) = fetched.skipped.first {
+            read.skipped_batches += fetched.skipped.count;
+            read.first_skipped.get_or_insert_with(|| {
+                format!("The first, at offset {offset} of partition {partition}, {why}.")
+            });
         }
         place.next = next;
         place.read_to_ms = read_to_ms.or(place.read_to_ms);
