@@ -290,11 +290,13 @@ impl EntityRisk {
     }
 
     /// `SecurityEntityCriticalityService.getRules`: the project's list, as the score reads it - an
-    /// entry for a kind that carries no risk names nobody.
+    /// entry for a kind that carries no risk names nobody. Of a list too long to be read whole,
+    /// what somebody wrote comes first, before what OneUptime keeps in it.
     pub async fn criticality_rules(&self, project_id: Uuid) -> Vec<CriticalityRule> {
         let rows = sqlx::query(
             r#"SELECT "value", "entityType", "criticality" FROM "SecurityEntityCriticality"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT $2"#,
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY ("createdByActorType" = 'System') IS TRUE LIMIT $2"#,
         )
         .bind(project_id)
         .bind(LIMIT_PER_PROJECT)

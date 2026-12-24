@@ -278,3 +278,46 @@ async fn what_somebody_wrote_stays_and_takes_the_place_of_data_securitys_own() -
     assert_eq!(sorted(listed(&h).await?), theirs);
     Ok(())
 }
+
+/// (#18163)
+#[tokio::test]
+async fn an_entry_that_somebody_adds_takes_the_place_of_data_securitys_own() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let key = InteractionProps {
+        api_key_id: Some(Uuid::new_v4().to_string()),
+        ..InteractionProps::root()
+    };
+    store(&h, "cloud:aws:orders", Some("Restricted")).await?;
+    // For data stores alone, and for any kind of entity.
+    for entity_type in [json!("Data Store"), Value::Null] {
+        h.run(&[r#"DELETE FROM "SecurityEntityCriticality""#])
+            .await?;
+        evaluate_project(&h.deps, h.project, at(JUDGED)).await?;
+        assert_eq!(
+            listed(&h).await?,
+            entries(&[("data-store:cloud:aws:orders", "Extreme")])
+        );
+        recomputes(&h).await?;
+
+        let theirs = json!({
+            "value": "Data-Store:cloud:aws:Orders",
+            "entityType": entity_type,
+            "criticality": "Low",
+        });
+        add(&h, theirs.clone(), &key).await?;
+        let low = entries(&[("Data-Store:cloud:aws:Orders", "Low")]);
+        assert_eq!(listed(&h).await?, low);
+        assert_eq!(recomputes(&h).await?, [json!({ "projectId": h.project })]);
+        evaluate_project(&h.deps, h.project, at(JUDGED)).await?;
+        assert_eq!(listed(&h).await?, low);
+        // Theirs is in the list once, as every entry is.
+        let again = add(&h, theirs, &key).await;
+        assert!(
+            again.is_err_and(|why| why.to_string().ends_with("is already in the list.")),
+            "{entity_type}"
+        );
+    }
+    Ok(())
+}
