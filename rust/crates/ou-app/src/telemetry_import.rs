@@ -3,10 +3,10 @@
 //! metrics ingest as a collector's cloud receiver would have sent them, as Node's App handed
 //! the read its `OtelMetricsIngestService`.
 //!
-//! Where this process runs Telemetry, through the shared OTLP pipeline every other metric goes
-//! through - drop filters, scrub and pipeline rules, retention, the project's budgets, the
-//! catalog. Where it does not, the rows are written to the metrics store as they are, as
-//! ingest writes a stream's metrics with no pipeline at hand.
+//! It goes through the shared OTLP pipeline every other metric goes through - drop filters, scrub
+//! and pipeline rules, retention, the project's budgets, the catalog. Where that could not start,
+//! the rows are written to the metrics store as they are, as ingest writes a stream's metrics
+//! with no pipeline at hand.
 
 use crate::probes::ClickHouseInserts;
 use async_trait::async_trait;
@@ -37,8 +37,8 @@ impl std::fmt::Debug for ServerTelemetryImporter {
 }
 
 impl ServerTelemetryImporter {
-    /// Through `otlp`, the process's shared ingest when it runs Telemetry, else straight into
-    /// `store`; a project admitted as `admission` admits it.
+    /// Through `otlp`, the process's shared ingest, else straight into `store`; a project
+    /// admitted as `admission` admits it.
     pub fn new(
         otlp: Option<Arc<OtlpIngestService>>,
         store: ClickHouseInserts,
