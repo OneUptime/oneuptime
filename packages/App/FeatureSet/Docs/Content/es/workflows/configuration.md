@@ -254,6 +254,8 @@ La ventana es móvil: cada ejecución que registra el proyecto, a mano o desde u
 
 El ejecutor comprueba el plazo antes y después de cada bloque, y marca una ejecución vencida como **Tiempo de espera agotado** en cuanto recupera el control. No puede interrumpir un bloque a mitad, así que los bloques que esperan a la red tienen sus propios límites de tiempo: una solicitud de Generate Text with AI desiste a los 60 segundos como máximo, y una solicitud de token de OAuth 2.0 a los 20. Una espera en un bloque **Pausa** no cuenta para el tiempo de una ejecución: la ejecución se aparta y recibe 2 minutos nuevos al despertar.
 
+Un bloque **Ejecutar JavaScript personalizado** puede usar hasta 128 MB de memoria. Un script que necesita más de 2 MB toma el resto de lo que el servidor tiene para todos los scripts, 512 MB. Cuando otros scripts la ocupan, espera hasta que terminen. La espera no cuenta para los 5 segundos del bloque, pero sí para los 2 minutos de la ejecución.
+
 ## Límite al llamar a otros flujos de trabajo
 
 El componente **Ejecutar otro flujo de trabajo** permite que un flujo de trabajo inicie otro. Para evitar bucles en los que el flujo de trabajo A inicia B, que vuelve a iniciar A, una cadena de flujos de trabajo que se inician unos a otros se rechaza cuando volvería a un flujo de trabajo que ya está en ella, o cuando superaría los 10 flujos de trabajo de profundidad. El bloque **Ejecutar otro flujo de trabajo** toma entonces su salida **Error**, y el error muestra la cadena.

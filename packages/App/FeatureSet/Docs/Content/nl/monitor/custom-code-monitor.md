@@ -234,7 +234,7 @@ Voeg één filter toe per veld dat u wilt controleren; elk filter kan een eigen 
 ## Om rekening mee te houden
 
 - **Time-out.** Een script dat langer dan 60 seconden loopt, wordt gestopt en de controle mislukt met "Script execution timed out". Op een zelfgehoste sonde verandert `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` de limiet.
-- **Geheugen.** Elke uitvoering krijgt een eigen sandbox met een geheugenlimiet van 128 MB.
+- **Geheugen.** Elke uitvoering krijgt een eigen sandbox met een geheugenlimiet van 128 MB. Een uitvoering die meer dan 2 MB nodig heeft, neemt de rest uit wat de sonde voor alle scripts heeft, 512 MB. Als andere uitvoeringen dat in gebruik hebben, wacht ze tot die klaar zijn, en het wachten telt niet mee voor de time-out.
 - **Omleidingen.** `axios` volgt ze niet, dus een URL die omleidt, laat het verzoek mislukken. Gebruik de uiteindelijke URL.
 
 ## Probleemoplossing

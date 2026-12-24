@@ -86,6 +86,7 @@ async fn run_script(
         http_policy: ctx.ssrf_policy.clone(),
         http_bridge: ctx.sandbox_http_bridge.clone(),
         private_network_hint: WEBHOOK_PRIVATE_NETWORK_HINT.to_string(),
+        project_id: Some(ctx.project_id.to_string()),
         ..SandboxOptions::default()
     };
     let code = args.get("code").and_then(Value::as_str).unwrap_or_default();

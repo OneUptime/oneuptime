@@ -254,6 +254,8 @@ The window rolls: every run the project records, by hand or from a trigger, coun
 
 The runner checks the deadline before and after every block, and marks an overdue run **Timeout** as soon as control returns. It can't interrupt a block mid-way, so blocks that wait on the network have time limits of their own: a Generate Text with AI request gives up after at most 60 seconds, and an OAuth 2.0 token request after 20. A wait on a **Sleep** block doesn't count toward a run's time: the run is put aside and gets a fresh 2 minutes when it wakes.
 
+A **Run Custom JavaScript** block can use up to 128 MB of memory. A script that needs more than 2 MB takes the rest from what the server has for all scripts, 512 MB. When other scripts hold that, it waits until they end. The wait doesn't count toward the block's 5 seconds, but it does toward the run's 2 minutes.
+
 ## Limit on calling other workflows
 
 The **Execute Workflow** component lets one workflow start another. To prevent loops where workflow A starts B, which starts A again, a chain of workflows that start each other is refused when it would loop back to a workflow already in it, or go deeper than 10 workflows. The **Execute Workflow** block then takes its **Error** output, and the error shows the chain.
