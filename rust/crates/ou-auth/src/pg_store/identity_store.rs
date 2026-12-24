@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
+use crate::joined_and_left::tell_who_joined_with;
 use ou_db_pg::announce_update;
 
 /// What accepting an invitation changes in the membership.
@@ -1177,6 +1178,7 @@ impl IdentityStore for PgIdentityStore {
             {
                 tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after accepting invitation");
             }
+            tell_who_joined_with(&self.pool, project, user, &[id]).await;
         }
         Ok(())
     }
@@ -1358,6 +1360,7 @@ impl IdentityStore for PgIdentityStore {
             {
                 tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after accepting project invitations");
             }
+            tell_who_joined_with(&self.pool, project, user, &accepted).await;
         }
         Ok(accepted.len())
     }

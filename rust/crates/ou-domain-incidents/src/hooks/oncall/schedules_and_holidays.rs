@@ -1544,7 +1544,7 @@ impl ModelHooks for EscalationRuleTargetHooks {
     }
 }
 
-pub(super) async fn open_policy_time_log_if_needed(
+pub(crate) async fn open_policy_time_log_if_needed(
     pool: &PgPool,
     project_id: Uuid,
     policy_id: Uuid,

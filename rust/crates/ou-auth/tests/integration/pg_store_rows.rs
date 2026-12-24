@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::crypto_tokens::PasswordHash;
+use ou_auth::joined_and_left::MEMBER_JOINED_JOB;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{
     EmailVerificationTokenRecord, IdentityStore, OidcProviderConfig, PrivateResourceConfig,
@@ -923,6 +924,16 @@ async fn whoever_waits_for_a_member_hears_of_those_single_sign_on_brings() -> Te
         .fetch_one(&pool)
         .await?;
     assert_eq!(told.created("TeamMember"), [joined.to_string()]);
+    // On-call policies page them from now on: they joined the project, then another team.
+    let told_of_policies: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "payload"->'data'->>'membershipId' FROM "ou_jobs"
+           WHERE "payload"->>'jobName' = $1 AND "payload"->'data'->>'userId' = $2 ORDER BY "id""#,
+    )
+    .bind(MEMBER_JOINED_JOB)
+    .bind(ADA)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(told_of_policies, [None, Some(joined.to_string())]);
     Ok(())
 }
 

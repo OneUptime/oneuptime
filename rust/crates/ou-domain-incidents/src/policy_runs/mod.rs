@@ -23,6 +23,7 @@
 //! [`register_executors`] ([`jobs`]).
 //!
 //! `policy_notices` tells people that a policy pages them from now on, or no longer does;
+//! `joined_and_left` reads what somebody who joins the project or a team, or leaves one, is told;
 //! `rule_reach` reads whom an escalation rule pages now, and through which of its rows.
 
 pub(crate) mod acknowledgement_clocks;
@@ -48,6 +49,7 @@ pub mod undelivered_level;
 pub mod user_on_call_pending;
 
 // Who hears that a policy pages them from now on, or no longer does.
+pub(crate) mod joined_and_left;
 pub(crate) mod policy_notices;
 pub(crate) mod rule_reach;
 

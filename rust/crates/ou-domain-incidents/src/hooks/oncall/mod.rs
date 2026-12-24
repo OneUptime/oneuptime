@@ -1449,6 +1449,7 @@ pub use methods_and_runs::{
     OnCallRunCreateCarryForward, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
     ON_CALL_POLICY_REQUIRED_MESSAGE, ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
+pub(crate) use schedules_and_holidays::open_policy_time_log_if_needed;
 use schedules_and_holidays::*;
 
 #[cfg(test)]

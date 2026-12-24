@@ -907,6 +907,15 @@ async fn a4_t2_14_team_member_scim_lock_sibling_acceptance_and_oncall_time_logs(
     assert!(logs.contains(&(None, None)));
     assert!(logs.contains(&(Some(team_b_uuid), None)));
     assert!(logs.contains(&(None, Some(sched_id))));
+    // They are told of these policies once: they joined the project with both invitations.
+    let told: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"SELECT "payload"->'data' FROM "ou_jobs" WHERE "payload"->>'jobName' = $1"#,
+    )
+    .bind(ou_auth::joined_and_left::MEMBER_JOINED_JOB)
+    .fetch_all(&pool)
+    .await?;
+    let joined = json!({ "projectId": project_id, "userId": invitee_id, "membershipId": null });
+    assert_eq!(told, [joined]);
     let _ = team_a_uuid;
 
     Ok(())

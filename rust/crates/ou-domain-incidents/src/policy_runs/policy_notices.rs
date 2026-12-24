@@ -17,7 +17,6 @@ use super::rule_reach::{
 };
 use super::schedule_handoff::{
     db_err, handoff_rule_vars, policy_link, read_members, HandoffRule, RULE_WITHOUT_NAME,
-    RULE_WITHOUT_ORDER,
 };
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
@@ -50,13 +49,28 @@ const EVENT_ADDED: &str = "When user is added to on-call policy";
 const EVENT_REMOVED: &str = "When user is removed from on-call policy";
 
 /// `name`, or what a record without one is called.
-fn named(name: &str) -> &str {
+pub(crate) fn named(name: &str) -> &str {
     let name = name.trim();
     if name.is_empty() {
         RULE_WITHOUT_NAME
     } else {
         name
     }
+}
+
+/// "escalation rule First line" and "with order 1", or "escalation rules First line and Escalate"
+/// and "with orders 1 and 2".
+pub(crate) fn rules_in_words(rules: &[HandoffRule]) -> (String, String) {
+    let plural = if rules.len() > 1 { "s" } else { "" };
+    let (mut names, mut orders) = (String::new(), String::new());
+    for (name, value) in handoff_rule_vars(rules) {
+        match name {
+            "escalationRuleName" => names = format!("escalation rule{plural} {value}"),
+            "escalationRuleOrder" => orders = format!("with order{plural} {value}"),
+            _ => {}
+        }
+    }
+    (names, orders)
 }
 
 /// What one person or more are told of one policy.
@@ -95,14 +109,7 @@ impl PolicyNotice {
     /// Has the workers tell it to each of `people`. What it tells of is done already, so what
     /// cannot be queued is logged.
     pub(crate) async fn queue_for(&self, pool: &PgPool, people: &[Uuid]) {
-        let jobs: Vec<EnqueueJob> = people
-            .iter()
-            .map(|person| {
-                let data = json!({ "userId": person, "notice": self });
-                let job = json!({ "jobName": TELL_ADDED_OR_REMOVED_JOB, "data": data });
-                EnqueueJob::new("Worker", job)
-            })
-            .collect();
+        let jobs: Vec<EnqueueJob> = people.iter().map(|person| self.job_for(*person)).collect();
         if let Err(error) = PgJobQueue::new(pool.clone()).enqueue_many(&jobs).await {
             tracing::error!(
                 on_call_duty_policy_id = %self.policy_id,
@@ -111,6 +118,15 @@ impl PolicyNotice {
                 "Could not queue what people are told of an on-call policy that pages them, or no longer does"
             );
         }
+    }
+
+    /// The job that tells it to `person`.
+    pub(crate) fn job_for(&self, person: Uuid) -> EnqueueJob {
+        let data = json!({ "userId": person, "notice": self });
+        EnqueueJob::new(
+            "Worker",
+            json!({ "jobName": TELL_ADDED_OR_REMOVED_JOB, "data": data }),
+        )
     }
 
     /// The notice to `user_id`, on each channel, in Node's words.
@@ -226,10 +242,12 @@ impl RuleRow {
             .as_ref()
             .map(|target| format!(" for {target}"))
             .unwrap_or_default();
-        let rule = format!("escalation rule {}", named(&self.rule_name));
-        let order = self
-            .rule_order
-            .map_or_else(|| RULE_WITHOUT_ORDER.to_string(), |order| order.to_string());
+        let rules = vec![HandoffRule {
+            id: self.ids.rule,
+            name: self.rule_name.clone(),
+            order: self.rule_order,
+        }];
+        let (rule, order) = rules_in_words(&rules);
         let reason = match (pages_them, self.kind) {
             (false, _) => {
                 format!("You have been removed from the on-call policy escalation rule{whose}.")
@@ -249,14 +267,10 @@ impl RuleRow {
             project_id: self.ids.project,
             policy_id: self.ids.policy,
             policy_name: self.policy_name.clone(),
-            rules: vec![HandoffRule {
-                id: self.ids.rule,
-                name: self.rule_name.clone(),
-                order: self.rule_order,
-            }],
+            rules,
             details: match &target {
-                Some(_) => format!("{whose} and {rule} with order {order}."),
-                None => format!(" for {rule} with order {order}."),
+                Some(_) => format!("{whose} and {rule} {order}."),
+                None => format!(" for {rule} {order}."),
             },
             whose,
             reason,
