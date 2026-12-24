@@ -1763,7 +1763,25 @@ async fn keep_product_analytics_for_the_longest_retention(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_ch::ClickHouseBaseline;
+    use ou_db_ch::{ClickHouseBaseline, ReadLimit};
+
+    #[test]
+    fn a_read_of_many_projects_that_ran_into_a_limit_is_told_from_one_that_failed() {
+        let said = |words: &str| ClickHouseError::Http(words.to_string());
+        for too_much in [
+            ClickHouseError::TooLarge {
+                limit: ReadLimit::Rows,
+                message: "This query would read more than 100 million rows.".to_string(),
+            },
+            ClickHouseError::Timeout("This query took longer than 30 seconds.".to_string()),
+            said("Code: 160. DB::Exception: Estimated query time is too long. (TOO_SLOW)"),
+            said("Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)"),
+        ] {
+            assert!(is_read_too_large(&too_much), "{too_much}");
+        }
+        let gone = said("Code: 60. DB::Exception: Unknown table. (UNKNOWN_TABLE)");
+        assert!(!is_read_too_large(&gone));
+    }
 
     #[test]
     fn embedded_baseline_has_every_pre17_clickhouse_migration_target() -> Result<(), String> {
@@ -1832,29 +1850,5 @@ mod tests {
         assert!(!is_valid_preclustered_table_name("_preclustered"));
         assert!(!is_valid_preclustered_table_name("LogItemV3"));
         assert!(!is_valid_preclustered_table_name("bad;drop_preclustered"));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_read_too_large;
-    use ou_db_ch::{ClickHouseError, ReadLimit};
-
-    #[test]
-    fn a_read_of_many_projects_that_ran_into_a_limit_is_told_from_one_that_failed() {
-        let said = |words: &str| ClickHouseError::Http(words.to_string());
-        for too_much in [
-            ClickHouseError::TooLarge {
-                limit: ReadLimit::Rows,
-                message: "This query would read more than 100 million rows.".to_string(),
-            },
-            ClickHouseError::Timeout("This query took longer than 30 seconds.".to_string()),
-            said("Code: 160. DB::Exception: Estimated query time is too long. (TOO_SLOW)"),
-            said("Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)"),
-        ] {
-            assert!(is_read_too_large(&too_much), "{too_much}");
-        }
-        let gone = said("Code: 60. DB::Exception: Unknown table. (UNKNOWN_TABLE)");
-        assert!(!is_read_too_large(&gone));
     }
 }
