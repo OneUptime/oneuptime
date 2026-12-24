@@ -504,6 +504,289 @@ describe("JSON attributes", () => {
   });
 });
 
+/*
+ * The API takes an ID or a web address as plain text and answers it in an
+ * envelope, {_type: "ObjectID", value}. An attribute holds the value alone,
+ * whichever of the two the spec describes.
+ */
+describe("values the API answers in an envelope", () => {
+  function answered(data: {
+    typeName: string;
+    value: Record<string, unknown>;
+    example?: unknown;
+    facts?: Record<string, unknown>;
+  }): Record<string, unknown> {
+    return {
+      type: "object",
+      "x-oneuptime-type": data.typeName,
+      required: ["_type", "value"],
+      properties: {
+        _type: { type: "string", enum: [data.typeName] },
+        value: data.value,
+      },
+      ...(data.example === undefined
+        ? {}
+        : { example: { _type: data.typeName, value: data.example } }),
+      ...data.facts,
+    };
+  }
+
+  // The attribute the monitor data source makes of a field the API answers.
+  function attributeOf(
+    field: Record<string, unknown>,
+  ): Partial<TerraformAttribute> {
+    const spec: any = JSON.parse(JSON.stringify(buildFixtureSpec()));
+    spec.components.schemas.Monitor.properties.field = field;
+    const parser: OpenAPIParser = new OpenAPIParser();
+    parser.setSpec(spec);
+    const attribute: TerraformAttribute | undefined = parser
+      .getDataSources()
+      .find((d: TerraformDataSource) => {
+        return d.name === "monitor";
+      })?.schema["field"];
+    if (!attribute) {
+      throw new Error("no attribute was made of the field");
+    }
+    return attribute;
+  }
+
+  const id: string = "123e4567-e89b-12d3-a456-426614174000";
+
+  test.each([
+    [
+      "an ID",
+      answered({
+        typeName: "ObjectID",
+        value: { type: "string", format: "uuid" },
+        example: id,
+      }),
+      { type: "string", format: "uuid", example: id },
+    ],
+    [
+      "one that may be empty, as OpenAPI 3.1 says it",
+      {
+        ...answered({
+          typeName: "ObjectID",
+          value: { type: "string", format: "uuid" },
+          example: id,
+        }),
+        type: ["object", "null"],
+      },
+      { type: "string", format: "uuid", example: id },
+    ],
+    [
+      "a web address",
+      answered({
+        typeName: "URL",
+        value: { type: "string" },
+        example: "https://example.com",
+      }),
+      { type: "string", example: "https://example.com" },
+    ],
+    [
+      "a secret",
+      answered({
+        typeName: "HashedString",
+        value: { type: "string", format: "password" },
+        facts: { "x-oneuptime-secret": true },
+      }),
+      { type: "string", format: "password", sensitive: true },
+    ],
+    [
+      "a port",
+      answered({
+        typeName: "Port",
+        value: { type: "number" },
+        example: 587,
+      }),
+      { type: "number", example: 587 },
+    ],
+    [
+      "the bytes of a file",
+      answered({ typeName: "Buffer", value: { type: "object" } }),
+      { type: "string", format: "binary" },
+    ],
+  ])("%s", (_name: string, field: Record<string, unknown>, expected: any) => {
+    const attribute: Partial<TerraformAttribute> = attributeOf(field);
+    expect(attribute).toMatchObject(expected);
+    expect(attribute.isComplexObject).toBeUndefined();
+    // Read as the same attribute the plain value makes.
+    const { "x-oneuptime-type": _type, ...facts } = field;
+    void _type;
+    const plain: Record<string, unknown> = {
+      ...expected,
+      ...(facts["x-oneuptime-secret"] ? { "x-oneuptime-secret": true } : {}),
+    };
+    delete plain["sensitive"];
+    expect(attribute).toEqual(attributeOf(plain));
+  });
+
+  // Written in its envelope too: a wrapped scalar, as it always was.
+  test("a color stays the value of a wrapper", () => {
+    const attribute: Partial<TerraformAttribute> = attributeOf(
+      answered({
+        typeName: "Color",
+        value: { type: "string" },
+        example: "#ff0000",
+      }),
+    );
+    expect(attribute).toMatchObject({
+      type: "string",
+      isComplexObject: true,
+      isWrappedScalar: true,
+      example: { _type: "Color", value: "#ff0000" },
+    });
+  });
+
+  // A list as well as an object, so the spec says no type of it.
+  test("any JSON is JSON text", () => {
+    expect(
+      attributeOf({
+        "x-oneuptime-type": "JSON",
+        example: { key: "value" },
+        description: "Steps",
+      }),
+    ).toMatchObject({
+      type: "string",
+      isComplexObject: true,
+      description: "Steps. A JSON value: read it with `jsondecode()`.",
+    });
+  });
+
+  test.each([
+    "DateTime64",
+    "UInt64",
+    "Big Number",
+    "Map(String, String)",
+    "Array of Decimals",
+    "Array of Big Numbers",
+  ])("a telemetry column of type %s is held as text", (typeName: string) => {
+    const attribute: Partial<TerraformAttribute> = attributeOf({
+      type: "integer",
+      format: "int64",
+      example: 1,
+      description: "When it was sent",
+      "x-oneuptime-telemetry-type": typeName,
+    });
+    expect(attribute).toMatchObject({
+      type: "string",
+      description: "When it was sent.",
+    });
+    expect(attribute.format).toBeUndefined();
+    expect(attribute.isDateTime).toBeUndefined();
+  });
+});
+
+/*
+ * The API answers a record it created or was asked for as it is. Up to 18.8
+ * the spec said it came in `data`, as a list's records do.
+ */
+describe("a record answered as it is", () => {
+  function parserOfBareAnswers(): OpenAPIParser {
+    const spec: any = JSON.parse(JSON.stringify(buildFixtureSpec()));
+    let bare: number = 0;
+    for (const pathItem of Object.values<any>(spec.paths)) {
+      for (const operation of Object.values<any>(pathItem)) {
+        for (const status of ["200", "201"]) {
+          const answer: any =
+            operation.responses?.[status]?.content?.["application/json"];
+          const record: any = answer?.schema?.properties?.data;
+          if (record?.$ref) {
+            answer.schema = record;
+            bare++;
+          }
+        }
+      }
+    }
+    expect(bare).toBeGreaterThan(5);
+    // Its answer names a schema too, and that is no model's.
+    spec.paths["/monitor/count-by-group"] = {
+      post: {
+        operationId: "countByGroupMonitor",
+        tags: ["Monitor"],
+        responses: {
+          "200": {
+            description: "Successful response",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/CountByGroupAnswer" },
+              },
+            },
+          },
+        },
+      },
+    };
+    const parser: OpenAPIParser = new OpenAPIParser();
+    parser.setSpec(spec);
+    return parser;
+  }
+
+  test("makes the same resources and data sources", () => {
+    const withoutOperations: (made: any) => any = (made: any): any => {
+      const { operations, ...rest } = made;
+      return { ...rest, operations: Object.keys(operations || {}) };
+    };
+    const bare: OpenAPIParser = parserOfBareAnswers();
+    expect(bare.getResources().map(withoutOperations)).toEqual(
+      getParser().getResources().map(withoutOperations),
+    );
+    expect(bare.getDataSources().map(withoutOperations)).toEqual(
+      getParser().getDataSources().map(withoutOperations),
+    );
+  });
+});
+
+/*
+ * A new one goes to the end of its list, which the API numbers. The provider
+ * writes a default into every create, so one here put every rule of a
+ * project at place 1 (#16938).
+ */
+describe("the number of a drag-ordered list", () => {
+  function parserWithPlace(place: Record<string, unknown>): OpenAPIParser {
+    const spec: any = JSON.parse(JSON.stringify(buildFixtureSpec()));
+    spec.tags.find((tag: any) => {
+      return tag.name === "Monitor Status";
+    })["x-oneuptime-list-order"] = {
+      column: "priority",
+      descending: false,
+      singular: "monitor status",
+      plural: "monitor statuses",
+      parent: "project",
+    };
+    Object.assign(
+      spec.components.schemas.MonitorStatus.properties.priority,
+      place,
+    );
+    const parser: OpenAPIParser = new OpenAPIParser();
+    parser.setSpec(spec);
+    return parser;
+  }
+
+  test("a spec that gives it a default makes no provider", () => {
+    expect(() => {
+      parserWithPlace({ default: 1 }).getResources();
+    }).toThrow(
+      "The spec gives monitor_status.priority the default 1, so every new one would take that place in its list.",
+    );
+    expect(() => {
+      parserWithPlace({ default: 0 }).getResources();
+    }).toThrow("the default 0");
+  });
+
+  test("without one, it is the server's to fill in", () => {
+    const status: TerraformResource | undefined = parserWithPlace({})
+      .getResources()
+      .find((r: TerraformResource) => {
+        return r.name === "monitor_status";
+      });
+    expect(status?.schema["priority"]).toMatchObject({
+      optional: true,
+      computed: true,
+    });
+    expect(status?.schema["priority"]?.default).toBeUndefined();
+  });
+});
+
 describe("OpenAPI 3.1 nullable type arrays", () => {
   test("unwraps [type, null] arrays into their Terraform attribute types", () => {
     const spec: any = JSON.parse(JSON.stringify(buildFixtureSpec()));
