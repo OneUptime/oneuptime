@@ -396,7 +396,8 @@ pub struct HttpMonitorOutcome {
     pub response_code: Option<u16>,
     /// Final HTTP response headers (lowercased keys).
     pub response_headers: BTreeMap<String, String>,
-    /// Final HTTP response body: its text, an API's JSON as [`reported_body`] writes it.
+    /// Final HTTP response body: its text, an API's JSON as [`reported_body`] writes it. There is
+    /// none without an answer, and none when only the headers were asked for (`HEAD`).
     pub response_body: Option<String>,
     /// Per-phase HTTP timings.
     pub http_timings: Option<HttpPhaseTimings>,
@@ -1403,8 +1404,8 @@ async fn run_single_http_attempt(
             .map(|(name, value)| (name, totp.redact_str(&value)))
             .collect();
 
-        let response_body =
-            reported_body(&raw_body, config.is_api_monitor).map(|body| totp.redact_str(&body));
+        let response_body = (hop.method != Method::HEAD)
+            .then(|| totp.redact_str(&reported_body(&raw_body, config.is_api_monitor)));
 
         return Ok(HttpMonitorOutcome {
             is_online: true,
@@ -1425,14 +1426,11 @@ async fn run_single_http_attempt(
 
 /// An answer's body as the check reports it: its text, and an API's JSON as `JSON.stringify`
 /// writes it, the fields in the order of the answer (`WebsiteMonitor.ts`, `ApiMonitor.ts`).
-fn reported_body(raw: &[u8], is_api: bool) -> Option<String> {
+fn reported_body(raw: &[u8], is_api: bool) -> String {
     let text = String::from_utf8_lossy(raw);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let json = is_api.then(|| js_json::parse(text)).flatten();
-    match json {
-        Some(json) => Some(js_json::stringify(&json)),
-        None => (!text.is_empty()).then(|| text.to_string()),
-    }
+    json.map_or_else(|| text.to_string(), |json| js_json::stringify(&json))
 }
 
 /// Canonical RequestFailureDescriptions.ts explanations written by probes so the

@@ -1,5 +1,5 @@
-//! What an API answers with is judged and written into records as its text, also when that is
-//! nothing at all, a number or a text that is no JSON (issue #17128).
+//! What an API or a website answers with is judged and written into records as its text, also when
+//! that is nothing at all, a number or a text that is no JSON (issues #17128 and #17505).
 
 use super::records::{check_of, now, Node};
 use super::series_records::Fleet;
@@ -61,11 +61,16 @@ fn an_answer_of_nothing_or_of_a_number_does_not_contain_healthy() -> TestResult 
     for check in [
         json!({ "isOnline": false, "failureCause": "connect ECONNREFUSED" }),
         json!({ "isOnline": false, "responseCode": 0 }),
+        json!({ "isOnline": false, "responseCode": 0, "responseBody": "" }),
         json!({ "isOnline": true, "responseCode": 200, "isResponseContentOmitted": true }),
     ] {
-        assert_eq!(look_for("healthy", "API", &check)?, NOT_JUDGED, "{check}");
+        for monitor_type in ["API", "Website"] {
+            let met = look_for("healthy", monitor_type, &check)?;
+            assert_eq!(met, NOT_JUDGED, "{monitor_type} {check}");
+        }
     }
-    // As Node has it, the empty page of a website is not judged.
+    // The empty page of a website, and a check that asked only for the headers of one.
+    assert_eq!(look_for("healthy", "Website", &answered(""))?, ABSENT);
     assert_eq!(look_for("healthy", "Website", &nothing)?, NOT_JUDGED);
     Ok(())
 }
