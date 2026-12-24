@@ -970,14 +970,14 @@ impl ModelHooks for EpisodeHooks {
                 EpisodeRecord::Alert => RuleRecordKind::AlertEpisode,
             };
             or_logged(
-                apply_label_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
-                0,
-                &format!("Label rules failed in {}.onCreateSuccess", names.service),
-            );
-            or_logged(
                 apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
                 0,
                 &format!("Owner rules failed in {}.onCreateSuccess", names.service),
+            );
+            or_logged(
+                apply_label_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
+                0,
+                &format!("Label rules failed in {}.onCreateSuccess", names.service),
             );
         }
 
