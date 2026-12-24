@@ -564,7 +564,7 @@ Forespørselen sier `Content-Type: application/json`, men teksten er ikke et JSO
 
 ## Merknader om egen hosting
 
-En monitor som grupperer etter et felt i innholdet, holder hver forespørsel i Valkey til det er dens tur, eller i PostgreSQL på en server uten Valkey. På en installasjon med egen hosting begrenser tre innstillinger det. Med Docker Compose setter du dem i `config.env`; med Helm under `incomingRequests` i chartets verdier, som gir app- og worker-podene de samme:
+En monitor som grupperer etter et felt i innholdet, holder hver forespørsel i PostgreSQL til det er dens tur. På en installasjon med egen hosting begrenser tre innstillinger det. Med Docker Compose setter du dem i `config.env`; med Helm under `incomingRequests` i chartets verdier, som gir app- og worker-podene de samme:
 
 | Innstilling | Helm-verdi | Standard | Område | Hva den begrenser |
 | --- | --- | --- | --- | --- |
@@ -572,7 +572,7 @@ En monitor som grupperer etter et felt i innholdet, holder hver forespørsel i V
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` til `512` | Megabytene med forespørsler én monitor lar vente. Utover det hoppes de eldste ventende over. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` til `1000` | Forespørslene én jobb evaluerer før monitorens jobb settes i kø igjen, bak hver jobb som allerede venter. |
 
-Øk de to første for avsendere som sender i kraftigere bølger, som en kjernesvitsj som går ned og utløser tusenvis av varsler på én gang, og senk den andre for en liten Valkey. Når forespørsler hoppes over, sier kortet **Monitor-sammendrag** hvilken grense som ble nådd. En verdi som ikke er et heltall innenfor området, brukes ikke: standarden brukes, og appen logger en melding som nevner innstillingen.
+Øk de to første for avsendere som sender i kraftigere bølger, som en kjernesvitsj som går ned og utløser tusenvis av varsler på én gang, og senk den andre for en liten database. Når forespørsler hoppes over, sier kortet **Monitor-sammendrag** hvilken grense som ble nådd. En verdi som ikke er et heltall innenfor området, brukes ikke: standarden brukes, og appen logger en melding som nevner innstillingen.
 
 ## Neste trinn
 

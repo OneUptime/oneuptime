@@ -1,6 +1,6 @@
-//! The waiting list of a server without Valkey, in PostgreSQL (#17510): a request whose sender
-//! was told it was received is judged also when the server is restarted, updated or killed before
-//! its turn. It keeps the rules of the scripts that keep the list in Valkey.
+//! The waiting lists, in PostgreSQL (#17510): a request whose sender was told it was received is
+//! judged also when the server is restarted, updated or killed before its turn, or a Valkey starts
+//! empty (#18722). They keep the rules of the scripts with which Node's servers kept them there.
 //!
 //! A monitor's list is a row of `ou_incoming_request_lists`, which whoever changes the list locks
 //! first. Its requests are rows of `ou_incoming_requests`, in the order of their `place`.
@@ -11,7 +11,10 @@ use super::{
 };
 use crate::ingest_jobs::{incoming_request_pending_dedup_key, QUEUE};
 use sqlx::postgres::PgRow;
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
+
+/// The server that takes over the requests of an older release holds this lock: "OUREQTAK".
+const TAKE_OVER_LOCK: i64 = 0x4f55_5245_5154_414b;
 
 /// One statement, so that a request has its `place` only once the list is locked: they wait in
 /// the order they came. A list nobody added to for a day is left alone, and nothing is returned.
@@ -31,6 +34,29 @@ const PUSH_SQL: &str = r#"
         SELECT "secret_key_hash", $2, $3 FROM kept
     )
     SELECT "waiting", "bytes" FROM kept"#;
+
+/// Locks a list, which is made where there is none.
+const MAKE_LIST_SQL: &str = r#"
+    INSERT INTO "ou_incoming_request_lists" AS list ("secret_key_hash", "expires_at")
+    VALUES ($1, now() + $2 * interval '1 second')
+    ON CONFLICT ("secret_key_hash") DO UPDATE SET "expires_at" = excluded."expires_at"
+    RETURNING list.*"#;
+
+const PUT_BEFORE_OTHERS_SQL: &str = r#"
+    WITH put AS (
+        INSERT INTO "ou_incoming_requests"
+            ("secret_key_hash", "place", "request_id", "payload", "failures")
+        OVERRIDING SYSTEM VALUE
+        SELECT $1, others."first" - 1 - cardinality($2::text[]) + request."number",
+               request."id", request."payload", request."failures"
+        FROM unnest($2::text[], $3::text[], $4::bigint[]) WITH ORDINALITY
+             AS request ("id", "payload", "failures", "number"),
+             (SELECT coalesce(min("place"), 1) AS "first" FROM "ou_incoming_requests"
+              WHERE "secret_key_hash" = $1) AS others
+        ON CONFLICT ("secret_key_hash", "request_id") DO NOTHING
+        RETURNING octet_length("payload") AS size
+    )
+    SELECT count(*), coalesce(sum(size), 0)::bigint FROM put"#;
 
 const FORGET_EXPIRED_SQL: &str = r#"
     DELETE FROM "ou_incoming_request_lists"
@@ -93,6 +119,10 @@ const COUNT_FAILURE_SQL: &str = r#"
 const WAITING_SQL: &str = r#"
     SELECT "secret_key_hash" FROM "ou_incoming_request_lists"
     WHERE "waiting" > 0 AND "expires_at" > now()"#;
+
+const THAT_WAIT_SQL: &str = r#"
+    SELECT "secret_key_hash" FROM "ou_incoming_request_lists"
+    WHERE "secret_key_hash" = ANY($1) AND "waiting" > 0 AND "expires_at" > now()"#;
 
 const WITHOUT_JOB_SQL: &str = r#"
     SELECT monitor."hash" FROM unnest($3::text[]) AS monitor ("hash")
@@ -206,6 +236,13 @@ pub(super) struct WaitingRequest {
     pub(super) skipped: SkippedIncomingRequests,
 }
 
+/// A request that an older release kept waiting.
+pub(super) struct LeftRequest {
+    pub(super) id: String,
+    pub(super) payload: String,
+    pub(super) failures: i64,
+}
+
 /// The lists of every monitor, by its key's hash.
 #[derive(Debug, Clone)]
 pub(super) struct WaitingLists {
@@ -251,6 +288,48 @@ impl WaitingLists {
                 Ok(pushed)
             }
         }
+    }
+
+    /// The turn of the one server that takes requests over, for as long as it holds this.
+    pub(super) async fn turn_to_take_over(
+        &self,
+    ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        let mut turn = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(TAKE_OVER_LOCK)
+            .execute(&mut *turn)
+            .await?;
+        Ok(turn)
+    }
+
+    /// Puts requests of an older release in front of those that wait, which came later.
+    pub(super) async fn put_before_others(
+        &self,
+        hash: &str,
+        requests: &[LeftRequest],
+    ) -> Result<(), sqlx::Error> {
+        let ids: Vec<&str> = requests.iter().map(|left| left.id.as_str()).collect();
+        let payloads: Vec<&str> = requests.iter().map(|left| left.payload.as_str()).collect();
+        let failures: Vec<i64> = requests.iter().map(|left| left.failures).collect();
+        self.forget_expired(Some(hash)).await?;
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(MAKE_LIST_SQL)
+            .bind(hash)
+            .bind(PENDING_TTL_SECONDS as i64)
+            .fetch_one(&mut *tx)
+            .await?;
+        let mut list = List::read(&row)?;
+        let (put, bytes): (i64, i64) = sqlx::query_as(PUT_BEFORE_OTHERS_SQL)
+            .bind(hash)
+            .bind(ids)
+            .bind(payloads)
+            .bind(failures)
+            .fetch_one(&mut *tx)
+            .await?;
+        list.waiting += as_count(put);
+        list.bytes += as_count(bytes);
+        write(&mut tx, hash, &list).await?;
+        tx.commit().await
     }
 
     async fn keep(
@@ -432,6 +511,14 @@ impl WaitingLists {
             );
         }
         Ok(())
+    }
+
+    /// Of the monitors with the `hashes`, those that have requests waiting.
+    pub(super) async fn that_wait(&self, hashes: &[String]) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(THAT_WAIT_SQL)
+            .bind(hashes)
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// The monitors that have requests waiting, by their key's hash.
