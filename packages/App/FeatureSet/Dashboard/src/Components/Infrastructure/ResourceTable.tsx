@@ -28,6 +28,7 @@ import { withSentenceDigits } from "../ResourcePart/SentenceDigits";
 import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { formatMemoryValue } from "./ResourceMemoryValue";
 import ResourceStatusCell from "./ResourceStatusCell";
+import { ResourceStatusTone } from "./ResourceStatusTone";
 import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
 import TableEmptyValue, {
   isDashPlaceholder,
@@ -368,7 +369,7 @@ export interface ResourceStatusText {
   values?: Record<string, string> | undefined;
 }
 
-export type ResourceStatusTone = "positive" | "warning" | "danger" | "neutral";
+export type { ResourceStatusTone } from "./ResourceStatusTone";
 
 export const RESOURCE_STATUS_TONE_CLASS_NAMES: Record<
   ResourceStatusTone,
