@@ -22,6 +22,7 @@ pub mod change_event_retention;
 pub mod cloud_cost;
 pub mod compatible_query_limit;
 pub mod created_row_retention;
+mod created_row_values;
 pub mod created_rows;
 pub mod hashed_address;
 mod kept_lists;

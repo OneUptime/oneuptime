@@ -2,7 +2,7 @@
 //! ClickHouse: a Kubernetes cost row's efficiency weight and weighted efficiency are worked out
 //! from its own namespace, costs and efficiency, whatever the caller sent, so it weighs in every
 //! efficiency as an ingested row does (Node's `KubernetesCostAllocationService.onBeforeCreate`).
-use crate::common::{owner_headers, send_json, HeaderCallers};
+use crate::common::{owner_headers, send_json, smallest_row, HeaderCallers};
 use axum::http::{Method, StatusCode};
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use serde_json::{json, Value};
@@ -32,18 +32,20 @@ async fn a_cost_row_created_through_the_api_weighs_its_cpu_and_memory_cost() -> 
             Method::POST,
             "/kubernetes-cost-allocation",
             &headers,
-            Some(json!({ "data": {
-                "kubernetesClusterId": cluster,
-                "windowStart": "2026-12-01 00:00:00",
-                "windowEnd": "2026-12-01 01:00:00",
-                "namespace": namespace,
-                "cpuCost": cpu_cost,
-                "ramCost": ram_cost,
-                "totalCost": cpu_cost + ram_cost,
-                "totalEfficiency": efficiency,
-                "efficiencyWeight": 999,
-                "weightedEfficiency": 999
-            }})),
+            Some(
+                json!({ "data": smallest_row("/kubernetes-cost-allocation", json!({
+                    "kubernetesClusterId": cluster,
+                    "windowStart": "2026-12-01 00:00:00",
+                    "windowEnd": "2026-12-01 01:00:00",
+                    "namespace": namespace,
+                    "cpuCost": cpu_cost,
+                    "ramCost": ram_cost,
+                    "totalCost": cpu_cost + ram_cost,
+                    "totalEfficiency": efficiency,
+                    "efficiencyWeight": 999,
+                    "weightedEfficiency": 999
+                }))}),
+            ),
         )
         .await?;
         assert_eq!(status, StatusCode::OK, "{namespace}: {body}");
