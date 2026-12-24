@@ -8,6 +8,7 @@ use crate::cloud_ai::http::{
     CloudHttpRequest, CloudHttpResponse, CloudTransport, CloudTransportFuture,
 };
 use crate::cloud_ai::identity::ask_account;
+use crate::resource_ai::job_tests::{fix_job, told_of_job};
 use crate::resource_ai::{evaluate_resource_argv, GuardedCommand, PrepareGuard};
 use base64::Engine as _;
 use ou_resource_policy::{tokenize_resource_command, AiResourceType};
@@ -411,6 +412,36 @@ fn fake_google(email: (u16, &'static str)) -> FakeCloud {
             _ => answer(404, "", &google),
         }
     })
+}
+
+/// A project goes by its id and by its number, and the metadata server says which number it has.
+#[tokio::test]
+async fn a_google_cloud_agent_never_changes_its_own_service_under_either_name_of_its_project(
+) -> TestResult {
+    let env = EnvSource::from_pairs([
+        (K_SERVICE_ENV, "ai-agent-by-any-name"),
+        ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+    ]);
+    let cfg = config(AiResourceType::GoogleCloudProject, "prod-project", &env);
+    let cloud = fake_google((
+        200,
+        "oneuptime-ai-agent@prod-project.iam.gserviceaccount.com",
+    ));
+    let probe = probe_posture_with(&cfg, &env, cloud.runtime.clone()).await;
+    assert!(probe.reachable, "{probe:?}");
+    for project in ["prod-project", "123456789012"] {
+        let own = format!("//run.googleapis.com/projects/{project}/locations/europe-west1/services/ai-agent-by-any-name");
+        let protects = format!("would change {own}, which the Cloud AI agent protects");
+        let change = fix_job(&cfg, &format!("cloud scale-out {own} --count 2"))?;
+        let told = told_of_job(&cfg, &env, &change, None).await?;
+        let refusal = told.error_message.unwrap_or_default();
+        assert!(refusal.contains(&protects), "{refusal}");
+        let dry_run = fix_job(&cfg, &format!("cloud dry-run scale-out {own} --count 2"))?;
+        let verdict = told_of_job(&cfg, &env, &dry_run, None).await?.output;
+        assert!(verdict.contains("would-be-refused"), "{verdict}");
+        assert!(verdict.contains(&protects), "{verdict}");
+    }
+    Ok(())
 }
 
 #[tokio::test]
