@@ -144,7 +144,7 @@ Uno script bash, eseguito con `bash -c <script>` su un [agente di runbook](/docs
 | **Timeout di esecuzione** | Quanto tempo il Runner lascia girare lo script prima di terminarlo con `SIGKILL`. Aumentalo per i passaggi che richiedono legittimamente minuti. | 30 secondi |
 | **Timeout di presa in carico** | Quanto tempo il Worker attende che il Runner prenda in carico il lavoro. | 2 minuti |
 
-Lo script viene eseguito nel container del Runner, con gli strumenti forniti dalla sua immagine, come `curl`, `wget` e il client `ssh`, e con l'accesso di rete dell'host su cui gira. Ad esempio, per controllare un servizio raggiungibile solo dalla tua rete:
+Lo script viene eseguito nel container del Runner, con l'accesso di rete dell'host su cui gira. Ad esempio, per controllare un servizio raggiungibile solo dalla tua rete:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Un passaggio viene eseguito come l'utente `node` (UID 1000) dell'immagine, la cui cartella home è `/home/node`: monta le chiavi e il kubeconfig usati dai tuoi passaggi in `/home/node/.ssh` e `/home/node/.kube`, leggibili da quell'utente. L'immagine ha i comandi di base di Debian, oltre a `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` e `xz`.
 
 Se il Runner scelto è offline quando l'esecuzione raggiunge questo passaggio, il passaggio attende fino al **claim timeout** (2 minuti per impostazione predefinita) e poi fallisce per timeout. Aggiungi un agente in **Runbook → Agenti di runbook** prima di contare su un passaggio Bash.
 

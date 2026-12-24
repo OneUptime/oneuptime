@@ -135,6 +135,8 @@ function nodeTemplates() {
   });
 }
 
+// node:<version>[-<variant>] - only these variants are allowed.
+const ALLOWED_NODE_VARIANT = /^node:[\d.]+-(alpine[\d.]*|slim|[a-z]+-slim)$/;
 const UPDATE_COPY =
   "COPY ./Scripts/Docker/UpdateNpmCli.js /tmp/UpdateNpmCli.js";
 const UPDATE_RUN = "RUN node /tmp/UpdateNpmCli.js && rm /tmp/UpdateNpmCli.js";
@@ -206,6 +208,20 @@ describe("which templates build Node images", () => {
 });
 
 describe("every Node image updates npm with Scripts/Docker/UpdateNpmCli.js", () => {
+  test("so does the Runner's, whose steps run node and npm", () => {
+    const dockerfile = read("rust/Dockerfile.runner");
+    const image = /^ARG NODE_IMAGE=(\S+)$/m.exec(dockerfile)[1];
+    const stages = parseStages(dockerfile);
+    const runtime = stages[stages.length - 1];
+    const lines = instructions(runtime.body);
+
+    // parseStages lowercases what a stage is built FROM.
+    expect(runtime.from).toBe("${node_image}");
+    expect(image.split("/").pop()).toMatch(ALLOWED_NODE_VARIANT);
+    expect(lines).toContain(UPDATE_COPY);
+    expect(lines[lines.indexOf(UPDATE_COPY) + 1]).toBe(UPDATE_RUN);
+  });
+
   const cases = [];
   for (const template of nodeTemplates()) {
     for (const environment of ENVIRONMENTS) {
@@ -627,9 +643,6 @@ describe(".dockerignore", () => {
     });
   });
 });
-
-// node:<version>[-<variant>] - only these variants are allowed.
-const ALLOWED_NODE_VARIANT = /^node:[\d.]+-(alpine[\d.]*|slim|[a-z]+-slim)$/;
 
 describe("no image starts FROM a full Debian node image", () => {
   const froms = [];
@@ -2523,8 +2536,8 @@ describe("the OpenTelemetry collector pin", () => {
  * user (nonroot), cannot verify user is non-root"). An image whose files on
  * the host belong to 1000, the user it had on Node.js, runs as 1000:1000,
  * numeric too: the App (the key files of the hardening guide, #17341), the
- * resource AI agent (a Ceph keyring) and the SIP voice gateway (its voices
- * volume).
+ * Runner (the keys and kubeconfigs its steps use, #16988), the resource AI
+ * agent (a Ceph keyring) and the SIP voice gateway (its voices volume).
  */
 describe("the Rust images run as a numeric non-root user", () => {
   const RUST_DOCKERFILES = [
@@ -2540,6 +2553,7 @@ describe("the Rust images run as a numeric non-root user", () => {
   const USERS = {
     "rust/Dockerfile.app": "USER 1000:1000",
     "rust/Dockerfile.resource-ai-agent": "USER 1000:1000",
+    "rust/Dockerfile.runner": "USER 1000:1000",
     "rust/Dockerfile.sip-voice-gateway": "USER 1000:1000",
   };
 

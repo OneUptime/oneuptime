@@ -58,7 +58,7 @@ const NAMES = ["App", "Ingress", "Runner", "Probe"];
 const USERS = {
   App: "1000:1000",
   Ingress: "root",
-  Runner: "65532:65532",
+  Runner: "1000:1000",
   Probe: "65532:65532",
 };
 const RUST_PROJECTS = ["App", "Runner", "Probe"];
@@ -87,8 +87,13 @@ const RELEASES = {
     template: "rust/Dockerfile.runner",
     stages: ["runtime"],
     fromBase: [],
-    // kubectl, which the release downloads and checks against its sha256.
-    builtIn: ["/usr/local/bin/kubectl"],
+    // kubectl, which the release downloads and checks against its sha256, and
+    // the Node.js and npm of the image it starts from.
+    builtIn: [
+      "/usr/local/bin/kubectl",
+      "/usr/local/bin/node",
+      "/usr/local/lib/node_modules",
+    ],
   },
   Probe: {
     template: "rust/Dockerfile.probe",
@@ -126,6 +131,8 @@ const ALLOWED_COMMANDS = [
   /^setcap cap_net_bind_service=ep \/usr\/local\/bin\/oneuptime-open-port$/,
   /^groupadd --gid (\d+) --system nonroot$/,
   /^useradd --uid (\d+) --gid \1 --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$/,
+  /^groupadd --gid (\d+) node$/,
+  /^useradd --uid (\d+) --gid \1 --create-home --shell \/bin\/bash node$/,
   /^rm -rf( \/\S+)+$/,
   /^mkdir (-p )?\/\S+$/,
   /^chmod \d+ \/\S+$/,

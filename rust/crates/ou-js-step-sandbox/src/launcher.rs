@@ -2,7 +2,7 @@
 //! `Native/javascript-sandbox.c`): starts one JavaScript step's process as a user of its own,
 //! nothing of the Runner's own.
 //!
-//! The Runner's image installs it setuid root, owned `root:nonroot` with mode 4750, so the
+//! The Runner's image installs it setuid root, owned `root:node` with mode 4750, so the
 //! Runner's group alone may run it (`rust/Dockerfile.runner`). It needs root for one thing: to
 //! switch the step's process to the step's user. Everything else it does as the user that ran
 //! it, or as the step's user.

@@ -13,11 +13,12 @@ image. It is licensed under the Apache License 2.0 ([LICENSE](LICENSE)).
 
 ## How it is built
 
-The Dockerfile copies three things out of the release's image, which
+The Dockerfile copies four things out of the release's image, which
 `hardening_manifest.yaml` pins by digest:
 - the runner, `/usr/local/bin/oneuptime-runner`, one Rust binary;
 - `kubectl`, which the release downloads from Kubernetes and checks against its
   sha256;
+- Node.js and npm, which runbook steps run with;
 - the CA certificates the release trusts, `/usr/local/share/ca-certificates`.
 
 These go onto Iron Bank's Debian 12 image, the Debian the release is built on.
@@ -25,6 +26,7 @@ The Dockerfile then installs the Debian packages the release keeps:
 - `bash`, `bzip2`, `curl`, `git`, `openssh-client`, `procps`, `unzip`, `wget`
   and `xz-utils`, which runbook steps run with;
 - `tini`, the entrypoint, which reaps the processes steps leave behind;
+- `libatomic1` and `libstdc++6`, the libraries Node.js links;
 - `ca-certificates`.
 
 It sets the release's environment, working directory (`/app`) and entrypoint
@@ -32,7 +34,8 @@ It sets the release's environment, working directory (`/app`) and entrypoint
 [IronBank/Runner](https://github.com/OneUptime/oneuptime/tree/main/IronBank/Runner)
 in OneUptime's repository.
 
-The container runs as user and group 65532 (`nonroot`), as the release's does.
+The container runs as user and group 1000 (`node`), as the release's does, with
+the home folder `/home/node`.
 
 ## Running it
 
@@ -51,7 +54,7 @@ helm install my-oneuptime oneuptime/oneuptime \
 | | |
 | --- | --- |
 | Port | 3875 (HTTP) |
-| User | `nonroot` (65532) |
+| User | `node` (1000) |
 | Health | `GET /status/live` and `GET /status/ready` |
 | Metrics | `GET /metrics`, in Prometheus's format |
 | Configuration | Environment variables: see [Runners](https://oneuptime.com/docs/runbooks/agents#environment-variables) in OneUptime's documentation |
