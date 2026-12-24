@@ -311,6 +311,19 @@ impl InMemoryPlatformStore {
             .write()
             .insert(record.short_id.clone(), record);
     }
+
+    /// Changes the stored conversation of the submission `detail` is of.
+    pub(super) fn change_follow_up(
+        &self,
+        detail: &FormFollowUpDetail,
+        change: impl FnOnce(&mut FormFollowUpRecord),
+    ) {
+        let record = &detail.record;
+        let key = (record.record_type.clone(), record.record_id.clone());
+        if let Some(stored) = self.follow_ups.write().get_mut(&key) {
+            change(stored);
+        }
+    }
 }
 
 pub(super) fn in_memory_follow_up_detail(

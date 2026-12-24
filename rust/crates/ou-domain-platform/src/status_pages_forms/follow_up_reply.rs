@@ -141,6 +141,22 @@ pub(super) async fn handle_public_follow_up_reply(
     ))
 }
 
+/// Somebody who starts following a request, with a link of their own.
+pub(super) fn new_follower(
+    state: &PlatformDomainState,
+    email: String,
+    name: Option<String>,
+) -> FormFollowerRecord {
+    FormFollowerRecord {
+        id: Uuid::new_v4().to_string(),
+        email,
+        name,
+        is_submitter: false,
+        access_token: Some(ou_crypto::generate_password_salt()),
+        created_at: state.config.now(),
+    }
+}
+
 async fn find_detail(
     state: &PlatformDomainState,
     form: &FormRecord,
@@ -178,23 +194,11 @@ async fn follow_with_message(
         reader.follower = existing;
         return Ok(());
     }
-    let follower = FormFollowerRecord {
-        id: Uuid::new_v4().to_string(),
-        email,
-        name: None,
-        is_submitter: false,
-        access_token: Some(ou_crypto::generate_password_salt()),
-        created_at: state.config.now(),
-    };
+    let follower = new_follower(state, email, None);
     state
         .store
         .add_follow_up_follower(detail, &follower)
         .await?;
-    detail.record.stopped_emails.remove(&follower.email);
-    detail
-        .record
-        .followers
-        .insert(follower.id.clone(), follower.email.clone());
     detail.followers.push(follower.clone());
     reader.is_following = true;
     reader.follower = Some(follower);
@@ -312,7 +316,7 @@ mod tests {
         PlatformConfig,
     };
     use crate::testing::ensure_project;
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::BTreeMap;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -364,7 +368,7 @@ mod tests {
         .await?;
         state
             .store
-            .upsert_follow_up(FormFollowUpRecord {
+            .create_follow_up(FormFollowUpRecord {
                 record_id: incident.to_string(),
                 record_type: "Incident".to_string(),
                 form_id: form.to_string(),
@@ -376,7 +380,6 @@ mod tests {
                     Uuid::new_v4().to_string(),
                     "ann@acme.test".to_string(),
                 )]),
-                stopped_emails: HashSet::from(["bob@acme.test".to_string()]),
             })
             .await?;
         let form = state
@@ -387,7 +390,17 @@ mod tests {
         let submission: Uuid = sqlx::query_scalar(r#"SELECT "_id" FROM "FormSubmission""#)
             .fetch_one(pool)
             .await?;
-        Ok((form, submission.to_string()))
+        let submission = submission.to_string();
+        // Bob followed it once, and stopped.
+        let detail = state
+            .store
+            .find_form_follow_up_by_id(&form.id, &submission)
+            .await?
+            .ok_or("no request")?;
+        let bob = new_follower(state, "bob@acme.test".to_string(), None);
+        state.store.add_follow_up_follower(&detail, &bob).await?;
+        state.store.remove_follow_up_follower(&detail, &bob).await?;
+        Ok((form, submission))
     }
 
     /// Whoever signs in and writes about a colleague's request follows it from then on, also when
@@ -445,20 +458,13 @@ mod tests {
             .access_token
             .as_deref()
             .is_some_and(|token| token.len() == 64));
-        assert!(detail.record.stopped_emails.is_empty());
         for message in &detail.record.replies {
             assert_eq!(message["formSubmissionFollowerId"], json!(bob.id));
         }
 
         for index in 2..FORM_FOLLOW_UP_MAX_PEOPLE {
-            let follower = FormFollowerRecord {
-                id: Uuid::new_v4().to_string(),
-                email: format!("person{index}@acme.test"),
-                name: Some("Somebody".to_string()),
-                is_submitter: false,
-                access_token: Some("0".repeat(64)),
-                created_at: state.config.now(),
-            };
+            let name = Some("Somebody".to_string());
+            let follower = new_follower(&state, format!("person{index}@acme.test"), name);
             state
                 .store
                 .add_follow_up_follower(&detail, &follower)

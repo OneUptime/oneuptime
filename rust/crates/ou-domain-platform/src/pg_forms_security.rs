@@ -13,7 +13,7 @@ use ou_db_pg::Slug;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub(super) fn truncate_chars(value: &str, max: usize) -> String {
@@ -91,12 +91,12 @@ fn not_follow_up_ids() -> crate::PlatformError {
     ))
 }
 
-/// Writes one message of the conversation of `ids`' submission, and answers its row's id.
-async fn write_follow_up_message(
+/// Adds one message to the conversation of `ids`' submission.
+async fn add_follow_up_message(
     connection: &mut PgConnection,
     ids: FollowUpIds,
     reply: &Value,
-) -> StoreResult<Uuid> {
+) -> StoreResult<()> {
     let msg_id = reply
         .get("id")
         .and_then(Value::as_str)
@@ -151,21 +151,7 @@ async fn write_follow_up_message(
                "authorName", "authorEmail", "message", "files",
                "version", "createdByActorType", "createdAt", "updatedAt"
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, $13, now())
-           ON CONFLICT ("_id") DO UPDATE SET
-               "author" = EXCLUDED."author",
-               "createdByUserId" = EXCLUDED."createdByUserId",
-               "formSubmissionFollowerId" = COALESCE(
-                   EXCLUDED."formSubmissionFollowerId",
-                   "FormSubmissionMessage"."formSubmissionFollowerId"
-               ),
-               "authorName" = EXCLUDED."authorName",
-               "authorEmail" = EXCLUDED."authorEmail",
-               "message" = EXCLUDED."message",
-               "files" = EXCLUDED."files",
-               "deletedAt" = NULL,
-               "version" = "FormSubmissionMessage"."version" + 1,
-               "updatedAt" = now()"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, $13, now())"#,
     )
     .bind(msg_id)
     .bind(ids.project)
@@ -180,30 +166,6 @@ async fn write_follow_up_message(
     .bind(files)
     .bind(SYSTEM_ACTOR)
     .bind(created_at)
-    .execute(connection)
-    .await
-    .map_err(failed)?;
-    Ok(msg_id)
-}
-
-/// Takes away the row of somebody who stopped following `submission` as `email` and now follows
-/// it again as `follower_id`: an address has one row in each submission.
-async fn clear_stopped_follower(
-    connection: &mut PgConnection,
-    submission: Uuid,
-    email: &str,
-    follower_id: Uuid,
-) -> StoreResult<()> {
-    sqlx::query(
-        r#"DELETE FROM "FormSubmissionFollower"
-           WHERE "formSubmissionId" = $1
-             AND "email" = $2
-             AND "_id" <> $3
-             AND "deletedAt" IS NOT NULL"#,
-    )
-    .bind(submission)
-    .bind(email)
-    .bind(follower_id)
     .execute(connection)
     .await
     .map_err(failed)?;
@@ -281,9 +243,9 @@ impl PgPlatformStore {
         let resolved_record_id = target_uuid.unwrap_or(submission_id).to_string();
 
         let follower_rows = sqlx::query(
-            r#"SELECT "_id", "email", "deletedAt"
+            r#"SELECT "_id", "email"
                FROM "FormSubmissionFollower"
-               WHERE "formSubmissionId" = $1
+               WHERE "formSubmissionId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC, "_id" ASC"#,
         )
         .bind(submission_id)
@@ -292,16 +254,9 @@ impl PgPlatformStore {
         .map_err(failed)?;
 
         let mut followers = BTreeMap::new();
-        let mut stopped_emails = HashSet::new();
         for frow in &follower_rows {
             let fid = id_text(frow, "_id").map_err(failed)?;
-            let email: String = frow.try_get("email").map_err(failed)?;
-            let deleted_at: Option<DateTime<Utc>> = frow.try_get("deletedAt").map_err(failed)?;
-            if deleted_at.is_some() {
-                stopped_emails.insert(email);
-            } else {
-                followers.insert(fid, email);
-            }
+            followers.insert(fid, frow.try_get("email").map_err(failed)?);
         }
 
         let msg_rows = sqlx::query(
@@ -379,11 +334,13 @@ impl PgPlatformStore {
                 .unwrap_or_else(|| json!({})),
             replies,
             followers,
-            stopped_emails,
         }))
     }
 
-    pub(crate) async fn pg_upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
+    /// Keeps what a submission makes: its own row, and those of who follows it and of what was
+    /// written with it. It only adds rows. What comes later is written one row at a time below,
+    /// since others write to the same conversation.
+    pub(crate) async fn pg_create_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
         let (Some(rec_uuid), Some(form_uuid), Some(project_uuid)) = (
             id_of(&record.record_id),
             id_of(&record.form_id),
@@ -419,48 +376,16 @@ impl PgPlatformStore {
             }
         }
 
-        // Locate existing FormSubmission if already stored for this (record_type, record_id).
-        let existing_sub_id: Option<Uuid> = match follow_up_target_table_and_column(&canonical) {
-            Some((_, fk_col)) => {
-                let sql = format!(
-                    r#"SELECT "_id" FROM "FormSubmission"
-                       WHERE "deletedAt" IS NULL
-                         AND (
-                             "{fk_col}" = $1
-                             OR ("_id" = $1 AND lower(COALESCE("targetType", '')) = lower($2))
-                         )
-                       ORDER BY "createdAt" DESC, "_id" DESC
-                       LIMIT 1"#
-                );
-                sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-                    .bind(rec_uuid)
-                    .bind(&canonical)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(failed)?
-            }
-            None => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "FormSubmission"
-                   WHERE "deletedAt" IS NULL
-                     AND "_id" = $1
-                     AND lower(COALESCE("targetType", '')) = lower($2)
-                   LIMIT 1"#,
-            )
-            .bind(rec_uuid)
-            .bind(&canonical)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(failed)?,
-        };
-
-        let submission_id = existing_sub_id.unwrap_or_else(|| {
-            if target_exists {
+        let ids = FollowUpIds {
+            project: project_uuid,
+            form: form_uuid,
+            // One that created no record is found by the id it was given.
+            submission: if target_exists {
                 Uuid::new_v4()
             } else {
                 rec_uuid
-            }
-        });
-
+            },
+        };
         let submitter_email = truncate_chars(&record.submitter_email, 100);
         let submitter_opt = (!submitter_email.is_empty()).then_some(submitter_email.as_str());
 
@@ -470,24 +395,11 @@ impl PgPlatformStore {
                    "incidentId", "scheduledMaintenanceId", "alertId",
                    "version", "createdByActorType", "createdAt", "updatedAt"
                )
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, now(), now())
-               ON CONFLICT ("_id") DO UPDATE SET
-                   "answers" = EXCLUDED."answers",
-                   "submitterEmail" = EXCLUDED."submitterEmail",
-                   "targetType" = EXCLUDED."targetType",
-                   "incidentId" = COALESCE(EXCLUDED."incidentId", "FormSubmission"."incidentId"),
-                   "scheduledMaintenanceId" = COALESCE(
-                       EXCLUDED."scheduledMaintenanceId",
-                       "FormSubmission"."scheduledMaintenanceId"
-                   ),
-                   "alertId" = COALESCE(EXCLUDED."alertId", "FormSubmission"."alertId"),
-                   "deletedAt" = NULL,
-                   "version" = "FormSubmission"."version" + 1,
-                   "updatedAt" = now()"#,
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, now(), now())"#,
         )
-        .bind(submission_id)
-        .bind(project_uuid)
-        .bind(form_uuid)
+        .bind(ids.submission)
+        .bind(ids.project)
+        .bind(ids.form)
         .bind(&record.answers)
         .bind(submitter_opt)
         .bind(truncate_chars(&canonical, 100))
@@ -499,30 +411,35 @@ impl PgPlatformStore {
         .await
         .map_err(failed)?;
 
-        let ids = FollowUpIds {
-            project: project_uuid,
-            form: form_uuid,
-            submission: submission_id,
-        };
-        self.pg_sync_follow_up_followers(&mut tx, ids, &record)
-            .await?;
-        self.pg_sync_follow_up_messages(&mut tx, ids, &record)
-            .await?;
-
+        for (id, email) in &record.followers {
+            let follower = FormFollowerRecord {
+                id: id.clone(),
+                email: email.clone(),
+                name: None,
+                is_submitter: email.eq_ignore_ascii_case(&record.submitter_email),
+                access_token: Some(ou_crypto::generate_password_salt()),
+                created_at: Utc::now(),
+            };
+            self.insert_follower(&mut tx, ids, &follower).await?;
+        }
+        for message in &record.replies {
+            add_follow_up_message(&mut tx, ids, message).await?;
+        }
         tx.commit().await.map_err(failed)
     }
 
-    /// Adds one follower's row, their access token included, and touches nobody else's.
-    pub(crate) async fn pg_add_follow_up_follower(
+    /// Adds one follower's row, their access token included.
+    async fn insert_follower(
         &self,
-        detail: &FormFollowUpDetail,
+        connection: &mut PgConnection,
+        ids: FollowUpIds,
         follower: &FormFollowerRecord,
     ) -> StoreResult<()> {
-        let ids = FollowUpIds::of(detail)?;
         let follower_id = id_of(&follower.id).ok_or_else(not_follow_up_ids)?;
-        let email = truncate_chars(follower.email.trim(), 100);
-        let mut tx = self.pool().begin().await.map_err(failed)?;
-        clear_stopped_follower(&mut tx, ids.submission, &email, follower_id).await?;
+        let name = follower
+            .name
+            .as_deref()
+            .map(|name| truncate_chars(name, 100));
         sqlx::query(
             r#"INSERT INTO "FormSubmissionFollower" (
                    "_id", "projectId", "formId", "formSubmissionId",
@@ -535,20 +452,60 @@ impl PgPlatformStore {
         .bind(ids.project)
         .bind(ids.form)
         .bind(ids.submission)
-        .bind(email)
-        .bind(
-            follower
-                .name
-                .as_deref()
-                .map(|name| truncate_chars(name, 100)),
-        )
+        .bind(truncate_chars(follower.email.trim(), 100))
+        .bind(name)
         .bind(follower.is_submitter)
         .bind(self.encrypted(follower.access_token.as_deref().unwrap_or_default()))
         .bind(SYSTEM_ACTOR)
+        .execute(connection)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Adds one follower's row, and touches nobody else's.
+    pub(crate) async fn pg_add_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        let ids = FollowUpIds::of(detail)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        // An address has one row in each submission, also after it stopped following.
+        sqlx::query(
+            r#"DELETE FROM "FormSubmissionFollower"
+               WHERE "formSubmissionId" = $1 AND "email" = $2 AND "deletedAt" IS NOT NULL"#,
+        )
+        .bind(ids.submission)
+        .bind(truncate_chars(follower.email.trim(), 100))
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
+        self.insert_follower(&mut tx, ids, follower).await?;
         tx.commit().await.map_err(failed)
+    }
+
+    /// Takes one follower's row away, and touches nobody else's.
+    pub(crate) async fn pg_remove_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        let ids = FollowUpIds::of(detail)?;
+        let follower_id = id_of(&follower.id).ok_or_else(not_follow_up_ids)?;
+        sqlx::query(
+            r#"UPDATE "FormSubmissionFollower"
+               SET "deletedAt" = now(),
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "formSubmissionId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(follower_id)
+        .bind(ids.submission)
+        .execute(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
     }
 
     /// Adds one message's row, and touches no other message.
@@ -559,144 +516,7 @@ impl PgPlatformStore {
     ) -> StoreResult<()> {
         let ids = FollowUpIds::of(detail)?;
         let mut connection = self.pool().acquire().await.map_err(failed)?;
-        write_follow_up_message(&mut connection, ids, message)
-            .await
-            .map(|_| ())
-    }
-
-    async fn pg_sync_follow_up_followers(
-        &self,
-        connection: &mut PgConnection,
-        ids: FollowUpIds,
-        record: &FormFollowUpRecord,
-    ) -> StoreResult<()> {
-        // Sync FormSubmissionFollower rows.
-        let mut active_follower_ids: Vec<Uuid> = Vec::with_capacity(record.followers.len());
-        let mut active_follower_emails: HashSet<String> = HashSet::new();
-
-        for (fid_str, raw_email) in &record.followers {
-            let email = truncate_chars(raw_email.trim(), 100);
-            if email.is_empty() {
-                continue;
-            }
-            let fid = id_of(fid_str).unwrap_or_else(Uuid::new_v4);
-            active_follower_ids.push(fid);
-            active_follower_emails.insert(email.to_ascii_lowercase());
-
-            clear_stopped_follower(connection, ids.submission, &email, fid).await?;
-
-            let raw_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-            let encrypted_token = self.encrypted(&raw_token);
-            let is_submitter = email.eq_ignore_ascii_case(&record.submitter_email);
-
-            sqlx::query(
-                r#"INSERT INTO "FormSubmissionFollower" (
-                       "_id", "projectId", "formId", "formSubmissionId",
-                       "email", "isSubmitter", "accessToken",
-                       "version", "createdByActorType", "createdAt", "updatedAt"
-                   )
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, now(), now())
-                   ON CONFLICT ("_id") DO UPDATE SET
-                       "email" = EXCLUDED."email",
-                       "isSubmitter" = EXCLUDED."isSubmitter",
-                       "deletedAt" = NULL,
-                       "version" = "FormSubmissionFollower"."version" + 1,
-                       "updatedAt" = now()"#,
-            )
-            .bind(fid)
-            .bind(ids.project)
-            .bind(ids.form)
-            .bind(ids.submission)
-            .bind(&email)
-            .bind(is_submitter)
-            .bind(encrypted_token)
-            .bind(SYSTEM_ACTOR)
-            .execute(&mut *connection)
-            .await
-            .map_err(failed)?;
-        }
-
-        // Soft-delete any active follower no longer in record.followers.
-        sqlx::query(
-            r#"UPDATE "FormSubmissionFollower"
-               SET "deletedAt" = now(),
-                   "version" = "version" + 1,
-                   "updatedAt" = now()
-               WHERE "formSubmissionId" = $1
-                 AND "deletedAt" IS NULL
-                 AND NOT ("_id" = ANY($2))"#,
-        )
-        .bind(ids.submission)
-        .bind(&active_follower_ids)
-        .execute(&mut *connection)
-        .await
-        .map_err(failed)?;
-
-        // Persist explicitly stopped emails (if not already present as a soft-deleted row).
-        for raw_stopped in &record.stopped_emails {
-            let email = truncate_chars(raw_stopped.trim(), 100);
-            if email.is_empty() || active_follower_emails.contains(&email.to_ascii_lowercase()) {
-                continue;
-            }
-            let raw_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-            let encrypted_token = self.encrypted(&raw_token);
-            let is_submitter = email.eq_ignore_ascii_case(&record.submitter_email);
-            sqlx::query(
-                r#"INSERT INTO "FormSubmissionFollower" (
-                       "_id", "projectId", "formId", "formSubmissionId",
-                       "email", "isSubmitter", "accessToken",
-                       "version", "createdByActorType", "createdAt", "updatedAt", "deletedAt"
-                   )
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, now(), now(), now())
-                   ON CONFLICT ("formSubmissionId", "email") DO UPDATE SET
-                       "deletedAt" = COALESCE("FormSubmissionFollower"."deletedAt", now()),
-                       "version" = "FormSubmissionFollower"."version" + 1,
-                       "updatedAt" = now()"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(ids.project)
-            .bind(ids.form)
-            .bind(ids.submission)
-            .bind(&email)
-            .bind(is_submitter)
-            .bind(encrypted_token)
-            .bind(SYSTEM_ACTOR)
-            .execute(&mut *connection)
-            .await
-            .map_err(failed)?;
-        }
-
-        Ok(())
-    }
-
-    async fn pg_sync_follow_up_messages(
-        &self,
-        connection: &mut PgConnection,
-        ids: FollowUpIds,
-        record: &FormFollowUpRecord,
-    ) -> StoreResult<()> {
-        // Sync FormSubmissionMessage rows.
-        let mut kept_message_ids: Vec<Uuid> = Vec::with_capacity(record.replies.len());
-        for reply in &record.replies {
-            kept_message_ids.push(write_follow_up_message(connection, ids, reply).await?);
-        }
-
-        sqlx::query(
-            r#"UPDATE "FormSubmissionMessage"
-               SET "deletedAt" = now(),
-                   "version" = "version" + 1,
-                   "updatedAt" = now()
-               WHERE "formSubmissionId" = $1
-                 AND "deletedAt" IS NULL
-                 AND NOT ("_id" = ANY($2))"#,
-        )
-        .bind(ids.submission)
-        .bind(&kept_message_ids)
-        .execute(&mut *connection)
-        .await
-        .map_err(failed)?;
-
-        Ok(())
+        add_follow_up_message(&mut connection, ids, message).await
     }
 
     pub(super) async fn hydrate_follow_up_detail(
@@ -723,9 +543,9 @@ impl PgPlatformStore {
         let created_at: DateTime<Utc> = row.try_get("createdAt").map_err(failed)?;
 
         let follower_rows = sqlx::query(
-            r#"SELECT "_id", "email", "name", "isSubmitter", "accessToken", "createdAt", "deletedAt"
+            r#"SELECT "_id", "email", "name", "isSubmitter", "accessToken", "createdAt"
                FROM "FormSubmissionFollower"
-               WHERE "formSubmissionId" = $1
+               WHERE "formSubmissionId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC, "_id" ASC"#,
         )
         .bind(submission_id)
@@ -734,30 +554,20 @@ impl PgPlatformStore {
         .map_err(failed)?;
 
         let mut followers_map = BTreeMap::new();
-        let mut stopped_emails = HashSet::new();
-        let mut follower_records = Vec::new();
+        let mut follower_records = Vec::with_capacity(follower_rows.len());
         for frow in &follower_rows {
             let fid = id_text(frow, "_id").map_err(failed)?;
             let email: String = frow.try_get("email").map_err(failed)?;
-            let deleted_at: Option<DateTime<Utc>> = frow.try_get("deletedAt").map_err(failed)?;
-            if deleted_at.is_some() {
-                stopped_emails.insert(email);
-            } else {
-                let name: Option<String> = frow.try_get("name").map_err(failed)?;
-                let is_submitter: bool = frow.try_get("isSubmitter").map_err(failed)?;
-                let raw_token: Option<String> = frow.try_get("accessToken").map_err(failed)?;
-                let decrypted_token = raw_token.map(|t| self.decrypted(t));
-                let f_created: DateTime<Utc> = frow.try_get("createdAt").map_err(failed)?;
-                followers_map.insert(fid.clone(), email.clone());
-                follower_records.push(FormFollowerRecord {
-                    id: fid,
-                    email,
-                    name,
-                    is_submitter,
-                    access_token: decrypted_token,
-                    created_at: f_created,
-                });
-            }
+            let raw_token: Option<String> = frow.try_get("accessToken").map_err(failed)?;
+            followers_map.insert(fid.clone(), email.clone());
+            follower_records.push(FormFollowerRecord {
+                id: fid,
+                email,
+                name: frow.try_get("name").map_err(failed)?,
+                is_submitter: frow.try_get("isSubmitter").map_err(failed)?,
+                access_token: raw_token.map(|t| self.decrypted(t)),
+                created_at: frow.try_get("createdAt").map_err(failed)?,
+            });
         }
 
         let msg_rows = sqlx::query(
@@ -835,7 +645,6 @@ impl PgPlatformStore {
                 .unwrap_or_else(|| json!({})),
             replies,
             followers: followers_map,
-            stopped_emails,
         };
 
         let title = row
@@ -1172,7 +981,7 @@ mod tests {
             .get_follow_up("Alert", &Uuid::new_v4().to_string())
             .await?
             .is_none());
-        // pg_upsert_follow_up: invalid UUIDs error, custom target insert + update, and Incident FK target
+        // pg_create_follow_up: invalid UUIDs error, custom target, and Incident FK target
         let mut bad_rec = FormFollowUpRecord {
             record_id: "not-a-uuid".into(),
             record_type: "Incident".into(),
@@ -1182,23 +991,25 @@ mod tests {
             answers: json!({}),
             replies: Vec::new(),
             followers: std::collections::BTreeMap::new(),
-            stopped_emails: std::collections::HashSet::new(),
         };
-        assert!(store.upsert_follow_up(bad_rec.clone()).await.is_err());
+        assert!(store.create_follow_up(bad_rec.clone()).await.is_err());
 
-        // Valid custom follow-up upsert (insert then update)
+        // A custom follow-up is written once: written again, it changes nothing.
         let custom_rec_id = Uuid::new_v4();
         bad_rec.record_type = "CustomTarget".into();
         bad_rec.record_id = custom_rec_id.to_string();
-        store.upsert_follow_up(bad_rec.clone()).await?;
+        store.create_follow_up(bad_rec.clone()).await?;
         bad_rec.submitter_email = "updated@example.test".into();
-        store.upsert_follow_up(bad_rec.clone()).await?;
+        assert!(store.create_follow_up(bad_rec.clone()).await.is_err());
         let reloaded = store
             .get_follow_up("CustomTarget", &custom_rec_id.to_string())
             .await?;
-        assert!(reloaded.is_some());
+        assert_eq!(
+            reloaded.map(|record| record.submitter_email).as_deref(),
+            Some("alice@example.test")
+        );
 
-        // Real Incident FK target upsert + hydrate_follow_up_detail
+        // Real Incident FK target + hydrate_follow_up_detail
         let inc_state_id = Uuid::new_v4();
         let inc_sev_id = Uuid::new_v4();
         let inc_id = Uuid::new_v4();
@@ -1233,7 +1044,7 @@ mod tests {
         .await?;
         bad_rec.record_type = "Incident".into();
         bad_rec.record_id = inc_id.to_string();
-        store.upsert_follow_up(bad_rec).await?;
+        store.create_follow_up(bad_rec).await?;
         let inc_fu = store.get_follow_up("Incident", &inc_id.to_string()).await?;
         assert!(inc_fu.is_some());
 
