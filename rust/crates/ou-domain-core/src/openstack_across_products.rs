@@ -18,13 +18,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// A hypervisor holds a few hundred instances at most (`INSTANCES_PER_REACH`).
-const INSTANCES_PER_REACH: i64 = 5_000;
+pub(crate) const INSTANCES_PER_REACH: i64 = 5_000;
 /// Maximum Kubernetes nodes read in one reach (`OPENSTACK_KUBERNETES_NODES_READ`).
 const KUBERNETES_NODES_READ: i64 = 20_000;
 /// A service is on a host for this long after it last said so (`SERVICE_PLACEMENT_FRESH_DAYS`).
-const SERVICE_PLACEMENT_FRESH_DAYS: i64 = 1;
+pub(crate) const SERVICE_PLACEMENT_FRESH_DAYS: i64 = 1;
 /// A pod moves between nodes on any day (`SERVICE_ON_POD_FRESH_HOURS`).
-const SERVICE_ON_POD_FRESH_HOURS: i64 = 1;
+pub(crate) const SERVICE_ON_POD_FRESH_HOURS: i64 = 1;
 /// Two hypervisors of a name is already ambiguous (`HYPERVISOR_NAME_MATCHES_READ`).
 const HYPERVISOR_NAME_MATCHES_READ: i64 = 3;
 /// Past this many host matches a name says nothing (`HOST_NAME_MATCHES_READ`).
@@ -32,10 +32,10 @@ const HOST_NAME_MATCHES_READ: i64 = 50;
 
 /// Minimal host row read for cross-product reach.
 #[derive(Debug, Clone)]
-struct HostRow {
-    id: Uuid,
-    name: Option<String>,
-    host_identifier: Option<String>,
+pub(crate) struct HostRow {
+    pub(crate) id: Uuid,
+    pub(crate) name: Option<String>,
+    pub(crate) host_identifier: Option<String>,
     host_id: Option<String>,
     open_stack_cloud_id: Option<Uuid>,
 }
@@ -50,12 +50,12 @@ struct HypervisorRow {
 
 /// Kubernetes node row carrying its cluster identifier for entity key calculation.
 #[derive(Debug, Clone)]
-struct KubernetesNodeRow {
-    cluster_id: String,
-    cluster_name: String,
+pub(crate) struct KubernetesNodeRow {
+    pub(crate) cluster_id: String,
+    pub(crate) cluster_name: String,
     cluster_identifier: Option<String>,
     node_name: String,
-    instance_id: String,
+    pub(crate) instance_id: String,
 }
 
 /// Part fields accepted by [`get_reach_of_part`].
@@ -104,7 +104,11 @@ fn key_for_kubernetes_node(
     entity_key(&project_id.to_string(), EntityType::KubernetesNode, &attrs)
 }
 
-async fn read_active_cloud_ids(pool: &PgPool, project_id: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+/// The project's clouds that nobody archived.
+pub(crate) async fn read_active_cloud_ids(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
         r#"SELECT "_id" FROM "OpenStackCloud"
            WHERE "projectId" = $1 AND COALESCE("isArchived", false) = false AND "deletedAt" IS NULL
@@ -138,7 +142,9 @@ async fn read_instance_ids_among(
     Ok(rows.into_iter().collect())
 }
 
-async fn read_instance_ids_in_another_cloud(
+/// Which of a cloud's instances another cloud of the project holds too: one of the two is a copy,
+/// and which cannot be told.
+pub(crate) async fn read_instance_ids_in_another_cloud(
     pool: &PgPool,
     project_id: Uuid,
     cloud_id: Uuid,
@@ -291,7 +297,9 @@ async fn read_machines_named(
         .collect())
 }
 
-async fn get_host_of_machine(
+/// `OpenStackAcrossProducts.getHostOfMachine`: the host that a machine of a cloud is, when it is
+/// the only thing that either name could be.
+pub(crate) async fn get_host_of_machine(
     pool: &PgPool,
     project_id: Uuid,
     machine_name: &str,
@@ -364,7 +372,8 @@ async fn read_hosts_of_instances(
     Ok(hosts)
 }
 
-async fn read_kubernetes_nodes_of_instances(
+/// The Kubernetes nodes that are one of these instances.
+pub(crate) async fn read_kubernetes_nodes_of_instances(
     pool: &PgPool,
     project_id: Uuid,
     instance_ids: &[String],
@@ -372,8 +381,29 @@ async fn read_kubernetes_nodes_of_instances(
     if instance_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let lower: Vec<String> = instance_ids.iter().map(|id| id.to_lowercase()).collect();
-    let wanted: HashSet<&str> = lower.iter().map(String::as_str).collect();
+    let wanted: Vec<String> = instance_ids.iter().map(|id| id.to_lowercase()).collect();
+    read_kubernetes_nodes(pool, project_id, Some(&wanted), None).await
+}
+
+/// The nodes of a Kubernetes cluster that say which instance they are.
+pub(crate) async fn read_kubernetes_nodes_of_cluster(
+    pool: &PgPool,
+    project_id: Uuid,
+    cluster_id: Uuid,
+) -> Result<Vec<KubernetesNodeRow>, sqlx::Error> {
+    read_kubernetes_nodes(pool, project_id, None, Some(cluster_id)).await
+}
+
+/// `OpenStackAcrossProducts.readOpenStackKubernetesNodes`. Starts from the project's clusters,
+/// which is what lets it use the index that holds a cluster's nodes.
+async fn read_kubernetes_nodes(
+    pool: &PgPool,
+    project_id: Uuid,
+    instance_ids: Option<&[String]>,
+    cluster_id: Option<Uuid>,
+) -> Result<Vec<KubernetesNodeRow>, sqlx::Error> {
+    let wanted: Option<HashSet<&str>> =
+        instance_ids.map(|ids| ids.iter().map(String::as_str).collect());
     let rows = sqlx::query(
         r#"SELECT node."kubernetesClusterId"::text AS "clusterId",
                   cluster."name" AS "clusterName",
@@ -388,12 +418,15 @@ async fn read_kubernetes_nodes_of_instances(
             AND node."deletedAt" IS NULL
            WHERE cluster."projectId" = $1
              AND cluster."deletedAt" IS NULL
+             AND ($2::uuid IS NULL OR cluster."_id" = $2)
              AND node."spec"->>'providerID' LIKE 'openstack://%'
-             AND LOWER(RIGHT(TRIM(node."spec"->>'providerID'), 36)) = ANY($2::text[])
-           LIMIT $3"#,
+             AND ($3::text[] IS NULL
+                  OR LOWER(RIGHT(TRIM(node."spec"->>'providerID'), 36)) = ANY($3::text[]))
+           LIMIT $4"#,
     )
     .bind(project_id)
-    .bind(&lower)
+    .bind(cluster_id)
+    .bind(instance_ids)
     .bind(KUBERNETES_NODES_READ)
     .fetch_all(pool)
     .await?;
@@ -401,8 +434,12 @@ async fn read_kubernetes_nodes_of_instances(
     let mut nodes = Vec::new();
     for row in rows {
         let provider_id: Option<String> = row.try_get("providerId")?;
+        // The statement narrows by what a provider ID ends with. This says what it is.
         if let Some(instance_id) = instance_id_of_provider_id(provider_id.as_deref()) {
-            if wanted.contains(instance_id.as_str()) {
+            if wanted
+                .as_ref()
+                .is_none_or(|wanted| wanted.contains(instance_id.as_str()))
+            {
                 let cluster_id: String = row.try_get("clusterId")?;
                 let cluster_name: Option<String> = row.try_get("clusterName")?;
                 nodes.push(KubernetesNodeRow {

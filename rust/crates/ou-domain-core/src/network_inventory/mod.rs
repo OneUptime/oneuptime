@@ -8,23 +8,20 @@ mod ai_access;
 mod ai_access_org;
 mod ai_access_status;
 mod ai_access_types;
-mod ai_agent_reset;
 mod ai_logs_insights;
-mod appliance_link;
 mod cloud;
 mod device_refresh;
 mod devices_and_sites;
 mod discovered_devices;
 mod discovery_and_rules;
-mod discovery_scan_run;
 mod fleet;
 mod hosts_and_k8s;
 mod hosts_needing_attention;
 mod latency_matrix;
 mod monitors_of_a_device;
 mod openstack_cloud;
+mod openstack_links;
 mod openstack_notices;
-mod openstack_projects;
 mod openstack_status_pages;
 mod overview;
 mod rbac;
@@ -32,13 +29,11 @@ mod reads;
 mod rule_runners;
 mod session_file;
 mod site_hierarchy;
-mod told_change;
 mod topology;
 
 use openstack_cloud::*;
-use openstack_projects::*;
+use openstack_links::*;
 use session_file::log_session_file;
-use told_change::told_to_audit_log;
 
 use crate::app_platforms::app_service_activity::read_app_service_site_activity;
 use crate::app_platforms::summary::{app_platforms_summary, read_app_platforms_summary_windows};
@@ -58,8 +53,10 @@ use crate::network_controller_device_add::{
 use crate::network_import::model::ImportSource;
 use crate::network_import::routes::{assert_can_run_rule, NetworkWork};
 use crate::network_parity::{
-    parse_delete_empty_site_ids, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
-    NETWORK_SITE_DELETE_PERMISSIONS,
+    has_appliance_reported_in_7d, parse_delete_empty_site_ids,
+    query_usage_appliances_from_clickhouse, rank_and_filter_usage_appliances,
+    refile_appliance_traffic_in_clickhouse, validate_appliance_serial, TrafficUsageApplianceRow,
+    DELETE_EMPTY_SITES_REFUSED_MESSAGE, NETWORK_SITE_DELETE_PERMISSIONS,
 };
 use crate::openstack_notice_writer::decide as decide_openstack_notices;
 use crate::openstack_notices::{NoticeAddress, NoticeChannel};
