@@ -2,7 +2,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ou_markdown::guards::OVER_LONG_LINE_KEPT_LENGTH;
+use ou_markdown::guards::{OVER_LONG_LINE_KEPT_LENGTH, OVER_LONG_LINE_LENGTH};
 use ou_markdown::{
     render_email_markdown, EmailInlineImages, EMAIL_TRUNCATED_TEXT_NOTE_HTML,
     MAX_EMAIL_FIELD_HTML_BYTES, MAX_INLINE_IMAGE_BYTES, MAX_MARKED_EMAIL_MARKDOWN_LENGTH,
@@ -276,6 +276,79 @@ fn an_image_from_anywhere_but_the_web_is_its_alt_text() {
     assert_eq!(
         render_email_markdown("![](javascript:alert(1))"),
         "<p></p>\n"
+    );
+}
+
+#[test]
+fn an_address_that_stands_by_itself_is_a_link() {
+    let link = |address: &str, shown: &str| {
+        format!(r#"<a href="{address}" rel="noopener noreferrer">{shown}</a>"#)
+    };
+    let linked = |address: &str| link(address, address);
+    for (markdown, html) in [
+        (
+            "Destination: https://api.example.com/v1/health_check?a=1&b=2.",
+            format!(
+                "Destination: {}.",
+                linked("https://api.example.com/v1/health_check?a=1&amp;b=2")
+            ),
+        ),
+        (
+            "(HTTP://example.com/a_(b)), www.example.com!",
+            format!(
+                "({}), {}!",
+                linked("HTTP://example.com/a_(b)"),
+                link("http://www.example.com", "www.example.com")
+            ),
+        ),
+        (
+            "**https://example.com**\nhttps://example.com/b<br>",
+            format!(
+                "<strong>{}</strong>\n{}&lt;br&gt;",
+                linked("https://example.com"),
+                linked("https://example.com/b")
+            ),
+        ),
+    ] {
+        assert_eq!(
+            render_email_markdown(markdown),
+            format!("<p>{html}</p>\n"),
+            "{markdown}"
+        );
+    }
+}
+
+#[test]
+fn the_words_after_an_address_in_a_very_long_line_are_not_part_of_it() {
+    // The middle of such a line is held back from the parser, here from inside the address on.
+    let words = "y ".repeat(OVER_LONG_LINE_LENGTH);
+    for before in (OVER_LONG_LINE_KEPT_LENGTH - 24..=OVER_LONG_LINE_KEPT_LENGTH).step_by(4) {
+        let line = format!("{} https://example.com/a {words}", "x".repeat(before));
+        let html = render_email_markdown(&line);
+        assert!(html.len() < line.len() + 200, "{before}: {}", html.len());
+    }
+}
+
+#[test]
+fn an_address_in_code_in_a_link_or_escaped_is_no_link_of_its_own() {
+    for markdown in [
+        "`https://example.com`",
+        "```\nhttps://example.com\n```",
+        "    https://example.com",
+        "![https://example.com](https://example.com/a.png)",
+        "https:\\//example.com",
+        // The address goes on after the escaped bracket: a link would lead to its beginning.
+        "https://example.com/a\\[1\\]",
+        "https://example.com/*a*",
+        "https://, www. and http://?",
+        "awww.example",
+    ] {
+        let html = render_email_markdown(markdown);
+        assert!(!html.contains("<a "), "{markdown}: {html}");
+    }
+    assert_eq!(
+        render_email_markdown("[https://example.com](https://example.com/a)"),
+        "<p><a href=\"https://example.com/a\" rel=\"noopener noreferrer\">https://example.com</a></p>\n"
     );
 }
 
