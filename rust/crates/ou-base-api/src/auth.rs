@@ -230,6 +230,13 @@ pub trait AuthResolver: Send + Sync {
     /// server that heard of the change too, before it asks again who may do what. Nothing for a
     /// resolver that keeps nothing.
     fn access_changed(&self, _change: &AccessChange) {}
+    /// A person just made a request (`UserService.updateLastActive`): what the lists of users
+    /// show as when they were last active. It returns at once, and nothing fails with it.
+    /// Nothing for a resolver that keeps no such date.
+    fn person_is_active(&self, _user_id: &str) {}
+    /// Likewise for the project somebody, or an API key, works in
+    /// (`ProjectService.updateLastActive`).
+    fn project_is_active(&self, _project_id: &str) {}
     /// Checks whether the request satisfies `project_id`'s SSO requirement.
     async fn check_project_sso(
         &self,
@@ -680,6 +687,8 @@ async fn authenticate_mcp_delegation(
     if project.as_ref().is_some_and(|p| p.is_blocked) {
         return Err(project_blocked());
     }
+    resolver.project_is_active(&claims.project_id);
+    resolver.person_is_active(&claims.user_id);
 
     let Some(tenant_perms) = resolver
         .get_user_tenant_permissions(&claims.user_id, &claims.project_id)
@@ -746,6 +755,9 @@ async fn authenticate_api_key(
                         .to_string(),
                 )
             })?;
+            if let Some(project_id) = &validated_tenant {
+                resolver.project_is_active(project_id);
+            }
             let mut props = InteractionProps::master_admin(Some(user_id));
             props.tenant_id = validated_tenant;
             props.is_multi_tenant_request = multi_tenant;
@@ -764,6 +776,7 @@ async fn authenticate_api_key(
             if project.as_ref().is_some_and(|p| p.is_blocked) {
                 return Err(project_blocked());
             }
+            resolver.project_is_active(&project_id);
             // Node names the request after the key only when the key has a name
             // (`if (apiKeyRow.name)`).
             let name = Some(api_key_name).filter(|name| !name.is_empty());
@@ -826,6 +839,7 @@ async fn authenticate_session(
     if resolver.is_user_blocked(&session.user_id).await? {
         return Err(user_blocked());
     }
+    resolver.person_is_active(&session.user_id);
 
     let mut props = if session.is_master_admin {
         let mut ma = InteractionProps::master_admin(Some(&session.user_id));
@@ -866,6 +880,7 @@ async fn authenticate_session(
                 return Err(DbError::SsoRequired(SSO_REQUIRED_MESSAGE.to_string()));
             }
         }
+        resolver.project_is_active(tid);
         props.tenant_id = Some(tid.clone());
         props.current_plan = project.current_plan;
         props.is_subscription_unpaid = project.is_subscription_unpaid;
@@ -929,6 +944,7 @@ struct InMemoryAuthState {
     global_perms: HashMap<String, UserGlobalAccessPermission>,
     tenant_perms: HashMap<(String, String), UserTenantAccessPermission>,
     team_ids: HashMap<(String, String), Vec<String>>,
+    active: Vec<String>,
 }
 
 /// Deterministic in-memory `AuthResolver` supporting real HS256 JWT verification (`ou-crypto`),
@@ -1018,6 +1034,11 @@ impl InMemoryAuthResolver {
             .insert(user_id.into().to_ascii_lowercase());
     }
 
+    /// The people and projects it was told are active since it was last asked, in that order.
+    pub fn take_active(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.write().active)
+    }
+
     /// Marks a session ID as revoked.
     pub fn revoke_session(&self, session_id: impl Into<String>) {
         self.state
@@ -1079,6 +1100,14 @@ impl InMemoryAuthResolver {
 #[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl AuthResolver for InMemoryAuthResolver {
+    fn person_is_active(&self, user_id: &str) {
+        self.state.write().active.push(user_id.to_string());
+    }
+
+    fn project_is_active(&self, project_id: &str) {
+        self.state.write().active.push(project_id.to_string());
+    }
+
     async fn is_mcp_oauth_enabled(&self) -> bool {
         self.state.read().mcp_oauth_enabled
     }
@@ -2858,6 +2887,45 @@ mod tests {
             .collect();
         after_sso_ids.sort_unstable();
         assert_eq!(after_sso_ids, vec![P1, P2]);
+        Ok(())
+    }
+
+    /// Whoever signed in, and the project they or an API key work in, are active. An API key is
+    /// no person, not even the Master API key; and neither is a visitor or a blocked person.
+    #[tokio::test]
+    async fn a_request_says_who_and_which_project_is_active(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let connected = McpDelegationClaims {
+            grant_id: "77777777-7777-4777-8777-777777777777".into(),
+            client_id: "claude".into(),
+            client_name: "Claude Desktop".into(),
+            user_id: U1.into(),
+            project_id: P1.into(),
+            can_write: true,
+        };
+        resolver.add_mcp_token("connected", connected);
+        let in_project = (HEADER_PROJECT_ID, HeaderValue::from_static(P1));
+        let session = ("authorization", bearer(&resolver, U1, false)?);
+        let key = |key| (HEADER_API_KEY, HeaderValue::from_static(key));
+        let client = (HEADER_MCP_DELEGATION, HeaderValue::from_static("connected"));
+        type Header = (&'static str, HeaderValue);
+        let cases: [(&[Header], &[&str]); 6] = [
+            (std::slice::from_ref(&session), &[U1]),
+            (&[session.clone(), in_project.clone()], &[U1, P1]),
+            (&[client], &[P1, U1]),
+            (&[key(K1)], &[P1]),
+            (&[key(MK), in_project.clone()], &[P1]),
+            (std::slice::from_ref(&in_project), &[]),
+        ];
+        for (headers, active) in cases {
+            authenticate_request(&resolver, &request(headers)).await?;
+            assert_eq!(resolver.take_active(), active, "{headers:?}");
+        }
+        resolver.block_user(U1);
+        let refused = authenticate_request(&resolver, &request(&[session, in_project])).await;
+        assert!(refused.is_err());
+        assert!(resolver.take_active().is_empty());
         Ok(())
     }
 }
