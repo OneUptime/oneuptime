@@ -16,7 +16,6 @@ use ou_http_kit::content_negotiation::{accepts_gzip, etag_for_encoding, if_none_
 use ou_runtime::app_metrics::cache::{
     count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
 };
-use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{watch, Semaphore};
@@ -287,59 +286,50 @@ impl OpenApiHttpState {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct OpenApiQuery {
-    #[serde(rename = "output-type")]
-    output_type: Option<String>,
-    group: Option<String>,
-    version: Option<String>,
+fn bad_request(message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": message })),
+    )
+        .into_response()
 }
 
+/// Read as the pairs it is made of, so a parameter given twice is no error: each `group` may
+/// hold one group or several with commas between them.
 async fn serve_openapi_spec(
     State(state): State<Arc<OpenApiHttpState>>,
     headers: HeaderMap,
-    Query(q): Query<OpenApiQuery>,
+    Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
-    if q.output_type
-        .as_deref()
-        .is_some_and(|v| v.eq_ignore_ascii_case("csv"))
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "The OpenAPI specification is served as JSON only. Ask for it without ?output-type=csv."
-            })),
-        )
-            .into_response();
+    let values_of = |name: &'static str| {
+        asked
+            .iter()
+            .filter(move |(key, _)| key == name)
+            .map(|(_, value)| value.trim())
+    };
+    if values_of("output-type").any(|output| output.eq_ignore_ascii_case("csv")) {
+        return bad_request("The OpenAPI specification is served as JSON only. Ask for it without ?output-type=csv.");
     }
 
-    let version_override = match q.version.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some("3.0" | "3.0.0") => Some(OpenApiVersion::V3_0),
-        Some("3.1" | "3.1.0") => Some(OpenApiVersion::V3_1),
-        Some(other) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": format!("Unsupported OpenAPI version '{other}'. Supported versions are 3.0 and 3.1.")
-                })),
-            )
-                .into_response();
-        }
-    };
+    let mut version_override = None;
+    for version in values_of("version").filter(|version| !version.is_empty()) {
+        version_override = match version {
+            "3.0" | "3.0.0" => Some(OpenApiVersion::V3_0),
+            "3.1" | "3.1.0" => Some(OpenApiVersion::V3_1),
+            other => {
+                return bad_request(&format!(
+                    "Unsupported OpenAPI version '{other}'. Supported versions are 3.0 and 3.1."
+                ))
+            }
+        };
+    }
 
-    let groups: Option<BTreeSet<String>> = q.group.as_deref().and_then(|raw| {
-        let parsed: BTreeSet<String> = raw
-            .split(',')
-            .map(|part| part.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if parsed.is_empty() {
-            None
-        } else {
-            Some(parsed)
-        }
-    });
+    let groups: BTreeSet<String> = values_of("group")
+        .flat_map(|groups| groups.split(','))
+        .map(|group| group.trim().to_ascii_lowercase())
+        .filter(|group| !group.is_empty())
+        .collect();
+    let groups = (!groups.is_empty()).then_some(groups);
 
     let entry = match state.get_or_build(groups, version_override).await {
         Ok(e) => e,

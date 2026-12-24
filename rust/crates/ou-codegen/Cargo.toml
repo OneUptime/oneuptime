@@ -16,6 +16,7 @@ flate2.workspace = true
 hex.workspace = true
 http.workspace = true
 moka = { workspace = true, features = ["sync"] }
+ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-mcp.workspace = true
 ou-runtime.workspace = true
@@ -27,6 +28,12 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+chrono.workspace = true
 http-body-util.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+sqlx.workspace = true
 tempfile.workspace = true
 tower.workspace = true
+uuid.workspace = true
