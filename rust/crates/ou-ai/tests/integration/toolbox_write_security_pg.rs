@@ -8,8 +8,8 @@ use ou_ai::toolbox::{PgClickHouseToolExecutor, ToolCallerContext, TOOL_CREATES_N
 use ou_ai::ObservabilityToolExecutor;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
-    PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -920,7 +920,14 @@ async fn a_runbook_is_started_only_for_who_may_run_that_runbook() -> TestResult 
     };
     let a = seed_tenant(&pool, "a").await?;
     let b = seed_tenant(&pool, "b").await?;
-    let (service, _) = build_hooked_service(&pool)?;
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            audit_emitter: Some(audit.clone()),
+            ..PgServiceConfig::default()
+        },
+    ));
     let payments = label(&pool, a.project_id, "payments").await?;
     let search = label(&pool, a.project_id, "search").await?;
     let refund = a.runbook_id;
@@ -992,6 +999,18 @@ async fn a_runbook_is_started_only_for_who_may_run_that_runbook() -> TestResult 
     .fetch_all(&pool)
     .await?;
     assert_eq!(started, [refund, reindex]);
+    // Each is in the audit log as theirs.
+    let starts: Vec<_> = audit
+        .events()
+        .into_iter()
+        .map(|entry| (entry.table_name, entry.operation, entry.user_id))
+        .collect();
+    let theirs = (
+        "RunbookExecution".to_string(),
+        "create".to_string(),
+        Some(a.user_id.to_string()),
+    );
+    assert_eq!(starts, vec![theirs; 2]);
     Ok(())
 }
 

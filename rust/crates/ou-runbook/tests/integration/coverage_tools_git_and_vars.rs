@@ -15,6 +15,7 @@ use ou_code_host::hosts::http::{
     CodeHostTransport,
 };
 use ou_code_host::kind::CodeRepositoryType;
+use ou_db_pg::InteractionProps;
 use ou_runbook::code_agent_tools::{
     apply_edits, build_system_prompt, command_max_seconds, describe_command_timed_out,
     describe_edit, find_files, git_command, list_directory, parse_plan, read_file_window,
@@ -1345,7 +1346,7 @@ async fn engine_status_wire_formats_approval_helpers_and_manual_steps_are_covere
             "m1",
             ManualStepAction::Skip,
             None,
-            Some(Uuid::new_v4()),
+            &InteractionProps::root_for_person(Uuid::new_v4()),
             Some("skipped m1".to_string()),
             now,
         )
@@ -1359,7 +1360,7 @@ async fn engine_status_wire_formats_approval_helpers_and_manual_steps_are_covere
             "m2",
             ManualStepAction::Complete,
             None,
-            Some(Uuid::new_v4()),
+            &InteractionProps::root_for_person(Uuid::new_v4()),
             Some("completed m2".to_string()),
             now,
         )
