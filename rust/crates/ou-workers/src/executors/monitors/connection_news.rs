@@ -27,7 +27,7 @@ pub(super) const TELL_OF_CONNECTION_JOB_NAME: &str = "Probe:TellOwnersItConnecte
 
 /// How long the job waits before its second try, and twice as long before each one after: a mail
 /// server that is away for ten minutes costs nobody the notice.
-const TRIED_AGAIN_AFTER_MS: u64 = 60_000;
+pub(super) const TRIED_AGAIN_AFTER_MS: u64 = 60_000;
 
 /// Somebody whom a notice is being sent, or why it is not.
 pub(super) type BeingTold = Result<Result<Settled, OwnerDeliveryOutcome>, sqlx::Error>;

@@ -2,6 +2,7 @@
 
 use super::connection_news::{write_connection, BeingTold};
 use super::probe_behind_notice::BehindNews;
+use super::without_probe::mark_monitors_without_probe;
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
@@ -597,8 +598,18 @@ async fn compare_monitor_flags(deps: &ExecutorDeps) {
             return;
         }
     }
-    let kept = match put_monitor_flags_right(&deps.pool, deps.billing_enabled).await {
-        Ok(put_right) => {
+    let compared = async {
+        let without_probe = mark_monitors_without_probe(deps).await?;
+        let put_right = put_monitor_flags_right(&deps.pool, deps.billing_enabled).await?;
+        Ok::<_, sqlx::Error>((without_probe, put_right))
+    };
+    let kept = match compared.await {
+        Ok((without_probe, put_right)) => {
+            if without_probe > 0 {
+                tracing::warn!(
+                    "Probe:UpdateConnectionStatus: {without_probe} monitor(s) had no probe and did not say so; their owners are told"
+                );
+            }
             if put_right > 0 {
                 tracing::info!(
                     "Probe:UpdateConnectionStatus: {put_right} monitor(s) said something else than their probes, and were put right"
