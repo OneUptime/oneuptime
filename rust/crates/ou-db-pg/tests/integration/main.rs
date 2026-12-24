@@ -11,6 +11,7 @@ mod file_references;
 mod join_tables;
 mod label_and_parent_scope;
 mod label_groups_live;
+mod lists_by_entry;
 mod migrations_before_applying;
 mod migrations_live;
 mod model_hooks;
