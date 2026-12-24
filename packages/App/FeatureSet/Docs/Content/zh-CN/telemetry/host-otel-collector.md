@@ -955,7 +955,7 @@ service:
       processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
-标签匹配不区分大小写，因此已有的 `Production` 标签会被复用而不是重复创建，在 OneUptime 中添加的标签也永远不会被 Collector 删除。
+标签匹配不区分大小写，因此已有的 `Production` 标签会被复用而不是重复创建，在 OneUptime 中添加的标签也永远不会被 Collector 删除。一台主机最多提供 100 个标签，多出的会被忽略。
 
 ### 清单属性（IP、MAC、序列号、厂商、型号、固件）
 

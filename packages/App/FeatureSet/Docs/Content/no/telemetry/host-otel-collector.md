@@ -955,7 +955,7 @@ service:
       processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
-Etiketter sammenlignes uten skille mellom store og små bokstaver, så en eksisterende `Production`-etikett gjenbrukes i stedet for å dupliseres, og etiketter som er lagt til i OneUptime, fjernes aldri av collectoren.
+Etiketter sammenlignes uten skille mellom store og små bokstaver, så en eksisterende `Production`-etikett gjenbrukes i stedet for å dupliseres, og etiketter som er lagt til i OneUptime, fjernes aldri av collectoren. En vert gir høyst 100 etiketter, og flere utelates.
 
 ### Inventarattributter (IP, MAC, serienummer, produsent, modell, fastvare)
 

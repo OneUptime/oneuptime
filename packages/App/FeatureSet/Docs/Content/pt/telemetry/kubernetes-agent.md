@@ -780,7 +780,7 @@ oneuptime:
 clusterName: prod
 ```
 
-Os rótulos são comparados sem diferenciar maiúsculas de minúsculas, então um rótulo `Production` existente que você criou à mão é reutilizado em vez de duplicado, e o agente nunca remove rótulos adicionados no OneUptime.
+Os rótulos são comparados sem diferenciar maiúsculas de minúsculas, então um rótulo `Production` existente que você criou à mão é reutilizado em vez de duplicado, e o agente nunca remove rótulos adicionados no OneUptime. Um cluster fornece no máximo 100 rótulos, e os demais são deixados de fora.
 
 ## Traces de aplicação e métricas HTTP via eBPF (desativados por padrão)
 

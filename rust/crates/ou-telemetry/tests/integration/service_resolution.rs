@@ -1052,6 +1052,19 @@ async fn a_failed_resolution_is_not_kept() -> TestResult {
     Ok(())
 }
 
+/// People write a resource's labels by hand. Compared one by one, all of these would take longer
+/// than a test may.
+#[test]
+fn a_resource_gives_a_limited_number_of_labels() {
+    let label = |n: usize| KeyValue {
+        key: format!("oneuptime.label.key-{n}"),
+        value: AnyValue::String("a".to_string()),
+    };
+    let attributes: Vec<KeyValue> = (0..300_000).map(label).collect();
+    let first: Vec<String> = (0..100).map(|n| format!("key-{n}:a")).collect();
+    assert_eq!(extract_oneuptime_label_names(&attributes), first);
+}
+
 #[tokio::test]
 async fn non_service_resources_resolve_host_docker_podman_k8s_and_rum_and_reject_phantom_hosts(
 ) -> TestResult {

@@ -780,7 +780,7 @@ oneuptime:
 clusterName: prod
 ```
 
-Labels werden ohne Beachtung der Groß-/Kleinschreibung abgeglichen, daher wird ein vorhandenes, von Hand angelegtes Label `Production` wiederverwendet statt dupliziert, und in OneUptime hinzugefügte Labels entfernt der Agent nie.
+Labels werden ohne Beachtung der Groß-/Kleinschreibung abgeglichen, daher wird ein vorhandenes, von Hand angelegtes Label `Production` wiederverwendet statt dupliziert, und in OneUptime hinzugefügte Labels entfernt der Agent nie. Ein Cluster liefert höchstens 100 Labels, weitere werden weggelassen.
 
 ## Anwendungs-Traces und HTTP-Metriken über eBPF (standardmäßig aus)
 

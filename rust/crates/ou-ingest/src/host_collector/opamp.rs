@@ -24,6 +24,8 @@ use super::{
     HOST_COLLECTOR_LABEL_ATTRIBUTE_PREFIX,
 };
 use crate::wire::{ProtoReader, ProtoWriter, WireCodecError};
+use ou_config::each_once;
+use ou_telemetry::service_resolution::MAX_LABELS_OF_A_RESOURCE;
 use sha2::{Digest, Sha256};
 
 /// `AgentCapabilities_ReportsHeartbeat`.
@@ -461,28 +463,19 @@ fn cut_utf16(text: &str, max: usize) -> String {
 }
 
 /// `oneuptime.label.<dimension>` attributes as `<dimension>:<value>` label names, each once,
-/// in the order met (`extractOneuptimeLabelNames`).
+/// in the order met, the first [`MAX_LABELS_OF_A_RESOURCE`] of them (`extractOneuptimeLabelNames`).
 fn label_names(attributes: &[AgentAttribute]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for attribute in attributes {
-        let Some(rest) = attribute
+    let name_of = |attribute: &AgentAttribute| {
+        let rest = attribute
             .key
-            .strip_prefix(HOST_COLLECTOR_LABEL_ATTRIBUTE_PREFIX)
-        else {
-            continue;
-        };
+            .strip_prefix(HOST_COLLECTOR_LABEL_ATTRIBUTE_PREFIX)?;
         let dimension = ou_config::js::trim(rest);
-        let Some(value) = attribute.string_value.as_deref().map(ou_config::js::trim) else {
-            continue;
-        };
-        if dimension.is_empty() || value.is_empty() {
-            continue;
-        }
-        let name = cut_utf16(&format!("{dimension}:{value}"), MAX_LABEL_NAME_LENGTH);
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
+        let value = ou_config::js::trim(attribute.string_value.as_deref()?);
+        let is_label = !dimension.is_empty() && !value.is_empty();
+        is_label.then(|| cut_utf16(&format!("{dimension}:{value}"), MAX_LABEL_NAME_LENGTH))
+    };
+    let mut names = each_once(attributes.iter().filter_map(name_of));
+    names.truncate(MAX_LABELS_OF_A_RESOURCE);
     names
 }
 
@@ -792,6 +785,17 @@ mod tests {
 
     fn sent_bytes(desired: &DesiredConfig) -> Vec<u8> {
         hex::decode(host_collector_sent_config_hash(&desired.config_hash)).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_host_gives_a_limited_number_of_labels() {
+        let label = |n: usize| AgentAttribute {
+            key: format!("{HOST_COLLECTOR_LABEL_ATTRIBUTE_PREFIX}key-{n}"),
+            string_value: Some("a".to_string()),
+        };
+        let attributes: Vec<AgentAttribute> = (0..300).map(label).collect();
+        let first: Vec<String> = (0..100).map(|n| format!("key-{n}:a")).collect();
+        assert_eq!(label_names(&attributes), first);
     }
 
     #[test]
