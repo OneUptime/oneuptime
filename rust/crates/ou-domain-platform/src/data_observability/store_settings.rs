@@ -38,6 +38,7 @@ use crate::data_observability::stores::{alert_monitor_count_by_store, text_or_no
 use crate::data_security::kinds::{kind, kind_info, provider};
 use chrono::{DateTime, Utc};
 use ou_database_agent::js::{is_js_uuid, utf16_len};
+use ou_database_agent::probe_variable::{is_valid_probe_connection_variable, NAMES_A_PROBE_READS};
 use ou_database_agent::work::{database_agent_engine_of_system, is_database_agent_database_name};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::{DatabaseRequestType, DbError, DeleteBy, InteractionProps, PgService};
@@ -60,7 +61,6 @@ pub const NO_WAY_IN: &str = "Give a connection string, choose a probe that holds
 const NAME_IT: &str = "Give the database a name.";
 const CHOOSE_A_PROBE: &str =
     "Choose one of this project's own probes: a global probe never reads a customer's database.";
-const NAME_THE_VARIABLE: &str = "Name the probe's environment variable that holds the connection string: upper-case letters, digits and underscores, not one of the probe's own settings.";
 const AGENT_READS_TWO_ENGINES: &str = "A Database Agent reads PostgreSQL and MySQL databases for Data Observability. Choose OneUptime or a probe for this one.";
 const NAME_THE_DATABASE: &str = "Name the database on that server the agent reads, as the server names it: at most 64 characters, with no slash.";
 /// The longest name a database is given.
@@ -68,6 +68,10 @@ const MAX_NAME_LENGTH: usize = 500;
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, DbError> {
     Err(DbError::BadData(why.into()))
+}
+
+fn name_the_variable() -> String {
+    format!("Name the probe's environment variable that holds the connection string: {NAMES_A_PROBE_READS}")
 }
 
 /// Who changes a database, and where the change is written.
@@ -182,20 +186,6 @@ impl WayInAskedFor {
             Self::DatabaseAgent { .. } => Collector::DatabaseAgent,
         }
     }
-}
-
-/// Whether `name` is a probe's environment variable a connection string is read from
-/// (`isValidProbeConnectionVariable`): a shell variable's name in upper case, not one of the
-/// probe's own settings.
-pub fn is_probe_connection_variable(name: &str) -> bool {
-    let mut characters = name.chars();
-    characters
-        .next()
-        .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
-        && name.len() <= 64
-        && characters.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-        && !name.starts_with("PROBE_")
-        && !matches!(name, "REGISTER_PROBE_KEY" | "ONEUPTIME_SECRET")
 }
 
 /// What a new way in writes of the connection the store shares with Data Security: the string,
@@ -630,9 +620,9 @@ impl StoreDesk<'_> {
                     .get("probeConnectionVariable")
                     .and_then(Value::as_str)
                     .map(js_trim)
-                    .filter(|name| is_probe_connection_variable(name));
+                    .filter(|name| is_valid_probe_connection_variable(name));
                 let Some(variable) = variable else {
-                    return refuse(NAME_THE_VARIABLE);
+                    return refuse(name_the_variable());
                 };
                 Ok(WayInAskedFor::Probe {
                     probe_id,
@@ -853,8 +843,8 @@ impl StoreDesk<'_> {
                 return refuse(CHOOSE_A_PROBE);
             };
             let variable = text("probeConnectionVariable");
-            if !is_probe_connection_variable(variable) {
-                return refuse(NAME_THE_VARIABLE);
+            if !is_valid_probe_connection_variable(variable) {
+                return refuse(name_the_variable());
             }
             Some(WayInAskedFor::Probe {
                 probe_id,
@@ -1176,24 +1166,5 @@ mod tests {
             ..saved
         };
         assert!(shared_changes(&sampled, &agent).is_empty());
-    }
-
-    #[test]
-    fn a_probes_own_settings_never_hold_a_connection_string() {
-        for name in ["ORDERS_DB", "_DB1"] {
-            assert!(is_probe_connection_variable(name), "{name}");
-        }
-        for name in [
-            "orders",
-            "1DB",
-            "",
-            "PROBE_KEY",
-            "ONEUPTIME_SECRET",
-            "REGISTER_PROBE_KEY",
-            "A-B",
-        ] {
-            assert!(!is_probe_connection_variable(name), "{name}");
-        }
-        assert!(!is_probe_connection_variable(&"A".repeat(65)));
     }
 }
