@@ -1522,6 +1522,166 @@ async fn a_ping_that_timed_out_is_judged_as_such_on_its_check_and_over_a_period(
     Ok(())
 }
 
+/// What a Ping or an IP monitor's probe reports: how many of its five pings were answered, or
+/// nothing of them when it could not send any.
+fn pinged(replies: Option<u32>, at: DateTime<Utc>) -> Value {
+    let mut check = json!({
+        "isOnline": replies.is_some_and(|replies| replies > 0),
+        "isTimeout": replies == Some(0),
+        "monitoredAt": at.to_rfc3339(),
+    });
+    if let Some(replies) = replies {
+        check["pingResponse"] = json!({
+            "packetsSent": 5, "packetsReceived": replies,
+            "packetLossPercent": 100.0 - 20.0 * f64::from(replies),
+        });
+    }
+    check
+}
+
+fn loses_more_than(percent: u32) -> Value {
+    json!({
+        "checkOn": check_on::PACKET_LOSS_PERCENT, "filterType": MORE_THAN, "value": percent,
+    })
+}
+
+/// Issue #18730: a host that answers no ping has a packet loss of 100 %, on its check, in what is
+/// kept of it and over a period. A check that could not send a ping says nothing of it.
+#[tokio::test]
+async fn a_host_that_answers_no_ping_has_lost_every_packet() -> TestResult {
+    let last_check = Utc::now().trunc_subsecs(0);
+    let over_time = |window: Value| judged_over(window, loses_more_than(50));
+    for (filter, met) in [
+        (loses_more_than(50), [NOT_MET, MET, NOT_MET, MET]),
+        (
+            over_time(count(MORE_THAN, 1)),
+            [NOT_MET, NOT_MET, NOT_MET, MET],
+        ),
+        (over_time(over("Maximum Value")), [NOT_MET, MET, MET, MET]),
+        // 0 %, then 50 %, twice, then 67 %.
+        (over_time(over("Average")), [NOT_MET, NOT_MET, NOT_MET, MET]),
+    ] {
+        let step = step_with(json!([criteria_with("criteria", json!([filter]))]));
+        let monitor_steps =
+            json!({ "value": { "monitorStepsInstanceArray": [{ "value": step }] } });
+        let step = step.as_object().ok_or("a step")?;
+        for monitor_type in ["Ping", "IP"] {
+            let reader = InMemoryMonitorSeriesReader::new();
+            let monitor_id = Uuid::new_v4();
+            let (mut answers, mut kept) = (Vec::new(), Vec::new());
+            // The host answers, then does not, then the probe cannot ping, then can again.
+            for (minutes_ago, replies) in (0..4).rev().zip([Some(5), Some(0), None, Some(0)]) {
+                let now = last_check - ChronoDuration::minutes(minutes_ago);
+                let mut ctx = context_of(&reader, monitor_id, &monitor_steps, now);
+                ctx.monitor.monitor_type = monitor_type;
+                let check = pinged(replies, now);
+                let points = extract_monitor_metric_points(
+                    monitor_type,
+                    PROJECT,
+                    monitor_id,
+                    None,
+                    Some(PROBE_A),
+                    None,
+                    Some(STEP),
+                    &check,
+                    now,
+                    30,
+                    &[],
+                );
+                reader.write_monitor_metrics(&points).await?;
+                kept.extend(points.into_iter().filter_map(|point| {
+                    let of_ping = point.name.strip_prefix("oneuptime.monitor.ping.")?;
+                    Some((of_ping.to_string(), point.value))
+                }));
+                let (verdict, _) = judge_step_async(&ctx, step, &check).await?;
+                answers.push(verdict.first_met.is_some());
+            }
+            assert_eq!(answers, met, "{monitor_type}: {filter}");
+            let losses = [0.0, 100.0, 100.0].map(|loss| ("packet.loss.percent".to_string(), loss));
+            assert_eq!(kept, losses, "{monitor_type}");
+        }
+    }
+    Ok(())
+}
+
+/// Issue #18730: a host that is down is offline and not only degraded, also where the criteria on
+/// packet loss stands first. All else is judged from top to bottom.
+#[tokio::test]
+async fn a_host_that_answers_no_ping_is_offline_before_it_is_degraded() -> TestResult {
+    let offline_now = || json!({ "checkOn": check_on::IS_ONLINE, "filterType": "False" });
+    let timed_out = json!({ "checkOn": check_on::IS_REQUEST_TIMEOUT, "filterType": "True" });
+    let slow = json!({ "checkOn": check_on::RESPONSE_TIME, "filterType": MORE_THAN, "value": 500 });
+    let offline_for_long = judged_over(count(MORE_THAN, 3), offline_now());
+    let step = |criteria: &[(&str, &Value)]| {
+        let criteria: Vec<Value> = criteria
+            .iter()
+            .map(|(name, filter)| criteria_with(name, json!([filter])))
+            .collect();
+        step_with(json!(criteria))
+    };
+    let (lossy, down) = (loses_more_than(20), offline_now());
+    let (is_down, loses_some, cannot_ping) = (Some(0), Some(1), None);
+    for (criteria, replies, met, judged) in [
+        (
+            step(&[("lossy", &lossy), ("slow", &slow), ("down", &down)]),
+            is_down,
+            "down",
+            vec!["slow", "down", "lossy (left out)"],
+        ),
+        (
+            step(&[("down", &down), ("lossy", &lossy)]),
+            is_down,
+            "down",
+            vec!["down", "lossy (left out)"],
+        ),
+        (
+            step(&[("lossy", &lossy), ("down", &down)]),
+            loses_some,
+            "lossy",
+            vec!["lossy", "down (left out)"],
+        ),
+        (
+            step(&[("lossy", &lossy), ("down", &down)]),
+            cannot_ping,
+            "down",
+            vec!["lossy", "down"],
+        ),
+        // Not for long enough yet: it has lost every packet all the same.
+        (
+            step(&[("lossy", &lossy), ("down for long", &offline_for_long)]),
+            is_down,
+            "lossy",
+            vec!["down for long", "lossy"],
+        ),
+        // Nothing asks whether it is offline.
+        (
+            step(&[("lossy", &lossy), ("timed out", &timed_out)]),
+            is_down,
+            "lossy",
+            vec!["lossy", "timed out (left out)"],
+        ),
+    ] {
+        let monitor_steps =
+            json!({ "value": { "monitorStepsInstanceArray": [{ "value": criteria }] } });
+        let step = criteria.as_object().ok_or("a step")?;
+        for monitor_type in ["Ping", "IP"] {
+            let (reader, now) = (InMemoryMonitorSeriesReader::new(), Utc::now());
+            let mut ctx = context_of(&reader, Uuid::new_v4(), &monitor_steps, now);
+            ctx.monitor.monitor_type = monitor_type;
+            let (verdict, summary) = judge_step_async(&ctx, step, &pinged(replies, now)).await?;
+            let decides = verdict.first_met.map(|met| met.criteria_id);
+            assert_eq!(decides.as_deref(), Some(met), "{monitor_type}: {judged:?}");
+            let results = summary.criteria_results.iter().map(|result| {
+                let name = result.criteria_id.as_deref().unwrap_or_default();
+                let left_out = result.skipped == Some(true);
+                format!("{name}{}", if left_out { " (left out)" } else { "" })
+            });
+            assert_eq!(results.collect::<Vec<_>>(), judged, "{monitor_type}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_filter_on_every_disk_is_judged_disk_by_disk() -> TestResult {
     judge_table(&InMemoryMonitorSeriesReader::new(), disks()).await

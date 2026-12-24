@@ -98,6 +98,8 @@ En ny ping-monitor starter med to kriterier:
 
 Kriterier tjekkes fra top til bund, og det første, der matcher, afgør, hvad der sker. Når intet matcher, viser monitoren sin standardstatus: **I drift**, medmindre du vælger en anden under **Flere felter** under kriterierne.
 
+En vært, der ikke svarer på nogen af ekkoanmodningerne, har et pakketab på 100 %, så et kriterium for **Pakketab (i %)** matcher den også. Sæt det under kriteriet for **Er online**, så værten markeres som offline og ikke kun som forringet. Står det over, tjekker OneUptime alligevel kriteriet for **Er online** først, når der ikke kommer noget svar tilbage.
+
 ### Evaluering over en periode
 
 **Evaluér disse kriterier over en periode** er et afkrydsningsfelt under et filter, der tilbydes for **Er online**, **Svartid (i ms)**, **Pakketab (i %)**, **Jitter (i ms)** og **Timeout for anmodning**. Slå det til for at bedømme et vindue af tidligere tjek i stedet for kun det seneste: vælg en aggregering under **Evaluér** og et vindue fra 2 minutter til 24 timer under **For de seneste**.
@@ -152,7 +154,9 @@ Sondens DNS-server kender ikke værtsnavnet. Tjek navnet, eller angiv i stedet I
 :::
 
 :::details Pakketab og jitter er tomme
-Sonden, der kørte tjekket, kan ikke sende ping, så den tjekkede i stedet TCP-port `80`, som ikke måler nogen af dem. Kør monitoren på en sonde, der må sende ICMP.
+Hvis kun jitter er tom, svarede værten ikke på nogen af ekkoanmodningerne: pakketabet er 100 %, og uden svar er der ingen jitter.
+
+Hvis begge er tomme, sendte sonden ingen ping. En sonde, der ikke kan sende ping, tjekker i stedet TCP-port `80`, som ikke måler nogen af dem. Kør monitoren på en sonde, der må sende ICMP.
 
 Tjekkets resultat siger det under **Tjekket med** med sondens begrundelse. For at give en [brugerdefineret sonde](/docs/probe/custom-probe#what-a-probe-needs-to-ping) sine ping tilbage skal du give dens container `CAP_NET_RAW` eller sætte `net.ipv4.ping_group_range` og derefter genstarte den; hvor dens netværk blokerer ICMP, så tillad udgående ICMP fra den. Sondens side viser under **Selvtjek**, om den kan sende ping. En global sonde køres af den, der driver din OneUptime-server, ikke af dit projekt, så dens resultat giver ingen begrundelse: vælg en anden sonde under **Konfiguration → Sonder og interval**, f.eks. en brugerdefineret sonde, der kan sende ping.
 :::

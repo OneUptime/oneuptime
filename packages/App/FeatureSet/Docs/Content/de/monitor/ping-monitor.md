@@ -98,6 +98,8 @@ Ein neuer Ping-Monitor beginnt mit zwei Kriterien:
 
 Kriterien werden von oben nach unten geprüft, und das erste zutreffende entscheidet, was passiert. Trifft keines zu, zeigt der Monitor seinen Standardstatus: **Betriebsbereit**, sofern Sie unter **Weitere Felder** unterhalb der Kriterien keinen anderen wählen.
 
+Ein Host, der keine der Echo-Anfragen beantwortet, hat einen Paketverlust von 100 %, also trifft auch ein Kriterium für **Paketverlust (in %)** auf ihn zu. Setzen Sie es unter das Kriterium für **Ist online**, damit der Host als offline und nicht nur als beeinträchtigt markiert wird. Steht es darüber, prüft OneUptime trotzdem zuerst das Kriterium für **Ist online**, wenn keine Antwort zurückkommt.
+
 ### Über einen Zeitraum auswerten
 
 **Diese Kriterien über einen Zeitraum hinweg auswerten** ist ein Kontrollkästchen unter einem Filter, angeboten für **Ist online**, **Antwortzeit (in ms)**, **Paketverlust (in %)**, **Jitter (in ms)** und **Zeitüberschreitung der Anfrage**. Schalten Sie es ein, um ein Fenster vergangener Prüfungen statt nur der letzten zu beurteilen: Wählen Sie unter **Auswerten** eine Aggregation und unter **Für die letzten** ein Fenster von 2 Minuten bis 24 Stunden.
@@ -152,7 +154,9 @@ Der DNS-Server der Sonde kennt den Hostnamen nicht. Prüfen Sie den Namen, oder 
 :::
 
 :::details Paketverlust und Jitter sind leer
-Die Sonde, die die Prüfung ausgeführt hat, kann keine Pings senden und hat deshalb stattdessen den TCP-Port `80` geprüft, der beides nicht misst. Führen Sie den Monitor auf einer Sonde aus, die ICMP senden darf.
+Ist nur der Jitter leer, hat der Host keine der Echo-Anfragen beantwortet: Der Paketverlust beträgt 100 %, und ohne Antworten gibt es keinen Jitter.
+
+Sind beide leer, hat die Sonde keine Pings gesendet. Eine Sonde, die keine Pings senden kann, prüft stattdessen den TCP-Port `80`, der beides nicht misst. Führen Sie den Monitor auf einer Sonde aus, die ICMP senden darf.
 
 Das Ergebnis der Prüfung sagt das unter **Geprüft mit**, mit dem Grund der Sonde. Um einer [benutzerdefinierten Sonde](/docs/probe/custom-probe#what-a-probe-needs-to-ping) ihre Pings zurückzugeben, gewähren Sie ihrem Container `CAP_NET_RAW` oder setzen Sie `net.ipv4.ping_group_range` und starten Sie sie dann neu; wo ihr Netzwerk ICMP blockiert, erlauben Sie ausgehendes ICMP von ihr. Die Seite der Sonde zeigt unter **Selbstprüfungen**, ob sie Pings senden kann. Eine globale Sonde betreibt, wer Ihren OneUptime-Server betreibt, nicht Ihr Projekt, daher nennt ihr Ergebnis keinen Grund: Wählen Sie unter **Konfiguration → Sonden & Intervall** eine andere Sonde, etwa eine benutzerdefinierte Sonde, die Pings senden kann.
 :::
