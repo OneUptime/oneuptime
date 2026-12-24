@@ -358,6 +358,8 @@ Cualquier playbook habilitado también se puede ejecutar a mano, con **Ejecutar 
 
 Un playbook deshabilitado no se ejecuta ni por sí solo ni a mano.
 
+OneUptime guarda junto con el caso lo que este tiene que iniciar. Si la base de datos no responde o el servidor se reinicia justo entonces, vuelve a intentarlo durante unos 40 minutos, y cada playbook se inicia igualmente una sola vez. Un playbook que no se pudo iniciar aparece en la **Cronología** del caso: inícialo con **Ejecutar playbook**.
+
 ### Pasos
 
 | Categoría | Paso | Qué hace |
@@ -578,7 +580,7 @@ El paso dice por qué, a su lado. Lo más habitual es que tu app no envíe a One
 :::
 
 :::details Un playbook no se ejecutó
-Comprueba que está habilitado, que su ajuste **Disparador** encaja (con Caso abierto se ejecuta una sola vez, al abrirse un caso) y que el caso cumple sus ajustes **Para casos de al menos**, **Solo para detecciones de** y **Solo para estas reglas de detección**. Un caso abierto a mano no tiene detección, así que un playbook limitado a un origen o a unas reglas no se ejecuta sobre él.
+Mira primero la **Cronología** del caso: ahí aparece el playbook que OneUptime no pudo iniciar, y lo inicias con **Ejecutar playbook**. Comprueba que está habilitado, que su ajuste **Disparador** encaja (con Caso abierto se ejecuta una sola vez, al abrirse un caso) y que el caso cumple sus ajustes **Para casos de al menos**, **Solo para detecciones de** y **Solo para estas reglas de detección**. Un caso abierto a mano no tiene detección, así que un playbook limitado a un origen o a unas reglas no se ejecuta sobre él.
 :::
 
 :::details Falló un paso de contención

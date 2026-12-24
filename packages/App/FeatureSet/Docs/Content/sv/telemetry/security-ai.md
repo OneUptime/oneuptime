@@ -94,6 +94,8 @@ Händelser, larm och värden för entiteter kommer utifrån projektet, och en an
 
 Nya projekt startar med det påslaget; ett projekt som skapades tidigare har det avslaget tills någon slår på det. Ett ärende som har öppnats för hand, och ärendet från testattacken i **Skicka en testattack**, bedöms när någon klickar på **Bedöm med AI**.
 
+En bedömning som inte kan starta när ärendet öppnas, för att databasen inte svarar eller servern startar om, startar inom omkring 40 minuter. Går det fortfarande inte står det på ärendets **Tidslinje**, och **Bedöm med AI** startar den.
+
 ## Arbeta med ett ärende från början till slut
 
 Slå på **Arbeta med ärenden från början till slut** på samma sida: då tar OneUptime AI över varje ärende som dess AI-bedömning läser som Troligen skadlig och arbetar med det, inom det du tillåter under **Vad OneUptime AI får göra i ett ärende**. Nya projekt startar med det påslaget; ett projekt som skapades tidigare har det avslaget tills någon slår på det. Projektägare och Projektadministratör kan ändra det.
@@ -183,6 +185,8 @@ OneUptime AI drar sig aldrig tillbaka i tysthet. Den lämnar över ärendet till
 - den inte kan avgöra vad den ska göra härnäst, eller allt som återstår i ärendet måste göras av en person.
 
 Personerna på ärendet får veta det direkt, eller, när ingen är på ärendet, de personer som aviseras om ärenden med dess prioritet: **OneUptime AI lämnade över ett säkerhetsärende till personer**, under **Användarinställningar → Aviseringsinställningar**. En aviseringsregel för arbetsytan för säkerhetsärenden postar det i sin Slack- eller Microsoft Teams-kanal under **Överlämnat till personer av OneUptime AI**. **Ta över** lämnar över ärendet utan att meddela någon, eftersom personen som tryckte på den har ärendet.
+
+Om OneUptime AI inte kan ta sig an ett ärende efter bedömningen, för att databasen inte svarar på länge, står även det på ärendets **Tidslinje**: titta på ärendet själv, eller starta det med **Agera med AI**.
 
 **Agera med AI** ber OneUptime AI att arbeta med ärendet igen, från där ärendet står.
 

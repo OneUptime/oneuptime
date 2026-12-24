@@ -24,7 +24,6 @@ use crate::detection_rule_exceptions::{load_exceptions_for_project, DetectionRul
 use crate::security_arrivals::iso;
 use crate::security_kept_matches::{note_given_up, Failure, Judge, Unwritten, MOST_TRIES};
 use chrono::{DateTime, Duration, Utc};
-use ou_ai::ProjectLlm;
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
 use ou_security_rules::reader::RuleReader;
 use ou_security_rules::real_time::{
@@ -571,9 +570,8 @@ pub async fn evaluate_real_time(
     Ok(judged.summary)
 }
 
-/// Runs a job as the queue holds it, using `project_llm` to gate automatic OneUptime AI triage on
-/// newly opened cases: how many events it brought, and what was found. A job that fails says why
-/// on each rule it is for, as a rule's own run does, and is tried again.
+/// Runs a job as the queue holds it: how many events it brought, and what was found. A job that
+/// fails says why on each rule it is for, as a rule's own run does, and is tried again.
 ///
 /// # Errors
 ///
@@ -582,7 +580,6 @@ pub async fn evaluate_real_time(
 /// out.
 pub async fn run_real_time_job(
     deps: &ExecutorDeps,
-    project_llm: Option<&dyn ProjectLlm>,
     data: &Value,
     time_left: StdDuration,
     this_try: Try,
@@ -591,7 +588,7 @@ pub async fn run_real_time_job(
         let job = RealTimeJob::deserialize(data)
             .map_err(|error| format!("The events to judge could not be read: {error}"))?;
         let budget = time_left.saturating_sub(TIME_TO_END);
-        let judged = judge_job(deps, project_llm, &job, budget, this_try).await?;
+        let judged = judge_job(deps, &job, budget, this_try).await?;
         Ok((job.events.len(), judged))
     };
     let (error, tries) = match tokio::time::timeout(time_left, run).await {
@@ -636,7 +633,6 @@ pub async fn run_real_time_job(
 /// One try of a job.
 async fn judge_job(
     deps: &ExecutorDeps,
-    project_llm: Option<&dyn ProjectLlm>,
     job: &RealTimeJob,
     budget: StdDuration,
     this_try: Try,
@@ -649,7 +645,6 @@ async fn judge_job(
     let context = RunContext {
         deps,
         clickhouse,
-        project_llm,
         encryption_secret: deps.service.encryption_secret().to_string(),
         deadline,
         ends_at: deadline,

@@ -358,6 +358,8 @@ Enhver aktiveret playbook kan også køres manuelt med **Kør playbook** på en 
 
 En deaktiveret playbook kører hverken af sig selv eller manuelt.
 
+OneUptime gemmer det, en sag skal starte, sammen med sagen. Hvis databasen ikke svarer, eller serveren genstarter netop da, prøver den igen i omkring 40 minutter, og hver playbook starter stadig kun én gang. En playbook, der ikke kunne startes, står på sagens **Tidslinje**: start den med **Kør playbook**.
+
 ### Trin
 
 | Kategori | Trin | Hvad det gør |
@@ -578,7 +580,7 @@ Trinnet siger hvorfor, lige ved siden af. Oftest sender din app ikke OneUptime s
 :::
 
 :::details En playbook kørte ikke
-Tjek, at den er aktiveret, at dens indstilling **Trigger** passer (Case Opened kører én gang, når en sag åbnes), og at sagen opfylder dens indstillinger **For sager af mindst**, **Kun for detektioner fra** og **Kun for disse detektionsregler**. En sag, der er åbnet manuelt, har ingen detektion, så en playbook, der er begrænset til en kilde eller til regler, kører ikke på den.
+Se først på sagens **Tidslinje**: en playbook, som OneUptime ikke kunne starte, står dér, og du starter den med **Kør playbook**. Tjek, at den er aktiveret, at dens indstilling **Trigger** passer (Case Opened kører én gang, når en sag åbnes), og at sagen opfylder dens indstillinger **For sager af mindst**, **Kun for detektioner fra** og **Kun for disse detektionsregler**. En sag, der er åbnet manuelt, har ingen detektion, så en playbook, der er begrænset til en kilde eller til regler, kører ikke på den.
 :::
 
 :::details Et Contain-trin mislykkedes

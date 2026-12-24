@@ -5,7 +5,8 @@
 //! timeline: its read, the priority and the playbook it suggests, and its report. Each is a
 //! suggestion: the triage itself changes neither the case's status nor its priority, assignee or
 //! verdict. A read of Likely Malicious starts the playbooks that wait for it, and OneUptime AI's
-//! work on the case where the project lets it.
+//! work on the case where the project lets it: in a job that is written with the triage
+//! ([`crate::security_case_follow_ups`]).
 //!
 //! Everyone who may see the case reads its triage, so everything the triage reads is what all of
 //! them may read. It is written on the case and its timeline alone, so only what is set apart
@@ -27,9 +28,8 @@ mod scan;
 
 pub(crate) use decision::AiVerdict;
 
-use crate::security_case_ai_response::{start_after_triage, StartLookRequest};
 use crate::security_case_ai_runs::{ai_name, CaseRunServices};
-use crate::security_case_ingest::{launch_playbooks, PlaybookLaunch, TRIAGED_AS_LIKELY_MALICIOUS};
+use crate::security_case_follow_ups::{queue_on, TriageToFollow};
 use crate::security_case_notifications::is_setup_test_grouping_key;
 use crate::security_case_values::{CaseValues, StateRow};
 use crate::security_data_hooks::common::truthy_text_of;
@@ -50,10 +50,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// `SecurityCaseFeedEventType.AiTriage`.
-const EVENT_AI_TRIAGE: &str = "AiTriage";
-
-/// The most sources and rules of a case's detections its playbooks are matched against.
-const MAX_PLAYBOOK_MATCH_DETECTIONS: i64 = 100;
+pub(crate) const EVENT_AI_TRIAGE: &str = "AiTriage";
 
 /// Works the claimed triage `run` to its end. What it concluded is written with the end of the
 /// run: one that the server handed back as it shut down writes nothing, and one that is written
@@ -156,7 +153,7 @@ async fn triage(services: &CaseRunServices, run: SecurityCaseRun) -> Result<Tria
 }
 
 impl Triaged {
-    /// Writes the triage on the case and its timeline, then does what follows from it.
+    /// Writes the triage on the case and its timeline, with the job that starts what follows.
     async fn keep(self, services: &CaseRunServices, run: SecurityCaseRun) -> Result<(), String> {
         let deps = &services.deps;
         let ai = ai_name(deps).await;
@@ -181,32 +178,13 @@ impl Triaged {
             .announce_insert("SecurityCaseFeed", &[timeline_entry])
             .await;
         self.attempt.say_what_stopped(&self.answer).await;
-        let is_malicious = self.decision.verdict == AiVerdict::LikelyMalicious;
-        if is_malicious && !self.is_steering_text_found {
-            self.start_malicious_playbooks(services, run).await;
-        }
-        start_after_triage(
-            &StartLookRequest {
-                pool: &deps.pool,
-                service: &deps.service,
-                env: &deps.env,
-                project_llm: Some(services.runs.project_llm.as_ref()),
-                project_id: run.project_id,
-                case_id,
-                ai_name: &ai,
-                now: Utc::now(),
-            },
-            self.decision.verdict,
-            self.is_steering_text_found,
-        )
-        .await;
         let summary = self.answer.summary();
         self.attempt.finish(summary).await;
         Ok(())
     }
 
     /// Completes the run and writes what it concluded, on the case in one statement and on its
-    /// timeline: all of it, or nothing.
+    /// timeline, and what is to follow: all of it, or nothing.
     async fn write(
         &self,
         pool: &PgPool,
@@ -286,54 +264,18 @@ impl Triaged {
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
+        let to_follow = TriageToFollow {
+            project_id: run.project_id,
+            security_case_id: run.security_case_id,
+            triaged_at: at,
+            is_likely_malicious: self.decision.verdict == AiVerdict::LikelyMalicious,
+            is_steering_text_found: self.is_steering_text_found,
+            is_setup_test: self.is_setup_test,
+        };
+        let queued = queue_on(&mut transaction, &[to_follow.job()]).await;
+        queued.map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         Ok(Written::Kept(entry_id))
-    }
-
-    /// Starts the playbooks that wait for a read of Likely Malicious (`startMaliciousPlaybooks`),
-    /// matched against each of the case's detections. The triage stands whether or not they start.
-    async fn start_malicious_playbooks(&self, services: &CaseRunServices, run: SecurityCaseRun) {
-        let pool = &services.deps.pool;
-        let SecurityCaseRun {
-            project_id,
-            security_case_id: case_id,
-            ..
-        } = run;
-        let detections = sqlx::query_as::<_, (String, Option<Uuid>)>(
-            r#"SELECT DISTINCT "source", "detectionRuleId"
-                 FROM "SecurityDetection"
-                WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
-                  AND "source" <> ''
-                LIMIT $3"#,
-        )
-        .bind(project_id)
-        .bind(case_id)
-        .bind(MAX_PLAYBOOK_MATCH_DETECTIONS)
-        .fetch_all(pool)
-        .await;
-        let detections = match detections {
-            Ok(detections) => detections,
-            Err(error) => {
-                tracing::error!(%case_id, %error, "AI: could not start the Triaged as Likely Malicious playbooks of a security case");
-                return;
-            }
-        };
-        let detections: Vec<(&str, Option<Uuid>)> = detections
-            .iter()
-            .map(|(source, rule)| (source.as_str(), *rule))
-            .collect();
-        launch_playbooks(
-            &services.deps.service,
-            pool,
-            PlaybookLaunch {
-                project_id,
-                case_id,
-                trigger: TRIAGED_AS_LIKELY_MALICIOUS,
-                detections: &detections,
-                only_playbooks_that_stay_inside: self.is_setup_test,
-            },
-        )
-        .await;
     }
 }
 

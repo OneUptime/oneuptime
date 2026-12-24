@@ -23,7 +23,7 @@ flowchart TB
     edge --> timeline["Ärendet säger vad<br/>som blockerades, var<br/>och hur snabbt"]
 ```
 
-En policy reagerar på en detektion när den registreras i sitt ärende, några sekunder efter att regeln utlöses. Dess blockering hamnar på din [blocklista](/docs/telemetry/security-cases#blocklista) på samma sätt som playbook-steget **Blockera adressen**, med policyns namn som den som skapade den: destinationerna som upprätthåller din blocklista håller den, den syns på ärendets tidslinje och i granskningsloggen, och den går ut av sig själv. Den behöver ingens godkännande: den som slog på policyn godkände dess blockeringar.
+En policy reagerar på en detektion när den registreras i sitt ärende, några sekunder efter att regeln utlöses. Dess blockering hamnar på din [blocklista](/docs/telemetry/security-cases#blocklista) på samma sätt som playbook-steget **Blockera adressen**, med policyns namn som den som skapade den: destinationerna som upprätthåller din blocklista håller den, den syns på ärendets tidslinje och i granskningsloggen, och den går ut av sig själv. Den behöver ingens godkännande: den som slog på policyn godkände dess blockeringar. Ett beslut som inte kan fattas just då, för att databasen inte svarar eller servern startar om, görs om i omkring 40 minuter. Går det fortfarande inte säger ärendet det, och en person avgör vad som händer med adressen.
 
 ## Innan du börjar
 
@@ -100,7 +100,7 @@ En egen policy börjar avstängd, kör en veckas provperiod som en färdig och h
 ## Felsökning
 
 :::details En policy är på, men blockerade inte en adress
-Titta på ärendets tidslinje: en policy som lät en adress vara säger varför, till exempel att en inloggad användare hade använt den. Kontrollera att en destination upprätthåller din blocklista, och att policyns regler visar **Realtid** på dess kort.
+Titta på ärendets tidslinje: en policy som lät en adress vara säger varför, till exempel att en inloggad användare hade använt den. Kontrollera att en destination upprätthåller din blocklista, och att policyns regler visar **Realtid** på dess kort. Om tidslinjen säger att OneUptime inte kunde läsa det som beslutet behöver blockerar du adressen själv från ärendet.
 :::
 
 :::details Sidan säger att timmens automatiska blockeringar är förbrukade

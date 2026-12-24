@@ -358,6 +358,8 @@ Qualsiasi playbook abilitato si può anche eseguire a mano, con **Esegui il play
 
 Un playbook disabilitato non viene eseguito né da solo né a mano.
 
+OneUptime conserva insieme al caso ciò che il caso deve avviare. Se proprio in quel momento il database non risponde o il server si riavvia, riprova per circa 40 minuti, e ogni playbook parte comunque una volta sola. Un playbook che non è stato possibile avviare è indicato nella **Cronologia** del caso: avvialo con **Esegui il playbook**.
+
 ### Passi
 
 | Categoria | Passo | Cosa fa |
@@ -578,7 +580,7 @@ Il passaggio dice perché, accanto. Il più delle volte la tua app non invia a O
 :::
 
 :::details Un playbook non è stato eseguito
-Controlla che sia abilitato, che la sua impostazione **Trigger** sia quella giusta (Case Opened si esegue una volta sola, all'apertura di un caso) e che il caso soddisfi le sue impostazioni **Per casi di almeno**, **Solo per rilevamenti da** e **Solo per queste regole di rilevamento**. Un caso aperto a mano non ha rilevamenti, quindi un playbook limitato a un'origine o a determinate regole non viene eseguito su di esso.
+Guarda prima la **Cronologia** del caso: lì è indicato il playbook che OneUptime non è riuscito ad avviare, e lo avvii con **Esegui il playbook**. Controlla che sia abilitato, che la sua impostazione **Trigger** sia quella giusta (Case Opened si esegue una volta sola, all'apertura di un caso) e che il caso soddisfi le sue impostazioni **Per casi di almeno**, **Solo per rilevamenti da** e **Solo per queste regole di rilevamento**. Un caso aperto a mano non ha rilevamenti, quindi un playbook limitato a un'origine o a determinate regole non viene eseguito su di esso.
 :::
 
 :::details Un passo di contenimento non è riuscito
