@@ -689,6 +689,77 @@ async fn what_a_host_says_of_itself_is_kept() -> TestResult {
     Ok(())
 }
 
+/// A test may be of a token that nobody saved, and may name any connection: when a connection's
+/// token expires is what its own collections read. Xen Orchestra refuses an expired token like a
+/// wrong one, so that time says which it is.
+#[tokio::test]
+async fn only_a_connections_own_collections_say_when_its_api_token_expires() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let table = "XcpNgConnection";
+    let xen_orchestra = json!({
+        "address": "https://xo.example.com", "connectionType": "XenOrchestra",
+    });
+    let connection = json!({
+        "name": "Pools", "collectionProbeId": site.probe, "collectionSettingsVersion": SETTINGS,
+        "collectionIntervalInMinutes": 5, "isApiTokenSet": true, "isOpenMetricsSecretSet": true,
+        "isPasswordSet": false,
+    });
+    let connection = site
+        .seed(table, merged(vec![xen_orchestra.clone(), connection]))
+        .await?;
+    let test = json!({
+        "probeId": site.probe, "xcpNgConnectionId": connection, "status": "Running",
+    });
+    let test = site
+        .seed("XcpNgConnectionTest", merged(vec![xen_orchestra, test]))
+        .await?;
+    for test in [test, Uuid::new_v4()] {
+        let result = json!({
+            "xcpNgConnectionTestId": test, "xcpNgConnectionId": connection, "status": "Succeeded",
+            "summary": { "apiToken": { "expiresAt": "2031-01-01T00:00:00Z" } },
+        });
+        ProbeIngestQueueConsumer::new(site.deps.clone(), ProbeIngestQueueKind::XcpNgTest)
+            .process_payload(&json!({ "probeId": site.probe, "result": result }))
+            .await?;
+        let row = site.row_of(table, connection).await?;
+        assert_eq!(row["apiTokenExpiresAt"], Value::Null);
+    }
+
+    let refused = json!({ "errorCode": "TokenRejected", "errorMessage": "Refused." });
+    for (token, expires, problem) in [
+        (
+            json!({ "expiresAt": "2031-01-01T00:00:00Z" }),
+            "2031",
+            Value::Null,
+        ),
+        (refused.clone(), "2031", json!("TokenRejected")),
+        (
+            json!({ "expiresAt": "2024-01-01T00:00:00Z" }),
+            "2024",
+            Value::Null,
+        ),
+        (refused, "2024", json!("TokenExpired")),
+    ] {
+        let collection = json!({
+            "xcpNgConnectionId": connection, "status": "Succeeded", "settingsVersion": SETTINGS,
+            "summary": { "apiToken": token },
+        });
+        site.take(
+            site.probe,
+            ProbeIngestQueueKind::XcpNgCollection,
+            collection,
+        )
+        .await?;
+        let row = site.row_of(table, connection).await?;
+        let expires_at = row["apiTokenExpiresAt"].as_str().unwrap_or_default();
+        assert!(expires_at.starts_with(expires), "{expires_at}");
+        assert_eq!(row["collectionSummary"]["apiToken"]["errorCode"], problem);
+    }
+    Ok(())
+}
+
 /// Somebody saves other settings while a probe still collects with the old ones.
 #[tokio::test]
 async fn a_collection_with_former_settings_leaves_the_status_alone() -> TestResult {
