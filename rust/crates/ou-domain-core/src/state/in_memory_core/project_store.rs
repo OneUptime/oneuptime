@@ -286,13 +286,14 @@ impl ProjectStore for InMemoryCoreStore {
         Ok(self.inner.read().finished_tool_imports.contains(&key))
     }
 
-    async fn has_policy_that_pages_someone(
-        &self,
-        project_id: &str,
-        _custom_channels_are_active: bool,
-    ) -> Result<bool, DomainError> {
+    async fn list_policies_that_run(&self, project_id: &str) -> Result<Vec<Uuid>, DomainError> {
         let key = project_id.to_ascii_lowercase();
-        Ok(self.inner.read().policies_paging_someone.contains(&key))
+        let inner = self.inner.read();
+        Ok(inner
+            .policies_that_run
+            .get(&key)
+            .cloned()
+            .unwrap_or_default())
     }
 
     async fn has_pending_project_invitation(&self, project_id: &str) -> Result<bool, DomainError> {
@@ -303,48 +304,5 @@ impl ProjectStore for InMemoryCoreStore {
             .team_members
             .values()
             .any(|m| m.project_id.eq_ignore_ascii_case(&key) && !m.has_accepted_invitation))
-    }
-
-    async fn can_user_be_paged_by_phone_or_app(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<Option<bool>, DomainError> {
-        let pid = project_id.to_ascii_lowercase();
-        let uid = user_id.to_ascii_lowercase();
-        let inner = self.inner.read();
-        let is_member = inner.team_members.values().any(|m| {
-            m.project_id.eq_ignore_ascii_case(&pid)
-                && m.has_accepted_invitation
-                && m.user_id
-                    .as_deref()
-                    .is_some_and(|u| u.eq_ignore_ascii_case(&uid))
-        });
-        if !is_member {
-            return Ok(None);
-        }
-        if let Some(&explicit) = inner
-            .user_phone_or_app_reachable
-            .get(&(pid.clone(), uid.clone()))
-        {
-            return Ok(Some(explicit));
-        }
-        let has_phone = inner.notification_channels.values().any(|ch| {
-            ch.project_id.eq_ignore_ascii_case(&pid)
-                && ch.user_id.eq_ignore_ascii_case(&uid)
-                && ch.is_verified
-                && matches!(
-                    ch.kind,
-                    VerificationChannelKind::Sms
-                        | VerificationChannelKind::Call
-                        | VerificationChannelKind::WhatsApp
-                )
-        });
-        let has_push = inner.push_devices.values().any(|dev| {
-            dev.project_id.eq_ignore_ascii_case(&pid)
-                && dev.user_id.eq_ignore_ascii_case(&uid)
-                && dev.is_verified
-        });
-        Ok(Some(has_phone || has_push))
     }
 }
