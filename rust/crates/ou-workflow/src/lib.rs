@@ -41,6 +41,7 @@ pub mod run_as;
 pub mod run_queue;
 pub mod run_records;
 pub mod scheduler;
+mod send_email;
 mod slack_channel;
 mod sleep;
 pub mod step_trace;

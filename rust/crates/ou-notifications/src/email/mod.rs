@@ -149,13 +149,14 @@ impl EmailError {
 /// Generic email payload passed to transports.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmailMessage {
-    /// Recipient address.
+    /// Recipient address. SMTP also takes a list of them, each with or without a name
+    /// (`crate::email_address_list`).
     pub to: String,
     /// Addresses copied (`Cc`), as given: each is sent as Node's `getCcAddresses`
     /// reads it, lowercased, once, and never the recipient's own.
     #[serde(default)]
     pub cc: Vec<String>,
-    /// Sender email address.
+    /// Sender email address; `Name <address>` too, for SMTP and without a `from_name`.
     pub from_email: String,
     /// Optional sender display name.
     pub from_name: Option<String>,
