@@ -18,7 +18,7 @@ use crate::security_case_notifications::{
     ai_handed_off_job, hand_off_sentence, is_setup_test_grouping_key,
 };
 use crate::security_case_values::CaseValues;
-use crate::security_data_hooks::common::{enqueue, table};
+use crate::security_data_hooks::common::{enqueue_with, table};
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
@@ -28,6 +28,7 @@ use ou_ai::{ProjectLlm, QueuedAiRun};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
 use ou_db_pg::{DbError, InteractionProps, PgService, UpdateBy};
+use ou_jobs::JobError;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::INDIGO_500;
 use serde_json::{json, Map, Value};
@@ -441,7 +442,8 @@ async fn hand_to_people_inner(
              AND "projectId" = $4
              AND "closedAt" IS NULL
              AND "aiResponseState" IN ('Working', 'WaitingForPeople')
-             AND "deletedAt" IS NULL"#
+             AND "deletedAt" IS NULL
+           RETURNING "aiHoldOutcome""#
     } else {
         r#"UPDATE "SecurityCase"
            SET "aiResponseState" = 'HandedToPeople',
@@ -453,18 +455,33 @@ async fn hand_to_people_inner(
              AND "projectId" = $4
              AND "closedAt" IS NULL
              AND ("aiResponseState" IS NULL OR "aiResponseState" NOT IN ('HandedToPeople', 'Finished'))
-             AND "deletedAt" IS NULL"#
+             AND "deletedAt" IS NULL
+           RETURNING "aiHoldOutcome""#
     };
-    let updated = sqlx::query(sql)
-        .bind(reason)
-        .bind(now)
-        .bind(case_id)
-        .bind(project_id)
-        .execute(pool)
+    let handing = async {
+        let mut transaction = pool.begin().await?;
+        let handed: Option<(Option<String>,)> = sqlx::query_as(sql)
+            .bind(reason)
+            .bind(now)
+            .bind(case_id)
+            .bind(project_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+        let Some((hold,)) = handed else {
+            return Ok(false);
+        };
+        let is_held = hold.as_deref() == Some(AiHoldOutcome::Holding.as_str());
+        if !is_held && reason != HAND_OFF_TOLD_NOBODY {
+            let notice = ai_handed_off_job(project_id, case_id, reason);
+            enqueue_with(&mut transaction, &notice).await?;
+        }
+        transaction.commit().await?;
+        Ok::<_, JobError>(true)
+    };
+    let is_handed = handing
         .await
         .map_err(|e| format!("could not hand security case {case_id} to people: {e}"))?;
-
-    if updated.rows_affected() == 0 {
+    if !is_handed {
         return Ok(false);
     }
 
@@ -554,7 +571,8 @@ async fn hand_to_people_inner(
     } else {
         None
     };
-    let is_hold_ended = end_hold(
+    // Its end tells people of a case that was held, and why it was handed to them.
+    end_hold(
         pool,
         service,
         project_id,
@@ -565,14 +583,6 @@ async fn hand_to_people_inner(
         now,
     )
     .await;
-
-    if !is_hold_ended && reason != HAND_OFF_TOLD_NOBODY {
-        let job = ai_handed_off_job(project_id, case_id, reason);
-        let what = format!(
-            "SecurityCaseHandOff: could not queue AiHandedOff notification for case {case_id}:"
-        );
-        enqueue(Some(pool), &job, &what).await;
-    }
 
     Ok(true)
 }

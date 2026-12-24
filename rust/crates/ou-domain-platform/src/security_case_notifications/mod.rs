@@ -9,7 +9,7 @@
 //! - **PriorityReached**: a case opens, or rises, at the priority the person chose (High and
 //!   above when they chose none), to everyone who can read it. Once per person: the case keeps
 //!   the highest priority people were told about it at (`notifiedSecurityCasePriorityId`),
-//!   claimed in one compare-and-set, so a rise is told only to the people whose priority it
+//!   marked in one compare-and-set, so a rise is told only to the people whose priority it
 //!   newly reaches.
 //! - **Assigned**: a case is assigned to the person, or to a team they are on.
 //! - **TargetAlert**: a case is about to miss a response target, or misses it
@@ -28,6 +28,10 @@
 //! read of theirs goes through - nobody is told about what they did themselves, and nobody is
 //! told about the setup test's case.
 //!
+//! A notice is queued in the transaction that saves what it tells of ([`kept_with`]), and tried
+//! again until each of them is told (`notice`): what it needs is read before the case is marked
+//! as told, and whom it told is kept for each person.
+//!
 //! Covers all 7 notification kinds (`PriorityReached` including end of OneUptime AI's hold,
 //! `Assigned`, `ApprovalRequested` with email evidence and Slack/Microsoft Teams DM approval
 //! buttons, `TargetAlert`, `TaskAssigned`, `StepRegressed`, and `AiHandedOff`) as well as
@@ -35,13 +39,16 @@
 
 mod delivery;
 mod handlers;
+pub(crate) mod kept_with;
 mod messages;
+mod notice;
 #[cfg(test)]
 mod tests;
 
 pub use messages::{security_case_summary_markdown, CaseSummary};
 
 use self::messages::people;
+use self::notice::Notice;
 use crate::security_case_targets::{CaseTarget, TargetAlertKind, TargetMoments};
 use crate::security_data_hooks::common::worker_job;
 use crate::security_signals::entities::SecurityEntity;
@@ -210,9 +217,12 @@ pub fn is_setup_test_grouping_key(grouping_key: &str) -> bool {
 // ---------- Queueing: what the case's writers call ----------
 
 /// A notice for the worker queue: `data`, due after `delay`, never two the same
-/// (`SecurityCaseNotifications.enqueue`: a job id of its own each time).
+/// (`SecurityCaseNotifications.enqueue`: a job id of its own each time). It is to be queued with
+/// what it tells of (`enqueue_with`).
 pub(super) fn notification_job(data: Value, delay: Duration) -> EnqueueJob {
-    worker_job(SECURITY_CASE_NOTIFICATION_JOB, data, delay, None)
+    let mut job = worker_job(SECURITY_CASE_NOTIFICATION_JOB, data, delay, None);
+    notice::keep_in(&mut job);
+    job
 }
 
 /// The case opened, or its priority went up: tell the people whose chosen priority it reaches,
@@ -416,20 +426,30 @@ pub(super) fn read_text<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-/// Sends one queued notice (`runJob`). A job without its project or case, or of a kind nobody
-/// knows, is dropped, as Node drops it.
-pub async fn run_job(deps: &ExecutorDeps, data: &Value) -> Result<NotificationRun, String> {
+/// Sends one queued notice (`runJob`): the job's `payload`, or its `data` alone. A job without its
+/// project or case, or of a kind nobody knows, is dropped, as Node drops it.
+///
+/// # Errors
+///
+/// Something it needs could not be read, or somebody is still to be told. The next try of the
+/// job goes on from there.
+pub async fn run_job(deps: &ExecutorDeps, payload: &Value) -> Result<NotificationRun, String> {
     let notifications = UserNotificationService::from_executor_deps(deps);
-    run_job_with_notifications(deps, notifications, data).await
+    run_job_with_notifications(deps, notifications, payload).await
 }
 
 /// [`run_job`] with a caller-supplied [`UserNotificationService`] (so tests can point Slack,
 /// Microsoft Teams, and Browser Web Push clients at local mock HTTP servers).
+///
+/// # Errors
+///
+/// As [`run_job`]'s.
 pub async fn run_job_with_notifications(
     deps: &ExecutorDeps,
     notifications: UserNotificationService,
-    data: &Value,
+    payload: &Value,
 ) -> Result<NotificationRun, String> {
+    let data = payload.get("data").unwrap_or(payload);
     let (Some(project_id), Some(case_id)) =
         (read_id(data, "projectId"), read_id(data, "securityCaseId"))
     else {
@@ -449,7 +469,8 @@ pub async fn run_job_with_notifications(
             "A notification job of an unknown kind ({kind}) was dropped."
         )));
     };
-    let notifier = Notifier::with_notifications(deps, notifications).await;
+    let notice = Notice::of(payload, kind);
+    let notifier = Notifier::with_notifications(deps, notifications, notice).await;
     let ids = CaseIds {
         project_id,
         case_id,
@@ -561,6 +582,15 @@ pub(super) struct Facts {
     pub(super) description_html: String,
 }
 
+impl Facts {
+    pub(super) const fn ids(&self) -> CaseIds {
+        CaseIds {
+            project_id: self.project_id,
+            case_id: self.case_id,
+        }
+    }
+}
+
 /// What one notice says, in every form a person may receive it (`SecurityCaseMessage`).
 #[derive(Debug, Clone)]
 pub(super) struct Message {
@@ -625,6 +655,8 @@ impl CaseRow {
 pub(super) struct Notifier<'a> {
     pub(super) deps: &'a ExecutorDeps,
     pub(super) notifications: UserNotificationService,
+    /// What it sends.
+    pub(super) notice: Notice,
     pub(super) dashboard: DashboardUrl,
     pub(super) product: String,
     pub(super) ai_name: String,
@@ -634,6 +666,7 @@ impl<'a> Notifier<'a> {
     pub(super) async fn with_notifications(
         deps: &'a ExecutorDeps,
         notifications: UserNotificationService,
+        notice: Notice,
     ) -> Self {
         let product = deps
             .branding
@@ -644,6 +677,7 @@ impl<'a> Notifier<'a> {
         Self {
             deps,
             notifications,
+            notice,
             dashboard: DashboardUrl::from_env(&deps.env),
             ai_name: format!("{product} AI"),
             product,

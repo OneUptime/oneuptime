@@ -4,12 +4,12 @@
 //! that is a step of the plan has the plan checked at once.
 
 use super::common::{
-    enqueue, id_of, now, object, select, table, text_of, truthy_text_of, SecurityDataHookDeps,
+    id_of, now, object, select, table, text_of, truthy_text_of, SecurityDataHookDeps,
 };
 use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeedItem};
 use super::security_case_lines as lines;
 use super::security_case_step_checks::request_check;
-use crate::security_case_notifications::task_assigned_job;
+use crate::security_case_notifications::kept_with::TaskNotices;
 use async_trait::async_trait;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
@@ -19,6 +19,7 @@ use ou_model_hooks::feed::{user_text, GRAY_500, GREEN_500};
 use ou_model_hooks::js;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// `SecurityCaseFeedEventType.Task`.
@@ -128,20 +129,6 @@ impl SecurityCaseTaskHooks {
         self.deps.postgres.as_ref()
     }
 
-    /// Tells `user_id` a task is theirs, unless they took it themselves (`taskAssigned`).
-    async fn tell_assignee(&self, task: TaskOf<'_>, task_id: &str, user_id: &str) {
-        if let Some(job) = task_assigned_job(
-            task.project_id,
-            task.security_case_id,
-            task_id,
-            user_id,
-            task.actor,
-        ) {
-            let what = format!("SecurityCaseTaskHooks: nobody was told of task {task_id}:");
-            enqueue(self.pool(), &job, &what).await;
-        }
-    }
-
     /// Stamps who finished a task and when, or clears it, without the task's hooks.
     async fn stamp_done(
         &self,
@@ -191,9 +178,6 @@ impl SecurityCaseTaskHooks {
             )
             .await;
         }
-        if let Some(user_id) = &assignee {
-            self.tell_assignee(task, task_id, user_id).await;
-        }
         if truthy_text_of(created, "responseStepKey").is_some() {
             request_check(self.pool(), task.project_id, task.security_case_id).await;
         }
@@ -236,9 +220,6 @@ impl SecurityCaseTaskHooks {
                 };
                 let line = lines::task_assigned(title, name.as_deref());
                 task.record(service, &line, GRAY_500).await;
-                if let Some(user_id) = &assignee {
-                    self.tell_assignee(task, task_id, user_id).await;
-                }
             }
         }
         Ok(())
@@ -252,6 +233,9 @@ impl ModelHooks for SecurityCaseTaskHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        create_by.writes.push(Arc::new(TaskNotices {
+            actor: create_by.props.user_id.clone(),
+        }));
         let data = &mut create_by.data;
         let title = read_title(data.get("title"))?;
         data.insert("title".to_string(), json!(title));
@@ -346,6 +330,9 @@ impl ModelHooks for SecurityCaseTaskHooks {
                 ]),
             )
             .await?;
+        update_by.writes.push(Arc::new(TaskNotices {
+            actor: update_by.props.user_id.clone(),
+        }));
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(Before(rows)),

@@ -18,12 +18,13 @@
 
 use crate::security_case_notifications::{is_setup_test_grouping_key, target_alert_job};
 use crate::security_case_values::{read_target_minutes, CaseValues, StateRow};
-use crate::security_data_hooks::common::enqueue;
+use crate::security_data_hooks::common::enqueue_with;
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::PgService;
+use ou_jobs::JobError;
 use ou_markdown::FeedMarkdown;
 use ou_model_hooks::feed::{RED_500, YELLOW_500};
 use sqlx::{PgPool, Row};
@@ -939,8 +940,9 @@ pub async fn check_due_cases(
 }
 
 /// One case: what is due is stamped together with its next check time, in one compare-and-set
-/// on the check time it was read with, then said on its timeline and to its people. Returns
-/// the alerts said: none when another worker had it first (`checkCase`).
+/// on the check time it was read with, and its people's notices are queued with the stamp; then
+/// it is said on its timeline. Returns the alerts said: none when another worker had it first
+/// (`checkCase`).
 async fn check_case(
     pool: &PgPool,
     service: &PgService,
@@ -961,57 +963,65 @@ async fn check_case(
     let result = target_check_result(&case.moments, &priority, is_closed || is_setup_test, now);
     let stamp =
         |was: Option<DateTime<Utc>>, is: Option<DateTime<Utc>>| was.is_none() && is.is_some();
-    let claimed = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "acknowledgeWarnedAt" = CASE WHEN $3 THEN $2 ELSE "acknowledgeWarnedAt" END,
-               "acknowledgeMissedAt" = CASE WHEN $4 THEN $2 ELSE "acknowledgeMissedAt" END,
-               "containWarnedAt" = CASE WHEN $5 THEN $2 ELSE "containWarnedAt" END,
-               "containMissedAt" = CASE WHEN $6 THEN $2 ELSE "containMissedAt" END,
-               "nextDueAt" = $7,
-               "nextTargetCheckAt" = $8
-           WHERE "_id" = $1 AND "nextTargetCheckAt" IS NOT DISTINCT FROM $9"#,
-    )
-    .bind(case.id)
-    .bind(now)
-    .bind(stamp(
-        case.moments.acknowledge_warned_at,
-        result.stamped.acknowledge_warned_at,
-    ))
-    .bind(stamp(
-        case.moments.acknowledge_missed_at,
-        result.stamped.acknowledge_missed_at,
-    ))
-    .bind(stamp(
-        case.moments.contain_warned_at,
-        result.stamped.contain_warned_at,
-    ))
-    .bind(stamp(
-        case.moments.contain_missed_at,
-        result.stamped.contain_missed_at,
-    ))
-    .bind(result.next_due_at)
-    .bind(result.next_target_check_at)
-    .bind(case.next_target_check_at)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("The case's targets could not be stamped: {e}"))?;
-    if claimed.rows_affected() == 0 {
+    let stamping = async {
+        let mut transaction = pool.begin().await?;
+        let claimed = sqlx::query(
+            r#"UPDATE "SecurityCase"
+               SET "acknowledgeWarnedAt" = CASE WHEN $3 THEN $2 ELSE "acknowledgeWarnedAt" END,
+                   "acknowledgeMissedAt" = CASE WHEN $4 THEN $2 ELSE "acknowledgeMissedAt" END,
+                   "containWarnedAt" = CASE WHEN $5 THEN $2 ELSE "containWarnedAt" END,
+                   "containMissedAt" = CASE WHEN $6 THEN $2 ELSE "containMissedAt" END,
+                   "nextDueAt" = $7,
+                   "nextTargetCheckAt" = $8
+               WHERE "_id" = $1 AND "nextTargetCheckAt" IS NOT DISTINCT FROM $9"#,
+        )
+        .bind(case.id)
+        .bind(now)
+        .bind(stamp(
+            case.moments.acknowledge_warned_at,
+            result.stamped.acknowledge_warned_at,
+        ))
+        .bind(stamp(
+            case.moments.acknowledge_missed_at,
+            result.stamped.acknowledge_missed_at,
+        ))
+        .bind(stamp(
+            case.moments.contain_warned_at,
+            result.stamped.contain_warned_at,
+        ))
+        .bind(stamp(
+            case.moments.contain_missed_at,
+            result.stamped.contain_missed_at,
+        ))
+        .bind(result.next_due_at)
+        .bind(result.next_target_check_at)
+        .bind(case.next_target_check_at)
+        .execute(&mut *transaction)
+        .await?;
+        if claimed.rows_affected() == 0 {
+            return Ok(false);
+        }
+        for alert in &result.alerts {
+            let job = target_alert_job(case.project_id, case.id, alert.target, alert.kind);
+            enqueue_with(&mut transaction, &job).await?;
+        }
+        transaction.commit().await?;
+        Ok::<_, JobError>(true)
+    };
+    let is_stamped = stamping
+        .await
+        .map_err(|e| format!("The case's targets could not be stamped: {e}"))?;
+    if !is_stamped {
         return Ok(0);
     }
     for alert in &result.alerts {
-        say(pool, service, case, alert, now).await;
+        say(service, case, alert, now).await;
     }
     Ok(u64::try_from(result.alerts.len()).unwrap_or(u64::MAX))
 }
 
-/// An alert on the case's timeline, and to its people (`say`).
-async fn say(
-    pool: &PgPool,
-    service: &PgService,
-    case: &CheckedCase,
-    alert: &TargetAlert,
-    now: DateTime<Utc>,
-) {
+/// An alert on the case's timeline (`say`).
+async fn say(service: &PgService, case: &CheckedCase, alert: &TargetAlert, now: DateTime<Utc>) {
     let verb = alert.target.verb();
     let target_duration = alert.target_in_minutes.map(describe_target_duration);
     let is_missed = alert.kind == TargetAlertKind::Missed;
@@ -1037,16 +1047,6 @@ async fn say(
             user_id: None,
             posted_at: Some(now),
         },
-    )
-    .await;
-    let job = target_alert_job(case.project_id, case.id, alert.target, alert.kind);
-    enqueue(
-        Some(pool),
-        &job,
-        &format!(
-            "SecurityCaseNotifications: could not queue a TargetAlert notification for case {}:",
-            case.id
-        ),
     )
     .await;
 }
