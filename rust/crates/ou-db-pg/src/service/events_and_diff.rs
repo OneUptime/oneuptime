@@ -10,6 +10,7 @@ use crate::metadata::{
 };
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{is_virtual_column, unwrap_typed_wire_scalar, ScopedQueryBranch};
+use crate::record_actor::is_decided_by_server;
 use crate::relation_id;
 use crate::rule_emptied_limits;
 use crate::stored_boolean::to_stored_boolean;
@@ -769,7 +770,8 @@ fn is_single_relation(relation: &PgRelationDescriptor) -> bool {
 /// the reference the row will hold.
 ///
 /// A relation over a column only OneUptime writes (`createdByUser`) fills nothing, but on a write
-/// OneUptime makes itself or a master admin's, which write such columns: a create takes it out
+/// OneUptime makes itself, or a master admin's of a column that does not say who did something,
+/// which write such columns: a create takes it out
 /// and returns its name, for the fields the create leaves out, as Node takes out both names of
 /// such a column (`ColumnsOnlyOneUptimeWrites`, `UserAttribution`); an update leaves it unwritten.
 /// The names taken out join `fields_left_out`, each once.
@@ -780,7 +782,8 @@ pub(super) fn fill_id_columns_from_relations(
     request: DatabaseRequestType,
     fields_left_out: &mut Vec<String>,
 ) {
-    let writes_server_owned = props.is_root || props.is_master_admin;
+    let writes_server_owned =
+        |column: &str| props.is_root || (props.is_master_admin && !is_decided_by_server(column));
     // Each single relation the write names: its name, the column it joins on, what was sent.
     let named: Vec<_> = table
         .relations()
@@ -804,7 +807,7 @@ pub(super) fn fill_id_columns_from_relations(
             DatabaseRequestType::Create => is_server_owned_on_create(column),
             _ => is_server_owned_on_update(table, column),
         };
-        if server_owned && !writes_server_owned {
+        if server_owned && !writes_server_owned(id_column) {
             if request == DatabaseRequestType::Create {
                 data.remove(relation);
                 if !fields_left_out.iter().any(|left_out| left_out == relation) {
