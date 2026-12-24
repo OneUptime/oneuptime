@@ -6,6 +6,62 @@ use ou_schema_ir::find_pg_table;
 use ou_schema_ir::SchemaIrDocument;
 use std::path::Path;
 
+/// A picture pasted into Markdown is shown by a Markdown column or by a custom field, and a record
+/// shows those of its columns first, in the model's own order.
+#[test]
+fn every_record_that_can_show_a_picture_in_markdown_is_known() -> Result<(), String> {
+    let table = |name| find_table(name).ok_or(format!("no {name}"));
+    assert_eq!(
+        markdown_columns(table("Incident")?),
+        [
+            "description",
+            "rootCause",
+            "postmortemNote",
+            "remediationNotes"
+        ]
+    );
+    let (mut with_columns, mut with_fields_alone) = (0, Vec::new());
+    for table in pg_tables() {
+        let columns = markdown_columns(table);
+        let is_markdown = |column: &&PgColumnDescriptor| column.column_type == Some("Markdown");
+        let known = table.columns().iter().filter(is_markdown).count();
+        assert_eq!(columns.len(), known, "{}", table.table_name);
+        // A model that gains custom fields has to be listed with the table that defines them.
+        let definitions = custom_field_definition_table(table);
+        let holds_fields = find_column(table, CUSTOM_FIELDS_COLUMN).is_some();
+        assert_eq!(definitions.is_some(), holds_fields, "{}", table.table_name);
+        if let Some(definitions) = definitions {
+            let definitions = find_table(definitions).ok_or(definitions)?;
+            assert!(find_column(definitions, "customFieldType").is_some());
+        }
+        assert_eq!(
+            can_show_markdown_files(table),
+            holds_fields || !columns.is_empty(),
+            "{}",
+            table.table_name
+        );
+        if !columns.is_empty() {
+            with_columns += 1;
+        } else if holds_fields {
+            with_fields_alone.push(table.table_name);
+        }
+    }
+    assert_eq!(with_columns, 75);
+    assert_eq!(
+        with_fields_alone,
+        [
+            "InventoryItem",
+            "Monitor",
+            "MonitorTemplate",
+            "OnCallDutyPolicy",
+            "ProjectUserProfile",
+            "Service",
+            "Team"
+        ]
+    );
+    Ok(())
+}
+
 #[test]
 fn metadata_registries_cover_real_schema_ir_tables() -> Result<(), Box<dyn std::error::Error>> {
     let incident = find_pg_table("Incident").ok_or("missing Incident")?;
@@ -23,7 +79,6 @@ fn metadata_registries_cover_real_schema_ir_tables() -> Result<(), Box<dyn std::
         operational_wildcard_for(incident, DatabaseRequestType::Update),
         Some("EditAllOperationalResources")
     );
-    assert!(has_markdown_columns(incident));
     assert!(list_relation_columns(incident).contains(&"labels"));
     let labels_rel = find_relation(incident, "labels").ok_or("missing labels rel")?;
     assert_eq!(

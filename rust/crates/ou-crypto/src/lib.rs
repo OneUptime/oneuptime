@@ -564,26 +564,6 @@ pub fn generate_inline_image_access_token() -> String {
     generate_password_salt()
 }
 
-/// Extracts unique inline image access tokens from `/file/image/access-token/<hex>` URLs
-/// in order of first appearance (exact parity with `InlineImageAccessTokenSync.ts`, zero regexes).
-pub fn extract_inline_image_tokens(markdown: &str) -> Vec<String> {
-    const NEEDLE: &str = "/file/image/access-token/";
-    let mut tokens = Vec::new();
-    let mut rest = markdown;
-    while let Some(pos) = rest.find(NEEDLE) {
-        let after = &rest[pos + NEEDLE.len()..];
-        let hex_len = after.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
-        if hex_len > 0 {
-            let token = &after[..hex_len];
-            if !tokens.iter().any(|existing: &String| existing == token) {
-                tokens.push(token.to_string());
-            }
-        }
-        rest = &after[hex_len..];
-    }
-    tokens
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,17 +812,10 @@ mod tests {
         assert!(parse_scrypt_hash("scrypt$N=16384,r=x,p=1$deadbeef").is_none());
         assert!(parse_scrypt_hash("scrypt$N=16384,r=8,p=x$deadbeef").is_none());
 
-        // Inline image access token generation & extraction
+        // Inline image access token generation
         let tok = generate_inline_image_access_token();
         assert_eq!(tok.len(), 64);
         assert!(tok.bytes().all(|b| b.is_ascii_hexdigit()));
-        let md = format!(
-            "![a](https://ex.com/file/image/access-token/{tok}) and ![b](/file/image/access-token/deadBEEF) and dup /file/image/access-token/{tok} and empty /file/image/access-token/!"
-        );
-        assert_eq!(
-            extract_inline_image_tokens(&md),
-            vec![tok, "deadBEEF".to_string()]
-        );
 
         // Exercise decrypt_with_rotation when current_strict fails plausibility and prev misses,
         // HMAC with >64-byte key, and JWT serialization error

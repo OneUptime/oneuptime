@@ -8,6 +8,7 @@
 //! `fixtures/node_error_answers.json` is what each answered every exception with, with and
 //! without a request id to refer to.
 
+use crate::base_api_security_matrix::FailingMarkdownResolver;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::Router;
@@ -219,7 +220,7 @@ fn router(exec: &Arc<InMemoryPgExecutor>, auth: Arc<dyn AuthResolver>) -> Router
         auth_resolver: auth,
         service_config: PgServiceConfig::default(),
         hooks: HashMap::new(),
-        markdown_files_resolver: None,
+        markdown_files_resolver: Some(Arc::new(FailingMarkdownResolver)),
         mount_prefix: "/api".to_string(),
     })
 }
