@@ -996,7 +996,7 @@ pub async fn find_fix_on_its_way(
     project_id: Uuid,
     service_id: &str,
     repository_id: &str,
-) -> Option<Uuid> {
+) -> Result<Option<Uuid>, DbError> {
     let terminal: Vec<String> = TERMINAL_AI_RUN_STATUSES
         .iter()
         .map(|s| (*s).to_string())
@@ -1037,11 +1037,13 @@ pub async fn find_fix_on_its_way(
     .bind(&repo_lower)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten()?;
-    let code_task_id: Option<Uuid> = row.try_get("codeTaskId").ok().flatten();
-    let turn_id: Uuid = row.try_get("turnId").ok()?;
-    Some(code_task_id.unwrap_or(turn_id))
+    .map_err(db_err)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let code_task_id: Option<Uuid> = row.try_get("codeTaskId").map_err(db_err)?;
+    let turn_id: Uuid = row.try_get("turnId").map_err(db_err)?;
+    Ok(Some(code_task_id.unwrap_or(turn_id)))
 }
 
 /// Builds the `taskContext.telemetryLeakFix` object (without `request`) (`TelemetryLeakFix.toTaskContext`).
@@ -1141,7 +1143,7 @@ pub async fn to_plan_json(
     project_id: Uuid,
     plan: &TelemetryLeakFixPlan,
     props: &InteractionProps,
-) -> Value {
+) -> Result<Value, DbError> {
     let askable = list_askable_repositories(deps.code_tasks, project_id, props).await;
     let decided = plan.repository.as_ref().and_then(|repo| {
         askable
@@ -1172,7 +1174,7 @@ pub async fn to_plan_json(
             &plan.service_id,
             &repo_id.to_string(),
         )
-        .await;
+        .await?;
         match (task_id, deps.code_tasks) {
             (Some(tid), Some(ct)) => {
                 ct.read_data_security_code_fix_task(
@@ -1229,7 +1231,7 @@ pub async fn to_plan_json(
     if let Some(existing) = existing {
         obj.insert("existing".to_string(), existing);
     }
-    Value::Object(obj)
+    Ok(Value::Object(obj))
 }
 
 /// Plans Fix with AI for a single telemetry issue (`TelemetryLeakFix.planForIssue`).
@@ -1307,7 +1309,7 @@ pub async fn plan_for_issue(
         ));
     };
 
-    let plan_json = to_plan_json(deps, project_id, &plan, props).await;
+    let plan_json = to_plan_json(deps, project_id, &plan, props).await?;
     Ok((json!({ "plan": plan_json }), Some(plan)))
 }
 
@@ -1334,7 +1336,7 @@ pub async fn start_telemetry_leak_fix(
 
     if !requested.is_empty() {
         if let Some(on_its_way) =
-            find_fix_on_its_way(deps.pool, project_id, &plan.service_id, &requested).await
+            find_fix_on_its_way(deps.pool, project_id, &plan.service_id, &requested).await?
         {
             return Ok((
                 DataSecurityFixResult {
