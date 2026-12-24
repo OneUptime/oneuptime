@@ -57,14 +57,14 @@ fn naming_records(filters: Option<&Value>) -> impl Iterator<Item = (&'static str
 }
 
 /// Whether one of a rule's conditions names records by their ids.
-pub(crate) fn names_records(filters: Option<&Value>) -> bool {
+pub fn names_records(filters: Option<&Value>) -> bool {
     naming_records(filters).next().is_some()
 }
 
 /// Refuses a rule's conditions, `filters`, that name what is no id, or a record that is not the
 /// project's and that `stored`, the conditions before the write, did not name either. Ids are
 /// written back as the database writes them, which is what a record's owners are compared with.
-pub(crate) async fn check_records_named(
+pub async fn check_records_named(
     service: &PgService,
     project_id: &str,
     filters: &mut Value,
