@@ -1,6 +1,8 @@
 //! One-time repairs of what an earlier build of this server stored wrongly
 //! (`ou_setup::data_migrations::REPAIRS`). The Node release has none of them.
 
+mod record_actors;
+
 use ou_domain_platform::security_event_rows::project_retention_days;
 use ou_workers::ExecutorDeps;
 use uuid::Uuid;
@@ -22,8 +24,18 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         "Repair:SecurityEventsKeptAsLongAsTheirProject" => {
             Some(keep_security_events_as_long_as_their_project(deps).await)
         }
+        "Repair:RecordsSayWhichKeyOrAssistantMadeThem" => {
+            Some(record_actors::say_who_made_records(deps).await)
+        }
         _ => None,
     }
+}
+
+/// The name of the ClickHouse cluster a change of a table is made on.
+fn cluster(deps: &ExecutorDeps) -> String {
+    deps.env
+        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+        .unwrap_or_else(|| "oneuptime".to_string())
 }
 
 /// Security events an earlier build gave 30 days stay as long as their project keeps them, where
@@ -49,10 +61,7 @@ async fn keep_security_events_as_long_as_their_project(deps: &ExecutorDeps) -> R
         }
     }
 
-    let cluster = deps
-        .env
-        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
-        .unwrap_or_else(|| "oneuptime".to_string());
+    let cluster = cluster(deps);
     for projects in kept_longer.chunks(PROJECTS_PER_STATEMENT) {
         let ids: Vec<String> = projects.iter().map(|(id, _)| format!("'{id}'")).collect();
         let days: Vec<String> = projects.iter().map(|(_, days)| days.to_string()).collect();

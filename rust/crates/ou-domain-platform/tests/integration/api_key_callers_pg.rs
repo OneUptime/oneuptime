@@ -216,7 +216,7 @@ async fn a_key_that_may_edit_feeds_changes_a_feeds_secret() -> TestResult {
     for entry in &audited {
         assert_eq!(entry.operation, "update");
         assert_eq!(entry.record_id, feed.to_string());
-        assert_eq!(entry.actor_type, "APIKey");
+        assert_eq!(entry.actor_type, "ApiKey");
         assert_eq!(entry.actor_id.as_deref(), Some(key_id.as_str()));
         assert_eq!(entry.api_key_name.as_deref(), Some("Test API key"));
     }

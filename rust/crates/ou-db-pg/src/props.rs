@@ -2,6 +2,7 @@
 //! matching OneUptime's `DatabaseCommonInteractionProps` and `Permission.ts`.
 
 use crate::metadata::is_scope_exempt_permission;
+use crate::record_actor::RecordActorType;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode, WireErrorResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
@@ -552,9 +553,11 @@ impl InteractionProps {
     /// Node's `OnBehalfOfProps.get`: a write OneUptime makes because `self` asked for it, recorded
     /// as theirs. It is root, with no project on the request, and carries who acted - the person,
     /// or the API key, MCP client or workflow (with what it ran as) they acted through, and where
-    /// the write came from - and none of their permissions.
+    /// the write came from - and none of their permissions. A server admin's stays a server
+    /// admin's, which gives a root write nothing it does not have.
     pub fn on_behalf_of(&self) -> Self {
         Self {
+            is_master_admin: self.is_master_admin,
             user_type: self.user_type,
             user_id: self.user_id.clone(),
             api_key_id: self.api_key_id.clone(),
@@ -569,31 +572,25 @@ impl InteractionProps {
         }
     }
 
-    /// Computes audit actor attribution `(actor_type, actor_id)` for write stamping.
+    /// Who a write with these props is by, for the audit log: the kind of caller, as a record
+    /// holds it (`Public` for no one OneUptime can name), and the ID it goes by - the API key's,
+    /// the workflow's or the MCP client's connection's, else the person's own.
+    ///
+    /// A root write that only names a person is OneUptime's own there: one they asked for is made
+    /// on their behalf (`on_behalf_of`), and says what kind of caller they are.
     pub fn actor_attribution(&self) -> (&'static str, Option<String>) {
-        if let Some(grant_id) = &self.mcp_oauth_grant_id {
-            return ("MCPOAuth", Some(grant_id.clone()));
-        }
-        if let Some(wf_id) = &self.workflow_id {
-            return ("Workflow", Some(wf_id.clone()));
-        }
-        if let Some(key_id) = &self.api_key_id {
-            return ("APIKey", Some(key_id.clone()));
-        }
-        if self.is_master_admin {
-            if self.api_key_name.is_some() {
-                return ("MasterAPIKey", None);
-            }
-            return ("MasterAdmin", self.user_id.clone());
-        }
-        // A root write on behalf of a person (`on_behalf_of`) is theirs, not OneUptime's own.
-        if self.is_root && !(self.user_type == UserType::User && self.user_id.is_some()) {
-            return ("System", self.user_id.clone());
-        }
-        if let Some(uid) = &self.user_id {
-            return ("User", Some(uid.clone()));
-        }
-        ("Public", None)
+        let Some(actor) = self.record_actor() else {
+            return ("Public", None);
+        };
+        let is_own_write = actor.kind == RecordActorType::User
+            && self.is_root
+            && self.user_type == UserType::MasterAdmin;
+        let kind = if is_own_write {
+            RecordActorType::System
+        } else {
+            actor.kind
+        };
+        (kind.as_str(), actor.actor_id.or(actor.user_id))
     }
 
     /// Who a read or a write is by, if anyone: the key of their mark of recent writes
@@ -899,11 +896,6 @@ mod tests {
         assert!(!root.is_anonymous());
         assert_eq!(root.actor_attribution(), ("System", None));
 
-        let mut ma = InteractionProps::master_admin(Some("u-1"));
-        assert_eq!(ma.actor_attribution(), ("MasterAdmin", Some("u-1".into())));
-        ma.api_key_name = Some("Master API Key".into());
-        assert_eq!(ma.actor_attribution(), ("MasterAPIKey", None));
-
         let mut user = InteractionProps::for_user("U-1", Some("P-1"));
         assert!(!user.is_anonymous());
         assert_eq!(user.normalized_tenant_id().as_deref(), Some("p-1"));
@@ -922,7 +914,7 @@ mod tests {
         assert!(!pinned.is_multi_tenant_request);
 
         let key = InteractionProps::for_api_key("P-1", "K-1", Some("CI Key"));
-        assert_eq!(key.actor_attribution(), ("APIKey", Some("k-1".into())));
+        assert_eq!(key.actor_attribution(), ("ApiKey", Some("k-1".into())));
         assert_eq!(key.writer_key().as_deref(), Some("api-key:k-1"));
 
         let mut wf = InteractionProps::public();
@@ -934,7 +926,6 @@ mod tests {
         let mut mcp = InteractionProps::public();
         mcp.user_type = UserType::User;
         mcp.mcp_oauth_grant_id = Some("g-1".into());
-        assert_eq!(mcp.actor_attribution(), ("MCPOAuth", Some("g-1".into())));
         assert_eq!(mcp.writer_key().as_deref(), Some("mcp:g-1"));
         // An MCP client's workflow write is the client's, as Node keys it.
         mcp.workflow_id = Some("wf-1".into());

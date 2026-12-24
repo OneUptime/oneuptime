@@ -3852,7 +3852,8 @@ async fn an_outside_pull_request_is_registered_for_its_production_verdict_and_up
     let row = sqlx::query(
         r#"SELECT "title", "pullRequestState", "productionCheck", "productionBaseline",
                   "repoOrganizationName", "repoName", "createdByUserId"::text AS "createdBy",
-                  "nextSyncAt" IS NOT NULL AS "syncs", "aiRunId" IS NULL AS "outside"
+                  "createdByActorType", "nextSyncAt" IS NOT NULL AS "syncs",
+                  "aiRunId" IS NULL AS "outside"
            FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
     )
     .bind(&id)
@@ -3864,6 +3865,7 @@ async fn an_outside_pull_request_is_registered_for_its_production_verdict_and_up
     assert_eq!(text(&row, "repoOrganizationName").as_deref(), Some("acme"));
     assert_eq!(text(&row, "repoName").as_deref(), Some("web"));
     assert_eq!(text(&row, "createdBy").as_deref(), Some(OWNER));
+    assert_eq!(text(&row, "createdByActorType").as_deref(), Some("User"));
     assert!(row.try_get::<bool, _>("syncs")?);
     assert!(row.try_get::<bool, _>("outside")?);
     let watch = json_at(&row, "productionBaseline")["externalWatch"].clone();

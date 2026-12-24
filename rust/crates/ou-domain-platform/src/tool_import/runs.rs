@@ -350,8 +350,8 @@ pub async fn keep_upload(
     sqlx::query(
         r#"INSERT INTO "ToolImportRun"
                ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "status",
-                "snapshot", "accountName", "createdByUserId", "createdByActorType", "createdByActorId")
-           VALUES ($1, $2, $2, 1, $3, $4, 'ReadyToReview', $5, $6, $7, 'User', $7)"#,
+                "snapshot", "accountName", "createdByUserId", "createdByActorType")
+           VALUES ($1, $2, $2, 1, $3, $4, 'ReadyToReview', $5, $6, $7, 'User')"#,
     )
     .bind(run_id)
     .bind(now)
@@ -527,8 +527,8 @@ pub async fn start_read(
     sqlx::query(
         r#"INSERT INTO "ToolImportRun"
                ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "region", "status",
-                "apiKey", "progress", "createdByUserId", "createdByActorType", "createdByActorId")
-           VALUES ($1, $2, $2, 1, $3, $4, $5, 'Reading', $6, $7, $8, 'User', $8)"#,
+                "apiKey", "progress", "createdByUserId", "createdByActorType")
+           VALUES ($1, $2, $2, 1, $3, $4, $5, 'Reading', $6, $7, $8, 'User')"#,
     )
     .bind(run_id)
     .bind(now)

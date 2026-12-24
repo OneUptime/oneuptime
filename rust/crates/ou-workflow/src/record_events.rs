@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_base_api::wire_response::encode_row_for_wire;
-use ou_db_pg::{find_table, WorkflowTriggerEmitter, WorkflowTriggerEvent};
+use ou_db_pg::{find_table, WorkflowTriggerEmitter, WorkflowTriggerEvent, LAST_MODIFIED_COLUMNS};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -32,14 +32,6 @@ use sqlx::PgPool;
 use crate::components::pascal_case_to_dashes;
 use crate::private_records::is_about_private_record;
 use crate::run_queue::{PgRunQueue, QueuedRun, RunQueueError, RunRequest};
-
-/// The stamps of who last changed a row, which the database layer adds to every update and
-/// Node tells no workflow of (`lastModified`).
-const ATTRIBUTION_STAMPS: [&str; 3] = [
-    "lastModifiedByUserId",
-    "lastModifiedByActorType",
-    "lastModifiedByActorId",
-];
 
 /// The column a hashed column's salt is written to, beside it.
 const PASSWORD_SALT_COLUMN: &str = "passwordSalt";
@@ -247,7 +239,7 @@ impl PgWorkflowTriggerEmitter {
             .data
             .iter()
             .filter(|(column, _)| {
-                column.as_str() != "_id" && !ATTRIBUTION_STAMPS.contains(&column.as_str())
+                column.as_str() != "_id" && !LAST_MODIFIED_COLUMNS.contains(&column.as_str())
             })
             .map(|(column, value)| (column.clone(), value.clone()))
             .collect();
