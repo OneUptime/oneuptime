@@ -7,7 +7,7 @@ use crate::queues::{QueueName, QueueRetention, MAX_JOBS_PER_BULK_ADD};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_jobs::{
-    is_waiting_dedup_unique_violation, retry_backoff_for_attempt, ClaimedJob, EnqueueJob,
+    is_waiting_dedup_unique_violation, retry_backoff_for_attempt, ClaimedJob, EnqueueJob, JobError,
     JobFailure, NackOutcome, PgJobQueue, JOBS_NOTIFY_CHANNEL,
 };
 use ou_runtime::app_metrics::worker::QueueSizes;
@@ -16,10 +16,38 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::{self, error::TrySendError};
+
+/// How long one statement of the loops that take jobs and queue the next runs may take: longer
+/// than the server's pool waits for PostgreSQL (35 seconds, and 5 to stop the statement), and
+/// a limit too where an installation has set that one aside. Nothing may hold those loops up
+/// for ever (#17633).
+pub(crate) const STATEMENT_LIMIT: Duration = Duration::from_secs(45);
+
+/// How long the database has for what must not wait long: the renewal of a lease, how a job
+/// ended and what its clock says. Then it is asked again, over another connection.
+pub(crate) const QUICK_ANSWER_LIMIT: Duration = Duration::from_secs(10);
+
+/// How soon a lease whose renewal got no answer is renewed again.
+pub(crate) const RENEWED_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
+/// What `asked` answers, or [`WorkerError::Unanswered`] once it has taken `limit`.
+pub(crate) async fn answered_within<T>(
+    limit: Duration,
+    asked: impl Future<Output = Result<T, WorkerError>>,
+) -> Result<T, WorkerError> {
+    match tokio::time::timeout(limit, asked).await {
+        Ok(answer) => answer,
+        Err(_) => Err(WorkerError::Unanswered(format!(
+            "the database gave no answer within {} seconds",
+            limit.as_secs()
+        ))),
+    }
+}
 
 // ============================================================================
 // WorkerQueueBackend trait + PgQueueBackend + InMemoryQueueBackend
@@ -302,7 +330,7 @@ impl WorkerQueueBackend for PgQueueBackend {
         self.inner
             .ack(job_id, worker_id)
             .await
-            .map_err(|e| WorkerError::Queue(e.to_string()))
+            .map_err(WorkerError::from)
     }
 
     async fn nack(
@@ -316,7 +344,7 @@ impl WorkerQueueBackend for PgQueueBackend {
         self.inner
             .nack(job_id, worker_id, error_msg, base_backoff, max_backoff)
             .await
-            .map_err(|e| WorkerError::Queue(e.to_string()))
+            .map_err(WorkerError::from)
     }
 
     async fn fail(
@@ -330,7 +358,12 @@ impl WorkerQueueBackend for PgQueueBackend {
         self.inner
             .fail(job_id, worker_id, failure, base_backoff, max_backoff)
             .await
-            .map_err(|e| WorkerError::Queue(e.to_string()))
+            .map_err(|error| match error {
+                JobError::Sqlx(sqlx::Error::RowNotFound) => {
+                    WorkerError::Queue(format!("job {job_id} is not this worker's any more"))
+                }
+                error => error.into(),
+            })
     }
 
     async fn move_to_delayed(
@@ -407,7 +440,7 @@ impl WorkerQueueBackend for PgQueueBackend {
                     None => (false, None),
                 }
             }
-            Err(err) => return Err(WorkerError::Queue(err.to_string())),
+            Err(err) => return Err(JobError::from(err).into()),
         };
 
         if let Some(queue) = notify_queue {

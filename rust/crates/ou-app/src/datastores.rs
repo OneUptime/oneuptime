@@ -572,6 +572,8 @@ pub fn blob_store_with_fallbacks(
 /// The options of the server's own pool: at most `pool_size` connections,
 /// waiting `DATABASE_CONNECTION_TIMEOUT_MS` for one, and keeping them as
 /// `session` says (`DATABASE_IDLE_TIMEOUT_MS`, `DATABASE_CONNECTION_MAX_LIFETIME_MS`).
+/// Every statement on it is given up when PostgreSQL does not answer it within
+/// `DATABASE_QUERY_TIMEOUT_MS` (#17633).
 pub fn server_pool_options(
     pool_size: u32,
     settings: &PostgresSettings,
@@ -579,7 +581,8 @@ pub fn server_pool_options(
 ) -> PgPoolOptions {
     let pool = PgPoolOptions::new()
         .max_connections(pool_size)
-        .acquire_timeout(Duration::from_millis(settings.connect_timeout_ms.max(1)));
+        .acquire_timeout(Duration::from_millis(settings.connect_timeout_ms.max(1)))
+        .answer_within(session.query_timeout());
     ou_db_pg::session::with_pool_timings(pool, session)
 }
 
