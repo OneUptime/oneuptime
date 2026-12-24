@@ -25,9 +25,9 @@ use crate::monitors::snmp::{
     poll_snmp_monitor, SnmpPollConfig, SnmpV3AuthProtocol, SnmpV3PollAuth, SnmpV3PrivProtocol,
     SnmpVersion,
 };
+use crate::unreadable;
 use crate::wire::SnmpSecurityLevel;
 use futures::stream::{self, StreamExt};
-use ou_runtime::faults;
 use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};

@@ -875,6 +875,16 @@ pub struct DomainLookupFailure {
     pub is_retryable: bool,
 }
 
+impl From<Unreadable> for DomainLookupFailure {
+    fn from(unreadable: Unreadable) -> Self {
+        Self {
+            message: unreadable.to_string(),
+            is_timeout: false,
+            is_retryable: true,
+        }
+    }
+}
+
 /// Fetches a domain record from an RDAP endpoint URL (e.g. `https://rdap.verisign.com/com/v1/domain/example.com`),
 /// enforcing the default strict [`SsrfPolicy`], manual redirect re-validation, and a 2 MiB body cap.
 pub async fn query_rdap_url(
@@ -1131,6 +1141,20 @@ pub(super) async fn query_rdap_for_domain(
     RdapLookupOutcome::TransientError(last_err)
 }
 
+/// [`query_rdap_for_domain`], whose answer may be one that the probe cannot read. WHOIS is asked
+/// then as after any other answer that is of no use.
+async fn ask_rdap(
+    domain_name: &str,
+    rdap_url_override: Option<&str>,
+    timeout: Duration,
+    egress: RdapEgress<'_>,
+) -> RdapLookupOutcome {
+    let asked = query_rdap_for_domain(domain_name, rdap_url_override, timeout, egress);
+    unreadable::attempt("The RDAP server", async { Ok(asked.await) })
+        .await
+        .unwrap_or_else(RdapLookupOutcome::TransientError)
+}
+
 pub(super) async fn lookup_domain_once(
     domain_name: &str,
     rdap_url_override: Option<&str>,
@@ -1140,7 +1164,7 @@ pub(super) async fn lookup_domain_once(
 ) -> Result<DomainMonitorResponse, DomainLookupFailure> {
     match lookup_method {
         DomainLookupMethod::Rdap => {
-            match query_rdap_for_domain(domain_name, rdap_url_override, timeout, egress).await {
+            match ask_rdap(domain_name, rdap_url_override, timeout, egress).await {
                 RdapLookupOutcome::Found(record) => Ok(*record),
                 RdapLookupOutcome::AuthoritativeNotFound(err)
                 | RdapLookupOutcome::UnsupportedTld(err)
@@ -1160,7 +1184,7 @@ pub(super) async fn lookup_domain_once(
             .await
         }
         DomainLookupMethod::Auto => {
-            match query_rdap_for_domain(domain_name, rdap_url_override, timeout, egress).await {
+            match ask_rdap(domain_name, rdap_url_override, timeout, egress).await {
                 RdapLookupOutcome::Found(record) => Ok(*record),
                 // Authoritative RDAP 404 (domain not registered) does NOT fall back to WHOIS.
                 RdapLookupOutcome::AuthoritativeNotFound(err) => Err(err),
@@ -1827,7 +1851,7 @@ pub(super) async fn query_whois_with_referrals_with_policy(
     private_network_hint: Option<&str>,
     port_policy: WhoisPortPolicy,
 ) -> Result<DomainMonitorResponse, DomainLookupFailure> {
-    query_whois_with_referrals_with_resolver(
+    let lookup = query_whois_with_referrals_with_resolver(
         domain_name,
         initial_server,
         timeout,
@@ -1835,8 +1859,8 @@ pub(super) async fn query_whois_with_referrals_with_policy(
         private_network_hint,
         port_policy,
         &SystemResolver,
-    )
-    .await
+    );
+    unreadable::attempt("The WHOIS server", lookup).await
 }
 
 pub(super) async fn query_whois_with_referrals_with_resolver(

@@ -321,10 +321,9 @@ fn parse_metadata_comment(line: &str) -> Option<(&str, &str, &str)> {
     if after_kw.is_empty() {
         return None;
     }
-    let (family, tail) = match after_kw.find(char::is_whitespace) {
-        Some(idx) => (&after_kw[..idx], after_kw[idx + 1..].trim_start()),
-        None => (after_kw, ""),
-    };
+    let (family, tail) = after_kw
+        .split_once(char::is_whitespace)
+        .map_or((after_kw, ""), |(family, tail)| (family, tail.trim_start()));
     let fbytes = family.as_bytes();
     if !is_metric_name_start(fbytes[0]) || !fbytes[1..].iter().all(|&b| is_metric_name_char(b)) {
         return None;
@@ -434,6 +433,15 @@ xcp_pool_connected{pool_id=\"p1\",pool_name=\"Prod\"} 1\r\n\
         assert_eq!(parsed.samples[0].value, 0.42);
         assert_eq!(parsed.samples[0].timestamp_seconds, Some(1_700_000_000.0));
         assert_eq!(parsed.samples[1].timestamp_seconds, None);
+        // Whatever kind of space stands before its text.
+        assert_eq!(
+            parse_metadata_comment("# HELP xcp_host_cpu_average\u{3000}\u{a0}Usage"),
+            Some(("HELP", "xcp_host_cpu_average", "Usage"))
+        );
+        assert_eq!(
+            parse_metadata_comment("# UNIT xcp_host_cpu_average"),
+            Some(("UNIT", "xcp_host_cpu_average", ""))
+        );
     }
 
     #[test]

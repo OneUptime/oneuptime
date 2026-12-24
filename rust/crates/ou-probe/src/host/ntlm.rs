@@ -244,7 +244,8 @@ pub fn extract_ntlm_token_from_headers(www_authenticate: &[String]) -> Option<St
     for header in www_authenticate {
         for part in header.split(',') {
             let trimmed = part.trim();
-            if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("NTLM ") {
+            let is_ntlm = |scheme: &str| scheme.eq_ignore_ascii_case("NTLM ");
+            if trimmed.get(..5).is_some_and(is_ntlm) {
                 let token = trimmed[5..].trim();
                 if !token.is_empty() {
                     return Some(token.to_string());
@@ -501,6 +502,12 @@ mod tests {
             parse_ntlm_type2_headers(&[format!("Negotiate, NTLM {}", STANDARD.encode(&msg2))])
                 .unwrap_or_else(|| unreachable!());
         assert_eq!(challenge.target_name, "CORP");
+        // Beside whatever else the header says.
+        let beside_others = "Basic realm=\"Вход\", сервер, ntlm dG9rZW4=".to_string();
+        assert_eq!(
+            extract_ntlm_token_from_headers(&[beside_others]).as_deref(),
+            Some("dG9rZW4=")
+        );
         assert_eq!(challenge.target_info, target_info);
         assert_eq!(
             challenge.server_challenge,

@@ -6,6 +6,7 @@
 use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
+use crate::unreadable::{self, Unreadable};
 use crate::wire::{
     DnsLookupResult, NetworkPathTrace, NtpLeapIndicator, NtpMonitorResponse, PortMonitorTimings,
     ProbeAttempt, RequestFailedDetails, RequestFailedPhase, TraceRoute, TraceRouteHop,
@@ -429,6 +430,18 @@ struct PortFailure {
     error_code: Option<String>,
 }
 
+impl From<Unreadable> for PortFailure {
+    fn from(unreadable: Unreadable) -> Self {
+        Self {
+            cause: unreadable.to_string(),
+            raw_error_message: None,
+            is_timeout: false,
+            phase: RequestFailedPhase::Unknown,
+            error_code: None,
+        }
+    }
+}
+
 impl PortFailure {
     /// The attempt's failure for `error`, connecting to `host:port`.
     fn new(host: &str, port: u16, error: HostConnectError) -> Self {
@@ -600,7 +613,8 @@ async fn check_port_with_flag(
         let attempted_at = Utc::now();
         let started = Instant::now();
         let attempt_timeout = cap_attempt_timeout(timeout, Duration::ZERO);
-        let result = port_attempt(resolver, host, port, attempt_timeout).await;
+        let attempt = port_attempt(resolver, host, port, attempt_timeout);
+        let result = unreadable::attempt("The server", attempt).await;
         let elapsed = started.elapsed();
         match result {
             Ok(timings) => {
@@ -1014,7 +1028,8 @@ async fn check_ntp_with(
     port: u16,
     timeout: Duration,
 ) -> NtpMonitorResponse {
-    match ntp_exchange(resolver, host, port, timeout).await {
+    let exchange = ntp_exchange(resolver, host, port, timeout);
+    match unreadable::attempt("The time server", exchange).await {
         Ok(response) => response,
         Err(failure) => ntp_error_response(
             failure.cause,
@@ -1036,6 +1051,12 @@ struct NtpFailure {
     /// The request could not leave this probe (`EADDRNOTAVAIL`, `EAFNOSUPPORT`,
     /// `ENETUNREACH`): the only failure the TS `NtpMonitor` tries another address after.
     could_not_send: bool,
+}
+
+impl From<Unreadable> for NtpFailure {
+    fn from(unreadable: Unreadable) -> Self {
+        Self::new(unreadable.to_string(), false, RequestFailedPhase::Unknown)
+    }
 }
 
 impl NtpFailure {

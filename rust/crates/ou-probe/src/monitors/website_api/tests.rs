@@ -1944,6 +1944,18 @@ async fn mtls_pkcs8_pbkdf2_iteration_cap_and_hoisted_spawn_blocking_across_retri
         "client identity must be parsed/decrypted once per monitor step, not once per retry"
     );
 
+    // Nor is it read again when the probe's own code fails on it, and the check says so.
+    let unread = execute_http_monitor_with_identity_loader(&cfg, || async {
+        std::panic::resume_unwind(Box::new("index out of bounds"))
+    })
+    .await;
+    assert!(!unread.is_online);
+    assert_eq!(
+        unread.failure_cause,
+        "The probe could not read the client certificate or its key."
+    );
+    assert_eq!(unread.total_attempts, 1);
+
     // Invalid mTLS key must fail immediately on attempt 1 without retrying.
     let mut bad_cfg = HttpMonitorRequestConfig::website(
         format!("http://{addr}/flaky-mtls"),

@@ -13,6 +13,7 @@ use crate::monitors::network::HostResolver;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
+use crate::unreadable::{self, Unreadable};
 use crate::wire::{PingMonitorResponse, ProbeAttempt};
 use chrono::{DateTime, Utc};
 use futures::future::{BoxFuture, FutureExt};
@@ -280,13 +281,13 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
         tracing::debug!("{message}");
         let reply_wait_secs = reply_wait_secs(check.timeout);
         let attempted_at = Utc::now();
-        let ran = match address_to_ping(target, &check).await {
-            Ok(address) => Ok(check.program.run(&address, reply_wait_secs).await),
-            Err(dead) => Err(dead),
-        };
-        let dead = match ran {
-            Ok(Some(output)) => {
-                let reading = PingReading::of(&output);
+        let ran = unreadable::attempt("The host", async {
+            let address = address_to_ping(target, &check).await?;
+            let output = check.program.run(&address, reply_wait_secs).await;
+            Ok(output.map(|output| (PingReading::of(&output), output)))
+        });
+        let dead = match ran.await {
+            Ok(Some((reading, output))) => {
                 if reading.numeric_host.is_some() {
                     last_resolved_address.clone_from(&reading.numeric_host);
                 }
@@ -705,6 +706,16 @@ struct DeadHost {
     /// The probe cannot ping, or cannot send to this address, and retrying will not change
     /// that.
     is_permanent: bool,
+}
+
+impl From<Unreadable> for DeadHost {
+    fn from(unreadable: Unreadable) -> Self {
+        Self {
+            cause: unreadable.to_string(),
+            is_probe_side: true,
+            is_permanent: false,
+        }
+    }
 }
 
 /// Why ping's run at `target` saw no reply (`describeDeadHost`): the probe's failure where

@@ -116,7 +116,10 @@ impl AgentlessCoordinator {
                 } else {
                     job.vcenter_name.clone()
                 };
-                let report = VMwareCollector::collect_with_deps(&job, &sessions, &deps).await;
+                let collection = VMwareCollector::collect_with_deps(&job, &sessions, &deps);
+                let report = unreadable::part(collection)
+                    .await
+                    .unwrap_or_else(|| unread::vmware_collection(&job));
                 tracing::debug!(
                     vcenter = %vcenter_label,
                     status = %report.status,
@@ -182,7 +185,9 @@ impl AgentlessCoordinator {
             let handle = start(what, async move {
                 let test_id = job.vmware_vcenter_connection_test_id.clone();
                 let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
-                let report = VMwareCollector::test_with_deps(&job, &deps).await;
+                let report = unreadable::part(VMwareCollector::test_with_deps(&job, &deps))
+                    .await
+                    .unwrap_or_else(|| unread::vmware_test(&job));
                 match serde_json::to_value(&report) {
                     Ok(payload) => {
                         if let Err(err) = client.ingest_vmware_test(payload).await {
@@ -314,7 +319,10 @@ impl AgentlessCoordinator {
             let handle = start(what, async move {
                 let conn_id = job.xcp_ng_connection_id.clone();
                 let _running_guard = RunningSetGuard::new(running_set, conn_id.clone());
-                let report = XcpNgCollector::collect_with_deps(&job, &state, &deps).await;
+                let collection = XcpNgCollector::collect_with_deps(&job, &state, &deps);
+                let report = unreadable::part(collection)
+                    .await
+                    .unwrap_or_else(|| unread::xcp_ng_collection(&job));
                 let label = if job.connection_name.is_empty() {
                     conn_id.as_str()
                 } else {
@@ -382,7 +390,9 @@ impl AgentlessCoordinator {
             let handle = start(what, async move {
                 let test_id = job.xcp_ng_connection_test_id.clone();
                 let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
-                let report = XcpNgCollector::test_with_deps(&job, &deps).await;
+                let report = unreadable::part(XcpNgCollector::test_with_deps(&job, &deps))
+                    .await
+                    .unwrap_or_else(|| unread::xcp_ng_test(&job));
                 match serde_json::to_value(&report) {
                     Ok(payload) => match client.ingest_xcp_ng_test(payload).await {
                         Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
@@ -541,7 +551,9 @@ impl AgentlessCoordinator {
             let handle = start(what, async move {
                 let conn_id = job.storage_array_connection_id.clone();
                 let _running_guard = RunningSetGuard::new(running_set, conn_id.clone());
-                let report = collect_storage_array(&job, &state, &deps).await;
+                let report = unreadable::part(collect_storage_array(&job, &state, &deps))
+                    .await
+                    .unwrap_or_else(|| unread::storage_array_collection(&job));
                 let label = if job.connection_name.is_empty() {
                     conn_id.as_str()
                 } else {
@@ -604,7 +616,9 @@ impl AgentlessCoordinator {
             let handle = start(what, async move {
                 let test_id = job.storage_array_connection_test_id.clone();
                 let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
-                let report = test_storage_array(&job, &deps).await;
+                let report = unreadable::part(test_storage_array(&job, &deps))
+                    .await
+                    .unwrap_or_else(|| unread::storage_array_test(&job));
                 let payload = storage_array_test_report_to_json(&report);
                 match client.ingest_storage_array_test(payload).await {
                     Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
