@@ -326,6 +326,21 @@ async fn the_hooks_deps_are_read_from_the_env_on_the_apps_datastores() -> TestRe
     let valkey = datastores.cache.clone().ok_or("the test's Valkey")?;
     assert_eq!(valkey.get(&key).await?, Some("kept".to_string()));
     valkey.delete(&key).await?;
+    // Whether the server can send email is asked of its settings as they are now.
+    let server_email = deps.server_email.clone().ok_or("the server's email")?;
+    assert!(!server_email.can_send_email().await);
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "emailServerType", "smtpHost", "smtpPort",
+             "smtpFromEmail", "smtpFromName")
+           VALUES ($1, 1, 'Custom SMTP', 'smtp.test.local', 587, 'alerts@example.com', 'OneUptime')
+           ON CONFLICT ("_id") DO UPDATE SET "emailServerType" = EXCLUDED."emailServerType",
+             "smtpHost" = EXCLUDED."smtpHost", "smtpPort" = EXCLUDED."smtpPort",
+             "smtpFromEmail" = EXCLUDED."smtpFromEmail", "smtpFromName" = EXCLUDED."smtpFromName""#,
+    )
+    .bind(Uuid::nil())
+    .execute(&datastores.postgres)
+    .await?;
+    assert!(server_email.can_send_email().await);
 
     let env = services.env(&[
         ("BILLING_ENABLED", "true"),
@@ -334,6 +349,8 @@ async fn the_hooks_deps_are_read_from_the_env_on_the_apps_datastores() -> TestRe
     ]);
     let deps = model_hook_deps(&env, &datastores);
     assert!(deps.billing_enabled);
+    // OneUptime Cloud always can, so nobody is asked there.
+    assert!(deps.server_email.is_none());
     assert_eq!(
         deps.dashboard_url.as_str(),
         "https://oneuptime.example.com/dashboard"

@@ -299,6 +299,18 @@ impl World {
         body: Value,
         emails: usize,
     ) -> TestResult<Vec<EmailMessage>> {
+        let (status, answer) = self.request(by, whose, body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(emails_sent(&self.sent, emails).await)
+    }
+
+    /// What `by` is answered on writing `body` to `whose` account.
+    async fn request(
+        &self,
+        by: &Person,
+        whose: &Person,
+        body: Value,
+    ) -> TestResult<(StatusCode, String)> {
         let request = Request::builder()
             .method(Method::PUT)
             .uri(format!("/api/user/{}", whose.id))
@@ -308,13 +320,7 @@ impl World {
         let response = self.app.clone().oneshot(request).await?;
         let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "{}",
-            String::from_utf8_lossy(&bytes)
-        );
-        Ok(emails_sent(&self.sent, emails).await)
+        Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     /// OneUptime itself moves `whose` account to `address`, naming `changer` as who did, and the
@@ -401,6 +407,21 @@ async fn a_new_address_is_emailed_its_link_or_that_it_is_taken(world: &World) ->
         )
     );
     assert!(!sent[0].html.contains("verify-email"));
+    Ok(())
+}
+
+/// Every address a person asks to move to is emailed, so the sixth within an hour is refused, and
+/// nothing goes to it.
+async fn a_sixth_new_address_within_an_hour_is_not_emailed(world: &World) -> TestResult {
+    let asker = world.person("asker", (false, true)).await?;
+    for nth in 1..=5 {
+        let new_address = json!({ "email": format!("asker@new-{nth}.example.com") });
+        world.saves(&asker, &asker, new_address, 1).await?;
+    }
+    let sixth = json!({ "data": { "email": "asker@new-6.example.com" } });
+    let (status, answer) = world.request(&asker, &asker, sixth).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    emails_sent(&world.sent, 0).await;
     Ok(())
 }
 
@@ -660,6 +681,7 @@ async fn an_accounts_person_is_emailed_what_changed_of_it() -> TestResult {
         return Ok(());
     };
     a_new_address_is_emailed_its_link_or_that_it_is_taken(&world).await?;
+    a_sixth_new_address_within_an_hour_is_not_emailed(&world).await?;
     a_changed_password_is_told_to_its_person_and_a_first_one_is_not(&world).await?;
     an_address_and_a_profile_a_server_admin_changed_are_told_to_their_person(&world).await?;
     who_moved_an_address_is_named_by_role_whatever_the_request_says(&world).await?;
