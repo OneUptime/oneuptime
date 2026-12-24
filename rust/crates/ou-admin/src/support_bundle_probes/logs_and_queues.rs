@@ -1,15 +1,17 @@
 //! Failed-job redaction, queue diagnostics, and fleet/datastore log readers for support bundles.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{DeadLetter, PgJobQueue};
+use ou_runtime::fleet_logs::{this_process, Line, Sender};
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
+use crate::fleet_processes::{fleet_role_of_app_role, machine_hostname};
 use crate::AdminState;
 
 use super::*;
@@ -277,30 +279,6 @@ pub async fn queue_diagnostics(pool: Option<&PgPool>) -> Value {
 // 5. `logs` — `{ application, postgres, clickhouse, redis, containerLogsNote }`
 // ---------------------------------------------------------------------------
 
-fn fleet_role_of_app_role(app_role: &str) -> &'static str {
-    match app_role.trim().to_ascii_lowercase().as_str() {
-        "worker" => "worker",
-        "ingest" => "ingest",
-        "telemetry-writer" => "telemetry-writer",
-        "status-page" => "status-page",
-        _ => "app",
-    }
-}
-
-fn current_hostname() -> String {
-    std::env::var("HOSTNAME")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| "unknown".to_string())
-}
-
 pub(super) fn previous_stream_id(id: &str) -> Option<String> {
     let (ms_str, seq_str) = id.split_once('-')?;
     let ms: u64 = ms_str.parse().ok()?;
@@ -345,7 +323,7 @@ struct FleetLogRecord {
 
 fn parse_fleet_log_entry(
     role: &'static str,
-    stream_id: &str,
+    id: String,
     fields: &[(String, String)],
 ) -> Option<FleetLogRecord> {
     let raw_line = fields
@@ -381,7 +359,7 @@ fn parse_fleet_log_entry(
         .map(|s| truncate_fleet_text(s, FLEET_LOG_MAX_STACK_LENGTH));
 
     Some(FleetLogRecord {
-        id: format!("{role}-{stream_id}"),
+        id,
         time: iso(time_dt),
         time_ms: time_dt.timestamp_millis(),
         level,
@@ -550,14 +528,23 @@ fn parse_before_ms(raw: &str) -> Option<i64> {
         .map(|dt| dt.timestamp_millis())
 }
 
+/// The newest lines of a stream `query` asks for, at most `keep`, and whether it has more.
+type RoleLines = (Vec<FleetLogRecord>, bool);
+
 async fn read_fleet_role_stream(
     valkey: &ValkeyCacheBackend,
     role: &'static str,
+    is_raised: bool,
     since_ms: i64,
     keep: usize,
     query: &FleetLogQuery,
-) -> Result<(Vec<FleetLogRecord>, bool), String> {
-    let key = format!("{FLEET_LOG_STREAM_PREFIX}:{role}");
+) -> Result<RoleLines, String> {
+    let (prefix, id_prefix) = if is_raised {
+        (FLEET_LOG_RAISED_STREAM_PREFIX, format!("{role}-raised"))
+    } else {
+        (FLEET_LOG_STREAM_PREFIX, role.to_string())
+    };
+    let key = format!("{prefix}:{role}");
     let start = since_ms.max(0).to_string();
     let mut end = Some("+".to_string());
     let mut read_count = 0usize;
@@ -575,7 +562,8 @@ async fn read_fleet_role_stream(
         let page_len = entries.len();
         let last_id = entries.last().map(|(id, _)| id.clone());
         for (id, fields) in entries {
-            let Some(record) = parse_fleet_log_entry(role, &id, &fields) else {
+            let id = format!("{id_prefix}-{id}");
+            let Some(record) = parse_fleet_log_entry(role, id, &fields) else {
                 continue;
             };
             if !query.matches_record(&record) {
@@ -646,49 +634,94 @@ async fn read_fleet_replicas(
         .collect())
 }
 
+/// The lines of every process, read from Valkey, and the processes that run or ran.
+async fn read_every_process(
+    valkey: &ValkeyCacheBackend,
+    roles: &[&'static str],
+    (since_ms, now_ms): (i64, i64),
+    keep: usize,
+    query: &FleetLogQuery,
+) -> Result<(Vec<RoleLines>, Vec<Value>), String> {
+    // The lines below WARN, which a process sends while its log level is raised.
+    let raised = (query.level == "all").then_some(true);
+    let streams = roles.iter().flat_map(|role| {
+        std::iter::once(false)
+            .chain(raised)
+            .map(|is_raised| read_fleet_role_stream(valkey, role, is_raised, since_ms, keep, query))
+    });
+    let lines = futures::future::try_join_all(streams).await?;
+    let replicas = read_fleet_replicas(valkey, since_ms, now_ms).await?;
+    Ok((lines, replicas))
+}
+
+/// The lines this process holds, its own as `own`'s, and the processes they are of.
+fn read_this_process(
+    held: &[Arc<Line>],
+    own: &Sender,
+    roles: &[&'static str],
+    since_ms: i64,
+    keep: usize,
+    query: &FleetLogQuery,
+) -> (Vec<RoleLines>, Vec<Value>) {
+    let mut held: Vec<(usize, &Line, &Sender)> = held
+        .iter()
+        .enumerate()
+        .map(|(index, line)| (index, &**line, line.sent_by.as_ref().unwrap_or(own)))
+        .filter(|(_, line, _)| line.at.timestamp_millis() >= since_ms)
+        .collect();
+    held.sort_by_key(|(index, line, _)| std::cmp::Reverse((line.at, *index)));
+
+    let lines = roles.iter().map(|role| {
+        let mut records = held
+            .iter()
+            .filter(|(_, line, by)| by.role == *role && query.matches_level(line.level))
+            .map(|(index, line, by)| FleetLogRecord {
+                id: format!("this-process-{index:06}"),
+                time: iso(line.at),
+                time_ms: line.at.timestamp_millis(),
+                level: line.level,
+                role: by.role,
+                replica: by.replica.clone(),
+                reference: line.reference.clone(),
+                // Its secrets are removed before it is cut: half a secret is not found.
+                message: truncate_fleet_text(
+                    &scrub_secrets_from_message(&line.text),
+                    FLEET_LOG_MAX_MESSAGE_LENGTH,
+                ),
+                stack: by.stack.clone(),
+            })
+            .filter(|record| query.matches_record(record));
+        let newest = records.by_ref().take(keep).collect();
+        (newest, records.next().is_some())
+    });
+    let lines = lines.collect();
+
+    let mut processes = vec![own];
+    for (_, _, by) in &held {
+        if !processes
+            .iter()
+            .any(|one| (one.role, &one.replica) == (by.role, &by.replica))
+        {
+            processes.push(by);
+        }
+    }
+    let replicas = processes
+        .iter()
+        .map(|one| json!({ "role": one.role, "replica": one.replica }))
+        .collect();
+    (lines, replicas)
+}
+
 pub(crate) async fn application_logs_filtered(
     state: &AdminState,
     now: DateTime<Utc>,
     query: &FleetLogQuery,
 ) -> Value {
-    let role = fleet_role_of_app_role(&state.health_settings().app_role);
-    let replica = current_hostname();
-    let answered_by = json!({ "role": role, "replica": replica });
-    let query_json = json!({
-        "level": query.level,
-        "roles": query.roles,
-        "replica": query.replica,
-        "minutes": query.minutes,
-        "search": query.search,
-        "limit": query.limit,
-        "limitPerRole": query.limit_per_role,
-    });
-
-    let fallback = |reason: String| {
-        let scrubbed_reason = scrub_secrets_from_message(&reason);
-        let note = format!(
-            "{scrubbed_reason} These are only the recent lines of the app process that answered ({replica}), from its memory: use kubectl logs or docker compose logs for the others."
-        )
-        .trim()
-        .to_string();
-        json!({
-            "source": "this-process",
-            "note": note,
-            "count": 0,
-            "isTruncated": false,
-            "keptForHours": FLEET_LOG_KEPT_FOR_HOURS,
-            "answeredBy": answered_by,
-            "unavailableReason": if scrubbed_reason.is_empty() { Value::Null } else { json!(scrubbed_reason) },
-            "replicas": [answered_by],
-            "query": query_json,
-            "entries": [],
-        })
+    let own = Sender {
+        role: fleet_role_of_app_role(&state.health_settings().app_role),
+        replica: machine_hostname(),
+        stack: None,
     };
-
-    let Some(valkey) = state.cache_backend().and_then(|c| c.as_valkey()) else {
-        return fallback("Valkey is not connected.".to_string());
-    };
-
     let now_ms = now.timestamp_millis();
     let window_ms = (query.minutes * 60 * 1000).clamp(60_000, FLEET_LOG_KEPT_FOR_MS);
     let since_ms = (now_ms - window_ms).max(0);
@@ -701,40 +734,75 @@ pub(crate) async fn application_logs_filtered(
         .limit_per_role
         .or(query.limit)
         .unwrap_or(SUPPORT_BUNDLE_LOG_LINES_PER_ROLE);
-    let stream_futs = target_roles
-        .iter()
-        .map(|r| read_fleet_role_stream(valkey, r, since_ms, per_role_keep, query));
-    let stream_results = futures::future::try_join_all(stream_futs).await;
-    let streams = match stream_results {
-        Ok(streams) => streams,
-        Err(err) => return fallback(err),
+
+    let fleet = match state.cache_backend().and_then(|cache| cache.as_valkey()) {
+        Some(valkey) => {
+            let window = (since_ms, now_ms);
+            let read = read_every_process(valkey, &target_roles, window, per_role_keep, query);
+            Some(read.await.map_err(|err| scrub_secrets_from_message(&err)))
+        }
+        None => None,
     };
-    let replicas = match read_fleet_replicas(valkey, since_ms, now_ms).await {
-        Ok(r) => r,
-        Err(err) => return fallback(err),
+    let own_lines = || {
+        let held = this_process().lines();
+        read_this_process(&held, &own, &target_roles, since_ms, per_role_keep, query)
+    };
+    let (source, unavailable_reason, note, (streams, replicas)) = match fleet {
+        Some(Ok(fleet)) => (
+            "fleet",
+            None,
+            format!(
+                "The warnings and errors of every OneUptime process - the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner - kept in Valkey for {FLEET_LOG_KEPT_FOR_HOURS} hours, newest first. Lines below WARN are kept only while a service's log level is raised. Every line a process printed is in its container's log: kubectl logs or docker compose logs."
+            ),
+            fleet,
+        ),
+        Some(Err(reason)) => {
+            let note = format!(
+                "{reason} These are only the recent lines of the app process that answered ({}), from its memory: use kubectl logs or docker compose logs for the others.",
+                own.replica
+            );
+            ("this-process", Some(reason), note, own_lines())
+        }
+        None => (
+            "this-process",
+            None,
+            format!(
+                "This OneUptime runs without Valkey: these are the warnings and errors {} logged since it started, and those its global probes sent it, newest first. Lines below WARN are kept only while the log level is raised. Every line a process printed is in its container's log: kubectl logs or docker compose logs.",
+                own.replica
+            ),
+            own_lines(),
+        ),
     };
 
     let mut is_truncated = false;
-    let mut records: Vec<FleetLogRecord> = Vec::new();
-    for (mut role_records, more) in streams {
-        if more {
-            is_truncated = true;
+    let mut by_role: Vec<(&'static str, Vec<FleetLogRecord>)> = Vec::new();
+    for (role_records, more) in streams {
+        is_truncated |= more;
+        let Some(role) = role_records.first().map(|record| record.role) else {
+            continue;
+        };
+        // A role's lines and its raised lines share its limit.
+        match by_role.iter_mut().find(|(known, _)| *known == role) {
+            Some((_, records)) => records.extend(role_records),
+            None => by_role.push((role, role_records)),
         }
-        role_records.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then_with(|| b.id.cmp(&a.id)));
+    }
+    let newest_first = |a: &FleetLogRecord, b: &FleetLogRecord| {
+        b.time_ms.cmp(&a.time_ms).then_with(|| b.id.cmp(&a.id))
+    };
+    let mut records: Vec<FleetLogRecord> = Vec::new();
+    for (_, mut role_records) in by_role {
+        role_records.sort_by(newest_first);
         if let Some(per_role) = query.limit_per_role {
-            if role_records.len() > per_role {
-                is_truncated = true;
-                role_records.truncate(per_role);
-            }
+            is_truncated |= role_records.len() > per_role;
+            role_records.truncate(per_role);
         }
         records.extend(role_records);
     }
-    records.sort_by(|a, b| b.time_ms.cmp(&a.time_ms).then_with(|| b.id.cmp(&a.id)));
+    records.sort_by(newest_first);
     if let Some(total_limit) = query.limit {
-        if records.len() > total_limit {
-            is_truncated = true;
-            records.truncate(total_limit);
-        }
+        is_truncated |= records.len() > total_limit;
+        records.truncate(total_limit);
     }
 
     let entries: Vec<Value> = records
@@ -754,17 +822,23 @@ pub(crate) async fn application_logs_filtered(
         .collect();
 
     json!({
-        "source": "fleet",
-        "note": format!(
-            "The warnings and errors of every OneUptime process - the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner - kept in Valkey for {FLEET_LOG_KEPT_FOR_HOURS} hours, newest first. Lines below WARN are kept only while a service's log level is raised. Every line a process printed is in its container's log: kubectl logs or docker compose logs."
-        ),
+        "source": source,
+        "note": note,
         "count": entries.len(),
         "isTruncated": is_truncated,
         "keptForHours": FLEET_LOG_KEPT_FOR_HOURS,
-        "answeredBy": answered_by,
-        "unavailableReason": null,
+        "answeredBy": { "role": own.role, "replica": own.replica },
+        "unavailableReason": unavailable_reason,
         "replicas": replicas,
-        "query": query_json,
+        "query": {
+            "level": query.level,
+            "roles": query.roles,
+            "replica": query.replica,
+            "minutes": query.minutes,
+            "search": query.search,
+            "limit": query.limit,
+            "limitPerRole": query.limit_per_role,
+        },
         "entries": entries,
     })
 }
