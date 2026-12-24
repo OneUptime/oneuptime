@@ -34,6 +34,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio_util::sync::CancellationToken;
 
+use crate::common::ack;
 use crate::common::telephone_system::{Phone, TelephoneSystem};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -406,6 +407,16 @@ async fn concurrent_duplicate_udp_invites_trigger_webhook_only_once() -> TestRes
     // Blast 5 duplicate UDP INVITE retransmits back-to-back.
     for _ in 0..5 {
         caller.send_to(&invite, ("127.0.0.1", udp_port)).await?;
+    }
+    let mut buf = [0_u8; 4096];
+    loop {
+        let (n, _) =
+            tokio::time::timeout(Duration::from_secs(5), caller.recv_from(&mut buf)).await??;
+        let msg = parse_sip_message(&buf[..n])?;
+        if msg.status_code == Some(200) {
+            caller.send_to(&ack(&msg), ("127.0.0.1", udp_port)).await?;
+            break;
+        }
     }
     for _ in 0..40 {
         if webhook_hits.load(Ordering::SeqCst) > 0 {
@@ -1131,8 +1142,11 @@ async fn inbound_webhook_errors_oversized_body_and_dial_without_outbound_sip_sen
         let (udp_port, _) = server.start().await?;
         let caller = UdpSocket::bind("127.0.0.1:0").await?;
         let caller_port = caller.local_addr()?.port();
+        // They hear that they should hold the line, in the first three.
+        let sound = UdpSocket::bind("127.0.0.1:0").await?;
+        let sound_port = sound.local_addr()?.port();
         let sdp = format!(
-            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {caller_port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {sound_port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
         );
         let invite = serialize_sip_request(
             "INVITE",
@@ -1166,6 +1180,7 @@ async fn inbound_webhook_errors_oversized_body_and_dial_without_outbound_sip_sen
             let msg = parse_sip_message(&buf[..n])?;
             if msg.status_code == Some(200) {
                 saw_200 = true;
+                caller.send_to(&ack(&msg), ("127.0.0.1", udp_port)).await?;
             }
             if msg.method.as_deref() == Some("BYE") {
                 saw_bye = true;
