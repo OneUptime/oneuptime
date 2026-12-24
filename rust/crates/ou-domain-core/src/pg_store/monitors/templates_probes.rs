@@ -172,6 +172,12 @@ impl PgCoreStore {
             "lines": change.results,
             "isTemplateDeleted": change.is_template_deleted,
         });
+        if let Some(linked) = change.template_still_linked_count {
+            results_json["templateStillLinkedCount"] = json!(linked);
+        }
+        if let Some(reason) = &change.template_delete_error {
+            results_json["templateDeleteError"] = json!(reason);
+        }
         if change.is_auto_import_rule_pointed {
             results_json["isAutoImportRulePointed"] = json!(true);
         }
