@@ -86,7 +86,7 @@ Services, hosts, Kubernetes clusters, Docker and Podman hosts, Docker Swarm, Pro
 ### When the plan or license no longer includes overrides
 
 - **On a self-hosted installation**, overrides stop applying once the Enterprise trial or grace period ends without a license. New telemetry is kept for the project's default, the cards become read-only, and nothing you set is deleted: activate a license and they apply again. See [Enterprise Edition](/docs/self-hosted/enterprise#when-a-license-expires-or-is-missing).
-- **On OneUptime Cloud**, an override that a trial left set keeps applying below the Scale plan. Its page shows it under the upgrade card, with a **Remove Override** button that works on every plan. Setting an override again needs the Scale plan.
+- **On OneUptime Cloud**, an override that a trial or a higher plan left set keeps applying below the Scale plan, and telemetry is billed for the days it sets. You can remove it on every plan: click **Remove Override** under the upgrade card. The project's is under **More settings** on **Data Retention**, and a service's or resource's is under **More settings** on its **Settings** page. Through the API, set `telemetryRetentionConfig` to `null`, and for a service or resource `retainTelemetryDataForDays` too. Setting an override again, also one with fewer days, needs the Scale plan.
 
 ## Other data with its own retention
 
@@ -114,7 +114,7 @@ Uptime, status pages and SLOs are worked out from each monitor's status changes,
 
 ## What retention costs
 
-- **On OneUptime Cloud**, telemetry is billed per GB ingested, and the per-GB price includes 15 days of retention. Longer retention costs proportionally more: 30 days costs twice as much per GB as 15. Shorter retention costs proportionally less, but retention under 7 days is billed as 7 days. **Project Settings → Telemetry & APM → Usage** shows, day by day, how much each service sent and how long it is kept.
+- **On OneUptime Cloud**, telemetry is billed per GB ingested, and the per-GB price includes 15 days of retention. Longer retention costs proportionally more: 30 days costs twice as much per GB as 15. Shorter retention costs proportionally less, but retention under 7 days is billed as 7 days. Each record is billed for the days it is kept: a type of telemetry, a log severity, a span status or a service that you keep longer costs more than the rest, and what you keep shorter costs less. An exception costs no more when it is kept longer with the log or span it came from. An override that a trial or a higher plan left set counts as well, until you [remove it](#when-the-plan-or-license-no-longer-includes-overrides). **Project Settings → Telemetry & APM → Usage** shows, day by day, how much each service sent and how long it is kept.
 - **When you self-host**, telemetry lives in ClickHouse, and retention multiplies its disk. See [Sizing](/docs/installation/sizing#retention-and-how-it-affects-storage).
 
 Telemetry you do not need costs nothing if it is never stored: [Drop Filters & Scrub Rules](/docs/telemetry/drop-filters-and-scrub-rules) drop it as it arrives.

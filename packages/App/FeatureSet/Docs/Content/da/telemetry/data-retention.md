@@ -86,7 +86,7 @@ Tjenester, værter, Kubernetes-klynger, Docker- og Podman-værter, Docker Swarm-
 ### Når abonnementet eller licensen ikke længere omfatter tilsidesættelser
 
 - **På en selvhostet installation** holder tilsidesættelser op med at gælde, når Enterprise-prøveperioden eller henstandsperioden slutter uden en licens. Ny telemetri opbevares efter projektets standard, kortene bliver skrivebeskyttede, og intet af det, du har angivet, slettes: aktivér en licens, så gælder de igen. Se [Enterprise Edition](/docs/self-hosted/enterprise#når-en-licens-udløber-eller-mangler).
-- **På OneUptime Cloud** bliver en tilsidesættelse, som en prøveperiode efterlod, ved med at gælde under Scale-abonnementet. Dens side viser den under opgraderingskortet med en knap **Fjern tilsidesættelse**, der virker på alle abonnementer. At angive en tilsidesættelse igen kræver Scale-abonnementet.
+- **På OneUptime Cloud** bliver en tilsidesættelse, som en prøveperiode eller et højere abonnement efterlod, ved med at gælde under Scale-abonnementet, og telemetri faktureres for de dage, den angiver. Du kan fjerne den på alle abonnementer: klik på **Fjern tilsidesættelse** under opgraderingskortet. Den for projektet findes under **Yderligere indstillinger** på **Dataopbevaring**, og den for en tjeneste eller ressource under **Yderligere indstillinger** på dens side **Indstillinger**. Gennem API'et sætter du `telemetryRetentionConfig` til `null`, og for en tjeneste eller ressource også `retainTelemetryDataForDays`. At angive en tilsidesættelse igen, også med færre dage, kræver Scale-abonnementet.
 
 ## Andre data med deres egen opbevaring
 
@@ -114,7 +114,7 @@ Oppetid, statussider og SLO'er beregnes ud fra hver monitors statusændringer, s
 
 ## Hvad opbevaring koster
 
-- **På OneUptime Cloud** faktureres telemetri pr. indtaget GB, og prisen pr. GB omfatter 15 dages opbevaring. Længere opbevaring koster forholdsmæssigt mere: 30 dage koster dobbelt så meget pr. GB som 15. Kortere opbevaring koster forholdsmæssigt mindre, men opbevaring under 7 dage faktureres som 7 dage. **Projektindstillinger → Telemetri og APM → Forbrug** viser dag for dag, hvor meget hver tjeneste sendte, og hvor længe det opbevares.
+- **På OneUptime Cloud** faktureres telemetri pr. indtaget GB, og prisen pr. GB omfatter 15 dages opbevaring. Længere opbevaring koster forholdsmæssigt mere: 30 dage koster dobbelt så meget pr. GB som 15. Kortere opbevaring koster forholdsmæssigt mindre, men opbevaring under 7 dage faktureres som 7 dage. Hver post faktureres for de dage, den opbevares: en type telemetri, en logalvorlighed, en span-status eller en tjeneste, som du opbevarer længere, koster mere end resten, og det, du opbevarer kortere, koster mindre. En undtagelse koster ikke mere, når den opbevares længere sammen med den logpost eller det span, den kom fra. En tilsidesættelse, som en prøveperiode eller et højere abonnement efterlod, tæller også med, indtil du [fjerner den](#når-abonnementet-eller-licensen-ikke-længere-omfatter-tilsidesættelser). **Projektindstillinger → Telemetri og APM → Forbrug** viser dag for dag, hvor meget hver tjeneste sendte, og hvor længe det opbevares.
 - **Ved selvhosting** ligger telemetrien i ClickHouse, og opbevaringen ganger dens diskforbrug. Se [Dimensionering](/docs/installation/sizing#opbevaring-og-hvordan-den-påvirker-lageret).
 
 Telemetri, du ikke har brug for, koster intet, hvis den aldrig gemmes: [Drop-filtre og scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules) kasserer den, når den ankommer.

@@ -65,6 +65,8 @@ Clique em **Salvar alterações**. Um plano pago é cobrado a partir do momento 
 
 As chaves de API só funcionam a partir do plano Growth, e abaixo do plano Scale as conexões SCIM só removem pessoas. Um plano que as interrompe diz quantas antes de você escolhê-lo, e a página **Cobrança** mostra **Não incluído neste plano** enquanto estiverem interrompidas. Nada é excluído: elas voltam a funcionar em um plano que as inclua.
 
+As substituições de retenção que ainda estão definidas continuam valendo abaixo do plano Scale, e a telemetria é cobrada pelos dias que elas definem. Você pode [removê-las](/docs/telemetry/data-retention#quando-o-plano-ou-a-licença-não-inclui-mais-as-substituições) em todos os planos.
+
 > [!NOTE]
 > Comprou o OneUptime por um revendedor ou por um marketplace de nuvem (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace ou Vercel Marketplace)? A página **Cobrança** informa isso. Um revendedor muda o seu plano por você, e um marketplace cobra o plano e o uso do projeto na sua fatura de nuvem.
 
@@ -113,7 +115,7 @@ Quando o seu banco ainda está processando um pagamento, o OneUptime avisa: algu
 | **Dia** | O dia em que foi enviada. |
 | **Serviço** | O serviço, ou o host, o cluster ou outro recurso, que a enviou. |
 | **Dados Ingeridos (em GB)** | Quanto chegou. |
-| **Retenção de Dados (em Dias)** | Por quanto tempo é mantida: a média, quando uma parte é mantida por mais tempo que o restante. |
+| **Retenção de Dados (em Dias)** | Por quanto tempo é mantida: a média, quando uma parte é mantida por mais tempo que o restante. Cada entrada é cobrada pelos dias em que é mantida. |
 | **Custo total** | Quanto custou, em dólares americanos. |
 
 O uso de um dia aparece quando o dia termina, até por volta das 08:00 UTC do dia seguinte. Filtre por **Produto**, **Dia** ou **Serviço** para encontrar o que cresceu.
