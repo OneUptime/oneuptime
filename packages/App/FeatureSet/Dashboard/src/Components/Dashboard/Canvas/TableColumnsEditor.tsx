@@ -16,6 +16,7 @@ import {
 } from "Common/Utils/Dashboard/TableThresholds";
 import TableColumnThresholdsEditor from "./TableColumnThresholdsEditor";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
 import ObjectID from "Common/Types/ObjectID";
 import Button, {
@@ -77,11 +78,10 @@ export const getTableColumnEditorDisplay: (data: {
     return getTableColumnDisplay({ columnUnit: data.column.unit });
   }
 
-  const metricType: MetricType | undefined = data.column.metricName
-    ? data.metricTypes.find((m: MetricType): boolean => {
-        return m.name === data.column.metricName;
-      })
-    : undefined;
+  const metricType: MetricType | undefined = findMetricType(
+    data.metricTypes,
+    data.column.metricName,
+  );
 
   return getTableColumnDisplay({
     columnUnit: data.column.unit,

@@ -175,11 +175,11 @@ async fn a_metric_rule_reads_the_metric_it_names_in_its_own_project() -> TestRes
         ),
     ];
     // A metric, an attribute and its value may be named with any character: each rule below reads
-    // what it names.
+    // what it names. A metric is stored in lower case.
     for (index, name) in QUOTED.into_iter().enumerate() {
         rows.push((
             own,
-            json!({ "name": name, "value": 10.0 + index as f64, "attributes": {} }),
+            json!({ "name": name.to_lowercase(), "value": 10.0 + index as f64, "attributes": {} }),
         ));
         rows.push((
             own,

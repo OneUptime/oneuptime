@@ -15,8 +15,9 @@ pub async fn answer_aggregate(
     cache: &SnappedWindowCache,
     table: &'static ChTableDescriptor,
     project_id: Option<&str>,
-    req: AggregateRequest,
+    mut req: AggregateRequest,
 ) -> Result<Value, AnalyticsApiError> {
+    reads_metrics_as_stored(table, &mut req.query);
     // AuditLogV2 and SecurityEventItemV1 answers depend on per-reader permissions
     // or mutable watchlists and are never shared across readers in cache.
     let shares_cache = !matches!(table.table_name, "AuditLogV2" | "SecurityEventItemV1");

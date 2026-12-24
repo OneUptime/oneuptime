@@ -21,6 +21,7 @@ mod hashed_addresses;
 mod logql_counts;
 mod logql_levels;
 mod logs_context;
+mod metric_names;
 mod nested_input;
 mod network_traffic;
 mod network_traffic_usage;
