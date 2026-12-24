@@ -387,7 +387,7 @@ async fn completion_refused_by_slack_reports_its_error() -> TestResult {
 #[tokio::test]
 async fn upload_ticket_http_error_reports_the_status() -> TestResult {
     let (fake, base) = FakeSlack::start().await?;
-    for _ in 0..3 {
+    for _ in 0..4 {
         fake.reply(
             "/files.getUploadURLExternal",
             StatusCode::SERVICE_UNAVAILABLE,
@@ -400,7 +400,7 @@ async fn upload_ticket_http_error_reports_the_status() -> TestResult {
 
     let outcome = client.upload_single_image("xoxb-1", &png(9), "x").await;
     assert_eq!(outcome.error.as_deref(), Some("HTTP 503"));
-    assert_eq!(fake.seen("/files.getUploadURLExternal").len(), 3);
+    assert_eq!(fake.seen("/files.getUploadURLExternal").len(), 4);
     Ok(())
 }
 
@@ -789,7 +789,7 @@ async fn invalid_blocks_without_images_to_drop_is_an_error() -> TestResult {
 #[tokio::test]
 async fn http_error_with_an_html_body_is_reported_by_its_status() -> TestResult {
     let (fake, base) = FakeSlack::start().await?;
-    for _ in 0..3 {
+    for _ in 0..4 {
         fake.reply(
             "/chat.postMessage",
             StatusCode::BAD_GATEWAY,
@@ -812,7 +812,7 @@ async fn http_error_with_an_html_body_is_reported_by_its_status() -> TestResult 
         }
         other => return Err(format!("expected an API error, got {other}").into()),
     }
-    assert_eq!(fake.seen("/chat.postMessage").len(), 3);
+    assert_eq!(fake.seen("/chat.postMessage").len(), 4);
     Ok(())
 }
 

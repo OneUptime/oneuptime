@@ -768,35 +768,6 @@ pub(crate) fn chat_of<'a>(misc_data: &'a Value, chat_id: &str) -> Option<&'a Val
         .filter(|chat| chat.is_object())
 }
 
-/// A Slack channel the connection keeps by its name (`readChannelFromCache`): for a
-/// workspace of an Enterprise organization, only one kept as that workspace's, or kept before
-/// workspaces were.
-pub(super) fn cached_slack_channel(
-    misc_data: &Value,
-    name: &str,
-    team_id: Option<&str>,
-) -> Option<Channel> {
-    let entry = misc_data
-        .get("channelCache")
-        .and_then(Value::as_object)?
-        .get(name)?;
-    let text = |key: &str| {
-        entry
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-    };
-    let cached_team = text("teamId");
-    if let (Some(wanted), Some(cached)) = (team_id, cached_team) {
-        if wanted != cached {
-            return None;
-        }
-    }
-    let mut channel = Channel::new(text("id")?, text("name").unwrap_or(name));
-    channel.team_id = cached_team.map(str::to_string);
-    Some(channel)
-}
-
 /// Why a rule's workspace of a Slack Enterprise organization cannot be posted in: OneUptime is
 /// no longer added to it (`SlackOrganization.getNotAddedMessage`); none for a workspace it is
 /// added to, for one before Slack listed any, or for a project connected to one workspace.
