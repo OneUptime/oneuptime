@@ -1,26 +1,27 @@
 //! `irc-send-message-to-channel` workflow step.
 //!
 //! Validates IRC server, channel, nickname, keys, and passwords before connecting; applies the
-//! SMTP/egress SSRF policy with DNS pinning; connects over plain TCP (or an injected
-//! [`IrcTlsConnector`] when TLS is enabled), performs IRC registration/SASL/JOIN/PRIVMSG/QUIT,
-//! and routes connection or server errors to the `"error"` port.
+//! SMTP/egress SSRF policy with DNS pinning; has [`crate::irc_session`] deliver the message over
+//! plain TCP (or an injected [`IrcTlsConnector`] when TLS is enabled), and routes connection or
+//! server errors to the `"error"` port.
 
 use std::fmt::Debug;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use base64::Engine as _;
 use ou_http_kit::{node_tls_config_with, CertificateCheck, SsrfPolicy, TrustRoots};
 use rustls::pki_types::ServerName;
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::egress_target::allowed_server_addresses;
+use crate::irc_session::{deliver, Pace};
 use crate::types::WorkflowError;
 
 /// Default IRC nickname matching Node's `IRC_DEFAULT_NICKNAME`.
@@ -33,14 +34,13 @@ pub const IRC_DEFAULT_PLAIN_TEXT_PORT: u16 = 6667;
 pub const IRC_MAX_LINES: usize = 15;
 /// Maximum bytes per single IRC message body line (leaving room for hostmask + command overhead).
 const IRC_MAX_LINE_BYTES: usize = 400;
-/// Maximum bytes accepted for a single incoming IRC protocol line (IRCv3 tags + message).
-const MAX_IRC_INCOMING_LINE_BYTES: usize = 8_192;
-/// Base64 payload chunk size for IRCv3 SASL 3.1 `AUTHENTICATE` messages (RFC 4616).
-const SASL_CHUNK_LENGTH: usize = 400;
 /// Maximum step wall clock time (60s, matching `IRC_MAX_STEP_TIME_IN_MS`).
 const IRC_MAX_STEP_TIME_MS: u64 = 60_000;
-/// Minimum remaining workflow time required to start (5s).
+/// The step does not start with less time than this (5s, `IRC_MIN_STEP_TIME_IN_MS`).
 const IRC_MIN_STEP_TIME_MS: u64 = 5_000;
+/// Nor does it connect with less than this once the server is looked up
+/// (2s, `IRC_MIN_CONVERSATION_TIME_IN_MS`).
+const IRC_MIN_CONVERSATION_TIME: Duration = Duration::from_secs(2);
 /// Reserved workflow margin (2s).
 const WORKFLOW_TIME_MARGIN_MS: u64 = 2_000;
 const MAX_HOST_LENGTH: usize = 253;
@@ -65,7 +65,7 @@ pub trait IrcTlsConnector: Send + Sync + Debug {
         &self,
         server_name: &str,
         tcp: TcpStream,
-    ) -> Result<Box<dyn IrcAsyncStream>, String>;
+    ) -> io::Result<Box<dyn IrcAsyncStream>>;
 }
 
 /// Production [`IrcTlsConnector`] backed by `tokio-rustls` and `ou-http-kit`'s [`TrustRoots`].
@@ -109,15 +109,10 @@ impl IrcTlsConnector for RustlsIrcTlsConnector {
         &self,
         server_name: &str,
         tcp: TcpStream,
-    ) -> Result<Box<dyn IrcAsyncStream>, String> {
+    ) -> io::Result<Box<dyn IrcAsyncStream>> {
         let tls_name = ServerName::try_from(server_name.to_owned())
-            .map_err(|err| format!("Invalid IRC TLS server name '{server_name}': {err}"))?;
-        let tls_stream = self
-            .connector
-            .connect(tls_name, tcp)
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(Box::new(tls_stream))
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        Ok(Box::new(self.connector.connect(tls_name, tcp).await?))
     }
 }
 
@@ -154,98 +149,60 @@ pub async fn run_irc_send_message(
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let settings = parse_irc_settings(args)?;
+    let lines = split_irc_message_lines(&settings.text);
+    match send(&settings, &lines, ssrf_policy, tls_connector, ctx).await {
+        Ok(()) => Ok(ComponentRunOutcome::ok(
+            "success",
+            json!({ "delivered": true, "linesSent": lines.len() }),
+        )),
+        Err(reason) => {
+            ctx.logs.push(reason.clone());
+            Ok(irc_error(reason))
+        }
+    }
+}
 
-    let timeout_ms = ctx
+/// Looks the server up and has the message delivered, in the time the workflow has left.
+async fn send(
+    settings: &IrcSettings,
+    lines: &[String],
+    ssrf_policy: &SsrfPolicy,
+    tls_connector: Option<&dyn IrcTlsConnector>,
+    ctx: &mut ComponentRunContext<'_>,
+) -> Result<(), String> {
+    let no_time = "Not enough of the workflow's run time is left to send a message to IRC.";
+    let started = Instant::now();
+    let step_time_ms = ctx
         .remaining_workflow_ms
         .saturating_sub(WORKFLOW_TIME_MARGIN_MS)
         .min(IRC_MAX_STEP_TIME_MS);
-    if ctx.remaining_workflow_ms < IRC_MIN_STEP_TIME_MS || timeout_ms < 2_000 {
-        let reason =
-            "Not enough workflow execution time left to connect to the IRC server.".to_string();
-        ctx.logs.push(reason.clone());
-        return Ok(irc_error(reason));
+    if step_time_ms < IRC_MIN_STEP_TIME_MS {
+        return Err(no_time.to_string());
     }
-
     let server = (settings.host.as_str(), settings.port);
     let addresses =
-        allowed_server_addresses("IRC server", server, ssrf_policy, ctx.dns_lookup.as_ref()).await;
-    let addresses = match addresses {
-        Ok(addresses) => addresses,
-        Err(reason) => {
-            ctx.logs.push(reason.clone());
-            return Ok(irc_error(reason));
-        }
-    };
-
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
-    let tcp = match connect_first_allowed(server, &addresses, deadline).await {
-        Ok(stream) => stream,
-        Err(reason) => {
-            ctx.logs.push(reason.clone());
-            return Ok(irc_error(reason));
-        }
-    };
-
-    let stream: Box<dyn IrcAsyncStream> = if settings.use_tls {
-        let Some(connector) = tls_connector else {
-            let reason = format!(
-                "TLS connection to IRC server {}:{} requires a TLS connector, or enable Disable TLS for plaintext IRC servers.",
-                settings.host, settings.port
-            );
-            ctx.logs.push(reason.clone());
-            return Ok(irc_error(reason));
-        };
-        match tokio::time::timeout_at(deadline, connector.connect(&settings.host, tcp)).await {
-            Ok(Ok(tls_stream)) => tls_stream,
-            Ok(Err(err)) => {
-                let reason = format!(
-                    "TLS handshake with IRC server {}:{} failed: {err}",
-                    settings.host, settings.port
-                );
-                ctx.logs.push(reason.clone());
-                return Ok(irc_error(reason));
-            }
-            Err(_) => {
-                let reason = format!(
-                    "Timed out during TLS handshake with IRC server {}:{}.",
-                    settings.host, settings.port
-                );
-                ctx.logs.push(reason.clone());
-                return Ok(irc_error(reason));
-            }
-        }
-    } else {
-        Box::new(tcp)
-    };
-
-    let lines = split_irc_message_lines(&settings.text);
-    let session_result =
-        tokio::time::timeout_at(deadline, run_irc_session(stream, &settings, &lines)).await;
-
-    match session_result {
-        Ok(Ok(sent_lines)) => {
-            ctx.logs.push(format!(
-                "Sent {sent_lines} line(s) to IRC channel {} on {}:{}.",
-                settings.target, settings.host, settings.port
-            ));
-            Ok(ComponentRunOutcome::ok(
-                "success",
-                json!({ "delivered": true, "linesSent": sent_lines }),
-            ))
-        }
-        Ok(Err(reason)) => {
-            ctx.logs.push(reason.clone());
-            Ok(irc_error(reason))
-        }
-        Err(_) => {
-            let reason = format!(
-                "Timed out communicating with IRC server {}:{}.",
-                settings.host, settings.port
-            );
-            ctx.logs.push(reason.clone());
-            Ok(irc_error(reason))
-        }
+        allowed_server_addresses("IRC server", server, ssrf_policy, ctx.dns_lookup.as_ref())
+            .await?;
+    let addresses: Vec<SocketAddr> = addresses
+        .into_iter()
+        .map(|address| SocketAddr::new(address, settings.port))
+        .collect();
+    // The lookup can take seconds of the step's time.
+    let time_left = Duration::from_millis(step_time_ms).saturating_sub(started.elapsed());
+    if time_left < IRC_MIN_CONVERSATION_TIME {
+        return Err(no_time.to_string());
     }
+    let pace = Pace::default();
+    deliver(
+        settings,
+        lines,
+        &addresses,
+        tls_connector,
+        time_left,
+        pace,
+        ctx.logs,
+    )
+    .await
 }
 
 fn irc_error(reason: String) -> ComponentRunOutcome {
@@ -417,7 +374,7 @@ fn normalize_and_validate_host(raw: &str) -> Result<String, WorkflowError> {
     Ok(host.to_string())
 }
 
-fn nickname_problem(nick: &str) -> Option<String> {
+pub(crate) fn nickname_problem(nick: &str) -> Option<String> {
     if nick.is_empty() {
         return Some("Nickname is empty.".to_string());
     }
@@ -555,287 +512,14 @@ pub fn split_irc_message_lines(text: &str) -> Vec<String> {
     lines
 }
 
-async fn connect_first_allowed(
-    (host, port): (&str, u16),
-    addresses: &[IpAddr],
-    deadline: tokio::time::Instant,
-) -> Result<TcpStream, String> {
-    let mut last_err = String::from("no addresses available");
-    for address in addresses {
-        let connecting = TcpStream::connect(SocketAddr::new(*address, port));
-        match tokio::time::timeout_at(deadline, connecting).await {
-            Ok(Ok(stream)) => return Ok(stream),
-            Ok(Err(err)) => last_err = err.to_string(),
-            Err(_) => {
-                return Err(format!(
-                    "Timed out connecting to IRC server at {host}:{port}."
-                ));
-            }
-        }
-    }
-    Err(format!("Failed to connect to IRC server: {last_err}"))
-}
-
-async fn send_irc_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> Result<(), String> {
-    writer
-        .write_all(format!("{line}\r\n").as_bytes())
-        .await
-        .map_err(|e| format!("Failed sending IRC command: {e}"))?;
-    writer
-        .flush()
-        .await
-        .map_err(|e| format!("Failed flushing IRC socket: {e}"))
-}
-
-/// Reads a single IRC line bounded to [`MAX_IRC_INCOMING_LINE_BYTES`] bytes so a hostile or
-/// non-IRC server streaming bytes without `\n` cannot exhaust memory.
-async fn read_bounded_irc_line<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-    buf: &mut String,
-) -> Result<usize, String> {
-    buf.clear();
-    let limit = (MAX_IRC_INCOMING_LINE_BYTES as u64) + 1;
-    let n = (&mut *reader)
-        .take(limit)
-        .read_line(buf)
-        .await
-        .map_err(|e| format!("{e}"))?;
-    if n > MAX_IRC_INCOMING_LINE_BYTES {
-        return Err(format!(
-            "IRC server sent a line longer than {MAX_IRC_INCOMING_LINE_BYTES} bytes."
-        ));
-    }
-    Ok(n)
-}
-
-/// Formats RFC 4616 SASL PLAIN credentials into 400-byte IRCv3 SASL 3.1 `AUTHENTICATE` lines,
-/// appending `AUTHENTICATE +` whenever the base64 payload length is an exact multiple of 400.
-fn sasl_authenticate_lines(username: &str, password: &str) -> Vec<String> {
-    let raw = format!("{username}\0{username}\0{password}");
-    let encoded = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
-    let mut lines: Vec<String> = encoded
-        .as_bytes()
-        .chunks(SASL_CHUNK_LENGTH)
-        .map(|chunk| format!("AUTHENTICATE {}", String::from_utf8_lossy(chunk)))
-        .collect();
-    if encoded.len() % SASL_CHUNK_LENGTH == 0 {
-        lines.push("AUTHENTICATE +".to_string());
-    }
-    lines
-}
-
-async fn run_irc_session(
-    stream: Box<dyn IrcAsyncStream>,
-    settings: &IrcSettings,
-    lines: &[String],
-) -> Result<usize, String> {
-    let (read_half, mut writer) = tokio::io::split(stream);
-    let mut reader = BufReader::new(read_half);
-    let mut buf = String::new();
-    let mut current_nick = settings.nickname.clone();
-    let mut nick_attempts: u8 = 0;
-
-    if settings.sasl.is_some() {
-        send_irc_line(&mut writer, "CAP REQ :sasl").await?;
-    }
-    if let Some(ref pass) = settings.server_password {
-        send_irc_line(&mut writer, &format!("PASS :{pass}")).await?;
-    }
-    send_irc_line(&mut writer, &format!("NICK {current_nick}")).await?;
-    send_irc_line(&mut writer, "USER oneuptime 0 * :OneUptime Workflow").await?;
-
-    let mut sasl_done = settings.sasl.is_none();
-    let mut registered = false;
-
-    while !registered {
-        let n = read_bounded_irc_line(&mut reader, &mut buf)
-            .await
-            .map_err(|e| format!("IRC server closed connection during registration: {e}"))?;
-        if n == 0 {
-            return Err("IRC server closed connection before registration completed.".to_string());
-        }
-        let line = buf.trim_end_matches(['\r', '\n']);
-        let parsed = parse_irc_line(line);
-
-        match parsed.command.as_str() {
-            "PING" => {
-                let token = parsed.params.last().map(String::as_str).unwrap_or("");
-                send_irc_line(&mut writer, &format!("PONG :{token}")).await?;
-            }
-            "CAP" if !sasl_done => {
-                let sub = parsed.params.get(1).map(String::as_str).unwrap_or("");
-                if sub.eq_ignore_ascii_case("ACK") {
-                    send_irc_line(&mut writer, "AUTHENTICATE PLAIN").await?;
-                } else if sub.eq_ignore_ascii_case("NAK") {
-                    return Err("IRC server does not support SASL authentication.".to_string());
-                }
-            }
-            "AUTHENTICATE" if !sasl_done => {
-                if parsed.params.first().map(String::as_str) == Some("+") {
-                    if let Some((ref u, ref p)) = settings.sasl {
-                        for auth_line in sasl_authenticate_lines(u, p) {
-                            send_irc_line(&mut writer, &auth_line).await?;
-                        }
-                    }
-                }
-            }
-            "903" => {
-                sasl_done = true;
-                send_irc_line(&mut writer, "CAP END").await?;
-            }
-            "904" | "905" | "906" | "907" => {
-                return Err(format!(
-                    "IRC SASL authentication failed ({}): {}",
-                    parsed.command,
-                    parsed
-                        .params
-                        .last()
-                        .map(String::as_str)
-                        .unwrap_or("rejected")
-                ));
-            }
-            "433" | "436" => {
-                nick_attempts = nick_attempts.saturating_add(1);
-                if nick_attempts > 4 {
-                    return Err(format!(
-                        "IRC nickname {} is already in use.",
-                        settings.nickname
-                    ));
-                }
-                current_nick = format!(
-                    "{}_{}",
-                    &settings.nickname[..settings.nickname.len().min(IRC_NICKNAME_MAX_LENGTH - 3)],
-                    nick_attempts
-                );
-                send_irc_line(&mut writer, &format!("NICK {current_nick}")).await?;
-            }
-            "001" => {
-                registered = true;
-            }
-            "ERROR" => {
-                return Err(format!(
-                    "IRC server rejected connection: {}",
-                    parsed.params.last().map(String::as_str).unwrap_or("error")
-                ));
-            }
-            cmd if is_error_numeric(cmd) => {
-                return Err(format!(
-                    "IRC registration failed ({cmd}): {}",
-                    parsed
-                        .params
-                        .last()
-                        .map(String::as_str)
-                        .unwrap_or("rejected")
-                ));
-            }
-            _ => {}
-        }
-    }
-
-    if settings.join_channel {
-        let join_cmd = match settings.channel_key {
-            Some(ref key) => format!("JOIN {} {}", settings.target, key),
-            None => format!("JOIN {}", settings.target),
-        };
-        send_irc_line(&mut writer, &join_cmd).await?;
-
-        let mut joined = false;
-        while !joined {
-            let n = read_bounded_irc_line(&mut reader, &mut buf)
-                .await
-                .map_err(|e| {
-                    format!(
-                        "IRC connection dropped while joining {}: {e}",
-                        settings.target
-                    )
-                })?;
-            if n == 0 {
-                return Err(format!(
-                    "IRC server closed connection while joining {}.",
-                    settings.target
-                ));
-            }
-            let parsed = parse_irc_line(buf.trim_end_matches(['\r', '\n']));
-            match parsed.command.as_str() {
-                "PING" => {
-                    let token = parsed.params.last().map(String::as_str).unwrap_or("");
-                    send_irc_line(&mut writer, &format!("PONG :{token}")).await?;
-                }
-                "JOIN" => {
-                    joined = true;
-                }
-                "ERROR" => {
-                    return Err(format!(
-                        "IRC server closed connection: {}",
-                        parsed.params.last().map(String::as_str).unwrap_or("error")
-                    ));
-                }
-                cmd if is_error_numeric(cmd) => {
-                    return Err(format!(
-                        "Could not join {} ({cmd}): {}",
-                        settings.target,
-                        parsed
-                            .params
-                            .last()
-                            .map(String::as_str)
-                            .unwrap_or("refused")
-                    ));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let mut sent = 0usize;
-    for msg in lines {
-        send_irc_line(&mut writer, &format!("PRIVMSG {} :{msg}", settings.target)).await?;
-        sent += 1;
-    }
-
-    let _ = send_irc_line(&mut writer, "QUIT :OneUptime workflow finished").await;
-    Ok(sent)
-}
-
-#[derive(Debug)]
-struct ParsedIrcLine {
-    command: String,
-    params: Vec<String>,
-}
-
-fn parse_irc_line(mut line: &str) -> ParsedIrcLine {
-    if line.starts_with('@') {
-        if let Some(sp) = line.find(' ') {
-            line = line[sp + 1..].trim_start();
-        }
-    }
-    if line.starts_with(':') {
-        if let Some(sp) = line.find(' ') {
-            line = line[sp + 1..].trim_start();
-        }
-    }
-    let (head, trailing) = match line.find(" :") {
-        Some(pos) => (&line[..pos], Some(&line[pos + 2..])),
-        None => (line, None),
-    };
-    let mut parts = head.split_whitespace();
-    let command = parts.next().unwrap_or("").to_ascii_uppercase();
-    let mut params: Vec<String> = parts.map(ToString::to_string).collect();
-    if let Some(t) = trailing {
-        params.push(t.to_string());
-    }
-    ParsedIrcLine { command, params }
-}
-
-fn is_error_numeric(cmd: &str) -> bool {
-    cmd.len() == 3 && cmd.parse::<u16>().is_ok_and(|n| (400..=599).contains(&n))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_step_context::StepHarness;
+    use base64::Engine as _;
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
     use rustls::pki_types::PrivateKeyDer;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
 
@@ -910,6 +594,9 @@ mod tests {
                         let _ = wh.write_all(b":mock 001 OneUptime :Welcome\r\n").await;
                     } else if trimmed.starts_with("JOIN ") {
                         let _ = wh.write_all(b":OneUptime JOIN #ops\r\n").await;
+                    } else if let Some(token) = trimmed.strip_prefix("PING ") {
+                        let pong = format!(":mock PONG mock {token}\r\n");
+                        let _ = wh.write_all(pong.as_bytes()).await;
                     } else if trimmed.starts_with("QUIT") {
                         break;
                     }
@@ -945,49 +632,6 @@ mod tests {
         assert!(transcripts.iter().any(|l| l == "JOIN #ops"));
         assert!(transcripts.iter().any(|l| l == "PRIVMSG #ops :Line 1"));
         assert!(transcripts.iter().any(|l| l == "PRIVMSG #ops :Line 2"));
-        Ok(())
-    }
-
-    #[test]
-    fn sasl_authenticate_lines_chunks_at_400_bytes_and_terminates_exact_multiples(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // Short payload: single chunk, no trailing "+".
-        let short = sasl_authenticate_lines("bot", "secret");
-        assert_eq!(short.len(), 1);
-        assert!(short[0].starts_with("AUTHENTICATE "));
-        assert_ne!(short[0], "AUTHENTICATE +");
-
-        // Exact 300-byte raw payload => exact 400-byte base64 => 1 chunk of 400 + "AUTHENTICATE +".
-        let u_exact = "tencharbot";
-        let p_exact = "p".repeat(278); // 10 + 1 + 10 + 1 + 278 = 300 raw bytes -> 400 base64 chars
-        let exact = sasl_authenticate_lines(u_exact, &p_exact);
-        assert_eq!(exact.len(), 2);
-        assert_eq!(exact[0].len(), "AUTHENTICATE ".len() + 400);
-        assert_eq!(exact[1], "AUTHENTICATE +");
-        let decoded_exact = base64::engine::general_purpose::STANDARD
-            .decode(exact[0].trim_start_matches("AUTHENTICATE "))?;
-        assert_eq!(
-            String::from_utf8(decoded_exact)?,
-            format!("{u_exact}\0{u_exact}\0{p_exact}")
-        );
-
-        // 300-byte password => >400 base64 bytes (not a multiple of 400) => 2 chunks, no "+".
-        let u_long = "oneuptimebot";
-        let p_long = "k".repeat(IRC_PASSWORD_MAX_BYTES);
-        let chunked = sasl_authenticate_lines(u_long, &p_long);
-        assert_eq!(chunked.len(), 2);
-        assert_eq!(chunked[0].len(), "AUTHENTICATE ".len() + 400);
-        assert!(chunked[1].len() < "AUTHENTICATE ".len() + 400);
-        assert_ne!(chunked[1], "AUTHENTICATE +");
-        let joined_b64: String = chunked
-            .iter()
-            .map(|line| line.trim_start_matches("AUTHENTICATE "))
-            .collect();
-        let decoded_long = base64::engine::general_purpose::STANDARD.decode(joined_b64)?;
-        assert_eq!(
-            String::from_utf8(decoded_long)?,
-            format!("{u_long}\0{u_long}\0{p_long}")
-        );
         Ok(())
     }
 
@@ -1055,10 +699,9 @@ mod tests {
         )
         .await?;
         assert_eq!(rejected.execute_port, "error");
-        let reject_err = rejected.return_values["error"].as_str().unwrap_or("");
-        assert!(
-            reject_err.contains("TLS handshake"),
-            "expected TLS handshake error, got: {reject_err}"
+        assert_eq!(
+            rejected.return_values["error"],
+            json!(format!("The TLS certificate of the IRC server 127.0.0.1:{port} is not trusted: unable to verify the first certificate; if the root CA is installed locally, try running Node.js with --use-system-ca. A self-hosted OneUptime can trust a private certificate authority: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl.trustedCaBundle on Kubernetes."))
         );
         reject_server.await?;
 
@@ -1090,7 +733,12 @@ mod tests {
                             }
                             let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
                             received.push(trimmed.clone());
-                            if trimmed == "CAP REQ :sasl" {
+                            if trimmed == "CAP LS 302" {
+                                let _ = wh.write_all(b":mock CAP * LS :sasl=PLAIN\r\n").await;
+                            } else if let Some(token) = trimmed.strip_prefix("PING ") {
+                                let pong = format!(":mock PONG mock {token}\r\n");
+                                let _ = wh.write_all(pong.as_bytes()).await;
+                            } else if trimmed == "CAP REQ :sasl" {
                                 let _ = wh.write_all(b":mock CAP * ACK :sasl\r\n").await;
                             } else if trimmed == "AUTHENTICATE PLAIN" {
                                 collecting_sasl = true;
@@ -1098,7 +746,7 @@ mod tests {
                             } else if collecting_sasl && trimmed.starts_with("AUTHENTICATE ") {
                                 let payload = trimmed.trim_start_matches("AUTHENTICATE ");
                                 auth_lines.push(payload.to_string());
-                                if payload == "+" || payload.len() < SASL_CHUNK_LENGTH {
+                                if payload == "+" || payload.len() < 400 {
                                     collecting_sasl = false;
                                     let _ = wh
                                         .write_all(b":mock 903 OneUptime :SASL auth ok\r\n")
@@ -1145,12 +793,12 @@ mod tests {
             );
             let (auth_lines, transcripts) = server_task.await?;
             assert_eq!(auth_lines.len(), 2, "expected 2 AUTHENTICATE frames");
-            assert_eq!(auth_lines[0].len(), SASL_CHUNK_LENGTH);
+            assert_eq!(auth_lines[0].len(), 400);
             if expect_terminator {
                 assert_eq!(auth_lines[1], "+");
             } else {
                 assert_ne!(auth_lines[1], "+");
-                assert!(auth_lines[1].len() < SASL_CHUNK_LENGTH);
+                assert!(auth_lines[1].len() < 400);
             }
             let combined_b64: String = auth_lines
                 .iter()
@@ -1170,13 +818,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn irc_step_rejects_incoming_line_exceeding_8_kib_without_newline(
+    async fn irc_step_reads_no_line_longer_than_irc_allows(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let server_task = tokio::spawn(async move {
             if let Ok((mut stream, _)) = listener.accept().await {
-                let flood = vec![b'A'; MAX_IRC_INCOMING_LINE_BYTES * 2];
+                let flood = vec![b'A'; 16_384];
                 let _ = stream.write_all(&flood).await;
                 let _ = stream.flush().await;
                 // Keep socket open briefly so client hits line cap rather than EOF.
@@ -1204,10 +852,9 @@ mod tests {
 
         let outcome = run_irc_send_message(&args, &policy, None, &mut harness.context()).await?;
         assert_eq!(outcome.execute_port, "error");
-        let err = outcome.return_values["error"].as_str().unwrap_or("");
-        assert!(
-            err.contains("longer than 8192 bytes"),
-            "expected bounded line length error, got: {err}"
+        assert_eq!(
+            outcome.return_values["error"],
+            json!(format!("The server at 127.0.0.1:{port} did not answer like an IRC server. Check IRC Server, Port and Disable TLS."))
         );
         server_task.await?;
         Ok(())
