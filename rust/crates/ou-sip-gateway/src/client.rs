@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use rand::RngCore;
 use serde::Serialize;
-use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -25,6 +24,7 @@ use crate::leg::{Call, Leg, RingTime, Rung};
 use crate::rtp::{bridge_rtp_sessions, RtpSession};
 use crate::sip_message::{contains_sip_ctl, serialize_sip_request};
 use crate::sound::Sound;
+use crate::talk::{Keypad, Keys, Talk};
 use crate::transport::{open_sip_transport, SipEndpointConfig, SipTransport, To};
 use crate::tts::{Speech, TtsEngine};
 use crate::way::own_contact;
@@ -108,12 +108,22 @@ pub struct SipCallResult {
     pub status_message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dtmf_digit: Option<String>,
+    /// Whether OneUptime took the key while the call went on, and the call said what came of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub key_is_answered: bool,
     pub duration_seconds: u64,
 }
 
 /// What is awaited when the callee presses a key: the action link's callback.
 pub type DtmfCallback =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// What a call says in English.
+#[derive(Debug, Clone, Default)]
+pub struct InEnglish {
+    pub message: String,
+    pub keypad: Option<Keypad>,
+}
 
 /// An outbound call to place (`SipCallInput`); numbers are JavaScript's,
 /// as the control API was sent them.
@@ -124,8 +134,12 @@ pub struct SipCallInput {
     pub from: Option<String>,
     pub message: String,
     pub language: Option<String>,
-    /// The message in English, for a language the gateway has no voice for.
-    pub english: Option<String>,
+    /// The keys the message asks for. Without them, the first key ends the call.
+    pub keypad: Option<Keypad>,
+    /// The same in English, for a language the gateway has no voice for.
+    pub english: Option<InEnglish>,
+    /// What signs a key that is brought to OneUptime.
+    pub gateway_secret: Option<String>,
     pub repeat_count: Option<f64>,
     pub dtmf_timeout_ms: Option<f64>,
     pub ring_timeout_ms: Option<f64>,
@@ -439,6 +453,7 @@ impl SipClient {
             sip_status_code: 500,
             status_message: error.to_string(),
             dtmf_digit: None,
+            key_is_answered: false,
             duration_seconds: js::rounded_seconds(started_at.elapsed()),
         }))
     }
@@ -458,9 +473,9 @@ impl SipClient {
         let speech = Speech {
             text: &input.message,
             language: input.language.as_deref(),
-            english: input.english.as_deref(),
+            english: (input.english.as_ref()).map(|english| english.message.as_str()),
         };
-        let pcm_audio = self.tts.speak(&speech).await?;
+        let page = self.tts.speak(&speech).await?;
         let sound = Sound::open(
             Arc::clone(rtp),
             &self.endpoint,
@@ -484,6 +499,7 @@ impl SipClient {
             sip_status_code: status,
             status_message: why,
             dtmf_digit: None,
+            key_is_answered: false,
             duration_seconds,
         };
         let rung = leg.rung().await?;
@@ -511,32 +527,24 @@ impl SipClient {
             }
         }
 
-        // 2. The speech, and a window for a key after each time it is spoken.
+        // 2. The speech, and what comes of each key.
         let answered_at = Instant::now();
-        let (press, mut pressed) = watch::channel(None);
-        rtp.on_dtmf(move |key| {
-            // The first one counts.
-            press.send_if_modified(|pressed| pressed.is_none() && pressed.replace(key).is_none());
-        });
-        let speech = async {
-            for _ in 0..js::loop_count(js::max(1.0, input.repeat_count.unwrap_or(1.0))) {
-                rtp.stream_pcm16_audio(&pcm_audio, input.frame_interval_ms)
-                    .await?;
-                rtp.listens_for(in_ms(input.dtmf_timeout_ms.unwrap_or(8_000.0)))
-                    .await;
-            }
-            Ok::<_, GatewayError>(())
+        let mut keys = Keys::heard_by(rtp);
+        let talk = Talk {
+            call_id: &call_id,
+            input,
+            tts: &self.tts,
+            rtp,
+            leg: &leg,
         };
-        // The first key stops the speech at once (barge-in), and so does a hang-up.
         tokio::select! {
-            spoken = speech => spoken?,
-            _ = pressed.wait_for(Option::is_some) => {}
-            () = leg.hung_up() => {}
+            said = talk.go_on(page, &mut keys) => said?,
             () = rtp.is_held_for(STAYS_ON_HOLD_FOR) => {
                 tracing::warn!("Call {call_id} is ended: it was on hold for {} seconds", STAYS_ON_HOLD_FOR.as_secs());
             }
         }
-        let dtmf_digit = pressed.borrow().map(String::from);
+        let key_is_answered = keys.is_answered;
+        let dtmf_digit = keys.last().map(String::from);
         if let (Some(digit), Some(on_dtmf)) = (dtmf_digit.as_ref(), input.on_dtmf.as_ref()) {
             on_dtmf(digit.clone()).await;
         }
@@ -552,6 +560,7 @@ impl SipClient {
                 None => "Call answered and alert message spoken.".to_string(),
             },
             dtmf_digit,
+            key_is_answered,
             duration_seconds: js::rounded_seconds(answered_at.elapsed()).max(1),
         })
     }
