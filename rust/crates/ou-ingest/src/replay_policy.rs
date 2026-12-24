@@ -15,7 +15,9 @@ use chrono::{DateTime, Utc};
 use ou_cache::generations::{register_listener, GenerationBumpListener};
 use ou_config::js::{trim as trim_js, utf16_len as js_length};
 use ou_db_pg::Slug;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use ou_model_hooks::rum_application::normalize_user_property_keys;
 use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
 use ou_model_hooks::rum_application::replay_settings::{
@@ -709,14 +711,26 @@ impl SessionReplayPolicySource for PgSessionReplayPolicySource {
             None
         } else {
             let slug = Slug::get_slug(app_identifier, Some(RUM_APPLICATION_TEXT_MAX_LENGTH));
-            sqlx::query_scalar(CREATE_APPLICATION_SQL)
-                .bind(project_id)
-                .bind(app_identifier)
-                .bind(slug)
-                .bind(chrono::SubsecRound::trunc_subsecs(Utc::now(), 3))
-                .fetch_one(&self.pool)
-                .await
-                .ok()
+            let create = async {
+                let mut transaction = self.pool.begin().await?;
+                let id: Uuid = sqlx::query_scalar(CREATE_APPLICATION_SQL)
+                    .bind(project_id)
+                    .bind(app_identifier)
+                    .bind(slug)
+                    .bind(chrono::SubsecRound::trunc_subsecs(Utc::now(), 3))
+                    .fetch_one(&mut *transaction)
+                    .await?;
+                queue_rules_of_discovered_resource(
+                    &mut transaction,
+                    "RumApplication",
+                    project_id,
+                    &id.to_string(),
+                )
+                .await?;
+                transaction.commit().await?;
+                Ok::<_, sqlx::Error>(id)
+            };
+            create.await.ok()
         };
         if let Some(id) = created {
             // Made through `RumApplicationService.create`, it took its project's label and owner

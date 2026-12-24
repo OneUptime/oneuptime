@@ -34,7 +34,9 @@ use ou_message_queues::service::{
 };
 use ou_message_queues::system::more_specific_messaging_system;
 use ou_message_queues::text::{js_number, truncate_to_length};
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use ou_telemetry::inventory::heartbeat::{write_sighting, HeartbeatTarget, MetadataValue};
 use ou_workers::ExecutorDeps;
 use sha2::{Digest, Sha256};
@@ -483,7 +485,7 @@ async fn find_or_create_by_identity(
     };
     let id = Uuid::new_v4();
     let now = Utc::now();
-    let inserted = sqlx::query(
+    let insert = sqlx::query(
         r#"INSERT INTO "MessageQueue"
                (_id, "createdAt", "updatedAt", version, "projectId", name, slug,
                 "queueIdentifier", "messagingSystem", "destinationName", "brokerScope",
@@ -506,11 +508,24 @@ async fn find_or_create_by_identity(
             .map(|scope| truncate_to_length(scope, SHORT_TEXT_LENGTH)),
     )
     .bind(clean_broker_address(sighting.broker_address))
-    .bind(source)
-    .execute(&deps.pool)
-    .await;
-    match inserted {
-        Ok(done) if done.rows_affected() > 0 => {
+    .bind(source);
+    let create = async {
+        let mut transaction = deps.pool.begin().await?;
+        let is_new = insert.execute(&mut *transaction).await?.rows_affected() > 0;
+        if is_new {
+            queue_rules_of_discovered_resource(
+                &mut transaction,
+                "MessageQueue",
+                &project_id.to_string(),
+                &id.to_string(),
+            )
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok::<_, sqlx::Error>(is_new)
+    };
+    match create.await {
+        Ok(true) => {
             budget.note_created(project_id);
             // Its project's label and owner rules, as `runCreatedSideEffects` applied them to
             // the queue it made without hooks.

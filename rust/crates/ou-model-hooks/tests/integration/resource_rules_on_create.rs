@@ -10,17 +10,19 @@
 use async_trait::async_trait;
 use ou_db_pg::{
     find_column, find_relation, find_table, join_table_columns, AuditUpdate, CreateBy, DbError,
-    HookContext, InteractionProps, ModelHooks, OnCreate, PgHookRegistry, PgService,
+    HookContext, InteractionProps, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
 };
+use ou_jobs::PgJobQueue;
 use ou_model_hooks::resource_rules::{
-    kinds_ruled_on_create, ruled_resource, run_resource_pass, ResourceRuleAction, ResourceRulePass,
-    RuledResource,
+    apply_queued_rules, kinds_ruled_on_create, ruled_resource, run_resource_pass,
+    ResourceRuleAction, ResourceRulePass, RuledResource, APPLY_RULES_JOB, RULED_RESOURCES,
 };
 use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -274,11 +276,13 @@ fn row_of(kind: &RuledResource, name: &str) -> Value {
     let identifier = format!("{name}-id");
     match kind.table {
         "CloudResource" => json!({ "name": name, "resourceIdentifier": identifier }),
+        "DataAsset" => json!({ "name": name, "assetKey": identifier }),
         "DataPipeline" => json!({
             "jobNamespace": "airflow://prod",
             "jobName": name,
             "pipelineKey": format!("airflow://prod/{name}"),
         }),
+        "DataStore" => json!({ "name": name, "storeKey": identifier, "kind": "postgresql" }),
         "DatabaseServer" => {
             json!({ "name": name, "databaseIdentifier": identifier, "dbSystem": "postgresql" })
         }
@@ -946,5 +950,195 @@ async fn cloud_and_open_stack_rules_are_for_what_they_name() -> TestResult {
         labels_of(&pool, open_stack, &east).await?,
         vec![prod.clone()]
     );
+    Ok(())
+}
+
+/// Ends a create as a server that stops does: once the row is written, before its rules are
+/// applied.
+struct EndsTheCreate;
+
+#[async_trait]
+impl ModelHooks for EndsTheCreate {
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        _created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        Err(DbError::Failed("The server stopped.".to_string()))
+    }
+}
+
+/// The jobs that wait to apply the rules of a new resource: what each is told, and in how many
+/// seconds it runs.
+async fn waiting_jobs(pool: &PgPool) -> TestResult<Vec<(Value, f64)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "payload"->'data', EXTRACT(EPOCH FROM "available_at" - now())::float8
+           FROM "ou_jobs" WHERE "payload"->>'jobName' = $1 ORDER BY "id""#,
+    )
+    .bind(APPLY_RULES_JOB)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// A resource of every kind whose create ended before its rules were applied gets them from the
+/// job that was written with it, each once however often it runs. A create that comes to its end
+/// leaves no job behind.
+#[tokio::test]
+async fn a_job_applies_the_rules_of_a_resource_whose_create_ended_early() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let whole = service(&pool)?;
+    let label = json!({ "name": "Auto", "color": "#000000" });
+    let label = seed(&pool, "Label", label).await?;
+    let store = json!({ "name": "orders", "storeKey": "orders", "kind": "postgresql" });
+    let store = seed(&pool, "DataStore", store).await?;
+    // The rules of a monitor are applied by its own follow-up job.
+    for kind in RULED_RESOURCES
+        .iter()
+        .filter(|kind| kind.table != "Monitor")
+    {
+        let table = kind.table;
+        if kind.has_label_rules {
+            Rule::new(json!({ "name": "Everything" }))
+                .labels(&[label.as_str()])
+                .seed(&pool, &format!("{table}LabelRule"))
+                .await?;
+        }
+        Rule::new(json!({ "name": "Owners" }))
+            .owners(&[ADA], &[TEAM])
+            .seed(&pool, &format!("{table}OwnerRule"))
+            .await?;
+        let row = |name: &str| {
+            let mut row = row_of(kind, name);
+            if table == "DataAsset" {
+                row["dataStoreId"] = json!(store);
+            }
+            row
+        };
+
+        let mut hooks = PgHookRegistry::new();
+        hooks.register_additional(table, Arc::new(EndsTheCreate))?;
+        let cut = service_over(hooks, &pool, Arc::default())?;
+        assert!(create(&cut, table, row("cut")).await.is_err(), "{table}");
+        let jobs = waiting_jobs(&pool).await?;
+        let [(data, waits)] = jobs.as_slice() else {
+            return Err(format!("{table}: {jobs:?}").into());
+        };
+        let id = data["recordId"].as_str().ok_or("no recordId")?;
+        assert_eq!(
+            data,
+            &json!({ "table": table, "projectId": PROJECT, "recordId": id })
+        );
+        assert!((1.0..=45.0).contains(waits), "{table}: {waits}");
+        assert!(owners_of(&pool, kind, "userId", id).await?.is_empty());
+
+        for _ in 0..2 {
+            apply_queued_rules(&pool, &whole, &DashboardUrl::default(), data).await?;
+            if kind.has_label_rules {
+                let labels = labels_of(&pool, kind, id).await?;
+                assert_eq!(labels, std::slice::from_ref(&label));
+            }
+            for (column, owner) in [("userId", ADA), ("teamId", TEAM)] {
+                let owners = owners_of(&pool, kind, column, id).await?;
+                assert_eq!(owners, [(owner.to_string(), false, None)], "{table}");
+            }
+        }
+        assert!(waiting_jobs(&pool).await?.is_empty(), "{table}");
+
+        // The hooks of these three, which apply their rules, are another crate's.
+        if !["DataAsset", "DataStore", "OnCallDutyPolicy"].contains(&table) {
+            create(&whole, table, row("whole")).await?;
+            assert!(waiting_jobs(&pool).await?.is_empty(), "{table}");
+        }
+    }
+    Ok(())
+}
+
+/// Rules that could not be read when a resource was made are applied by its job as soon as they
+/// can be, and those that were applied already are not applied again.
+#[tokio::test]
+async fn rules_that_could_not_be_read_are_applied_later() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let service = service(&pool)?;
+    let label = json!({ "name": "Auto", "color": "#000000" });
+    let label = seed(&pool, "Label", label).await?;
+    Rule::new(json!({ "name": "Everything" }))
+        .labels(&[label.as_str()])
+        .seed(&pool, "HostLabelRule")
+        .await?;
+    Rule::new(json!({ "name": "Owners" }))
+        .owners(&[ADA], &[])
+        .seed(&pool, "HostOwnerRule")
+        .await?;
+    sqlx::raw_sql(r#"ALTER TABLE "HostLabelRule" RENAME TO "Away""#)
+        .execute(&pool)
+        .await?;
+
+    let host = kind("Host")?;
+    let id = create(&service, "Host", row_of(host, "web")).await?;
+    assert!(labels_of(&pool, host, &id).await?.is_empty());
+    let owners = owners_of(&pool, host, "userId", &id).await?;
+    assert_eq!(owners, [(ADA.to_string(), false, None)]);
+    let jobs = waiting_jobs(&pool).await?;
+    let [(data, waits)] = jobs.as_slice() else {
+        return Err(format!("one job waits: {jobs:?}").into());
+    };
+    assert_eq!(data["recordId"], json!(id));
+    assert!(*waits <= 0.0, "it runs at once, not in {waits} s");
+
+    let dashboard = DashboardUrl::default();
+    let while_away = apply_queued_rules(&pool, &service, &dashboard, data).await;
+    assert!(while_away.is_err());
+    sqlx::raw_sql(r#"ALTER TABLE "Away" RENAME TO "HostLabelRule""#)
+        .execute(&pool)
+        .await?;
+    apply_queued_rules(&pool, &service, &dashboard, data).await?;
+    assert_eq!(labels_of(&pool, host, &id).await?, [label]);
+    assert_eq!(owners_of(&pool, host, "userId", &id).await?, owners);
+    assert!(waiting_jobs(&pool).await?.is_empty());
+    Ok(())
+}
+
+/// Whoever makes a resource with SQL of its own, and applies its rules then, queues the job with
+/// it that applies them otherwise.
+#[test]
+fn whoever_applies_the_rules_of_what_it_makes_queues_their_job_too() -> TestResult {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut folders = Vec::new();
+    for entry in std::fs::read_dir(&crates)? {
+        let sources = entry?.path().join("src");
+        if sources.is_dir() {
+            folders.push(sources);
+        }
+    }
+    let mut makers: Vec<PathBuf> = Vec::new();
+    let mut without_a_job: Vec<PathBuf> = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = std::fs::read_to_string(&path)?;
+                let text = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+                let applies = text.contains(" apply_rules_to_discovered_resource(");
+                if !applies || text.contains("fn apply_rules_to_discovered_resource(") {
+                    continue;
+                }
+                if !text.contains("queue_rules_of_discovered_resource(") {
+                    without_a_job.push(path.clone());
+                }
+                makers.push(path);
+            }
+        }
+    }
+    assert!(makers.len() >= 11, "{makers:?}");
+    assert_eq!(without_a_job, Vec::<PathBuf>::new());
     Ok(())
 }
