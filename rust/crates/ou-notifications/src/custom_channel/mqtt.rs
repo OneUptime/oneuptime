@@ -30,9 +30,9 @@ use url::Url;
 use self::packets::{Answer, Version, DISCONNECT, PACKET_ID, PUBREL_PACKET};
 use self::wire::{dial, Socket, Wire};
 use super::{
-    render_mqtt_topic_template, resolve_host_ips, CustomChannelDeliveryOutcome,
-    CustomChannelFailure, MqttChannelConfig, CUSTOM_CHANNEL_EVENT_HEADER,
-    CUSTOM_CHANNEL_SIGNATURE_HEADER, DEFAULT_MQTT_CLIENT_ID_PREFIX,
+    find_host_ips, render_mqtt_topic_template, CustomChannelDeliveryOutcome, CustomChannelFailure,
+    MqttChannelConfig, CUSTOM_CHANNEL_EVENT_HEADER, CUSTOM_CHANNEL_SIGNATURE_HEADER,
+    DEFAULT_MQTT_CLIENT_ID_PREFIX,
 };
 use crate::another_try::AnotherTry;
 
@@ -166,7 +166,7 @@ pub(super) async fn publish(
         Ok(page) => page,
         Err(refusal) => return not_published(1, refusal),
     };
-    let broker = match Broker::find(policy, channel).await {
+    let broker = match Broker::find(policy, channel, retry_delays).await {
         Ok(broker) => broker,
         Err(refusal) => return not_published(1, refusal),
     };
@@ -234,7 +234,11 @@ impl Publication {
 
 impl<'a> Broker<'a> {
     /// The broker of `channel`, once each of its addresses is one that may be called.
-    async fn find(policy: &SsrfPolicy, channel: &'a MqttChannelConfig) -> Result<Self, Refusal> {
+    async fn find(
+        policy: &SsrfPolicy,
+        channel: &'a MqttChannelConfig,
+        retry_delays: [Duration; 2],
+    ) -> Result<Self, Refusal> {
         let refused = |why: &str| Refusal::of_settings(CustomChannelFailure::UrlRefused, why);
         let address = Url::parse(channel.broker_url.trim())
             .map_err(|_| refused("MQTT broker URL is not valid."))?;
@@ -253,7 +257,7 @@ impl<'a> Broker<'a> {
             .host_str()
             .ok_or_else(|| refused("MQTT broker URL has no host."))?;
         let port = address.port().unwrap_or(default_port);
-        let ips = resolve_host_ips(host, port)
+        let ips = find_host_ips(host, port, retry_delays)
             .await
             .map_err(|(failure, why)| Refusal::of_settings(failure, why))?;
         // The rules are those of a webhook, which know only a webhook's addresses.

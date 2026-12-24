@@ -183,7 +183,7 @@ async fn mattermost_and_matrix_reject_private_metadata_dns_and_empty_ips_before_
         for ips in &bad_ip_sets {
             let err = call_pinned_server(
                 &strict,
-                PinnedServerCall {
+                &PinnedServerCall {
                     workspace_type: workspace,
                     method: Method::POST,
                     server_url: &format!("http://chat.public-example.test:{port}"),
@@ -212,7 +212,7 @@ async fn mattermost_and_matrix_reject_private_metadata_dns_and_empty_ips_before_
     };
     let redirect_err = call_pinned_server(
         &loopback_allowed,
-        PinnedServerCall {
+        &PinnedServerCall {
             workspace_type: WorkspaceType::Mattermost,
             method: Method::GET,
             server_url: &format!("http://chat.pinned.test:{port}"),
@@ -222,7 +222,8 @@ async fn mattermost_and_matrix_reject_private_metadata_dns_and_empty_ips_before_
             resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
         },
     )
-    .await;
+    .await
+    .map_err(|not_done| not_done.error);
     assert!(
         matches!(
             redirect_err,
@@ -272,7 +273,7 @@ async fn mattermost_and_matrix_pin_dns_to_validated_ips_and_block_live_localhost
     };
     let answer = call_pinned_server(
         &loopback_allowed,
-        PinnedServerCall {
+        &PinnedServerCall {
             workspace_type: WorkspaceType::Mattermost,
             method: Method::POST,
             server_url: &format!("http://mattermost.pinned.test:{port}"),
@@ -357,7 +358,7 @@ async fn an_answer_of_a_chat_server_is_read_up_to_a_limit() -> Result<(), TestEr
     ] {
         let answered = call_pinned_server(
             &policy,
-            PinnedServerCall {
+            &PinnedServerCall {
                 workspace_type,
                 method: Method::GET,
                 server_url: &server_url,
@@ -370,7 +371,7 @@ async fn an_answer_of_a_chat_server_is_read_up_to_a_limit() -> Result<(), TestEr
         .await;
         let read = match &answered {
             Ok(answer) => Ok(answer["id"].as_str().unwrap_or_default()),
-            Err(error) => Err(error.message.as_str()),
+            Err(not_done) => Err(not_done.error.message.as_str()),
         };
         assert_eq!(read, expected);
     }
@@ -384,7 +385,7 @@ async fn a_mattermost_message_goes_through_a_proxy_named_by_its_host_name() -> R
     if is_behind_a_proxy() {
         let answered = call_pinned_server(
             &SsrfPolicy::default(),
-            PinnedServerCall {
+            &PinnedServerCall {
                 workspace_type: WorkspaceType::Mattermost,
                 method: Method::POST,
                 server_url: "http://chat.example.com",

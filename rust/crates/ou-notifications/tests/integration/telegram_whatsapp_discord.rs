@@ -4,7 +4,7 @@
 use crate::support::{hang_up_server, refused_url, Answer, FakeServer, TestResult};
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_markdown::{utf16_len, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE};
-use ou_notifications::voice_sms::Tries;
+use ou_notifications::tries::{Failure, Tries};
 use ou_notifications::{
     is_valid_discord_webhook_url, is_valid_telegram_secret_token, scrub_telegram_bot_token,
     send_discord_webhook, verify_whatsapp_signature, MessagingError, TelegramClient,
@@ -219,9 +219,12 @@ fn telegram_is_api_telegram_org_and_asked_again_for_half_a_minute() {
     let client = TelegramClient::default();
     assert_eq!(client.base_url, "https://api.telegram.org");
     let tries = Tries {
+        most: 3,
         first_wait: Duration::from_secs(1),
+        grows: 2,
+        longest_wait: Duration::from_secs(15),
         begins_within: Duration::from_secs(30),
-        repeats_unanswered: false,
+        again_after: Failure::Failed,
     };
     assert_eq!(client.tries, tries);
     assert_eq!(WhatsAppClient::default().tries, tries);
