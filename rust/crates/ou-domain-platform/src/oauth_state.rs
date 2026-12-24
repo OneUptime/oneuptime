@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use ou_base_api::extract_cookie_value;
 use ou_cache::AtomicCacheBackend;
 use ou_crypto::timing_safe_equal;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_notifications::chat_members::{
     create_as_member, member_props, read_as_member, ChatMember, ChatRecordKind, ChatRefusal,
 };
@@ -23,6 +24,7 @@ pub use ou_notifications::connect_requests::{
     WorkspaceConnectRequestTeamsPlace, WorkspacePendingAction, WorkspacePendingActionKind,
     CONNECT_REQUEST_QUERY_PARAM,
 };
+use ou_notifications::{log_button_press, PressedAt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -413,6 +415,49 @@ fn pending_state_move(
     }
 }
 
+/// Writes in Notification Logs that `member` did `mv` with a button, as the button writes it for
+/// somebody whose account was connected already.
+async fn log_finished_press(
+    pool: &PgPool,
+    member: &ChatMember,
+    mv: &PendingStateMove,
+    kind: WorkspacePendingActionKind,
+    record_id: Uuid,
+    request: &WorkspaceConnectRequestRecord,
+) {
+    let Some(workspace) = WorkspaceType::from_value(&request.workspace_type) else {
+        return;
+    };
+    let record = mv.noun.to_lowercase().replace(' ', "_");
+    let button = match kind {
+        WorkspacePendingActionKind::Acknowledge => format!("acknowledge_{record}"),
+        WorkspacePendingActionKind::Resolve => format!("resolve_{record}"),
+        WorkspacePendingActionKind::MarkAsOngoing => format!("mark_{record}_as_ongoing"),
+        WorkspacePendingActionKind::MarkAsComplete => format!("mark_{record}_as_complete"),
+        // None of them is a move.
+        WorkspacePendingActionKind::SavePrivateNote
+        | WorkspacePendingActionKind::SavePublicNote
+        | WorkspacePendingActionKind::ApprovePublicNote => return,
+    };
+    let in_slack = request
+        .slack
+        .as_ref()
+        .and_then(|at| at.channel_id.as_deref());
+    let in_teams = request.teams.as_ref().map(|at| at.conversation_id.as_str());
+    let pressed_at = PressedAt {
+        workspace,
+        channel_id: in_slack.or(in_teams),
+    };
+    log_button_press(
+        pool,
+        member,
+        pressed_at,
+        &button,
+        Some((mv.kind, record_id)),
+    )
+    .await;
+}
+
 /// Executes a spent `WorkspaceConnectRequest` as the newly linked project member (`user_id`),
 /// matching `WorkspaceConnectCompletion.complete`. Never fails the account link itself.
 pub(crate) async fn complete_connect_request(
@@ -579,6 +624,7 @@ pub(crate) async fn complete_connect_request(
     .await
     {
         Ok(_) => {
+            log_finished_press(pool, &member, &mv, action.kind, record_id, request).await;
             let label = target_state_name.as_deref().unwrap_or("updated");
             (
                 ConnectRequestOutcome::Done,
@@ -1484,6 +1530,9 @@ mod tests {
         Ok(())
     }
 
+    /// A press in Notification Logs: what it says, the chat, its channel, who pressed and on what.
+    type LoggedPress = (String, String, Option<String>, Option<Uuid>, Option<Uuid>);
+
     #[tokio::test]
     async fn complete_connect_request_handles_no_action_invalid_id_already_resolved_and_missing_state(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1578,7 +1627,13 @@ mod tests {
             expires_at: (Utc::now() + chrono::Duration::minutes(10)).to_rfc3339(),
             pending_action,
             again,
-            slack: None,
+            slack: Some(WorkspaceConnectRequestSlackPlace {
+                team_id: None,
+                channel_id: Some("C1".to_string()),
+                thread_ts: None,
+                response_url: None,
+                direct_message_channel_id: None,
+            }),
             teams: None,
         };
 
@@ -1754,6 +1809,21 @@ mod tests {
         .await;
         assert_eq!(o8, ConnectRequestOutcome::Done, "{msg8}");
         assert!(msg8.contains("marked as Resolved"), "{msg8}");
+        // Notification Logs say who pressed it, and nothing of what was not done (#17478).
+        let pressed: Vec<LoggedPress> = sqlx::query_as(
+            r#"SELECT "message", "workspaceType", "channelId", "userId", "incidentId"
+                   FROM "WorkspaceNotificationLog" WHERE "actionType" = 'ButtonPressed'"#,
+        )
+        .fetch_all(&pool)
+        .await?;
+        let expected = (
+            "User pressed button: resolve_incident".to_string(),
+            "Slack".to_string(),
+            Some("C1".to_string()),
+            Some(user_id),
+            Some(open_inc),
+        );
+        assert_eq!(pressed, [expected]);
 
         // 9. Mattermost callback WITH live PG: missing state, invalid project/user UUIDs,
         // non-member refusal, invalid mm user id, project not connected, and valid connected save.

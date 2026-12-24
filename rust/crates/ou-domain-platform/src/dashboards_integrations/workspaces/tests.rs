@@ -1689,10 +1689,10 @@ impl PublicNoteApprovalPresses for RecordedNotePresses {
         let answer = match press {
             PublicNotePress::StartReject => PublicNotePressed::AskForReason,
             PublicNotePress::Approve => {
-                PublicNotePressed::Answer(FeedMarkdown::as_markdown("You **approved** it."))
+                PublicNotePressed::Decided(FeedMarkdown::as_markdown("You **approved** it."))
             }
             PublicNotePress::Reject { .. } => {
-                PublicNotePressed::Answer(FeedMarkdown::as_markdown("You **rejected** it."))
+                PublicNotePressed::Decided(FeedMarkdown::as_markdown("You **rejected** it."))
             }
         };
         let pressed = (member.user_id, value.clone(), format!("{press:?}"));
@@ -1700,6 +1700,9 @@ impl PublicNoteApprovalPresses for RecordedNotePresses {
         Ok(answer)
     }
 }
+
+/// A press in Notification Logs: what it says, the chat, its channel, who pressed and on what.
+type LoggedPress = (String, String, Option<String>, Option<Uuid>, Option<Uuid>);
 
 #[tokio::test]
 async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult {
@@ -2041,9 +2044,9 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
     // the button asked about, as the member the Mattermost account is connected to.
     let key = &state.config.token_signing_key;
     let asked = PublicNoteApprovalValue {
-        kind: PublicNoteKind::Incident,
+        kind: PublicNoteKind::ScheduledMaintenance,
         project_id,
-        record_id: Uuid::new_v4(),
+        record_id: sm_id,
         note_id: Uuid::new_v4(),
         submitted_at: "2026-12-23T02:00:00.000Z".to_owned(),
         step_id: Uuid::new_v4().to_string(),
@@ -2123,6 +2126,30 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
     ]
     .map(|press| (user_id, asked.clone(), press.to_owned()));
     assert_eq!(*note_presses.0.lock(), pressed);
+
+    // Each press that did something is in Notification Logs (#17478).
+    let logged: Vec<LoggedPress> = sqlx::query_as(
+        r#"SELECT "message", "workspaceType", "channelId", "userId", "scheduledMaintenanceId"
+           FROM "WorkspaceNotificationLog" WHERE "actionType" = 'ButtonPressed'
+           ORDER BY "createdAt""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let did = [
+        "mark_scheduled_maintenance_as_ongoing",
+        "approve_public_note",
+        "reject_public_note",
+    ]
+    .map(|button| {
+        (
+            format!("User pressed button: {button}"),
+            "Mattermost".to_owned(),
+            Some(mm_channel.to_owned()),
+            Some(user_id),
+            Some(sm_id),
+        )
+    });
+    assert_eq!(logged, did);
     Ok(())
 }
 

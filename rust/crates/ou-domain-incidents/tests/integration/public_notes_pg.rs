@@ -444,7 +444,9 @@ impl World {
 /// What a press in a chat says to whoever made it.
 fn answered(pressed: Result<PublicNotePressed, ChatRefusal>) -> Result<String, String> {
     match pressed {
-        Ok(PublicNotePressed::Answer(answer)) => Ok(answer.into_string()),
+        Ok(PublicNotePressed::Decided(answer) | PublicNotePressed::Answer(answer)) => {
+            Ok(answer.into_string())
+        }
         Ok(PublicNotePressed::AskForReason) => Ok("Why?".to_string()),
         Err(ChatRefusal::Said(said) | ChatRefusal::Unavailable(said)) => Err(said),
         Err(ChatRefusal::NotConnected) => Err("not connected".to_string()),
