@@ -10,26 +10,23 @@
 //!
 //! - how many of the last day's records the filter matches, its query read as ingest reads it
 //!   (one bounded ClickHouse count, over the services whose records the person may read), and of
-//!   those how many Security Events' log scan reads, where it reads the project's logs;
-//! - whether Security Events reads the signal at all, and whether the filter is one of
+//!   those how many Security Events reads, where it scans the project's logs or its traces: the
+//!   scan's own prefilter;
+//! - the monitors, dashboards, saved views, recording rules and request SLOs whose queries can
+//!   keep the same records (`findTelemetryQueryReaders`, through
+//!   [`crate::telemetry_field_readers`]): named where the person may read them, counted where
+//!   they may not;
+//! - which scans of Security Events read the signal at all, and whether the filter is one of
 //!   OneUptime's own OpenStack filters, which keep the lines Security Events reads;
 //! - for a sample of records Security Events reads, its enabled rules that fire at a count, and
 //!   about how many each then needs of what the sample keeps.
 //!
 //! It reads; it changes nothing, and it never refuses a filter for what it would take.
-//!
-//! - the monitors, dashboards, saved views, recording rules and request SLOs whose queries can
-//!   keep the same records (`findTelemetryQueryReaders`, through
-//!   [`crate::telemetry_field_readers`]): named where the person may read them, counted where
-//!   they may not.
-//!
-//! Not worked out here yet, and answered as not checked, which the form says, so the answer
-//! never claims that nothing reads them: how many of a trace filter's spans Security Events'
-//! Traces source reads, and its rules that fire at a count, whose scan is not ported (#14511).
 
 use crate::caller_guard::{holds_any_of, CallerGuard, Check};
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_log_scan::prefilter_condition;
+use crate::security_telemetry_scan::statements::push_trace_candidate_condition;
 use crate::service_map_details::{ok, read_body, server_failure, thrown};
 use crate::state::PlatformDomainState;
 use crate::telemetry_field_readers::{
@@ -45,22 +42,23 @@ use ou_analytics_api::read_scope::{PgResourceScopeStore, ReadScopes};
 use ou_analytics_api::scope::{
     may_operate_on_table, CallerContext, OperationKind, TelemetryReadScope, TelemetryServiceFilter,
 };
-use ou_db_ch::statement::{format_clickhouse_datetime64, ParamOptions};
+use ou_analytics_api::telemetry_filter_sql::{filter_condition, filter_row_columns};
+use ou_db_ch::statement::format_clickhouse_datetime64;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement, TimeoutOverflowMode};
 use ou_db_pg::{
     find_table, DatabaseRequestType, DbError, HeldPermissions, InteractionProps, PgService,
     RbacEngine,
 };
-use ou_schema_ir::{find_ch_table, ChColumnDescriptor, ChTableDescriptor};
+use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use ou_security::log_parsers::security_log_prefilter;
 use ou_telemetry::pipelines::{
     compile_filter, is_openstack_default_drop_filter, CompiledFilter, DropFilterAction,
-    DropFilterRule, FilterComparison, FilterOp,
+    DropFilterRule,
 };
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -89,12 +87,6 @@ const READER_KINDS: [&str; 5] = [
     "RecordingRule",
     "ServiceLevelObjective",
 ];
-
-/// The attributes map's column type (`TableColumnType.MapStringString`).
-const MAP_STRING_STRING: &str = "Map(String, String)";
-
-/// The fields ingest stamps only on a record the filter let through: the filter never reads them.
-const STAMPED_AFTER_THE_FILTER: [&str; 3] = ["_id", "createdAt", "retentionDate"];
 
 /// Who may ask anything: someone signed in or holding a key (`requireUserAuthentication`).
 static SIGNED_IN: CallerGuard = CallerGuard::sent(&[Check::SignedIn]);
@@ -272,187 +264,6 @@ pub fn read_request(body: &Value, signal: Signal) -> Result<Request, String> {
 }
 
 // ============================================================================
-// The filter's query as a ClickHouse condition (`TelemetryFilterQuerySql`)
-// ============================================================================
-
-/// The columns a record of the signal carries when a drop filter reads it, by name: the
-/// fields a query names that are no attribute (`getFilterRowColumns`).
-pub fn filter_row_columns(
-    table: &'static ChTableDescriptor,
-) -> BTreeMap<&'static str, &'static ChColumnDescriptor> {
-    table
-        .columns()
-        .iter()
-        .filter(|column| {
-            !STAMPED_AFTER_THE_FILTER.contains(&column.key) && is_identifier(column.key)
-        })
-        .map(|column| (column.key, column))
-        .collect()
-}
-
-/// `/^[A-Za-z_][A-Za-z0-9_]*$/`.
-fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// An attribute as the engine reads it: its own key, else `resource.<key>`, else `""`.
-fn push_attribute(statement: &mut Statement, key: &str) {
-    statement.push_sql("if(mapContains(attributes, ");
-    statement.push_text_param(key, ParamOptions::plain());
-    statement.push_sql("), attributes[");
-    statement.push_text_param(key, ParamOptions::plain());
-    statement.push_sql("], attributes[");
-    statement.push_text_param(&format!("resource.{key}"), ParamOptions::plain());
-    statement.push_sql("])");
-}
-
-/// A column's value as the text the engine compares (`String(value)`): a list joins its items
-/// with commas, the attributes map is an object. The column's name is the table's own.
-fn push_column_text(statement: &mut Statement, column: &ChColumnDescriptor) {
-    match column.column_type {
-        MAP_STRING_STRING => {
-            statement.push_sql("'[object Object]'");
-        }
-        "Array of Text" => {
-            statement.push_sql("arrayStringConcat(");
-            statement.push_identifier(column.key);
-            statement.push_sql(", ',')");
-        }
-        "Array of Numbers" | "Array of Big Numbers" | "Array of Decimals" => {
-            statement.push_sql("arrayStringConcat(arrayMap(x -> toString(x), ");
-            statement.push_identifier(column.key);
-            statement.push_sql("), ',')");
-        }
-        _ => {
-            statement.push_sql("toString(");
-            statement.push_identifier(column.key);
-            statement.push_sql(")");
-        }
-    }
-}
-
-/// What the engine compares a condition's field as (`getRowFieldValue`): `attributes.<key>`
-/// and a field the row lacks are attributes, a column with no value is read as the attribute.
-fn push_field_text(
-    statement: &mut Statement,
-    field: &str,
-    columns: &BTreeMap<&'static str, &'static ChColumnDescriptor>,
-) {
-    if let Some(key) = field.strip_prefix("attributes.") {
-        push_attribute(statement, key);
-        return;
-    }
-    let Some(column) = columns.get(field) else {
-        push_attribute(statement, field);
-        return;
-    };
-    if column.required || column.column_type == MAP_STRING_STRING {
-        push_column_text(statement, column);
-        return;
-    }
-    statement.push_sql("ifNull(");
-    push_column_text(statement, column);
-    statement.push_sql(", ");
-    push_attribute(statement, field);
-    statement.push_sql(")");
-}
-
-fn push_comparison(
-    statement: &mut Statement,
-    comparison: &FilterComparison,
-    columns: &BTreeMap<&'static str, &'static ChColumnDescriptor>,
-) {
-    let field = comparison.field.as_str();
-    match &comparison.op {
-        FilterOp::Eq(value) | FilterOp::Ne(value) => {
-            statement.push_sql("(");
-            push_field_text(statement, field, columns);
-            statement.push_sql(if matches!(comparison.op, FilterOp::Eq(_)) {
-                " = "
-            } else {
-                " != "
-            });
-            statement.push_text_param(value, ParamOptions::plain());
-            statement.push_sql(")");
-        }
-        // A pattern without `%`: the text anywhere, whatever the case.
-        FilterOp::LikeSubstring(lowered) => {
-            statement.push_sql("(positionCaseInsensitiveUTF8(");
-            push_field_text(statement, field, columns);
-            statement.push_sql(", ");
-            statement.push_text_param(lowered, ParamOptions::plain());
-            statement.push_sql(") > 0)");
-        }
-        // With `%`: the whole value against the very pattern the engine compiled, which RE2
-        // reads the same way.
-        FilterOp::LikeRegex(_, pattern) => {
-            statement.push_sql("match(");
-            push_field_text(statement, field, columns);
-            statement.push_sql(", ");
-            statement.push_text_param(pattern, ParamOptions::plain());
-            statement.push_sql(")");
-        }
-        FilterOp::In(values) => {
-            if values.is_empty() {
-                statement.push_sql("0");
-                return;
-            }
-            let mut values: Vec<String> = values.iter().cloned().collect();
-            values.sort();
-            statement.push_sql("has(");
-            statement.push_text_array_param(&values, ParamOptions::plain());
-            statement.push_sql(", ");
-            push_field_text(statement, field, columns);
-            statement.push_sql(")");
-        }
-    }
-}
-
-fn push_filter(
-    statement: &mut Statement,
-    filter: &CompiledFilter,
-    columns: &BTreeMap<&'static str, &'static ChColumnDescriptor>,
-) {
-    match filter {
-        CompiledFilter::AlwaysTrue => {
-            statement.push_sql("1");
-        }
-        CompiledFilter::AlwaysFalse => {
-            statement.push_sql("0");
-        }
-        CompiledFilter::Comparison(comparison) => push_comparison(statement, comparison, columns),
-        CompiledFilter::And(left, right) | CompiledFilter::Or(left, right) => {
-            statement.push_sql("(");
-            push_filter(statement, left, columns);
-            statement.push_sql(if matches!(filter, CompiledFilter::And(..)) {
-                " AND "
-            } else {
-                " OR "
-            });
-            push_filter(statement, right, columns);
-            statement.push_sql(")");
-        }
-        CompiledFilter::Not(inner) => {
-            statement.push_sql("(NOT ");
-            push_filter(statement, inner, columns);
-            statement.push_sql(")");
-        }
-    }
-}
-
-/// The condition a record of `table` meets when the filter's query matches it, for a `WHERE` or
-/// a `countIf` (`buildTelemetryFilterCondition`).
-pub fn filter_condition(table: &'static ChTableDescriptor, filter: &CompiledFilter) -> Statement {
-    let mut statement = Statement::from_sql("");
-    push_filter(&mut statement, filter, &filter_row_columns(table));
-    statement
-}
-
-// ============================================================================
 // The count (`DropFilterRecordCount`)
 // ============================================================================
 
@@ -516,6 +327,19 @@ impl RecordCount {
             "isScoped": self.is_scoped,
             "timeLimitInSeconds": COUNT_TIME_LIMIT_IN_SECONDS,
         })
+    }
+}
+
+/// What the scan of Security Events that reads the signal looks for in a record: its own
+/// prefilter, as a condition (`buildSecurityEventsPrefilter`).
+fn security_events_prefilter(signal: Signal) -> Statement {
+    match signal {
+        Signal::Log => prefilter_condition(&security_log_prefilter()),
+        Signal::Trace => {
+            let mut condition = Statement::new();
+            push_trace_candidate_condition(&mut condition);
+            condition
+        }
     }
 }
 
@@ -695,8 +519,7 @@ async fn count_records(
         filter,
         since: now - Duration::hours(LOOKBACK_IN_HOURS),
         until: now,
-        security_prefilter: count_security_events
-            .then(|| prefilter_condition(&security_log_prefilter())),
+        security_prefilter: count_security_events.then(|| security_events_prefilter(signal)),
         service_filter: service_filter.as_ref(),
     });
     match run_count(client, &statement).await {
@@ -1032,18 +855,8 @@ async fn find_impact(
     let scans_the_signal = sources
         .as_ref()
         .is_some_and(|sources| sources.contains(&signal.scan()));
-    // The Traces source's scan is not ported: what it reads of a trace filter's spans is not
-    // worked out here, and the answer says it was not checked.
-    let reads_unknown_spans = signal == Signal::Trace && scans_the_signal;
-    impact["securityEvents"]["isChecked"] = json!(sources.is_some() && !reads_unknown_spans);
-    // Named as a source only where what it reads is counted: a source the answer names and counts
-    // none of would say it takes nothing from it.
-    impact["securityEvents"]["sources"] = json!(sources
-        .clone()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|source| !(reads_unknown_spans && *source == "traces"))
-        .collect::<Vec<_>>());
+    impact["securityEvents"]["isChecked"] = json!(sources.is_some());
+    impact["securityEvents"]["sources"] = json!(sources.unwrap_or_default());
     let keeps_what_security_events_reads = signal == Signal::Log
         && scans_the_signal
         && is_openstack_default_drop_filter(&DropFilterRule {
@@ -1056,12 +869,11 @@ async fn find_impact(
         });
     impact["securityEvents"]["keepsWhatSecurityEventsReads"] =
         json!(keeps_what_security_events_reads);
-    let count_security_events = signal == Signal::Log && scans_the_signal;
     let asked = CountAsked {
         project_id,
         signal,
         filter: &filter,
-        count_security_events,
+        count_security_events: scans_the_signal,
         now,
     };
     // The count and the monitors whose queries the filter reaches, read together.
@@ -1098,11 +910,8 @@ async fn find_impact(
             "isChecked": readers.is_checked,
         });
     }
-    if request.action == Action::Sample && reads_unknown_spans {
-        impact["securityEvents"]["thresholdRules"] =
-            json!({ "rules": [], "hiddenCount": 0, "isChecked": false });
-    } else if request.action == Action::Sample
-        && count_security_events
+    if request.action == Action::Sample
+        && scans_the_signal
         && !keeps_what_security_events_reads
         && (count.state != CountState::Counted || count.security_events_read.unwrap_or(0) > 0)
     {
@@ -1268,43 +1077,6 @@ mod tests {
         assert_eq!(needed_when_sampled(5, 0.0), None);
         assert_eq!(js_number(25.0), json!(25));
         assert_eq!(js_number(2.5), json!(2.5));
-    }
-
-    #[test]
-    fn a_query_is_read_as_ingest_reads_it() -> Result<(), String> {
-        let logs = find_ch_table("LogItemV3").ok_or("no LogItemV3")?;
-        let columns = filter_row_columns(logs);
-        for stamped in STAMPED_AFTER_THE_FILTER {
-            assert!(!columns.contains_key(stamped), "{stamped}");
-        }
-        assert!(columns.contains_key("body"));
-        assert!(columns.contains_key("severityText"));
-        let sql = |query: &str| filter_condition(logs, &compile_filter(query, false)).sql;
-        let attribute = sql("attributes.user = 'a'");
-        assert!(
-            attribute.starts_with("(if(mapContains(attributes, "),
-            "{attribute}"
-        );
-        assert!(attribute.contains(" = "), "{attribute}");
-        let column = filter_condition(logs, &compile_filter("severityText != 'DEBUG'", false));
-        assert!(column.sql.starts_with("(toString({p"), "{}", column.sql);
-        assert!(column.sql.contains(" != "), "{}", column.sql);
-        assert!(column.params.values().any(|value| value == "severityText"));
-        // A column that may hold no value is read as the attribute in its place.
-        let nullable = sql("body = 'x'");
-        assert!(nullable.starts_with("(ifNull(toString({p"), "{nullable}");
-        let like = sql("body LIKE 'timeout'");
-        assert!(like.contains("positionCaseInsensitiveUTF8("), "{like}");
-        let pattern = sql("body LIKE 'GET %/health'");
-        assert!(pattern.starts_with("match("), "{pattern}");
-        let list = sql("severityText IN ('DEBUG', 'TRACE') AND NOT body LIKE 'x'");
-        assert!(list.starts_with("(has("), "{list}");
-        assert!(list.contains(" AND (NOT "), "{list}");
-        assert!(matches!(
-            compile_filter("body ! 'x'", false),
-            CompiledFilter::AlwaysFalse
-        ));
-        Ok(())
     }
 
     #[test]

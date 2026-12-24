@@ -37,7 +37,7 @@ const AGGREGATIONS: [&str; 10] = [
 ];
 
 /// Whoever asks the signed-in route is an owner of the project.
-struct AnOwnerOf(Uuid);
+pub(crate) struct AnOwnerOf(pub(crate) Uuid);
 
 #[async_trait]
 impl CallerResolver for AnOwnerOf {
