@@ -78,8 +78,8 @@ pub(super) fn pending_approval_item(item: &UnifiedApprovalItem) -> Value {
 /// tiers or burn-rate rules): the enabled, unarchived SLOs and those that froze deployments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct SloSummary {
-    pub(super) evaluated: usize,
-    pub(super) frozen: usize,
+    pub(super) evaluated: u64,
+    pub(super) frozen: u64,
 }
 
 /// The pull requests AI opened, as `getOutcomeStats` counts them.
@@ -288,53 +288,8 @@ impl ClosedLoopState {
         caller: &Caller,
         degraded: &mut Degraded,
     ) -> SloSummary {
-        let read = async {
-            let query = query_of([
-                ("projectId", json!(caller.project_id)),
-                ("isEnabled", json!(true)),
-                ("isArchived", json!(false)),
-            ]);
-            let sort = query_of([("name", json!("ASC"))]);
-            self.service
-                .find_by(
-                    table("ServiceLevelObjective")?,
-                    query,
-                    Some(&select_of(&[
-                        "_id",
-                        "name",
-                        "isEnabled",
-                        "isArchived",
-                        "deploymentsAllowed",
-                    ])),
-                    Some(&sort),
-                    0,
-                    MAX_SLOS_SUMMARY_SCAN,
-                    &caller.props,
-                    false,
-                )
-                .await
-        }
-        .await;
-        match read {
-            Ok(found) => {
-                let mut seen = HashSet::new();
-                let mut summary = SloSummary::default();
-                for slo in &found.rows {
-                    let id = row_id(slo, "_id");
-                    if id.is_empty()
-                        || slo.get("isEnabled") == Some(&Value::Bool(false))
-                        || slo.get("isArchived") == Some(&Value::Bool(true))
-                        || !seen.insert(id)
-                    {
-                        continue;
-                    }
-                    summary.evaluated += 1;
-                    if slo.get("deploymentsAllowed") == Some(&Value::Bool(false)) {
-                        summary.frozen += 1;
-                    }
-                }
-                summary
-            }
+        match self.count_slos(caller).await {
+            Ok(summary) => summary,
             Err(error) if is_permission_or_plan_error(&error) => SloSummary::default(),
             Err(error) => {
                 tracing::debug!(project_id = %caller.project_id, "ClosedLoopOverviewReader: could not evaluate the SLO freeze summary: {error}");
@@ -342,6 +297,30 @@ impl ClosedLoopState {
                 SloSummary::default()
             }
         }
+    }
+
+    /// The enabled SLOs the caller may read, and how many of them stop deployments: each counted
+    /// by the database, however many there are.
+    async fn count_slos(&self, caller: &Caller) -> Result<SloSummary, DbError> {
+        let slos = table("ServiceLevelObjective")?;
+        let enabled = query_of([
+            ("projectId", json!(caller.project_id)),
+            ("isEnabled", json!(true)),
+            ("isArchived", json!(false)),
+        ]);
+        let mut that_stop_deployments = enabled.clone();
+        that_stop_deployments.insert("deploymentsAllowed".to_string(), json!(false));
+        let evaluated = self
+            .service
+            .count_by(slos, enabled, None, &caller.props, false)
+            .await?
+            .count;
+        let frozen = self
+            .service
+            .count_by(slos, that_stop_deployments, None, &caller.props, false)
+            .await?
+            .count;
+        Ok(SloSummary { evaluated, frozen })
     }
 
     pub(super) async fn count_ai_rules(

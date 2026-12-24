@@ -68,7 +68,8 @@ pub const START_GRACE_IN_MINUTES: i64 = 2;
 
 /// Maximum held cases reviewed per tick (`SECURITY_CASE_AI_HOLD_REVIEW_LIMIT`).
 pub const REVIEW_LIMIT: i64 = 500;
-/// Maximum recent resolved cases inspected for recurrence (`RECURRENCE_CASES_READ_LIMIT`).
+/// Maximum recently resolved cases that share an entity with the new one that are read
+/// (`RECURRENCE_CASES_READ_LIMIT`).
 const RECURRENCE_CASES_READ_LIMIT: i64 = 100;
 /// Maximum waiting playbook runs resumed per pass (`WAITING_RUNS_READ_LIMIT`).
 const WAITING_RUNS_READ_LIMIT: i64 = 200;
@@ -853,6 +854,9 @@ async fn cannot_triage_reason(
     }
 }
 
+/// The user, host or address of the case that a case OneUptime AI resolved within
+/// [`RECURRENCE_WINDOW_IN_HOURS`] was about as well. PostgreSQL looks through every one of these
+/// cases, however many there are.
 async fn find_recently_resolved_entity(
     pool: &PgPool,
     project_id: Uuid,
@@ -860,27 +864,43 @@ async fn find_recently_resolved_entity(
     entities: &[SecurityEntity],
     now: DateTime<Utc>,
 ) -> Result<Option<SecurityEntity>, String> {
-    if !entities
+    let (types, values): (Vec<&str>, Vec<&str>) = entities
         .iter()
-        .any(|e| RECURRENCE_ENTITY_TYPES.contains(&e.entity_type.as_str()))
-    {
+        .filter(|entity| {
+            RECURRENCE_ENTITY_TYPES.contains(&entity.entity_type.as_str())
+                && !entity.value.trim().is_empty()
+        })
+        .map(|entity| (entity.entity_type.as_str(), entity.value.as_str()))
+        .unzip();
+    if types.is_empty() {
         return Ok(None);
     }
     let since = now - Duration::hours(RECURRENCE_WINDOW_IN_HOURS);
     let rows = sqlx::query(
-        r#"SELECT "entities"
-           FROM "SecurityCase"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND "aiHoldOutcome" = 'Resolved'
-             AND "aiHoldEndedAt" >= $2
-             AND "_id" <> $3
-           ORDER BY "aiHoldEndedAt" DESC
-           LIMIT $4"#,
+        r#"SELECT other."entities"
+           FROM "SecurityCase" other
+           WHERE other."projectId" = $1
+             AND other."deletedAt" IS NULL
+             AND other."aiHoldOutcome" = 'Resolved'
+             AND other."aiHoldEndedAt" >= $2
+             AND other."_id" <> $3
+             AND EXISTS (
+                 SELECT 1
+                 FROM jsonb_array_elements(
+                          CASE WHEN jsonb_typeof(other."entities") = 'array'
+                               THEN other."entities" ELSE '[]'::jsonb END
+                      ) AS theirs(entity)
+                 JOIN unnest($4::text[], $5::text[]) AS ours("type", "value")
+                   ON ours."type" = theirs.entity->>'type'
+                  AND lower(btrim(ours."value")) = lower(btrim(theirs.entity->>'value')))
+           ORDER BY other."aiHoldEndedAt" DESC
+           LIMIT $6"#,
     )
     .bind(project_id)
     .bind(since)
     .bind(case_id)
+    .bind(types)
+    .bind(values)
     .bind(RECURRENCE_CASES_READ_LIMIT)
     .fetch_all(pool)
     .await
