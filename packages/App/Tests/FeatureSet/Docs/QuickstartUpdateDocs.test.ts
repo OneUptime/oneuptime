@@ -1,4 +1,9 @@
-import { flattened, upgradingPage } from "./UpgradingDocsNotes";
+import {
+  flattened,
+  listItems,
+  sectionAtEnglishPlace,
+  upgradingPage,
+} from "./UpgradingDocsNotes";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import { describe, expect, it } from "@jest/globals";
@@ -79,20 +84,41 @@ describe("the quickstart's Valkey in the docs", () => {
     },
   );
 
+  it("the upgrade guide says where the jobs are now, and who removes the container", () => {
+    const guide: string = flattened(upgradingPage("en"));
+
+    expect(guide).toContain(
+      "(BullMQ); OneUptime now keeps them in PostgreSQL.",
+    );
+    expect(guide).toContain(
+      "On the standalone quickstart, you remove it yourself: see [Update the quickstart](/docs/installation/docker-compose#update-the-quickstart).",
+    );
+  });
+
+  // Each language in its own words, by the name that its section has.
   it.each(SUPPORTED_DOCS_LANGUAGE_CODES)(
     "%s: the upgrade guide leads to that section",
     (language: string) => {
-      const guide: string = flattened(upgradingPage(language));
-      const slug: string = slugifyMarkdownHeading(
-        updateSection(language).heading,
-      );
+      const heading: string = updateSection(language).heading;
+      const notes: Array<string> = listItems(
+        sectionAtEnglishPlace(language, "Other changes in 18"),
+      ).filter((item: string): boolean => {
+        return item.includes("BullMQ");
+      });
 
-      expect(guide).toContain(
-        `(BullMQ); OneUptime now keeps them in PostgreSQL.`,
-      );
-      expect(guide).toContain(
-        `On the standalone quickstart, you remove it yourself: see [Update the quickstart](/docs/installation/docker-compose#${slug}).`,
-      );
+      expect(notes).toHaveLength(1);
+
+      for (const said of [
+        "PostgreSQL",
+        "`VALKEY_HOST`",
+        "`npm start`",
+        `[${heading}](/docs/installation/docker-compose#${slugifyMarkdownHeading(heading)})`,
+      ]) {
+        expect({ said, isThere: notes[0]!.includes(said) }).toEqual({
+          said,
+          isThere: true,
+        });
+      }
     },
   );
 
