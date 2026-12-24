@@ -5,12 +5,14 @@
 //! them.
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc, Weekday};
+use ou_db_pg::testing::store_record;
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
     UpdateBy, UserPermission, UserTenantAccessPermission,
 };
 use ou_model_hooks::cloud_cost_report::{
-    CLOUD_COST_REPORT_INTERVAL_PROBLEM, CLOUD_COST_REPORT_OUTSIDE_REFUSAL,
+    CLOUD_COST_REPORT_INTERVAL_PROBLEM, CLOUD_COST_REPORT_OUTSIDE_API_KEY_REFUSAL,
+    CLOUD_COST_REPORT_OUTSIDE_REFUSAL,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
@@ -26,6 +28,12 @@ const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 const ACCOUNT: &str = "22222222-2222-4222-8222-222222222222";
 const ADMIN: &str = "33333333-3333-4333-8333-333333333333";
 const EDITOR: &str = "44444444-4444-4444-8444-444444444444";
+/// The lists of where a report goes outside the project.
+const OUTSIDE: [&str; 3] = [
+    "emailAddresses",
+    "slackChannelNames",
+    "microsoftTeamsChannelNames",
+];
 
 fn reports() -> Result<&'static PgTableDescriptor, String> {
     find_pg_table("CloudCostReport").ok_or_else(|| "no table CloudCostReport".to_string())
@@ -120,14 +128,28 @@ async fn create_refusal(
 }
 
 async fn update(service: &PgService, id: Uuid, data: Value) -> Result<u64, DbError> {
+    update_as(service, id, data, &InteractionProps::root()).await
+}
+
+async fn update_as(
+    service: &PgService,
+    id: Uuid,
+    data: Value,
+    props: &InteractionProps,
+) -> Result<u64, DbError> {
     let update_by = UpdateBy::new(
         row(json!({"_id": id.to_string()})),
         row(data),
-        InteractionProps::root(),
+        props.clone(),
     );
     service
         .update_by(reports().map_err(DbError::BadData)?, update_by)
         .await
+}
+
+/// Who set the addresses and channels of the report `id`.
+async fn setter_of(pool: &PgPool, id: Uuid) -> Result<Option<String>, sqlx::Error> {
+    text_of(pool, "outsideRecipientsSetByUserId", id).await
 }
 
 async fn update_refusal(
@@ -407,6 +429,168 @@ async fn only_a_cloud_admin_sends_a_report_outside_the_project() -> TestResult {
         text_of(&pool, "outsideRecipientsSetByUserId", id).await?,
         None
     );
+    Ok(())
+}
+
+/// A report a Cloud admin sends to addresses and channels, changed by a person who may only
+/// change reports, and through an API key: the rest of it as they like, sent with the three
+/// lists as they were, as the Dashboard sends them, and with some of them taken away.
+#[tokio::test]
+async fn a_report_that_goes_outside_is_changed_by_who_may_change_a_report() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = seeded(&pool).await?;
+    let admin = member(ADMIN, &["CloudAdmin"]);
+    let editor = member(EDITOR, &["EditCloudResource", "ReadCloudResource"]);
+    let mut key = InteractionProps::for_api_key(PROJECT, Uuid::new_v4().to_string(), Some("CI"));
+    key.user_tenant_access_permission
+        .clone_from(&admin.user_tenant_access_permission);
+    let outside = json!({
+        "emailAddresses": ["cfo@example.com", "books@example.com"],
+        "slackChannelNames": ["#costs"],
+        "microsoftTeamsChannelNames": ["Finance"],
+        "microsoftTeamsTeamName": "Engineering",
+    });
+    let with = |changes: Value| {
+        let mut data = row(outside.clone());
+        data.extend(row(changes));
+        data
+    };
+    let new = report(Value::Object(with(json!({
+        "name": "Costs",
+        "recurringInterval": every("Week"),
+        "sendFirstReportAt": "2020-01-06T09:00:00.000Z",
+        "timezone": "UTC",
+    }))));
+    let id = create_as(&service, new, &admin).await?;
+    assert_eq!(setter_of(&pool, id).await?.as_deref(), Some(ADMIN));
+
+    // Its name and its day, by the person, and its period, by the key.
+    let now = Utc::now();
+    let renamed = with(json!({
+        "name": "Costs of the week",
+        "sendFirstReportAt": "2020-01-07T09:00:00.000Z",
+    }));
+    assert_eq!(
+        update_as(&service, id, Value::Object(renamed), &editor).await?,
+        1
+    );
+    let by_key = with(json!({"period": "LastMonth"}));
+    assert_eq!(
+        update_as(&service, id, Value::Object(by_key), &key).await?,
+        1
+    );
+    assert_eq!(
+        text_of(&pool, "name", id).await?.as_deref(),
+        Some("Costs of the week")
+    );
+    assert_eq!(
+        text_of(&pool, "period", id).await?.as_deref(),
+        Some("LastMonth")
+    );
+    assert_eq!(
+        time_of(&pool, "nextSendAt", id).await?,
+        next_utc(now, 9, |day| day.weekday() == Weekday::Tue)
+    );
+    for column in OUTSIDE {
+        assert_eq!(json_of(&pool, column, id).await?, outside[column]);
+    }
+    assert_eq!(setter_of(&pool, id).await?.as_deref(), Some(ADMIN));
+
+    // One more address or channel, or the same channel in another team, is a Cloud admin's.
+    for added in [
+        json!({"emailAddresses": ["cfo@example.com", "press@example.com"]}),
+        json!({"slackChannelNames": ["#costs", "#everyone"]}),
+        json!({"microsoftTeamsTeamName": "Everyone"}),
+    ] {
+        for (person, refusal) in [
+            (&editor, CLOUD_COST_REPORT_OUTSIDE_REFUSAL),
+            (&key, CLOUD_COST_REPORT_OUTSIDE_API_KEY_REFUSAL),
+        ] {
+            let data = Value::Object(with(added.clone()));
+            match update_as(&service, id, data, person).await {
+                Err(DbError::NotAuthorized(message)) => assert_eq!(message, refusal, "{added}"),
+                other => return Err(format!("{added} is not refused: {other:?}").into()),
+            }
+        }
+    }
+
+    // No address is left, and its channels keep who set them.
+    update_as(&service, id, json!({"emailAddresses": []}), &key).await?;
+    assert_eq!(json_of(&pool, "emailAddresses", id).await?, json!([]));
+    assert_eq!(
+        json_of(&pool, "slackChannelNames", id).await?,
+        json!(["#costs"])
+    );
+    assert_eq!(setter_of(&pool, id).await?.as_deref(), Some(ADMIN));
+    let mut one_channel = with(json!({"emailAddresses": [], "slackChannelNames": []}));
+    update_as(&service, id, Value::Object(one_channel.clone()), &editor).await?;
+    assert_eq!(setter_of(&pool, id).await?.as_deref(), Some(ADMIN));
+    one_channel.insert("microsoftTeamsChannelNames".to_string(), json!([]));
+    update_as(&service, id, Value::Object(one_channel), &editor).await?;
+    assert_eq!(setter_of(&pool, id).await?, None);
+    Ok(())
+}
+
+/// Addresses and channels stay whose they are when another Cloud admin saves them as they were,
+/// while that person may send outside the project. Once they no longer may, or nobody is known,
+/// they are the Cloud admin's who saves them again, as the report's page asks.
+#[tokio::test]
+async fn addresses_and_channels_are_saved_again_for_who_no_longer_may_set_them() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = seeded(&pool).await?;
+    let team = Uuid::new_v4();
+    for (table, record) in [
+        ("Team", json!({"name": "Cloud", "slug": "cloud"})),
+        (
+            "TeamMember",
+            json!({"teamId": team, "userId": ADMIN, "hasAcceptedInvitation": true}),
+        ),
+        (
+            "TeamPermission",
+            json!({"teamId": team, "permission": "CloudAdmin"}),
+        ),
+    ] {
+        let mut record = row(record);
+        record.insert("_id".to_string(), json!(team));
+        record.insert("version".to_string(), json!(1));
+        record.insert("projectId".to_string(), json!(PROJECT));
+        store_record(&pool, table, &record).await?;
+    }
+    let admin = member(ADMIN, &["CloudAdmin"]);
+    let id = create_as(
+        &service,
+        report(json!({"name": "Costs", "slackChannelNames": ["#costs"]})),
+        &admin,
+    )
+    .await?;
+    let saved_by = async |props: &InteractionProps| {
+        let data = json!({"slackChannelNames": ["#costs"], "emailAddresses": []});
+        update_as(&service, id, data, props).await
+    };
+
+    let other_admin = member(EDITOR, &["ProjectAdmin"]);
+    saved_by(&other_admin).await?;
+    assert_eq!(setter_of(&pool, id).await?.as_deref(), Some(ADMIN));
+    sqlx::query(r#"DELETE FROM "TeamPermission" WHERE "teamId" = $1"#)
+        .bind(team)
+        .execute(&pool)
+        .await?;
+    let editor = member(EDITOR, &["EditCloudResource", "ReadCloudResource"]);
+    saved_by(&editor).await?;
+    assert_eq!(setter_of(&pool, id).await?.as_deref(), Some(ADMIN));
+    saved_by(&other_admin).await?;
+    assert_eq!(setter_of(&pool, id).await?.as_deref(), Some(EDITOR));
+
+    sqlx::query(
+        r#"UPDATE "CloudCostReport" SET "outsideRecipientsSetByUserId" = NULL WHERE _id = $1"#,
+    )
+    .bind(id)
+    .execute(&pool)
+    .await?;
+    saved_by(&editor).await?;
+    assert_eq!(setter_of(&pool, id).await?, None);
+    saved_by(&admin).await?;
+    assert_eq!(setter_of(&pool, id).await?.as_deref(), Some(ADMIN));
     Ok(())
 }
 
