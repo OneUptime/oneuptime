@@ -7,6 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use super::many_cloud_resources;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -493,6 +494,49 @@ async fn what_changed_in_the_account_is_kept_once_each_filed_under_its_resource(
             .count(),
         1
     );
+    Ok(())
+}
+
+/// The instances that went before it do not keep a change from the instance it was made to, nor
+/// from one that was archived just now (#17561).
+#[tokio::test]
+async fn a_change_finds_its_resource_however_many_went_before_it() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse_tables(&["ChangeEventV1"]).await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, clickhouse, now).await?;
+    many_cloud_resources::add(&w.pool, w.connection_id, ACCOUNT, 10_000, true).await?;
+    let just_gone: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudResource" ("projectId", "name", "slug", "resourceIdentifier",
+               "cloudResourceKind", "cloudProvider", "cloudResourceType", "providerResourceId",
+               "cloudRegion", "cloudAccountId", "cloudConnectionId", "isArchived", "archivedAt",
+               "autoArchivedAt", "version")
+           VALUES ($1, 'web-2', 'web-2', 'aws:web-2', 'resource', 'aws', 'AWS::EC2::Instance', $2,
+                   $3, $4, $5, TRUE, now(), now(), 1)
+           RETURNING "_id""#,
+    )
+    .bind(w.project_id)
+    .bind(format!(
+        "arn:aws:ec2:{REGION}:{ACCOUNT}:instance/i-0unknown"
+    ))
+    .bind(REGION)
+    .bind(ACCOUNT)
+    .bind(w.connection_id)
+    .fetch_one(&w.pool)
+    .await?;
+    w.read(now, true).await?;
+    let changes = w.changes().await?;
+    for (event, resource) in [("e-run", w.instance_row), ("e-terminate", just_gone)] {
+        let change = changes
+            .iter()
+            .find(|change| attribute(change, "oneuptime.cloud.event_id") == event)
+            .ok_or("the change")?;
+        assert_eq!(
+            attribute(change, "oneuptime.resource.id"),
+            &json!(resource.to_string()),
+            "{event}"
+        );
+    }
     Ok(())
 }
 
