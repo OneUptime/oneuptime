@@ -289,7 +289,7 @@ Browserne kører i en container ved siden af sonden, `browser-runner`. Har den e
 
 Browserne følger med i Docker-imaget `oneuptime/browser-runner`, så en selvhostet sonde får nyere browsere, når du opdaterer det image.
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+Docker Compose, Helm-chartet og sondens installationsscript starter en `browser-runner` ved siden af sonden. En sonde, du kører på en anden måde, skal have sin egen: se [Kør syntetiske monitorer](/docs/probe/custom-probe#run-synthetic-monitors). På en sonde, du selv kører, sætter du grænserne ovenfor på begge containere.
 
 ## Fejlfinding
 
@@ -306,7 +306,7 @@ Event listeners kan ikke krydse isolationsgrænsen. Brug `page.waitForEvent(...)
 :::
 
 :::details Ingen sonde kan tjekke denne monitor
-Ingen af dens sonder har en `browser-runner`, der svarer, så dens tjek kører ikke. Sondens side siger hvorfor under **Selvtjek**. Med Docker Compose starter `npm start` den, der hører til `probe-1`. En sonde, du selv kører, skal have sin egen: se [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+Ingen af dens sonder har en `browser-runner`, der svarer, så dens tjek kører ikke. Sondens side siger hvorfor under **Selvtjek**. Med Docker Compose starter `npm start` den, der hører til `probe-1`. En sonde, du selv kører, skal have sin egen: se [Kør syntetiske monitorer](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Næste trin

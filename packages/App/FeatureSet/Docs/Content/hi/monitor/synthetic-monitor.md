@@ -289,7 +289,7 @@ return {
 
 ब्राउज़र `oneuptime/browser-runner` Docker image के अंदर आते हैं, इसलिए वह image अपडेट करने पर self-hosted प्रोब को नए ब्राउज़र मिल जाते हैं।
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+Docker Compose, Helm चार्ट और प्रोब की इंस्टॉल स्क्रिप्ट प्रोब के बगल में एक `browser-runner` शुरू करते हैं। जिस प्रोब को आप किसी और तरीके से चलाते हैं, उसे अपना अलग `browser-runner` चाहिए: [सिंथेटिक मॉनिटर चलाएँ](/docs/probe/custom-probe#run-synthetic-monitors) देखें। जो प्रोब आप खुद चलाते हैं, उसमें ऊपर दी गई सीमाएँ दोनों कंटेनरों पर सेट करें।
 
 ## समस्या निवारण
 
@@ -306,7 +306,7 @@ Event listeners isolation सीमा पार नहीं कर सकत�
 :::
 
 :::details कोई प्रोब इस मॉनिटर की जाँच नहीं कर सकता
-इसके किसी भी प्रोब के पास जवाब देने वाला `browser-runner` नहीं है, इसलिए इसकी जाँचें नहीं चलतीं। प्रोब का पेज **स्व-जाँच** के नीचे बताता है कि क्यों। Docker Compose पर `npm start`, `probe-1` वाला शुरू करता है। जो प्रोब आप खुद चलाते हैं, उसे अपना अलग चाहिए: [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors) देखें।
+इसके किसी भी प्रोब के पास जवाब देने वाला `browser-runner` नहीं है, इसलिए इसकी जाँचें नहीं चलतीं। प्रोब का पेज **स्व-जाँच** के नीचे बताता है कि क्यों। Docker Compose पर `npm start`, `probe-1` वाला शुरू करता है। जो प्रोब आप खुद चलाते हैं, उसे अपना अलग चाहिए: [सिंथेटिक मॉनिटर चलाएँ](/docs/probe/custom-probe#run-synthetic-monitors) देखें।
 :::
 
 ## अगले कदम

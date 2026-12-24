@@ -158,7 +158,7 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Deployment для Kubernetes также задаёт `enableServiceLinks: false`. Иначе Kubernetes передаёт зонду переменную для каждого Service в его пространстве имён, и Service с именем `redis`, `database` или `clickhouse` передаёт ему значение вроде `REDIS_PORT=tcp://10.96.12.7:6379` под именем настройки OneUptime: зонд его игнорирует и сообщает об этом в журнале. Kubernetes перезапускает зонд, когда `/status/live` перестаёт отвечать, и считает его готовым, как только `/status/ready` сообщает, что он подключился к OneUptime.
 
-This runs every kind of monitor but synthetic ones. For those the probe needs a browser runner beside it, which the install script starts too: see [Run synthetic monitors](#run-synthetic-monitors).
+Так выполняются мониторы всех видов, кроме синтетических. Для них зонду нужен рядом `browser-runner`, который скрипт установки тоже запускает: см. [Запуск синтетических мониторов](#run-synthetic-monitors).
 
 ### Убедитесь, что он подключился
 
@@ -178,13 +178,13 @@ This runs every kind of monitor but synthetic ones. For those the probe needs a 
 > [!TIP]
 > Зонду, который должен проверять частные адреса, например `http://10.0.0.5/health`, нужно `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Зонды отклоняют частные адреса, пока вы их не разрешите: см. [Доступ к частной сети](/docs/self-hosted/private-network-access). Если вам не нужен пассивный сбор Syslog или потоков на портах хоста, задайте `PROBE_SYSLOG_RECEIVER_ENABLED=false` и `PROBE_NETFLOW_RECEIVER_ENABLED=false` (или используйте скрипт `/install/probe` вашего сервера, который отключает их по умолчанию).
 
-## Run synthetic monitors
+## Запуск синтетических мониторов
 
-The probe has no browsers of its own. [Synthetic monitors](/docs/monitor/synthetic-monitor) run in a second container beside it, the browser runner (`oneuptime/browser-runner`), which holds Chromium and Firefox. Without one, the probe checks every other kind of monitor, but a synthetic monitor that no other probe checks is not checked at all: its page says so, and its owners are told once. The install script starts a browser runner beside the probe. Set the probe up the other ways like this:
+Своих браузеров у зонда нет. [Синтетические мониторы](/docs/monitor/synthetic-monitor) выполняются во втором контейнере рядом с ним, `browser-runner` (`oneuptime/browser-runner`), в котором есть Chromium и Firefox. Без него зонд проверяет мониторы всех остальных видов, но синтетический монитор, который не проверяет никакой другой зонд, не проверяется совсем: об этом сказано на его странице, и его владельцам сообщают об этом один раз. Скрипт установки запускает `browser-runner` рядом с зондом. При других способах настройте зонд так:
 
 :::tabs
 @tab Docker
-Start the browser runner:
+Запустите `browser-runner`:
 
 ```bash
 docker run --name oneuptime-browser-runner --network host --restart unless-stopped \
@@ -193,7 +193,7 @@ docker run --name oneuptime-browser-runner --network host --restart unless-stopp
   -d oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
 ```
 
-Then remove the probe with `docker rm -f oneuptime-probe`, and run it again with three more lines:
+Затем удалите зонд командой `docker rm -f oneuptime-probe` и запустите его снова, добавив три строки:
 
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
@@ -236,9 +236,9 @@ volumes:
   browser-runner-key:
 ```
 
-Then start both with `docker compose up -d`.
+Затем запустите оба командой `docker compose up -d`.
 @tab Kubernetes
-Add the browser runner to the probe's pod in `oneuptime-probe.yaml`, and these lines to the probe's own container:
+Добавьте `browser-runner` в под зонда в `oneuptime-probe.yaml`, а в собственный контейнер зонда добавьте эти строки:
 
 ```yaml title="oneuptime-probe.yaml"
 spec:
@@ -279,12 +279,12 @@ spec:
 Скрипт установки запускает оба. Для зонда, установленного до OneUptime 18.8, снова запустите `install.sh` с теми же ID и ключом: он добавит `browser-runner` и сохранит настройки в `.env` зонда.
 :::
 
-The browser runner listens on `127.0.0.1` only, and takes a check only with the key it writes to the shared folder each time it starts, so nothing but the probe uses it. It runs as the probe's user, `65532`, so that the probe can read the key.
+`browser-runner` слушает только `127.0.0.1` и принимает проверку только с ключом, который он записывает в общую папку при каждом запуске, поэтому им пользуется только зонд. Он работает от имени пользователя зонда, `65532`, чтобы зонд мог прочитать ключ.
 
 Если порт 4100 занят другой программой, например на сервере, где работает сам OneUptime, задайте в `PORT` у `browser-runner` свободный порт и тот же порт в `PROBE_BROWSER_RUNNER_URL`. Скрипт установки принимает `PROBE_BROWSER_RUNNER_PORT`. Если зонд работает [через прокси](#подключение-через-прокси), дайте `browser-runner` те же `HTTP_PROXY_URL`, `HTTPS_PROXY_URL` и `NO_PROXY`: его браузеры тоже ходят через прокси.
 
-:::details A second global probe on Docker Compose
-Docker Compose starts one browser runner, for `probe-1`. If you run `probe-2` of `docker-compose.base.yml` too, give it one of its own in `docker-compose.override.yml`, then run `npm start`:
+:::details Второй глобальный зонд в Docker Compose
+Docker Compose запускает один `browser-runner`, для `probe-1`. Если вы запускаете и `probe-2` из `docker-compose.base.yml`, задайте для него собственный в `docker-compose.override.yml`, а затем выполните `npm start`:
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -331,7 +331,7 @@ volumes:
 
 Зонд сервера, который следует стабильному каналу, может вместо этого работать на `oneuptime/probe:stable` — самом новом стабильном выпуске: см. [Каналы выпусков](/docs/installation/upgrading#каналы-выпусков).
 
-The [browser runner](#run-synthetic-monitors) beside a probe comes from the same release: update `oneuptime/browser-runner` with the probe, in the same way. `update.sh` updates both.
+[`browser-runner`](#run-synthetic-monitors) рядом с зондом берётся из того же выпуска: обновляйте `oneuptime/browser-runner` вместе с зондом и тем же способом. `update.sh` обновляет оба.
 
 :::tabs
 @tab Docker
@@ -573,9 +573,9 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Повторы после первой попытки неудачной проверки монитора, если шаг не задаёт своё число повторов, то есть до 4 попыток. `0` отключает повторы. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Срок проверки одного монитора. Проверка, которая к этому времени не закончилась, считается неудачной, а монитор проверяется снова в следующем цикле. Значение по умолчанию растёт, когда увеличен тайм-аут синтетических скриптов, чтобы скрипт никогда не обрывался. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Тайм-аут скриптов синтетических мониторов, в миллисекундах. |
-| `PROBE_BROWSER_RUNNER_URL` | none | Where the probe's browser runner answers, such as `http://127.0.0.1:4100`. Without it, the probe runs no synthetic monitors. See [Run synthetic monitors](#run-synthetic-monitors). |
-| `PROBE_BROWSER_RUNNER_KEY_FILE` | none | The file the browser runner writes its key to. The probe sends the key with each check. |
-| `PROBE_BROWSER_RUNNER_KEY` | none | The key itself, for a probe and a browser runner that share no folder: set the same one on both. |
+| `PROBE_BROWSER_RUNNER_URL` | нет | Где отвечает `browser-runner` зонда, например `http://127.0.0.1:4100`. Без этого зонд не запускает синтетические мониторы. См. [Запуск синтетических мониторов](#run-synthetic-monitors). |
+| `PROBE_BROWSER_RUNNER_KEY_FILE` | нет | Файл, в который `browser-runner` записывает свой ключ. Зонд отправляет ключ с каждой проверкой. |
+| `PROBE_BROWSER_RUNNER_KEY` | нет | Сам ключ, для зонда и `browser-runner`, у которых нет общей папки: задайте обоим один и тот же. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Параметр `browser-runner`: установите там `true`, чтобы Chromium в синтетических мониторах запускался в собственной песочнице. Включайте, только если его контейнер работает с профилем seccomp, который разрешает песочницу, например профилем Playwright: без него Chromium не запустится. Пока параметр выключен, `browser-runner` при запуске пишет в журнал предупреждение. |
 | `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | Максимальное число запусков синтетических мониторов, ожидающих слот браузера на этом зонде, прежде чем он перестанет брать новые проверки, минимум 1. По умолчанию равно четырёхкратной синтетической параллельности зонда (не менее 4). |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Тайм-аут скриптов мониторов Custom Code, в миллисекундах. |
@@ -604,7 +604,7 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Максимальное число неотправленных результатов опроса сетевых устройств в памяти зонда при занятости OneUptime, от 1 до 20000. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | Установите `false`, чтобы не отправлять при выходе на связь ни предупреждения и ошибки, которые зонд пишет в журнал, ни случаи, когда он не мог достучаться до OneUptime, ни его настройки запуска: они остаются только в его собственном журнале. См. [Что зонд отправляет при выходе на связь](#что-зонд-отправляет-при-выходе-на-связь). |
 
-For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+Для зондов, которые запускает самостоятельно размещённый OneUptime, `PROBE_SEND_RECENT_LOGS` с Docker Compose задаётся как `GLOBAL_PROBE_1_SEND_RECENT_LOGS` в `config.env` (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` для зонда с именем из `GLOBAL_PROBE_2_NAME`), а в Helm-чарте как `probes.<name>.sendRecentLogs` в значениях.
 
 ### Обнаружение сети
 
@@ -721,7 +721,7 @@ For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL
 
 Задайте `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`, чтобы сообщать о каждой неудачной проверке как есть. Зонд, который с момента запуска не достиг ни одного из этих сайтов, например в изолированной сети, никогда не придерживает результат: он сообщает о каждой проверке, как всегда.
 
-For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
+Для зондов, которые запускает самостоятельно размещённый OneUptime, с Docker Compose задайте `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` в `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` для зонда с именем из `GLOBAL_PROBE_2_NAME`) и выполните `npm start` либо задайте `probes.<name>.holdResultsWhenOffline: false` в значениях Helm-чарта и выполните `helm upgrade`.
 
 Когда одни и те же мониторы проверяют несколько зондов, OneUptime также называет зонд, у которого не проходит то, что проходит у других: больше 80 % его проверок не меньше чем 10 мониторов, которые другой зонд за последние 10 минут видел работающими. Об этом сообщают «Состояние OneUptime» и страница пользовательского зонда в разделе **Другие зонды**.
 
