@@ -14,7 +14,7 @@ use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -274,6 +274,34 @@ impl Server {
             .await?;
         assert_eq!(status, StatusCode::OK, "{path} {answer}");
         Ok(answer["_id"].as_str().ok_or("no id")?.to_string())
+    }
+
+    /// The row `row` of `table` in the project: its ID.
+    pub async fn row(&self, table: &str, mut row: Value) -> TestResult<String> {
+        let id = new_id();
+        row["_id"] = json!(id);
+        row["version"] = json!(1);
+        row["projectId"] = json!(self.project);
+        let columns: Vec<String> = row
+            .as_object()
+            .into_iter()
+            .flat_map(|row| row.keys().map(|column| format!("\"{column}\"")))
+            .collect();
+        let columns = columns.join(", ");
+        sqlx::query(AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}" ({columns})
+               SELECT {columns} FROM jsonb_populate_record(NULL::"{table}", $1)"#
+        )))
+        .bind(row)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Something of `table` with a name of its own.
+    pub async fn named(&self, table: &str) -> TestResult<String> {
+        let name = new_id();
+        self.row(table, json!({ "name": name, "slug": name })).await
     }
 
     /// How many rows `sql` counts of the project.

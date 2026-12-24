@@ -9,6 +9,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -27,6 +28,9 @@ import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/Statu
 @EnableMCP()
 @TenantColumn("projectId")
 @CanAccessIfCanReadOn("statusPages")
+@OwnedThrough("statusPages", StatusPage, {
+  includeUnattributed: true,
+})
 @TableBillingAccessControl({
   create: PlanType.Growth,
   read: PlanType.Free,

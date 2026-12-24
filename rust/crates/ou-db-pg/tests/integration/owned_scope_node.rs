@@ -7,7 +7,9 @@
 //! (`narrowsRecords`) and the tables its records hand their owners to, in Node's order
 //! (`getTablesOwnedThrough`). The models the scope has nothing of - no owners, nothing narrowed,
 //! no table taking its owners from them - are listed by table alone: each by the table it is
-//! kept in, also the two whose metadata in Node gave another name (#14704).
+//! kept in, also the two whose metadata in Node gave another name (#14704). Seven models that
+//! Node left out take their owners from another too (#18503): a status page's resources, rules and
+//! announcements, a host's log sessions and a service's source maps.
 
 use ou_db_pg::{
     find_table, has_owners, leaves_reads_alone, narrows_records, owned_through,

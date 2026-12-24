@@ -15,6 +15,9 @@
 //! - A caller who may read none of the parent's kind is refused - but on a model whose parent
 //!   read is optional, whose writes are held to the project alone.
 //!
+//! - A parent an update adds to a list of them is one the caller or their teams own, when every
+//!   permission to update the model reaches only what they own (`check_owned_parents_added`).
+//!
 //! Root and master admin callers are left alone. A private parent the write does not reach is
 //! refused before this (`PgService::check_private_parent`).
 
@@ -244,6 +247,8 @@ impl PgService {
         }
         if !parents.added.is_empty() {
             self.check_parent_ids(table, &parent, &parents.added, props, update)
+                .await?;
+            self.check_owned_parents_added(table, &parents.added, props)
                 .await?;
         }
         Ok(named)

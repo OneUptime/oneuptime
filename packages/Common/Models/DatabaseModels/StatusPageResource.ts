@@ -10,6 +10,7 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -25,6 +26,7 @@ import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("statusPage")
+@OwnedThrough("statusPageId", StatusPage)
 @TenantColumn("projectId")
 @TableAccessControl({
   create: [
