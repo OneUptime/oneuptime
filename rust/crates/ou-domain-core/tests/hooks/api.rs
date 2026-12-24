@@ -15,7 +15,7 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     find_table, HookRegistryError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
-    PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    PlanType, RecordingAuditEmitter, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_core::infra_hooks::register_infra_hooks;
@@ -35,6 +35,8 @@ pub struct Api {
     pub app: Router,
     pub pool: PgPool,
     pub project: Uuid,
+    /// The audit log of what this crate's own routes change ([`Self::with_domain_routes`]).
+    pub audit: Arc<RecordingAuditEmitter>,
     owner_jwt: String,
     master_admin_jwt: String,
     resolver: Arc<InMemoryAuthResolver>,
@@ -210,6 +212,7 @@ impl Api {
             app,
             pool,
             project,
+            audit: Arc::default(),
             owner_jwt,
             master_admin_jwt,
             resolver,
@@ -219,10 +222,17 @@ impl Api {
 
     /// The same API with this crate's own routes before the CRUD ones, as the server has them.
     pub fn with_domain_routes(mut self) -> Self {
+        let records = PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            PgServiceConfig {
+                audit_emitter: Some(self.audit.clone()),
+                ..PgServiceConfig::default()
+            },
+        );
         let state = CoreDomainState::with_in_memory_providers(
             CoreDomainConfig::default(),
             self.resolver.clone(),
-            Arc::new(PgCoreStore::new(self.pool.clone())),
+            Arc::new(PgCoreStore::new(self.pool.clone()).with_records(Arc::new(records))),
         );
         self.app = build_router(Arc::new(state)).fallback_service(self.app);
         self
@@ -361,6 +371,12 @@ impl Api {
             Some(serde_json::json!({ "data": data })),
         )
         .await
+    }
+
+    /// `GET <uri>`, made with the API key `key`.
+    pub async fn get_with_api_key(&self, key: Uuid, uri: &str) -> Res<(StatusCode, Value)> {
+        self.ask_in(Caller::ApiKey(key), Method::GET, uri, None)
+            .await
     }
 
     /// `DELETE /api/<path>/<id>`.

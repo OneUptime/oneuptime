@@ -1,11 +1,10 @@
 //! Stored files, custom fields, a project's domains, ACME challenges and
 //! GitHub's calls, on PostgreSQL through `PgCoreStore` (see `twin.rs`).
 //!
-//! What a test seeds is written as Node keeps it: a file and a challenge by
-//! the statements below, a project's domain through the store; a record
-//! holding files as an incident whose `Attachments` field, a Multiple files
-//! field of its project, names them; a custom field as a dropdown of its
-//! project. Kept here and laid over what the database answers: what Node
+//! What a test seeds is written as Node keeps it: a file, a project's domain
+//! and a challenge by the statements below; a record holding files as an
+//! incident whose `Attachments` field, a Multiple files field of its project,
+//! names them; a custom field as a dropdown of its project. Kept here and laid over what the database answers: what Node
 //! decides as each person asks (whether a record they may read shows an
 //! image, who may read a record's files), and what the option editor counts
 //! from records the test does not write. The webhooks GitHub sent are kept
@@ -30,6 +29,8 @@ pub(super) enum SettingsSeed {
     Record(CustomFieldRecordEntry),
     Definition(CustomFieldDefinitionEntry),
     Domain(DomainRecord),
+    /// The domain of this ID, deleted.
+    NoDomain(String),
     Challenge(AcmeChallengeRecord),
 }
 
@@ -68,7 +69,7 @@ impl SettingsSeed {
                     .definitions
                     .insert((key(&entry.table_path), key(&entry.id)), entry.clone());
             }
-            Self::Domain(_) | Self::Challenge(_) => {}
+            Self::Domain(_) | Self::NoDomain(_) | Self::Challenge(_) => {}
         }
     }
 
@@ -78,6 +79,7 @@ impl SettingsSeed {
             Self::Record(entry) => memory.insert_custom_field_record(entry),
             Self::Definition(entry) => memory.insert_custom_field_definition(entry),
             Self::Domain(domain) => memory.insert_domain(domain),
+            Self::NoDomain(id) => memory.remove_domain(&id),
             Self::Challenge(challenge) => memory.insert_acme_challenge(challenge),
         }
     }
@@ -88,7 +90,8 @@ impl SettingsSeed {
             Self::File(file) => seed_file(pool, &file).await,
             Self::Record(entry) => seed_record(pool, &entry).await,
             Self::Definition(entry) => seed_definition(pool, &entry).await,
-            Self::Domain(domain) => store.upsert_domain(domain).await,
+            Self::Domain(domain) => seed_domain(pool, &domain).await,
+            Self::NoDomain(id) => delete_domain(pool, &id).await,
             Self::Challenge(challenge) => seed_challenge(pool, &challenge).await,
         }
     }
@@ -318,6 +321,37 @@ async fn seed_definition(
     Ok(())
 }
 
+/// A project's domain as `DomainService` keeps one, over the one there is.
+async fn seed_domain(pool: &PgPool, domain: &DomainRecord) -> Result<(), DomainError> {
+    sqlx::query(
+        r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "domainVerificationText",
+           "isVerified", "slug", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, 1, now(), now())
+           ON CONFLICT ("_id") DO UPDATE SET "domain" = EXCLUDED."domain",
+           "domainVerificationText" = EXCLUDED."domainVerificationText",
+           "isVerified" = EXCLUDED."isVerified""#,
+    )
+    .bind(uuid(&domain.id)?)
+    .bind(uuid(&domain.project_id)?)
+    .bind(&domain.domain)
+    .bind(&domain.verification_token)
+    .bind(domain.is_verified)
+    .bind(Slug::get_slug("domain", Some(100)))
+    .execute(pool)
+    .await
+    .map_err(refused)?;
+    Ok(())
+}
+
+async fn delete_domain(pool: &PgPool, id: &str) -> Result<(), DomainError> {
+    sqlx::query(r#"DELETE FROM "Domain" WHERE "_id" = $1"#)
+        .bind(uuid(id)?)
+        .execute(pool)
+        .await
+        .map_err(refused)?;
+    Ok(())
+}
+
 /// A challenge as the certificate orderer leaves one.
 async fn seed_challenge(pool: &PgPool, challenge: &AcmeChallengeRecord) -> Result<(), DomainError> {
     sqlx::query(
@@ -347,6 +381,10 @@ impl TwinStore {
 
     pub fn insert_domain(&self, domain: DomainRecord) {
         self.seed(Seed::Settings(SettingsSeed::Domain(domain)));
+    }
+
+    pub fn remove_domain(&self, id: &str) {
+        self.seed(Seed::Settings(SettingsSeed::NoDomain(id.to_string())));
     }
 
     pub fn insert_acme_challenge(&self, challenge: AcmeChallengeRecord) {
@@ -523,11 +561,15 @@ impl SettingsStore for TwinStore {
         pg.get_domain(id).await
     }
 
-    async fn upsert_domain(&self, domain: DomainRecord) -> Result<(), DomainError> {
+    async fn mark_domain_verified(
+        &self,
+        looked_up: &DomainRecord,
+        caller: &InteractionProps,
+    ) -> Result<bool, DomainError> {
         let Some(pg) = self.pg().await? else {
-            return self.memory().upsert_domain(domain).await;
+            return self.memory().mark_domain_verified(looked_up, caller).await;
         };
-        pg.upsert_domain(domain).await
+        pg.mark_domain_verified(looked_up, caller).await
     }
 
     async fn get_acme_challenge(
