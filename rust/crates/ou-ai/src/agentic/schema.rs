@@ -1,11 +1,13 @@
 //! JSON schema validation, structured-output extraction, and repair prompts.
 
 use super::*;
-use regex_automata::meta::{Config, Regex};
-use regex_automata::nfa::thompson::WhichCaptures;
+use ou_model_hooks::linear_pattern::{
+    describe_pattern_problem_reason, linear_regexp, JsRegExp, LinearRefusal,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 // ============================================================================
 // 1. JSON Schema Structured Output Parsing, Validation & Extraction
@@ -648,43 +650,12 @@ pub(super) fn has_nested_quantifier(pattern: &str) -> bool {
         })
 }
 
-/// Node's `MAX_PATTERN_LENGTH` for the linear-time matcher (`LinearRegExp`): a longer pattern is
-/// too large to run, refused before it is read.
-pub(super) const LINEAR_PATTERN_MAX_LENGTH: usize = 20_000;
-
-/// What Node's `describePatternProblemReason` says of a pattern too large to run.
-pub(super) const PATTERN_TOO_LARGE: &str =
-    "is too large to run. Shorten it, or repeat its parts fewer times.";
-
 /// A schema's `pattern`, compiled as it will run (`getLinearRegExp`), or what Node says is wrong
 /// with it (`describePatternProblem`, else "invalid regular expression.").
-///
-/// Node runs a project's pattern on its own linear-time matcher, which reads JavaScript's syntax.
-/// This runs it on `regex-automata`'s, as the rest of the workspace runs a project's patterns:
-/// linear-time too, but reading Rust's syntax. So `\d`, `\w`, `\b` and case-insensitivity take in
-/// Unicode, `.` stops only at `\n`, and the two disagree on what is a pattern at all: a
-/// look-ahead or look-behind, `\0`, an octal or identity escape (`\01`, `\8`, `\z`, `\cA`), `[]`
-/// or `[^]` run in Node and are refused here; inline flags (`(?i)`), `(?P<name>...)` and stacked
-/// quantifiers (`a**`, `a{1}{2}`) run here and are refused by Node. Where each refuses, the words
-/// are Node's: a back-reference and a pattern too large to run are named as Node names them.
-pub(super) fn schema_pattern(pattern: &str) -> Result<Regex, &'static str> {
-    if pattern.encode_utf16().count() > LINEAR_PATTERN_MAX_LENGTH {
-        return Err(PATTERN_TOO_LARGE);
-    }
-    // Nobody reads its groups, and each can take memory for every step of the pattern.
-    let config = Config::new().which_captures(WhichCaptures::Implicit);
-    let regex = Regex::builder().configure(config).build(pattern);
-    regex.map_err(|error| {
-        let back_reference = error
-            .syntax_error()
-            .is_some_and(|syntax| syntax.to_string().contains("backreferences are not supported"));
-        if error.size_limit().is_some() {
-            PATTERN_TOO_LARGE
-        } else if back_reference {
-            "refers back to what an earlier group matched (\\1 or \\k<name>). Patterns are run in time that grows only in line with the text they read, which a back-reference cannot do. Write the pattern without it."
-        } else {
-            "invalid regular expression."
-        }
+pub(super) fn schema_pattern(pattern: &str) -> Result<Arc<JsRegExp>, &'static str> {
+    linear_regexp(pattern, "").map_err(|refusal| match refusal {
+        LinearRefusal::Problem(reason) => describe_pattern_problem_reason(reason),
+        LinearRefusal::Syntax(_) => "invalid regular expression.",
     })
 }
 
@@ -865,9 +836,10 @@ fn validate_scalar_value(
                 );
             }
             if let Some(pattern) = obj.get("pattern").and_then(Value::as_str) {
-                let refusal = match schema_pattern(pattern) {
-                    Ok(regex) if regex.is_match(text.as_str()) => None,
-                    Ok(_) => Some(format!("string does not match pattern /{pattern}/")),
+                let refusal = match schema_pattern(pattern).map(|regex| regex.first_match(text)) {
+                    Ok(Ok(Some(_))) => None,
+                    Ok(Ok(None)) => Some(format!("string does not match pattern /{pattern}/")),
+                    Ok(Err(_)) => Some(format!("string could not be checked against pattern /{pattern}/ within the work a check may take")),
                     Err(_) => Some("invalid regex pattern in schema".to_string()),
                 };
                 if let Some(refusal) = refusal {

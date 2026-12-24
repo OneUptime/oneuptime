@@ -2,13 +2,11 @@
 //! change to one value (a default, a date format, a regular expression, a
 //! replacement, a split or join, a change of case, a trim).
 //!
-//! Three things differ from Node, for want of what Node uses:
+//! A regular expression is JavaScript's, as everywhere people write one
+//! (`ou_model_hooks::linear_pattern`). Three things differ from Node:
 //!
-//! - Regular expressions are Rust's syntax, run by `regex-automata`. Node
-//!   runs JavaScript's syntax with its own linear-time engine. Most patterns
-//!   match the same text, but the dialects differ at the edges (`\d` matches
-//!   any Unicode digit here, an empty match never splits a character), and
-//!   so do the reasons given for a broken pattern.
+//! - An empty match never splits a character, where Node's engine moves on
+//!   one UTF-16 unit.
 //! - Dates are read in JavaScript's date time string format and as RFC 2822
 //!   (see [`parse_date_text`]); V8 also reads looser forms such as
 //!   `Dec 25, 2025` and `2025/12/25`, which are not read here.
@@ -16,9 +14,10 @@
 
 use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
-use regex_automata::meta::Regex;
-use regex_automata::Input;
-use regex_syntax::hir::{Capture, Hir, HirKind};
+use ou_model_hooks::linear_pattern::{
+    describe_pattern_problem_reason, linear_regexp, linear_regexp_with_groups, LinearRefusal,
+    DEFAULT_MAX_STEPS,
+};
 
 use crate::components::{
     ComponentRunOutcome, TRANSFORM_MAX_REGEX_INPUT_LEN, TRANSFORM_MAX_REGEX_PATTERN_LEN,
@@ -317,97 +316,33 @@ fn format_date_value(ms: i64, format: &str) -> JsValue {
     }
 }
 
-/// Reads a pattern. One that is none fails the step as Node's does when its engine throws: logged,
-/// and on the error port. What is wrong with it is said in the shape of JavaScript's message
-/// (`Invalid regular expression: /(/: ...`), the reason in the words of the regex parser here.
-fn read_pattern(
-    pattern: &str,
-    flags: &str,
-    logs: &mut StepLog,
-) -> Result<Hir, ComponentRunOutcome> {
-    regex_syntax::parse(pattern).map_err(|err| {
-        let text = err.to_string();
-        let last = text.lines().last().unwrap_or_default();
-        let reason = last.strip_prefix("error: ").unwrap_or(last);
-        let problem = format!("Invalid regular expression: /{pattern}/{flags}: {reason}");
-        pattern_failure(problem, logs)
-    })
-}
+/// What a step says whose pattern was built to take longer than a text's length allows.
+const TOO_MUCH_WORK: &str =
+    "The pattern needed more work to find every match than this text's length allows.";
 
-/// Compiles a pattern with the one group that `group` says, as its first, and none for 0: for
-/// each group a pattern has, matching it can take memory for every one of its steps.
-fn compile(pattern: Hir, group: usize, logs: &mut StepLog) -> Result<Regex, ComponentRunOutcome> {
-    Regex::builder()
-        .build_from_hir(&with_group(pattern, group))
-        // Node's engine refuses a pattern that would take too many steps; this one refuses a
-        // pattern too big to build.
-        .map_err(|err| pattern_failure(format!("The pattern is too large: {err}."), logs))
-}
-
+/// Fails the step as Node's does when its engine throws: logged, and on the error port.
 fn pattern_failure(problem: String, logs: &mut StepLog) -> ComponentRunOutcome {
     logs.push(format!("Transform Data failed: {problem}"));
     failure("", problem)
 }
 
-/// The pattern with that one of its groups as its first, and without the others.
-fn with_group(pattern: Hir, group: usize) -> Hir {
-    let all = |parts: Vec<Hir>| -> Vec<Hir> {
-        let parts = parts.into_iter().map(|part| with_group(part, group));
-        parts.collect()
+/// The same for a pattern that does not run, with the reason in JavaScript's words, or what to
+/// write instead.
+fn refused_pattern(
+    pattern: &str,
+    flags: &str,
+    refusal: LinearRefusal,
+    logs: &mut StepLog,
+) -> ComponentRunOutcome {
+    let problem = match refusal {
+        LinearRefusal::Syntax(reason) => {
+            format!("Invalid regular expression: /{pattern}/{flags}: {reason}")
+        }
+        LinearRefusal::Problem(reason) => {
+            format!("This pattern {}", describe_pattern_problem_reason(reason))
+        }
     };
-    match pattern.into_kind() {
-        HirKind::Empty => Hir::empty(),
-        HirKind::Literal(literal) => Hir::literal(literal.0),
-        HirKind::Class(class) => Hir::class(class),
-        HirKind::Look(look) => Hir::look(look),
-        HirKind::Repetition(mut repetition) => {
-            repetition.sub = Box::new(with_group(*repetition.sub, group));
-            Hir::repetition(repetition)
-        }
-        HirKind::Capture(capture) => {
-            let is_asked_for = capture.index as usize == group;
-            let sub = with_group(*capture.sub, group);
-            if is_asked_for {
-                Hir::capture(Capture {
-                    index: 1,
-                    name: None,
-                    sub: Box::new(sub),
-                })
-            } else {
-                sub
-            }
-        }
-        HirKind::Concat(parts) => Hir::concat(all(parts)),
-        HirKind::Alternation(parts) => Hir::alternation(all(parts)),
-    }
-}
-
-/// Replaces every match, as JavaScript's global replace finds them: after
-/// a match the search goes on where it ended (so an empty match right after
-/// a match counts too), and an empty match moves it on one character.
-fn replace_all(
-    regex: &Regex,
-    text: &str,
-    replacement: &str,
-    room: &TextRoom,
-) -> Result<String, TextTooLong> {
-    let mut replaced = String::with_capacity(text.len());
-    let (mut last, mut at) = (0, 0);
-    while at <= text.len() {
-        let Some(found) = regex.search(&Input::new(text).span(at..text.len())) else {
-            break;
-        };
-        room.take(replacement.len())?;
-        replaced.push_str(&text[last..found.start()]);
-        replaced.push_str(replacement);
-        last = found.end();
-        at = found.end();
-        if found.is_empty() {
-            at += text[at..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
-    replaced.push_str(&text[last..]);
-    Ok(replaced)
+    pattern_failure(problem, logs)
 }
 
 fn regex_extract(
@@ -432,9 +367,14 @@ fn regex_extract(
             format!("Input Value cannot exceed {TRANSFORM_MAX_REGEX_INPUT_LEN} characters for regex extraction."),
         );
     }
-    let pattern = match read_pattern(&pattern, "", logs) {
-        Ok(pattern) => pattern,
-        Err(failed) => return failed,
+    let regex = match linear_regexp_with_groups(&pattern, DEFAULT_MAX_STEPS) {
+        Ok(regex) => regex,
+        Err(refusal) => return refused_pattern(&pattern, "", refusal, logs),
+    };
+    let groups = match regex.first_match(&text) {
+        Ok(Some(groups)) => groups,
+        Ok(None) => return success("", false),
+        Err(_) => return pattern_failure(TOO_MUCH_WORK.to_string(), logs),
     };
     // `Number(group)` when one is given; a whole number of 0 or more picks
     // that group, anything else the first group if there is one.
@@ -445,19 +385,10 @@ fn regex_extract(
         .filter(|group| group.fract() == 0.0 && *group >= 0.0);
     let group = match requested {
         Some(group) => group as usize,
-        None => pattern.properties().explicit_captures_len().min(1),
+        None => usize::from(groups.len() > 1),
     };
-    let regex = match compile(pattern, group, logs) {
-        Ok(regex) => regex,
-        Err(failed) => return failed,
-    };
-    let mut captures = regex.create_captures();
-    regex.captures(text.as_str(), &mut captures);
-    if !captures.is_match() {
-        return success("", false);
-    }
-    let found = captures.get_group(group.min(1));
-    let result = found.map_or("", |span| &text[span.range()]);
+    let found = groups.get(group).copied().flatten();
+    let result = found.map_or("", |(start, end)| &text[start..end]);
     success(result, true)
 }
 
@@ -492,16 +423,27 @@ fn replace(
             format!("Input Value cannot exceed {TRANSFORM_MAX_REGEX_INPUT_LEN} characters for regex replace."),
         ));
     }
-    let regex = match read_pattern(&search, "g", logs).and_then(|read| compile(read, 0, logs)) {
+    let regex = match linear_regexp(&search, "g") {
         Ok(regex) => regex,
-        Err(failed) => return Ok(failed),
+        Err(refusal) => return Ok(refused_pattern(&search, "g", refusal, logs)),
     };
-    if !regex.is_match(text.as_str()) {
+    let Ok(found) = regex.match_ranges(&text) else {
+        return Ok(pattern_failure(TOO_MUCH_WORK.to_string(), logs));
+    };
+    if found.is_empty() {
         return Ok(success(text, false));
     }
     // The replacement is used as it is: Node hands it over through a
     // function, so `$1` is not expanded.
-    let replaced = replace_all(&regex, &text, &replacement, room)?;
+    room.take(found.len().saturating_mul(replacement.len()))?;
+    let mut replaced = String::with_capacity(text.len());
+    let mut last = 0;
+    for (start, end) in found {
+        replaced.push_str(&text[last..start]);
+        replaced.push_str(&replacement);
+        last = end;
+    }
+    replaced.push_str(&text[last..]);
     Ok(success(replaced, true))
 }
 
@@ -1059,30 +1001,52 @@ mod tests {
     }
 
     #[test]
-    fn an_extraction_takes_memory_for_one_group_of_its_pattern() -> Result<(), String> {
-        let columns: Vec<String> = (0..40).map(|n| format!("é{n}")).collect();
+    fn each_of_the_groups_of_a_long_pattern_can_be_extracted() {
+        let columns: Vec<String> = (0..32).map(|n| format!("é{n}")).collect();
         let line = columns.join(",") + ",";
-        let pattern = "(\\w+),".repeat(40);
+        let pattern = "([^,]+),".repeat(32);
         let column = |group: usize| json!({ "operation": "regex-extract", "input": line, "pattern": pattern, "group": group });
         check_results(&[
             (column(1), json!("é0"), true),
             (column(17), json!("é16"), true),
-            (column(40), json!("é39"), true),
-            (column(41), json!(""), true),
+            (column(32), json!("é31"), true),
+            (column(33), json!(""), true),
         ]);
+    }
 
-        let mut logs = StepLog::default();
-        let compiled = read_pattern(&pattern, "", &mut logs)
-            .and_then(|pattern| compile(pattern, 40, &mut logs));
-        let regex = compiled.map_err(|_| format!("{:?}", logs.to_vec()))?;
-        let mut cache = regex.create_cache();
-        let mut captures = regex.create_captures();
-        regex.search_captures_with(&mut cache, &Input::new(&line), &mut captures);
-        assert!(captures.is_match());
-        // All forty groups would take several times as much.
-        let taken = cache.memory_usage();
-        assert!(taken < 16 * 1024 * 1024, "{taken}");
-        Ok(())
+    /// The results are those of Node.js 26.
+    #[test]
+    fn a_pattern_matches_what_it_matches_in_javascript() {
+        let extract = |input: &str, pattern: &str, group: Value| json!({ "operation": "regex-extract", "input": input, "pattern": pattern, "group": group });
+        let replace = |input: &str, search: &str, replacement: &str| json!({ "operation": "replace", "input": input, "search": search, "replacement": replacement, "use-regex": true });
+        let first = || Value::Null;
+        check_results(&[
+            // What comes before and after a match.
+            (
+                extract("Fixes INC-4711", r"(?<=INC-)\d+", first()),
+                json!("4711"),
+                true,
+            ),
+            (
+                replace("card 4111111111111111", r"\d(?=\d{4})", "*"),
+                json!("card ************1111"),
+                true,
+            ),
+            (
+                replace("one two", r"\b(?!two)", "|"),
+                json!("|one| two|"),
+                true,
+            ),
+            // Digits, letters and the ends of a line are ASCII's and JavaScript's.
+            (extract("٣ 42", r"\d+", first()), json!("42"), true),
+            (extract("café", r"\w+", first()), json!("caf"), true),
+            (extract("a\u{2028}b", "a.b", first()), json!(""), false),
+            (extract("x1", r"\p{L}", first()), json!(""), false),
+            // A repetition forgets what the one before captured.
+            (extract("aba", "(?:(a)|b)*", first()), json!("a"), true),
+            (extract("ab", "(?:(a)|(b))*", first()), json!(""), true),
+            (extract("ab", "(?:(a)|(b))*", json!(2)), json!("b"), true),
+        ]);
     }
 
     #[test]
@@ -1178,36 +1142,51 @@ mod tests {
     }
 
     #[test]
-    fn a_pattern_that_does_not_compile_fails_the_step_and_is_logged() {
-        let (port, values, logs) =
-            transform(json!({ "operation": "regex-extract", "input": "abc", "pattern": "(" }));
-        let message = "Invalid regular expression: /(/: unclosed group";
-        assert_eq!(port, "error");
-        assert_eq!(
-            values,
-            json!({ "result": "", "matched": false, "error": message })
-        );
-        assert_eq!(logs, [format!("Transform Data failed: {message}")]);
-
-        let replace =
-            json!({ "operation": "replace", "input": "abc", "search": "(", "use-regex": true });
-        let (_, values, logs) = transform(replace);
-        let message = "Invalid regular expression: /(/g: unclosed group";
-        assert_eq!(
-            values,
-            json!({ "result": "", "matched": false, "error": message })
-        );
-        assert_eq!(logs, [format!("Transform Data failed: {message}")]);
-
-        // So does one too big to build, worded by the engine.
-        let huge =
-            json!({ "operation": "regex-extract", "input": "abc", "pattern": "(?:\\w{100}){100}" });
-        let (port, values, _) = transform(huge);
-        assert_eq!(port, "error");
-        assert_eq!(
-            values["error"],
-            json!("The pattern is too large: error building NFA.")
-        );
+    fn a_pattern_that_does_not_run_fails_the_step_and_is_logged() {
+        let refers_back = "This pattern refers back to what an earlier group matched (\\1 or \\k<name>). Patterns are run in time that grows only in line with the text they read, which a back-reference cannot do. Write the pattern without it.";
+        let too_large =
+            "This pattern is too large to run. Shorten it, or repeat its parts fewer times.";
+        let captures = "This pattern captures a group inside a look-ahead or look-behind. Use a non-capturing group (?:...) there.";
+        for (pattern, extracts, replaces) in [
+            (
+                "(",
+                Some("Invalid regular expression: /(/: Unterminated group"),
+                Some("Invalid regular expression: /(/g: Unterminated group"),
+            ),
+            (
+                "(?i)i",
+                Some("Invalid regular expression: /(?i)i/: Invalid group"),
+                Some("Invalid regular expression: /(?i)i/g: Invalid group"),
+            ),
+            (r"(a)\1", Some(refers_back), Some(refers_back)),
+            (r"(?:\w{100}){200}", Some(too_large), Some(too_large)),
+            // Only an extraction reads the groups.
+            ("(?=(a))a", Some(captures), None),
+        ] {
+            let steps = [
+                (
+                    json!({ "operation": "regex-extract", "input": "abc", "pattern": pattern }),
+                    extracts,
+                ),
+                (
+                    json!({ "operation": "replace", "input": "abc", "search": pattern, "use-regex": true }),
+                    replaces,
+                ),
+            ];
+            for (step, problem) in steps {
+                let (port, values, logs) = transform(step);
+                let Some(problem) = problem else {
+                    assert_eq!(values, json!({ "result": "bc", "matched": true }));
+                    continue;
+                };
+                assert_eq!(port, "error");
+                assert_eq!(
+                    values,
+                    json!({ "result": "", "matched": false, "error": problem })
+                );
+                assert_eq!(logs, [format!("Transform Data failed: {problem}")]);
+            }
+        }
     }
 
     #[test]
