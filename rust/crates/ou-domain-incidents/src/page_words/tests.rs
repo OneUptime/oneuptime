@@ -1,5 +1,6 @@
 //! The words of a page, for each kind of record, and in other languages than English.
 
+use super::call::{names_value, CallMessage, PageCall};
 use super::email::{EmailRecord, EpisodeMember};
 use super::sms::text_message;
 use super::{AskedFor, PageLinks, PageWords, PagedAgain, PushWords};
@@ -191,15 +192,44 @@ impl Recorded {
     }
 }
 
-/// What `page` says, as the recorded texts have it.
-fn said(recorded: &Recorded, kind: PendingRecordKind, language: &str, is_first: bool) -> Value {
-    let t = ServerTranslator::for_reader(Some(language));
-    let names = match kind {
+/// What OneUptime calls the severities of a kind of record.
+const fn severity_names(kind: PendingRecordKind) -> DefaultNames {
+    match kind {
         PendingRecordKind::Incident | PendingRecordKind::IncidentEpisode => {
             DefaultNames::IncidentSeverities
         }
         PendingRecordKind::Alert | PendingRecordKind::AlertEpisode => DefaultNames::AlertSeverities,
-    };
+    }
+}
+
+/// The sentences of a call, as the recorded ones are written: "n" names the record's number, "a"
+/// is said after the question, "r" is said again.
+fn sentences(call: &PageCall) -> Value {
+    let sentences = call.sentences.iter().map(|sentence| {
+        let marks = [
+            (sentence.record_number.is_some(), "n"),
+            (sentence.is_after_question, "a"),
+            (sentence.is_repeated, "r"),
+        ];
+        let marks: String = marks
+            .iter()
+            .filter(|(is_so, _)| *is_so)
+            .map(|(_, mark)| *mark)
+            .collect();
+        json!([marks, sentence.text])
+    });
+    Value::from_iter(sentences)
+}
+
+/// The question of a call, and what it says to no key, to 1 and to a key that does nothing.
+fn keys(call: &PageCall) -> Value {
+    json!([call.question, call.no_key, call.answered, call.wrong_key])
+}
+
+/// What `page` says, as the recorded texts have it.
+fn said(recorded: &Recorded, kind: PendingRecordKind, language: &str, is_first: bool) -> Value {
+    let t = ServerTranslator::for_reader(Some(language));
+    let names = severity_names(kind);
     let page = recorded.words(kind, t, "");
     let push = page.push();
     let severities: &[&str] = if is_first {
@@ -229,6 +259,13 @@ fn said(recorded: &Recorded, kind: PendingRecordKind, language: &str, is_first: 
         said.extend(line.map(|line| (name.to_string(), json!(line))));
     }
     said.insert("sms".to_string(), json!(texts));
+    let t = ServerTranslator::plain(Some(language));
+    let calls = severities.iter().map(|severity| {
+        let severity = names.in_language(severity, &t);
+        let page = recorded.words(kind, t, &severity);
+        sentences(&page.call(&CallMessage::default()))
+    });
+    said.insert("calls".to_string(), Value::from_iter(calls));
     Value::Object(said)
 }
 
@@ -254,7 +291,20 @@ fn words_around(kind: PendingRecordKind, language: &str, recorded: &Value) -> Ve
         number: "",
         ..first.clone()
     };
+    let said_to_keys = |is_observer: bool| {
+        let page = PageWords {
+            translator: ServerTranslator::plain(Some(language)),
+            is_observer,
+            ..first.clone()
+        };
+        keys(&page.call(&CallMessage::default()))
+    };
     [
+        ("keys", recorded.get("keys") == Some(&said_to_keys(false))),
+        (
+            "observerKeys",
+            recorded.get("observerKeys") == Some(&said_to_keys(true)),
+        ),
         ("view", markdown.contains(&link("view", LINKS.view))),
         (
             "acknowledge",
@@ -304,7 +354,7 @@ fn a_page_reads_as_it_always_did_in_every_language() -> TestResult {
     let recorded: Map<String, Value> =
         serde_json::from_str(include_str!("../../tests/fixtures/node_page_words.json"))?;
     let (mut different, mut pages) = (Vec::new(), 0);
-    for (key, recorded) in &recorded {
+    for (key, recorded) in recorded.iter().filter(|(key, _)| *key != "callMessages") {
         let parts: Vec<&str> = key.split(' ').collect();
         let [language, kind, name] = parts[..] else {
             return Err(format!("what is {key}?").into());
@@ -848,4 +898,103 @@ fn an_email_is_in_one_language() -> TestResult {
     let english = page(PendingRecordKind::Incident, "en").email(&RECORD, &LINKS);
     assert_eq!(english.language, None);
     Ok(())
+}
+
+/// The recorded texts have what calls said for a project's Call Message.
+#[test]
+fn a_call_says_a_projects_own_message() -> TestResult {
+    let recorded: Map<String, Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/node_page_words.json"))?;
+    let messages = recorded.get("callMessages").and_then(Value::as_array);
+    let messages = messages.ok_or("no messages")?;
+    assert_eq!(messages.len(), 23);
+    for message in messages {
+        let of = |name: &str, otherwise: &'static str| {
+            let value = message.get(name).and_then(Value::as_str);
+            value.unwrap_or(otherwise).to_string()
+        };
+        let (template, title) = (of("template", ""), of("title", "Checkout API is down"));
+        let resources = of("resourcesAffected", "Checkout API, payments-db");
+        let description = of("description", "Error rate is above 5% in eu-west-1. See https://runbooks.example.com/checkout?x=1 (or www.example.com) for more.");
+        let own = CallMessage {
+            template: &template,
+            severity: "Critical Incident",
+            state: "Created",
+            resources: &resources,
+            description: &description,
+        };
+        let incident = PageWords {
+            title: &title,
+            ..page(PendingRecordKind::Incident, "en")
+        };
+        let call = incident.call(&own);
+        let details = call.sentences.last().ok_or("a call without words")?;
+        // Ours ends as a sentence, and is the title where the message says nothing.
+        let said = of("said", "?");
+        let expected = if said.is_empty() { &title } else { &said };
+        let ours = details.text.trim_end_matches('.');
+        assert_eq!(ours, expected.trim_end_matches('.'), "{template}");
+        assert!(
+            details.is_after_question && details.is_repeated,
+            "{template}"
+        );
+        let names_the_number = !said.is_empty() && said.contains("INC-42");
+        assert_eq!(details.record_number.is_some(), names_the_number, "{said}");
+    }
+    let template = "{{ severity }} on {{resourcesAffected}}. {{title}";
+    assert!(names_value(template, "severity") && names_value(template, "resourcesAffected"));
+    assert!(!names_value(template, "title") && !names_value(template, "description"));
+    Ok(())
+}
+
+#[test]
+fn a_call_is_in_one_language_and_says_which_key_does_what() {
+    let mut english = Vec::new();
+    for language in [
+        "en", "de", "fr", "es", "it", "pt", "nl", "da", "no", "sv", "ru", "ja", "ko", "zh-CN",
+        "zh-TW", "hi", "ar", "fa",
+    ] {
+        let mut said = Vec::new();
+        for kind in PendingRecordKind::ALL {
+            for name in [
+                "first",
+                "again",
+                "againNoMinutes",
+                "paged",
+                "pagedTeam",
+                "pagedSchedule",
+                "policyDirect",
+                "observer",
+                "observerPaged",
+                "observerPagedYou",
+                "observerPagedSchedule",
+            ] {
+                let recorded = Recorded::of(name);
+                let words = recorded.as_ref().map(|recorded| {
+                    recorded.words(kind, ServerTranslator::plain(Some(language)), "P1")
+                });
+                let Some(call) = words.map(|page| page.call(&CallMessage::default())) else {
+                    continue;
+                };
+                let is_answered_by_2 = call.question.contains('2');
+                assert!(call.question.contains('1'), "{language}: {}", call.question);
+                assert_eq!(
+                    is_answered_by_2,
+                    !name.starts_with("observer"),
+                    "{language}"
+                );
+                // The title is the project's own words.
+                let of_ours = call.sentences.iter().filter(|said| !said.is_after_question);
+                said.extend(of_ours.map(|said| said.text.clone()));
+                said.extend([call.question, call.no_key, call.wrong_key, call.answered]);
+            }
+        }
+        if language == "en" {
+            english = said;
+            continue;
+        }
+        for sentence in &said {
+            assert!(!english.contains(sentence), "{language}: {sentence}");
+        }
+    }
 }

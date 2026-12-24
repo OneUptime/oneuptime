@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use super::twiml_speech::prompt_timeout_seconds;
 use super::{
-    GatewayActionLinks, GatewayInLanguage, ProviderSettings, TelephonyProviderKind, TwimlStep,
-    TWILIO_CALLBACK_RETRY_FRAGMENT,
+    CallSentence, GatewayActionLinks, GatewayInLanguage, ProviderSettings, TelephonyProviderKind,
+    TwimlStep, TWILIO_CALLBACK_RETRY_FRAGMENT,
 };
 use crate::delivery_reports::with_provider_config;
 use crate::router::alt_callbacks::{alt_provider_status_callback_url, pressed_key_url};
@@ -52,6 +52,23 @@ impl AlternativeCallGather {
                 intro_message: (!intro_message.trim().is_empty()).then(|| intro_message.clone()),
                 no_input_message: no_input_message.clone(),
             }),
+            // These providers read out one text, so the question comes behind all that is said.
+            TwimlStep::SayAndAsk {
+                sentences,
+                question,
+                action_url,
+                timeout_seconds,
+                no_input_message,
+            } => {
+                let said = CallSentence::in_one_text(sentences);
+                Some(Self {
+                    num_digits: 1,
+                    timeout_seconds: *timeout_seconds,
+                    action_url: (!action_url.trim().is_empty()).then(|| action_url.clone()),
+                    intro_message: Some(format!("{said} {question}")),
+                    no_input_message: Some(no_input_message.clone()),
+                })
+            }
             _ => None,
         })
     }
@@ -573,6 +590,43 @@ mod tests {
                 action_url: Some("https://oneuptime.example.com/gather".to_owned()),
                 intro_message: Some("Press 1 to acknowledge".to_owned()),
                 no_input_message: Some("Goodbye".to_owned()),
+            })
+        );
+    }
+
+    /// They read one text out, so the question follows all that is said.
+    #[test]
+    fn other_providers_are_given_a_page_and_its_question_as_one_text() {
+        let sentence = |text: &str| CallSentence {
+            text: text.to_owned(),
+            ..CallSentence::default()
+        };
+        let page = TwimlStep::SayAndAsk {
+            sentences: vec![
+                sentence("A new incident has been created: INC-42."),
+                CallSentence {
+                    is_after_question: true,
+                    is_repeated: true,
+                    ..sentence(" Checkout is down. ")
+                },
+                sentence(" "),
+            ],
+            question: "Press 1 to acknowledge.".to_owned(),
+            action_url: "https://oneuptime.example.com/gather".to_owned(),
+            timeout_seconds: 10,
+            no_input_message: "You did not press a key.".to_owned(),
+        };
+        assert_eq!(
+            AlternativeCallGather::of(&[page]),
+            Some(AlternativeCallGather {
+                num_digits: 1,
+                timeout_seconds: 10,
+                action_url: Some("https://oneuptime.example.com/gather".to_owned()),
+                intro_message: Some(
+                    "A new incident has been created: INC-42. Checkout is down. Press 1 to acknowledge."
+                        .to_owned()
+                ),
+                no_input_message: Some("You did not press a key.".to_owned()),
             })
         );
     }
