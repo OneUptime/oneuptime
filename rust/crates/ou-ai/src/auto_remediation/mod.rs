@@ -61,7 +61,8 @@
 //! - [`suggestion`]: the fix's row, and the writes that settle it once
 //!   (`AutoRemediationSuggestionService`).
 //! - [`feed`]: what is said of it on the incident's or alert's feed, and in its channels;
-//!   [`decision_entries`]: what is said once a person approved or dismissed it.
+//!   [`decision_entries`]: what is said once a person approved it, dismissed it or let it be tried
+//!   again.
 
 use std::sync::Arc;
 

@@ -8,12 +8,13 @@ use crate::auto_remediation::approval::{
 use crate::auto_remediation::chat_message::read_person_name;
 use crate::auto_remediation::cloud_dry_run;
 use crate::auto_remediation::command_plan::CommandPlan;
+use crate::auto_remediation::decision_entries::{post_decision, tried_again_entry};
 use crate::auto_remediation::round::{
     count_round_other_checks, filter_round_events, get_round_applied_steps, get_round_checks,
     get_round_explanation, get_round_mcp_changes, get_round_try_again_refusal,
     is_terminal_run_status, to_lifecycle_events_json, to_round_run_json, RoundTryAgainRefusal,
 };
-use crate::auto_remediation::suggestion::Subject;
+use crate::auto_remediation::suggestion::{Subject, Suggestion, COLUMNS};
 use crate::fix_rules::{try_again_for_subject, RemediationTryAgainOutcome};
 use crate::governance::AI_REMEDIATION_EXECUTION_FEATURE;
 use crate::investigation::release_first_responder_holds_in_pg_with_feed;
@@ -37,7 +38,8 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::server_products::{product_off_message, ProductKey};
 use ou_db_pg::InteractionProps;
 use serde_json::{json, Map, Value};
-use sqlx::Row;
+use sqlx::postgres::PgRow;
+use sqlx::{AssertSqlSafe, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1553,27 +1555,28 @@ pub(super) async fn auto_remediation_round_try_again(
             .ai_run_id
             .as_deref()
             .and_then(|id| Uuid::parse_str(id).ok());
-        let admitted = sqlx::query(
-            r#"UPDATE "AutoRemediationSuggestion"
+        let admitted = sqlx::query(AssertSqlSafe(format!(
+            r#"UPDATE "AutoRemediationSuggestion" AS s
                SET "status" = 'Planning', "aiRunId" = $1, "commandPlan" = NULL,
                    "mcpToolCallPlan" = NULL, "rationaleMarkdown" = NULL,
-                   "updatedAt" = $2, "version" = "version" + 1
-               WHERE "_id" = $3 AND "deletedAt" IS NULL AND "status" = $4
-                 AND "aiRunId" IS NOT DISTINCT FROM $5"#,
-        )
+                   "updatedAt" = $2, "version" = s."version" + 1
+               WHERE s."_id" = $3 AND s."deletedAt" IS NULL AND s."status" = $4
+                 AND s."aiRunId" IS NOT DISTINCT FROM $5
+               RETURNING {COLUMNS}"#
+        )))
         .bind(new_run_id)
         .bind(now)
         .bind(sid)
         .bind(&existing.status)
         .bind(last_run_id)
-        .execute(pool)
+        .fetch_optional(pool)
         .await
         .map_err(|e| AiError::Internal(format!("failed to start the fix again: {e}")))?;
-        if admitted.rows_affected() == 0 {
+        let Some(admitted) = admitted else {
             return Err(AiError::BadData(
                 RoundTryAgainRefusal::AlreadyStarted.message().to_string(),
             ));
-        }
+        };
         let created = sqlx::query(
             r#"INSERT INTO "AIRun" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
@@ -1619,9 +1622,37 @@ pub(super) async fn auto_remediation_round_try_again(
                 "failed to enqueue retry AIRun: {e}"
             )));
         }
+        let person = effective_user_id(&body, caller.as_ref());
+        say_tried_again(&state, pool, &admitted, person.as_deref(), now).await;
     }
 
     Ok(Json(json!({ "runId": new_run_id.to_string() })))
+}
+
+/// Says on the feed of its incident or alert that `person` let the fix in `row` be tried again
+/// `at`. Its new run goes on where that fails.
+async fn say_tried_again(
+    state: &AiState,
+    pool: &sqlx::PgPool,
+    row: &PgRow,
+    person: Option<&str>,
+    at: DateTime<Utc>,
+) {
+    let fix = match Suggestion::of_row(row) {
+        Ok(fix) => fix,
+        Err(error) => {
+            tracing::error!("a fix that is tried again could not be read for its feed: {error}");
+            return;
+        }
+    };
+    let feeds = record_feeds_for_remediation(
+        state.dashboard_url.as_deref(),
+        state.workspace_messaging.as_ref(),
+    );
+    let product_name = resolve_product_name(state.product_name.as_ref()).await;
+    let person = person.and_then(|id| Uuid::parse_str(id).ok());
+    let markdown = tried_again_entry(&fix, &product_name);
+    post_decision(pool, &feeds, &fix, person, &markdown, false, at).await;
 }
 
 async fn rollback_round_try_again_pg(
