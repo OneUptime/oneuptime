@@ -319,6 +319,8 @@ impl PgMcpBackend {
             props.mcp_client_name = ctx.mcp_client_name.clone();
 
             if let Some(resolver) = &self.auth_resolver {
+                resolver.project_is_active(&project_id);
+                resolver.person_is_active(&user_id);
                 props.is_enterprise_edition = resolver.is_enterprise_edition().await;
                 let global = resolver
                     .get_user_global_permissions(&user_id)
@@ -400,6 +402,7 @@ impl PgMcpBackend {
             },
         );
         if let Some(resolver) = &self.auth_resolver {
+            resolver.project_is_active(&project_id);
             props.is_enterprise_edition = resolver.is_enterprise_edition().await;
             if let Some(plan) = resolver
                 .get_current_plan(&project_id)
@@ -1460,6 +1463,40 @@ mod tests {
             );
         }
 
+        Ok(())
+    }
+
+    /// A tool somebody's client calls makes its project active, and the person who connected the
+    /// client; one called with an API key, the project alone.
+    #[tokio::test]
+    async fn a_tool_call_says_who_and_which_project_is_active(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = Arc::new(ou_base_api::InMemoryAuthResolver::new("tool-call-signing"));
+        let service = Arc::new(PgService::new(
+            Arc::new(ou_db_pg::InMemoryPgExecutor::new()),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let backend = PgMcpBackend::with_auth_resolver(service, resolver.clone());
+        let catalog = McpCatalog::build_from_schema_ir();
+        let tool = catalog.find_tool("list_labels").ok_or("list_labels tool")?;
+        let (person, project) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+        let with_a_key = ToolExecutionContext {
+            project_id: Some(project.clone()),
+            ..ToolExecutionContext::default()
+        };
+        let as_a_person = ToolExecutionContext {
+            user_id: Some(person.clone()),
+            is_oauth: true,
+            ..with_a_key.clone()
+        };
+        for (caller, active) in [
+            (with_a_key, vec![project.clone()]),
+            (as_a_person, vec![project, person]),
+        ] {
+            let props = backend.build_interaction_props(tool, &caller).await;
+            assert!(props.is_ok(), "{props:?}");
+            assert_eq!(resolver.take_active(), active);
+        }
         Ok(())
     }
 }
