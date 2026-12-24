@@ -330,6 +330,7 @@ mod coverage_push_tests {
     use crate::device_management::transport::{Answer, Request, Unsent};
     use async_trait::async_trait;
     use sqlx::postgres::PgPoolOptions;
+    use std::collections::BTreeMap;
 
     #[derive(Debug)]
     struct StaticTransport {

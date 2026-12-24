@@ -221,30 +221,14 @@ impl Clouds {
         self
     }
 
-    /// Returns a cloned handle sharing this instance's role-check verdicts and session caches
-    /// whose STS requests hit `url` without retrying (for local connection-test mocks).
+    /// The same, holding no token of an earlier sign-in: a test of a connection says whether its
+    /// key works now, not that it worked an hour ago.
     #[must_use]
-    pub fn with_aws_sts_override(&self, url: impl Into<String>) -> Self {
-        let mut cloned = self.clone();
-        cloned.endpoints = cloned.endpoints.with_aws_sts_override(url);
-        cloned.attempts = 1;
-        cloned.retry_base = Duration::from_millis(10);
-        cloned
-    }
-
-    /// Builds a single-attempt local `Clouds` pointed at an exact STS override URL.
-    pub(crate) fn local_sts_override(
-        url: impl Into<String>,
-        aws_identity: AwsIdentity,
-    ) -> Result<Self, String> {
-        let mut clouds = Self::with(
-            http_client()?,
-            Endpoints::real().with_aws_sts_override(url),
-            aws_identity,
-            Duration::from_millis(10),
-        );
-        clouds.attempts = 1;
-        Ok(clouds)
+    pub(crate) fn signing_in_anew(&self) -> Self {
+        Self {
+            tokens: Arc::default(),
+            ..self.clone()
+        }
     }
 
     /// Who this OneUptime is on AWS - the identity customers' IAM roles trust - or `None`

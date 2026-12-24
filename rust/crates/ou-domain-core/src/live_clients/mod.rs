@@ -3,16 +3,15 @@
 //! - `LiveControllerProber`: live Meraki Dashboard API v1 region-aware organization,
 //!   network, and appliance probing for `test_connection` (`pass`/`warn`/`fail` contract,
 //!   encrypted `secrets` column decryption), and `"Worker"` queue `read_now`.
-//! - `LiveCloudConnectionClient`: live AWS STS SigV4, Azure Entra OAuth2 + ARM, and
-//!   Google Cloud RS256 JWT + Cloud Monitoring probing for `test_connection` (`pass`/`warn`/`fail`
-//!   contract, saved connection lookup + decryption), and `"Worker"` queue `read_now`.
+//! - `LiveCloudConnectionClient`: `test_connection` of an AWS, Azure or Google Cloud connection,
+//!   saved or not, which answers what its first read finds (`cloud_reads::first_look`,
+//!   `pass`/`warn`/`fail` contract), and `"Worker"` queue `read_now`.
 //! - Device management (`esper`, `intune`, `workspace-one`, `soti`) `test_connection`
 //!   and `"Worker"` queue `read_now`.
 
 pub(super) use crate::cloud_parity::normalize_cloud_provider;
-pub(super) use crate::cloud_savings::aws::{self as savings_aws, AssumeRoleOptions, AwsKeys};
-pub(super) use crate::cloud_savings::cloud::ConnectionSettings as SavingsConnectionSettings;
-pub(super) use crate::cloud_savings::clouds::{AwsIdentity, Clouds};
+pub(super) use crate::cloud_savings::cloud::ConnectionSettings;
+pub(super) use crate::cloud_savings::clouds::Clouds;
 pub(super) use crate::state::{CloudConnectionClient, ConnectionTestContext, ControllerProber};
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;
@@ -26,10 +25,8 @@ pub(super) use chrono::Utc;
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
-pub(super) use ou_notifications::aws_sts::AwsStsClient;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
-pub(super) use std::collections::{BTreeMap, HashSet};
 pub(super) use std::sync::Arc;
 pub(super) use std::time::{Duration, Instant};
 pub(super) use uuid::Uuid;
@@ -37,6 +34,8 @@ pub(super) use uuid::Uuid;
 #[cfg(test)]
 mod aws_role_tests;
 mod cloud;
+#[cfg(test)]
+mod cloud_answers_tests;
 mod device_management;
 mod device_management_words;
 mod meraki;
@@ -72,8 +71,6 @@ pub const MERAKI_SAVED_SCOPE_CHANGED_MESSAGE: &str =
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_MERAKI_ORGS_LISTED: usize = 100;
-const MAX_AZURE_SAMPLE_SUBSCRIPTIONS: usize = 3;
-const MAX_GCP_SAMPLE_PROJECTS: usize = 3;
 
 /// Region metadata for a Cisco Meraki Dashboard partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,13 +121,6 @@ pub fn meraki_region_spec(raw: &str) -> Option<MerakiRegionSpec> {
         _ => None,
     }
 }
-
-const RFC3986_UNRESERVED_PATH_SEG: &percent_encoding::AsciiSet =
-    &percent_encoding::NON_ALPHANUMERIC
-        .remove(b'-')
-        .remove(b'_')
-        .remove(b'.')
-        .remove(b'~');
 
 /// Normalizes a device management provider string (`esper`, `intune`, `workspaceone`, `soti`).
 pub fn normalize_device_management_provider(raw: &str) -> Option<&'static str> {
@@ -227,25 +217,6 @@ fn parse_optional_object(value: Option<&Value>) -> Map<String, Value> {
             .unwrap_or_default(),
         _ => Map::new(),
     }
-}
-
-fn build_http_client() -> Result<reqwest::Client, String> {
-    ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-        .timeout(PROBE_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("HTTP client initialization failed: {e}"))
-}
-
-fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
-    let mut out = text.to_string();
-    for secret in secrets {
-        let s = secret.trim();
-        if s.len() >= 4 {
-            out = out.replace(s, "[REDACTED]");
-        }
-    }
-    out
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -350,7 +321,7 @@ mod helper_tests {
 
         // Scrubbing, SigV4
         assert_eq!(
-            scrub_secrets("token=abcd1234", &["abcd1234", "ab"]),
+            crate::cloud_savings::cloud::scrub("token=abcd1234", &["abcd1234", "ab"]),
             "token=[REDACTED]"
         );
         let sig_hdrs = ou_notifications::sign_aws_sigv4(
