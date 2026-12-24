@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::told_to_others::ToldRecord;
 use ou_notifications::rules::{does_condition_value_match, ConditionType, ConditionValue};
 use ou_notifications::workspace_bot_posts::PostBlock;
 use ou_tz::Tz;
@@ -196,8 +197,10 @@ struct KindTables {
     severity_column: &'static str,
     state_table: &'static str,
     state_column: &'static str,
-    /// `incidentNumber`/`incidentNumberWithPrefix`, for incidents and alerts.
-    number_columns: Option<(&'static str, &'static str)>,
+    /// What a private one is called beside its number: "Incident", "Alert" or "Episode".
+    label: &'static str,
+    /// `incidentNumber`/`incidentNumberWithPrefix`.
+    number_columns: (&'static str, &'static str),
     label_table: &'static str,
     record_column: &'static str,
     owner_user_table: &'static str,
@@ -218,7 +221,8 @@ fn tables_of(kind: SummaryKind) -> KindTables {
             severity_column: "incidentSeverityId",
             state_table: "IncidentState",
             state_column: "currentIncidentStateId",
-            number_columns: Some(("incidentNumber", "incidentNumberWithPrefix")),
+            label: "Incident",
+            number_columns: ("incidentNumber", "incidentNumberWithPrefix"),
             label_table: "IncidentLabel",
             record_column: "incidentId",
             owner_user_table: "IncidentOwnerUser",
@@ -240,7 +244,8 @@ fn tables_of(kind: SummaryKind) -> KindTables {
             severity_column: "alertSeverityId",
             state_table: "AlertState",
             state_column: "currentAlertStateId",
-            number_columns: Some(("alertNumber", "alertNumberWithPrefix")),
+            label: "Alert",
+            number_columns: ("alertNumber", "alertNumberWithPrefix"),
             label_table: "AlertLabel",
             record_column: "alertId",
             owner_user_table: "AlertOwnerUser",
@@ -262,7 +267,8 @@ fn tables_of(kind: SummaryKind) -> KindTables {
             severity_column: "incidentSeverityId",
             state_table: "IncidentState",
             state_column: "currentIncidentStateId",
-            number_columns: None,
+            label: "Episode",
+            number_columns: ("episodeNumber", "episodeNumberWithPrefix"),
             label_table: "IncidentEpisodeLabel",
             record_column: "incidentEpisodeId",
             owner_user_table: "IncidentEpisodeOwnerUser",
@@ -284,7 +290,8 @@ fn tables_of(kind: SummaryKind) -> KindTables {
             severity_column: "alertSeverityId",
             state_table: "AlertState",
             state_column: "currentAlertStateId",
-            number_columns: None,
+            label: "Episode",
+            number_columns: ("episodeNumber", "episodeNumberWithPrefix"),
             label_table: "AlertEpisodeLabel",
             record_column: "alertEpisodeId",
             owner_user_table: "AlertEpisodeOwnerUser",
@@ -311,6 +318,7 @@ struct WindowRecord {
     description: String,
     number: Option<i64>,
     number_with_prefix: Option<String>,
+    is_private: bool,
     severity_id: Option<Uuid>,
     severity_name: Option<String>,
     state_id: Option<Uuid>,
@@ -627,20 +635,13 @@ async fn read_page(
     from: DateTime<Utc>,
     before: Option<(DateTime<Utc>, Uuid)>,
 ) -> Result<Vec<WindowRecord>, sqlx::Error> {
-    let numbers = tables
-        .number_columns
-        .map(|(number, with_prefix)| {
-            format!(r#"r."{number}" AS number, r."{with_prefix}" AS number_with_prefix,"#)
-        })
-        .unwrap_or_else(|| {
-            "NULL::integer AS number, NULL::text AS number_with_prefix,".to_string()
-        });
+    let (number, with_prefix) = tables.number_columns;
     let declared = if tables.table == "Incident" {
         r#"r."declaredAt" AS declared_at,"#
     } else {
         "NULL::timestamptz AS declared_at,"
     };
-    let resolved = if tables.number_columns.is_none() {
+    let resolved = if tables.timeline_table.is_none() {
         r#"r."resolvedAt" AS resolved_at,"#
     } else {
         "NULL::timestamptz AS resolved_at,"
@@ -651,7 +652,9 @@ async fn read_page(
         "NULL::uuid AS monitor_id"
     };
     let sql = format!(
-        r#"SELECT r."_id", r."title", r."description", r."createdAt", {numbers} {declared} {resolved} {monitor},
+        r#"SELECT r."_id", r."title", r."description", r."createdAt",
+                  r."{number}" AS number, r."{with_prefix}" AS number_with_prefix,
+                  COALESCE(r."isPrivate", FALSE) AS is_private, {declared} {resolved} {monitor},
                   r."{sev}" AS severity_id, sev."name" AS severity_name,
                   r."{state}" AS state_id, st."name" AS state_name
            FROM "{table}" r
@@ -687,6 +690,7 @@ async fn read_page(
                     .unwrap_or_default(),
                 number: row.try_get::<Option<i32>, _>("number")?.map(i64::from),
                 number_with_prefix: row.try_get("number_with_prefix")?,
+                is_private: row.try_get("is_private")?,
                 severity_id: row.try_get("severity_id")?,
                 severity_name: row.try_get("severity_name")?,
                 state_id: row.try_get("state_id")?,
@@ -1073,8 +1077,13 @@ async fn collect_kind_tally(
         } else {
             HashMap::new()
         };
-        if need_resources && !kept.is_empty() {
-            let kept_ids: Vec<Uuid> = kept.iter().map(|r| r.id).collect();
+        // What a private record is about is told to nobody who may not read it.
+        let kept_ids: Vec<Uuid> = kept
+            .iter()
+            .filter(|record| need_resources && !record.is_private)
+            .map(|record| record.id)
+            .collect();
+        if !kept_ids.is_empty() {
             let resources = if kind == SummaryKind::Incident {
                 affected_resources::read_for_incidents(pool, content.project_id, &kept_ids).await?
             } else {
@@ -1131,6 +1140,22 @@ fn append_kind_list_blocks(
             "{dashboard}/{}/{}/{}",
             content.project_id, tables.path, record.id
         );
+        // A channel's members may not be allowed to read a private record: it is listed by its
+        // number, and its page tells the rest to whoever may.
+        let told = ToldRecord::numbered(
+            tables.label,
+            record.number_with_prefix.as_deref(),
+            record.number,
+            record.is_private,
+        );
+        if let Some((number, note)) = told.listed() {
+            let line = md(
+                &["", &format!(" {note}")],
+                &[MarkdownArg::Markdown(&bold_markdown(&link(&url, &number)))],
+            );
+            blocks.push(PostBlock::Markdown(line.into_string()));
+            continue;
+        }
         let text = if is_episode {
             if record.title.is_empty() {
                 "Untitled Episode".to_string()
@@ -1787,6 +1812,186 @@ mod tests {
                 &mut blocks,
             );
             assert_eq!(blocks.len(), 2);
+        }
+        Ok(())
+    }
+
+    /// A summary counts a private record as any other. Whoever reads the channel may not be
+    /// allowed to read it, so the list has its number and its link, and none of its fields: not
+    /// its title, its state, who took it or what it affects. Once it is no longer private it is
+    /// listed in full.
+    #[tokio::test]
+    async fn a_private_record_is_listed_by_its_number_alone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let ids: Vec<Uuid> = (0..9).map(|_| Uuid::new_v4()).collect();
+        let [project_id, user_id, up, monitor, own_monitor, ..] = ids[..] else {
+            return Err("too few ids".into());
+        };
+        let project = project_id.to_string();
+        let states = [("IncidentState", ids[5]), ("AlertState", ids[6])];
+        let severities = [("IncidentSeverity", ids[7]), ("AlertSeverity", ids[8])];
+        let seed = |table: &'static str, row: Value| {
+            let (pool, project) = (&pool, &project);
+            async move { crate::test_helpers::seed_row(pool, project, table, row).await }
+        };
+        seed("Project", json!({ "_id": project_id, "name": "Shop" })).await?;
+        seed(
+            "User",
+            json!({ "_id": user_id, "email": "ada@example.com", "name": "Ada Lovelace" }),
+        )
+        .await?;
+        seed(
+            "MonitorStatus",
+            json!({ "_id": up, "name": "Up", "color": "#22c55e", "priority": 1 }),
+        )
+        .await?;
+        for (id, name) in [(monitor, "Shop front"), (own_monitor, "Payroll")] {
+            seed(
+                "Monitor",
+                json!({ "_id": id, "name": name, "monitorType": "Manual", "currentMonitorStatusId": up }),
+            )
+            .await?;
+        }
+        for (table, id) in states {
+            seed(
+                table,
+                json!({ "_id": id, "name": "Taken", "color": "#ef4444", "order": 1, "isAcknowledgedState": true }),
+            )
+            .await?;
+        }
+        for (table, id) in severities {
+            seed(
+                table,
+                json!({ "_id": id, "name": "Critical", "color": "#ef4444", "order": 1 }),
+            )
+            .await?;
+        }
+
+        let now = Utc::now();
+        let [(_, incident_state), (_, alert_state)] = states;
+        let [(_, incident_severity), (_, alert_severity)] = severities;
+        for (kind, noun, number_column, prefix) in [
+            (SummaryKind::Incident, "incident", "incidentNumber", "INC-"),
+            (SummaryKind::Alert, "alert", "alertNumber", "#"),
+            (
+                SummaryKind::IncidentEpisode,
+                "episode",
+                "episodeNumber",
+                "IE-",
+            ),
+            (SummaryKind::AlertEpisode, "episode", "episodeNumber", "AE-"),
+        ] {
+            let tables = tables_of(kind);
+            let of_incidents = tables.severity_table == "IncidentSeverity";
+            let (state, severity) = if of_incidents {
+                (incident_state, incident_severity)
+            } else {
+                (alert_state, alert_severity)
+            };
+            let (private, public) = (Uuid::new_v4(), Uuid::new_v4());
+            for (id, number, title, is_private, on) in [
+                (private, 7, "Salaries were sent twice", true, own_monitor),
+                (public, 8, "Checkout is down", false, monitor),
+            ] {
+                let mut row = json!({
+                    "_id": id,
+                    "title": title,
+                    "description": "Tell nobody",
+                    "isPrivate": is_private,
+                });
+                row[number_column] = json!(number);
+                if prefix != "#" {
+                    row[format!("{number_column}WithPrefix")] = json!(format!("{prefix}{number}"));
+                }
+                row[tables.state_column] = json!(state);
+                row[tables.severity_column] = json!(severity);
+                if kind == SummaryKind::Alert {
+                    row["monitorId"] = json!(on);
+                }
+                seed(tables.table, row).await?;
+                if kind == SummaryKind::Incident {
+                    sqlx::query(
+                        r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#,
+                    )
+                    .bind(id)
+                    .bind(on)
+                    .execute(&pool)
+                    .await?;
+                }
+                if let Some((timeline, state_column)) = tables.timeline_table {
+                    let mut entry =
+                        json!({ "createdByUserId": user_id, "startsAt": now.to_rfc3339() });
+                    entry[tables.record_column] = json!(id);
+                    entry[state_column] = json!(state);
+                    seed(timeline, entry).await?;
+                }
+            }
+
+            let items = vec![items::ALL.to_string()];
+            let content = SummaryContent {
+                kind,
+                project_id,
+                items: &items,
+                filters: &SummaryFilters::default(),
+                from: now - chrono::Duration::days(7),
+                zone: Tz::UTC,
+                dashboard_url: "https://oneuptime.example.com/dashboard",
+            };
+            let said = || async {
+                let blocks = build_summary_blocks(&pool, &content, 7, now, "Weekly").await?;
+                let texts = blocks.iter().filter_map(|block| match block {
+                    PostBlock::Markdown(text) => Some(text.as_str()),
+                    _ => None,
+                });
+                Ok::<_, sqlx::Error>(texts.collect::<Vec<_>>().join("\n"))
+            };
+            let while_private = said().await?;
+            let link = format!(
+                "**[{prefix}7](https://oneuptime.example.com/dashboard/{project_id}/{}/{private})** (private {noun})",
+                tables.path
+            );
+            assert!(
+                while_private.lines().any(|line| line == link),
+                "{kind:?}: {link}\n{while_private}"
+            );
+            for hidden in ["Salaries", "Tell nobody", "Payroll"] {
+                assert!(
+                    !while_private.contains(hidden),
+                    "{kind:?} tells of {hidden}:\n{while_private}"
+                );
+            }
+            assert!(
+                while_private.contains("Checkout is down"),
+                "{while_private}"
+            );
+            assert_eq!(
+                while_private.matches("Severity: ").count(),
+                1,
+                "only the public one says its own:\n{while_private}"
+            );
+            for counted in ["**Total:** 2 ", "Critical: **2**", "Taken: **2**"] {
+                assert!(
+                    while_private.contains(counted),
+                    "{counted}\n{while_private}"
+                );
+            }
+
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{}" SET "isPrivate" = FALSE WHERE "_id" = $1"#,
+                tables.table
+            )))
+            .bind(private)
+            .execute(&pool)
+            .await?;
+            let while_public = said().await?;
+            assert!(
+                while_public.contains("Salaries were sent twice"),
+                "{while_public}"
+            );
+            assert!(!while_public.contains("(private"), "{while_public}");
         }
         Ok(())
     }

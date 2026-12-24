@@ -20,6 +20,7 @@ use ou_db_pg::PgService;
 use ou_model_hooks::state_order::{
     reached_built_in, state_list_of_table, StateListDefinition, StateListRow,
 };
+use ou_model_hooks::told_to_others::leave_what_metrics_tell;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -111,6 +112,14 @@ impl MeasuredRecord {
                 ("alertSeverityName", r#"s."name""#),
             ],
             Self::ScheduledMaintenance => &[],
+        }
+    }
+
+    /// Whether the record is private.
+    fn is_private(self) -> &'static str {
+        match self {
+            Self::Incident | Self::Alert => r#"COALESCE(r."isPrivate", FALSE)"#,
+            Self::ScheduledMaintenance => "FALSE",
         }
     }
 
@@ -706,12 +715,13 @@ async fn records(
                   ARRAY(SELECT l."name"::text FROM "{table}Label" rl
                         JOIN "Label" l ON l."_id" = rl."labelId" AND l."deletedAt" IS NULL
                         WHERE rl."{column}Id" = r."_id"),
-                  r."customFields"
+                  r."customFields", {}
            FROM "{table}" r {}
            WHERE r."_id" = ANY($1) AND r."projectId" = $2 AND r."deletedAt" IS NULL
            ORDER BY r."createdAt", r."_id""#,
         moments.join(", "),
         dimensions.join(", "),
+        record.is_private(),
         record.dimension_joins(),
     );
     type Row = (
@@ -720,6 +730,7 @@ async fn records(
         Value,
         Vec<String>,
         Option<Value>,
+        bool,
     );
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(ids)
@@ -742,23 +753,28 @@ async fn records(
     }
     Ok(rows
         .into_iter()
-        .map(|(id, moments, dimensions, labels, custom_fields)| {
-            let mut attributes = resource_attributes(&labels, custom_fields.as_ref());
-            attributes.insert(format!("{column}Id"), id.to_string());
-            attributes.insert("projectId".to_string(), project.to_string());
-            for (name, value) in dimensions.as_object().into_iter().flatten() {
-                if let Some(value) = value.as_str() {
-                    attributes.insert(name.clone(), value.to_string());
+        .map(
+            |(id, moments, dimensions, labels, custom_fields, is_private)| {
+                let mut attributes = resource_attributes(&labels, custom_fields.as_ref());
+                attributes.insert(format!("{column}Id"), id.to_string());
+                attributes.insert("projectId".to_string(), project.to_string());
+                for (name, value) in dimensions.as_object().into_iter().flatten() {
+                    if let Some(value) = value.as_str() {
+                        attributes.insert(name.clone(), value.to_string());
+                    }
                 }
-            }
-            let rows = timelines.remove(&id).unwrap_or_default();
-            Measured {
-                id,
-                moments,
-                attributes,
-                timeline: states.timeline(record, rows),
-            }
-        })
+                if is_private {
+                    leave_what_metrics_tell(&mut attributes);
+                }
+                let rows = timelines.remove(&id).unwrap_or_default();
+                Measured {
+                    id,
+                    moments,
+                    attributes,
+                    timeline: states.timeline(record, rows),
+                }
+            },
+        )
         .collect())
 }
 

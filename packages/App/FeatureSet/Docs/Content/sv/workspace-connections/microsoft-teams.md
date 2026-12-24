@@ -143,7 +143,7 @@ På OneUptime Cloud kräver **Skicka test** bredvid en kanal eller en chatt ocks
 
 ## Sammanfattningar
 
-Fliken **Sammanfattning** i **Incidenter** > **Arbetsyta** > **Microsoft Teams** (och i **Larm**) publicerar en återkommande sammanställning i de kanaler du anger: hur många incidenter eller larm det var, hur snabbt de bekräftades och löstes, och en lista med länkar. En ny sammanfattning skickas varje vecka och täcker de senaste 7 dagarna. Lämna **Skicka första rapporten kl.** tomt, så skickas den första kl. 09:00 i början av nästa vecka, dag eller månad; formuläret anger när.
+Fliken **Sammanfattning** i **Incidenter** > **Arbetsyta** > **Microsoft Teams** (och i **Larm**) publicerar en återkommande sammanställning i de kanaler du anger: hur många incidenter eller larm det var, hur snabbt de bekräftades och löstes, och en lista med länkar. En privat incident, ett privat larm eller en privat episod räknas med som alla andra, men listan visar bara numret med länken, som i `INC-7 (private incident)`: det är inte alla i kanalen som får öppna den. En ny sammanfattning skickas varje vecka och täcker de senaste 7 dagarna. Lämna **Skicka första rapporten kl.** tomt, så skickas den första kl. 09:00 i början av nästa vecka, dag eller månad; formuläret anger när.
 
 En sammanfattning skickas enligt klockan i sin **Tidszon**, som utgår från din. Den behåller sin tid på dagen där hela året: en som är inställd på 09:00 i Berlin skickas fortfarande kl. 09:00 i Berlin efter övergången till sommartid, och datumen i dess meddelande är också Berlins. Via API:et skickar du `timezone` som ett IANA-tidszonsnamn, som `Europe/Berlin`. En sammanfattning som skapas utan tidszon tar tidszonen från profilen för den som skapade den, eller UTC när en API-nyckel skapar den.
 

@@ -143,7 +143,7 @@ På OneUptime Cloud krever **Send test** ved siden av en kanal eller en chat ogs
 
 ## Sammendrag
 
-Fanen **Sammendrag** i **Hendelser** > **Arbeidsområde** > **Microsoft Teams** (og i **Varsler**) publiserer et gjentakende sammendrag i kanalene du nevner: hvor mange hendelser eller varsler det var, hvor raskt de ble bekreftet og løst, og en liste med lenker. Et nytt sammendrag sendes hver uke og dekker de siste 7 dagene. La **Send første rapport kl.** stå tomt, så sendes det første kl. 09:00 i starten av neste uke, dag eller måned; skjemaet sier når.
+Fanen **Sammendrag** i **Hendelser** > **Arbeidsområde** > **Microsoft Teams** (og i **Varsler**) publiserer et gjentakende sammendrag i kanalene du nevner: hvor mange hendelser eller varsler det var, hvor raskt de ble bekreftet og løst, og en liste med lenker. En privat hendelse, et privat varsel eller en privat episode telles med som alle andre, men listen viser bare nummeret med lenken, som i `INC-7 (private incident)`: ikke alle i kanalen har lov til å åpne den. Et nytt sammendrag sendes hver uke og dekker de siste 7 dagene. La **Send første rapport kl.** stå tomt, så sendes det første kl. 09:00 i starten av neste uke, dag eller måned; skjemaet sier når.
 
 Et sammendrag sendes etter klokken i sin **Tidssone**, som starter med din. Det holder klokkeslettet sitt der hele året: et som er satt til 09:00 i Berlin, sendes fortsatt kl. 09:00 i Berlin etter overgangen til sommertid, og datoene i meldingen er også Berlins. Via API-et sender du `timezone` som et IANA-tidssonenavn, som `Europe/Berlin`. Et sammendrag som opprettes uten tidssone, tar tidssonen fra profilen til den som opprettet det, eller UTC når en API-nøkkel oppretter det.
 
