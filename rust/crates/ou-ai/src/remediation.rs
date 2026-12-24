@@ -477,11 +477,17 @@ pub async fn approve_and_execute_suggestion_pg(
         }
     }
     match suggestion_type.as_str() {
-        "Runbook" if runbook_id.is_none() => {
-            return Err((
-                http::StatusCode::BAD_REQUEST,
-                "This suggestion has no runbook to start.".to_string(),
-            ));
+        "Runbook" => {
+            let Some(runbook) = runbook_id else {
+                return Err((
+                    http::StatusCode::BAD_REQUEST,
+                    "This suggestion has no runbook to start.".to_string(),
+                ));
+            };
+            approver
+                .assert_may_run(project_id, runbook)
+                .await
+                .map_err(refused)?;
         }
         "McpToolCalls" => {
             if let Some(refusal) = refusal_of_mcp_changes(pool, project_id, mcp_plan.as_ref())
