@@ -22,7 +22,7 @@ use ou_db_pg::{
     DatabaseRequestType, InMemoryPgExecutor, PgRow, PgServiceConfig, PlanType,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, LAST_MODIFIED_COLUMNS,
 };
-use ou_schema_ir::{pg_tables, PgColumnDescriptor, PgTableDescriptor};
+use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -563,6 +563,67 @@ async fn a_filter_an_order_or_a_select_that_names_no_field_is_refused() -> TestR
             let asked = Some(json!({ part: nothing }));
             let (status, answer) = send(&app, Method::POST, path, signed_in, asked).await?;
             assert_eq!(status, StatusCode::OK, "{path} {part} {nothing} {answer}");
+        }
+    }
+    Ok(())
+}
+
+/// Who may read incidents and not monitors sees which monitors an incident names, and not when they
+/// were made or how often they changed (#17317).
+#[tokio::test]
+async fn the_times_of_a_related_record_are_for_who_may_read_it() -> TestResult {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let times = json!({
+        "createdAt": "2026-03-01T08:00:00.000Z", "updatedAt": "2026-03-02T08:00:00.000Z",
+        "deletedAt": null, "version": 7,
+    });
+    let times = times.as_object().ok_or("times")?;
+    for table in ["Incident", "Monitor"] {
+        let mut record = record_of(find_pg_table(table).ok_or(table)?);
+        record.extend(times.clone());
+        exec.seed_row(table, record);
+    }
+    let id = Uuid::parse_str(RECORD)?;
+    exec.seed_m2m("IncidentMonitor", id, id);
+
+    let incidents = UserPermission::allow("ReadProjectIncident");
+    let monitors = UserPermission::allow("ReadProjectMonitor");
+    let named = json!({ "_id": true, "name": true });
+    for (permissions, may_read_monitors) in [
+        (vec![incidents.clone()], false),
+        (vec![incidents, monitors], true),
+    ] {
+        let (app, token) = server(&exec, permissions).await?;
+        let signed_in = Some((token.as_str(), PROJECT));
+        let mut all = named.clone();
+        for time in times.keys() {
+            all[time] = json!(true);
+            let select = json!({ "select": { "monitors": { time: true } } });
+            let path = "/api/incident/get-list";
+            let (status, answer) = send(&app, Method::POST, path, signed_in, Some(select)).await?;
+            if may_read_monitors {
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                continue;
+            }
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+            let words = format!(
+                "You do not have permissions to read {time} of Monitor through monitors on Incident."
+            );
+            assert!(answer.contains(&words), "{answer}");
+        }
+        let readable = json!({ "select": { "monitors": all }, "readableColumnsOnly": true });
+        let path = format!("/api/incident/{RECORD}/get-item");
+        let (status, answer) = send(&app, Method::POST, &path, signed_in, Some(readable)).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let incident: Value = serde_json::from_str(&answer)?;
+        let monitor = incident["monitors"][0].as_object().ok_or("no monitor")?;
+        assert_eq!(monitor["name"], KEPT);
+        for time in times.keys() {
+            assert_eq!(
+                monitor.contains_key(time),
+                may_read_monitors,
+                "{time}: {answer}"
+            );
         }
     }
     Ok(())
