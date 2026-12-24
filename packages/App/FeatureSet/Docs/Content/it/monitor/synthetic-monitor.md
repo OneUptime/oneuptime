@@ -276,6 +276,7 @@ Lo script viene eseguito in un worker del browser, non in Node.js, e non può ap
 | Limite | Predefinito | Impostazione della sonda |
 | --- | --- | --- |
 | Timeout dello script | 60 secondi. I worker andati in timeout e tutti i discendenti del browser vengono terminati. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| Un intero controllo, con tutte le sue esecuzioni e i nuovi tentativi | 15 minuti. Un controllo che dura di più è fallito. Un'esecuzione fallita viene ripetuta solo finché resta tempo per quelle ancora da fare. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Memoria per l'intero albero di processi di un'esecuzione | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Archiviazione scrivibile del browser | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Screenshot che un controllo conserva, su tutti i suoi browser e le sue dimensioni dello schermo | 8 MiB, al massimo 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

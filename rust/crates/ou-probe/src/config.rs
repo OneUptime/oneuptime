@@ -199,7 +199,7 @@ pub struct ProbeConfig {
     /// (`PROBE_PACKET_CAPTURE_MAX_DURATION_IN_SECONDS`, `PROBE_PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB`),
     /// read as Node's `readPacketCaptureSettings` reads them.
     pub packet_capture: PacketCaptureSettings,
-    /// The longest a monitor's whole check may run before the probe abandons it
+    /// The longest a monitor's whole check may take: one that has not ended by then has failed
     /// (`PROBE_MONITOR_CHECK_TIMEOUT_IN_MS`, 1 s to [`MAX_TIMER_DELAY_MS`]). The default is 15
     /// minutes, or the synthetic script timeout plus [`SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS`]
     /// plus the API request timeout when that is longer, as in the TS probe's `Config.ts`.

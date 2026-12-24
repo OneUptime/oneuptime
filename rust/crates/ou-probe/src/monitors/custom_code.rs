@@ -98,7 +98,7 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
 }
 
 /// The response of a script that `error` kept from giving a result.
-fn script_without_result(error: String) -> CustomCodeMonitorResponse {
+pub(super) fn script_without_result(error: String) -> CustomCodeMonitorResponse {
     CustomCodeMonitorResponse {
         result: None,
         script_error: Some(error),

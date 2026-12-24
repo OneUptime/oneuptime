@@ -4,6 +4,7 @@
 //! concurrency limits, TOTP redaction, the check's screenshot budget, and complete fault
 //! isolation.
 
+use crate::monitors::check_budget::CheckLimit;
 use crate::monitors::totp::{TotpCodeIssuer, TotpSecretSpec};
 use crate::unreadable;
 use crate::wire::{
@@ -16,6 +17,7 @@ use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
 use reqwest::Client;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -375,14 +377,94 @@ pub struct BrowserRunnerClient {
     runner_concurrency_discovery: bool,
 }
 
+/// The runs of a synthetic check: its script in each browser at each screen size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SyntheticRuns(Vec<(BrowserType, ScreenSizeType)>);
+
+impl SyntheticRuns {
+    /// Each of `screen_sizes` (Desktop when there are none) in each of `browsers` (Chromium when
+    /// there are none).
+    fn new(browsers: &[BrowserType], screen_sizes: &[ScreenSizeType]) -> Self {
+        let browsers = if browsers.is_empty() {
+            &[BrowserType::Chromium]
+        } else {
+            browsers
+        };
+        let screen_sizes = if screen_sizes.is_empty() {
+            &[ScreenSizeType::Desktop]
+        } else {
+            screen_sizes
+        };
+        let at_each_size = |browser: &BrowserType| {
+            let browser = *browser;
+            screen_sizes.iter().map(move |size| (browser, *size))
+        };
+        Self(browsers.iter().flat_map(at_each_size).collect())
+    }
+
+    /// The runs that the step of a monitor asks for.
+    pub(crate) fn of_step(step: &Value) -> Self {
+        Self::new(
+            &named_by(step.get("browserTypes")),
+            &named_by(step.get("screenSizeTypes")),
+        )
+    }
+
+    /// The results of the runs when `cause` kept them all from starting.
+    pub(crate) fn all_failed(&self, cause: &str) -> Vec<SyntheticMonitorResponse> {
+        let failed = |(browser, size): &(BrowserType, ScreenSizeType)| {
+            error_synthetic_response(*browser, *size, cause.to_string(), 0.0)
+        };
+        self.0.iter().map(failed).collect()
+    }
+}
+
+/// The entries of a list in a step that this probe knows.
+fn named_by<T: DeserializeOwned>(list: Option<&Value>) -> Vec<T> {
+    let list = list.and_then(Value::as_array).into_iter().flatten();
+    list.filter_map(|name| T::deserialize(name).ok()).collect()
+}
+
+/// A check of a synthetic monitor.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SyntheticCheck<'a> {
+    pub(crate) script: &'a str,
+    pub(crate) runs: &'a SyntheticRuns,
+    /// The time that a run of the script may take.
+    pub(crate) timeout: Duration,
+    pub(crate) totp_secrets: &'a BTreeMap<String, TotpSecretSpec>,
+    /// How often a failed run is made again, at most [`MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR`]
+    /// times.
+    pub(crate) retry_count_on_error: u32,
+    /// When the check must have ended, for one that must.
+    pub(crate) limit: Option<CheckLimit>,
+}
+
+/// How the runs of a check share the time it has.
+struct TimeOfRuns {
+    limit: Option<CheckLimit>,
+    /// The runs that are still to come after the present one.
+    to_come: u32,
+    /// The time that the longest run so far took.
+    longest: Duration,
+}
+
+impl TimeOfRuns {
+    /// Whether the present run can be made again and every one that is to come still have its
+    /// turn, each as long as the longest so far.
+    fn holds_another_run(&self) -> bool {
+        self.limit.is_none_or(|limit| {
+            let runs = self.to_come.saturating_add(1);
+            limit.left() >= self.longest.saturating_mul(runs)
+        })
+    }
+}
+
 struct SyntheticRunTarget<'a> {
-    script: &'a str,
+    check: SyntheticCheck<'a>,
     browser_type: BrowserType,
     screen_size_type: ScreenSizeType,
-    timeout: Duration,
-    totp_secrets: &'a BTreeMap<String, TotpSecretSpec>,
     max_screenshot_bytes: u64,
-    max_retries: u32,
 }
 
 impl BrowserRunnerClient {
@@ -582,71 +664,52 @@ impl BrowserRunnerClient {
         timeout: Duration,
         totp_secrets: &BTreeMap<String, TotpSecretSpec>,
     ) -> Vec<SyntheticMonitorResponse> {
-        self.run_synthetic_monitor_with_retries(
+        self.run_synthetic_check(SyntheticCheck {
             script,
-            browsers,
-            screen_sizes,
+            runs: &SyntheticRuns::new(browsers, screen_sizes),
             timeout,
             totp_secrets,
-            0,
-        )
+            retry_count_on_error: 0,
+            limit: None,
+        })
         .await
     }
 
-    /// Executes `script` across every `(browser, screen_size)` combination, retrying
-    /// failing runs up to `retry_count_on_error` times (clamped to `0..=5`) while
-    /// keeping attempt history, issuing fresh TOTP codes per attempt after acquiring
-    /// a concurrency slot, and charging only the final kept attempt against the
-    /// check's screenshot budget.
-    pub async fn run_synthetic_monitor_with_retries(
+    /// Makes the runs of `check`, one after the other. A run that fails is made again as often as
+    /// the check says and its time allows, with fresh TOTP codes, and keeps its attempt history;
+    /// only the attempt that is kept is charged against the check's screenshot budget.
+    pub(crate) async fn run_synthetic_check(
         &self,
-        script: &str,
-        browsers: &[BrowserType],
-        screen_sizes: &[ScreenSizeType],
-        timeout: Duration,
-        totp_secrets: &BTreeMap<String, TotpSecretSpec>,
-        retry_count_on_error: u32,
+        check: SyntheticCheck<'_>,
     ) -> Vec<SyntheticMonitorResponse> {
-        let effective_browsers: &[BrowserType] = if browsers.is_empty() {
-            &[BrowserType::Chromium]
-        } else {
-            browsers
-        };
-        let effective_screens: &[ScreenSizeType] = if screen_sizes.is_empty() {
-            &[ScreenSizeType::Desktop]
-        } else {
-            screen_sizes
-        };
-        let max_retries = retry_count_on_error.min(MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR);
-
-        let runs = effective_browsers.len() * effective_screens.len();
+        let runs = &check.runs.0;
         let mut budget = CheckScreenshotBudget::new(
             self.screenshot_bytes_per_check,
-            u64::try_from(runs).unwrap_or(u64::MAX),
+            u64::try_from(runs.len()).unwrap_or(u64::MAX),
         );
-        let mut results = Vec::with_capacity(runs);
-        for &browser in effective_browsers {
-            for &screen in effective_screens {
-                let res = self
-                    .run_single_with_retries(SyntheticRunTarget {
-                        script,
-                        browser_type: browser,
-                        screen_size_type: screen,
-                        timeout,
-                        totp_secrets,
-                        max_screenshot_bytes: budget.allowance(),
-                        max_retries,
-                    })
-                    .await;
-                budget.take(
-                    res.screenshots
-                        .iter()
-                        .flat_map(BTreeMap::values)
-                        .map(|encoded| screenshot_bytes(encoded))
-                        .sum(),
-                );
-                results.push(res);
-            }
+        let mut time = TimeOfRuns {
+            limit: check.limit,
+            to_come: u32::try_from(runs.len()).unwrap_or(u32::MAX),
+            longest: Duration::ZERO,
+        };
+        let mut results = Vec::with_capacity(runs.len());
+        for &(browser_type, screen_size_type) in runs {
+            time.to_come = time.to_come.saturating_sub(1);
+            let target = SyntheticRunTarget {
+                check,
+                browser_type,
+                screen_size_type,
+                max_screenshot_bytes: budget.allowance(),
+            };
+            let res = self.run_single_with_retries(target, &mut time).await;
+            budget.take(
+                res.screenshots
+                    .iter()
+                    .flat_map(BTreeMap::values)
+                    .map(|encoded| screenshot_bytes(encoded))
+                    .sum(),
+            );
+            results.push(res);
         }
         results
     }
@@ -654,16 +717,17 @@ impl BrowserRunnerClient {
     async fn run_single_with_retries(
         &self,
         target: SyntheticRunTarget<'_>,
+        time: &mut TimeOfRuns,
     ) -> SyntheticMonitorResponse {
         let SyntheticRunTarget {
-            script,
+            check,
             browser_type,
             screen_size_type,
-            timeout,
-            totp_secrets,
             max_screenshot_bytes,
-            max_retries,
         } = target;
+        let max_retries = check
+            .retry_count_on_error
+            .min(MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR);
         if self.endpoint.is_none() {
             return error_synthetic_response(
                 browser_type,
@@ -674,22 +738,30 @@ impl BrowserRunnerClient {
             );
         }
 
-        let mut totp = TotpCodeIssuer::new(totp_secrets.clone());
+        let mut totp = TotpCodeIssuer::new(check.totp_secrets.clone());
         let mut attempt_history: Vec<RetryAttempt> = Vec::new();
 
         loop {
             let attempt_number = u32::try_from(attempt_history.len() + 1).unwrap_or(u32::MAX);
             let started = Instant::now();
             let attempt = self.run_single_attempt(
-                script,
+                check.script,
                 browser_type,
                 screen_size_type,
-                timeout,
+                check.timeout,
                 &mut totp,
                 max_screenshot_bytes,
             );
             let attempt = async { Ok::<_, String>(attempt.await) };
-            let attempt = unreadable::attempt("The browser runner", attempt).await;
+            let attempt = unreadable::attempt("The browser runner", attempt);
+            let attempt = match check.limit {
+                Some(limit) => {
+                    let ended = limit.wait_for(attempt).await;
+                    ended.unwrap_or_else(|| Err(limit.exceeded()))
+                }
+                None => attempt.await,
+            };
+            time.longest = time.longest.max(started.elapsed() + self.retry_delay);
             let (mut response, retryable) = attempt.unwrap_or_else(|cause| {
                 let took_ms = started.elapsed().as_secs_f64() * 1000.0;
                 let response =
@@ -704,7 +776,8 @@ impl BrowserRunnerClient {
             });
 
             let has_error = response.script_error.is_some();
-            if has_error && retryable && attempt_number <= max_retries {
+            let is_tried_again = has_error && retryable && attempt_number <= max_retries;
+            if is_tried_again && time.holds_another_run() {
                 if !self.retry_delay.is_zero() {
                     tokio::time::sleep(self.retry_delay).await;
                 }
@@ -1040,6 +1113,7 @@ mod tests {
     };
     use ou_runtime::app_metrics::probe;
     use serde_json::json;
+    use std::net::SocketAddr;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1663,6 +1737,118 @@ mod tests {
         Ok(())
     }
 
+    /// A check of three screen sizes, each run of which may be made again five times, that must
+    /// end within `limit`.
+    async fn check_within(
+        limit: Duration,
+        runner: SocketAddr,
+    ) -> (Vec<(Option<String>, Option<u32>)>, bool) {
+        let client = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::Http(format!("http://{runner}"))),
+            1,
+            false,
+        )
+        .with_retry_delay(Duration::from_millis(1));
+        let sizes = [
+            ScreenSizeType::Desktop,
+            ScreenSizeType::Tablet,
+            ScreenSizeType::Mobile,
+        ];
+        let limit = CheckLimit::starting_now(limit);
+        let results = client
+            .run_synthetic_check(SyntheticCheck {
+                script: "return 1;",
+                runs: &SyntheticRuns::new(&[], &sizes),
+                timeout: Duration::from_secs(60),
+                totp_secrets: &BTreeMap::new(),
+                retry_count_on_error: 5,
+                limit: Some(limit),
+            })
+            .await;
+        let ended = !limit.left().is_zero();
+        let results = results.into_iter();
+        let results = results.map(|result| (result.script_error, result.total_attempts));
+        (results.collect(), ended)
+    }
+
+    /// Issue #17783: a synthetic monitor whose website hung was never reported, because its runs and
+    /// their retries took longer than the probe gives a check.
+    #[tokio::test]
+    async fn a_failed_run_is_made_again_only_while_every_run_has_its_turn(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let app = Router::new().route(
+            "/run",
+            post(|| async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Json(json!({ "scriptError": "The page did not load.", "executionTimeInMS": 200 }))
+            }),
+        );
+        // 18 runs would take 3.6 seconds.
+        let runner = serve(app).await?;
+        let (results, ended) = check_within(Duration::from_secs(2), runner).await;
+        assert!(ended);
+        assert_eq!(results.len(), 3);
+        for (error, _) in &results {
+            assert_eq!(
+                error.as_deref(),
+                Some("The page did not load."),
+                "{results:?}"
+            );
+        }
+        let attempts: u32 = results.iter().filter_map(|(_, attempts)| *attempts).sum();
+        assert!((4..18).contains(&attempts), "{results:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_run_that_has_not_ended_when_the_check_must_end_has_failed(
+    ) -> Result<(), crate::test_support::BoxError> {
+        // The first run ends, and the second one never does.
+        let runs = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/run",
+            post(move || {
+                let is_first = runs.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if !is_first {
+                        std::future::pending::<()>().await;
+                    }
+                    Json(json!({ "result": "ok", "executionTimeInMS": 5 }))
+                }
+            }),
+        );
+        let (results, _) = check_within(Duration::from_secs(1), serve(app).await?).await;
+        let late = "The check did not end within 1 second, the time that the probe gives it.";
+        let late = (Some(late.to_string()), Some(1));
+        assert_eq!(results, [(None, Some(1)), late.clone(), late]);
+        Ok(())
+    }
+
+    /// The criteria of a synthetic monitor ask for the error of its script.
+    #[test]
+    fn a_step_that_failed_as_a_whole_has_an_error_for_each_browser_and_screen_size() {
+        let step = json!({
+            "browserTypes": ["Chromium", "Firefox", "Netscape"],
+            "screenSizeTypes": ["Mobile"],
+        });
+        let failed = SyntheticRuns::of_step(&step).all_failed("It hung.");
+        let failed: Vec<_> = failed
+            .into_iter()
+            .map(|run| (run.browser_type, run.screen_size_type, run.script_error))
+            .collect();
+        let error = Some("It hung.".to_string());
+        assert_eq!(
+            failed,
+            [
+                (BrowserType::Chromium, ScreenSizeType::Mobile, error.clone()),
+                (BrowserType::Firefox, ScreenSizeType::Mobile, error),
+            ]
+        );
+        let unnamed = SyntheticRuns::of_step(&json!({}));
+        let one = SyntheticRuns(vec![(BrowserType::Chromium, ScreenSizeType::Desktop)]);
+        assert_eq!(unnamed, one);
+    }
+
     #[tokio::test]
     async fn failing_script_retries_retry_count_on_error_times_and_keeps_attempt_history(
     ) -> Result<(), crate::test_support::BoxError> {
@@ -1700,14 +1886,17 @@ mod tests {
         .with_screenshot_bytes_per_check(1_000);
 
         let results = client
-            .run_synthetic_monitor_with_retries(
-                "return 1;",
-                &[BrowserType::Chromium],
-                &[ScreenSizeType::Desktop, ScreenSizeType::Mobile],
-                Duration::from_secs(2),
-                &BTreeMap::new(),
-                2,
-            )
+            .run_synthetic_check(SyntheticCheck {
+                script: "return 1;",
+                runs: &SyntheticRuns::new(
+                    &[BrowserType::Chromium],
+                    &[ScreenSizeType::Desktop, ScreenSizeType::Mobile],
+                ),
+                timeout: Duration::from_secs(2),
+                totp_secrets: &BTreeMap::new(),
+                retry_count_on_error: 2,
+                limit: None,
+            })
             .await;
 
         assert_eq!(results.len(), 2);

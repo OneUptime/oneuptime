@@ -276,6 +276,7 @@ return {
 | 限制 | 預設值 | 探測器設定 |
 | --- | --- | --- |
 | 指令碼逾時 | 60 秒。逾時的 Worker 及其所有瀏覽器子程序都會被終止。 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| 一次完整的檢查，包括所有執行和重試 | 15 分鐘。耗時更長的檢查即為失敗。只有在仍有時間進行其餘執行時，失敗的執行才會重試。 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | 一次執行整個程序樹的記憶體 | 1.5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | 可寫入的瀏覽器儲存空間 | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | 一次檢查在所有瀏覽器和螢幕尺寸上保留的螢幕截圖 | 8 MiB，最多 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

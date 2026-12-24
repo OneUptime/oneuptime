@@ -276,6 +276,7 @@ Le script s'exécute dans un worker de navigateur, pas dans Node.js, et ne peut 
 | Limite | Par défaut | Paramètre de la sonde |
 | --- | --- | --- |
 | Délai du script | 60 secondes. Les workers qui expirent et tous les descendants du navigateur sont arrêtés. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| Une vérification entière, avec toutes ses exécutions et ses nouvelles tentatives | 15 minutes. Une vérification qui dure plus longtemps a échoué. Une exécution échouée n'est relancée que tant qu'il reste du temps pour celles à venir. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Mémoire pour toute l'arborescence de processus d'une exécution | 1,5 Gio | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Stockage inscriptible du navigateur | 256 Mio | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Captures d'écran qu'une vérification conserve, sur l'ensemble de ses navigateurs et tailles d'écran | 8 Mio, au plus 24 Mio | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

@@ -30,8 +30,8 @@ pub mod website_api;
 mod coverage_tests;
 
 use crate::config::ProbeConfig;
-use crate::monitors::check_budget::cap_attempt_timeout;
-use crate::monitors::custom_code::{execute_custom_code, CustomCodeOptions};
+use crate::monitors::check_budget::{cap_attempt_timeout, CheckLimit};
+use crate::monitors::custom_code::{execute_custom_code, script_without_result, CustomCodeOptions};
 use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
 use crate::monitors::dns_domain::{
     is_valid_domain, lookup_domain, normalize_domain, query_dnssec, system_dns_servers, RdapEgress,
@@ -62,7 +62,9 @@ use crate::monitors::step_limits::{
     can_retry, probe_timeout_failure_cause, resolve_retry_count, resolve_timeout,
     DEFAULT_REQUEST_TIMEOUT_MS, LOOKUP_REQUEST_TIMEOUT_MS, RETRY_PAUSE, SHORT_REQUEST_TIMEOUT_MS,
 };
-use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint, BrowserRunnerKey};
+use crate::monitors::synthetic::{
+    BrowserRunnerClient, BrowserRunnerEndpoint, BrowserRunnerKey, SyntheticCheck, SyntheticRuns,
+};
 use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
 use crate::monitors::website_api::{
     execute_http_monitor, is_address_allowed, look_up_target_host, validate_target_host,
@@ -74,11 +76,10 @@ use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
 use crate::unreadable;
 use crate::wire::{
-    BrowserType, DatabaseMonitorResponse, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse,
+    DatabaseMonitorResponse, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse,
     DomainLookupMethod, DomainMonitorResponse, ExternalStatusPageProviderType, NetworkPathTrace,
-    NtpMonitorResponse, PingMonitorResponse, ProbeMonitorResponse, ScreenSizeType,
-    SnmpMonitorResponse, SqlMonitorResponse, SslMonitorResponse, TaggedDestination, TaggedPort,
-    TraceRoute,
+    NtpMonitorResponse, PingMonitorResponse, ProbeMonitorResponse, SnmpMonitorResponse,
+    SqlMonitorResponse, SslMonitorResponse, TaggedDestination, TaggedPort, TraceRoute,
 };
 use chrono::Utc;
 use http::Method;
@@ -734,6 +735,17 @@ impl MonitorExecutor {
         monitor: &Value,
         probe_id: &str,
     ) -> Vec<ProbeMonitorResponse> {
+        self.execute_monitor_within(None, monitor, probe_id).await
+    }
+
+    /// [`Self::execute_monitor_json`] for a check that must end within `limit`: the step that is
+    /// still running then has failed, and the steps after it wait for the next check.
+    pub(crate) async fn execute_monitor_within(
+        &self,
+        limit: Option<CheckLimit>,
+        monitor: &Value,
+        probe_id: &str,
+    ) -> Vec<ProbeMonitorResponse> {
         let monitor_id = extract_id(monitor.get("_id").or_else(|| monitor.get("id")))
             .unwrap_or_else(|| "unknown-monitor".to_string());
         let project_id =
@@ -788,16 +800,54 @@ impl MonitorExecutor {
                 step_id: &step_id,
                 probe_id,
                 default_monitor_status_id: default_monitor_status_id.as_deref(),
+                limit,
             };
             // An error in the code of one check fails that check, and ends no other.
             let checked = unreadable::part(self.execute_step_with_meta(meta, step_val));
             let what = format!("Monitor {monitor_id} ({monitor_type}), step {step_id}");
-            let checked = unreadable::checking(what, checked).await;
+            let checked = unreadable::checking(what, checked);
+            let checked = match limit {
+                Some(limit) => limit.wait_for_step(checked).await.ok_or(limit),
+                None => Ok(checked.await),
+            };
+            let checked = match checked {
+                Ok(checked) => checked,
+                Err(limit) => {
+                    record_check(type_attribute, "timeout", started.elapsed());
+                    results.extend(self.step_not_ended(meta, step_val, limit).await);
+                    break;
+                }
+            };
             let outcome = checked.as_ref().map_or("error", outcome_of);
             record_check(type_attribute, outcome, started.elapsed());
-            results.extend(checked.unwrap_or_else(|| Some(not_read(meta))));
+            results.extend(
+                checked.unwrap_or_else(|| Some(failed_step(meta, step_val, CHECK_NOT_READ))),
+            );
         }
         results
+    }
+
+    /// The result of the step that was still running when its check had to end. Nothing when this
+    /// probe is itself offline, as for any other failed check.
+    async fn step_not_ended(
+        &self,
+        meta: StepMeta<'_>,
+        step: &Value,
+        limit: CheckLimit,
+    ) -> Option<ProbeMonitorResponse> {
+        let cause = limit.exceeded();
+        tracing::error!(
+            "Monitor {} ({}): {cause} Raise PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor \
+             legitimately needs longer.",
+            meta.monitor_id,
+            meta.monitor_type,
+        );
+        if !self.online_check.can_probe_website_monitors().await {
+            return None;
+        }
+        let mut failed = failed_step(meta, step, &cause);
+        failed.is_timeout = Some(true);
+        Some(failed)
     }
 
     /// Executes a single monitor step and populates the exact `ProbeMonitorResponse`, or
@@ -819,6 +869,7 @@ impl MonitorExecutor {
                 step_id,
                 probe_id,
                 default_monitor_status_id: None,
+                limit: None,
             },
             step,
         )
@@ -847,6 +898,7 @@ impl MonitorExecutor {
             totp_secrets: parse_totp_secrets(step.get("totpSecrets")),
             request_timeout: resolve_timeout(step, None, DEFAULT_REQUEST_TIMEOUT_MS),
             retries: resolve_retry_count(step, None, self.retry_limit, self.retry_limit),
+            limit: meta.limit,
         };
 
         match meta.monitor_type {
@@ -885,6 +937,8 @@ struct StepMeta<'a> {
     step_id: &'a str,
     probe_id: &'a str,
     default_monitor_status_id: Option<&'a str>,
+    /// When the check must have ended, for one that must.
+    limit: Option<CheckLimit>,
 }
 
 /// Why a check that is not an HTTP one does not connect to its target host.
@@ -1569,20 +1623,31 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
     (dest.to_string(), default_port)
 }
 
-/// The result of a step whose check the probe's own code failed in: a failed check, as the TS
-/// probe reported one that threw (`getStepThrewResult`). A monitor that kept its status while
-/// none of its checks came to an end would look healthy.
-fn not_read(step: StepMeta<'_>) -> ProbeMonitorResponse {
-    ProbeMonitorResponse {
-        is_online: Some(false),
-        failure_cause: CHECK_NOT_READ.to_string(),
-        ..ProbeMonitorResponse::new(
-            step.project_id,
-            step.monitor_id,
-            step.step_id,
-            step.probe_id,
-        )
+/// The result of a step whose check failed for `cause` without coming to an end of its own: a
+/// failed check, as the TS probe reported one that threw (`getStepThrewResult`). A monitor that
+/// kept its status while none of its checks came to an end would look healthy. The criteria of a
+/// script ask for its error, so it has one.
+fn failed_step(meta: StepMeta<'_>, step: &Value, cause: &str) -> ProbeMonitorResponse {
+    let mut response = ProbeMonitorResponse::new(
+        meta.project_id,
+        meta.monitor_id,
+        meta.step_id,
+        meta.probe_id,
+    );
+    response.is_online = Some(false);
+    response.failure_cause = cause.to_string();
+    match meta.monitor_type {
+        "Custom JavaScript Code" => {
+            let failed = script_without_result(cause.to_string());
+            response.custom_code_monitor_response = Some(failed);
+        }
+        "Synthetic Monitor" => {
+            let failed = SyntheticRuns::of_step(step).all_failed(cause);
+            response.synthetic_monitor_response = Some(failed);
+        }
+        _ => {}
     }
+    response
 }
 
 /// What came of a step's check, as the TS probe's `MonitorUtil.probeMonitorStep` counts it:
