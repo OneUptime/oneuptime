@@ -18,6 +18,7 @@ use ou_auth::invitation_email_window::{
 };
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::oidc::{build_oidc_state_cookie, OidcScope, OidcStateCookiePayload};
+use ou_auth::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
 use ou_auth::router::{
     IdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
@@ -1693,3 +1694,106 @@ async fn a_private_user_the_team_adds_is_mailed_their_resources_invitation() -> 
     );
     Ok(())
 }
+
+/// The pages whose private users sign in with a password, and where each is.
+const PAGES: [(PrivateResourceKind, &str, &str); 3] = [
+    (
+        PrivateResourceKind::StatusPage,
+        STATUS_PAGE,
+        STATUS_PAGE_URL,
+    ),
+    (PrivateResourceKind::Dashboard, DASHBOARD, DASHBOARD_URL),
+    (PrivateResourceKind::Form, FORM, FORM_URL),
+];
+
+/// Whether the private user at `ADA` signs in to `kind`'s `resource_id` with `password`.
+async fn signs_in(
+    app: &App,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+    password: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let given = json!({ "email": ADA, "password": password });
+    let (status, _, _) = app
+        .post(
+            &route(kind, "login", resource_id),
+            body(kind, resource_id, given),
+        )
+        .await?;
+    Ok(status == StatusCode::OK)
+}
+
+/// A reset whose sessions could not be ended changes nothing and says to try again: the old
+/// password and the link still work, and nobody is told of a new password.
+async fn a_reset_that_cannot_end_the_sessions_changes_nothing() -> TestResult {
+    let app = App::new()?;
+    for (kind, resource_id, public_url) in PAGES {
+        seed(&app, kind, resource_id, public_url, false).await?;
+        let old = password();
+        assert!(signs_in(&app, kind, resource_id, &old).await?, "{kind:?}");
+        let (token, _) = ask_for_reset(&app, kind, resource_id).await?;
+        let sent = app.extended_outbox().await?.len();
+
+        app.store.simulate_session_revocation_outage(true);
+        let answer = reset(&app, kind, resource_id, &token).await?;
+        app.store.simulate_session_revocation_outage(false);
+        let try_again = message(IDENTITY_STORE_UNAVAILABLE_MESSAGE);
+        assert_eq!(
+            answer,
+            (StatusCode::SERVICE_UNAVAILABLE, try_again),
+            "{kind:?}"
+        );
+        assert_eq!(app.extended_outbox().await?.len(), sent, "{kind:?}");
+        assert!(signs_in(&app, kind, resource_id, &old).await?, "{kind:?}");
+
+        let answer = reset(&app, kind, resource_id, &token).await?;
+        assert_eq!(answer, (StatusCode::OK, json!({})), "{kind:?}");
+        assert!(!signs_in(&app, kind, resource_id, &old).await?, "{kind:?}");
+    }
+    Ok(())
+}
+
+/// Of two answers that hold the same reset link at the same moment one sets its password, and
+/// the other is told that the link no longer works.
+async fn one_reset_link_sets_one_password() -> TestResult {
+    let app = App::new()?;
+    let spent =
+        "This password reset link has already been used or is not valid. Ask for a new link.";
+    for (kind, resource_id, public_url) in PAGES {
+        seed(&app, kind, resource_id, public_url, false).await?;
+        let (token, _) = ask_for_reset(&app, kind, resource_id).await?;
+        let read = kept(&app, kind, resource_id).await?;
+        let path = route(kind, "reset-password", resource_id);
+        let answer = |password: &str| {
+            let given = json!({ "resetPasswordToken": token, "password": password });
+            app.post(&path, body(kind, resource_id, given))
+        };
+        let [one, other] = ["one", "other"].map(|name| format!("{}-{name}", password()));
+        let (first, second) = tokio::join!(answer(&one), answer(&other));
+        let ((first, _, first_told), (second, _, second_told)) = (first?, second?);
+        let (set, not_set, refused) = if first == StatusCode::OK {
+            (one, other, (second, second_told))
+        } else {
+            (other, one, (first, first_told))
+        };
+        assert_eq!(
+            refused,
+            (StatusCode::BAD_REQUEST, message(spent)),
+            "{kind:?}"
+        );
+        assert!(signs_in(&app, kind, resource_id, &set).await?, "{kind:?}");
+        let is_set = signs_in(&app, kind, resource_id, &not_set).await?;
+        assert!(!is_set, "{kind:?}");
+
+        // Nor does whoever had read the link before it was used.
+        let late = app.store.reset_private_user_password(&read, "late", "salt");
+        assert!(late.await?.is_none(), "{kind:?}");
+        assert!(signs_in(&app, kind, resource_id, &set).await?, "{kind:?}");
+    }
+    Ok(())
+}
+
+ou_auth::twin_tests!(
+    a_reset_that_cannot_end_the_sessions_changes_nothing,
+    one_reset_link_sets_one_password,
+);
