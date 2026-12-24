@@ -19,7 +19,9 @@ use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::data_security::ai::executor::DataSecurityAiExecutor;
-use ou_domain_platform::data_security::executor::DataSecurityExecutor;
+use ou_domain_platform::data_security::evaluator::{evaluate_project, EvaluationResult};
+use ou_domain_platform::data_security::executor::{DataSecurityExecutor, JOBS_NODE_DID_NOT_HAVE};
+use ou_domain_platform::data_security::opened_issues::ISSUES_OPENED_JOB;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::DashboardUrl;
@@ -233,7 +235,8 @@ impl Harness {
 
     /// Runs the job `name` as the worker does, with `data`.
     pub async fn job(&self, name: &str, data: Value) -> TestResult<String> {
-        let spec = find_job_spec(name, false).ok_or_else(|| format!("no job {name}"))?;
+        let own = JOBS_NODE_DID_NOT_HAVE.iter().find(|spec| spec.name == name);
+        let spec = (find_job_spec(name, false).or(own)).ok_or_else(|| format!("no job {name}"))?;
         let ctx = WorkerJobContext::new(
             name,
             QueueName::Worker,
@@ -244,6 +247,28 @@ impl Harness {
             .execute(spec, &ctx)
             .await?
             .summary)
+    }
+
+    /// Evaluates the project, and has its new issues start elsewhere what they owe, as the worker
+    /// does.
+    pub async fn evaluate(&self, now: DateTime<Utc>) -> TestResult<EvaluationResult> {
+        let result = evaluate_project(&self.deps, self.project, now).await?;
+        self.start_what_opened().await?;
+        Ok(result)
+    }
+
+    /// Runs the waiting jobs of issues that opened: how many there were.
+    pub async fn start_what_opened(&self) -> TestResult<usize> {
+        let jobs: Vec<Value> = sqlx::query_scalar(
+            r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' = $1 RETURNING "payload"->'data'"#,
+        )
+        .bind(ISSUES_OPENED_JOB)
+        .fetch_all(&self.pool)
+        .await?;
+        for data in &jobs {
+            self.job(ISSUES_OPENED_JOB, data.clone()).await?;
+        }
+        Ok(jobs.len())
     }
 
     /// Wires a live ClickHouse client into the worker's `ExecutorDeps`.

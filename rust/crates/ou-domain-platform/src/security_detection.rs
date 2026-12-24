@@ -45,7 +45,7 @@ use uuid::Uuid;
 // 1. Detection Rules Engine (#14474 Finding 1)
 // ============================================================================
 
-pub use crate::detection_rule_evaluator::real_time::{evaluate_real_time, run_real_time_job};
+pub use crate::detection_rule_evaluator::real_time::{evaluate_real_time, run_real_time_job, Try};
 pub use crate::detection_rule_evaluator::{
     evaluate_due_detection_rules, evaluate_due_detection_rules_with_ai, DetectionEvalSummary,
 };
@@ -327,6 +327,7 @@ impl SecurityDetectionAndOpsExecutor {
                     self.project_llm.as_deref(),
                     job_data(ctx),
                     time_left,
+                    Try::of_job(ctx.attempt, ctx.max_attempts),
                 )
                 .await
                 .map_err(HandlerError::Failed)?;

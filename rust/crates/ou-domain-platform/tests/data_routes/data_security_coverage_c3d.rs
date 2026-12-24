@@ -82,7 +82,7 @@ use ou_domain_platform::data_security::kinds::{kind, telemetry_store_key};
 use ou_domain_platform::data_security::reconciler::{ExistingIssue, ReconcileInput, Reconciler};
 use ou_domain_platform::data_security::resource_compliance::ResourceCompliance;
 use ou_domain_platform::data_security::response::actions::ResponseAction;
-use ou_domain_platform::data_security::risk::Severity;
+use ou_domain_platform::data_security::risk::{Sensitivity, Severity};
 use ou_domain_platform::data_security::telemetry::leak_fix::TelemetryLeakFixPlan;
 use ou_domain_platform::data_security::telemetry::leak_types::{
     TelemetryLeakFixDecision, TelemetryLeakFixIssue, TelemetryLeakFixOwnerKind,
@@ -1325,6 +1325,7 @@ async fn ai_proposals_auto_apply_engine_access_reconciler_alerts_and_evaluator()
         .reconcile_store(&ReconcileInput {
             project_id,
             data_store_id: s3_id,
+            sensitivity: Sensitivity::Restricted,
             exposure: "Public",
             estimated_records: Some(5000),
             is_production: true,
