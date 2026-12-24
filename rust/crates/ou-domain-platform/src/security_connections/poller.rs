@@ -32,10 +32,10 @@ use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::redaction::error_text;
 use ou_security_connectors::{
     iso, CheckStatus, ConnectorCheck, ConnectorDefinition, ConnectorError, ConnectorSettings,
-    FetchOptions, FetchPurpose, FetchWindow, SecurityEventConnector, TestOptions,
+    FetchOptions, FetchPurpose, FetchResult, FetchWindow, SecurityEventConnector, TestOptions,
 };
 use ou_security_rules::real_time;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Number, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -50,6 +50,10 @@ pub const MAX_EVENTS_PER_RUN: usize = 10_000;
 pub const POLL_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most records kept for a person to look at.
 const MAX_SAMPLES: usize = 25;
+
+/// The numbers among a product's own diagnostics that are no counts of records: of two reads the
+/// greater one stands for both.
+const NOT_ADDED: [&str; 2] = ["curatedRulesWithDetections", "maxLagMinutes"];
 
 const LATE_SWEEP_CHECK: (&str, &str) = ("late-sweep", "Read late records");
 
@@ -362,6 +366,58 @@ async fn write_outcome(
         .map_err(|error| format!("What the run found could not be written: {error}"))
 }
 
+/// What a run read of its window.
+struct Fetched {
+    window: FetchResult,
+    /// The ids of an import's records that no poll has read yet.
+    unread: HashSet<String>,
+    left: Left,
+}
+
+/// Adds what was read `next` of a window to `read`.
+fn add_to(read: &mut FetchResult, next: FetchResult) {
+    read.events.extend(next.events);
+    read.fetched_count += next.fetched_count;
+    read.rejected_count += next.rejected_count;
+    read.failed_count += next.failed_count;
+    read.request_count += next.request_count;
+    read.complete &= next.complete;
+    for warning in next.warnings {
+        if !read.warnings.contains(&warning) {
+            read.warnings.push(warning);
+        }
+    }
+    read.samples.extend(next.samples);
+    read.checks.extend(next.checks);
+    if let Some(details) = next.details {
+        add_details(read.details.get_or_insert_with(Map::new), details);
+    }
+}
+
+/// Adds a read's `next` diagnostics to those of the read before it: the counts are added, and what
+/// is no number is as the later read says.
+fn add_details(to: &mut Map<String, Value>, next: Map<String, Value>) {
+    for (key, value) in next {
+        let Some(kept) = to.get_mut(&key) else {
+            to.insert(key, value);
+            continue;
+        };
+        match (kept, value) {
+            (Value::Object(kept), Value::Object(value)) => add_details(kept, value),
+            (Value::Number(kept), Value::Number(value)) => {
+                *kept = match (kept.as_u64(), value.as_u64()) {
+                    (Some(one), Some(other)) if NOT_ADDED.contains(&key.as_str()) => {
+                        Number::from(one.max(other))
+                    }
+                    (Some(one), Some(other)) => Number::from(one.saturating_add(other)),
+                    _ => value,
+                };
+            }
+            (kept, value) => *kept = value,
+        }
+    }
+}
+
 /// What a fetch left of its bounds, for the late sweep after it.
 struct Left {
     options: FetchOptions,
@@ -408,16 +464,11 @@ impl Run<'_> {
         let records = format!("{}s", definition.imported_record_name);
         *phase = Phase::new(format!("Read {records} from {}", definition.title));
         let options = fetch_options(connector.as_ref(), self.connection, purpose);
-        let fetch_started = Instant::now();
-        let fetched = connector
-            .fetch_events(&settings, self.window.read, &options)
-            .await?;
-        let left = left_of(
-            options,
-            fetched.request_count,
-            fetched.fetched_count,
-            fetch_started.elapsed(),
-        );
+        let Fetched {
+            window: fetched,
+            unread,
+            left,
+        } = self.fetch(connector.as_ref(), &settings, options).await?;
         result.fetched_count = fetched.fetched_count;
         result.rejected_count = fetched.rejected_count;
         result.failed_count = fetched.failed_count;
@@ -476,14 +527,26 @@ impl Run<'_> {
         }
 
         *phase = Phase::new("Import records");
-        // An import's alerts are history: events, never cases.
+        // An import's alerts are history, events and no cases, but for those that no poll has read
+        // yet: stored, they are imported already for the next one.
+        let (new, others): (Vec<_>, Vec<_>) = fetched
+            .events
+            .into_iter()
+            .partition(|event| unread.contains(&event.event_uid));
+        self.store(new, true, result).await?;
+        let new = result.ingested_count;
         let opens_cases = self.options.run_type == RunType::Poll;
-        self.store(fetched.events, opens_cases, result).await?;
+        self.store(others, opens_cases, result).await?;
+        let of_new = if new > 0 {
+            format!(" No poll had read {new} of them yet: the alerts among those open cases as a poll's do.")
+        } else {
+            String::new()
+        };
         result.checks.push(phase.check(
             "import",
             CheckStatus::Pass,
             format!(
-                "{} imported; {} already imported.",
+                "{} imported; {} already imported.{of_new}",
                 result.ingested_count, result.duplicate_count
             ),
         ));
@@ -493,6 +556,69 @@ impl Run<'_> {
                 .await;
         }
         Ok(())
+    }
+
+    /// Reads the run's window. What an import's holds that no poll has read yet is read first and
+    /// by itself, as only the product tells when it made what. Of a connection that is not enabled
+    /// everything is history: it is not polled.
+    async fn fetch(
+        &self,
+        connector: &dyn SecurityEventConnector,
+        settings: &ConnectorSettings,
+        options: FetchOptions,
+    ) -> Result<Fetched, ConnectorError> {
+        let started = Instant::now();
+        let after = |fetched: &FetchResult| {
+            let (requests, records) = (fetched.request_count, fetched.fetched_count);
+            left_of(options, requests, records, started.elapsed())
+        };
+        let is_polled = self.connection.is_enabled;
+        let Some(unread) = self.window.unread.filter(|_| is_polled) else {
+            let window = connector
+                .fetch_events(settings, self.window.read, &options)
+                .await?;
+            let left = after(&window);
+            return Ok(Fetched {
+                window,
+                unread: HashSet::new(),
+                left,
+            });
+        };
+        let mut window = connector.fetch_events(settings, unread, &options).await?;
+        for check in &mut window.checks {
+            check.name.push_str(" (not polled yet)");
+        }
+        let ids: HashSet<String> = (window.events.iter())
+            .map(|event| event.event_uid.clone())
+            .collect();
+        let before = FetchWindow {
+            end: unread.start,
+            ..self.window.read
+        };
+        let left = after(&window);
+        if before.start < before.end {
+            if left.is_spent {
+                window.complete = false;
+                window.warnings.push(format!(
+                    "What no poll has read yet took this run's whole budget, so the {}s from {} to {} were not read. Import them by themselves.",
+                    self.definition.imported_record_name, iso(before.start), iso(before.end)
+                ));
+            } else {
+                let options = FetchOptions {
+                    purpose: options.purpose,
+                    sample_limit: options.sample_limit,
+                    ..left.options
+                };
+                let read = connector.fetch_events(settings, before, &options).await?;
+                add_to(&mut window, read);
+            }
+        }
+        let left = after(&window);
+        Ok(Fetched {
+            window,
+            unread: ids,
+            left,
+        })
     }
 
     async fn test(
@@ -812,5 +938,52 @@ fn left_of(options: FetchOptions, requests: u64, records: u64, took: Duration) -
             purpose: FetchPurpose::LateSweep,
             ..options
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{add_to, FetchResult};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn two_reads_of_one_import_are_told_as_one() {
+        let read = |fetched_count: u64, complete: bool, details: Value| FetchResult {
+            fetched_count,
+            complete,
+            request_count: 2,
+            warnings: vec!["The rule list was not read.".to_string()],
+            details: details.as_object().cloned(),
+            ..FetchResult::default()
+        };
+        let mut both = read(
+            3,
+            true,
+            json!({
+                "basis": "CREATED_TIME",
+                "sourceCounts": { "alerts": 2, "curated": 1 },
+                "creationLag": { "measured": 3, "maxLagMinutes": 61 },
+            }),
+        );
+        let older = json!({
+            "basis": "DETECTION_TIME",
+            "sourceCounts": { "alerts": 4 },
+            "creationLag": { "measured": 4, "maxLagMinutes": 7 },
+            "zonesRead": ["example.com"],
+        });
+        add_to(&mut both, read(4, false, older));
+
+        assert_eq!(
+            (both.fetched_count, both.request_count, both.complete),
+            (7, 4, false)
+        );
+        assert_eq!(both.warnings, ["The rule list was not read."]);
+        let told = json!({
+            "basis": "DETECTION_TIME",
+            "sourceCounts": { "alerts": 6, "curated": 1 },
+            "creationLag": { "measured": 7, "maxLagMinutes": 61 },
+            "zonesRead": ["example.com"],
+        });
+        assert_eq!(both.details.map(Value::Object), Some(told));
     }
 }

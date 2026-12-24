@@ -19,6 +19,10 @@
 //!   there is. Only a request that timed out on a wide window asks for half of it next.
 //!
 //! So every poll that does not fail moves the cursor or halves the window.
+//!
+//! An import reads the range a person picked and leaves the cursor where it is. What of the range
+//! no poll has read yet is told apart, as no poll makes up for it once it is stored: the alerts in
+//! it open their cases (#18882).
 
 use super::run::{RunOptions, RunResult, RunStatus, RunType, MAX_RANGE_DAYS};
 use chrono::{DateTime, Duration, Utc};
@@ -50,6 +54,8 @@ pub struct Progress<'a> {
 pub struct RunWindow {
     /// What it reads.
     pub read: FetchWindow,
+    /// For an import, the end of it that no poll has read yet.
+    pub unread: Option<FetchWindow>,
     /// What there is to know of how it was chosen.
     pub warnings: Vec<String>,
     /// For a poll, what its cursor is weighed by after it.
@@ -108,8 +114,11 @@ pub fn run_window(
             });
             let (start, end) =
                 range.ok_or("Select a valid past time range of at most seven days.")?;
+            let since = unread_since(progress, now, day_ago).max(start);
             Ok(RunWindow {
                 read: FetchWindow { start, end },
+                unread: (options.run_type == RunType::Backfill && since < end)
+                    .then_some(FetchWindow { start: since, end }),
                 warnings: Vec::new(),
                 poll: None,
             })
@@ -119,10 +128,47 @@ pub fn run_window(
                 start: day_ago,
                 end: now,
             },
+            unread: None,
             warnings: Vec::new(),
             poll: None,
         }),
         RunType::Poll => Ok(poll_window(progress, now, day_ago)),
+    }
+}
+
+/// Where the last poll got to, when the connection keeps a place to go on from; else what to say
+/// of the one it keeps.
+fn usable_cursor(
+    progress: Progress<'_>,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, &'static str> {
+    let Some(saved) = progress.cursor.filter(|cursor| !cursor.is_empty()) else {
+        return Ok(None);
+    };
+    match js_date_parse(saved) {
+        None => Err("The saved cursor is unreadable; polling the default 24 hour window."),
+        Some(cursor) if cursor >= now => {
+            Err("The saved cursor is in the future; polling the default 24 hour window.")
+        }
+        Some(cursor) => Ok(Some(cursor)),
+    }
+}
+
+/// From when on the polls after `now` read what the product made: from as far before the cursor
+/// as they look back for late records, or as a first poll does.
+fn unread_since(
+    progress: Progress<'_>,
+    now: DateTime<Utc>,
+    day_ago: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let definition = progress.provider.definition();
+    let sweeps_back = definition
+        .late_sweep
+        .map_or(0, |sweep| sweep.look_back_minutes);
+    let looks_back = definition.cursor_overlap_in_minutes.max(sweeps_back);
+    match usable_cursor(progress, now) {
+        Ok(Some(cursor)) => cursor - Duration::minutes(looks_back),
+        Ok(None) | Err(_) => day_ago,
     }
 }
 
@@ -135,28 +181,21 @@ fn poll_window(progress: Progress<'_>, now: DateTime<Utc>, day_ago: DateTime<Utc
     let mut has_usable_cursor = false;
     let mut overlap_floor = None;
 
-    if let Some(saved) = progress.cursor.filter(|cursor| !cursor.is_empty()) {
-        match js_date_parse(saved) {
-            None => warnings.push(
-                "The saved cursor is unreadable; polling the default 24 hour window.".to_string(),
-            ),
-            Some(cursor) if cursor >= now => warnings.push(
-                "The saved cursor is in the future; polling the default 24 hour window."
-                    .to_string(),
-            ),
-            Some(cursor) => {
-                has_usable_cursor = true;
-                progress_from = cursor;
-                start = cursor - overlap;
-                // A floor past the cursor is none a poll wrote: never let it skip ground.
-                overlap_floor = progress
-                    .last_poll_result
-                    .get("overlapFloor")
-                    .and_then(Value::as_str)
-                    .and_then(js_date_parse)
-                    .filter(|floor| *floor <= cursor && start < *floor);
-                start = overlap_floor.unwrap_or(start);
-            }
+    match usable_cursor(progress, now) {
+        Ok(None) => {}
+        Err(why) => warnings.push(why.to_string()),
+        Ok(Some(cursor)) => {
+            has_usable_cursor = true;
+            progress_from = cursor;
+            start = cursor - overlap;
+            // A floor past the cursor is none a poll wrote: never let it skip ground.
+            overlap_floor = progress
+                .last_poll_result
+                .get("overlapFloor")
+                .and_then(Value::as_str)
+                .and_then(js_date_parse)
+                .filter(|floor| *floor <= cursor && start < *floor);
+            start = overlap_floor.unwrap_or(start);
         }
     }
 
@@ -179,6 +218,7 @@ fn poll_window(progress: Progress<'_>, now: DateTime<Utc>, day_ago: DateTime<Utc
     let sweeps = has_usable_cursor && end == now && overlap_floor.is_none();
     RunWindow {
         read,
+        unread: None,
         warnings,
         poll: Some(PollWindow {
             has_usable_cursor,
@@ -359,6 +399,7 @@ mod tests {
                 start: now,
                 end: now,
             },
+            unread: None,
             warnings: Vec::new(),
             poll: None,
         });
@@ -532,6 +573,52 @@ mod tests {
                 end: at(NOW)
             })
         );
+    }
+
+    #[test]
+    fn an_import_knows_what_of_its_range_no_poll_has_read_yet() {
+        let last = Map::new();
+        let unread = |provider, cursor, run_type, (start, end): (&str, &str)| {
+            let progress = Progress {
+                provider,
+                cursor,
+                last_poll_result: &last,
+            };
+            let options = RunOptions {
+                run_type,
+                run_id: None,
+                range: Some((at(start), at(end))),
+            };
+            let window = run_window(progress, options, at(NOW)).ok()?.unread?;
+            Some((iso(window.start), iso(window.end)))
+        };
+        let two_days = ("2026-09-08T12:00:00.000Z", NOW);
+        let since = |start: &str| Some((start.to_string(), NOW.to_string()));
+        let falcon = Provider::CrowdStrikeFalcon;
+        let import = RunType::Backfill;
+
+        // From the overlap before the cursor, or from where a late sweep starts.
+        let cursor = Some("2026-09-10T11:55:00.000Z");
+        let of = unread(falcon, cursor, import, two_days);
+        assert_eq!(of, since("2026-09-10T11:54:00.000Z"));
+        let of = unread(Provider::AwsSecurityHub, cursor, import, two_days);
+        assert_eq!(of, since("2026-09-10T08:55:00.000Z"));
+        // All that an outage left unread, and no more than was picked.
+        let before = Some("2026-09-09T06:00:00.000Z");
+        let of = unread(falcon, before, import, two_days);
+        assert_eq!(of, since("2026-09-09T05:59:00.000Z"));
+        let long_ago = Some("2026-09-01T00:00:00.000Z");
+        let of = unread(falcon, long_ago, import, two_days);
+        assert_eq!(of, since(two_days.0));
+        // What the first poll looks back to, also after a cursor that says nothing.
+        for cursor in [None, Some(""), Some("soon"), Some("2027-01-01T00:00:00Z")] {
+            let of = unread(falcon, cursor, import, two_days);
+            assert_eq!(of, since("2026-09-09T12:00:00.000Z"), "{cursor:?}");
+        }
+
+        let a_day_before = ("2026-09-08T12:00:00.000Z", "2026-09-09T12:00:00.000Z");
+        assert_eq!(unread(falcon, cursor, import, a_day_before), None);
+        assert_eq!(unread(falcon, cursor, RunType::Preview, two_days), None);
     }
 
     #[test]
