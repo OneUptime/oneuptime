@@ -70,6 +70,7 @@ mod security_events;
 mod sent_once;
 mod series_records;
 mod server_reports;
+mod silence_beside_others;
 mod silent_devices;
 mod silent_series;
 mod silent_servers;

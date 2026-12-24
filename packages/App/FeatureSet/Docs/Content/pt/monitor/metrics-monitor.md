@@ -195,6 +195,8 @@ Sem Group By, o mesmo monitor é um único escalar: a consulta junta todos os ho
 
 Cada alerta por grupo acompanha o seu próprio grupo. Quando o host A volta para baixo do limite, seu alerta se resolve sozinho, e o alerta do host B continua aberto até que o host B se recupere. A recuperação de um grupo nunca fecha o alerta de outro.
 
+Um grupo que não envia nada não se recuperou. Quando os rótulos dele nomeiam um host, um cluster, um banco de dados ou outro recurso que o OneUptime lista, e não há notícia desse recurso enquanto outros enviam dados, o alerta continua aberto e o monitor mantém o status que tem por causa dele. A avaliação nos logs do monitor nomeia o recurso e diz desde quando ele está em silêncio. O alerta se resolve quando o recurso volta a enviar dados e está bem, é arquivado ou completa 24 horas em silêncio. Um grupo que termina enquanto o recurso ainda envia dados, como um pod excluído ou um disco desmontado, se resolve sozinho. Com **Se não houver dados** em **Treat As Zero**, um grupo em silêncio conta como 0, então o alerta se resolve, a menos que 0 também atenda ao critério.
+
 ### Muitos grupos de uma vez
 
 Uma verificação abre o alerta de um critério para no máximo 50 grupos, e o seu incidente para no máximo 50. Quando mais grupos passam do limite ao mesmo tempo, como quando um nó cai com todos os seus pods, os 50 primeiros recebem o seu, e mais um alerta (ou incidente) é aberto para o restante: o título diz por quantos grupos ele responde, e a descrição os nomeia. Enquanto ele está aberto, esses grupos não abrem nada próprio, e ele se resolve quando nenhum deles passa mais do limite. Um grupo que passa do limite depois recebe o seu, como qualquer grupo.

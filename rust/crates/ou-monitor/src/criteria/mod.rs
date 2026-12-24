@@ -27,7 +27,9 @@
 pub(crate) mod recovery;
 pub mod types;
 
-pub(crate) use self::per_series::{standing_of_each_series, LeftOut, SeriesStanding};
+pub(crate) use self::per_series::{
+    series_found, standing_of_each_series, LeftOut, SeriesFound, SeriesStanding,
+};
 pub use self::recovery::SeriesOfCheck;
 use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
@@ -188,6 +190,13 @@ pub struct StepVerdict {
     /// The series with an incident or alert open that the check found and could not judge, by
     /// fingerprint: it stays open.
     pub series_not_judged: Vec<String>,
+    /// The series that have gone silent, by the criteria that is not over for them: what it opened
+    /// for one of them stays open.
+    pub silent_series: BTreeMap<String, HashSet<String>>,
+    /// The labels that name the host, cluster or other resource of each series that was acted on,
+    /// by fingerprint: a later check that does not find one asks whether its resource still
+    /// reports.
+    pub resources_of_series: Map<String, Value>,
 }
 
 impl StepVerdict {

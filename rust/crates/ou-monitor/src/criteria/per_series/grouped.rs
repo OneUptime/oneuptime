@@ -2,6 +2,7 @@
 //! groups of a log or trace search. All of them are judged, however many there are.
 
 use super::series_gone::judge_step_without_series;
+use super::silent::hold_silent_series;
 use super::*;
 use crate::anomaly::payload::METRIC_BASELINES;
 use crate::criteria_types::{compared_result, ComparedResult};
@@ -97,6 +98,20 @@ impl GroupedCheck {
                     points.is_some_and(|points| !points.is_empty())
                 })
             })
+    }
+
+    /// Those of `items` that the check read anything of.
+    pub(super) fn series_read(self, items: &[Value]) -> Vec<SeriesOfCheck> {
+        let read = items.iter().filter(|item| self.has_data(item));
+        read.map(|item| {
+            let (fingerprint, labels) = identity_of(item);
+            SeriesOfCheck {
+                fingerprint,
+                labels,
+                context: item.get("context").and_then(Value::as_object).cloned(),
+            }
+        })
+        .collect()
     }
 
     /// The value of a series the Series card shows: the newest one of what is compared, or how
@@ -263,20 +278,13 @@ pub(super) async fn judge_step_grouped_check(
     let judged = criteria.iter_mut().filter(|criteria| criteria.is_active);
     let items = items.map_or(&[][..], Vec::as_slice);
     let rows = judge_each_series(input, check, items, judged.collect()).await?;
+    if check == GroupedCheck::Metric {
+        hold_silent_series(input, &mut criteria).await?;
+    }
     let judged_on = |criteria: &Map<String, Value>| {
-        let read = items.iter().filter(|item| check.has_data(item));
-        check.judges_series(criteria).then(|| {
-            read.map(|item| {
-                let (fingerprint, labels) = identity_of(item);
-                let context = item.get("context").and_then(Value::as_object).cloned();
-                SeriesOfCheck {
-                    fingerprint,
-                    labels,
-                    context,
-                }
-            })
-            .collect()
-        })
+        check
+            .judges_series(criteria)
+            .then(|| check.series_read(items))
     };
     let left_out = LeftOut::of(input.response);
     let said = left_out.event(check, monitor.now);
