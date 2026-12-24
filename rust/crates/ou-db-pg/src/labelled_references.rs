@@ -3,9 +3,10 @@
 //! records it names - a note by its incident, an AI run by its monitor, an on-call time log by its
 //! schedule - on a read, a create, a change and a delete.
 
-use crate::metadata::{find_table, SYSTEM_SERVER_OWNED_COLUMNS};
+use crate::metadata::find_table;
 use crate::owned_scope::owned_through;
 use crate::rbac::label_join_of;
+use crate::record_actor::is_decided_by_server;
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -219,12 +220,6 @@ fn starts_a_word(word: &str) -> bool {
         .is_some_and(|first| first.to_lowercase().next() != Some(first))
 }
 
-/// Node's `UserAttribution.isDecidedByServer`, of a column's name: who did something to the row
-/// (`archivedByUserId`), and what created or last changed it.
-fn is_decided_by_server(column: &str) -> bool {
-    column.ends_with("ByUserId") || SYSTEM_SERVER_OWNED_COLUMNS.contains(&column)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,20 +286,5 @@ mod tests {
         assert_eq!(named("resourceId"), None);
         assert_eq!(named("premonitorId"), None);
         assert_eq!(named("monitor"), None);
-    }
-
-    /// Who did something to a row, and what created it, is no record the row is about.
-    #[test]
-    fn who_acted_is_no_record_the_row_is_about() {
-        for column in [
-            "createdByUserId",
-            "archivedByUserId",
-            "createdByActorId",
-            "lastModifiedByActorId",
-        ] {
-            assert!(is_decided_by_server(column), "{column}");
-        }
-        assert!(!is_decided_by_server("userId"));
-        assert!(!is_decided_by_server("monitorId"));
     }
 }

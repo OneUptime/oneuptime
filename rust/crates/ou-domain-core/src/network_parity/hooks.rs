@@ -158,6 +158,17 @@ impl ModelHooks for NetworkSiteHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Where the site stands in the tree follows from its parents, whoever asks for another
+        // place: the sites below it are found by it.
+        if ["materializedPath", "depth"]
+            .iter()
+            .any(|column| update_by.data.contains_key(*column))
+        {
+            return Err(DbError::BadData(
+                "materializedPath and depth are managed by the Network Site hierarchy and cannot be updated directly."
+                    .to_string(),
+            ));
+        }
         let touches_parent = update_by.data.contains_key("parentSiteId");
         let touches_type = update_by.data.contains_key("networkSiteTypeId");
         if !touches_parent && !touches_type {
