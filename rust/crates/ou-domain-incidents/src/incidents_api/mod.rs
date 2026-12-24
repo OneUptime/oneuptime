@@ -18,8 +18,9 @@ pub use ai_activity::{read_ai_outcome_records, read_ai_outcomes, AiOutcomeRecord
 use episodes_alerts::*;
 use incidents::*;
 use postmortem_calls::*;
-pub(crate) use who_is_told::monitor_who_is_told;
 use who_is_told::*;
+pub(crate) use who_is_told::{monitor_who_is_told, read_monitor_as_caller};
+pub(crate) use who_is_told_serialize::find_readable_ids_via_pg;
 use who_was_told::*;
 
 use crate::ai_activity::{

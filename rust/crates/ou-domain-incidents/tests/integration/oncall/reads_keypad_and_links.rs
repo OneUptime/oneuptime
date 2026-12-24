@@ -246,7 +246,8 @@ async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
     assert_eq!(body["eventKey"], DRILL_KEY);
     assert!(body["cost"]["isPaid"].is_boolean());
     let policies = body["policies"].as_array().ok_or("policies array")?;
-    assert_eq!(policies.len(), 4);
+    // The policy of another project and the one that is gone page nobody, so are not listed.
+    assert_eq!(policies.len(), 2);
     assert_eq!(policies[0]["policyId"], POLICY);
     assert_eq!(policies[0]["policyName"], "Primary");
     assert_eq!(policies[0]["mayTest"], true);
@@ -254,20 +255,12 @@ async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
     assert_eq!(policies[0]["walkLevels"], json!([]));
     assert_eq!(policies[0]["preview"]["kind"], "Policy");
     assert_eq!(policies[0]["preview"]["people"][0]["userId"], MEMBER);
-    assert_eq!(
-        policies[1],
-        json!({ "policyId": FOREIGN_POLICY, "policyName": "", "mayTest": false })
-    );
-    assert_eq!(policies[2]["policyId"], empty);
-    assert_eq!(policies[2]["policyName"], "Empty");
-    assert_eq!(policies[2]["mayTest"], true);
-    assert_eq!(policies[2]["firstLevelUserIds"], json!([]));
-    assert_eq!(policies[2]["walkLevels"], json!([]));
-    assert_eq!(policies[2]["preview"]["levelCount"], 0);
-    assert_eq!(
-        policies[3],
-        json!({ "policyId": MISSING, "policyName": "", "mayTest": false })
-    );
+    assert_eq!(policies[1]["policyId"], empty);
+    assert_eq!(policies[1]["policyName"], "Empty");
+    assert_eq!(policies[1]["mayTest"], true);
+    assert_eq!(policies[1]["firstLevelUserIds"], json!([]));
+    assert_eq!(policies[1]["walkLevels"], json!([]));
+    assert_eq!(policies[1]["preview"]["levelCount"], 0);
     Ok(())
 }
 
