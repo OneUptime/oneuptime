@@ -367,7 +367,7 @@ La agrupación pertenece al criterio en el que está activada. Los demás criter
 
 Las rutas deben empezar por el prefijo literal `requestBody.`. Una ruta sin él —`alerts[*].labels.alertname`— no encuentra ningún valor en ninguna solicitud. La envoltura `{{ }}` es opcional: `requestBody.status` y `{{requestBody.status}}` se comportan igual.
 
-- `[*]` se despliega sobre un array: un incidente por valor **distinto**. Dos elementos que dan el mismo valor se funden en un solo incidente, y su estado (activo/resuelto) se toma del **primer** elemento que coincide. **Solo el primer `[*]` de una ruta es un comodín**; `requestBody.groups[*].alerts[*].name` no coincide con nada.
+- `[*]` se despliega sobre un array: un incidente por valor **distinto**. Los elementos con el mismo valor comparten un incidente: se abre y sigue abierto mientras **alguno** de ellos siga activo, y se resuelve cuando **todos** los de la carga útil se han recuperado. **Solo el primer `[*]` de una ruta es un comodín**; `requestBody.groups[*].alerts[*].name` no coincide con nada.
 - `[0]` y `[last]` seleccionan un único elemento, y pueden ir después de un `[*]`.
 - Los valores de objeto y de array, las cadenas vacías y los valores nulos se omiten. `0` y `false` son claves válidas.
 - El cuerpo debe ser un objeto JSON; una carga útil cuyo nivel superior es un array no se agrupa.
@@ -393,7 +393,7 @@ Una alerta que añade usted mismo a un criterio también empieza con **Resolver 
 
 Una recuperación resuelve solo los incidentes y las alertas del criterio que la lee: aquel cuyo **Campo que indica la recuperación** y **Valor que significa recuperado** coinciden con la carga útil. Los incidentes y las alertas de otro criterio para el mismo valor siguen abiertos, y los de un criterio que deja esos campos vacíos se resuelven a mano.
 
-**Máximo de incidentes por solicitud** limita la extracción, no solo la creación. Las claves que superan el límite también son invisibles para la recuperación, así que, en una carga útil con más claves distintas que el límite, una alerta que informe `resolved` por encima de él no cerrará su incidente.
+**Máximo de incidentes por solicitud** limita cuántos valores de una carga útil pueden abrir un incidente: los primeros que están activos, en el orden de la carga útil. Un valor cuenta una vez, sin importar cuántos elementos lo tengan. Los valores que se han recuperado no cuentan, y sus incidentes se resuelven estén donde estén en la carga útil. Si hay más valores activos, no se abre nada nuevo para el resto, y la tarjeta **Resumen del monitor** dice cuántos son.
 
 > [!NOTE]
 > Un monitor con un criterio que agrupa por un campo de la carga evalúa cada solicitud que recibe, una a la vez y en el orden en que llegaron, así que una ráfaga de alertas y recuperaciones abre y resuelve el incidente y la alerta de cada valor. Hasta 1.000 solicitudes, o 16 MB de ellas, esperan a ser evaluadas; pasado eso, se omiten las más antiguas en espera, y la tarjeta **Resumen del monitor** dice cuántas. También indica el límite que se alcanzó, y una instalación autoalojada puede cambiar ambos: consulte [Notas para instalaciones autoalojadas](#notas-para-instalaciones-autoalojadas). Un monitor sin agrupación evalúa solo la más reciente de las solicitudes que lo esperan.

@@ -84,7 +84,7 @@ Een zelf gehoste installatie heeft een eigen host in plaats van `oneuptime.com`.
 `[*]` leest elke waarschuwing van een melding, dus een melding met drie waarschuwingen kan drie incidenten openen. Van één melding worden hoogstens zoveel waarschuwingen gelezen als **Max. incidenten per verzoek** aangeeft (`100`, tenzij je het wijzigt). Wanneer er meer dan 50 tegelijk een nieuw incident nodig hebben, krijgen de eerste 50 hun eigen, en opent er voor de rest nog één incident: de beschrijving noemt ze, en het wordt opgelost met de laatste ervan. De eigen `status` van elke waarschuwing bepaalt wat er met haar incident gebeurt: wanneer één waarschuwing van een melding is opgelost en er nog twee afgaan, wordt alleen het incident van de opgeloste waarschuwing gesloten. Zie [Waarschuwingen uit een ander systeem ontvangen](/docs/monitor/incoming-request-monitor#waarschuwingen-uit-een-ander-systeem-ontvangen) voor wat elke instelling doet.
 
 > [!WARNING]
-> Groepeer op een waarde die binnen één melding per waarschuwing verschilt. De `fingerprint` van Alertmanager is een hash van de hele labelset van een waarschuwing, dus die verschilt altijd. Een label in de `group_by` van je route verschilt nooit: dat is juist wat de waarschuwingen in één melding zet. Groeperen op `requestBody.alerts[*].labels.alertname` met de route hieronder vouwt elke waarschuwing van een melding samen tot één incident, dat de status van de eerste waarschuwing krijgt.
+> Groepeer op een waarde die van één waarschuwing alleen is. De `fingerprint` van Alertmanager is er zo een: het is een hash van de hele labelset van een waarschuwing. Waarschuwingen die een waarde delen, zoals `requestBody.alerts[*].labels.alertname`, delen één incident. Het blijft open zolang een van hen in de melding nog actief is. Maar OneUptime beoordeelt elke melding op zichzelf: met de route hieronder, die elke `instance` in een eigen melding stuurt, lost het herstel op één server het incident op terwijl de waarschuwing op een andere nog actief is. Groepeer alleen op zo'n label als je route alle waarschuwingen die het delen in één melding zet.
 
 Koppel de monitor op een OpenStack-cloud ook aan de cloud. De eigen instellingen van een monitor voor inkomende verzoeken noemen geen cloud, dus zijn incidenten komen onder **Incidenten** terecht en niet bij de cloud. Open **Overzicht → Gekoppelde resources** van de monitor en voeg de OpenStack-cloud toe: elk incident staat dan ook op de pagina **Incidenten** van die cloud. [OpenStack per deploymenttool](/docs/telemetry/openstack-deployment-tools) heeft de receiver voor elke tool die een Alertmanager draait, op de plek waar die tool hem leest.
 
@@ -265,7 +265,6 @@ Wanneer de watchdog-waarschuwing tien minuten niet is aangekomen, gaat de watchd
 - Controleer dat geen enkele ontvanger `send_resolved: false` instelt: dan stuurt Alertmanager nooit een herstel.
 - Het incident van het criterium heeft **Incident automatisch oplossen** nodig, onder **Meer velden**.
 - **Veld dat herstel aangeeft** moet `requestBody.alerts[*].status` zijn, en **Waarde die hersteld betekent** precies `resolved`. De vergelijking is hoofdlettergevoelig.
-- Waarschuwingen van een melding boven **Max. incidenten per verzoek** worden helemaal niet gelezen, dus hun herstel gaat ook verloren.
 - Een herstel dat is overgeslagen omdat er te veel meldingen wachtten (zie hieronder) laat zijn incident voorgoed open: Alertmanager herhaalt afgaande waarschuwingen, maar nooit een herstel. Los zo'n incident met de hand op.
 :::
 
@@ -282,7 +281,7 @@ Een verwijzing naar een veld dat de melding niet heeft, blijft staan zoals ze ge
 :::
 
 :::details Te veel incidenten
-Groepeer je route op minder labels, of verhoog `group_interval`, zodat Alertmanager samenhangende waarschuwingen samen stuurt. Een lagere **Max. incidenten per verzoek** beperkt de incidenten van één melding, maar waarschuwingen boven de grens worden niet gelezen, dus hun herstel gaat ook verloren.
+Groepeer je route op minder labels, of verhoog `group_interval`, zodat Alertmanager samenhangende waarschuwingen samen stuurt. Een lagere **Max. incidenten per verzoek** beperkt de incidenten van één melding, maar actieve waarschuwingen boven de grens openen er geen, dus niemand hoort ervan.
 :::
 
 :::details Een uitbarsting van meldingen

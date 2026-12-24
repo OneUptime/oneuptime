@@ -84,7 +84,7 @@ Eine selbst gehostete Installation hat ihren eigenen Host anstelle von `oneuptim
 `[*]` liest jede Warnung einer Benachrichtigung, eine Benachrichtigung mit drei Warnungen kann also drei Vorfälle eröffnen. Von einer Benachrichtigung werden höchstens so viele Warnungen gelesen, wie **Max. Vorfälle pro Anfrage** angibt (`100`, sofern Sie es nicht ändern). Brauchen mehr als 50 davon auf einmal einen neuen Vorfall, erhalten die ersten 50 ihren eigenen, und für den Rest wird ein weiterer Vorfall eröffnet: Seine Beschreibung zählt sie auf, und er wird mit der letzten von ihnen behoben. Der eigene `status` jeder Warnung entscheidet über ihren Vorfall: Ist eine Warnung einer Benachrichtigung behoben und lösen zwei weiter aus, wird nur der Vorfall der behobenen Warnung geschlossen. Unter [Warnungen aus einem anderen System empfangen](/docs/monitor/incoming-request-monitor#warnungen-aus-einem-anderen-system-empfangen) steht, was jede Einstellung tut.
 
 > [!WARNING]
-> Gruppieren Sie nach einem Wert, der sich innerhalb einer Benachrichtigung von Warnung zu Warnung unterscheidet. Der `fingerprint` von Alertmanager ist ein Hash über alle Labels einer Warnung, er tut das also immer. Ein Label im `group_by` Ihrer Route tut es nie: Es ist das, was die Warnungen in eine Benachrichtigung bringt. Gruppieren nach `requestBody.alerts[*].labels.alertname` mit der Route unten fasst alle Warnungen einer Benachrichtigung zu einem Vorfall zusammen, der den Status der ersten Warnung übernimmt.
+> Gruppieren Sie nach einem Wert, den jede Warnung für sich hat. Der `fingerprint` von Alertmanager ist so einer: Er ist ein Hash über alle Labels einer Warnung. Warnungen mit einem gemeinsamen Wert, etwa `requestBody.alerts[*].labels.alertname`, teilen sich einen Vorfall. Er bleibt offen, solange eine von ihnen in der Benachrichtigung noch auslöst. OneUptime beurteilt aber jede Benachrichtigung für sich: Mit der Route unten, die jede `instance` in einer eigenen Benachrichtigung sendet, behebt die Erholung auf einem Server den Vorfall, während die Warnung auf einem anderen noch auslöst. Gruppieren Sie nach einem solchen Label nur, wenn Ihre Route alle Warnungen, die es teilen, in eine Benachrichtigung bringt.
 
 Verknüpfen Sie den Monitor bei einer OpenStack-Cloud auch mit der Cloud. Die eigenen Einstellungen eines Incoming-Request-Monitors nennen keine Cloud, daher landeten seine Vorfälle unter **Vorfälle**, aber nicht bei der Cloud. Öffnen Sie **Übersicht → Verknüpfte Ressourcen** des Monitors und fügen Sie die OpenStack-Cloud hinzu: Jeder Vorfall steht dann auch auf der Seite **Vorfälle** dieser Cloud. [OpenStack nach Bereitstellungswerkzeug](/docs/telemetry/openstack-deployment-tools) hat den Receiver für jedes Werkzeug, das einen Alertmanager betreibt, an der Stelle, von der dieses Werkzeug ihn liest.
 
@@ -265,7 +265,6 @@ Ist die Watchdog-Warnung zehn Minuten lang nicht angekommen, geht der Watchdog-M
 - Prüfen Sie, dass kein Empfänger `send_resolved: false` setzt: Dann sendet Alertmanager nie eine Erholung.
 - Der Vorfall des Kriteriums braucht **Vorfall automatisch beheben** unter **Weitere Felder**.
 - **Feld, das die Erholung signalisiert** muss `requestBody.alerts[*].status` sein und **Wert, der „wiederhergestellt“ bedeutet** genau `resolved`. Der Vergleich unterscheidet Groß- und Kleinschreibung.
-- Die Warnungen einer Benachrichtigung jenseits von **Max. Vorfälle pro Anfrage** werden gar nicht gelesen, ihre Erholungen gehen also auch verloren.
 - Eine Erholung, die übersprungen wird, weil zu viele Benachrichtigungen warteten (siehe unten), lässt ihren Vorfall für immer offen: Alertmanager wiederholt auslösende Warnungen, aber nie eine Erholung. Beheben Sie einen solchen Vorfall von Hand.
 :::
 
@@ -282,7 +281,7 @@ Ein Verweis auf ein Feld, das die Benachrichtigung nicht hat, bleibt so stehen, 
 :::
 
 :::details Zu viele Vorfälle
-Gruppieren Sie Ihre Route nach weniger Labels oder erhöhen Sie `group_interval`, damit Alertmanager zusammengehörige Warnungen gemeinsam sendet. Ein niedrigeres **Max. Vorfälle pro Anfrage** begrenzt die Vorfälle einer Benachrichtigung, doch die Warnungen jenseits der Grenze werden nicht gelesen, ihre Erholungen gehen also auch verloren.
+Gruppieren Sie Ihre Route nach weniger Labels oder erhöhen Sie `group_interval`, damit Alertmanager zusammengehörige Warnungen gemeinsam sendet. Ein niedrigeres **Max. Vorfälle pro Anfrage** begrenzt die Vorfälle einer Benachrichtigung, doch auslösende Warnungen jenseits der Grenze eröffnen keinen Vorfall, und niemand erfährt von ihnen.
 :::
 
 :::details Ein Schwall von Benachrichtigungen
