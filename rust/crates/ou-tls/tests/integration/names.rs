@@ -1,6 +1,6 @@
 //! Whether a certificate names the host, as Node's `tls.checkServerIdentity` has it.
 
-use crate::{client, reach, serving, trusting, TestResult};
+use crate::{client, reach, serving, trusting, Extensions, TestResult, ALTNAMES, PRINCIPAL};
 use ou_tls::testing::{Certificate, Speaks, Wanted, HOST};
 use ou_tls::Options;
 
@@ -110,21 +110,38 @@ async fn a_certificate_names_its_host_as_it_did_for_node() -> TestResult {
     Ok(())
 }
 
-/// A DNS name that is no text is one all the same. The Common Name beside it does not count, and
-/// was not held against the names its authority may sign for.
+/// Names of other kinds leave the Common Name to count: the certificates of Kerberos services give
+/// their principal there and the host in the Common Name. A DNS name that is no text is one all the
+/// same. The Common Name beside it was not held against the names its authority may sign for.
 #[tokio::test]
-async fn a_dns_name_that_is_no_text_counts() -> TestResult {
-    const ALTNAMES: &str = "2.5.29.17";
+async fn the_common_name_counts_beside_names_of_other_kinds() -> TestResult {
+    const REGISTERED_NUMBER: Extensions = &[(ALTNAMES, b"\x30\x05\x88\x03\x2a\x03\x04")];
+    const NO_TEXT: Extensions = &[(ALTNAMES, b"\x30\x0f\x82\x0d\xff.example.com")];
+    const BOTH: Extensions = &[(
+        ALTNAMES,
+        b"\x30\x14\x88\x03\x2a\x03\x04\x82\x0d\xff.example.com",
+    )];
     let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
-    let certificate = root.sign(Wanted {
-        names: &[],
-        extensions: &[(ALTNAMES, b"\x30\x0f\x82\x0d\xff.example.com")],
-        ..Wanted::default()
-    })?;
-    let server = serving(Speaks::Tls13, &certificate).await?;
-    let came = reach(&server, &trusting(&root)?, HOST).await?;
-    let expected = "Host: tls.example.com. is not in the cert's altnames: othername:<unsupported>";
-    assert!(came.contains(expected), "{came}");
+    let client = trusting(&root)?;
+    for (extensions, is_taken) in [
+        (PRINCIPAL, true),
+        (REGISTERED_NUMBER, true),
+        (NO_TEXT, false),
+        (BOTH, false),
+    ] {
+        let certificate = root.sign(Wanted {
+            names: &[],
+            extensions,
+            ..Wanted::default()
+        })?;
+        let server = serving(Speaks::Tls13, &certificate).await?;
+        let came = reach(&server, &client, HOST).await?;
+        let refused = "Host: tls.example.com. is not in the cert's altnames: othername:";
+        assert_eq!(came == TAKEN, is_taken, "{extensions:x?}: {came}");
+        assert_eq!(came.contains(refused), !is_taken, "{extensions:x?}: {came}");
+        let came = reach(&server, &client, "other.example.com").await?;
+        assert!(came.contains("Host: other.example.com. is not"), "{came}");
+    }
     Ok(())
 }
 

@@ -19,6 +19,17 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 type TestResult = Result<(), TestError>;
+/// Extensions of a certificate: the name (OID) of each and its content.
+type Extensions = &'static [(&'static str, &'static [u8])];
+
+/// The extension `subjectAltName`.
+const ALTNAMES: &str = "2.5.29.17";
+/// What the certificate of a Kerberos service has there: its principal alone (`otherName`).
+const PRINCIPAL: Extensions = &[(
+    ALTNAMES,
+    b"\x30\x22\xa0\x20\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x14\x02\x03\xa0\x12\x0c\x10\
+      http@EXAMPLE.COM",
+)];
 
 /// A client that trusts `authority` alone.
 fn trusting(authority: &Certificate) -> Result<Connector, TestError> {

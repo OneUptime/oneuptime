@@ -2,6 +2,7 @@
 //! (`tls.checkServerIdentity`). OpenSSL's own are others: it does not take `*.example.com` for
 //! `my_app.example.com`.
 
+use crate::der;
 use crate::error::TlsError;
 use openssl::nid::Nid;
 use openssl::x509::{GeneralNameRef, X509Ref};
@@ -84,7 +85,7 @@ impl NameMismatch {
                 }
                 format!("IP: {ip} is not in the cert's list: {}", listed(&ips))
             }
-            Host::Dns(host) if names.iter().any(Name::may_be_dns) => {
+            Host::Dns(host) if gives_a_dns_name(certificate, &names) => {
                 let is_it = |name: &Name| matches!(name, Name::Dns(name) if is_for(name, host));
                 if names.iter().any(is_it) {
                     return None;
@@ -159,13 +160,6 @@ impl Name {
             _ => Self::Unknown,
         }
     }
-
-    /// Whether the certificate gives a DNS name here. One that cannot be read counts as well:
-    /// it is what OpenSSL held against the names the authority may sign for, in place of the
-    /// Common Name.
-    fn may_be_dns(&self) -> bool {
-        matches!(self, Self::Dns(_) | Self::Unknown)
-    }
 }
 
 impl fmt::Display for Name {
@@ -189,6 +183,20 @@ fn names(certificate: &X509Ref) -> Vec<Name> {
         .subject_alt_names()
         .map(|names| names.iter().map(Name::read).collect())
         .unwrap_or_default()
+}
+
+/// Whether there is a DNS name among `names`, those of `certificate`. One that is no text counts
+/// as well: it is what OpenSSL held against the names the authority may sign for, in place of
+/// the Common Name.
+fn gives_a_dns_name(certificate: Option<&X509Ref>, names: &[Name]) -> bool {
+    if names.iter().any(|name| matches!(name, Name::Dns(_))) {
+        return true;
+    }
+    // What an unknown one is, only the certificate as it was sent says.
+    names.iter().any(|name| matches!(name, Name::Unknown))
+        && certificate
+            .and_then(|certificate| certificate.to_der().ok())
+            .is_none_or(|certificate| der::gives_a_dns_name(&certificate))
 }
 
 fn common_names(certificate: &X509Ref) -> Vec<String> {

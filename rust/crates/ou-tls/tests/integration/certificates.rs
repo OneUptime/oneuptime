@@ -1,7 +1,8 @@
 //! Which certificates are taken: the four people make themselves (#17370) and all the others
 //! Node was measured with.
 
-use crate::{client, reach, serving, taking_any, told_reason, trusting, TestResult};
+use crate::{client, reach, serving, taking_any, told_reason, trusting};
+use crate::{Extensions, TestResult, ALTNAMES, PRINCIPAL};
 use ou_tls::testing::{Certificate, Digest, Key, Speaks, TestError, UsedBy, Valid, Wanted, HOST};
 use ou_tls::{Check, Options};
 use tokio::net::TcpStream;
@@ -371,14 +372,12 @@ async fn a_certificate_in_the_list_is_trusted_for_itself() -> TestResult {
 }
 
 /// OpenSSL compares the names an authority may sign for after it has said yes to the chain. That
-/// late a no still counts.
+/// late a no still counts. Of a certificate without a DNS name it compares the Common Name.
 #[tokio::test]
 async fn an_authority_signs_only_for_the_names_it_may() -> TestResult {
     // One DNS name that is permitted.
-    const THIS_ONE: &[(&str, &[u8])] =
-        &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x82\x0bexample.com")];
-    const ANOTHER: &[(&str, &[u8])] =
-        &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x82\x0bexample.org")];
+    const THIS_ONE: Extensions = &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x82\x0bexample.com")];
+    const ANOTHER: Extensions = &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x82\x0bexample.org")];
     for (extensions, expected) in [
         (THIS_ONE, TAKEN),
         (ANOTHER, "UNSPECIFIED: permitted subtree violation"),
@@ -391,8 +390,15 @@ async fn an_authority_signs_only_for_the_names_it_may() -> TestResult {
             names: &[HOST],
             ..Wanted::default()
         };
-        let server = serving(Speaks::Tls13, &root.sign(named)?).await?;
-        assert_eq!(reach(&server, &trusting(&root)?, HOST).await?, expected);
+        let in_the_common_name = Wanted {
+            names: &[],
+            extensions: PRINCIPAL,
+            ..Wanted::default()
+        };
+        for wanted in [named, in_the_common_name] {
+            let server = serving(Speaks::Tls13, &root.sign(wanted)?).await?;
+            assert_eq!(reach(&server, &trusting(&root)?, HOST).await?, expected);
+        }
     }
     Ok(())
 }
@@ -401,7 +407,6 @@ async fn an_authority_signs_only_for_the_names_it_may() -> TestResult {
 /// quote that is no text. A panic ends the probe.
 #[tokio::test]
 async fn a_name_that_is_no_text_is_refused_like_any_other() -> TestResult {
-    const ALTNAMES: &str = "2.5.29.17";
     let root = Certificate::self_signed(Wanted {
         // It may sign for URIs of one host.
         extensions: &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x86\x0bexample.com")],

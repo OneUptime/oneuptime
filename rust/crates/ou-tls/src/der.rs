@@ -56,9 +56,31 @@ pub(crate) fn elements(mut der: &[u8]) -> Option<Vec<(u8, &[u8])>> {
     Some(elements)
 }
 
+/// Whether `certificate` gives a DNS name in its `subjectAltName`, be it text or not. Also where
+/// that cannot be told.
+pub(crate) fn gives_a_dns_name(certificate: &[u8]) -> bool {
+    /// The name of the extension (OID).
+    const SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 17];
+    const OCTETS: u8 = 0x04;
+    /// Whole, and in the pieces OpenSSL reads too.
+    const DNS_NAME: [u8; 2] = [0x82, 0xa2];
+    let Some(parts) = elements(certificate) else {
+        return true;
+    };
+    // An extension is its name, perhaps whether it is critical, and octets with what it says.
+    parts
+        .split(|element| *element == (NAME, SUBJECT_ALT_NAME))
+        .skip(1)
+        .any(|extension| {
+            let octets = extension.iter().find(|(tag, _)| *tag == OCTETS);
+            let names = octets.and_then(|(_, octets)| elements(octets));
+            names.is_none_or(|names| names.iter().any(|(tag, _)| DNS_NAME.contains(tag)))
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{elements, number};
+    use super::{elements, gives_a_dns_name, number};
 
     /// Some elements: the tag and what it holds.
     type Elements = Vec<(u8, &'static [u8])>;
@@ -92,6 +114,31 @@ mod tests {
         ] {
             assert_eq!(elements(broken), None, "{broken:?}");
         }
+    }
+
+    #[test]
+    fn a_dns_name_is_found_whether_it_can_be_read_or_not() {
+        for (names, expected) in [
+            // A registered number, and with a DNS name that is no text beside it.
+            (&[0x30, 3, 0x88, 1, 42][..], false),
+            (&[0x30, 6, 0x88, 1, 42, 0x82, 1, 0xff], true),
+            // The same one in pieces, and with its tag written the long way.
+            (&[0x30, 5, 0xa2, 3, 0x16, 1, 0xff], true),
+            (&[0x30, 4, 0x9f, 2, 1, 0xff], true),
+        ] {
+            let name: &[u8] = &[0x30, 0, 6, 3, 0x55, 0x1d, 17];
+            let length = u8::try_from(names.len()).unwrap_or_default();
+            let plain = [name, &[4, length], names].concat();
+            let critical = [name, &[1, 1, 255, 4, length], names].concat();
+            for extension in [plain, critical] {
+                assert_eq!(gives_a_dns_name(&extension), expected, "{extension:?}");
+            }
+        }
+        // Another extension, and one that is broken off.
+        assert!(!gives_a_dns_name(&[
+            6, 3, 0x55, 0x1d, 18, 4, 3, 0x82, 1, 42
+        ]));
+        assert!(gives_a_dns_name(&[6, 3, 0x55, 0x1d, 17]));
     }
 
     #[test]
