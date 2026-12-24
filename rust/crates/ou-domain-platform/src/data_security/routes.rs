@@ -498,6 +498,7 @@ fn impact_assessment_desk(call: &Call) -> ImpactAssessmentDesk<'_> {
         pool: &call.pool,
         clickhouse: call.clickhouse.as_ref(),
         dashboard: &call.dashboard,
+        code_tasks: call.code_tasks.as_deref(),
         project_id: call.project_id,
         now: call.now,
     }
@@ -545,6 +546,7 @@ ai_route!(
                 force: call.body.get("force") == Some(&Value::Bool(true)),
                 llm_provider_id: "",
                 namer: None,
+                code_tasks: call.code_tasks.as_deref(),
                 now: call.now,
             },
         )
