@@ -8,6 +8,8 @@
 //! - `reads`: The same rows read for someone the server acts for, under their permissions.
 //! - `telemetry_api`: Complete `/telemetry/*` and `/network-traffic/*` Axum
 //!   routers.
+//! - `telemetry_filter_sql`: A drop filter's query as a ClickHouse condition that matches what
+//!   ingest matches.
 //! - `promql_check`: Whether PromQL is a query this server runs as written, and why
 //!   not (Node's `findPromQLImportProblem` and its parser's type rules).
 //! - `promql_loki`: Recursive-descent PromQL (`/prometheus/api/v1/*`) and LogQL
@@ -42,6 +44,7 @@ pub mod telemetry_ai;
 pub mod telemetry_api;
 pub mod telemetry_exception_ai;
 pub mod telemetry_exception_api;
+pub mod telemetry_filter_sql;
 
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, StatusCode};
