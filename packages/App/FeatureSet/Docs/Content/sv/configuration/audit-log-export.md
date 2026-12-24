@@ -91,6 +91,8 @@ Nyckeln behöver bara `s3:PutObject` på mappen:
 }
 ```
 
+En bucket med Object Lock och en standardlagringstid fungerar också: med bara behörigheten ovan kan OneUptimes nyckel inte ändra eller ta bort en fil innan den tiden har gått ut. OneUptime tar aldrig bort det som har exporterats, så hur länge filerna finns kvar avgörs av bucketens egen lagringstid och dess livscykelregler.
+
 ### S3-kompatibel lagring
 
 Samma fält som för Amazon S3, efter en **Endpoint**: lagringens S3-adress, till exempel `https://minio.example.com:9000` eller `https://<account>.r2.cloudflarestorage.com`. Ställ **Region** på den som lagringen förväntar sig: `us-east-1` för MinIO och Wasabis standard, `auto` för Cloudflare R2.

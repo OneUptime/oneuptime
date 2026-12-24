@@ -91,6 +91,8 @@ A chave precisa apenas de `s3:PutObject` na pasta:
 }
 ```
 
+Um bucket com Object Lock e uma retenção padrão também serve: somente com a permissão acima, a chave do OneUptime não pode alterar nem remover um arquivo antes do fim dessa retenção. O OneUptime nunca exclui o que exportou, então o tempo que os arquivos ficam depende da retenção e das regras de ciclo de vida do próprio bucket.
+
 ### Armazenamento compatível com S3
 
 Os mesmos campos do Amazon S3, depois de um **Endpoint**: o endereço S3 do armazenamento, como `https://minio.example.com:9000` ou `https://<account>.r2.cloudflarestorage.com`. Defina **Região** como a que o armazenamento espera: `us-east-1` para o MinIO e o padrão do Wasabi, `auto` para o Cloudflare R2.
