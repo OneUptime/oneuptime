@@ -1613,7 +1613,8 @@ impl OnCallWorld {
             .collect())
     }
 
-    /// Every notification that was sent about the record, the first sent first.
+    /// Every notification that was sent about the record, the first sent first, but for those of
+    /// whoever escalated their page.
     pub(crate) async fn notified(&self, kind: Kind, record: Uuid) -> TestResult<Vec<Notified>> {
         let rows: Vec<(String, String, DateTime<Utc>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -1622,7 +1623,9 @@ impl OnCallWorld {
                    JOIN "OnCallDutyPolicyExecutionLog" run ON run."_id" = sent."onCallDutyPolicyExecutionLogId"
                    JOIN "User" person ON person."_id" = sent."userId"
                    LEFT JOIN "OnCallDutyPolicy" policy ON policy."_id" = run."onCallDutyPolicyId"
+                   LEFT JOIN "UserOnCallLog" page ON page."_id" = sent."userNotificationLogId"
                    WHERE run."{}" = $1 AND sent."status" IN ('Sent', 'Acknowledged')
+                     AND page."status" IS DISTINCT FROM 'Passed On'
                    ORDER BY sent."createdAt", person."name""#,
                 kind.triggered_by()
             )))

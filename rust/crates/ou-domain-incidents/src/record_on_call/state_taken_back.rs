@@ -6,7 +6,7 @@
 //! pages on take them up within a minute. What had ended for another reason stays as it is.
 
 use crate::escalation::direct_page::DIRECT_PAGE_PAGING_STARTED_MESSAGE;
-use crate::escalation::PAGING_LEVEL_MESSAGE_START;
+use crate::escalation::{ON_CALL_PAGE_SENT_STATUS_MESSAGE, PAGING_LEVEL_MESSAGE_START};
 use crate::hooks::waiting_message;
 use crate::paging_feed::run_text::{
     page_again_status_message, run_ended_while_waiting_message, run_record_handled_message,
@@ -22,6 +22,7 @@ use crate::policy_runs::acknowledgement_clocks::{
 use crate::policy_runs::ai_holds::{AI_HOLD_HANDED_OFF, ON_CALL_RUN_EXECUTION_STARTED_MESSAGE};
 use crate::policy_runs::execute_pending::PendingRecordKind;
 use crate::policy_runs::page_again::clamp_ack_timeout_minutes;
+use crate::policy_runs::user_on_call_pending::load_cover_page_record;
 use crate::rules::load_state_definitions;
 use crate::state::{is_acknowledged_among, is_resolved_among, DomainError};
 use chrono::{DateTime, Utc};
@@ -138,7 +139,7 @@ struct Ended {
 }
 
 impl Ended {
-    /// Whether it had ended `run`, by what the run said as it ended.
+    /// Whether it had ended `run`, by what the run says of its end.
     fn has_ended(&self, run: &RunOfRecord) -> bool {
         if run.is_policy_gone || run.status != RUN_COMPLETED {
             return false;
@@ -150,8 +151,10 @@ impl Ended {
         {
             return self.is_open || run.ends_only_by_answer;
         }
-        // An answer to one of its pages ends a run in the same words.
-        message == run_record_handled_message(noun)
+        // The answer to one of its pages had ended it too, and is said of it.
+        let is_handled =
+            run.acknowledged_at.is_some() || message == run_record_handled_message(noun);
+        is_handled
             && self.is_open
             && (!run.ends_only_by_answer || self.was_answered_by_mistake(run.acknowledged_by))
     }
@@ -309,6 +312,8 @@ async fn runs_about(
 struct PagesGoingOn {
     page_ids: Vec<Uuid>,
     run_ids: Vec<Uuid>,
+    /// Those pages of other runs were left to, each with what these say of it.
+    covers: Vec<(Uuid, String)>,
 }
 
 /// Each person's latest page about the record that the state had ended. One whose rules had all
@@ -366,10 +371,35 @@ async fn pages_going_on(
         })
         .map(|(page_id, _, _)| page_id)
         .collect();
-    Ok(PagesGoingOn {
+    let mut going_on = PagesGoingOn {
         page_ids,
         run_ids: may_go_on.into_keys().collect(),
-    })
+        covers: Vec::new(),
+    };
+    let covers: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "mergedIntoUserOnCallLogId" FROM "UserOnCallLog"
+           WHERE "mergedIntoUserOnCallLogId" = ANY($1)
+             AND "onCallDutyPolicyExecutionLogId" = ANY($2)
+             AND "status" = 'Completed' AND "deletedAt" IS NULL
+             AND ("acknowledgedAt" IS NOT NULL OR "statusMessage" LIKE '%acknowledged.'
+                  OR "statusMessage" LIKE '%resolved.')"#,
+    )
+    .bind(&going_on.page_ids)
+    .bind(&going_on.run_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(pg_err("state_taken_back"))?;
+    for page_id in covers {
+        let cover = load_cover_page_record(pool, page_id, record_id)
+            .await
+            .map_err(pg_err("state_taken_back"))?;
+        if let Some(cover) = cover {
+            let paged_by = ou_notifications::get_on_call_page_cover_name(&cover.run);
+            let said = ou_notifications::get_on_call_page_merged_line(&paged_by);
+            going_on.covers.push((page_id, said));
+        }
+    }
+    Ok(going_on)
 }
 
 /// Writes that the runs and the pages go on, all of them or none, and answers which runs do. One
@@ -423,39 +453,58 @@ async fn go_on(
         }
     }
 
+    // The line that paged somebody says that they answered: it says again that they are paged.
     sqlx::query(
-        r#"UPDATE "UserOnCallLog"
-           SET "status" = 'Executing', "statusMessage" = $2,
-               "acknowledgedByUserId" = NULL, "acknowledgedAt" = NULL,
-               "version" = "version" + 1, "updatedAt" = now()
-           WHERE "_id" = ANY($1) AND "status" = 'Completed' AND "deletedAt" IS NULL"#,
+        r#"WITH page AS (
+               UPDATE "UserOnCallLog"
+               SET "status" = 'Executing', "statusMessage" = $2,
+                   "acknowledgedByUserId" = NULL, "acknowledgedAt" = NULL,
+                   "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = ANY($1) AND "status" = 'Completed' AND "deletedAt" IS NULL
+               RETURNING "onCallDutyPolicyExecutionLogTimelineId" AS line_id
+           )
+           UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS line
+           SET "status" = 'Notification Sent', "statusMessage" = $3,
+               "isAcknowledged" = FALSE, "acknowledgedAt" = NULL,
+               "version" = line."version" + 1, "updatedAt" = now()
+           FROM page
+           WHERE line."_id" = page.line_id AND line."status" = 'Successfully Acknowledged'"#,
     )
     .bind(&pages.page_ids)
     .bind(PAGE_GOES_ON_MESSAGE)
+    .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
     .execute(&mut *tx)
     .await
     .map_err(pg_err("state_taken_back"))?;
-    // A page of another policy that had left the person to one of these does so again.
-    sqlx::query(
-        r#"UPDATE "UserOnCallLog" AS page
-           SET "status" = 'Already Paged',
-               "statusMessage" = (
-                   SELECT line."statusMessage" FROM "OnCallDutyPolicyExecutionLogTimeline" line
-                   WHERE line."_id" = page."onCallDutyPolicyExecutionLogTimelineId"
-               ),
-               "acknowledgedByUserId" = NULL, "acknowledgedAt" = NULL,
-               "version" = page."version" + 1, "updatedAt" = now()
-           WHERE page."mergedIntoUserOnCallLogId" = ANY($1)
-             AND page."onCallDutyPolicyExecutionLogId" = ANY($2)
-             AND page."status" = 'Completed' AND page."deletedAt" IS NULL
-             AND (page."acknowledgedAt" IS NOT NULL OR page."statusMessage" LIKE '%acknowledged.'
-                  OR page."statusMessage" LIKE '%resolved.')"#,
-    )
-    .bind(&pages.page_ids)
-    .bind(&pages.run_ids)
-    .execute(&mut *tx)
-    .await
-    .map_err(pg_err("state_taken_back"))?;
+    // The pages of other policies that had left the person to one of these do so again.
+    for (cover_id, said) in &pages.covers {
+        sqlx::query(
+            r#"WITH page AS (
+                   UPDATE "UserOnCallLog"
+                   SET "status" = 'Already Paged', "statusMessage" = $3,
+                       "acknowledgedByUserId" = NULL, "acknowledgedAt" = NULL,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "mergedIntoUserOnCallLogId" = $1
+                     AND "onCallDutyPolicyExecutionLogId" = ANY($2)
+                     AND "status" = 'Completed' AND "deletedAt" IS NULL
+                     AND ("acknowledgedAt" IS NOT NULL OR "statusMessage" LIKE '%acknowledged.'
+                          OR "statusMessage" LIKE '%resolved.')
+                   RETURNING "onCallDutyPolicyExecutionLogTimelineId" AS line_id
+               )
+               UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS line
+               SET "status" = 'Already Paged', "statusMessage" = $3,
+                   "isAcknowledged" = FALSE, "acknowledgedAt" = NULL,
+                   "version" = line."version" + 1, "updatedAt" = now()
+               FROM page
+               WHERE line."_id" = page.line_id AND line."status" = 'Successfully Acknowledged'"#,
+        )
+        .bind(cover_id)
+        .bind(&pages.run_ids)
+        .bind(said)
+        .execute(&mut *tx)
+        .await
+        .map_err(pg_err("state_taken_back"))?;
+    }
     tx.commit().await.map_err(pg_err("state_taken_back"))?;
     // One that waits again had ended unheard, too.
     let paging: Vec<Uuid> = (going_on.iter())

@@ -1,6 +1,8 @@
 //! Wave 4 storage trait (`OnCallStore`) and in-memory reference implementation.
 
 use super::*;
+use crate::escalation::{PASSED_ON_FROM_MESSAGE, PASSED_ON_STATUS_MESSAGE, PASS_ON_MOVES_ON_FROM};
+use crate::paging_feed::text::{STEP_ACKNOWLEDGED, STEP_ERROR, STEP_PASSED_ON, STEP_SKIPPED};
 use crate::readiness::ReadinessFacts;
 use crate::schedule_math::ScheduleLayersState;
 use async_trait::async_trait;
@@ -375,13 +377,22 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         execution_log_id: &str,
     ) -> Result<Vec<crate::escalation::ExecutionLogTimelineRecord>, DomainError>;
-    /// Says on the execution log timeline row `id` what became of it: `status`, in Node's
-    /// words, and `status_message`.
+    /// Says on the execution log timeline row `id`, which pages somebody, what became of sending
+    /// their page: `status`, in Node's words, and `status_message`. Only a row that still says that
+    /// the page goes out: what is known of the page by then, their answer above all, stands.
     async fn set_execution_log_timeline_status(
         &self,
         id: &str,
         status: &str,
         status_message: &str,
+    ) -> Result<(), DomainError>;
+    /// Says on the row that paged somebody, the one their page `user_on_call_log_id` names, that
+    /// they answered the page at `answered_at`, in the words of `status_message`.
+    async fn answer_line_of_page(
+        &self,
+        user_on_call_log_id: &str,
+        status_message: &str,
+        answered_at: DateTime<Utc>,
     ) -> Result<(), DomainError>;
 
     /// Gets a `UserOnCallLog` by UUID.
@@ -440,46 +451,16 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         acknowledged_at: DateTime<Utc>,
         status_message: &str,
     ) -> Result<bool, DomainError>;
-    /// Atomically transitions all `UserOnCallLogTimeline` rows of `user_on_call_log_id` currently
-    /// in `from_statuses` to `to_status` (e.g. `"Passed On"` on escalation, `#13929`).
-    async fn transition_user_on_call_log_timelines_status(
-        &self,
-        user_on_call_log_id: &str,
-        from_statuses: &[&str],
-        to_status: &str,
-        status_message: &str,
-    ) -> Result<u64, DomainError> {
-        let _ = (
-            user_on_call_log_id,
-            from_statuses,
-            to_status,
-            status_message,
-        );
-        Ok(0)
-    }
-    /// Writes that a person passes `pages` of theirs on: the `line` of the run that says so, the
-    /// pages, and their notifications that are still going out. In PostgreSQL all of it is
-    /// written or nothing; this one is for a store whose writes do not fail.
+    /// Writes that a person passes `pages` of theirs on: the rows that paged them with those, the
+    /// pages, and the notification `from` that they did it from, when it was from one
+    /// (`recordPassOn`). A row or a notification that says that they answered the page, or that it
+    /// did not go out to them, stays as it is. In PostgreSQL all of it is written or nothing.
     async fn pass_pages_on(
         &self,
-        line: crate::escalation::ExecutionLogTimelineRecord,
         pages: Vec<crate::escalation::UserOnCallLogRecord>,
-    ) -> Result<(), DomainError> {
-        let message = line.status_message.clone();
-        let passed_on_at = line.created_at;
-        self.add_execution_log_timeline(line).await?;
-        for mut page in pages {
-            let id = page.id.clone();
-            page.status = crate::escalation::UserNotificationExecutionStatus::PassedOn;
-            page.status_message = Some(message.clone());
-            page.updated_at = passed_on_at;
-            self.upsert_user_on_call_log(page).await?;
-            let from = &crate::escalation::PASS_ON_MOVES_ON_FROM;
-            self.transition_user_on_call_log_timelines_status(&id, from, "Passed On", &message)
-                .await?;
-        }
-        Ok(())
-    }
+        from: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Result<(), DomainError>;
     /// Resolves human-readable display names (`name`, else `email`) for `user_ids` in `project_id`
     /// (used for spoken pass-on answers & link pages, `#13929` / `#13876`).
     async fn resolve_user_display_names(
@@ -691,8 +672,20 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
 pub struct PersonInWords {
     /// Their name, or else their email address.
     pub name: Option<String>,
+    /// Their email address.
+    pub email: Option<String>,
     /// The time zone they chose.
     pub timezone: Option<String>,
+}
+
+impl PersonInWords {
+    /// "Ana Lopez (ana@example.com)", or whichever of the two is known.
+    pub(crate) fn with_email(self) -> Option<String> {
+        match (self.name, self.email) {
+            (Some(name), Some(email)) if name != email => Some(format!("{name} ({email})")),
+            (name, email) => name.or(email),
+        }
+    }
 }
 
 /// Summary of a `User` row returned by [`OnCallStore::resolve_user_profiles`].
@@ -836,6 +829,42 @@ impl InMemoryOnCallStore {
             .read()
             .get(&(kind, record_id.to_lowercase()))
             .cloned()
+    }
+
+    /// Writes on the line of its run that paged somebody with `page` how they answered it.
+    fn write_answer_on_line(
+        &self,
+        page: &crate::escalation::UserOnCallLogRecord,
+        status: &str,
+        status_message: &str,
+    ) {
+        let run_id = page.execution_log_id.to_lowercase();
+        let person = page.user_id.to_lowercase();
+        let of = |id: &Option<String>| id.as_deref().map(str::to_lowercase);
+        // The page names no line here: it is the last that paged them on the page's level.
+        let mut lines = self.execution_timelines.write();
+        let line = lines.iter_mut().rev().find(|line| {
+            line.execution_log_id == run_id
+                && line.status != STEP_SKIPPED
+                && of(&line.alerted_user_id).as_deref() == Some(person.as_str())
+                && of(&line.escalation_rule_id) == of(&page.escalation_rule_id)
+        });
+        let is_escalated = status == STEP_PASSED_ON;
+        let Some(line) = line.filter(|line| {
+            !(is_escalated && matches!(line.status.as_str(), STEP_ERROR | STEP_ACKNOWLEDGED))
+        }) else {
+            return;
+        };
+        line.status = status.to_string();
+        line.status_message = status_message.to_string();
+        drop(lines);
+        // Who passed a page of a run on is read from its lines, as PostgreSQL's store reads it.
+        if let Some(run) = self.execution_logs.write().get_mut(&run_id) {
+            run.passed_on_user_ids.retain(|user| *user != person);
+            if is_escalated {
+                run.passed_on_user_ids.push(person);
+            }
+        }
     }
 }
 
@@ -1463,14 +1492,27 @@ impl OnCallStore for InMemoryOnCallStore {
         status_message: &str,
     ) -> Result<(), DomainError> {
         let id = id.to_lowercase();
-        for row in self
-            .execution_timelines
-            .write()
-            .iter_mut()
-            .filter(|row| row.id == id)
+        for row in
+            self.execution_timelines.write().iter_mut().filter(|row| {
+                row.id == id && matches!(row.status.as_str(), "Started" | "Executing")
+            })
         {
             row.status = status.to_string();
             row.status_message = status_message.to_string();
+        }
+        Ok(())
+    }
+
+    async fn answer_line_of_page(
+        &self,
+        user_on_call_log_id: &str,
+        status_message: &str,
+        _answered_at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        let page_id = user_on_call_log_id.to_lowercase();
+        let page = self.user_on_call_logs.read().get(&page_id).cloned();
+        if let Some(page) = page {
+            self.write_answer_on_line(&page, STEP_ACKNOWLEDGED, status_message);
         }
         Ok(())
     }
@@ -1605,27 +1647,34 @@ impl OnCallStore for InMemoryOnCallStore {
         Ok(true)
     }
 
-    async fn transition_user_on_call_log_timelines_status(
+    async fn pass_pages_on(
         &self,
-        user_on_call_log_id: &str,
-        from_statuses: &[&str],
-        to_status: &str,
-        status_message: &str,
-    ) -> Result<u64, DomainError> {
-        let mut timelines = self.user_on_call_timelines.write();
-        let mut updated = 0u64;
-        for row in timelines.values_mut() {
-            if row
-                .user_on_call_log_id
-                .eq_ignore_ascii_case(user_on_call_log_id)
-                && from_statuses.contains(&row.status.as_str())
+        pages: Vec<crate::escalation::UserOnCallLogRecord>,
+        from: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        if let Some(from) = from.map(str::to_lowercase) {
+            if let Some(notification) = self
+                .user_on_call_timelines
+                .write()
+                .get_mut(&from)
+                .filter(|row| PASS_ON_MOVES_ON_FROM.contains(&row.status.as_str()))
             {
-                row.status = to_status.to_string();
-                row.status_message = status_message.to_string();
-                updated += 1;
+                notification.status = STEP_PASSED_ON.to_string();
+                notification.status_message = PASSED_ON_FROM_MESSAGE.to_string();
             }
         }
-        Ok(updated)
+        for page in pages {
+            self.write_answer_on_line(&page, STEP_PASSED_ON, PASSED_ON_STATUS_MESSAGE);
+            self.upsert_user_on_call_log(crate::escalation::UserOnCallLogRecord {
+                status: crate::escalation::UserNotificationExecutionStatus::PassedOn,
+                status_message: Some(PASSED_ON_STATUS_MESSAGE.to_string()),
+                updated_at: at,
+                ..page
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     async fn resolve_user_display_names(
@@ -1688,23 +1737,28 @@ impl OnCallStore for InMemoryOnCallStore {
             let mut filled = texts.into_iter().map(str::trim).filter(|t| !t.is_empty());
             filled.next().map(str::to_string)
         };
-        let name_of = |id: &str| match profiles.get(id) {
-            Some(profile) => first_filled([
-                profile.name.as_deref().unwrap_or_default(),
-                profile.email.as_deref().unwrap_or_default(),
-            ]),
+        let name_and_email_of = |id: &str| match profiles.get(id) {
+            Some(profile) => [
+                profile.name.clone().unwrap_or_default(),
+                profile.email.clone().unwrap_or_default(),
+            ],
             None => readiness
                 .iter()
                 .find(|((_, user_id), _)| user_id == id)
-                .and_then(|(_, person)| first_filled([&person.user_name, &person.user_email])),
+                .map(|(_, person)| [person.user_name.clone(), person.user_email.clone()])
+                .unwrap_or_default(),
         };
         Ok(user_ids
             .iter()
             .map(|id| {
                 let id = id.to_lowercase();
-                let name = name_of(&id);
-                let timezone = None;
-                (id, PersonInWords { name, timezone })
+                let [name, email] = name_and_email_of(&id);
+                let person = PersonInWords {
+                    name: first_filled([&name, &email]),
+                    email: first_filled([&email, ""]),
+                    timezone: None,
+                };
+                (id, person)
             })
             .collect())
     }

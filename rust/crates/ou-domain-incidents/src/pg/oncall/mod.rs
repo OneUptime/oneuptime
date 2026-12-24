@@ -23,7 +23,8 @@ pub(super) use super::{
 pub(super) use crate::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, RunPlace,
     TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
-    UserOnCallLogTimelineRecord, PASS_ON_MOVES_ON_FROM,
+    UserOnCallLogTimelineRecord, PASSED_ON_FROM_MESSAGE, PASSED_ON_STATUS_MESSAGE,
+    PASS_ON_MOVES_ON_FROM,
 };
 use crate::hooks::PagedByPolicy;
 use crate::on_their_way;
@@ -562,6 +563,7 @@ impl PgOnCallStore {
                        WHEN t."userMicrosoftTeamsId" IS NOT NULL THEN 'MicrosoftTeams'
                        WHEN t."userMattermostId" IS NOT NULL THEN 'Mattermost'
                        WHEN t."userWebhookId" IS NOT NULL THEN 'Webhook'
+                       WHEN t."customNotificationChannelId" IS NOT NULL THEN 'Custom Channel'
                        ELSE 'Push' END,
                    'status', t."status", 'statusMessage', t."statusMessage",
                    'isObserver', COALESCE((SELECT e."isObserverPage" FROM "OnCallDutyPolicyExecutionLog" e
@@ -975,6 +977,16 @@ impl OnCallStore for PgOnCallStore {
             .await
     }
 
+    async fn answer_line_of_page(
+        &self,
+        user_on_call_log_id: &str,
+        status_message: &str,
+        answered_at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        self.answer_line_of_page_impl(user_on_call_log_id, status_message, answered_at)
+            .await
+    }
+
     async fn list_execution_log_timelines(
         &self,
         execution_log_id: &str,
@@ -1059,26 +1071,11 @@ impl OnCallStore for PgOnCallStore {
 
     async fn pass_pages_on(
         &self,
-        line: ExecutionLogTimelineRecord,
         pages: Vec<UserOnCallLogRecord>,
+        from: Option<&str>,
+        at: DateTime<Utc>,
     ) -> Result<(), DomainError> {
-        self.pass_pages_on_impl(line, pages).await
-    }
-
-    async fn transition_user_on_call_log_timelines_status(
-        &self,
-        user_on_call_log_id: &str,
-        from_statuses: &[&str],
-        to_status: &str,
-        status_message: &str,
-    ) -> Result<u64, DomainError> {
-        self.transition_user_on_call_log_timelines_status_impl(
-            user_on_call_log_id,
-            from_statuses,
-            to_status,
-            status_message,
-        )
-        .await
+        self.pass_pages_on_impl(pages, from, at).await
     }
 
     async fn resolve_user_display_names(
