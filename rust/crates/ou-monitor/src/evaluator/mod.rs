@@ -92,7 +92,6 @@ use ou_domain_core::monitors_probes::{
 };
 use ou_domain_core::{CoreDomainState, DomainError};
 use ou_log_redaction::HiddenSecretValues;
-use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::borrow::Cow;
@@ -100,113 +99,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-
-/// Cache namespace for stale probe result ordering (`MonitorProbeResultOrder.NAMESPACE`).
-const PROBE_RESULT_ORDER_NAMESPACE: &str = "monitor-probe-result-newest";
-/// TTL in seconds for probe result ordering (`MonitorProbeResultOrder.EXPIRES_IN_SECONDS`).
-const PROBE_RESULT_ORDER_TTL: Duration = Duration::from_secs(60 * 60);
-
-/// Tracks the newest probe check timestamp (`monitoredAt`/`checkedAt` epoch ms)
-/// seen per `(monitor_id, probe_id)` so older backlogged probe results that wait
-/// behind a newer check from the same probe are dropped cleanly instead of
-/// reverting the monitor to an earlier state (`MonitorProbeResultOrder`, `#14433`).
-#[derive(Clone, Default)]
-pub struct ProbeResultOrderTracker {
-    cache: Option<Arc<dyn CacheBackend>>,
-    local: Arc<Mutex<HashMap<(Uuid, Uuid), i64>>>,
-}
-
-impl std::fmt::Debug for ProbeResultOrderTracker {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProbeResultOrderTracker")
-            .field("has_cache", &self.cache.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl ProbeResultOrderTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_cache(cache: Arc<dyn CacheBackend>) -> Self {
-        Self {
-            cache: Some(cache),
-            local: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    fn cache_key(monitor_id: Uuid, probe_id: Uuid) -> String {
-        format!(
-            "{PROBE_RESULT_ORDER_NAMESPACE}:{}-{}",
-            monitor_id.to_string().to_ascii_lowercase(),
-            probe_id.to_string().to_ascii_lowercase()
-        )
-    }
-
-    /// Records `checked_at_ms` as seen for `(monitor_id, probe_id)` (monotonic max).
-    /// Never fails evaluation if cache is unreachable.
-    pub async fn record(&self, monitor_id: Uuid, probe_id: Uuid, checked_at_ms: i64) {
-        {
-            let mut map = self.local.lock();
-            let entry = map.entry((monitor_id, probe_id)).or_insert(checked_at_ms);
-            if checked_at_ms > *entry {
-                *entry = checked_at_ms;
-            }
-        }
-        let Some(cache) = &self.cache else {
-            return;
-        };
-        let key = Self::cache_key(monitor_id, probe_id);
-        let current = match cache.get(&key).await {
-            Ok(Some(raw)) => raw.trim().parse::<i64>().ok(),
-            Ok(None) => None,
-            Err(err) => {
-                tracing::debug!(error = %err, "could not read probe result order cache");
-                return;
-            }
-        };
-        if current.is_some_and(|existing| existing >= checked_at_ms) {
-            return;
-        }
-        if let Err(err) = cache
-            .set(&key, checked_at_ms.to_string(), PROBE_RESULT_ORDER_TTL)
-            .await
-        {
-            tracing::debug!(error = %err, "could not write probe result order cache");
-        }
-    }
-
-    /// Returns `true` iff a strictly newer check from `probe_id` for `monitor_id`
-    /// has already been recorded. Fails open (`false`) when cache is unreachable.
-    pub async fn is_superseded(
-        &self,
-        monitor_id: Uuid,
-        probe_id: Uuid,
-        checked_at_ms: i64,
-    ) -> bool {
-        let local_newest = self.local.lock().get(&(monitor_id, probe_id)).copied();
-        if local_newest.is_some_and(|newest| newest > checked_at_ms) {
-            return true;
-        }
-        let Some(cache) = &self.cache else {
-            return false;
-        };
-        let key = Self::cache_key(monitor_id, probe_id);
-        match cache.get(&key).await {
-            Ok(Some(raw)) => raw
-                .trim()
-                .parse::<i64>()
-                .ok()
-                .is_some_and(|newest| newest > checked_at_ms),
-            Ok(None) => false,
-            Err(err) => {
-                tracing::debug!(error = %err, "could not read probe result order cache");
-                false
-            }
-        }
-    }
-}
 
 /// Node's refusals of a check (`ExceptionMessages`), answered as bad data.
 pub mod refusals {
@@ -792,7 +684,7 @@ pub struct PgMonitorEvaluator {
     heartbeat_state: Option<MonitorHeartbeatState>,
     receiving_coverage: Option<ReceivingCoverage>,
     realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
-    probe_result_order: ProbeResultOrderTracker,
+    probe_result_order: ProbeResultOrder,
     /// What reads the monitors' secrets, to hide their values in the checks made with them.
     secret_reader: Option<MonitorSecretReader>,
     /// Optional steady-state write fence throttling redundant `MonitorProbe.lastMonitoringLog`
@@ -864,7 +756,7 @@ impl PgMonitorEvaluator {
             heartbeat_state: None,
             receiving_coverage,
             realtime_emitter: None,
-            probe_result_order: ProbeResultOrderTracker::new(),
+            probe_result_order: ProbeResultOrder::default(),
             secret_reader: None,
             last_log_fence: None,
             valkey_client: None,
@@ -929,12 +821,12 @@ impl PgMonitorEvaluator {
 
     /// Attaches a shared [`CacheBackend`] for compact probe verdicts
     /// ([`CacheProbeVerdictStore`]), heartbeat fencing ([`MonitorHeartbeatState`]),
-    /// stale probe result ordering ([`ProbeResultOrderTracker`]), and the replies to emails.
+    /// the order of each probe's results, and the replies to emails.
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.verdict_store = Some(Arc::new(CacheProbeVerdictStore::new(Arc::clone(&cache))));
         self.heartbeat_state = Some(MonitorHeartbeatState::with_cache(Arc::clone(&cache)));
         self.maintenance_suppression = MaintenanceSuppressionCache::with_cache(Arc::clone(&cache));
-        self.probe_result_order = ProbeResultOrderTracker::with_cache(Arc::clone(&cache));
+        self.probe_result_order = ProbeResultOrder::with_cache(Arc::clone(&cache));
         self.email_replies = Some(cache);
         self
     }
@@ -1239,10 +1131,8 @@ impl PgMonitorEvaluator {
     /// Applies one probe's check (Node's `ProbeMonitorResponse`, as the probe
     /// sent it) to its monitor, at `now`.
     ///
-    /// Orders checks per `(monitor_id, probe_id)` by `monitoredAt`/`checkedAt`
-    /// (`MonitorProbeResultOrder`, `#14433`): if a newer result from the same
-    /// probe was seen while waiting for (or failing to acquire) the per-monitor
-    /// lock, the stale check is dropped cleanly instead of reverting the monitor.
+    /// It is dropped when a newer one of the same probe came in before it was its turn
+    /// (see `result_order`).
     pub async fn evaluate_probe_response(
         &self,
         response: &Value,
@@ -1250,60 +1140,23 @@ impl PgMonitorEvaluator {
     ) -> Result<Evaluation, EvaluationError> {
         let monitor_id = id_in(response, "monitorId")
             .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
-        let probe_id = id_in(response, "probeId");
-        let checked_at_ms = parse_payload_timestamp(
-            response
-                .get("monitoredAt")
-                .or_else(|| response.get("checkedAt")),
-        )
-        .map(|dt| dt.timestamp_millis());
-        if let (Some(pid), Some(ts)) = (probe_id, checked_at_ms) {
-            self.probe_result_order.record(monitor_id, pid, ts).await;
+        let result = ProbeResult::of_check(monitor_id, response, now);
+        if let Some(result) = &result {
+            self.probe_result_order.record(result, now).await;
         }
-        let guard = match self.hold_lock(monitor_id).await {
-            Ok(guard) => guard,
-            Err(EvaluationError::Locked(msg)) => {
-                if let (Some(pid), Some(ts)) = (probe_id, checked_at_ms) {
-                    if self
-                        .probe_result_order
-                        .is_superseded(monitor_id, pid, ts)
-                        .await
-                    {
-                        tracing::debug!(
-                            monitor_id = %monitor_id,
-                            probe_id = %pid,
-                            checked_at_ms = ts,
-                            "dropping stale probe response superseded while waiting for lock"
-                        );
-                        return Ok(Evaluation {
-                            monitor_id: monitor_id.to_string(),
-                            ..Evaluation::default()
-                        });
-                    }
-                }
-                return Err(EvaluationError::Locked(msg));
-            }
-            Err(err) => return Err(err),
-        };
-        if let (Some(pid), Some(ts)) = (probe_id, checked_at_ms) {
-            if self
-                .probe_result_order
-                .is_superseded(monitor_id, pid, ts)
-                .await
-            {
+        let guard = self.hold_lock(monitor_id).await;
+        if matches!(guard, Ok(_) | Err(EvaluationError::Locked(_)))
+            && self.is_old_result(result.as_ref(), now).await
+        {
+            if let Ok(guard) = guard {
                 guard.release().await;
-                tracing::debug!(
-                    monitor_id = %monitor_id,
-                    probe_id = %pid,
-                    checked_at_ms = ts,
-                    "dropping stale probe response superseded after acquiring lock"
-                );
-                return Ok(Evaluation {
-                    monitor_id: monitor_id.to_string(),
-                    ..Evaluation::default()
-                });
             }
+            return Ok(Evaluation {
+                monitor_id: monitor_id.to_string(),
+                ..Evaluation::default()
+            });
         }
+        let guard = guard?;
         let evaluated = self.evaluate_held(monitor_id, response, now, &guard).await;
         guard.release().await;
         evaluated
@@ -1527,9 +1380,11 @@ mod every_email;
 mod held;
 mod helpers;
 mod opening;
+mod result_order;
 mod verdict;
 
 use helpers::*;
+use result_order::{ProbeResult, ProbeResultOrder};
 
 #[cfg(test)]
 mod silent_window_tests {
@@ -1586,30 +1441,6 @@ mod silent_window_tests {
             "Network Device",
             &json!({ "snmpTrapResponse": { "oid": "1.3.6.1.4.1.9" } })
         ));
-    }
-
-    #[tokio::test]
-    async fn probe_result_order_tracker_drops_older_checks_from_same_probe() {
-        let tracker = ProbeResultOrderTracker::new();
-        let monitor_id = Uuid::new_v4();
-        let probe_a = Uuid::new_v4();
-        let probe_b = Uuid::new_v4();
-
-        tracker.record(monitor_id, probe_a, 1_000).await;
-        assert!(!tracker.is_superseded(monitor_id, probe_a, 1_000).await);
-
-        // Newer check arrives from same probe -> older check is superseded!
-        tracker.record(monitor_id, probe_a, 2_000).await;
-        assert!(tracker.is_superseded(monitor_id, probe_a, 1_000).await);
-        assert!(!tracker.is_superseded(monitor_id, probe_a, 2_000).await);
-
-        // Older check recording later must not lower the watermark.
-        tracker.record(monitor_id, probe_a, 1_500).await;
-        assert!(tracker.is_superseded(monitor_id, probe_a, 1_500).await);
-        assert!(!tracker.is_superseded(monitor_id, probe_a, 2_000).await);
-
-        // Independent probe is unaffected.
-        assert!(!tracker.is_superseded(monitor_id, probe_b, 500).await);
     }
 
     #[test]
