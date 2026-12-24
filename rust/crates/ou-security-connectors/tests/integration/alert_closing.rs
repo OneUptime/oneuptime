@@ -7,11 +7,12 @@ use crate::google_account::{ServiceAccount, ACCOUNT, TOKEN_URI};
 use async_trait::async_trait;
 use ou_security::log_parsers::js::js_len;
 use ou_security_connectors::alert_closing::{
-    close_alerts, closes_alerts_in, source_alert_closing_comment, Pause, SourceAlertCloseResult,
-    SourceAlertClosing, SOURCE_ALERTS_PER_CLOSE_LIMIT, SOURCE_ALERT_COMMENT_MAX_LENGTH,
+    close_alerts, closes_alerts_in, source_alert_closing_comment, Pause, Sleep,
+    SourceAlertCloseResult, SourceAlertClosing, SOURCE_ALERTS_PER_CLOSE_LIMIT,
+    SOURCE_ALERT_COMMENT_MAX_LENGTH,
 };
 use ou_security_connectors::google_secops::closer::{
-    describe_google_secops_close_failure, google_secops_closing_feedback,
+    describe_google_secops_close_failure, google_secops_closing_feedback, GOOGLE_SECOPS_CLOSES_FOR,
     GOOGLE_SECOPS_CLOSE_RETRY_DELAYS,
 };
 use ou_security_connectors::testing::{answer, json_of, timed_out, FakeApi};
@@ -409,6 +410,37 @@ async fn a_server_error_that_passes_is_closed_on_the_next_try() -> Outcome {
     }))?;
     assert_eq!(fake.close(&["de_1"], &Pauses::default()).await?.closed, 1);
     assert_eq!(fake.updates().len(), 2);
+    Ok(())
+}
+
+/// A closing that takes long ends before its job's time is over, and says how many alerts it
+/// leaves to the next one (#18738).
+#[tokio::test(start_paused = true)]
+async fn a_closing_that_takes_long_leaves_the_rest_to_the_next_one() -> Outcome {
+    // Each alert is closed on its second try, a second after the first.
+    let fake = chronicle(Box::new(|_, before| {
+        Ok(if before % 2 == 0 {
+            answer(503, &json!("unavailable"))
+        } else {
+            answer(200, &json!({}))
+        })
+    }))?;
+    let in_time = usize::try_from(GOOGLE_SECOPS_CLOSES_FOR.as_secs())?;
+    let ids: Vec<String> = (0..in_time + 10)
+        .map(|index| format!("de_{index}"))
+        .collect();
+    let api: Arc<dyn ou_security_connectors::ConnectorTransport> = fake.api.clone();
+    let result = close_alerts(&fake.settings(), &ids, &closing(), api, &Sleep)
+        .await?
+        .ok_or("no closer")?;
+    assert_eq!(
+        result,
+        SourceAlertCloseResult {
+            closed: in_time,
+            not_tried: 10,
+            ..SourceAlertCloseResult::default()
+        }
+    );
     Ok(())
 }
 
