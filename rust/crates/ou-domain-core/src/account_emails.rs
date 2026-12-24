@@ -263,6 +263,40 @@ pub(crate) fn tell_owner_of_backup_code_used(
     });
 }
 
+/// How many emails about sessions that were signed out an account's owner gets in a day
+/// (`SIGNED_OUT_EMAILS_PER_DAY`): by then they know, and their inbox is not filled.
+const SIGNED_OUT_EMAILS_PER_DAY: u64 = 3;
+
+/// Tells `user` that a session of theirs was signed out after too many wrong attempts, the last
+/// one from `origin`, to confirm it was them, once the request is answered
+/// (`ReauthenticationSignedOutEmail.notify`). When these emails cannot be counted, it goes out.
+pub(crate) fn tell_owner_of_signed_out_session(
+    state: &Arc<CoreDomainState>,
+    user: &UserRecord,
+    origin: &RequestOrigin,
+) {
+    let (state, user, origin) = (Arc::clone(state), user.clone(), origin.clone());
+    let after_answer = state.after_answer.clone();
+    after_answer.run(async move {
+        let account = user.id.to_ascii_lowercase();
+        let key = format!("reauthentication:signed-out-emails:{account}");
+        let a_day = std::time::Duration::from_secs(24 * 60 * 60);
+        match state.reauthentication.increment(&key, a_day).await {
+            Ok(today) if today > SIGNED_OUT_EMAILS_PER_DAY => {
+                tracing::info!(user_id = %user.id, "The owner of a session that was signed out has had {SIGNED_OUT_EMAILS_PER_DAY} emails about such sessions today, so they get no other.");
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(user_id = %user.id, %error, "The emails about sessions that were signed out could not be counted.");
+            }
+        }
+        let has_password = user.password_hash.is_some() && !user.is_password_generated;
+        let event = AccountSecurityEvent::SessionSignedOut { has_password };
+        tell_owner(&state, &user, event, Some(&origin));
+    });
+}
+
 /// Where an account's emails link to, and what sends them.
 #[derive(Clone)]
 struct Sender {
