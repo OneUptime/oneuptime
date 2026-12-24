@@ -4,6 +4,7 @@ use super::deserializer::*;
 use super::*;
 use crate::settings::DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK;
 use crate::wal::{LocalDiskWal, WalRecord};
+use bytes::Bytes;
 use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -348,10 +349,10 @@ impl ClickHouseClient {
     pub(super) async fn insert_in_parts(
         &self,
         table: &str,
-        payload: Vec<u8>,
+        payload: Bytes,
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
         on_refused: &(dyn Fn(Vec<u8>, &ClickHouseError) + Send + Sync),
-    ) -> Result<InsertedParts, (Vec<u8>, ClickHouseError)> {
+    ) -> Result<InsertedParts, (Bytes, ClickHouseError)> {
         const MAX_SPLITS_PER_RECORD: usize = 64;
 
         let mut pending_chunks = VecDeque::from([payload]);
@@ -371,19 +372,19 @@ impl ClickHouseClient {
                         can_split.then(|| split_ndjson_bytes(&chunk)).flatten()
                     {
                         splits_performed += 1;
-                        pending_chunks.push_front(right);
-                        pending_chunks.push_front(left);
+                        pending_chunks.push_front(right.into());
+                        pending_chunks.push_front(left.into());
                         continue;
                     }
-                    on_refused(chunk, &err);
+                    on_refused(chunk.into(), &err);
                     parts.refused += 1;
                 }
                 Err(err) => {
-                    let mut unsent_payload = chunk;
+                    let mut unsent_payload = Vec::from(chunk);
                     while let Some(rest) = pending_chunks.pop_front() {
                         unsent_payload.extend_from_slice(&rest);
                     }
-                    return Err((unsent_payload, err));
+                    return Err((unsent_payload.into(), err));
                 }
             }
         }
@@ -400,7 +401,7 @@ impl ClickHouseClient {
         // Kept until the rest is written: the log still holds them meanwhile.
         let refused = Mutex::new(Vec::new());
         let delivered = self
-            .insert_in_parts(&table, payload, on_flushed, &|payload, reason| {
+            .insert_in_parts(&table, payload.into(), on_flushed, &|payload, reason| {
                 refused.lock().push((payload, reason.to_string()));
             })
             .await;
@@ -437,7 +438,10 @@ impl ClickHouseClient {
                 flushed_chunks: flushed,
                 dead_lettered: refused,
             }),
-            Err((payload, err)) => Err((WalRecord { table, payload }, err)),
+            Err((left, err)) => {
+                let payload = left.into();
+                Err((WalRecord { table, payload }, err))
+            }
         }
     }
 

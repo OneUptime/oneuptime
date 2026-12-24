@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
 use ou_ai::ProjectLlm;
+use ou_db_ch::ClickHouseClient;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use ou_notifications::smpp_session::active_session_count;
@@ -507,6 +508,7 @@ async fn drain_handles_and_routes_handle_worker_and_otlp_success_errors_and_time
 async fn what_is_written_behind_is_written_before_the_server_stops(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     crate::test_logged();
+    let (_postgres, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_db, clickhouse) =
         ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["MonitorLogV4"]).await?);
     let handles = |clickhouse: &ClickHouseClient| {
@@ -514,15 +516,16 @@ async fn what_is_written_behind_is_written_before_the_server_stops(
         handles.written_behind = Some(WrittenBehind {
             clickhouse: clickhouse.clone(),
             metrics: None,
+            postgres: pool.clone(),
         });
-        Mutex::new(handles)
+        handles
     };
     let row = serde_json::to_vec(&json!({ "projectId": "p", "monitorId": "m", "logBody": "{}" }))?;
     let clickhouse = clickhouse.writing_behind();
     clickhouse
         .insert_behind("MonitorLogV4", row.clone())
         .await?;
-    drain_handles(&handles(&clickhouse), Duration::from_secs(30)).await;
+    drain_handles(&Mutex::new(handles(&clickhouse)), Duration::from_secs(30)).await;
     let rows = clickhouse
         .execute("SELECT count() FROM MonitorLogV4 WHERE monitorId = 'm'")
         .await?;
@@ -530,15 +533,22 @@ async fn what_is_written_behind_is_written_before_the_server_stops(
     assert_eq!(clickhouse.bytes_behind(), 0);
 
     // A ClickHouse that takes connections and never answers does not keep the server from
-    // stopping.
+    // stopping. Its rows are not lost (#17336): there is time to queue them, even when a job
+    // that waits for ClickHouse too uses up all the rest.
     let hangs = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", hangs.local_addr()?);
     let client = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(url))?.writing_behind();
     client.insert_behind("MonitorLogV4", row).await?;
+    let mut handles = handles(&client);
+    handles.worker_driver = Some(tokio::spawn(std::future::pending()));
     let started = std::time::Instant::now();
-    drain_handles(&handles(&client), Duration::from_millis(200)).await;
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(client.bytes_behind() > 0);
+    drain_handles(&Mutex::new(handles), Duration::from_secs(20)).await;
+    assert!(started.elapsed() < Duration::from_secs(25));
+    assert_eq!(client.bytes_behind(), 0);
+    let queued: Vec<String> = sqlx::query_scalar(r#"SELECT "payload"->>'jobName' FROM ou_jobs"#)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(queued, ["Telemetry:WriteRowsOfStoppedServer"]);
     Ok(())
 }
 

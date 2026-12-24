@@ -10,10 +10,12 @@
 //! Rows ClickHouse does not take for now are written again once it answers. When it is away for
 //! so long that [`Limits::most_waiting`] bytes wait, further rows are left out, and the server's
 //! log says how many. What waits as the server stops is written by
-//! [`ClickHouseClient::finish_behind`].
+//! [`ClickHouseClient::finish_behind`]; what ClickHouse has not by the end of that,
+//! [`ClickHouseClient::take_behind`] gives to be written by others.
 
-use super::wal_flush::{ndjson_rows, InsertedParts};
+use super::wal_flush::ndjson_rows;
 use super::{ClickHouseClient, ClickHouseError};
+use bytes::Bytes;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -56,6 +58,26 @@ impl Default for Limits {
     }
 }
 
+/// Rows ClickHouse had not when the server stopped: those of one insert, a JSON object a line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowsLeft {
+    /// The table they are of.
+    pub table: String,
+    /// The rows.
+    pub rows: Bytes,
+}
+
+/// How far the server is with its stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stopping {
+    /// It runs.
+    No,
+    /// It stops: rows no longer wait for others.
+    Finishing,
+    /// Others write what was left. Nothing is written here any more.
+    Taken,
+}
+
 /// The rows a client keeps, to write them behind whoever made them.
 pub(super) struct RowsBehind {
     limits: Limits,
@@ -64,14 +86,15 @@ pub(super) struct RowsBehind {
     full: Notify,
     /// Told when rows were written.
     written: Notify,
-    /// Whether the server stops: rows no longer wait for others.
-    is_finishing: watch::Sender<bool>,
+    stopping: watch::Sender<Stopping>,
 }
 
 #[derive(Default)]
 struct Kept {
     /// The rows that wait, by table. A table is here while a task writes its rows.
     tables: HashMap<String, Vec<u8>>,
+    /// The rows of the insert that is on its way, by table.
+    on_their_way: HashMap<String, Bytes>,
     /// The bytes of all rows kept, those that are being written among them.
     bytes: usize,
     /// The rows left out since the log last said so.
@@ -105,7 +128,7 @@ impl RowsBehind {
             kept: Mutex::new(Kept::default()),
             full: Notify::new(),
             written: Notify::new(),
-            is_finishing: watch::Sender::new(false),
+            stopping: watch::Sender::new(Stopping::No),
         }
     }
 
@@ -140,7 +163,7 @@ impl RowsBehind {
     async fn gather(&self, table: &str) {
         let is_over = tokio::time::sleep(self.limits.gathered_for);
         tokio::pin!(is_over);
-        let mut stops = self.is_finishing.subscribe();
+        let mut stops = self.stopping.subscribe();
         loop {
             let full = self.full.notified();
             if self.is_full(table) {
@@ -148,7 +171,7 @@ impl RowsBehind {
             }
             tokio::select! {
                 () = &mut is_over => return,
-                _ = stops.wait_for(|stops| *stops) => return,
+                _ = stops.wait_for(|stopping| *stopping != Stopping::No) => return,
                 () = full => {}
             }
         }
@@ -162,37 +185,66 @@ impl RowsBehind {
     }
 
     /// The next rows of `table` to write. `None` when none wait: its task is then over.
-    fn next(&self, table: &str) -> Option<Vec<u8>> {
+    fn next(&self, table: &str) -> Option<Bytes> {
         let mut kept = self.kept.lock();
         let waiting = kept.tables.get_mut(table)?;
         if waiting.is_empty() {
             kept.tables.remove(table);
             return None;
         }
-        let most = self.limits.one_insert;
-        if waiting.len() <= most {
-            return Some(std::mem::take(waiting));
-        }
-        // Whole rows, and at least one.
-        let ends_in_time = waiting[..most].iter().rposition(|byte| *byte == b'\n');
-        let end = ends_in_time
-            .or_else(|| waiting.iter().position(|byte| *byte == b'\n'))
-            .map_or(waiting.len(), |end| end + 1);
-        let later = waiting.split_off(end);
-        Some(std::mem::replace(waiting, later))
+        let later = waiting.split_off(end_of_insert(waiting, self.limits.one_insert));
+        let rows = Bytes::from(std::mem::replace(waiting, later));
+        kept.on_their_way.insert(table.to_string(), rows.clone());
+        Some(rows)
     }
 
-    /// Writes the rows of `table` with `client`, until none wait.
+    /// Takes all rows kept. Those of an insert on its way are among them, as ClickHouse has not
+    /// said that it has them: it may have them twice then.
+    fn take(&self) -> Vec<RowsLeft> {
+        self.stopping.send_replace(Stopping::Taken);
+        let (on_their_way, waiting) = {
+            let mut kept = self.kept.lock();
+            kept.bytes = 0;
+            let on_their_way = std::mem::take(&mut kept.on_their_way);
+            (on_their_way, std::mem::take(&mut kept.tables))
+        };
+        let mut left: Vec<RowsLeft> = on_their_way
+            .into_iter()
+            .map(|(table, rows)| RowsLeft { table, rows })
+            .collect();
+        for (table, rows) in waiting {
+            let mut rows = Bytes::from(rows);
+            while !rows.is_empty() {
+                let one_insert = rows.split_to(end_of_insert(&rows, self.limits.one_insert));
+                left.push(RowsLeft {
+                    table: table.clone(),
+                    rows: one_insert,
+                });
+            }
+        }
+        left
+    }
+
+    /// Writes the rows of `table` with `client`, until none wait or others take them.
     async fn write(self: Arc<Self>, client: ClickHouseClient, table: String) {
+        let mut stops = self.stopping.subscribe();
+        tokio::select! {
+            _ = stops.wait_for(|stopping| *stopping == Stopping::Taken) => {}
+            () = self.write_all(&client, &table) => {}
+        }
+    }
+
+    async fn write_all(&self, client: &ClickHouseClient, table: &str) {
         loop {
-            self.gather(&table).await;
-            let Some(rows) = self.next(&table) else {
+            self.gather(table).await;
+            let Some(rows) = self.next(table) else {
                 return;
             };
             let bytes = rows.len();
-            self.deliver(&client, &table, rows).await;
+            self.deliver(client, table, rows).await;
             {
                 let mut kept = self.kept.lock();
+                kept.on_their_way.remove(table);
                 kept.bytes = kept.bytes.saturating_sub(bytes);
             }
             self.written.notify_waiters();
@@ -203,22 +255,11 @@ impl RowsBehind {
     ///
     /// After a failure it first has to answer that it is there: a server that hangs reads what
     /// was sent to it once it goes on, so rows sent every minute until then would all be written.
-    async fn deliver(&self, client: &ClickHouseClient, table: &str, mut rows: Vec<u8>) {
+    async fn deliver(&self, client: &ClickHouseClient, table: &str, mut rows: Bytes) {
         let mut pause = self.limits.asked_again_after;
         loop {
-            let delivered = client
-                .insert_in_parts(table, rows, &|_, _| {}, &|refused, error| {
-                    tracing::error!(
-                        table,
-                        rows = ndjson_rows(&refused),
-                        %error,
-                        "ClickHouse refused rows for good, and they are left out"
-                    );
-                })
-                .await;
-            let (left, error) = match delivered {
-                Ok(InsertedParts { .. }) => return,
-                Err(not_for_now) => not_for_now,
+            let Err((left, error)) = client.insert_left(table, rows).await else {
+                return;
             };
             tracing::warn!(
                 table,
@@ -226,6 +267,10 @@ impl RowsBehind {
                 %error,
                 "ClickHouse does not take rows for now. They are kept and written again"
             );
+            {
+                let mut kept = self.kept.lock();
+                kept.on_their_way.insert(table.to_string(), left.clone());
+            }
             rows = left;
             loop {
                 self.pause(pause).await;
@@ -239,8 +284,8 @@ impl RowsBehind {
 
     /// Waits before ClickHouse is asked again: not for long once the server stops.
     async fn pause(&self, how_long: Duration) {
-        let mut stops = self.is_finishing.subscribe();
-        if *stops.borrow_and_update() {
+        let mut stops = self.stopping.subscribe();
+        if *stops.borrow_and_update() != Stopping::No {
             return tokio::time::sleep(how_long.min(PAUSE_WHILE_STOPPING)).await;
         }
         tokio::select! {
@@ -248,6 +293,17 @@ impl RowsBehind {
             _ = stops.changed() => {}
         }
     }
+}
+
+/// Where the rows of one insert end: whole rows of no more than `most` bytes, and at least one.
+fn end_of_insert(rows: &[u8], most: usize) -> usize {
+    if rows.len() <= most {
+        return rows.len();
+    }
+    let ends_in_time = rows[..most].iter().rposition(|byte| *byte == b'\n');
+    ends_in_time
+        .or_else(|| rows.iter().position(|byte| *byte == b'\n'))
+        .map_or(rows.len(), |end| end + 1)
 }
 
 impl ClickHouseClient {
@@ -288,7 +344,7 @@ impl ClickHouseClient {
         let Some(behind) = &self.behind else {
             return;
         };
-        behind.is_finishing.send_replace(true);
+        behind.stopping.send_replace(Stopping::Finishing);
         loop {
             let written = behind.written.notified();
             if self.bytes_behind() == 0 {
@@ -296,6 +352,34 @@ impl ClickHouseClient {
             }
             written.await;
         }
+    }
+
+    /// Takes the rows [`Self::insert_behind`] took and ClickHouse has not, for others to write
+    /// ([`Self::insert_left`]). This client writes no rows behind after that.
+    pub fn take_behind(&self) -> Vec<RowsLeft> {
+        self.behind
+            .as_ref()
+            .map_or_else(Vec::new, |behind| behind.take())
+    }
+
+    /// Inserts `rows` of `table` now. Rows ClickHouse refuses for good are left out, and the
+    /// server's log says so. The error comes with the rows that are left when it does not take
+    /// them for now.
+    pub async fn insert_left(
+        &self,
+        table: &str,
+        rows: Bytes,
+    ) -> Result<(), (Bytes, ClickHouseError)> {
+        self.insert_in_parts(table, rows, &|_, _| {}, &|refused, error| {
+            tracing::error!(
+                table,
+                rows = ndjson_rows(&refused),
+                %error,
+                "ClickHouse refused rows for good, and they are left out"
+            );
+        })
+        .await
+        .map(|_| ())
     }
 
     /// The bytes of the rows [`Self::insert_behind`] took and ClickHouse has not.
@@ -306,7 +390,7 @@ impl ClickHouseClient {
     }
 
     /// Whether ClickHouse answers.
-    async fn is_there(&self) -> bool {
+    pub async fn is_there(&self) -> bool {
         let asked = tokio::time::timeout(ANSWERS_WITHIN, self.ping_at(&self.config.url));
         matches!(asked.await, Ok(Ok(())))
     }
@@ -638,6 +722,56 @@ mod tests {
         *server.does.lock() = Does::RefusesForNow;
         let refused = client.insert_behind("MonitorLogV4", b"{\"a\":2}\n".to_vec());
         assert!(refused.await.is_err());
+        Ok(())
+    }
+
+    /// #17336: what ClickHouse has not when the server has to end is given to others to write,
+    /// the rows of an insert it does not answer among them. This server writes none of it then.
+    #[tokio::test]
+    async fn rows_clickhouse_has_not_are_given_to_others() -> TestResult {
+        let server = clickhouse(Does::Hangs).await?;
+        // Two rows of eight bytes fit in an insert.
+        let limits = Limits {
+            one_insert: 20,
+            ..quick()
+        };
+        let client = server.client()?.writing_behind_within(limits);
+        let row = |number: u8| format!("{{\"n\":{number}}}").into_bytes();
+        client.insert_behind("MonitorLogV4", row(1)).await?;
+        while *server.sent.lock() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        for number in 2..=4 {
+            client.insert_behind("MonitorLogV4", row(number)).await?;
+        }
+        client.insert_behind("MetricItemV2", row(5)).await?;
+        let finished = client.finish_behind();
+        let finished = tokio::time::timeout(Duration::from_millis(100), finished).await;
+        assert!(finished.is_err());
+
+        let left = client.take_behind();
+        assert_eq!(client.bytes_behind(), 0);
+        let mut rows: Vec<_> = left
+            .iter()
+            .map(|left| (left.table.as_str(), &left.rows[..]))
+            .collect();
+        rows.sort();
+        let expected = [
+            ("MetricItemV2", "{\"n\":5}\n"),
+            ("MonitorLogV4", "{\"n\":1}\n"),
+            ("MonitorLogV4", "{\"n\":2}\n{\"n\":3}\n"),
+            ("MonitorLogV4", "{\"n\":4}\n"),
+        ];
+        assert_eq!(rows, expected.map(|(table, rows)| (table, rows.as_bytes())));
+
+        *server.does.lock() = Does::Takes;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(server.taken().is_empty());
+        for RowsLeft { table, rows } in left {
+            let written = client.insert_left(&table, rows).await;
+            written.map_err(|(_, error)| error)?;
+        }
+        assert_eq!(server.taken().len(), 4);
         Ok(())
     }
 }

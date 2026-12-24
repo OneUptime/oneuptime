@@ -43,7 +43,7 @@ pub use client::{
     deserialize_clickhouse_json_row, is_clickhouse_timeout_response, is_lightweight_delete_refusal,
     is_permanent_clickhouse_insert_error, is_too_many_partitions_error, ClickHouseClient,
     ClickHouseConfig, ClickHouseError, JsonRowStream, RowDeletionKind, RowDeletionStatements,
-    TableCompatibilityReport, WalFlushReport, DEFAULT_IDLE_CONNECTION_TTL,
+    RowsLeft, TableCompatibilityReport, WalFlushReport, DEFAULT_IDLE_CONNECTION_TTL,
     DEFAULT_MAX_OPEN_CONNECTIONS,
 };
 pub use mutable_metric::{

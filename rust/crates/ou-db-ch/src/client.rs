@@ -9,6 +9,7 @@ mod deserializer;
 mod tests;
 mod wal_flush;
 
+pub use behind::RowsLeft;
 pub use deserializer::*;
 pub use wal_flush::*;
 
