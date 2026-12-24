@@ -102,15 +102,18 @@ impl LabelRuleTableSpec {
 }
 
 /// Evaluates all enabled `*LabelRule` rules for `record_id` and attaches matching labels
-/// (including inherited labels from monitors/hosts/clusters/services when configured).
+/// (including inherited labels from monitors/hosts/clusters/services when configured). The
+/// record's feed says which rules did, written through `service`.
 pub async fn apply_label_rules(
     pool: &PgPool,
+    service: &PgService,
     kind: RuleRecordKind,
     project_id: Uuid,
     record_id: Uuid,
 ) -> Result<usize, DomainError> {
     let rules = RuleApplication::on_create();
-    let outcome = apply_chosen_label_rules(pool, kind, (project_id, record_id), &rules).await?;
+    let record = (project_id, record_id);
+    let outcome = apply_chosen_label_rules(pool, service, kind, record, &rules).await?;
     Ok(outcome.added)
 }
 
@@ -118,6 +121,7 @@ pub async fn apply_label_rules(
 /// record gained.
 pub(crate) async fn apply_chosen_label_rules(
     pool: &PgPool,
+    service: &PgService,
     kind: RuleRecordKind,
     (project_id, record_id): (Uuid, Uuid),
     rules: &RuleApplication,
@@ -139,7 +143,7 @@ pub(crate) async fn apply_chosen_label_rules(
     };
 
     let sql = format!(
-        r#"SELECT "_id", "criteria",
+        r#"SELECT "_id", "name", "criteria",
                   "{title}" AS "titlePattern",
                   "{desc}" AS "descPattern"
                   {extra_cols}
@@ -204,6 +208,7 @@ pub(crate) async fn apply_chosen_label_rules(
         None => HashMap::new(),
     };
 
+    let mut matched_rules: Vec<String> = Vec::new();
     let mut labels_to_add: Vec<Uuid> = Vec::new();
     let mut seen: HashSet<Uuid> = subject.label_ids.clone();
     let mut inherit_flags = [false; 6]; // mon, host, k8s, docker, svc, podman
@@ -251,6 +256,8 @@ pub(crate) async fn apply_chosen_label_rules(
             continue;
         }
         outcome.matched = true;
+        let name = row.try_get::<Option<String>, _>("name");
+        matched_rules.push(name.ok().flatten().unwrap_or_default());
 
         if let Some(ids) = add_labels_by_rule.get(&rule_id) {
             for &lid in ids {
@@ -348,7 +355,9 @@ pub(crate) async fn apply_chosen_label_rules(
         join = spec.record_label_join,
         fk = spec.record_fk,
     );
-    for lid in valid_labels {
+    labels_to_add.retain(|label| valid_labels.contains(label));
+    let mut added: Vec<Uuid> = Vec::new();
+    for lid in labels_to_add {
         let res = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
             .bind(record_id)
             .bind(lid)
@@ -356,9 +365,13 @@ pub(crate) async fn apply_chosen_label_rules(
             .await
             .map_err(|e| pg_failed(spec.record_label_join, e))?;
         if res.rows_affected() > 0 {
-            outcome.added += 1;
+            added.push(lid);
         }
     }
+    outcome.added = added.len();
+    let record = (project_id, record_id);
+    let ran = RulesThatRan::new(kind, record, rules.occasion, matched_rules);
+    tell_labels_added(pool, service, &ran, &added).await;
     Ok(outcome)
 }
 
