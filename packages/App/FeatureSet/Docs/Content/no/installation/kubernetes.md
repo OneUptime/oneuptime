@@ -259,7 +259,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending:** ingen node har CPU-en eller minnet poden ber om, eller volumkravet er ikke bundet. `kubectl describe pod` sier hvilket.
-- **Running, men ikke klar:** når den starter, venter hver pod for appen, workerne, telemetriskriveren og ingest til PostgreSQL, Valkey og ClickHouse svarer, så Kubernetes ikke starter den på nytt. Loggen sier hvilken den venter på og hvorfor, for eksempel et passord databasen avviser. Rett det linjen nevner i Helm-verdiene dine, og kjør deretter `helm upgrade`. Etter en oppgradering venter de nye podene også på utgivelsens migreringer: se [Migrate-jobben feilet](#migrate-jobben-feilet).
+- **Running, men ikke klar:** når den starter, venter hver pod for appen, workerne, telemetriskriveren og ingest til PostgreSQL svarer, så Kubernetes ikke starter den på nytt. Loggen sier hvorfor den venter, for eksempel et passord databasen avviser. Rett det linjen nevner i Helm-verdiene dine, og kjør deretter `helm upgrade`. Ingen pod venter på ClickHouse eller Valkey: Når en av dem ikke svarer, sier loggen til poden og **OneUptime Health** det. Etter en oppgradering venter de nye podene også på utgivelsens migreringer: se [Migrate-jobben feilet](#migrate-jobben-feilet).
 - **CrashLoopBackOff:** loggen fra kjøringen før den siste omstarten sier hvorfor den stoppet, og `diagnose.sh` nevner containeren, hvordan den siste kjøringen endte og den første feillinjen i loggen fra den kjøringen. `OOMKilled` i `kubectl describe pod` betyr at den trenger mer minne: Øk `resources.limits.memory` i dens del av Helm-verdiene dine, og kjør deretter `helm upgrade`.
 - **ImagePullBackOff:** klyngen kan ikke hente imaget. Sjekk at nodene når registeret.
 

@@ -7,12 +7,12 @@ Che cosa perdi con un disco, un volume o un intero server, quanti dati può perd
 - [Quanto può perdere un backup](#quanto-può-perdere-un-backup): Il punto di ripristino e un tempo di ripristino indicativo di ciascun modo di fare il backup.
 - [Provare un ripristino](#provare-un-ripristino): Ripristinare un backup dove non sostituisce nulla, controllarlo e misurarne il tempo.
 - [Tenere queste cose fuori dal server](#tenere-queste-cose-fuori-dal-server): I backup, le chiavi e la licenza.
-- [Quando attivare VALKEY_APPEND_ONLY](#quando-attivare-valkey_append_only): Di rado, perché un riavvio di Valkey non perde alcun lavoro in coda.
+- [Quando attivare VALKEY_APPEND_ONLY](#quando-attivare-valkey_append_only): Di rado, e solo dove è in funzione un Valkey. Un suo riavvio non perde alcun lavoro in coda.
 :::
 
 ## Che cosa contiene ogni volume
 
-OneUptime tiene i suoi dati in tre datastore. PostgreSQL contiene tutto ciò che hai configurato: perdilo senza un backup, e ricominci da zero. ClickHouse contiene la telemetria, senza la quale OneUptime può funzionare. Valkey contiene cache, contatori e lock, che OneUptime ricrea.
+OneUptime tiene i suoi dati in due datastore. PostgreSQL contiene tutto ciò che hai configurato: perdilo senza un backup, e ricominci da zero. ClickHouse contiene la telemetria, senza la quale OneUptime può funzionare. Dove è in funzione anche un Valkey, come su Kubernetes, contiene cache, contatori e lock, che OneUptime ricrea.
 
 ### Volumi su Docker Compose
 
@@ -23,10 +23,13 @@ Docker Compose tiene ogni datastore in un volume Docker che prende il nome dal p
 | `oneuptime_postgres` | Tutto ciò che hai configurato: progetti, monitor, incidenti, policy di reperibilità, pagine di stato, utenti, file caricati e le impostazioni del server stesso. | Tutto. OneUptime riparte come un server nuovo, senza account. | Ripristina l'ultimo backup con `npm run restore` (vedi [Backup e ripristino](/docs/installation/docker-compose#backup-e-ripristino)), o quello dell'Enterprise Edition (vedi [Ripristinare un backup](/docs/installation/backups#ripristinare-un-backup)). | No: mostra la sua pagina di registrazione, come fa un server nuovo. Finché PostgreSQL non risponde, **Integrità di OneUptime** elenca **PostgreSQL** (`postgres`). |
 | `oneuptime_postgres-17` | I dati di PostgreSQL 17, dopo che `npm run upgrade-postgres` vi ha spostato tutto ciò che conteneva `oneuptime_postgres`: `config.env` indica allora `POSTGRES_VOLUME=postgres-17`. | Tutto, come avrebbe fatto perdere `oneuptime_postgres` prima dello spostamento. Finché non rimuovi `oneuptime_postgres`, quest'ultimo conserva i dati di prima dello spostamento, senza ciò che è stato scritto dopo. | Ripristina l'ultimo backup con `npm run restore`, come per `oneuptime_postgres`. | No, come per `oneuptime_postgres`. |
 | `oneuptime_clickhouse` | Log, metriche, tracce, eccezioni e log dei monitor, e i metadati delle tabelle in ClickHouse Keeper, che servono a ClickHouse per scriverci. | La cronologia della telemetria. OneUptime crea tabelle vuote all'avvio, e da lì in poi conserva la nuova telemetria. | Ripristina un backup di ClickHouse (vedi [Ripristinare ClickHouse sul nuovo server](/docs/installation/move#ripristinare-clickhouse-sul-nuovo-server)), oppure parti con tabelle vuote. | No. Finché ClickHouse non risponde: **ClickHouse** (`clickhouse`). Quando il suo disco si riempie: **Disco ClickHouse** (`clickhouse-disk`). |
-| `oneuptime_valkey` | Niente, salvo con `VALKEY_APPEND_ONLY=yes`: in quel caso la cache di OneUptime. | Al massimo le approvazioni dei flussi di lavoro a cui nessuno ha ancora risposto: i job in attesa di esecuzione sono in PostgreSQL. | Niente da ripristinare. OneUptime riempie di nuovo la sua cache. | No. Finché Valkey non risponde: **Valkey** (`valkey`). Quando non riesce a scrivere sul volume: **Persistenza Valkey** (`valkey-persistence-failed`). |
+| `oneuptime_valkey` | Niente, salvo che sia in funzione un Valkey, con `ha` in `COMPOSE_PROFILES`, e `VALKEY_APPEND_ONLY=yes`: in quel caso la cache di OneUptime. | Al massimo le approvazioni dei flussi di lavoro a cui nessuno ha ancora risposto: i job in attesa di esecuzione sono in PostgreSQL. | Niente da ripristinare. OneUptime riempie di nuovo la sua cache. | No. Finché Valkey non risponde: **Valkey** (`valkey`). Quando non riesce a scrivere sul volume: **Persistenza Valkey** (`valkey-persistence-failed`). |
 | `oneuptime_clamav` | Le firme antimalware di ClamAV, quando `COMPOSE_PROFILES=clamav` lo esegue. | Un nuovo download delle firme. I caricamenti vengono rifiutati finché ClamAV non risponde. | Niente da ripristinare: ClamAV le scarica all'avvio. | No. |
 | `oneuptime_sip-voice-gateway-voices` | Le voci Piper messe al suo interno per il SIP Voice Gateway, quando `COMPOSE_PROFILES=sip-voice-gateway` lo esegue. | Quelle voci. Il gateway pronuncia le sue chiamate con eSpeak-NG, incluso nella sua immagine, finché non vengono rimesse al suo interno. | Rimetti al suo interno i file `.onnx` di Piper e i relativi file `.onnx.json` (vedi [SMS e chiamate in rete isolata](/docs/self-hosted/air-gapped-sms-and-calls)). | No. |
 | `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_browser-runner-key` | La chiave con cui `probe-1` e `browser-runner` si riconoscono, creata di nuovo a ogni avvio. | Niente. | Niente da ripristinare. | No. |
+
+Senza Valkey, l'`app` tiene nella propria memoria ciò che terrebbe Valkey. Quando si ferma lo scrive in PostgreSQL, quindi riavviando o aggiornando OneUptime non si perde nulla. Se viene terminata di colpo o il suo server si guasta, tutti quelli che stava per avvisare vengono avvisati lo stesso: si perdono solo gli ultimi secondi di alcuni conteggi, e chi stava accedendo in quel momento ricomincia. Se in seguito dai a OneUptime un Valkey, l'avvio successivo vi sposta ciò che aveva conservato.
 
 Due cose nella cartella `oneuptime` contano altrettanto:
 
@@ -170,7 +173,7 @@ An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), 
 
 ## Quando attivare VALKEY_APPEND_ONLY
 
-Di rado. Valkey contiene la cache di OneUptime, oltre a contatori e lock di breve durata. Così com'è fornito non conserva nulla su disco, quindi un riavvio, per un riavvio del server, un aggiornamento della sua immagine o un crash, lo svuota, e OneUptime lo riempie di nuovo man mano. I job in attesa di esecuzione sono in PostgreSQL, quindi nessuno va perso.
+Di rado, e solo dove è in funzione un Valkey: su Kubernetes, o su Docker Compose con `ha` in `COMPOSE_PROFILES`. Senza, l'impostazione non fa nulla. Valkey contiene la cache di OneUptime, oltre a contatori e lock di breve durata. Così com'è fornito non conserva nulla su disco, quindi un riavvio, per un riavvio del server, un aggiornamento della sua immagine o un crash, lo svuota, e OneUptime lo riempie di nuovo man mano. I job in attesa di esecuzione sono in PostgreSQL, quindi nessuno va perso.
 
 Attivalo per conservare le approvazioni dei flussi di lavoro a cui nessuno ha ancora risposto e i contatori, come quelli dei limiti di frequenza, dopo un riavvio. Con Docker Compose, impostalo in `config.env`, poi esegui `npm start`:
 
