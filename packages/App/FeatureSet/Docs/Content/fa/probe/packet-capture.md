@@ -51,7 +51,7 @@ sequenceDiagram
 | شبکهٔ میزبان | به پراب اجازه می‌دهد رابط‌های خودِ میزبان و یک پورت آینه‌شده را ببیند. بدون آن، پراب فقط شبکهٔ کانتینرش را می‌بیند. |
 | قابلیت `NET_RAW` | به tcpdump اجازهٔ ضبط می‌دهد. Docker آن را به‌طور پیش‌فرض می‌دهد. استاندارد Pod Security با سطح restricted در Kubernetes آن را حذف می‌کند، پس آن را اضافه کنید. |
 
-The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+ایمیج رسمی پراب با کاربری جز root (`65532`) اجرا می‌شود و `NET_RAW` را به `tcpdump` می‌سپارد، پس کانتینر به root نیاز ندارد. با نسخه‌ای از Docker پیش از 26، گزینهٔ `no-new-privileges` را کنار بگذارید: این گزینه قابلیت را از هر کاربری جز root دور نگه می‌دارد.
 
 :::tabs
 @tab Docker
@@ -212,7 +212,7 @@ spec:
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump نتوانست رابط را باز کند. به کانتینر پراب قابلیت `NET_RAW` را بدهید: `--cap-add NET_RAW` در Docker، `cap_add` در Docker Compose و `securityContext.capabilities.add` در Kubernetes.
 
-If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+اگر کانتینر قابلیت را دارد و ضبط باز هم شکست می‌خورد، قابلیت به پراب نمی‌رسد: ایمیج آن قدیمی‌تر از نسخهٔ 18.8 است، یا `no-new-privileges` با نسخه‌ای از Docker پیش از 26 جلوی آن را می‌گیرد. ایمیج را به‌روز کنید و `no-new-privileges` را کنار بگذارید، یا کانتینر را هم با root اجرا کنید (`--user root` در Docker، `user: root` در Docker Compose و `securityContext.runAsUser: 0` در Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

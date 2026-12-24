@@ -51,7 +51,7 @@ sequenceDiagram
 | 主机网络 | 让探测器看到主机自己的接口和镜像端口。没有它，探测器只能看到其容器的网络。 |
 | `NET_RAW` 能力 | 让 tcpdump 能够抓包。Docker 默认授予它。Kubernetes 的 Pod Security restricted 标准会去掉它，所以请添加。 |
 
-The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+官方探测器镜像以 root 以外的用户（`65532`）运行，并把 `NET_RAW` 交给 `tcpdump`，因此容器不需要 root。如果 Docker 版本低于 26，请去掉 `no-new-privileges`：它会让 root 以外的任何用户都得不到该能力。
 
 :::tabs
 @tab Docker
@@ -212,7 +212,7 @@ spec:
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump 无法打开该接口。请给探测器的容器授予 `NET_RAW` 能力：Docker 使用 `--cap-add NET_RAW`，Docker Compose 使用 `cap_add`，Kubernetes 使用 `securityContext.capabilities.add`。
 
-If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+如果容器已有该能力而抓包仍然失败，说明该能力没有到达探测器：它的镜像早于 18.8 版本，或者 Docker 版本低于 26 时 `no-new-privileges` 阻止了它。请更新镜像并去掉 `no-new-privileges`，或者也以 root 运行容器（Docker 使用 `--user root`，Docker Compose 使用 `user: root`，Kubernetes 使用 `securityContext.runAsUser: 0`）。
 :::
 
 :::details "The interface does not exist on the probe"
