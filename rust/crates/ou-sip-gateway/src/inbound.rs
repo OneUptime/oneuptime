@@ -46,7 +46,7 @@ use crate::sound::Sound;
 use crate::srtp::SipSrtpMode;
 use crate::transaction::{AnswersGiven, Repeats, RequestId, SipTimers};
 use crate::transport::{detect_local_ip, SipEndpointConfig};
-use crate::tts::TtsEngine;
+use crate::tts::{Speech, TtsEngine};
 use crate::way::{own_contact, Way};
 use crate::webhook::{NoAnswer, Patience, Question, Report, Reports};
 use crate::GatewayError;
@@ -1185,12 +1185,16 @@ impl InboundInner {
     }
 
     /// Says `text` to the caller, who may hang up meanwhile.
-    async fn say(&self, dialog: &ActiveInboundDialog, text: &str, language: Option<&str>) {
-        let pcm = self
-            .config
-            .tts
-            .synthesize_to_pcm16_mono8k(text, language)
-            .await;
+    /// Reads a text to the caller. The call goes on without one that no voice here can read.
+    async fn say(&self, dialog: &ActiveInboundDialog, speech: &Speech<'_>) {
+        let pcm = match self.config.tts.speak(speech).await {
+            Ok(pcm) => pcm,
+            Err(why) => {
+                let call_id = &dialog.call_id;
+                tracing::error!("Inbound call {call_id}: the caller was not read a text. {why}");
+                return;
+            }
+        };
         if !dialog.has_ended() {
             let _ = dialog
                 .rtp
@@ -1224,9 +1228,14 @@ impl InboundInner {
             () = sleep(self.patience.quiet_for) => {}
         }
         let words = ServerTranslator::plain(Some(language)).translate_text(HOLD_THE_LINE);
+        let speech = Speech {
+            text: &words,
+            language: Some(language),
+            english: Some(HOLD_THE_LINE),
+        };
         loop {
             // A sentence that has begun is said to its end.
-            let mut said = pin!(self.say(dialog, &words, Some(language)));
+            let mut said = pin!(self.say(dialog, &speech));
             let mut answer = None;
             loop {
                 tokio::select! {
@@ -1303,7 +1312,12 @@ impl InboundInner {
         if answer.is_some() {
             let words =
                 ServerTranslator::plain(Some(language)).translate_text(CANNOT_BE_PUT_THROUGH);
-            self.say(dialog, &words, Some(language)).await;
+            let speech = Speech {
+                text: &words,
+                language: Some(language),
+                english: Some(CANNOT_BE_PUT_THROUGH),
+            };
+            self.say(dialog, &speech).await;
         }
         hang_up
     }
@@ -1397,7 +1411,12 @@ impl InboundInner {
                             language.clone_from(named);
                             lock(&self.languages).insert(called_number.to_string(), named.clone());
                         }
-                        self.say(dialog, text, named.as_deref()).await;
+                        let speech = Speech {
+                            text,
+                            language: named.as_deref(),
+                            english: None,
+                        };
+                        self.say(dialog, &speech).await;
                     }
                     InboundCallAction::Dial {
                         to,

@@ -63,7 +63,7 @@ OneUptime의 SMPP v3.4 트랜시버 클라이언트를 사용해 내부 엔터�
 - **미디어:** RFC 3550 8 kHz G.711 PCMU(`PT 0`) 및 PCMA(`PT 8`) RTP 스트리밍. 게이트웨이는 G.711만 사용하므로 PBX가 두 형식 중 하나를 제안해야 합니다. 둘 다 없는 통화는 거부하며, 제안된 형식은 로그에 남습니다.
 - **벨 울림 시간:** 호출된 사람의 전화는 30초 동안 울립니다. 그동안 아무도 받지 않으면 게이트웨이가 벨을 멈추고 아무도 응답하지 않았다고 OneUptime에 알립니다.
 - **대화형 DTMF:** RFC 4733 `telephone-event` 패킷과 인밴드 Goertzel 오디오 톤을 모두 감지하며 재생 중 즉시 인터럽트(바지인)를 지원합니다(`1` 인지, `2` 에스컬레이션, `3` 해결).
-- **오프라인 음성 합성:** `/voices`에 마운트된 로컬 Piper ONNX 뉴럴 음성 모델이 있으면 이를 사용하고, 없으면 내장된 eSpeak-NG 다국어 음성 합성으로 자동 폴백합니다.
+- **오프라인 음성 합성:** `/voices`에 마운트된 로컬 Piper ONNX 신경망 음성 모델이 말하는 언어에는 그 모델을 사용하고, 그 밖의 모든 언어에는 내장된 eSpeak-NG를 사용합니다. 둘 다 상대방의 언어를 읽을 수 없으면 통화는 영어로 말합니다.
 - **인증:** 모든 `/call`, `/test`, 액션 링크, 통화 상태 웹훅 요청은 HMAC-SHA256(`X-OneUptime-Signature`)으로 서명됩니다.
 
 ### SIP Voice Gateway 배포
@@ -156,6 +156,16 @@ sipVoiceGateway:
 ```
 
 3. 게이트웨이 컨테이너의 `GET /voices`가 `warning` 없이 `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, `piperVoices`의 모델 목록 및 빈 `orphanedPiperVoices`를 반환하는지 확인합니다. OneUptime은 각 통화의 언어(예: `fr-FR`, `de-DE`, `en-US`)를 일치하는 음성 파일로 자동 라우팅합니다.
+
+### 통화의 언어
+
+OneUptime은 게이트웨이가 말할 내용을 전화를 받는 사람의 언어로 알려 주고, 영어로도 함께 알려 줍니다. 게이트웨이는 한 언어를 다른 언어의 음성으로 읽지 않습니다. 각 엔진이 말하는 OneUptime의 언어는 다음과 같습니다.
+
+- **Piper**는 해당 언어의 음성을 설치하면 그 언어를 말합니다. 음성이 있는 언어는 Dansk, Deutsch, English, Español, فارسی, Français, हिन्दी, Italiano, 한국어, Nederlands, Norsk, Português, Русский, Svenska, 中文 (`zh_CN-huayan-medium`)입니다.
+- **eSpeak-NG**에는 음성 파일이 필요 없습니다. 한자를 읽지 못하는 日本語를 제외하고 OneUptime의 모든 언어를 말합니다.
+- **日本語**의 경우 통화는 영어로 말합니다. Piper용 일본어 음성이 있지만 이미지에 있는 것보다 새로운 Piper가 필요합니다.
+
+음성 파일이 손상되었거나 디스크가 가득 찬 경우처럼 두 엔진 모두 말할 수 없으면 게이트웨이는 전화를 걸지 않습니다. 호출 로그에 이유가 기록되고 온콜 정책은 계속 진행됩니다. 음성이 다시 작동할 때까지 `GET /voices`는 `warning`에, `GET /healthz`는 `ttsWarning`에 이유를 표시합니다.
 
 ### SIP REGISTER 트렁크 등록
 

@@ -1005,6 +1005,7 @@ async fn dispatch_alternative_call(
         about,
         steps: input.steps,
         language: input.language,
+        otherwise: None,
         detects_voicemail: reports_here && detects_voicemail(state, input).await,
     });
     let is_awaited = alt.status_callback_url.is_some() && reports_here;

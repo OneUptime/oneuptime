@@ -63,7 +63,7 @@ El contenedor independiente **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`)
 - **Medios:** transmisión RTP RFC 3550 a 8 kHz G.711 PCMU (`PT 0`) y PCMA (`PT 8`). La pasarela solo habla G.711, así que su PBX debe ofrecer uno de los dos formatos. Rechaza una llamada que no tenga ninguno, y su registro indica los formatos ofrecidos.
 - **Tiempo de timbre:** el teléfono de la persona a la que se avisa suena durante 30 segundos. Si nadie contesta en ese tiempo, la pasarela deja de llamar e informa a OneUptime de que nadie contestó.
 - **DTMF interactivo:** captura tanto paquetes `telephone-event` RFC 4733 como tonos de audio en banda mediante Goertzel con interrupción inmediata de la reproducción (`1` Reconocer, `2` Escalar, `3` Resolver).
-- **Síntesis de voz sin conexión:** utiliza modelos neuronales locales Piper ONNX montados en `/voices` cuando están presentes, con respaldo automático a la síntesis multilingüe integrada eSpeak-NG.
+- **Síntesis de voz sin conexión:** utiliza modelos de voz neuronales Piper ONNX locales montados en `/voices` para los idiomas que hablan, y el eSpeak-NG integrado para todos los demás. Cuando ninguno puede leer el idioma de una persona, la llamada habla en inglés.
 - **Autenticación:** todas las solicitudes a `/call`, `/test`, los enlaces de acción y los webhooks de estado de llamada se firman con HMAC-SHA256 (`X-OneUptime-Signature`).
 
 ### Desplegar el SIP Voice Gateway
@@ -156,6 +156,16 @@ sipVoiceGateway:
 ```
 
 3. Verifique que `GET /voices` en el contenedor de la pasarela devuelve `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, sus modelos cargados en `piperVoices` y una lista `orphanedPiperVoices` vacía sin `warning`. OneUptime enruta automáticamente el idioma de cada llamada (como `fr-FR`, `de-DE` o `en-US`) al archivo de voz correspondiente.
+
+### Idiomas de una llamada
+
+OneUptime le indica a la pasarela qué decir en el idioma de la persona a la que llama, y también en inglés. La pasarela nunca hace leer un idioma con la voz de otro. Estos son los idiomas de OneUptime que habla cada motor:
+
+- **Piper** habla un idioma cuando usted ha instalado una voz para él. Hay voces para Dansk, Deutsch, English, Español, فارسی, Français, हिन्दी, Italiano, 한국어, Nederlands, Norsk, Português, Русский, Svenska, 中文 (`zh_CN-huayan-medium`).
+- **eSpeak-NG** no necesita archivos de voz. Habla todos los idiomas de OneUptime salvo 日本語, cuyos kanji no lee.
+- Para **日本語** la llamada habla en inglés. Hay voces japonesas para Piper, pero necesitan un Piper más nuevo que el de la imagen.
+
+Cuando ninguno de los motores puede hablar, por ejemplo porque un archivo de voz está dañado o el disco está lleno, la pasarela no llama. El registro del aviso dice por qué, y la política de guardia continúa. `GET /voices` indica el motivo en `warning`, y `GET /healthz` en `ttsWarning`, hasta que la voz vuelva a funcionar.
 
 ### Registro de troncal SIP REGISTER
 

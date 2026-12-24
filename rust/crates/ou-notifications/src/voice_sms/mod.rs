@@ -204,7 +204,8 @@ pub use gateway_client::{
 pub(crate) use provider_address::allowed_target;
 pub(crate) use provider_check::settings_problem;
 pub use provider_config::{
-    AlternativeCallGather, AlternativeProviderConfig, MessageAbout, OutgoingMessage, ProviderOwner,
+    AlternativeCallGather, AlternativeProviderConfig, InEnglish, MessageAbout, OutgoingMessage,
+    ProviderOwner,
 };
 pub use provider_settings::ProviderSettings;
 pub(crate) use provider_settings::{parse_secrets_object, read_json_str};
