@@ -288,6 +288,76 @@ pub async fn replace_entity_mutable_metrics(
     Ok(written)
 }
 
+/// Writes the live points `names` of one entity again without the attributes that `is_told`
+/// refuses, for the points that cannot be worked out again from what the database holds. One that
+/// has none of them is left as it is.
+pub async fn take_attributes_off_points(
+    client: &ClickHouseClient,
+    project_id: &str,
+    primary_entity_type: &str,
+    primary_entity_id: &str,
+    names: &[String],
+    is_told: fn(&str) -> bool,
+    retention_days: i64,
+) -> Result<usize, ClickHouseError> {
+    let mut stmt = Statement::from_sql(
+        "SELECT * FROM (\
+         SELECT name, metricPointId, \
+         ifNull(argMax(metricPointType, version), '') AS metricPointType, \
+         toString(toUnixTimestamp64Nano(argMax(time, version))) AS nanoseconds, \
+         argMax(value, version) AS value, argMax(attributes, version) AS attributes, \
+         argMax(isDeleted, version) AS isDeleted FROM ",
+    );
+    stmt.push_identifier(client.database());
+    stmt.push_sql(".MutableMetricItem WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    stmt.push_sql(" AND primaryEntityType = ");
+    stmt.push_param(ChParamType::String, primary_entity_type.to_string());
+    stmt.push_sql(" AND primaryEntityId = ");
+    stmt.push_param(ChParamType::String, primary_entity_id.to_string());
+    stmt.push_sql(" AND name IN ");
+    stmt.push_text_array_param(names, ParamOptions::plain());
+    stmt.push_sql(" GROUP BY name, metricPointId) WHERE isDeleted = false");
+    let rows = client
+        .reading_from_primary()
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await?;
+
+    let mut points = Vec::new();
+    for row in rows {
+        let text = |column: &str| row[column].as_str().unwrap_or_default().to_string();
+        let mut attributes: BTreeMap<String, String> =
+            serde_json::from_value(row["attributes"].clone())
+                .map_err(|error| ClickHouseError::Protocol(error.to_string()))?;
+        let had = attributes.len();
+        attributes.retain(|name, _| is_told(name));
+        let (Some(value), Ok(nanoseconds)) =
+            (row["value"].as_f64(), text("nanoseconds").parse::<i64>())
+        else {
+            continue;
+        };
+        if attributes.len() < had {
+            points.push(MutableMetricPoint {
+                name: text("name"),
+                metric_point_id: text("metricPointId"),
+                metric_point_type: text("metricPointType"),
+                time: DateTime::from_timestamp_nanos(nanoseconds),
+                value,
+                attributes,
+            });
+        }
+    }
+    insert_mutable_metric_points(
+        client,
+        project_id,
+        primary_entity_type,
+        primary_entity_id,
+        &points,
+        retention_days,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,6 +592,56 @@ mod tests {
         assert!(rows
             .iter()
             .any(|r| r["metricPointId"] == "new-1" && r["metricPointType"] == "Gauge"));
+        Ok(())
+    }
+
+    /// A point is written again as it was, without what may no longer be read of it; one that
+    /// says nothing of that is not written.
+    #[tokio::test]
+    async fn attributes_are_taken_off_the_points_that_have_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let stored = [
+            json!({
+                "name": "oneuptime.incident.severity-change", "metricPointId": "severity-change:1",
+                "metricPointType": "Sum", "nanoseconds": "1798192800123456789", "value": 1.0,
+                "attributes": { "incidentId": "inc-1", "ownerUserNames": "Ada Lovelace" },
+                "isDeleted": false,
+            }),
+            json!({
+                "name": "oneuptime.incident.time-to-rca", "metricPointId": "time-to-rca",
+                "metricPointType": "Sum", "nanoseconds": "1798192800000000000", "value": 90.0,
+                "attributes": { "incidentId": "inc-1" }, "isDeleted": false,
+            }),
+        ];
+        let lines: String = stored.iter().map(|row| format!("{row}\n")).collect();
+        let server = spawn_mock_mutable_server("200 OK", lines.leak()).await?;
+        let client = ClickHouseClient::new(ClickHouseConfig::new(server.url.clone()))?;
+        let names = ["oneuptime.incident.severity-change".to_string()];
+        let written = take_attributes_off_points(
+            &client,
+            "p1",
+            "Incident",
+            "inc-1",
+            &names,
+            |name| name == "incidentId",
+            30,
+        )
+        .await?;
+        assert_eq!(written, 1);
+        let rows: Vec<Value> = server.inserts.lock()[0]
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["metricPointId"], "severity-change:1");
+        assert_eq!(row["attributes"], json!({ "incidentId": "inc-1" }));
+        assert_eq!(row["attributeKeys"], json!(["incidentId"]));
+        assert_eq!(row["timeUnixNano"], json!(1_798_192_800_123_456_789_u64));
+        assert_eq!(
+            (&row["value"], &row["isDeleted"]),
+            (&json!(1.0), &json!(false))
+        );
         Ok(())
     }
 

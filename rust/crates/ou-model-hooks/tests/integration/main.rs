@@ -25,6 +25,7 @@ mod incident_feed;
 mod monitor_owner_feeds;
 mod monitor_probes;
 mod monitor_statuses;
+mod named_to_others;
 mod names_of_columns;
 mod not_null_columns_on_create;
 mod notification_rules;
