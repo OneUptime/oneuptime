@@ -82,52 +82,81 @@ fn describe_rollback_first(commands: &[PlanCommand]) -> MarkdownText {
     FeedMarkdown::template(&[said, "."], &[MarkdownArg::Markdown(&command)])
 }
 
-/// What the feed says of `plan`, the plan of the fix `fix_name`, which waits for approval.
+/// Whose plan waits for approval.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Proposer<'a> {
+    /// A round on this target that asks before each change.
+    AskingRound(&'a str),
+    /// A round on this target that runs on its own: the changes that it left to a person.
+    UnattendedRound(&'a str),
+    /// A step of this workflow, or of one without a name.
+    Workflow(Option<&'a str>),
+}
+
+/// What the feed says of `plan`, which waits for approval.
 pub(super) fn describe_proposed_plan_for_feed(
     ai_name: &str,
-    fix_name: Option<&str>,
+    proposer: Proposer<'_>,
     plan: &CommandPlan,
-    target_label: Option<&str>,
-    is_proposed_by_workflow: bool,
 ) -> String {
     let reach = describe_openstack_reach(&plan.commands);
     let puts_back = describe_who_puts_back(&plan.commands);
-    if is_proposed_by_workflow {
-        let source = fix_name
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or("Workflow");
-        return FeedMarkdown::template(
-            &[
-                "⚡ **",
-                " proposes a fix.**",
-                "",
-                " Review the exact command and why, then approve with one click to run it.",
-            ],
-            &[
-                MarkdownArg::Text(source),
-                MarkdownArg::Markdown(&puts_back),
-                MarkdownArg::Text(&reach),
-            ],
-        )
-        .into_string();
-    }
-    let target = target_label.or(fix_name).unwrap_or("the target");
-    let count_text = format!("{} command(s)", plan.commands.len());
     let rollback_first = describe_rollback_first(&plan.commands);
+    let count = plan.commands.len();
+    let commands = format!("{count} command(s)");
+    let changes = match count {
+        1 => "1 change".to_string(),
+        count => format!("{count} changes"),
+    };
+    let (literals, [what, which]) = match proposer {
+        Proposer::Workflow(name) => {
+            let source = name.filter(|name| !name.trim().is_empty());
+            return FeedMarkdown::template(
+                &[
+                    "⚡ **",
+                    " proposes a fix.**",
+                    "",
+                    " Review the exact command and why, then approve with one click to run it.",
+                ],
+                &[
+                    MarkdownArg::Text(source.unwrap_or("Workflow")),
+                    MarkdownArg::Markdown(&puts_back),
+                    MarkdownArg::Text(&reach),
+                ],
+            )
+            .into_string();
+        }
+        Proposer::AskingRound(target) => {
+            let literals = [
+                "⚡ **",
+                " proposes a command fix on ",
+                "** (",
+                ").",
+                "",
+                "",
+                " Review it on the Remediation card: nothing runs until someone approves it.",
+            ];
+            (literals, [target, commands.as_str()])
+        }
+        Proposer::UnattendedRound(target) => {
+            let literals = [
+                "⚡ **",
+                " needs your approval for ",
+                " on ",
+                " that it did not run on its own.**",
+                "",
+                "",
+                " The Remediation card says why: nothing runs until someone approves it.",
+            ];
+            (literals, [changes.as_str(), target])
+        }
+    };
     FeedMarkdown::template(
-        &[
-            "⚡ **",
-            " proposes a command fix on ",
-            "** (",
-            ").",
-            "",
-            "",
-            " Review it on the Remediation card: nothing runs until someone approves it.",
-        ],
+        &literals,
         &[
             MarkdownArg::Text(ai_name),
-            MarkdownArg::Text(target),
-            MarkdownArg::Text(&count_text),
+            MarkdownArg::Text(what),
+            MarkdownArg::Text(which),
             MarkdownArg::Markdown(&rollback_first),
             MarkdownArg::Markdown(&puts_back),
             MarkdownArg::Text(&reach),
