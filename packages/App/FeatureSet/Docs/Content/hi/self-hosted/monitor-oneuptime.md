@@ -338,7 +338,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 कोई मेट्रिक तब दिखता है जब OneUptime उसे पहली बार दर्ज करता है: प्रोब का मेट्रिक सिर्फ़ प्रोब में, और जॉब का मेट्रिक तब जब कोई जॉब चलता है।
 
-This release records all of them, but for those the note above a table leaves out.
+यह रिलीज़ उन सभी को दर्ज करती है, सिवाय उनके जिन्हें किसी टेबल के ऊपर का नोट छोड़ देता है।
 
 ### HTTP अनुरोध
 
@@ -399,7 +399,7 @@ OneUptime के अपने PostgreSQL, ClickHouse और Valkey। `db.system
 
 ### Valkey, कैश और लॉक
 
-`oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
+`oneuptime.cache.rule_set.generation.count` खाली रहती है: Rust सर्वर अपनी बनाई घटनाओं और अलर्ट के बीच किसी प्रोजेक्ट के नियम सँभालकर नहीं रखता, बल्कि हर बार उन्हें पढ़ता है, इसलिए उनकी कोई नई जनरेशन शुरू नहीं होती।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
@@ -416,7 +416,7 @@ OneUptime के अपने PostgreSQL, ClickHouse और Valkey। `db.system
 
 OneUptime की हर प्रोसेस इन्हें दर्ज करती है। Prometheus फ़ॉर्मैट में, `process.runtime.nodejs.eventloop.lag` के पास अपने किसी एट्रिब्यूट के बजाय एक `quantile` लेबल होता है: `mean`, `p99` या `max`।
 
-The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+नाम वही हैं जो Node.js रिलीज़ के थे, इसलिए उनसे बने डैशबोर्ड और अलर्ट काम करते रहते हैं। जो सिर्फ़ Node.js में होता है, वह अब दर्ज नहीं किया जाता: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` और `process.runtime.nodejs.active_resources`। इसके बजाय कंटेनर की मेमोरी सीमा के मुकाबले `process.runtime.nodejs.memory.rss` पर नज़र रखें।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
@@ -533,7 +533,7 @@ The names are those of the Node.js releases, so dashboards and alerts made with 
 
 हर `notification.*` मेट्रिक क्या गिनता है, और उसके एट्रिब्यूट के मान क्या हैं, यह [सूचना डिलीवरी मेट्रिक्स](/docs/self-hosted/notification-delivery-metrics) पर है।
 
-This release records every metric of this table except `oneuptime.create_chain.unfinished_at_shutdown.count`, which stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops.
+यह रिलीज़ इस टेबल की हर मेट्रिक दर्ज करती है, सिवाय `oneuptime.create_chain.unfinished_at_shutdown.count` के, जो खाली रहती है: किसी रिकॉर्ड को बनाने के अनुरोध का जवाब देने से पहले Rust सर्वर उस रिकॉर्ड के नियम चला चुका होता है, उसकी ऑन-कॉल नीतियों के रन लिख चुका होता है और उसके चैनल खोलने वाला जॉब क्यू में डाल चुका होता है। यह जॉब उस सर्वर के रुक जाने पर भी चलता है, इसलिए किसी सर्वर के रुकने पर ऐसा कुछ नहीं खोता जो रिकॉर्ड बनने से शुरू होता है।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
@@ -555,7 +555,7 @@ This release records every metric of this table except `oneuptime.create_chain.u
 
 लोगों ने जो पेज खोल रखे हैं, वे लाइव अपडेट के ज़रिए उन रिकॉर्ड पर नज़र रखते हैं जिन्हें वे दिखाते हैं।
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
+यह रिलीज़ ये दर्ज करती है: जुड़े हुए पेज और वे किस पर नज़र रखते हैं, रिकॉर्ड पर नज़र रखने के अनुरोध, ट्रांसपोर्ट के हिसाब से कनेक्शन, क्यू में डाले गए, बताए गए और छोड़े गए बदलाव, और किसी राइट ने यह जानने के लिए कितना इंतज़ार किया कि उससे पहले उसके रिकॉर्ड कौन पढ़ सकता था। `oneuptime.realtime.cluster.rpc.duration` और `oneuptime.realtime.cluster.rpc.timeout.count` खाली रहती हैं: Rust सर्वर दूसरे सर्वरों पर सुन रहे पेज नहीं ढूँढता। वह हर बदलाव उन सभी को भेजता है, और हर सर्वर अपने पेजों को बताता है। जिस राइट से कोई रिकॉर्ड किसी की पहुँच से हट सकता है, उससे पहले वह उन सभी से पूछता है कि उनके अपने पेजों में से कौन उसे पढ़ सकता था।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
