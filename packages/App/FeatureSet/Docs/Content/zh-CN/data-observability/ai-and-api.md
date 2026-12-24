@@ -45,7 +45,7 @@ AI 代理应该在使用数据之前先检查数据是否新鲜，并在更改�
 | `POST /api/data-observability/checks/apply` | 让项目的检查与一个文件一致，与 `oneuptime data-checks apply` 的作用相同，请求体为 `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | API 密钥 |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | 数据产品的“data as of”徽章 | 徽章自己的令牌 |
 
-表、检查、对账、管道、数据产品、BI 连接和数据仓库作业也是 [API](/docs/api-reference/api-reference) 中的普通资源，可以使用拥有相应权限的 API 密钥读取和更改，也可以通过 MCP 服务器和工作流使用。
+表、检查、对账、管道、数据产品、BI 连接和数据仓库作业也是 [API](/docs/api-reference/api-reference) 中的普通资源，可以使用拥有相应权限的 API 密钥读取和更改，也可以通过 MCP 服务器和工作流使用。在那里保存检查、对账或数据产品时，也会像在仪表板中保存一样创建与之配套的内容：监视器、对账的两个检查、数据产品的 SLO，并使用保存者的权限。如果其中某项无法创建，记录仍会保存：响应在 `X-OneUptime-Write-Warning` 标头中说明原因，工作流则将其写入日志。
 
 ## 指标
 

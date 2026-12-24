@@ -12,7 +12,6 @@ use crate::dashboards_integrations::count_data_observability_attention;
 use crate::data_observability::alert_explanation::{assert_can_read_alert, read_alert_explanation};
 use crate::data_observability::alert_feedback::{record_feedback, AlertFeedback};
 use crate::data_observability::attention::health_of_checks;
-use crate::data_observability::check_alerts::sync_data_check_alert;
 use crate::data_observability::check_ingest::IngestStore;
 use crate::data_observability::circuit_breaker::{
     switched_off_answer, CircuitBreaker, CircuitBreakerRequest,
@@ -24,12 +23,11 @@ use crate::data_observability::database_agent_state::list_database_agents;
 use crate::data_observability::metric_rows::{ClickHouseMetricRowsWriter, MetricRowsWriter};
 use crate::data_observability::overview::{issues, overview, quality, IssuesRequest};
 use crate::data_observability::product_badge::render_data_product_badge;
-use crate::data_observability::product_sync::sync_data_product;
 use crate::data_observability::read_scope::{
     any_of, assert_can_change_check, assert_can_read_table, db, iso, query, row, table,
     DatabaseReach, DatabaseUse, ReadScope, CHECK_NOT_FOUND,
 };
-use crate::data_observability::reconciliation_sync::sync_data_reconciliation;
+use crate::data_observability::set_up_on_save::{RecordKind, SettingUp};
 use crate::data_observability::store_settings::{StoreDesk, DATABASE_NOT_FOUND};
 use crate::data_observability::stores::{
     source_suggestions, storage_paths, store_summaries, Collector, StoreSummary,
@@ -43,7 +41,7 @@ use crate::data_observability::table_reads::{
     late_tables_of_ai_apps, spend_summary, table_dashboards, table_errors, table_sensitivity,
 };
 use crate::data_observability::watched_tables::WatchedTableLimit;
-use crate::security_data::{DO_CONNECT, DO_OPERATE, DO_READ, DO_READ_BY_KEY};
+use crate::security_data::{DO_CONNECT, DO_OPERATE, DO_OPERATE_BY_KEY, DO_READ, DO_READ_BY_KEY};
 use crate::security_data_hooks::data_store::normalized_watched_paths;
 use crate::served_route::{failed, route, Call};
 use crate::service_map_details::request_id_of;
@@ -149,6 +147,19 @@ impl Call {
             .collect();
         queue_collections(&self.pool, &here).await;
         Ok(())
+    }
+
+    /// Makes what goes with a record, or brings it in step, as the caller: what saving the record
+    /// does too. The columns of the record that say what it is now.
+    async fn set_up(&self, kind: RecordKind, id: Uuid) -> Result<Value, DbError> {
+        SettingUp::new(
+            (*self.service).clone(),
+            self.pool.clone(),
+            self.turns.clone(),
+        )
+        .one(kind, self.project_id, id, &self.props)
+        .await
+        .map(Value::Object)
     }
 
     /// Where metric rows go, once a telemetry database is connected.
@@ -557,14 +568,11 @@ route!(
     /// `POST /data-observability/checks/:id/alert`: the check's alert, made, changed or removed
     /// as the check says.
     sync_check_alert,
-    DO_OPERATE,
+    DO_OPERATE_BY_KEY,
     |call| {
         let id = call.path_id("Not found.")?;
         assert_can_change_check(&call.service, call.project_id, id, &call.props).await?;
-        let monitor =
-            sync_data_check_alert(&call.service, &call.pool, call.project_id, id, &call.props)
-                .await?;
-        Ok(json!({ "monitorId": monitor.map(|id| id.to_string()) }))
+        call.set_up(RecordKind::Check, id).await
     }
 );
 
@@ -776,12 +784,10 @@ route!(
     /// `POST /data-observability/data-products/:id/sync`: the product's monitor and SLO, made or
     /// brought in step with it as the caller, who needs their own permission for each.
     sync_product,
-    DO_OPERATE,
+    DO_OPERATE_BY_KEY,
     |call| {
         let id = call.path_id("Not found.")?;
-        let synced =
-            sync_data_product(&call.service, &call.pool, call.project_id, id, &call.props).await?;
-        Ok(synced.to_json())
+        call.set_up(RecordKind::DataProduct, id).await
     }
 );
 
@@ -790,21 +796,12 @@ route!(
     /// monitor, made or brought in step with it as the caller, then both checks run at their
     /// stores' next collections. A trial without a card is held back from data checks.
     sync_reconciliation,
-    DO_OPERATE,
+    DO_OPERATE_BY_KEY,
     |call| {
         call.assert_may_use(TrialHeldBackFeature::DataChecks)
             .await?;
         let id = call.path_id("Not found.")?;
-        let synced = sync_data_reconciliation(
-            &call.service,
-            &call.pool,
-            call.project_id,
-            id,
-            &call.props,
-            call.now,
-        )
-        .await?;
-        Ok(synced.to_json())
+        call.set_up(RecordKind::Reconciliation, id).await
     }
 );
 

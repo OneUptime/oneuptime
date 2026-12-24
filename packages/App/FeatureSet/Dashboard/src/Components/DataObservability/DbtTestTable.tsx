@@ -1,4 +1,5 @@
 import DataObservabilityApi from "./DataObservabilityApi";
+import { isAlertNotSetUp } from "./DataCheckAlertConditionWords";
 import DataCheck from "Common/Models/DatabaseModels/DataCheck";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { Gray500, Green500, Red500, Yellow500 } from "Common/Types/BrandColors";
@@ -151,7 +152,7 @@ const DbtTestTable: FunctionComponent<ComponentProps> = (
           buttonStyleType: ButtonStyleType.NORMAL,
           icon: IconProp.Bell,
           isVisible: (item: DataCheck): boolean => {
-            return !item.alertCondition;
+            return !item.alertCondition || isAlertNotSetUp(item);
           },
           onClick: async (
             item: DataCheck,
@@ -274,7 +275,13 @@ const DbtTestTable: FunctionComponent<ComponentProps> = (
                     <TableEmptyValue />
                   )}
                 </span>
-                {check.alertCondition ? (
+                {isAlertNotSetUp(check) ? (
+                  <span className="block whitespace-normal text-xs text-yellow-700">
+                    {translator.translateText(
+                      "Nobody is told yet: its alert is not set up.",
+                    )}
+                  </span>
+                ) : check.alertCondition ? (
                   <span className="block whitespace-nowrap text-xs text-gray-500">
                     {translator.translateText("Alerts on failures")}
                   </span>

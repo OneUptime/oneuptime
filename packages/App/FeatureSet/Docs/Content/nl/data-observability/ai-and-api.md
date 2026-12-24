@@ -45,7 +45,7 @@ Beide werken met een alleen-lezen aanmelding, en antwoorden als de persoon of AP
 | `POST /api/data-observability/checks/apply` | Laat de controles van het project overeenkomen met een bestand, zoals `oneuptime data-checks apply` doet, met `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | Een API-sleutel |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | De badge "data as of" van een dataproduct | Het eigen token van de badge |
 
-Tabellen, controles, reconciliaties, pipelines, dataproducten, BI-koppelingen en warehousetaken zijn ook gewone resources van de [API](/docs/api-reference/api-reference), die je leest en wijzigt met een API-sleutel die de bijbehorende machtigingen heeft, en van de MCP-server en workflows.
+Tabellen, controles, reconciliaties, pipelines, dataproducten, BI-koppelingen en warehousetaken zijn ook gewone resources van de [API](/docs/api-reference/api-reference), die je leest en wijzigt met een API-sleutel die de bijbehorende machtigingen heeft, en van de MCP-server en workflows. Wie daar een controle, een reconciliatie of een dataproduct opslaat, maakt net als in het dashboard ook wat erbij hoort: een monitor, de twee controles van een reconciliatie, de SLO van een dataproduct, met de machtigingen van wie opslaat. Kan iets daarvan niet worden gemaakt, dan wordt het record toch opgeslagen: het antwoord geeft de reden in de header `X-OneUptime-Write-Warning`, en een workflow schrijft die in zijn log.
 
 ## Metrieken
 

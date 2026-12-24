@@ -574,6 +574,10 @@ function reconciliation(): DataReconciliation {
     targetMeasure: DataReconciliationMeasure.RowCount,
     toleranceType: DataReconciliationToleranceType.Percent,
     tolerance: 5,
+    // What saving it makes.
+    sourceDataCheckId: new ObjectID("5a5a5a5a-0000-4000-8000-000000000001"),
+    targetDataCheckId: new ObjectID("5a5a5a5a-0000-4000-8000-000000000002"),
+    monitorId: new ObjectID("5a5a5a5a-0000-4000-8000-000000000003"),
   });
   return item;
 }

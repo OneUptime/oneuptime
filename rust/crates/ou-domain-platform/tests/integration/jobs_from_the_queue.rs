@@ -16,6 +16,9 @@ use ou_db_pg::{
 use ou_domain_core::live_clients::{connection_read_job, CLOUD_CONNECTION_READ_QUEUE};
 use ou_domain_platform::data_observability::collection::{collect_store_job, DueStoreCollection};
 use ou_domain_platform::data_observability::owed_metrics::{OwedBy, OwedMetrics};
+use ou_domain_platform::data_observability::set_up_on_save::{
+    set_up_saved_records_job, RecordKind,
+};
 use ou_domain_platform::data_observability::table_usage_jobs;
 use ou_domain_platform::data_security::{ai, jobs};
 use ou_domain_platform::register_executors;
@@ -57,6 +60,7 @@ const STORE: Uuid = Uuid::from_u128(1);
 const ISSUE: Uuid = Uuid::from_u128(2);
 const CASE: Uuid = Uuid::from_u128(3);
 const CONNECTION: Uuid = Uuid::from_u128(4);
+const CHECK: Uuid = Uuid::from_u128(5);
 
 /// A server with one project and one person, whose records queue their jobs as they are written.
 struct Server {
@@ -251,6 +255,11 @@ impl Server {
                 StdDuration::ZERO,
                 None,
             ),
+            set_up_saved_records_job(
+                RecordKind::Check,
+                vec![(project, CHECK)],
+                InteractionProps::for_user(self.person.to_string(), Some(&project_id)),
+            ),
             connection_read_job(
                 CLOUD_CONNECTION_READ_QUEUE,
                 "cloudConnectionId",
@@ -397,6 +406,7 @@ async fn a_job_asked_for_while_it_runs_runs_once_more_after_it() -> TestResult {
         [
             "CloudConnection:Read",
             "DataObservability:DiscoverTableUsage",
+            "DataObservability:SetUpSavedRecords",
             "DataObservability:WriteOwedMetrics",
             "DetectionRules:EvaluateRealTime",
             "SecurityCases:CloseSourceAlerts",

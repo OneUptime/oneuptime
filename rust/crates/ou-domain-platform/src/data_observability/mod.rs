@@ -81,6 +81,7 @@ pub mod read_scope;
 pub mod reconciliation;
 pub mod reconciliation_compare;
 pub mod reconciliation_sync;
+pub mod set_up_on_save;
 pub mod spend_ingest;
 pub mod staging_comparison;
 pub mod storage_paths;
