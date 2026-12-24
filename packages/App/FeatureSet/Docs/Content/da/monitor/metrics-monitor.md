@@ -150,7 +150,7 @@ En sum eller en optælling regnes kun som lav på et fuldstændigt datapunkt med
 
 En metrik-monitor, der er oprettet i Opret monitor, starter med én regel på sin første forespørgsel: **Gennemsnittet** over **Seneste 5 minutter**, **Over** den **Værdi**, du angiver, og **Opret en advarsel**.
 
-En ny metrik-monitor, der er oprettet via API'et eller Terraform uden kriterier, starter med to kriterier på sin første forespørgsel, begge med aggregeringen **Vilkårlig værdi**:
+En ny metrik-monitor, der er oprettet via API'et eller Terraform, har kun de kriterier, du giver den. Uden kriterier bliver den aldrig vurderet og forbliver i den status, den startede i. Disse to på dens første forespørgsel er en begyndelse, begge med aggregeringen **Vilkårlig værdi**:
 
 | Kriterium | Betingelse | Effekt |
 | --- | --- | --- |
@@ -247,10 +247,10 @@ Skriv det, for eksempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5
 
 ### Fastlæg reglen
 
-I **Hvornår der advares** vælger du under **Målt som**, hvordan hver serie måles, og derefter et **Tidsvindue**, en **Betingelse** og en **Værdi**, som for metrikforespørgsler. Udtrykket evalueres hvert minut i vinduet, så **Hver værdi (hele vinduet)** over **Seneste 5 minutter** kræver, at en serie overskrider i fem minutter, som `for: 5m` gør i en advarselsregel i Prometheus.
+I **Hvornår der advares** vælger du under **Målt som**, hvordan hver serie måles, og derefter et **Tidsvindue**, en **Betingelse** og en **Værdi**, som for metrikforespørgsler. Udtrykket evalueres hvert minut i vinduet, så **Hver værdi (hele vinduet)** over **Seneste 5 minutter** kræver, at en serie overskrider i fem minutter, som `for: 5m` gør i en advarselsregel i Prometheus. Et vindue på mere end en time evalueres i stedet 30 til 60 gange med lige store mellemrum, et døgns hvert 24. minut: det, der sker mellem to af dem, ses ikke.
 :::
 
-- **En sammenligning i udtrykket** beholder kun de serier, den gælder for: `rate(errors_total[5m]) > 0.1` returnerer serierne over 0.1 og ingen andre. Klik på **Flyt til Hvornår der advares** for at gøre den til reglens sammenligning, så diagrammet viser hver serie, og reglen bedømmer hver enkelt. Så længe sammenligningen står i udtrykket, kræver **Hver værdi (hele vinduet)**, at den gælder hvert minut. Et minut, hvor den ikke gør, selv om dataene er der, starter ventetiden forfra og løser advarslen, som i Prometheus, og monitorens log nævner det minut. Et minut uden data gør ingen af delene.
+- **En sammenligning i udtrykket** beholder kun de serier, den gælder for: `rate(errors_total[5m]) > 0.1` returnerer serierne over 0.1 og ingen andre. Klik på **Flyt til Hvornår der advares** for at gøre den til reglens sammenligning, så diagrammet viser hver serie, og reglen bedømmer hver enkelt. Så længe sammenligningen står i udtrykket, kræver **Hver værdi (hele vinduet)**, at den gælder hvert minut, der evalueres. Et minut, hvor den ikke gør, selv om dataene er der, starter ventetiden forfra og løser advarslen, som i Prometheus, og monitorens log nævner det minut. Et minut uden data gør ingen af delene.
 - **Hver serie bedømmes ved hver kontrol.** Én kontrol gemmer op til 60.000 datapunkter, for eksempel dem fra 1.000 serier over en time eller fra 12.000 over 5 minutter. Når udtrykket returnerer flere, gemmer den først serierne med en åben advarsel eller hændelse, derefter dem, der opfylder et kriterium. Kun når de alene er for mange, udelades nogle af dem: intet åbnes eller løses for dem ved den kontrol, og monitorens log siger, hvor mange de er. Aggreger så udtrykket med `sum by (...)`, tilføj label-matchere, eller gør tidsvinduet kortere.
 - **Grænserne for enhver PromQL-forespørgsel gælder**, over metrikkerne for de tjenester, monitoren nævner, eller for hele projektet, når den ikke nævner nogen.
 - **Dens diagrammer tegner udtrykket.** Kortet øverst på monitorens side **Oversigt** tegner hver serie, udtrykket returnerer, og en hændelse eller advarsel, den åbner, tegner den ene serie, der åbnede den, med kriteriets værdi som en linje og den side, der advarer, skraveret. De læser udtrykket, som du må læse det, med de samme grænser som siden [PromQL](/docs/telemetry/promql).

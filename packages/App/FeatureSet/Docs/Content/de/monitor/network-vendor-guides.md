@@ -90,7 +90,7 @@ Die ersten beiden stehen in der Liste **Warnung erstellen**; für die dritte öf
 
 ### Traps
 
-Jede Sophos-Benachrichtigung ist derselbe Trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), mit dem Ereignis als Text in `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Um für eine Art von Ereignis zu warnen, kombinieren Sie **SNMP-Trap empfangen (Trap-OID)** Gleich `1.3.6.1.4.1.2604.5.1.8.1.1` mit **SNMP-Trap-Varbind-Wert** auf diesem Varbind, zum Beispiel Enthält `IPSec`. Stellen Sie das Trap-Ziel der Firewall auf SNMP v2c: Der Trap-Empfänger der Sonde nimmt v1- und v2c-Traps an.
+Jede Sophos-Benachrichtigung ist derselbe Trap, `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`), mit dem Ereignis als Text in `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Um für eine Art von Ereignis zu warnen, kombinieren Sie **SNMP-Trap empfangen (Trap-OID)** Gleich `1.3.6.1.4.1.2604.5.1.8.1.1` mit **SNMP-Trap-Varbind-Wert** auf diesem Varbind, zum Beispiel Enthält `IPSec`. Stellen Sie das Trap-Ziel der Firewall auf SNMP v2c, oder auf SNMPv3 mit dem Benutzer, mit dem OneUptime die Firewall abfragt: Der Trap-Empfänger der Sonde nimmt v1-, v2c- und v3-Traps an.
 
 ## Extreme Networks (EXOS / Switch Engine und Fabric Engine / VOSS)
 

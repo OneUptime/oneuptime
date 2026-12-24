@@ -223,7 +223,7 @@ Voeg één filter toe per veld dat u wilt controleren; elk filter kan een eigen 
 
 | Naam | Wat het is |
 | --- | --- |
-| `axios` | Een HTTP-client op basis van promises: roep `axios(...)` aan, of `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` en `create`. De grootte van verzoeken en antwoorden is beperkt (elk 10 MB), omleidingen worden niet gevolgd en de proxy van een sonde wordt niet gebruikt. |
+| `axios` | Een HTTP-client op basis van promises: roep `axios(...)` aan, of `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request` en `create`. Alle verzoeken van één uitvoering samen zijn beperkt tot 10 MB, en alle antwoorden ook, omleidingen worden niet gevolgd en de proxy van een sonde wordt niet gebruikt. |
 | `crypto` | `createHash` en `createHmac` (roep `update()` aan voor elk deel, dan `digest()`), `randomBytes`, `randomInt` en `randomUUID`. Het is niet de `crypto`-module van Node.js: er zijn geen cijfers en geen handtekeningen. |
 | `http`, `https` | Alleen hun klasse `Agent`, om aan `axios` mee te geven, bijvoorbeeld `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Er is geen `request` en geen `get`. |
 | `console.log` | Logt gegevens voor debugging. Alleen `console.log` bestaat; `console.error` en de andere niet. |

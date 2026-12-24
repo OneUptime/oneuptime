@@ -89,7 +89,7 @@ Envoyez des requêtes **GET** ou **POST** à cette URL. HEAD est accepté et tra
 
 ### Envoyer un corps de requête
 
-Si vous voulez atteindre des champs du corps — `{{requestBody.status}}` dans un titre d'incident, un chemin JSON dans le regroupement d'incidents, ou un critère d'expression JavaScript —, envoyez `Content-Type: application/json`. C'est le format que cette documentation suppose partout. Le corps doit être un objet ou un tableau JSON : un JSON mal formé, ou une valeur nue comme `"error"`, est refusé avec un `500`.
+Si vous voulez atteindre des champs du corps — `{{requestBody.status}}` dans un titre d'incident, un chemin JSON dans le regroupement d'incidents, ou un critère d'expression JavaScript —, envoyez `Content-Type: application/json`. C'est le format que cette documentation suppose partout. Le corps doit être un objet ou un tableau JSON : un JSON mal formé, ou une valeur nue comme `"error"`, est refusé avec un `400`.
 
 | Type de contenu | Ce que voient critères et modèles |
 | --- | --- |
@@ -558,7 +558,7 @@ Les noms et valeurs d'en-tête sont comparés en entier. Donnez la valeur compl�
 Cliquez sur **Confirmer l'abonnement** dans la carte **Résumé du moniteur** de la **Vue d'ensemble** du moniteur. Si des requêtes plus récentes sont arrivées, ouvrez **Journaux de surveillance** et cliquez sur **Voir le résumé** sur la ligne de la confirmation. Quand **Conserver le contenu de la requête** est désactivé, le moniteur ne conserve aucun corps, donc aucun lien non plus : activez-le dans les **Paramètres** du moniteur, et la dernière requête s'affiche de nouveau avec son lien.
 :::
 
-:::details L'expéditeur reçoit un 500
+:::details L'expéditeur reçoit un 400
 La requête annonce `Content-Type: application/json` mais son corps n'est pas un objet ou un tableau JSON. Envoyez un JSON valide, ou un autre type de contenu.
 :::
 

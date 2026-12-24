@@ -342,7 +342,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 **性能分析默认关闭：** 它每个节点消耗的 CPU 和内存比 eBPF 插桩更多。用 `--set profiling.enabled=true` 开启它。
 
-如果同时开启了 eBPF 插桩(默认)，每个样本都会带有它所属的追踪，因此每个 Span 都有自己的火焰图。为此，Chart 会要求 OBI 保持当前的追踪上下文可用(`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`)，这会让被插桩的应用在每次异步上下文切换时付出少许开销。设置 `profiling.obiProcessContext=false` 可得到不关联 Span 的火焰图。
+如果同时开启了 eBPF 插桩(默认关闭)，每个样本都会带有它所属的追踪，因此每个 Span 都有自己的火焰图。为此，Chart 会要求 OBI 保持当前的追踪上下文可用(`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`)，这会让被插桩的应用在每次异步上下文切换时付出少许开销。设置 `profiling.obiProcessContext=false` 可得到不关联 Span 的火焰图。
 
 性能分析需要 **Linux 5.10** 或更高版本，以及一个拥有节点进程 ID 的特权 Pod：它无法在 GKE Autopilot 或 EKS Fargate 上运行，它们的预设会让它保持关闭。在本身就是容器的节点上(例如 kind 或 k3d)，它无法区分进程，几乎没有样本能关联到 Span。
 

@@ -119,7 +119,7 @@ De criteria van een logs-monitor hebben één **Filtertype**: **Aantal logs**, h
 | **Afwijkend laag** | onder dat bereik ligt |
 | **Afwijkend** | buiten dat bereik ligt, in welke richting ook |
 
-De anomaliecondities hebben geen **Waarde**. Kies een **Gevoeligheid** (Laag, Gemiddeld, de standaard, of Hoog) en, in de eigen criteria, een **Baseline-venster** van 14 (de standaard), 28, 60 of 90 dagen. OneUptime zet het aantal om in een tempo per minuut en vergelijkt dat met vensters van dezelfde lengte rond hetzelfde tijdstip in eerdere weken, zo ver als het **Baseline-venster** teruggaat; wat er nu gebeurt, hoort nooit bij die vergelijking. De baseline omvat alleen de services en ernstniveaus van de monitor: de tekst- en attribuutfilters horen er niet bij. Minuten zonder logs tellen ook mee, dus een service die vaak stil is, telt niet als ongewoon laag omdat hij stil is. Een venster telt alleen als ongewoon hoog ten opzichte van de vensters met logs, en alleen met minstens 20, 10 of 5 logs bij de gevoeligheid Laag, Gemiddeld of Hoog, zodat noch de gebruikelijke piek van een taak noch de eerste paar regels van een stille service het laten afgaan. Zolang de services van de monitor geen twee weken geschiedenis hebben, is het criterium nog aan het leren en gaat het niet af.
+De anomaliecondities hebben geen **Waarde**. Kies een **Gevoeligheid** (Laag, Gemiddeld, de standaard, of Hoog) en, in de eigen criteria, een **Baseline-venster** van 14 (de standaard), 28, 60 of 90 dagen. OneUptime zet het aantal om in een tempo per minuut en vergelijkt dat met vensters van dezelfde lengte rond hetzelfde tijdstip in eerdere weken, zo ver als het **Baseline-venster** teruggaat; wat er nu gebeurt, hoort nooit bij die vergelijking. De baseline telt met alle filters van de monitor, ook met de tekst- en attribuutfilters. Een monitor met een daarvan heeft de opgeslagen logs van meer dan twee weken nodig: waar die korter worden bewaard, blijft het criterium leren en gaat het nooit af. Minuten zonder logs tellen ook mee, dus een service die vaak stil is, telt niet als ongewoon laag omdat hij stil is. Een venster telt alleen als ongewoon hoog ten opzichte van de vensters met logs, en alleen met minstens 20, 10 of 5 logs bij de gevoeligheid Laag, Gemiddeld of Hoog, zodat noch de gebruikelijke piek van een taak noch de eerste paar regels van een stille service het laten afgaan. Zolang de services van de monitor geen twee weken geschiedenis hebben, is het criterium nog aan het leren en gaat het niet af.
 
 Een logs-monitor die in Monitor maken is aangemaakt, begint met de regel van wat u onder **Waarover moet deze monitor je informeren?** hebt gekozen:
 
@@ -129,7 +129,7 @@ Een logs-monitor die in Monitor maken is aangemaakt, begint met de regel van wat
 | **Er verschijnt een bericht** | **Meer dan** `0` in **Laatste 5 minuten** | Maakt een waarschuwing, die zichzelf oplost |
 | **Logs blijven weg** | **Precies** `0` in **Laatste 10 minuten** | Meldt een incident, dat zichzelf oplost |
 
-Een logs-monitor die via de API of Terraform zonder criteria is aangemaakt, begint met deze criteria:
+Een logs-monitor die via de API of Terraform is aangemaakt, heeft alleen de criteria die u hem geeft. Zonder criteria wordt hij nooit beoordeeld en blijft hij in de status waarin hij begon. Deze twee zijn een begin:
 
 | Criterium | Filter | Effect |
 | --- | --- | --- |
@@ -250,7 +250,7 @@ De criteria worden van boven naar beneden gecontroleerd en de eerste overeenkoms
 :::
 
 :::details Een anomaliecriterium gaat nooit af
-Het is nog aan het leren: de services van de monitor hebben nog geen twee weken geschiedenis. Bij een monitor met **Groeperen op attributen** komen anomaliecondities nooit overeen; gebruik daar een drempel.
+Het is nog aan het leren: de services van de monitor hebben nog geen twee weken geschiedenis, of de monitor filtert op tekst of attribuut en zijn logs worden niet langer dan twee weken bewaard. Bij een monitor met **Groeperen op attributen** komen anomaliecondities nooit overeen; gebruik daar een drempel.
 :::
 
 :::details Groepswaarschuwingen komen binnen zonder groepswaarde

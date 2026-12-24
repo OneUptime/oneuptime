@@ -202,7 +202,7 @@ En monitor som aldri har mottatt en e-post, regner opprettelsestidspunktet som d
 | --------------------- | ------------------------------------- |
 | **Evalueres til sann** | Uttrykket returnerer en sann verdi |
 
-Uttrykket kjører i en sandkasse uten bundne e-postfelt, så det kan ikke lese emnet, avsenderen, innholdet eller mottakeren til meldingen som utløste kontrollen. Bruk filtertypene **E-postemne**, **Avsenderadresse for e-post**, **E-postinnhold** og **Mottakeradresse for e-post** for å sjekke innholdet i e-posten.
+Uttrykket kan lese e-posten som utløste kontrollen: `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` og `{{emailHeaders}}` fylles inn. For å sjekke bare én av dem trenger filtertypene **E-postemne**, **Avsenderadresse for e-post**, **E-postinnhold** og **Mottakeradresse for e-post** ikke noe uttrykk.
 
 ## Eksempler på konfigurasjoner
 
