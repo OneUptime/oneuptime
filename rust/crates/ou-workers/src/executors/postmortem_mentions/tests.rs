@@ -4,8 +4,11 @@ use super::*;
 use crate::execution::DeadlineReason;
 use crate::notices_on_their_way;
 use crate::test_helpers::{capture_mail_service, seed_person, seed_row, test_deps, CapturedEmails};
+use chrono::Utc;
+use ou_realtime::postmortem::{PgPostmortemDocumentStore, PostmortemDocumentStore as _};
 use ou_testkit::TestPgDatabase;
 use sqlx::PgPool;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::sleep;
 
@@ -105,6 +108,19 @@ impl Shop {
         let failure = report.into_failure().map(|failure| failure.to_string());
         Ok((taken, self.mailed().await, failure))
     }
+
+    /// One run of the job that settles the postmortems themselves: whom it mailed.
+    async fn settle(&self) -> TestResult<Vec<String>> {
+        let notifier = WorkerPostmortemMentionNotifier::new(self.deps.clone());
+        let store = PgPostmortemDocumentStore::new(self.pool.clone())
+            .with_mention_notifier(Arc::new(notifier));
+        let now = Utc::now();
+        store
+            .settle_due_documents(now, now, 10)
+            .await
+            .map_err(|refusal| format!("{refusal:?}"))?;
+        Ok(self.mailed().await)
+    }
 }
 
 fn whole(permission: &str) -> (Value, Option<&'static str>) {
@@ -149,7 +165,7 @@ async fn only_those_who_may_read_the_incident_are_told_of_a_mention() -> TestRes
         .await?;
     let told = shop.run(&JobDeadline::none()).await?;
     assert_eq!(told, (1, vec!["mia".to_string(), "pat".to_string()], None));
-    notifier.notify(&in_the_text).await?;
+    notifier.prepare(&in_the_text).await?.await;
     assert_eq!(shop.mailed().await, ["mia", "pat"]);
 
     // Now it is private: its owner and the project's owner may read it still.
@@ -165,7 +181,7 @@ async fn only_those_who_may_read_the_incident_are_told_of_a_mention() -> TestRes
         mentioned_by_user_id: Some(mia),
         ..in_the_text
     };
-    notifier.notify(&by_mia).await?;
+    notifier.prepare(&by_mia).await?.await;
     assert_eq!(shop.mailed().await, ["ana", "pat"]);
     Ok(())
 }
@@ -180,6 +196,18 @@ async fn a_mention_that_cannot_be_read_now_is_told_by_the_next_run() -> TestResu
     let mia = shop.person("mia", &[whole("ProjectMember")]).await?;
     shop.comment("Is this the root cause?", &ana, &[&mia])
         .await?;
+    // An editing session of the postmortem itself was closed, and nobody was told yet.
+    sqlx::query(
+        r#"INSERT INTO "ou_postmortem_mentions"
+             ("project_id", "incident_id", "mentioned_by", "people", "context")
+           VALUES ($1::uuid, $2::uuid, $3::uuid, ARRAY[$4::uuid], 'Is this the root cause?')"#,
+    )
+    .bind(&shop.project)
+    .bind(&shop.incident)
+    .bind(&ana)
+    .bind(&mia)
+    .execute(&shop.pool)
+    .await?;
     let rename = |from: &str, to: &str| {
         let sql = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
         let pool = shop.pool.clone();
@@ -189,15 +217,19 @@ async fn a_mention_that_cannot_be_read_now_is_told_by_the_next_run() -> TestResu
     for table in ["Project", "TeamPermission"] {
         rename(table, "NotReadable").await?;
         let run = shop.run(&JobDeadline::none()).await;
+        let settled = shop.settle().await;
         rename("NotReadable", table).await?;
         let (taken, mailed, failure) = run?;
         assert_eq!((taken, mailed.len()), (0, 0), "{table}");
         assert!(failure.is_some(), "{table}");
+        assert_eq!(settled?.len(), 0, "{table}");
     }
     let told = shop.run(&JobDeadline::none()).await?;
     assert_eq!(told, (1, vec!["mia".to_string()], None));
+    assert_eq!(shop.settle().await?, ["mia"]);
     let again = shop.run(&JobDeadline::none()).await?;
     assert_eq!(again, (0, Vec::new(), None), "each is told once");
+    assert_eq!(shop.settle().await?.len(), 0, "each is told once");
     Ok(())
 }
 

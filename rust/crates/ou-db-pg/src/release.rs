@@ -141,6 +141,13 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_357_550_000,
+            name: "AddPostmortemMentionsToTell".to_string(),
+            sql: include_str!("../migrations/1809357550000-AddPostmortemMentionsToTell.sql")
+                .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
             timestamp: 1_809_357_600_000,
             name: "NetworkSitesAreWorkedOutOnceAfterAnUpdate".to_string(),
             sql: include_str!(
