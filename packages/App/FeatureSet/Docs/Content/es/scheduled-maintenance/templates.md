@@ -115,7 +115,7 @@ Una plantilla creada antes de que las plantillas tuvieran zona horaria muestra *
 
 Pon **Primer evento programado a las** con tanta antelación al inicio como quieras que tus clientes se enteren del trabajo. Las tres horas deben estar en el futuro al crear la plantilla, el evento debe crearse antes de empezar y de terminar, y debe empezar antes de terminar; el formulario dice qué regla incumple una hora.
 
-Una tarea revisa las plantillas recurrentes cada minuto. Cuando llega la próxima hora de una plantilla, crea el evento y adelanta esa hora al próximo evento de la programación. La lista de plantillas muestra esa hora en su columna **Evento recurrente**, y **No** para una plantilla que no se repite. Un evento creado por la programación es como cualquier otro: se ejecutan sus reglas, se añaden sus propietarios y sus suscriptores se enteran de que está programado.
+Una tarea revisa las plantillas recurrentes cada minuto. Cuando llega la próxima hora de una plantilla, crea el evento y adelanta esa hora al próximo evento de la programación. Si el servidor estuvo un tiempo sin funcionar, la tarea crea todos los eventos que quedaron pendientes y aún no han terminado. La lista de plantillas muestra esa hora en su columna **Evento recurrente**, y **No** para una plantilla que no se repite. Un evento creado por la programación es como cualquier otro: se ejecutan sus reglas, se añaden sus propietarios y sus suscriptores se enteran de que está programado.
 
 ## Cambiar o detener una plantilla
 
@@ -135,6 +135,8 @@ Las tres primeras horas deben ser posteriores al momento actual cuando la creas.
 
 :::details Una plantilla recurrente no creó ningún evento
 Comprueba que **Evento recurrente** sigue activado y mira la hora en la columna **Evento recurrente** de la lista: el evento se crea entonces, no en su inicio. La tarea se ejecuta cada minuto, así que espera un minuto.
+
+Si la lista y la página de la plantilla dicen que se debería haber creado un evento pero aún no se ha creado, OneUptime no pudo crearlo. Lo vuelve a intentar cada minuto hasta que el evento se crea o pasa su hora de fin, y después sigue con el próximo. En un OneUptime autoalojado, el log del servidor dice por qué.
 :::
 
 :::details Los eventos de una plantilla recurrente llegan una hora antes o después tras el cambio de hora

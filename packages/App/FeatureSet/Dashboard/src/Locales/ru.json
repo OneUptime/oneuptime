@@ -4897,6 +4897,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "Событие переходит в это состояние, когда обслуживание заканчивается. Его можно переименовать, но нельзя удалить.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "Событие переходит в это состояние, когда начинается обслуживание, поэтому его нельзя архивировать.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "Событие переходит в это состояние, когда начинается обслуживание. Его можно переименовать, но нельзя удалить.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "Событие должно было быть создано {{date}}, но ещё не создано. OneUptime повторяет попытку каждую минуту.",
   "An event that never reaches this moment gets no number, rather than a zero.": "Событие, которое так и не дойдёт до этого момента, не получает значения вместо нуля.",
   "An event your project named in a log pipeline: {{name}}.": "Событие, которому ваш проект дал имя в конвейере журналов: {{name}}.",
   "An example of what this page shows once it is in use.": "Пример того, что показывает эта страница, когда ею пользуются.",

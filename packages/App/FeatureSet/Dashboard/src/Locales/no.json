@@ -4897,6 +4897,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "En hendelse går over i denne tilstanden når vedlikeholdet slutter. Den kan gis nytt navn, men ikke slettes.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "En hendelse går over til denne statusen når vedlikeholdet starter, så den kan ikke arkiveres.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "En hendelse går over i denne tilstanden når vedlikeholdet starter. Den kan gis nytt navn, men ikke slettes.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "En hendelse skulle ha blitt opprettet {{date}}, men det har ikke skjedd ennå. OneUptime prøver igjen hvert minutt.",
   "An event that never reaches this moment gets no number, rather than a zero.": "En hendelse som aldri når dette tidspunktet, får ikke noe tall i stedet for null.",
   "An event your project named in a log pipeline: {{name}}.": "En hendelse prosjektet ditt har gitt navn i en loggpipeline: {{name}}.",
   "An example of what this page shows once it is in use.": "Et eksempel på hva denne siden viser når den er i bruk.",
