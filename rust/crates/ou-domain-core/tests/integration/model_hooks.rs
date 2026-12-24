@@ -454,6 +454,32 @@ async fn a_person_reads_the_shared_views_and_their_own() -> TestResult {
         let rows = views(Some(select.clone()), props).await?;
         assert_eq!(names(&rows), every_view);
     }
+
+    // Another's views are not counted, and take no place on a page either.
+    let table = ou_db_pg::metadata::find_table("TableView").ok_or("no such table")?;
+    let count = |props: InteractionProps| {
+        let service = &service;
+        async move {
+            service
+                .count_by(table, Map::new(), None, &props, false)
+                .await
+        }
+    };
+    assert_eq!(count(owner(ADA)).await?.count, 2);
+    assert_eq!(count(master_admin()).await?.count, 4);
+    let (sort, select) = (object(json!({ "name": "ASC" })), object(select));
+    let ada = owner(ADA);
+    let page = service.find_by(
+        table,
+        Map::new(),
+        Some(&select),
+        Some(&sort),
+        1,
+        1,
+        &ada,
+        false,
+    );
+    assert_eq!(names(&page.await?.rows), ["c shared"]);
     Ok(())
 }
 

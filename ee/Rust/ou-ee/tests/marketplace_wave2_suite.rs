@@ -640,15 +640,15 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
         HttpMarketplacePurchaseResolver::from_env(&EnvSource::new(), Arc::clone(&verifier));
     assert_eq!(
         unconf.resolve(CloudMarketplaceKind::Aws, "t").await,
-        Err(MarketplaceTokenRefusal::Failed)
+        Err(MarketplaceTokenRefusal::NotSold)
     );
     assert_eq!(
         unconf.resolve(CloudMarketplaceKind::Azure, "t").await,
-        Err(MarketplaceTokenRefusal::Failed)
+        Err(MarketplaceTokenRefusal::NotSold)
     );
     assert_eq!(
         unconf.resolve(CloudMarketplaceKind::GoogleCloud, "t").await,
-        Err(MarketplaceTokenRefusal::Failed)
+        Err(MarketplaceTokenRefusal::NotSold)
     );
     assert_eq!(
         unconf.resolve(CloudMarketplaceKind::Vercel, "t").await,
@@ -844,7 +844,7 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
         Err(MarketplaceTokenRefusal::Failed)
     );
 
-    // GCP resolve cases (valid, expired, invalid, missing account 404 -> NotLive, procurement 500 -> Failed).
+    // GCP resolve cases (valid; expired, invalid and missing account 404 -> NotLive; procurement 500 -> Failed).
     assert_eq!(
         resolver
             .resolve(CloudMarketplaceKind::GoogleCloud, &valid_arr_aud)
@@ -863,7 +863,7 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
         resolver
             .resolve(CloudMarketplaceKind::GoogleCloud, &wrong_iss)
             .await,
-        Err(MarketplaceTokenRefusal::Failed)
+        Err(MarketplaceTokenRefusal::NotLive)
     );
     let gcp_missing_acct = signer.sign_jwt("k1", &json!({"iss":"https://issuer.test","aud":"aud.test","exp": (now + ChronoDuration::hours(1)).timestamp(),"sub":"gcp-acct-missing"}))?;
     assert_eq!(

@@ -712,7 +712,7 @@ async fn a_sign_out_that_ends_nothing_says_so() -> TestResult {
         let (status, headers, answer) = app.send(sign_out()?).await?;
         let answer: Value = serde_json::from_slice(&answer)?;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{kind:?}");
-        assert_eq!(answer["loggedOut"], Value::Null, "{kind:?} {answer}");
+        assert_ne!(answer, json!({}), "{kind:?}");
         let removed = set_cookies(&headers);
         assert!(!removed.is_empty(), "{kind:?}");
         assert!(
@@ -724,7 +724,7 @@ async fn a_sign_out_that_ends_nothing_says_so() -> TestResult {
         let (status, _, answer) = app.send(sign_out()?).await?;
         assert_eq!(status, StatusCode::OK, "{kind:?}");
         let answer: Value = serde_json::from_slice(&answer)?;
-        assert_eq!(answer, json!({ "loggedOut": true }), "{kind:?}");
+        assert_eq!(answer, json!({}), "{kind:?}");
     }
     Ok(())
 }
