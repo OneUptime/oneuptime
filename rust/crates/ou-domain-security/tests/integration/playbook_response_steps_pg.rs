@@ -18,7 +18,12 @@
 //!   multiple stores (skipping unaccepted invites) and reporting unowned stores in step details.
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_base_api::pg_auth::props_of_person_in_project;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::usage::AiUsage;
+use ou_base_api::pg_auth::{props_of_person_in_project, PgAuthResolver, PgAuthSettings};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -495,11 +500,41 @@ impl World {
             .collect())
     }
 
+    /// What starts Code's tasks, as the server gives it to its jobs.
+    fn code_tasks(&self) -> Arc<CodeTaskApiState> {
+        let store = Arc::new(PgAiStore::new(self.pool.clone(), Arc::clone(&self.service)));
+        let usage = AiUsage::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            AiDailyUsageCounter::without_valkey(),
+            false,
+        );
+        let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+        Arc::new(CodeTaskApiState::new(
+            Arc::new(PgAuthResolver::with_signing_key(
+                self.pool.clone(),
+                PgAuthSettings::default(),
+                SECRET.to_string(),
+            )),
+            Arc::clone(&self.service),
+            self.pool.clone(),
+            store.clone(),
+            store,
+            usage,
+            billing,
+        ))
+    }
+
     async fn run_job(&self, job: &str, payload: Value) -> Result<JobExecutionResult, HandlerError> {
         let mut registry = DomainExecutorRegistry::ported_only();
         ou_workers::register_executors(&mut registry, &self.deps);
         ou_domain_platform::register_executors(&mut registry, &self.deps);
-        ou_domain_security::register_executors(&mut registry, &self.deps);
+        ou_domain_security::register_executors_with_code_tasks(
+            &mut registry,
+            &self.deps,
+            self.code_tasks(),
+        );
         let spec = find_job_spec(job, false)
             .ok_or_else(|| HandlerError::Failed(format!("{job} is in the catalog")))?;
         let ctx = WorkerJobContext::new(job, spec.queue, payload, JobDeadline::none());
@@ -1668,16 +1703,23 @@ async fn fix_with_ai_queues_exception_fix_and_data_security_fixes_and_skips_when
         r#"INSERT INTO "DataSecurityIssueGroup"
            ("_id", "version", "projectId", "groupKey", "checkId", "cause", "name", "facts",
             "issueCount", "openIssueCount", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'grp-public-s3', 's3-public-access', 'TerraformRepo', 'Public exports module',
+           VALUES ($1, 1, $2, 'grp-public-s3', 's3-public-access', 'Tags', 'Public exports module',
                    $3, 1, 1, NOW(), NOW())"#,
     )
     .bind(group_id)
     .bind(w.project)
     .bind(json!({
         "checkId": "s3-public-access",
-        "cause": "TerraformRepo",
-        "repository": "acme/billing-api",
-        "repositoryId": repo_id.to_string()
+        "cause": "Tags",
+        "tag": ["repo", "acme/billing-api"],
+        "tagRole": "Component",
+        "code": {
+            "repositoryId": repo_id.to_string(),
+            "repositoryName": "acme/billing-api",
+            "paths": ["terraform/exports.tf"],
+            "codeKind": "Terraform",
+            "reason": "named-by-tag"
+        }
     }))
     .execute(&pool)
     .await?;
@@ -1727,18 +1769,31 @@ async fn fix_with_ai_queues_exception_fix_and_data_security_fixes_and_skips_when
         "expected console-made store to wait for a person: {details_ds}"
     );
 
-    let ds_runs: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT "_id" FROM "AIRun" WHERE "triggeredBySecurityCaseId" = $1"#)
-            .bind(ds_case)
-            .fetch_all(&pool)
-            .await?;
+    type GroupTask = (Uuid, Option<Uuid>, Value);
+    let ds_runs: Vec<GroupTask> = sqlx::query_as(
+        r#"SELECT "_id", "codeRepositoryId", "taskContext" FROM "AIRun"
+           WHERE "triggeredBySecurityCaseId" = $1"#,
+    )
+    .bind(ds_case)
+    .fetch_all(&pool)
+    .await?;
     assert_eq!(ds_runs.len(), 1, "expected 1 AIRun for Terraform group");
+    // OneUptime AI is told what to fix and where, as from the button on the group's issues.
+    assert_eq!(ds_runs[0].1, Some(repo_id));
+    let request = ds_runs[0].2["infrastructureFix"]["request"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        request.contains("tf-exports-bucket") && request.contains("terraform/exports.tf"),
+        "{:?}",
+        ds_runs[0].2
+    );
     let group_code_task: Option<Uuid> =
         sqlx::query_scalar(r#"SELECT "codeTaskId" FROM "DataSecurityIssueGroup" WHERE "_id" = $1"#)
             .bind(group_id)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(group_code_task, Some(ds_runs[0]));
+    assert_eq!(group_code_task, Some(ds_runs[0].0));
 
     Ok(())
 }
