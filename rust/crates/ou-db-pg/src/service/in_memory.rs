@@ -425,6 +425,16 @@ pub(super) fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePr
             let links = state.m2m.get(join_table);
             !links.is_some_and(|links| links.iter().any(|(source, _)| Some(*source) == row_id))
         }
+        ScopePredicate::AboveOtherColumnTimes {
+            column,
+            other,
+            times,
+        } => {
+            let number = |column: &str| row.get(column).and_then(Value::as_f64);
+            number(column)
+                .zip(number(other))
+                .is_some_and(|(value, other)| value > times * other)
+        }
         ScopePredicate::ProjectHasRecord {
             table,
             project_id,

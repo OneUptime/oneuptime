@@ -262,15 +262,10 @@ async fn ensure_discovery_scan(
 async fn seed_host(pool: &PgPool, host: &HostRecord) -> Result<(), DomainError> {
     let id = uuid(&host.id)?;
     let project_id = uuid(&host.project_id)?;
-    let collector_status = if host.needs_attention {
-        "disconnected"
-    } else {
-        "connected"
-    };
     sqlx::query(
         r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier",
            "otelCollectorStatus", "lastSeenAt", "isCollectorHealthy", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $3, $5, now(), $6, 1, now(), now())
+           VALUES ($1, $2, $3, $4, $3, 'connected', now(), true, 1, now(), now())
            ON CONFLICT ("_id") DO UPDATE SET
              "name" = EXCLUDED."name",
              "hostIdentifier" = EXCLUDED."hostIdentifier",
@@ -283,8 +278,6 @@ async fn seed_host(pool: &PgPool, host: &HostRecord) -> Result<(), DomainError> 
     .bind(project_id)
     .bind(&host.hostname)
     .bind(format!("host-{}", id.simple()))
-    .bind(collector_status)
-    .bind(!host.needs_attention)
     .execute(pool)
     .await
     .map_err(sql)?;
@@ -549,8 +542,6 @@ impl TwinStore {
             .and_then(|w| w.network.hosts.get(&key(&host.id)).cloned())
         {
             host.cloud_resource_id = seeded.cloud_resource_id;
-            host.needs_attention = seeded.needs_attention;
-            host.attention_reason = seeded.attention_reason;
         }
         host
     }
@@ -752,40 +743,6 @@ impl NetworkInventoryStore for TwinStore {
                     "hostIdentifier": h.hostname,
                 })
             }))
-    }
-
-    async fn list_hosts_needing_attention(
-        &self,
-        project_id: &str,
-    ) -> Result<(Vec<Value>, bool), DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self.memory().list_hosts_needing_attention(project_id).await;
-        };
-        let (mut rows, truncated) = pg.list_hosts_needing_attention(project_id).await?;
-        let hosts = self.list_hosts(project_id).await?;
-        let reasons_by_id: HashMap<String, Option<String>> = hosts
-            .into_iter()
-            .map(|h| (key(&h.id), h.attention_reason))
-            .collect();
-        for item in &mut rows {
-            if let Some(obj) = item.as_object_mut() {
-                if let Some(id) = obj.get("id").and_then(Value::as_str).map(key) {
-                    if let Some(Some(custom_reason)) = reasons_by_id.get(&id) {
-                        let hostname = obj
-                            .get("hostname")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        *obj = serde_json::Map::from_iter([
-                            ("id".to_string(), Value::String(id)),
-                            ("hostname".to_string(), Value::String(hostname)),
-                            ("reason".to_string(), Value::String(custom_reason.clone())),
-                        ]);
-                    }
-                }
-            }
-        }
-        Ok((rows, truncated))
     }
 
     async fn get_discovery_import(
