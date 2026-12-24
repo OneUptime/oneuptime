@@ -18,7 +18,7 @@ use ou_markdown::series_labels::{
 };
 
 /// How many records each template of a criteria opens for series in one evaluation.
-pub(super) const MAX_SERIES_RECORDS_PER_EVALUATION: usize = 50;
+pub(crate) const MAX_SERIES_RECORDS_PER_EVALUATION: usize = 50;
 
 /// How many of the series it stands for a record's description names.
 const ROLLED_UP_SERIES_NAMED: usize = 100;
@@ -417,7 +417,7 @@ mod tests {
 
     fn open_record(fingerprint: Option<&str>, labels: Option<&Value>) -> OpenRecord {
         OpenRecord {
-            id: Uuid::nil(),
+            named: NamedRecord::default(),
             created_criteria_id: None,
             created_template_id: None,
             series_fingerprint: fingerprint.map(str::to_string),

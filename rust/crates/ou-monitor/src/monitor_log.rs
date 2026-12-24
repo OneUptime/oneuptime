@@ -3,7 +3,7 @@
 //! and `MonitorProbeLastResults.ts`.
 
 use crate::evaluation_summary::MonitorEvaluationSummary;
-use crate::evidence_redaction::{strip_agent_credentials, to_stored_check};
+use crate::evidence_redaction::{redact_json, strip_agent_credentials, to_stored_check};
 use crate::incoming_request::to_storable_json;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -296,7 +296,8 @@ impl MonitorLogRecord {
             self.evaluation_details.clone(),
         );
         if let Some(summary) = &self.evaluation_summary {
-            body_obj.insert("evaluationSummary".to_string(), summary.to_json_value());
+            let summary = redact_json(&summary.to_json_value());
+            body_obj.insert("evaluationSummary".to_string(), summary);
         }
         if self.is_not_evaluated {
             body_obj.insert("isNotEvaluated".to_string(), Value::Bool(true));

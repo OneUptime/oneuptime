@@ -77,7 +77,8 @@ fn metric_check(aggregation: &str, points: &[(&str, f64)], normal: &[QueryBaseli
 }
 
 fn judge_metric(check: &Value, filter_type: &str, alias: &str, options: Value) -> Option<String> {
-    judgement_of_metric(check, filter_type, alias, options).finding()
+    let found = judgement_of_metric(check, filter_type, alias, options).finding();
+    found.map(|found| found.to_string())
 }
 
 fn judgement_of_metric(
@@ -175,7 +176,8 @@ fn a_metric_whose_earlier_weeks_cannot_be_read_is_undecided() -> TestResult {
     assert!(!still_learned().is_met && !still_learned().is_unread);
     let normal = [of_hour(eight, Normal::Unread)?, of_hour(nine, known)?];
     let is_out = judge(&[("08:59", 10.0), ("09:01", 50.0)], &normal);
-    assert!(is_out.is_met && is_out.message.contains("value 50 is 20.00σ above"));
+    let said = is_out.finding().map(|text| text.to_string());
+    assert!(said.is_some_and(|said| said.contains("value 50 is 20.00σ above")));
     // No data at all is what the condition says it is.
     assert_eq!(judge(&[], &normal), None.into());
     Ok(())
@@ -338,7 +340,8 @@ fn a_count_of_logs_or_spans_is_judged_as_so_many_a_minute() {
         let of_logs = judge_log_filter(&logs, &count_filter("Log Count", EITHER, options.clone()));
         let of_spans = judge_trace_filter(&spans, &count_filter("Span Count", EITHER, options));
         assert_eq!(of_logs.is_met, of_spans.is_met);
-        of_logs.finding().zip(of_spans.finding())
+        let written = |found: CheckJudgement| found.finding().map(|found| found.to_string());
+        written(of_logs).zip(written(of_spans))
     };
     let two_weeks = [count_baseline(14, None)];
     // 13 a minute is as many as is normal.
@@ -427,7 +430,8 @@ fn a_count_of_exceptions_is_judged_by_the_windows_of_two_weeks_at_the_least() {
     let judge = |count: f64, options: Value, baselines: &[NormalExceptions]| {
         let check = json!({ "exceptionCount": count, "exceptionBaselines": baselines });
         let condition = count_filter("Exception Count", HIGH, options);
-        judge_exception_filter(&check, &condition).finding()
+        let found = judge_exception_filter(&check, &condition).finding();
+        found.map(|found| found.to_string())
     };
     // Nine are few enough to be left alone.
     assert_eq!(judge(9.0, json!({}), &[quiet(14)]), None);
@@ -497,7 +501,8 @@ fn an_interface_is_judged_by_its_own_history() {
         )
     };
     let judge = |interfaces: &[(&str, f64)], filter_type: &str, scope: Option<&str>| {
-        judgement(interfaces, filter_type, scope).finding()
+        let found = judgement(interfaces, filter_type, scope).finding();
+        found.map(|text| text.to_string())
     };
     // 88 is normal for the uplink and not for a desk's port.
     assert_eq!(judge(&[("eth0", 22.0), ("core", 88.0)], EITHER, None), None);
@@ -560,7 +565,8 @@ fn a_device_that_is_busy_everywhere_names_a_few_of_its_interfaces() {
         .map(|name| (name.clone(), moving(10.0, 1.0)))
         .collect();
     let found = judge_interface_anomaly(&walk(&interfaces), &interface_filter(HIGH, None), &normal);
-    let found = found.message;
+    let found = found.finding().map(|text| text.to_string());
+    let found = found.unwrap_or_default();
     assert!(
         found.starts_with("SNMP interface port8 utilization 98.00% is 88.00σ"),
         "{found}"

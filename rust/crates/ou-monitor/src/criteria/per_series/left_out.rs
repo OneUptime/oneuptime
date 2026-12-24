@@ -2,6 +2,7 @@
 
 use super::grouped::GroupedCheck;
 use super::*;
+use crate::evaluation_summary::MonitorEvaluationEventType;
 
 /// How many series were judged in all, on a check that carries only some of them.
 const JUDGED: &str = "seriesJudged";
@@ -68,40 +69,29 @@ impl LeftOut {
         let (title, message) = match check {
             GroupedCheck::Metric => (
                 "Series left out",
-                format!(
-                    "More series meet a criteria, or have an incident or alert open, than one \
-                     check can act on. {count} of them were left out: nothing opened or resolved \
-                     for them. Aggregate the expression, add label matchers, or shorten its time \
-                     range."
-                ),
+                "More series meet a criteria, or have an incident or alert open, than one check can \
+                 act on. {{count}} of them were left out: nothing opened or resolved for them. \
+                 Aggregate the expression, add label matchers, or shorten its time range.",
             ),
-            GroupedCheck::Logs | GroupedCheck::Spans => {
-                let sent = if check == GroupedCheck::Logs {
-                    "logs"
-                } else {
-                    "spans"
-                };
-                (
-                    "Groups left out",
-                    format!(
-                        "The monitor has more groups than one check can judge. {count} of them, \
-                         with the fewest {sent}, were left out: nothing opened or resolved for \
-                         them. Narrow the monitor's filters, or group by attributes with fewer \
-                         values."
-                    ),
-                )
-            }
+            GroupedCheck::Logs => (
+                "Groups left out",
+                "The monitor has more groups than one check can judge. {{count}} of them, with the \
+                 fewest logs, were left out: nothing opened or resolved for them. Narrow the \
+                 monitor's filters, or group by attributes with fewer values.",
+            ),
+            GroupedCheck::Spans => (
+                "Groups left out",
+                "The monitor has more groups than one check can judge. {{count}} of them, with the \
+                 fewest spans, were left out: nothing opened or resolved for them. Narrow the \
+                 monitor's filters, or group by attributes with fewer values.",
+            ),
         };
-        Some(MonitorEvaluationEvent {
-            event_type: "series-left-out".to_string(),
-            title: title.to_string(),
-            message: Some(message),
-            at: Some(now),
-            related_status_id: None,
-            related_incident_id: None,
-            related_alert_id: None,
-            series_fingerprint: None,
-            not_evaluated_reason: None,
-        })
+        let message = EvaluationSentence::new(message).with("count", count.to_string());
+        Some(MonitorEvaluationEvent::new(
+            MonitorEvaluationEventType::SeriesLeftOut,
+            EvaluationSentence::new(title),
+            message,
+            now,
+        ))
     }
 }

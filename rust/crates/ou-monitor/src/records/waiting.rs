@@ -82,11 +82,20 @@ impl NewRecord {
         self.columns.contains_key(self.kind.current_state_column())
     }
 
+    /// What names it before it is written: its id. Only once it is written does it have a number,
+    /// and is it known whether it is private.
+    fn named(&self) -> NamedRecord {
+        NamedRecord {
+            id: self.id,
+            ..NamedRecord::default()
+        }
+    }
+
     /// It, as one that is open.
     pub(crate) fn as_open(&self) -> OpenRecord {
         let stands_for = items(self.columns.get("rolledUpSeriesFingerprints")).iter();
         OpenRecord {
-            id: self.id,
+            named: self.named(),
             created_criteria_id: self.text("createdCriteriaId"),
             created_template_id: self.text("createdIncidentTemplateId"),
             series_fingerprint: self.text("seriesFingerprint"),
@@ -118,7 +127,7 @@ impl MonitorRecords {
 
     /// Writes a record. One that is there already, because the answer of an earlier try did not
     /// come through, is not written again: whoever pages for it knows of it since it is there.
-    pub(crate) async fn write(&self, record: &NewRecord) -> Result<(), DbError> {
+    pub(crate) async fn write(&self, record: &NewRecord) -> Result<NamedRecord, DbError> {
         let create = self.create(
             record.kind.table(),
             record.columns.clone(),
@@ -126,15 +135,14 @@ impl MonitorRecords {
         );
         let created =
             ou_delivery_ledger::timing::run_as_monitor_triggered(record.received_at, create).await;
-        if let Err(error) = created {
-            return if is_written(&error) {
-                Ok(())
-            } else {
-                Err(error)
-            };
-        }
+        let created = match created {
+            Ok(row) => NamedRecord::of_created(record.kind, &row),
+            Err(error) if is_written(&error) => return Ok(self.named_as_written(record).await),
+            Err(error) => return Err(error),
+        };
+        let created = created.unwrap_or_else(|| record.named());
         if record.starts_acknowledged() {
-            return Ok(());
+            return Ok(created);
         }
         let scheduled =
             self.schedule_on_call_policies_if_unstarted(record.kind, record.project_id, record.id);
@@ -148,17 +156,33 @@ impl MonitorRecords {
                 record.kind.noun()
             );
         }
-        Ok(())
+        Ok(created)
     }
 
-    /// Writes a record, or has it wait: its id once it is written. An error when it could be
-    /// neither written nor kept.
-    pub(super) async fn write_or_wait(
-        &self,
-        record: NewRecord,
-    ) -> Result<Option<Uuid>, RecordsError> {
-        let Err(error) = self.write(&record).await else {
-            return Ok(Some(record.id));
+    /// What names a record that is there already; its id, when it cannot be read.
+    async fn named_as_written(&self, record: &NewRecord) -> NamedRecord {
+        let sql = format!(
+            r#"SELECT {} FROM "{}" r WHERE r."_id" = $1"#,
+            record.kind.name_columns(),
+            record.kind.table()
+        );
+        let read = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(record.id)
+            .fetch_optional(&self.pool)
+            .await;
+        read.and_then(|row| row.as_ref().map(NamedRecord::of_row).transpose())
+            .unwrap_or_else(|error| {
+                tracing::warn!(monitor_id = %record.monitor_id, record_id = %record.id, %error, "could not read how an incident or alert is named");
+                None
+            })
+            .unwrap_or_else(|| record.named())
+    }
+
+    /// Writes a record, or has it wait. An error when it could be neither written nor kept.
+    pub(super) async fn write_or_wait(&self, record: NewRecord) -> Result<Opened, RecordsError> {
+        let error = match self.write(&record).await {
+            Ok(record) => return Ok(Opened::Record(record)),
+            Err(error) => error,
         };
         let Some(queue) = &self.waiting else {
             return Err(error.into());
@@ -183,7 +207,7 @@ impl MonitorRecords {
                 "{monitor_id} - More than {MOST_WAITING} incidents and alerts wait to be written, so the oldest {count} are dropped."
             );
         }
-        Ok(None)
+        Ok(Opened::Waits)
     }
 
     /// The monitor's records that wait to be written, the oldest first.

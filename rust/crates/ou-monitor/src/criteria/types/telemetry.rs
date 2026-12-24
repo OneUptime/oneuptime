@@ -28,7 +28,7 @@ pub(crate) fn is_anomaly_filter_type(ft: &str) -> bool {
     )
 }
 
-pub(super) fn is_forecast_filter_type(ft: &str) -> bool {
+pub(crate) fn is_forecast_filter_type(ft: &str) -> bool {
     matches!(
         ft,
         extra_filter_type::FORECAST_ABOVE | extra_filter_type::FORECAST_BELOW
@@ -153,7 +153,7 @@ pub(super) fn judge_exception_filter(
 pub(super) fn judge_profile_filter(
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = parse_float(filter.get("value"));
@@ -189,7 +189,7 @@ pub(super) fn judge_profile_filter(
 pub(super) fn judge_security_events_filter(
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     if check_on != extra_check_on::SECURITY_EVENT_COUNT {
         return None;
@@ -206,7 +206,10 @@ pub(super) fn judge_security_events_filter(
     )
 }
 
-pub(super) fn judge_llm_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+pub(super) fn judge_llm_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let val = match check_on {
         extra_check_on::LLM_BAD_ANSWER_PERCENT => response
@@ -514,19 +517,22 @@ fn metric_aggregation_type(filter: &Map<String, Value>) -> Option<&str> {
     .or(options.map(|_| "Any Value"))
 }
 
+/// How a metric criteria reads its window, for one that compares the values in it with a threshold
+/// of its own.
+pub(crate) fn compared_as(filter: &Map<String, Value>) -> Option<&str> {
+    let filter_type = text_of(filter, "filterType");
+    let reads_no_values = matches!(
+        filter_type,
+        extra_filter_type::IS_EMPTY | extra_filter_type::IS_NOT_EMPTY
+    );
+    let has_own_way = is_anomaly_filter_type(filter_type) || is_forecast_filter_type(filter_type);
+    metric_aggregation_type(filter).filter(|_| !reads_no_values && !has_own_way)
+}
+
 /// Whether a metric criteria waits until its data covers the window: "All Values" for the whole
 /// of it, "Average" for data that has not stopped.
 pub(crate) fn waits_for_window(filter: &Map<String, Value>) -> bool {
-    let filter_type = text_of(filter, "filterType");
-    !matches!(
-        filter_type,
-        extra_filter_type::IS_EMPTY | extra_filter_type::IS_NOT_EMPTY
-    ) && !is_anomaly_filter_type(filter_type)
-        && !is_forecast_filter_type(filter_type)
-        && matches!(
-            metric_aggregation_type(filter),
-            Some("All Values" | "Average")
-        )
+    matches!(compared_as(filter), Some("All Values" | "Average"))
 }
 
 /// Whether a metric criteria asks if its data is fresh, and so when it arrived
@@ -632,7 +638,7 @@ pub(crate) fn option_number(value: Option<&Value>) -> Option<f64> {
 }
 
 /// How far ahead a forecast criteria looks: 7 days, unless it says so with a number of hours.
-fn forecast_horizon_in_hours(filter: &Map<String, Value>) -> f64 {
+pub(crate) fn forecast_horizon_in_hours(filter: &Map<String, Value>) -> f64 {
     filter
         .get("metricMonitorOptions")
         .and_then(|options| options.pointer("/forecast/horizonInHours"))
@@ -665,8 +671,66 @@ fn forecast_input<'a>(
     }
 }
 
-/// One series of a metric response, or the whole of one that has none, judged by one filter
-/// (`MetricMonitorCriteria.evaluateOneSeries`).
+/// What a filter on a metric reads in one series, as the evaluation log tells it.
+#[derive(Debug)]
+pub(crate) struct MetricReadings {
+    /// The variable of its query or formula: "a".
+    pub(crate) variable: Option<String>,
+    /// In the unit they are shown in, the newest last.
+    pub(crate) values: Vec<f64>,
+    meta: MetricAliasMeta,
+    unit: Option<String>,
+}
+
+impl MetricReadings {
+    pub(crate) fn of(response: &Value, filter: &Map<String, Value>) -> Self {
+        let options = filter.get("metricMonitorOptions");
+        let alias = option_text(options, "metricAlias");
+        let meta = resolve_metric_alias_meta(response, alias);
+        let unit = option_text(options, "thresholdUnit").or(meta.unit());
+        let points = extract_metric_timestamped_points(response, meta.index);
+        let first = response.pointer("/metricViewConfig/queryConfigs/0/metricAliasData");
+        Self {
+            variable: alias
+                .or_else(|| option_text(first, "metricVariable"))
+                .map(str::to_string),
+            values: points
+                .into_iter()
+                .map(|(_, value)| convert_metric_unit(value, meta.unit(), unit))
+                .collect(),
+            unit: unit.map(str::to_string),
+            meta,
+        }
+    }
+
+    pub(crate) fn style(&self) -> NumberStyle<'_> {
+        self.meta.number_style(self.unit.as_deref())
+    }
+}
+
+/// What a filter on a metric made of one series.
+#[derive(Debug)]
+pub(crate) enum MetricOutcome {
+    /// It is met, and why.
+    Met(EvaluationText),
+    NotMet,
+    /// It is not met, and `why` says more than the values.
+    NotYet {
+        nearness: Nearness,
+        why: String,
+    },
+}
+
+impl<T: Into<EvaluationText>> From<Option<T>> for MetricOutcome {
+    fn from(reason: Option<T>) -> Self {
+        reason.map_or(Self::NotMet, |reason| Self::Met(reason.into()))
+    }
+}
+
+/// Data that arrives this late, or a data point late if that is more, is said to be late
+/// (`NOTABLE_DATA_LAG_MS`).
+const NOTABLE_LAG_MS: f64 = 120_000.0;
+
 pub(super) fn judge_metric_filter(
     monitor_type: &str,
     response: &Value,
@@ -682,6 +746,17 @@ pub(super) fn judge_metric_filter(
         );
         return None.into();
     }
+    judge_metric_value(monitor_type, response, filter, criteria_already_in_effect)
+}
+
+/// One series of a metric response, or the whole of one that has none, judged by one filter
+/// (`MetricMonitorCriteria.evaluateOneSeries`).
+pub(crate) fn judge_metric_value(
+    monitor_type: &str,
+    response: &Value,
+    filter: &Map<String, Value>,
+    criteria_already_in_effect: bool,
+) -> CheckJudgement {
     let alias = option_text(filter.get("metricMonitorOptions"), "metricAlias");
     let meta = resolve_metric_alias_meta(response, alias);
     let points = extract_metric_timestamped_points(response, meta.index);
@@ -699,7 +774,7 @@ pub(super) fn judge_metric_filter(
         .filter(|_| !points.is_empty());
     let in_effect = criteria_already_in_effect || why_not.is_some();
     let found = judge_metric_points(monitor_type, response, filter, &meta, points, in_effect);
-    match why_not.filter(|_| found.is_some()) {
+    match why_not.filter(|_| matches!(found, MetricOutcome::Met(_))) {
         Some(why) => CheckJudgement::not_met(why),
         None => found.into(),
     }
@@ -713,7 +788,7 @@ fn judge_metric_points(
     meta: &MetricAliasMeta,
     points: Vec<(Option<i64>, f64)>,
     criteria_already_in_effect: bool,
-) -> Option<String> {
+) -> MetricOutcome {
     let ft = text_of(filter, "filterType");
     let options = filter.get("metricMonitorOptions");
 
@@ -722,16 +797,16 @@ fn judge_metric_points(
     let name = meta.name();
     let no_data = format!("No data received for {name} in the evaluation window.");
     if ft == extra_filter_type::IS_EMPTY {
-        return points.is_empty().then_some(no_data);
+        return points.is_empty().then_some(no_data).into();
     }
     if ft == extra_filter_type::IS_NOT_EMPTY {
-        return match points.len() {
+        return MetricOutcome::from(match points.len() {
             0 => None,
             1 => Some(format!("{name} sent 1 value in the evaluation window.")),
             count => Some(format!(
                 "{name} sent {count} values in the evaluation window."
             )),
-        };
+        });
     }
     let no_data_policy = option_text(options, "onNoDataPolicy").unwrap_or("Ignore");
     let no_data = || {
@@ -741,11 +816,13 @@ fn judge_metric_points(
     };
     if is_anomaly_filter_type(ft) {
         let is_told = no_data_policy == "Trigger" && !meta.is_formula;
-        return is_told.then(no_data).flatten();
+        return is_told.then(no_data).flatten().into();
     }
 
     // A criteria without a threshold never matches, whatever its no-data policy.
-    let threshold = parse_float(filter.get("value"))?;
+    let Some(threshold) = parse_float(filter.get("value")) else {
+        return MetricOutcome::NotMet;
+    };
     // The worker converted the values from the metric's own unit to the query's, when it has one;
     // the threshold is in the unit chosen for it.
     let sample_unit = meta.unit();
@@ -760,12 +837,12 @@ fn judge_metric_points(
     let percentile = percentile_of_filter(filter);
     if points.is_empty() {
         return match no_data_policy {
-            "Trigger" => no_data(),
+            "Trigger" => no_data().into(),
             "Treat As Zero" if condition.is_met_by(0.0) => {
                 let subject = reduced(label, window_type, percentile);
-                Some(number_found(subject, style, 0.0, condition)?.english())
+                number_found(subject, style, 0.0, condition).into()
             }
-            _ => None,
+            _ => MetricOutcome::NotMet,
         };
     }
 
@@ -787,13 +864,27 @@ fn judge_metric_points(
             .filter_map(|(time, value)| Some(((*time)?, *value)))
             .collect();
         let input = forecast_input(filter, threshold, &timed, window, freshness);
-        let forecast = evaluate_metric_forecast(&input)?;
-        let name = meta.display_name();
-        return Some(forecast_found(name, style, threshold, &forecast));
+        let outcome = evaluate_metric_forecast(&input);
+        let told = forecast_told(meta.display_name(), style, &input, outcome);
+        let nearness = match outcome {
+            ForecastOutcome::Met(_) => return MetricOutcome::Met(told.into()),
+            ForecastOutcome::NotMet(forecast) => Nearness::Forecast {
+                projected: forecast.projected,
+                is_above: forecast.is_above,
+            },
+            ForecastOutcome::Learning { .. } | ForecastOutcome::Stale { .. } => Nearness::Unknown,
+        };
+        return MetricOutcome::NotYet {
+            nearness,
+            why: told,
+        };
     }
 
     let values: Vec<f64> = points.iter().map(|(_, value)| *value).collect();
-    let finding = window_found(label, style, &values, (window_type, percentile), condition)?;
+    let found = window_found(label, style, &values, (window_type, percentile), condition);
+    let Some(reason) = found.map(EvaluationText::from) else {
+        return MetricOutcome::NotMet;
+    };
 
     // Every value of the window meets the condition, and its data has to cover the window too:
     // `every` is true of a single reading. Only the first match waits. A series the criteria is
@@ -802,7 +893,7 @@ fn judge_metric_points(
     if let Some(window) = window.filter(|_| waits_for_window(filter) && !criteria_already_in_effect)
     {
         let times_ms: Vec<i64> = points.iter().filter_map(|(time, _)| *time).collect();
-        let shortfall = metric_window_shortfall(&MetricWindowCoverageInput {
+        let wait = metric_window_wait(&MetricWindowCoverageInput {
             times_ms: &times_ms,
             window_start_ms: window.complete_from_ms,
             window_end_ms: window.end_ms,
@@ -813,16 +904,29 @@ fn judge_metric_points(
         });
         // An average is of what arrived, holes and all, but not of a series that stopped: its
         // healthy values leave the window first.
-        let waits = match shortfall {
-            Some(WindowShortfall::Stale) => true,
-            Some(_) => window_type == Some(OverTimeType::AllValues),
-            None => false,
+        let is_waited_for = |wait: &WindowWait| {
+            wait.shortfall == WindowShortfall::Stale || window_type == Some(OverTimeType::AllValues)
         };
-        if waits {
-            return None;
+        if let Some(wait) = wait.filter(is_waited_for) {
+            let range = window.end_ms - window.start_ms;
+            let length = window.end_ms - window.complete_from_ms;
+            let is_late = |lag: &f64| *lag >= NOTABLE_LAG_MS.max(window.data_point_ms as f64);
+            let awaited = AwaitedWindow {
+                length,
+                cut_from: (length < range).then_some(range),
+                lag: freshness
+                    .arrival
+                    .map(|arrival| arrival.lag_ms)
+                    .filter(is_late),
+            };
+            let covered_ms = wait.covered_ms;
+            return MetricOutcome::NotYet {
+                nearness: Nearness::Waits { covered_ms },
+                why: format!("{reason} {}", waiting(awaited, wait)),
+            };
         }
     }
-    Some(finding.english())
+    MetricOutcome::Met(reason)
 }
 
 #[cfg(test)]

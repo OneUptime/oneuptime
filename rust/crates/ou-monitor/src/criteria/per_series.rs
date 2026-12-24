@@ -15,7 +15,9 @@
 //! Whether a monitor is judged so says its configuration, not what one check of it found: a
 //! device whose ports could not be read is still judged on every criteria.
 
+use super::nearness::NearestSeries;
 use super::recovery::{role_of, CriteriaRole};
+use super::words::explained::name_of_series;
 use super::*;
 use std::collections::HashMap;
 
@@ -31,7 +33,7 @@ mod standing;
 use behind_status::{wait_for_series_behind_status, JudgedOn};
 use grouped::judge_step_grouped_check;
 pub(crate) use left_out::LeftOut;
-use parts::{judge_step_part_by_part, names_every_part};
+use parts::{judge_step_part_by_part, names_every_part, PartName};
 use series_gone::NO_SERIES_MET_IT;
 pub(crate) use series_gone::{
     counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES,
@@ -113,7 +115,7 @@ async fn judge_criteria_with_recovery(
 
     if judged.finding.is_none() && is_held(input, series.stored_criteria, series.fingerprint) {
         let recovery_criteria = to_recovery_criteria(series.criteria);
-        let recovery = judge_criteria_async(
+        let mut recovery = judge_criteria_async(
             ctx,
             &AsyncCriteriaEvalInput {
                 step_id: input.step_id,
@@ -126,6 +128,12 @@ async fn judge_criteria_with_recovery(
         )
         .await?;
 
+        explain(
+            ctx,
+            series.response,
+            &recovery_criteria,
+            &mut recovery.result,
+        );
         judged.take_in_recovery(&recovery);
     }
 
@@ -157,12 +165,18 @@ struct SeriesHit {
 struct CriteriaOverSeries<'a> {
     criteria: &'a Map<String, Value>,
     id: String,
-    /// `false` outside the criteria's active hours: it is only said to have been left out.
+    /// `false` for one that is off or outside its active hours: it is only said to have been left
+    /// out.
     is_active: bool,
     /// What the monitor's log says of the criteria: what it made of the first series that met
-    /// it, or, when none did, of the first one it could not be judged on, of the first one that
-    /// it says why it is not met by, or of the first.
+    /// it, or, when none did, of the first one it could not be judged on. Otherwise each filter
+    /// tells of the first series that met that one, of the first that it says more of than its
+    /// value, or of all of them.
     result: Option<MonitorEvaluationCriteriaResult>,
+    /// The filters that `result` says more of than the value of a series, by their places.
+    reasons: HashSet<usize>,
+    /// The series that is nearest to meeting each filter on a metric, by the filter's place.
+    nearest: BTreeMap<usize, NearestSeries>,
     hits: Vec<SeriesHit>,
     /// Which conditions each of these met, in their order.
     conditions_met: Vec<Vec<bool>>,
@@ -182,21 +196,21 @@ struct CriteriaOverSeries<'a> {
     is_met_by_itself: Option<bool>,
 }
 
-/// The criteria of the step that are on, in their order.
+/// The criteria of the step, in their order.
 fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSeries<'a>> {
     input
         .instances
         .iter()
         .copied()
-        .filter(|criteria| criteria.get("isEnabled") != Some(&Value::Bool(false)))
         .map(|criteria| {
-            let is_active = is_criteria_active(criteria, input.ctx.monitor.now);
+            let why_not = why_left_out(criteria, input.ctx.monitor.now);
             CriteriaOverSeries {
                 criteria,
                 id: stored_id(criteria.get("id")).unwrap_or_default(),
-                is_active,
-                result: (!is_active)
-                    .then(|| not_met_result(criteria, "Skipped: outside configured active hours.")),
+                is_active: why_not.is_none(),
+                result: why_not.map(|cause| left_out(criteria, cause)),
+                reasons: HashSet::new(),
+                nearest: BTreeMap::new(),
                 hits: Vec::new(),
                 conditions_met: Vec::new(),
                 recovered: Vec::new(),
@@ -211,27 +225,75 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
 }
 
 impl CriteriaOverSeries<'_> {
+    /// Has the filters say what they found in a series or a `part`, when the monitor's log keeps
+    /// what the criteria made of it, and takes down how near it is to meeting each. `response` is
+    /// the check as the series sees it; for a part, all of the check.
+    fn explain(
+        &mut self,
+        ctx: &AsyncJudgeContext<'_>,
+        response: &Value,
+        part: &PartName,
+        judged: &mut JudgedCriteria,
+    ) {
+        let monitor_type = ctx.monitor.monitor_type;
+        for (place, nearness) in &judged.nearness {
+            let told = judged.result.filters.get(*place);
+            let nearest = self.nearest.entry(*place).or_default();
+            nearest.add(*nearness, || {
+                let why = told.map_or("", |filter| &filter.message);
+                let series = name_of_series(monitor_type, response);
+                series.map_or(why.to_string(), |series| format!("{series} - {why}"))
+            });
+        }
+        if !self.hits.is_empty() {
+            return;
+        }
+        let is_undecided = judged.is_undecided && self.result.is_some();
+        let filters = filters_of(self.criteria);
+        if judged.finding.is_some() || (is_undecided && !self.is_undecided) {
+            for (filter, told) in filters.zip(&mut judged.result.filters) {
+                let filter = part.as_asked_of(monitor_type, filter);
+                explain_filter(ctx, response, &filter, told);
+            }
+            return;
+        }
+        if self.is_undecided {
+            return;
+        }
+        let has_reason =
+            |told: &MonitorEvaluationFilterResult| !told.met && !told.message.is_empty();
+        let Some(kept) = &mut self.result else {
+            let told = judged.result.filters.iter().enumerate();
+            let reasons = told.filter(|(_, told)| has_reason(told));
+            self.reasons = reasons.map(|(place, _)| place).collect();
+            // One that is not met speaks of every part it is written for.
+            for (filter, told) in filters.zip(&mut judged.result.filters) {
+                explain_filter(ctx, response, filter, told);
+            }
+            return;
+        };
+        let told = kept.filters.iter_mut().zip(&judged.result.filters);
+        for (place, ((kept, told), filter)) in told.zip(filters).enumerate() {
+            let is_first_reason = has_reason(told) && !self.reasons.contains(&place);
+            if !kept.met && (told.met || is_first_reason) {
+                self.reasons.insert(place);
+                kept.clone_from(told);
+                explain_filter(ctx, response, filter, kept);
+            }
+        }
+    }
+
     /// Takes down what the criteria made of one more series: `hit` when the series met it.
     fn add(&mut self, judged: JudgedCriteria, hit: Option<SeriesHit>) {
         if hit.is_some() {
             self.conditions_met.push(judged.result.conditions_met());
         }
         let says_more = hit.is_some() || (judged.is_undecided && !self.is_undecided);
-        let says_more = says_more || self.is_first_reason(&judged.result);
         if self.result.is_none() || (says_more && self.hits.is_empty()) {
             self.result = Some(judged.result);
         }
         self.hits.extend(hit);
         self.is_undecided |= judged.is_undecided;
-    }
-
-    /// Whether `result` is the first that tells why a condition is not met.
-    fn is_first_reason(&self, result: &MonitorEvaluationCriteriaResult) -> bool {
-        let tells = |result: &MonitorEvaluationCriteriaResult| {
-            let mut filters = result.filters.iter();
-            filters.any(|filter| !filter.met && !filter.message.is_empty())
-        };
-        !self.is_undecided && tells(result) && !self.result.as_ref().is_some_and(tells)
     }
 
     /// Whether a series met it, or the check did that has none.
@@ -260,10 +322,21 @@ impl CriteriaOverSeries<'_> {
         let result = self.result;
         let mut result = result.unwrap_or_else(|| not_met_result(self.criteria, NO_SERIES_MET_IT));
         if let Some(waits) = self.waits {
-            result.met = false;
-            result.message = waits;
-            summary.criteria_results.push(result);
-            return;
+            (result.met, result.message) = (false, waits);
+        } else if !result.met {
+            for (place, nearest) in self.nearest {
+                let filter = result.filters.get_mut(place).filter(|filter| !filter.met);
+                if let Some((filter, told)) = filter.zip(nearest.told()) {
+                    (filter.message, filter.message_sentence) = (told, None);
+                }
+            }
+            // Each filter is met, and none of the series meets them all.
+            if !result.filters.is_empty() && result.filters.iter().all(|filter| filter.met) {
+                result.message = NO_SERIES_MET_IT.to_string();
+            }
+        }
+        if self.is_active {
+            summary.push_event(judged_event(&result, summary.evaluated_at));
         }
         summary.criteria_results.push(result);
         let first = self.hits.first().map(|hit| hit.root_cause.clone());
@@ -367,24 +440,6 @@ fn series_card(
         row.is_keeping_status = keeps_status(row).then_some(true);
     }
     MonitorEvaluationSeries { count, rows }
-}
-
-/// What the monitor's log says of a criteria that was not judged on anything, and why.
-fn not_met_result(criteria: &Map<String, Value>, why: &str) -> MonitorEvaluationCriteriaResult {
-    MonitorEvaluationCriteriaResult {
-        criteria_id: stored_id(criteria.get("id")),
-        criteria_name: criteria
-            .get("name")
-            .and_then(Value::as_str)
-            .map(ToString::to_string),
-        filter_condition: match text_of(criteria, "filterCondition") {
-            "Any" => "Any".to_string(),
-            _ => "All".to_string(),
-        },
-        met: false,
-        message: why.to_string(),
-        filters: Vec::new(),
-    }
 }
 
 /// A step whose check is judged part by part.

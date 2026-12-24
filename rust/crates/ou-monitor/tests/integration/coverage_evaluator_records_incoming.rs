@@ -19,8 +19,8 @@ use ou_monitor::active_hours::{has_active_hours, is_criteria_active};
 use ou_monitor::criteria::{MetCriteria, StepVerdict};
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluation_summary::{
-    MonitorEvaluationCriteriaResult, MonitorEvaluationEvent, MonitorEvaluationSummary,
-    OnCallPageTiming, SkippedIncomingRequestsNote,
+    MonitorEvaluationCriteriaResult, MonitorEvaluationEvent, MonitorEvaluationEventType,
+    MonitorEvaluationSummary, OnCallPageTiming, SkippedIncomingRequestsNote,
 };
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::evidence_redaction::{
@@ -298,7 +298,8 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
             &json!({ "onlyCheckForIncomingRequestReceivedAt": true }),
             &grp_crit,
             true
-        ),
+        )
+        .decision,
         GroupingDecision::WholeMonitor {
             root_cause_note: Some(_)
         }
@@ -308,7 +309,8 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
             &json!({ "onlyCheckForIncomingRequestReceivedAt": true }),
             &grp_crit,
             false
-        ),
+        )
+        .decision,
         GroupingDecision::NoNew
     ));
     // Firing + recovered array items
@@ -322,18 +324,18 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
         }
     });
     assert!(matches!(
-        decide_for_matched_criteria(&mixed_req, &grp_crit, false),
+        decide_for_matched_criteria(&mixed_req, &grp_crit, false).decision,
         GroupingDecision::PerKeys { ref matches, left_out: 0 } if matches.len() == 1
     ));
     let all_rec_req =
         json!({ "requestBody": { "alerts": [{ "name": "cpu-hot", "status": "resolved" }] } });
     assert!(matches!(
-        decide_for_matched_criteria(&all_rec_req, &grp_crit, false),
+        decide_for_matched_criteria(&all_rec_req, &grp_crit, false).decision,
         GroupingDecision::NoNew
     ));
     let empty_arr_req = json!({ "requestBody": { "alerts": [] } });
     assert!(matches!(
-        decide_for_matched_criteria(&empty_arr_req, &grp_crit, false),
+        decide_for_matched_criteria(&empty_arr_req, &grp_crit, false).decision,
         GroupingDecision::WholeMonitor {
             root_cause_note: Some(_)
         }
@@ -585,18 +587,16 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
         met: true,
         message: "ok".to_string(),
         filters: Vec::new(),
+        skipped: None,
+        skip_reason: None,
+        skip_cause: None,
     });
-    sum.push_event(MonitorEvaluationEvent {
-        event_type: "StatusChanged".to_string(),
-        title: "Offline".to_string(),
-        message: Some("went down".to_string()),
-        at: Some(monday_noon),
-        related_status_id: Some("st-down".to_string()),
-        related_incident_id: None,
-        related_alert_id: None,
-        series_fingerprint: None,
-        not_evaluated_reason: None,
-    });
+    sum.push_event(MonitorEvaluationEvent::new(
+        MonitorEvaluationEventType::MonitorStatusChanged,
+        "Offline",
+        "went down",
+        monday_noon,
+    ));
     let skipped_events = MonitorEvaluationSummary::describe_skipped_incoming_requests(
         &SkippedIncomingRequestsNote {
             over_limit: 5,

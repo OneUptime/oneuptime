@@ -14,6 +14,7 @@
 //!   (`to_stored_check`).
 
 use crate::json::{js_number_text, object_id};
+use crate::json_text::{json_string_end, json_value_end, skip_json_whitespace};
 use crate::record_text::{Json, REQUEST_BODY_TEXT};
 use crate::subscription_confirmation::{apply_fields_to_keep, get_fields_to_keep};
 use ou_log_redaction::{is_sensitive_log_key, normalize_log_key, redact_log_string, REDACTED};
@@ -21,6 +22,7 @@ use percent_encoding::percent_decode_str;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
+use std::ops::Range;
 
 /// Replacement marker matching Node's `MonitorEvidenceRedaction.REDACTED`.
 pub const EVIDENCE_REDACTED: &str = REDACTED;
@@ -688,23 +690,21 @@ pub fn is_card_number(digits: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
-/// A JSON text - an API monitor's response, a script's result - with the values of the fields
-/// named as credentials or personal data masked where they stand, and the rest of it as it was
-/// written (`MonitorEvidenceRedaction.maskSensitiveJsonTextValues`). A text that is not one whole
-/// JSON object or array is returned as it is, for the text rules alone.
-fn mask_sensitive_json_text_values(text: &str) -> String {
+/// Where the values of the fields named as credentials or personal data stand in a JSON text, in
+/// their order. None for a text that is not one whole JSON object or array, and for one that is
+/// too long to read.
+pub fn sensitive_json_values(text: &str) -> Option<Vec<Range<usize>>> {
     let is_too_long =
         text.len() > MAX_SCANNED_BODY_CHARS && text.encode_utf16().count() > MAX_SCANNED_BODY_CHARS;
     let is_json = text.trim_start().starts_with(['{', '['])
         && !is_too_long
         && serde_json::from_str::<IgnoredAny>(text).is_ok();
     if !is_json {
-        return text.to_string();
+        return None;
     }
 
+    let mut found = Vec::new();
     let bytes = text.as_bytes();
-    let mut masked = String::with_capacity(text.len());
-    let mut copied = 0;
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at] != b'"' {
@@ -728,72 +728,30 @@ fn mask_sensitive_json_text_values(text: &str) -> String {
             .flatten();
         at = value;
         if is_sensitive_name(&name, held.as_ref()) {
-            masked.push_str(&text[copied..value]);
-            masked.push_str("\"[REDACTED]\"");
             at = json_value_end(bytes, value);
-            copied = at;
+            found.push(value..at);
         }
+    }
+    Some(found)
+}
+
+/// A JSON text - an API monitor's response, a script's result - with the values of the fields
+/// named as credentials or personal data masked where they stand, and the rest of it as it was
+/// written (`MonitorEvidenceRedaction.maskSensitiveJsonTextValues`). A text that is not one whole
+/// JSON object or array is returned as it is, for the text rules alone.
+pub fn mask_sensitive_json_text_values(text: &str) -> String {
+    let Some(sensitive) = sensitive_json_values(text) else {
+        return text.to_string();
+    };
+    let mut masked = String::with_capacity(text.len());
+    let mut copied = 0;
+    for value in sensitive {
+        masked.push_str(&text[copied..value.start]);
+        masked.push_str("\"[REDACTED]\"");
+        copied = value.end;
     }
     masked.push_str(&text[copied..]);
     masked
-}
-
-/// Where the string of a valid JSON text that begins at `start` ends, its quote included.
-fn json_string_end(bytes: &[u8], start: usize) -> usize {
-    let mut at = start + 1;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'\\' => at += 2,
-            b'"' => return at + 1,
-            _ => at += 1,
-        }
-    }
-    bytes.len()
-}
-
-/// Where the value of a valid JSON text that begins at `start` ends.
-fn json_value_end(bytes: &[u8], start: usize) -> usize {
-    let mut open = 0usize;
-    let mut at = start;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'"' => at = json_string_end(bytes, at),
-            b'{' | b'[' => {
-                open += 1;
-                at += 1;
-                continue;
-            }
-            b'}' | b']' => {
-                open = open.saturating_sub(1);
-                at += 1;
-            }
-            _ if open > 0 => {
-                at += 1;
-                continue;
-            }
-            _ => {
-                let ends = |byte: &u8| matches!(byte, b',' | b'}' | b']') || is_json_space(*byte);
-                let length = bytes[at..].iter().position(ends);
-                at = length.map_or(bytes.len(), |length| at + length);
-            }
-        }
-        if open == 0 {
-            return at;
-        }
-    }
-    bytes.len()
-}
-
-fn skip_json_whitespace(bytes: &[u8], start: usize) -> usize {
-    let is_text = |byte: &u8| !is_json_space(*byte);
-    let length = bytes
-        .get(start..)
-        .and_then(|rest| rest.iter().position(is_text));
-    length.map_or(bytes.len(), |length| start + length)
-}
-
-fn is_json_space(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
 /// Deletes every key classified as a credential by `is_sensitive_log_key`

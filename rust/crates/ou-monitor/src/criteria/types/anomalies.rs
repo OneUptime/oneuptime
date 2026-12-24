@@ -99,7 +99,7 @@ pub(super) fn judge_count_anomaly(
         baseline.window_days,
         settings.sensitivity.name(),
     );
-    Some(finding).into()
+    Some(EvaluationText::from(finding)).into()
 }
 
 /// Whether the count of an Exceptions check is anomalous (`ExceptionLearnedBaseline.judge`).
@@ -122,9 +122,8 @@ pub(super) fn judge_exception_anomaly(
         Err(not_judged) => return not_judged,
     };
     let distance = baseline.find_breach(count, &settings, text_of(filter, "filterType"));
-    distance
-        .map(|distance| baseline.describe_breach(count, &distance, &settings))
-        .into()
+    let finding = distance.map(|distance| baseline.describe_breach(count, &distance, &settings));
+    finding.map(EvaluationText::from).into()
 }
 
 /// Whether a data point of a metric is anomalous, each judged by its own hour
@@ -147,7 +146,7 @@ pub(super) fn judge_metric_anomaly(
         .filter_map(|(time_ms, _)| normal.in_hour_of(*time_ms));
     let hours: Vec<&Normal<HourBaseline>> = hours.collect();
     if finding.is_some() || hours.is_empty() {
-        finding.into()
+        finding.map(EvaluationText::from).into()
     } else if hours.iter().any(|normal| matches!(normal, Normal::Unread)) {
         unread()
     } else if hours
@@ -360,7 +359,7 @@ pub(crate) fn judge_interface_anomaly(
             names.join(", "),
         ));
     }
-    Some(finding).into()
+    Some(EvaluationText::from(finding)).into()
 }
 
 /// The names of the interfaces a condition is about that a walk measured.
