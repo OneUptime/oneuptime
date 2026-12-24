@@ -2,6 +2,7 @@
 //! `Common/Types/Backup/BackupSchedule.ts` and `BackupManifest.ts`).
 
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
+use ou_config::js;
 use serde_json::{Map, Value};
 use std::fmt;
 use uuid::Uuid;
@@ -41,17 +42,12 @@ pub(crate) fn said(err: impl fmt::Display) -> String {
     err.to_string()
 }
 
-/// Normalizes a backup destination folder prefix (defaults to `oneuptime/backups/`).
+/// The folder backups go to, as an object key starts (Node's `BackupSettingsUtil.getFolder`): the
+/// setting without slashes around it and one after it, or the default folder where it names none.
 pub fn normalize_backup_folder(raw: Option<&str>) -> String {
-    let base = raw
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(BACKUP_DEFAULT_FOLDER);
-    let stripped = base.trim_start_matches('/');
-    if stripped.ends_with('/') {
-        stripped.to_string()
-    } else {
-        format!("{stripped}/")
+    match js::trim(raw.unwrap_or_default()).trim_matches('/') {
+        "" => BACKUP_DEFAULT_FOLDER.to_string(),
+        folder => format!("{folder}/"),
     }
 }
 
