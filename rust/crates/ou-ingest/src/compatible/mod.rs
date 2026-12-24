@@ -8,7 +8,7 @@
 use crate::auth::{
     authenticate_http, check_project_signal_shed_429, check_telemetry_token,
     ingestion_disabled_ok_response, refused_key, shed_refusal_with_message, stamp_key_use,
-    IngestSignal, TelemetryIngestSurface, TelemetryState,
+    IngestSignal, TelemetryIngestSurface, TelemetryKeyPolicy, TelemetryState,
 };
 use crate::compatible_decoders::{
     datadog_tags_to_key_values, decode_datadog_series_proto, decode_datadog_sketches_proto,
@@ -65,6 +65,7 @@ use ou_telemetry::special_logs::apply_special_log_parsers;
 use ou_telemetry::unpacked::{attributes_bytes, texts_bytes, Unpacked, UnpackedTooLarge};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use splunk_and_sentry::*;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -580,14 +581,8 @@ pub fn decode_prometheus_write_request(
     proto_bytes: &[u8],
 ) -> Result<PrometheusWrite, String> {
     let decoded = decode_prometheus_remote_write(proto_bytes, false).map_err(|e| e.to_string())?;
-    let rows = materialize_otlp_metrics_to_json(
-        project_id,
-        &decoded.request,
-        None,
-        None,
-        Utc::now(),
-        false,
-    );
+    let rows =
+        materialize_otlp_metrics_to_json(project_id, &decoded.request, None, None, Utc::now());
     Ok(PrometheusWrite {
         rows,
         samples_written: decoded.samples_written,
@@ -1203,10 +1198,10 @@ fn read_label_hex_escape(chars: &[char], pos: usize, digits: usize) -> Option<(c
 }
 
 mod datadog;
-mod splunk_and_sentry;
 
 use datadog::*;
-use splunk_and_sentry::*;
+
+mod splunk_and_sentry;
 
 #[cfg(test)]
 mod tests {
