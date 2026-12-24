@@ -463,8 +463,13 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .await?;
     assert_eq!(st_bad_fp, StatusCode::CONFLICT);
 
-    let good_fp =
-        compute_remediation_plan_fingerprint("CommandPlan", None, Some(&risky_plan), None);
+    // What the Dashboard makes of the fix it shows, and sends with the approval: a digest of what
+    // JavaScript writes of its commands.
+    let shown = format!(
+        r#"{{"type":"CommandPlan","commands":[{{"sequence":1,"stepType":"Kubectl","runnerId":{},"kubernetesClusterId":"{cluster_id}","resourceType":"","resourceId":"","command":"kubectl rollout restart deployment/checkout -n default","rollbackCommand":""}}]}}"#,
+        risky_plan["commands"][0]["runnerId"],
+    );
+    let good_fp = &ou_crypto::sha256_hex(shown.as_bytes())[..16];
     let user_a = Uuid::new_v4();
     let user_b = Uuid::new_v4();
     // On a cluster whose AI fixes are on, the 1st approval records the first approver and waits
