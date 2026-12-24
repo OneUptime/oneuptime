@@ -15,9 +15,11 @@ use chrono::{DateTime, Utc};
 use ou_base_api::extract_cookie_value;
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_crypto::timing_safe_equal;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_notifications::chat_members::{
     create_as_member, member_props, read_as_member, ChatMember, ChatRecordKind, ChatRefusal,
 };
+use ou_notifications::{log_button_press, PressedAt};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -641,6 +643,39 @@ fn pending_state_move(
     }
 }
 
+/// Writes in Notification Logs that `member` did `mv` with a button, as the button writes it for
+/// somebody whose account was connected already.
+async fn log_finished_press(
+    pool: &PgPool,
+    member: &ChatMember,
+    mv: &PendingStateMove,
+    kind: WorkspacePendingActionKind,
+    record_id: Uuid,
+    request: &WorkspaceConnectRequestRecord,
+) {
+    let Some(workspace) = WorkspaceType::from_value(&request.workspace_type) else {
+        return;
+    };
+    let record = mv.noun.to_lowercase().replace(' ', "_");
+    let button = match kind {
+        WorkspacePendingActionKind::Acknowledge => format!("acknowledge_{record}"),
+        WorkspacePendingActionKind::Resolve => format!("resolve_{record}"),
+        WorkspacePendingActionKind::MarkAsOngoing => format!("mark_{record}_as_ongoing"),
+        WorkspacePendingActionKind::MarkAsComplete => format!("mark_{record}_as_complete"),
+        // None of them is a move.
+        WorkspacePendingActionKind::SavePrivateNote
+        | WorkspacePendingActionKind::SavePublicNote
+        | WorkspacePendingActionKind::ApprovePublicNote => return,
+    };
+    let in_slack = request.slack.as_ref().and_then(|at| at.channel_id.as_deref());
+    let in_teams = request.teams.as_ref().map(|at| at.conversation_id.as_str());
+    let pressed_at = PressedAt {
+        workspace,
+        channel_id: in_slack.or(in_teams),
+    };
+    log_button_press(pool, member, pressed_at, &button, Some((mv.kind, record_id))).await;
+}
+
 /// Executes a spent `WorkspaceConnectRequest` as the newly linked project member (`user_id`),
 /// matching `WorkspaceConnectCompletion.complete`. Never fails the account link itself.
 pub(crate) async fn complete_connect_request(
@@ -807,6 +842,7 @@ pub(crate) async fn complete_connect_request(
     .await
     {
         Ok(_) => {
+            log_finished_press(pool, &member, &mv, action.kind, record_id, request).await;
             let label = target_state_name.as_deref().unwrap_or("updated");
             (
                 ConnectRequestOutcome::Done,

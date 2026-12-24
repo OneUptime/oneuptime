@@ -37,6 +37,7 @@ use ou_notifications::workspace_bot_posts::{
     encode_mattermost_dialog_state, verify_mattermost_action_press, verify_mattermost_dialog_state,
     MattermostPressedAction,
 };
+use ou_notifications::{log_button_press, PressedAt};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -1157,6 +1158,10 @@ pub(in super::super) async fn mattermost_interactive(
         .map(str::trim)
         .unwrap_or("");
     let workspace = ChatWorkspace::Mattermost(&press.team_id);
+    let pressed_at = PressedAt {
+        workspace: workspace.kind(),
+        channel_id,
+    };
 
     // Public note approval buttons (`ApprovePublicNote` / `ViewRejectPublicNote`, `A4-T3-17`).
     if is_public_note_approval_action(&press.action_id) {
@@ -1191,6 +1196,7 @@ pub(in super::super) async fn mattermost_interactive(
                 &member,
                 &parsed,
                 PublicNoteDecision::Approve,
+                pressed_at,
             )
             .await
             {
@@ -1315,6 +1321,7 @@ pub(in super::super) async fn mattermost_interactive(
             &member,
             &press.action_id,
             record_id,
+            Some(pressed_at),
         )
         .await
         {
@@ -1458,6 +1465,11 @@ pub(in super::super) async fn mattermost_dialog(
     let Some(pool) = state.store.pg_pool() else {
         return MATTERMOST_DIALOG.unavailable_response();
     };
+    let workspace = ChatWorkspace::Mattermost(&press.team_id);
+    let pressed_at = PressedAt {
+        workspace: workspace.kind(),
+        channel_id,
+    };
     if press.action_id == SUBMIT_REJECT_PUBLIC_NOTE {
         let raw_reason = payload
             .get("submission")
@@ -1481,7 +1493,6 @@ pub(in super::super) async fn mattermost_dialog(
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("");
-        let workspace = ChatWorkspace::Mattermost(&press.team_id);
         let member = match member_in_project(
             pool,
             state.auth_resolver.as_deref(),
@@ -1506,6 +1517,7 @@ pub(in super::super) async fn mattermost_dialog(
             &member,
             &parsed,
             PublicNoteDecision::Reject { reason: &reason },
+            pressed_at,
         )
         .await
         {
@@ -1548,7 +1560,6 @@ pub(in super::super) async fn mattermost_dialog(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    let workspace = ChatWorkspace::Mattermost(&press.team_id);
     let member = match member_for_record(
         pool,
         state.auth_resolver.as_deref(),
@@ -1580,7 +1591,15 @@ pub(in super::super) async fn mattermost_dialog(
     )
     .await
     {
-        Ok(_) => Json(json!({})).into_response(),
+        Ok(_) => {
+            let button = if kind == ChatRecordKind::Alert {
+                "add_alert_note"
+            } else {
+                "add_incident_note"
+            };
+            log_button_press(pool, &member, pressed_at, button, Some((kind, record_id))).await;
+            Json(json!({})).into_response()
+        }
         Err(refusal) => Json(json!({ "error": refusal.text(workspace) })).into_response(),
     }
 }

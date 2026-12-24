@@ -229,8 +229,10 @@ async fn answer_teams_press(
     service: &PgService,
     workspace: ChatWorkspace<'_>,
     teams_user_id: &str,
+    conversation_id: &str,
     press: &Map<String, Value>,
 ) -> Value {
+    let channel_id = Some(conversation_id);
     let action_id = teams_action_of(press).unwrap_or("");
     let action_val = press
         .get("actionValue")
@@ -248,6 +250,7 @@ async fn answer_teams_press(
             PublicNoteApprovalPress {
                 workspace,
                 chat_user_id: teams_user_id,
+                channel_id,
                 action_id,
                 signed_value: action_val,
                 reject_reason: reason,
@@ -267,6 +270,7 @@ async fn answer_teams_press(
             pool,
             workspace,
             teams_user_id,
+            channel_id,
             action_id,
             action_val,
         )
@@ -284,6 +288,7 @@ async fn answer_teams_press(
             PlaybookApprovalPress {
                 workspace,
                 chat_user_id: teams_user_id,
+                channel_id,
                 action_id,
                 value: action_val,
                 ticked: &ticked,
@@ -302,17 +307,14 @@ async fn answer_teams_press(
             ),
         };
     }
-    if let Some(answer) = press_record_move(
-        state,
-        pool,
-        service,
+    let on_a_record = RecordPress {
         workspace,
-        teams_user_id,
+        chat_user_id: teams_user_id,
+        channel_id,
         action_id,
-        action_val,
-    )
-    .await
-    {
+        value: action_val,
+    };
+    if let Some(answer) = press_record_move(state, pool, service, on_a_record).await {
         return teams_text_card(&answer);
     }
     if let Some(note) = teams_note_step(action_id) {
@@ -1359,8 +1361,16 @@ pub(crate) async fn handle_microsoft_bot_messages(
         "invoke" => {
             let no_press = Map::new();
             let press = teams_press_of(&activity).unwrap_or(&no_press);
-            let card =
-                answer_teams_press(&state, pool, service, workspace, teams_user_id, press).await;
+            let card = answer_teams_press(
+                &state,
+                pool,
+                service,
+                workspace,
+                teams_user_id,
+                conversation_id,
+                press,
+            )
+            .await;
             return (
                 StatusCode::OK,
                 Json(json!({

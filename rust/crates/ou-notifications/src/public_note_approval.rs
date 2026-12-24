@@ -20,6 +20,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::chat_members::{read_as_member, ChatMember, ChatRecordKind, ChatRefusal};
+use crate::record_channels::log::{log_button_press, PressedAt};
 
 /// Approve button action ID (`SlackActionType.ApprovePublicNote`).
 pub const APPROVE_PUBLIC_NOTE: &str = "ApprovePublicNote";
@@ -424,10 +425,11 @@ pub async fn decide_public_note_approval(
     member: &ChatMember,
     value: &PublicNoteApprovalValue,
     decision: PublicNoteDecision<'_>,
+    pressed_at: PressedAt<'_>,
 ) -> Result<PublicNoteDecisionOutcome, ChatRefusal> {
-    let action_label = match decision {
-        PublicNoteDecision::Approve => "approve this public note",
-        PublicNoteDecision::Reject { .. } => "reject this public note",
+    let (action_label, button) = match decision {
+        PublicNoteDecision::Approve => ("approve this public note", "approve_public_note"),
+        PublicNoteDecision::Reject { .. } => ("reject this public note", "reject_public_note"),
     };
 
     if member.project_id != value.project_id {
@@ -699,6 +701,8 @@ pub async fn decide_public_note_approval(
         });
     }
 
+    let record = (value.kind.record_kind(), value.record_id);
+    log_button_press(pool, member, pressed_at, button, Some(record)).await;
     Ok(PublicNoteDecisionOutcome {
         message: outcome_msg,
         decided: true,
