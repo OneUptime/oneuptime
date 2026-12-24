@@ -1,4 +1,5 @@
 use super::key_resources::filed_under_key;
+use super::request_rows::RequestRows;
 use super::*;
 
 struct MetricBatchSidecars {
@@ -210,12 +211,9 @@ impl OtlpIngestService {
         now: DateTime<Utc>,
     ) -> Result<(), IngestProcessError> {
         let row = build_change_event_db_row(change, project_id, entity, retention_days, None, now);
-        let mut batches = Vec::new();
-        push_ndjson_batch(&mut batches, TABLE_CHANGE_EVENT_V1, &[row])?;
-        self.wal_writer
-            .commit_request_batches_for_project(project_id, batches)
-            .await?;
-        Ok(())
+        let mut rows = RequestRows::new(self, project_id, now, 0);
+        rows.add(TABLE_CHANGE_EVENT_V1, &row)?;
+        rows.finish(&ScrubSidecars::default()).await
     }
 
     /// Tells of an app's deploy or rollback: a change of the project, and a line in its
@@ -320,7 +318,8 @@ impl OtlpIngestService {
             .await;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
+        let whole = logs_bytes(req, self.wal_writer.max_disk_bytes())?;
+        let mut rows = RequestRows::new(self, project_id, now, whole);
 
         // Fail-closed: load scrub rules BEFORE accepting any log rows.
         let scrub_rules =
@@ -348,12 +347,6 @@ impl OtlpIngestService {
         // OpenStack log defaults (`holdsOpenStackRecords`).
         let mut holds_openstack_records = false;
 
-        let mut log_rows = Vec::new();
-        let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
-            Vec::new();
-        let mut exc_stored_only: Vec<Vec<String>> = Vec::new();
-        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
-
         for rl in &req.resource_logs {
             let batch = Batch::of(TelemetryPillar::Logs)
                 .with_scopes(scope_names(rl.scope_logs.iter().map(|sl| &sl.scope)));
@@ -373,8 +366,6 @@ impl OtlpIngestService {
             for sl in &rl.scope_logs {
                 let shared = shared_bytes(rl.resource.as_ref(), sl.scope.as_ref());
                 for rec in &sl.log_records {
-                    let size = log_bytes(shared, rec);
-                    unpacked.with(size)?;
                     let mut row =
                         log_record_to_row(rec, rl.resource.as_ref(), sl.scope.as_ref(), &ctx);
 
@@ -511,45 +502,19 @@ impl OtlpIngestService {
                                 }
                             }
                             meter.record_row(metered, None, &exc);
-                            unpacked.add(size)?;
-                            exc_pairs.push((exc, fps));
-                            exc_stored_only.push(stored_only);
+                            stats.exception_rows += 1;
+                            rows.add_exception(exc, fps, stored_only, log_bytes(shared, rec));
                         }
                     }
                     meter.record_row(metered, None, &row);
-                    unpacked.add(size)?;
-                    log_rows.push(row);
+                    stats.accepted_rows += 1;
+                    rows.add(TABLE_LOG_V3, &row)?;
+                    rows.store_part().await?;
                 }
             }
         }
 
-        let exc_payloads = if let Some(pool) = self.service_resolver.pg_pool() {
-            resolve_exception_items_in_pg(pool, &mut exc_pairs, &exc_stored_only).await
-        } else {
-            Vec::new()
-        };
-        let exc_rows: Vec<_> = exc_pairs.into_iter().map(|(row, _)| row).collect();
-
-        stats.accepted_rows = log_rows.len();
-        stats.exception_rows = exc_rows.len();
-        push_ndjson_batch(&mut pending_batches, TABLE_LOG_V3, &log_rows)?;
-        push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
-        self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
-            .await?;
-        if !exc_payloads.is_empty() {
-            if let Some(pool) = self.service_resolver.pg_pool() {
-                if let Err(err) =
-                    save_or_update_telemetry_exceptions_batch(pool, &exc_payloads, now).await
-                {
-                    tracing::warn!(
-                        project_id,
-                        count = exc_payloads.len(),
-                        error = %err,
-                        "Failed to upsert TelemetryException issues from OTLP logs"
-                    );
-                }
-            }
-        }
+        rows.finish(&sidecars).await?;
         // Once the logs are stored, a project's first OpenStack logs give it OpenStack's default
         // drop filters and scrub rules (`OpenStackLogDefaults.ensureForProject`).
         if holds_openstack_records {
@@ -625,7 +590,8 @@ impl OtlpIngestService {
             .await;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
+        let whole = traces_bytes(req, self.wal_writer.max_disk_bytes())?;
+        let mut rows = RequestRows::new(self, project_id, now, whole);
 
         // Fail-closed: load trace scrub rules BEFORE accepting any spans.
         let scrub_rules =
@@ -644,10 +610,6 @@ impl OtlpIngestService {
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
         let mut os_keys = OpenStackTraceEntityKeys::new(project_id);
-        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
-        let mut span_rows = Vec::new();
-        let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
-            Vec::new();
 
         for rs in &req.resource_spans {
             let (ctx, resolved) = self
@@ -669,8 +631,6 @@ impl OtlpIngestService {
             for ss in &rs.scope_spans {
                 let shared = shared_bytes(rs.resource.as_ref(), ss.scope.as_ref());
                 for sp in &ss.spans {
-                    let size = span_bytes(shared, sp);
-                    unpacked.with(size)?;
                     let mut row = span_to_row(sp, rs.resource.as_ref(), ss.scope.as_ref(), &ctx);
 
                     // OpenStack OSProfiler/oslo.messaging & eBPF OBI/Beyla span repair
@@ -733,44 +693,22 @@ impl OtlpIngestService {
                         now,
                         row_retention,
                     );
-                    for (exc, _) in &extracted {
-                        meter.record_row(metered, None, exc);
+                    // The span and its exceptions each have a copy of its attributes.
+                    let exception_bytes = span_bytes(shared, sp) / (1 + extracted.len());
+                    for (exc, fps) in extracted {
+                        meter.record_row(metered, None, &exc);
+                        stats.exception_rows += 1;
+                        rows.add_exception(exc, fps, Vec::new(), exception_bytes);
                     }
-                    exc_pairs.extend(extracted);
                     meter.record_row(metered, None, &row);
-                    unpacked.add(size)?;
-                    span_rows.push(row);
+                    stats.accepted_rows += 1;
+                    rows.add(TABLE_SPAN_V3, &row)?;
+                    rows.store_part().await?;
                 }
             }
         }
 
-        let exc_payloads = if let Some(pool) = self.service_resolver.pg_pool() {
-            resolve_exception_items_in_pg(pool, &mut exc_pairs, &[]).await
-        } else {
-            Vec::new()
-        };
-        let exc_rows: Vec<_> = exc_pairs.into_iter().map(|(row, _)| row).collect();
-
-        stats.accepted_rows = span_rows.len();
-        stats.exception_rows = exc_rows.len();
-        push_ndjson_batch(&mut pending_batches, TABLE_SPAN_V3, &span_rows)?;
-        push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
-        self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
-            .await?;
-        if !exc_payloads.is_empty() {
-            if let Some(pool) = self.service_resolver.pg_pool() {
-                if let Err(err) =
-                    save_or_update_telemetry_exceptions_batch(pool, &exc_payloads, now).await
-                {
-                    tracing::warn!(
-                        project_id,
-                        count = exc_payloads.len(),
-                        error = %err,
-                        "Failed to upsert TelemetryException issues from OTLP traces"
-                    );
-                }
-            }
-        }
+        rows.finish(&sidecars).await?;
         Ok(stats)
     }
 
@@ -959,14 +897,12 @@ impl OtlpIngestService {
             .await;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let sidecars = ScrubSidecars::default();
-        let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
+        let whole = metrics_bytes(req, self.wal_writer.max_disk_bytes())?;
+        let mut rows = RequestRows::new(self, project_id, now, whole);
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
         let mut monitored_resources = MonitoredResources::default();
-        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
-        let mut metric_rows = Vec::new();
         let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
         let mut metric_inventory = MetricInventoryBatch::new();
 
@@ -1074,7 +1010,10 @@ impl OtlpIngestService {
                 .then(|| heartbeats.beat(inventory::attributes_of(rm), now))
                 .flatten();
             if let Some(heartbeat) = heartbeat {
-                metric_rows.extend(metric_to_rows(&heartbeat, rm.resource.as_ref(), None, &ctx));
+                for row in metric_rows(&heartbeat, rm.resource.as_ref(), None, &ctx) {
+                    stats.accepted_rows += 1;
+                    rows.add(TABLE_METRIC_V3, &row)?;
+                }
                 catalogue(
                     &mut catalog_map,
                     MetricTypeEntry {
@@ -1092,7 +1031,6 @@ impl OtlpIngestService {
                 resolved.entity.entity_type != RUM_APPLICATION_ENTITY_TYPE;
 
             for sm in &rm.scope_metrics {
-                let shared = shared_bytes(rm.resource.as_ref(), sm.scope.as_ref());
                 for m in &sm.metrics {
                     // Reject sender-forged metrics using reserved OneUptime prefixes
                     // (usage, ingestion budget, Kubernetes cost, session replay, VMware, etc.).
@@ -1137,11 +1075,8 @@ impl OtlpIngestService {
                     let number_points = m.data.number_points();
                     let iot_fleet_id =
                         iot_fleet_id.filter(|_| inventory::iot::is_snapshot_metric(&metric_name));
-                    let size = metric_bytes(shared, m);
-                    unpacked.with(size)?;
-                    let rows = metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx);
-                    let row_size = size / rows.len().max(1);
-                    for (index, mut raw_row) in rows.into_iter().enumerate() {
+                    let points = metric_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx);
+                    for (index, mut raw_row) in points.enumerate() {
                         // One row is made of each point, in their order.
                         let point = number_points.get(index);
                         let is_left_out =
@@ -1191,18 +1126,16 @@ impl OtlpIngestService {
                         }
 
                         meter.record_row(metered, Some(&row.name), &row);
-                        unpacked.add(row_size)?;
-                        metric_rows.push(row);
+                        stats.accepted_rows += 1;
+                        rows.add(TABLE_METRIC_V3, &row)?;
+                        rows.store_part().await?;
                     }
                 }
             }
         }
 
         let catalog_metrics: Vec<MetricTypeEntry> = catalog_map.into_values().collect();
-        stats.accepted_rows = metric_rows.len();
-        push_ndjson_batch(&mut pending_batches, TABLE_METRIC_V3, &metric_rows)?;
-        self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
-            .await?;
+        rows.finish(&ScrubSidecars::default()).await?;
 
         self.flush_metric_sidecars(
             authorized,
@@ -1260,7 +1193,7 @@ impl OtlpIngestService {
         swap_rates: &[inventory::vmware::SwapRate],
         rows_of: &HashMap<(String, String, String), SwapRateRows>,
     ) {
-        let mut rows = Vec::new();
+        let mut points = Vec::new();
         let mut catalog: Vec<MetricTypeEntry> = Vec::new();
         for rate in swap_rates {
             let Some(made_with) = rows_of.get(&(
@@ -1271,7 +1204,7 @@ impl OtlpIngestService {
                 continue;
             };
             for metric in rate.metrics() {
-                rows.extend(metric_to_rows(
+                points.extend(metric_rows(
                     &metric,
                     made_with.resource.as_ref(),
                     None,
@@ -1289,17 +1222,17 @@ impl OtlpIngestService {
                 }
             }
         }
-        if rows.is_empty() {
+        if points.is_empty() {
             return;
         }
-        let mut batches = Vec::new();
-        let stored = match push_ndjson_batch(&mut batches, TABLE_METRIC_V3, &rows) {
-            Ok(()) => {
-                self.commit_batches_with_sidecars(project_id, batches, &ScrubSidecars::default())
-                    .await
+        let stored: Result<(), IngestProcessError> = async {
+            let mut rows = RequestRows::new(self, project_id, Utc::now(), 0);
+            for row in &points {
+                rows.add(TABLE_METRIC_V3, row)?;
             }
-            Err(err) => Err(IngestProcessError::from(err)),
-        };
+            rows.finish(&ScrubSidecars::default()).await
+        }
+        .await;
         match stored {
             Ok(()) => {
                 self.service_resolver
@@ -1359,14 +1292,8 @@ impl OtlpIngestService {
             .await;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let sidecars = ScrubSidecars::default();
-        let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
-
-        let tables = ProfileTables::of(&req.dictionary);
-        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
-        let mut profile_rows = Vec::new();
-        let mut sample_rows = Vec::new();
-        let mut stack_rows = Vec::new();
+        let whole = profiles_bytes(req, self.wal_writer.max_disk_bytes())?;
+        let mut rows = RequestRows::new(self, project_id, now, whole);
 
         for rp in &req.resource_profiles {
             let (ctx, resolved) = self
@@ -1386,9 +1313,7 @@ impl OtlpIngestService {
             };
 
             for sp in &rp.scope_profiles {
-                let shared = shared_bytes(rp.resource.as_ref(), sp.scope.as_ref());
                 for prof in &sp.profiles {
-                    unpacked.add(tables.profile_bytes(shared, prof))?;
                     let (p_row, s_rows, st_rows) = profile_to_rows(
                         prof,
                         &req.dictionary,
@@ -1397,22 +1322,21 @@ impl OtlpIngestService {
                         &ctx,
                     );
                     meter.record_row(metered, None, &p_row);
-                    for sample in &s_rows {
-                        meter.record_row(metered, None, sample);
+                    stats.accepted_rows += 1;
+                    rows.add(TABLE_PROFILE_V3, &p_row)?;
+                    for sample in s_rows {
+                        meter.record_row(metered, None, &sample);
+                        rows.add(TABLE_PROFILE_SAMPLE_V3, &sample)?;
                     }
-                    profile_rows.push(p_row);
-                    sample_rows.extend(s_rows);
-                    stack_rows.extend(st_rows);
+                    for stack in st_rows {
+                        rows.add(TABLE_PROFILE_STACK_V1, &stack)?;
+                    }
+                    rows.store_part().await?;
                 }
             }
         }
 
-        stats.accepted_rows = profile_rows.len();
-        push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_V3, &profile_rows)?;
-        push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_SAMPLE_V3, &sample_rows)?;
-        push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_STACK_V1, &stack_rows)?;
-        self.commit_batches_with_sidecars(project_id, pending_batches, &sidecars)
-            .await?;
+        rows.finish(&ScrubSidecars::default()).await?;
         Ok(stats)
     }
 
@@ -1438,37 +1362,6 @@ impl OtlpIngestService {
         } else {
             (false, false)
         }
-    }
-
-    pub(super) async fn commit_batches_with_sidecars(
-        &self,
-        project_id: &str,
-        mut pending_batches: Vec<(String, Vec<u8>, usize)>,
-        sidecars: &ScrubSidecars,
-    ) -> Result<(), IngestProcessError> {
-        push_ndjson_batch(
-            &mut pending_batches,
-            TABLE_SCRUB_RULE_VALUE_COUNT_V1,
-            &sidecars.value_counts,
-        )?;
-
-        self.wal_writer
-            .commit_request_batches_for_project(project_id, pending_batches)
-            .await?;
-
-        // Fail toward privacy: write Security Events address & user vaults AFTER signal rows are
-        // committed, never failing or delaying the batch if vault storage is unavailable.
-        if !sidecars.address_vault.is_empty() || !sidecars.user_vault.is_empty() {
-            flush_security_vaults(
-                self.wal_writer.as_ref(),
-                self.service_resolver.pg_pool(),
-                project_id,
-                &sidecars.address_vault,
-                &sidecars.user_vault,
-            )
-            .await;
-        }
-        Ok(())
     }
 
     /// Decodes, processes (special parsers/repairs -> drop -> fail-closed scrub -> pipelines

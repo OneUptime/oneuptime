@@ -191,7 +191,7 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE",
-      why: "OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.",
+      why: "OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.",
       lastShippedIn: "18.7.0",
     },
     {
@@ -249,27 +249,27 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "TELEMETRY_LOG_FLUSH_BATCH_SIZE",
-      why: "OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.",
+      why: "OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.",
       lastShippedIn: "18.7.0",
     },
     {
       name: "TELEMETRY_METRIC_FLUSH_BATCH_SIZE",
-      why: "OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.",
+      why: "OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.",
       lastShippedIn: "18.7.0",
     },
     {
       name: "TELEMETRY_PROFILE_FLUSH_BATCH_SIZE",
-      why: "OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.",
+      why: "OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.",
       lastShippedIn: "18.7.0",
     },
     {
       name: "TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE",
-      why: "OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.",
+      why: "OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.",
       lastShippedIn: "18.7.0",
     },
     {
       name: "TELEMETRY_TRACE_FLUSH_BATCH_SIZE",
-      why: "OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.",
+      why: "OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.",
       lastShippedIn: "18.7.0",
     },
     {

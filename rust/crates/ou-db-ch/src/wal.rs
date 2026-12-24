@@ -340,17 +340,27 @@ impl LocalDiskWal {
         wal_line::append(&self.files, frames, bytes).await
     }
 
-    /// Atomically seals any non-empty active segment under the WAL lock, releases
-    /// the lock, and reads all sealed segments (`seg_id < active_segment_id`) in
-    /// chronological order.
+    /// Atomically seals any non-empty active segment under the WAL lock, and names all sealed
+    /// segments (`seg_id < active_segment_id`) in chronological order, for
+    /// [`Self::read_sealed_segment`] to read them one at a time: a log can be larger than the
+    /// memory there is.
     ///
     /// Records concurrently appended after rotation land in `active_segment_id` or
     /// higher and are never included in this snapshot or deleted when these sealed
     /// segments are compacted.
-    pub async fn read_sealed_segments(
+    pub async fn sealed_segments(&self) -> Result<Vec<u64>, ClickHouseError> {
+        self.on_disk(LogFiles::sealed_segments).await
+    }
+
+    /// The records of a segment [`Self::sealed_segments`] named.
+    pub async fn read_sealed_segment(
         &self,
-    ) -> Result<Vec<(u64, Vec<WalRecord>)>, ClickHouseError> {
-        self.on_disk(LogFiles::read_sealed_segments).await
+        segment_id: u64,
+    ) -> Result<Vec<WalRecord>, ClickHouseError> {
+        self.on_disk(move |files| {
+            read_segment_records(&segment_path(&files.config.dir, segment_id))
+        })
+        .await
     }
 
     /// When segment `segment_id` was begun, as its file says (its creation, else its last
@@ -567,22 +577,12 @@ impl LogFiles {
         state.active_segment_id
     }
 
-    fn read_sealed_segments(&self) -> Result<Vec<(u64, Vec<WalRecord>)>, ClickHouseError> {
-        let sealed_files: Vec<(u64, PathBuf)> = {
-            let mut state = self.state.lock();
-            let active_id = self.seal(&mut state);
-            list_segment_files(&self.config.dir)?
-                .into_iter()
-                .filter(|(seg_id, _)| *seg_id < active_id)
-                .collect()
-        };
-
-        let mut out = Vec::with_capacity(sealed_files.len());
-        for (seg_id, path) in sealed_files {
-            let records = read_segment_records(&path)?;
-            out.push((seg_id, records));
-        }
-        Ok(out)
+    fn sealed_segments(&self) -> Result<Vec<u64>, ClickHouseError> {
+        let mut state = self.state.lock();
+        let active_id = self.seal(&mut state);
+        let segments = list_segment_files(&self.config.dir)?.into_iter();
+        let segments = segments.map(|(seg_id, _)| seg_id);
+        Ok(segments.filter(|seg_id| *seg_id < active_id).collect())
     }
 
     fn compact_sealed_segment(&self, segment_id: u64) -> Result<bool, ClickHouseError> {
@@ -1000,10 +1000,11 @@ mod tests {
         assert_eq!(wal.append_sync(&r2)?, seg1);
 
         // Sealing rotates active_segment_id past seg1 so subsequent appends land in seg2.
-        let sealed = wal.read_sealed_segments().await?;
-        assert_eq!(sealed.len(), 1);
-        assert_eq!(sealed[0].0, seg1);
-        assert_eq!(sealed[0].1, vec![r1.clone(), r2.clone()]);
+        assert_eq!(wal.sealed_segments().await?, [seg1]);
+        assert_eq!(
+            wal.read_sealed_segment(seg1).await?,
+            [r1.clone(), r2.clone()]
+        );
 
         let seg2 = wal.append_sync(&r3)?;
         assert!(seg2 > seg1);
@@ -1019,9 +1020,7 @@ mod tests {
             payload: b"{\"n\":4}\n".to_vec(),
         };
         assert_eq!(wal.append_sync(&r4)?, seg2);
-        let sealed2 = wal.read_sealed_segments().await?;
-        assert_eq!(sealed2.len(), 1);
-        assert_eq!(sealed2[0].0, seg2);
+        assert_eq!(wal.sealed_segments().await?, [seg2]);
         let bytes_before = wal.total_bytes();
         wal.rewrite_sealed_segment(seg2, vec![r4.clone()]).await?;
         assert!(wal.total_bytes() < bytes_before);

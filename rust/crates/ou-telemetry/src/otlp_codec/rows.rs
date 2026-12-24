@@ -1005,349 +1005,343 @@ fn point_time(time_unix_nano: u64, ctx: &RowMaterializeContext) -> u64 {
     }
 }
 
-/// Converts all datapoints of an `OtlpMetric` into `MetricItemV3` rows, handling
-/// `FLAG_NO_RECORDED_VALUE` stale markers cleanly across all 5 point types.
+/// The rows of a metric's points, all at once.
 pub fn metric_to_rows(
     metric: &OtlpMetric,
     resource: Option<&OtlpResource>,
     scope: Option<&InstrumentationScope>,
     ctx: &RowMaterializeContext,
 ) -> Vec<MetricItemV3> {
-    let mut rows = Vec::new();
+    metric_rows(metric, resource, scope, ctx).collect()
+}
+
+/// Converts the datapoints of an `OtlpMetric` into `MetricItemV3` rows, each when it is asked for,
+/// handling `FLAG_NO_RECORDED_VALUE` stale markers cleanly across all 5 point types.
+pub(crate) fn metric_rows<'a>(
+    metric: &'a OtlpMetric,
+    resource: Option<&'a OtlpResource>,
+    scope: Option<&'a InstrumentationScope>,
+    ctx: &'a RowMaterializeContext,
+) -> Box<dyn Iterator<Item = MetricItemV3> + Send + 'a> {
     let retention_date = format_retention_date(ctx.now, ctx.retention_days);
     let created_at = format_ch_datetime(ctx.now);
 
     match &metric.data {
-        OtlpMetricData::Empty => {}
-        OtlpMetricData::Gauge(pts) => {
-            for dp in pts {
-                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
-                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-                let attr_keys = attrs.keys().cloned().collect();
-                let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
-                rows.push(MetricItemV3 {
-                    id: Uuid::now_v7().to_string(),
-                    created_at: created_at.clone(),
-                    project_id: ctx.project_id.clone(),
-                    primary_entity_id: ctx.primary_entity_id.clone(),
-                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                    name: metric.name.clone(),
-                    aggregation_temporality: None,
-                    metric_point_type: Some("Gauge".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                    start_time: (dp.start_time_unix_nano > 0)
-                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: point_time(dp.time_unix_nano, ctx),
-                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                        .then_some(dp.start_time_unix_nano),
-                    attributes: attrs,
-                    attribute_keys: attr_keys,
-                    monitor_step_id: String::new(),
-                    entity_keys: ctx.entity_keys.clone(),
-                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
-                    is_monotonic: None,
-                    count: None,
-                    sum: None,
-                    value: if stale {
-                        None
-                    } else {
-                        finite_f64(dp.value.map(NumberValue::as_f64))
-                    },
-                    min: None,
-                    max: None,
-                    bucket_counts: Vec::new(),
-                    explicit_bounds: Vec::new(),
-                    scale: Some(0),
-                    zero_count: Some(0),
-                    positive_offset: Some(0),
-                    positive_bucket_counts: Vec::new(),
-                    negative_offset: Some(0),
-                    negative_bucket_counts: Vec::new(),
-                    summary_quantiles: Vec::new(),
-                    summary_values: Vec::new(),
-                    trace_id,
-                    span_id,
-                    retention_date: retention_date.clone(),
-                });
+        OtlpMetricData::Empty => Box::new(std::iter::empty()),
+        OtlpMetricData::Gauge(pts) => Box::new(pts.iter().map(move |dp| {
+            let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+            let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+            merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+            let attr_keys = attrs.keys().cloned().collect();
+            let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
+            MetricItemV3 {
+                id: Uuid::now_v7().to_string(),
+                created_at: created_at.clone(),
+                project_id: ctx.project_id.clone(),
+                primary_entity_id: ctx.primary_entity_id.clone(),
+                primary_entity_type: Some(ctx.primary_entity_type.clone()),
+                name: metric.name.clone(),
+                aggregation_temporality: None,
+                metric_point_type: Some("Gauge".to_string()),
+                time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                start_time: (dp.start_time_unix_nano > 0)
+                    .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                time_unix_nano: point_time(dp.time_unix_nano, ctx),
+                start_time_unix_nano: (dp.start_time_unix_nano > 0)
+                    .then_some(dp.start_time_unix_nano),
+                attributes: attrs,
+                attribute_keys: attr_keys,
+                monitor_step_id: String::new(),
+                entity_keys: ctx.entity_keys.clone(),
+                scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+                is_monotonic: None,
+                count: None,
+                sum: None,
+                value: if stale {
+                    None
+                } else {
+                    finite_f64(dp.value.map(NumberValue::as_f64))
+                },
+                min: None,
+                max: None,
+                bucket_counts: Vec::new(),
+                explicit_bounds: Vec::new(),
+                scale: Some(0),
+                zero_count: Some(0),
+                positive_offset: Some(0),
+                positive_bucket_counts: Vec::new(),
+                negative_offset: Some(0),
+                negative_bucket_counts: Vec::new(),
+                summary_quantiles: Vec::new(),
+                summary_values: Vec::new(),
+                trace_id,
+                span_id,
+                retention_date: retention_date.clone(),
             }
-        }
+        })),
         OtlpMetricData::Sum {
             data_points,
             aggregation_temporality,
             is_monotonic,
-        } => {
-            for dp in data_points {
-                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
-                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-                let attr_keys = attrs.keys().cloned().collect();
-                let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
-                rows.push(MetricItemV3 {
-                    id: Uuid::now_v7().to_string(),
-                    created_at: created_at.clone(),
-                    project_id: ctx.project_id.clone(),
-                    primary_entity_id: ctx.primary_entity_id.clone(),
-                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                    name: metric.name.clone(),
-                    aggregation_temporality: temporality_to_str(*aggregation_temporality),
-                    metric_point_type: Some("Sum".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                    start_time: (dp.start_time_unix_nano > 0)
-                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: point_time(dp.time_unix_nano, ctx),
-                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                        .then_some(dp.start_time_unix_nano),
-                    attributes: attrs,
-                    attribute_keys: attr_keys,
-                    monitor_step_id: String::new(),
-                    entity_keys: ctx.entity_keys.clone(),
-                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
-                    is_monotonic: Some(*is_monotonic),
-                    count: None,
-                    sum: None,
-                    value: if stale {
-                        None
-                    } else {
-                        finite_f64(dp.value.map(NumberValue::as_f64))
-                    },
-                    min: None,
-                    max: None,
-                    bucket_counts: Vec::new(),
-                    explicit_bounds: Vec::new(),
-                    scale: Some(0),
-                    zero_count: Some(0),
-                    positive_offset: Some(0),
-                    positive_bucket_counts: Vec::new(),
-                    negative_offset: Some(0),
-                    negative_bucket_counts: Vec::new(),
-                    summary_quantiles: Vec::new(),
-                    summary_values: Vec::new(),
-                    trace_id,
-                    span_id,
-                    retention_date: retention_date.clone(),
-                });
+        } => Box::new(data_points.iter().map(move |dp| {
+            let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+            let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+            merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+            let attr_keys = attrs.keys().cloned().collect();
+            let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
+            MetricItemV3 {
+                id: Uuid::now_v7().to_string(),
+                created_at: created_at.clone(),
+                project_id: ctx.project_id.clone(),
+                primary_entity_id: ctx.primary_entity_id.clone(),
+                primary_entity_type: Some(ctx.primary_entity_type.clone()),
+                name: metric.name.clone(),
+                aggregation_temporality: temporality_to_str(*aggregation_temporality),
+                metric_point_type: Some("Sum".to_string()),
+                time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                start_time: (dp.start_time_unix_nano > 0)
+                    .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                time_unix_nano: point_time(dp.time_unix_nano, ctx),
+                start_time_unix_nano: (dp.start_time_unix_nano > 0)
+                    .then_some(dp.start_time_unix_nano),
+                attributes: attrs,
+                attribute_keys: attr_keys,
+                monitor_step_id: String::new(),
+                entity_keys: ctx.entity_keys.clone(),
+                scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+                is_monotonic: Some(*is_monotonic),
+                count: None,
+                sum: None,
+                value: if stale {
+                    None
+                } else {
+                    finite_f64(dp.value.map(NumberValue::as_f64))
+                },
+                min: None,
+                max: None,
+                bucket_counts: Vec::new(),
+                explicit_bounds: Vec::new(),
+                scale: Some(0),
+                zero_count: Some(0),
+                positive_offset: Some(0),
+                positive_bucket_counts: Vec::new(),
+                negative_offset: Some(0),
+                negative_bucket_counts: Vec::new(),
+                summary_quantiles: Vec::new(),
+                summary_values: Vec::new(),
+                trace_id,
+                span_id,
+                retention_date: retention_date.clone(),
             }
-        }
+        })),
         OtlpMetricData::Histogram {
             data_points,
             aggregation_temporality,
-        } => {
-            for dp in data_points {
-                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
-                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-                let attr_keys = attrs.keys().cloned().collect();
-                let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
-                rows.push(MetricItemV3 {
-                    id: Uuid::now_v7().to_string(),
-                    created_at: created_at.clone(),
-                    project_id: ctx.project_id.clone(),
-                    primary_entity_id: ctx.primary_entity_id.clone(),
-                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                    name: metric.name.clone(),
-                    aggregation_temporality: temporality_to_str(*aggregation_temporality),
-                    metric_point_type: Some("Histogram".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                    start_time: (dp.start_time_unix_nano > 0)
-                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: point_time(dp.time_unix_nano, ctx),
-                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                        .then_some(dp.start_time_unix_nano),
-                    attributes: attrs,
-                    attribute_keys: attr_keys,
-                    monitor_step_id: String::new(),
-                    entity_keys: ctx.entity_keys.clone(),
-                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
-                    is_monotonic: None,
-                    count: if stale { None } else { Some(dp.count) },
-                    sum: if stale { None } else { finite_f64(dp.sum) },
-                    value: if stale { None } else { finite_f64(dp.sum) },
-                    min: if stale { None } else { finite_f64(dp.min) },
-                    max: if stale { None } else { finite_f64(dp.max) },
-                    bucket_counts: if stale {
-                        Vec::new()
-                    } else {
-                        dp.bucket_counts.clone()
-                    },
-                    explicit_bounds: dp
-                        .explicit_bounds
-                        .iter()
-                        .copied()
-                        .filter(|b| b.is_finite())
-                        .collect(),
-                    scale: Some(0),
-                    zero_count: Some(0),
-                    positive_offset: Some(0),
-                    positive_bucket_counts: Vec::new(),
-                    negative_offset: Some(0),
-                    negative_bucket_counts: Vec::new(),
-                    summary_quantiles: Vec::new(),
-                    summary_values: Vec::new(),
-                    trace_id,
-                    span_id,
-                    retention_date: retention_date.clone(),
-                });
+        } => Box::new(data_points.iter().map(move |dp| {
+            let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+            let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+            merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+            let attr_keys = attrs.keys().cloned().collect();
+            let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
+            MetricItemV3 {
+                id: Uuid::now_v7().to_string(),
+                created_at: created_at.clone(),
+                project_id: ctx.project_id.clone(),
+                primary_entity_id: ctx.primary_entity_id.clone(),
+                primary_entity_type: Some(ctx.primary_entity_type.clone()),
+                name: metric.name.clone(),
+                aggregation_temporality: temporality_to_str(*aggregation_temporality),
+                metric_point_type: Some("Histogram".to_string()),
+                time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                start_time: (dp.start_time_unix_nano > 0)
+                    .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                time_unix_nano: point_time(dp.time_unix_nano, ctx),
+                start_time_unix_nano: (dp.start_time_unix_nano > 0)
+                    .then_some(dp.start_time_unix_nano),
+                attributes: attrs,
+                attribute_keys: attr_keys,
+                monitor_step_id: String::new(),
+                entity_keys: ctx.entity_keys.clone(),
+                scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+                is_monotonic: None,
+                count: if stale { None } else { Some(dp.count) },
+                sum: if stale { None } else { finite_f64(dp.sum) },
+                value: if stale { None } else { finite_f64(dp.sum) },
+                min: if stale { None } else { finite_f64(dp.min) },
+                max: if stale { None } else { finite_f64(dp.max) },
+                bucket_counts: if stale {
+                    Vec::new()
+                } else {
+                    dp.bucket_counts.clone()
+                },
+                explicit_bounds: dp
+                    .explicit_bounds
+                    .iter()
+                    .copied()
+                    .filter(|b| b.is_finite())
+                    .collect(),
+                scale: Some(0),
+                zero_count: Some(0),
+                positive_offset: Some(0),
+                positive_bucket_counts: Vec::new(),
+                negative_offset: Some(0),
+                negative_bucket_counts: Vec::new(),
+                summary_quantiles: Vec::new(),
+                summary_values: Vec::new(),
+                trace_id,
+                span_id,
+                retention_date: retention_date.clone(),
             }
-        }
+        })),
         OtlpMetricData::ExponentialHistogram {
             data_points,
             aggregation_temporality,
-        } => {
-            for dp in data_points {
-                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
-                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-                let attr_keys = attrs.keys().cloned().collect();
-                let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
-                rows.push(MetricItemV3 {
-                    id: Uuid::now_v7().to_string(),
-                    created_at: created_at.clone(),
-                    project_id: ctx.project_id.clone(),
-                    primary_entity_id: ctx.primary_entity_id.clone(),
-                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                    name: metric.name.clone(),
-                    aggregation_temporality: temporality_to_str(*aggregation_temporality),
-                    metric_point_type: Some("ExponentialHistogram".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                    start_time: (dp.start_time_unix_nano > 0)
-                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: point_time(dp.time_unix_nano, ctx),
-                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                        .then_some(dp.start_time_unix_nano),
-                    attributes: attrs,
-                    attribute_keys: attr_keys,
-                    monitor_step_id: String::new(),
-                    entity_keys: ctx.entity_keys.clone(),
-                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
-                    is_monotonic: None,
-                    count: if stale { None } else { Some(dp.count) },
-                    sum: if stale { None } else { finite_f64(dp.sum) },
-                    value: if stale { None } else { finite_f64(dp.sum) },
-                    min: if stale { None } else { finite_f64(dp.min) },
-                    max: if stale { None } else { finite_f64(dp.max) },
-                    bucket_counts: Vec::new(),
-                    explicit_bounds: Vec::new(),
-                    scale: Some(dp.scale),
-                    zero_count: Some(if stale { 0 } else { dp.zero_count }),
-                    positive_offset: Some(dp.positive.offset),
-                    positive_bucket_counts: if stale {
-                        Vec::new()
-                    } else {
-                        dp.positive.bucket_counts.clone()
-                    },
-                    negative_offset: Some(dp.negative.offset),
-                    negative_bucket_counts: if stale {
-                        Vec::new()
-                    } else {
-                        dp.negative.bucket_counts.clone()
-                    },
-                    summary_quantiles: Vec::new(),
-                    summary_values: Vec::new(),
-                    trace_id,
-                    span_id,
-                    retention_date: retention_date.clone(),
-                });
+        } => Box::new(data_points.iter().map(move |dp| {
+            let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+            let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+            merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+            let attr_keys = attrs.keys().cloned().collect();
+            let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
+            MetricItemV3 {
+                id: Uuid::now_v7().to_string(),
+                created_at: created_at.clone(),
+                project_id: ctx.project_id.clone(),
+                primary_entity_id: ctx.primary_entity_id.clone(),
+                primary_entity_type: Some(ctx.primary_entity_type.clone()),
+                name: metric.name.clone(),
+                aggregation_temporality: temporality_to_str(*aggregation_temporality),
+                metric_point_type: Some("ExponentialHistogram".to_string()),
+                time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                start_time: (dp.start_time_unix_nano > 0)
+                    .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                time_unix_nano: point_time(dp.time_unix_nano, ctx),
+                start_time_unix_nano: (dp.start_time_unix_nano > 0)
+                    .then_some(dp.start_time_unix_nano),
+                attributes: attrs,
+                attribute_keys: attr_keys,
+                monitor_step_id: String::new(),
+                entity_keys: ctx.entity_keys.clone(),
+                scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+                is_monotonic: None,
+                count: if stale { None } else { Some(dp.count) },
+                sum: if stale { None } else { finite_f64(dp.sum) },
+                value: if stale { None } else { finite_f64(dp.sum) },
+                min: if stale { None } else { finite_f64(dp.min) },
+                max: if stale { None } else { finite_f64(dp.max) },
+                bucket_counts: Vec::new(),
+                explicit_bounds: Vec::new(),
+                scale: Some(dp.scale),
+                zero_count: Some(if stale { 0 } else { dp.zero_count }),
+                positive_offset: Some(dp.positive.offset),
+                positive_bucket_counts: if stale {
+                    Vec::new()
+                } else {
+                    dp.positive.bucket_counts.clone()
+                },
+                negative_offset: Some(dp.negative.offset),
+                negative_bucket_counts: if stale {
+                    Vec::new()
+                } else {
+                    dp.negative.bucket_counts.clone()
+                },
+                summary_quantiles: Vec::new(),
+                summary_values: Vec::new(),
+                trace_id,
+                span_id,
+                retention_date: retention_date.clone(),
             }
-        }
-        OtlpMetricData::Summary(pts) => {
-            append_summary_metric_rows(
-                &mut rows,
-                pts,
+        })),
+        OtlpMetricData::Summary(pts) => Box::new(pts.iter().map(move |dp| {
+            summary_metric_row(
+                dp,
                 metric,
                 resource,
                 scope,
                 ctx,
                 &created_at,
                 &retention_date,
-            );
-        }
+            )
+        })),
     }
-
-    rows
 }
 
-#[allow(clippy::too_many_arguments)]
-fn append_summary_metric_rows(
-    rows: &mut Vec<MetricItemV3>,
-    pts: &[SummaryDataPoint],
+fn summary_metric_row(
+    dp: &SummaryDataPoint,
     metric: &OtlpMetric,
     resource: Option<&OtlpResource>,
     scope: Option<&InstrumentationScope>,
     ctx: &RowMaterializeContext,
     created_at: &str,
     retention_date: &str,
-) {
-    for dp in pts {
-        let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-        let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
-        merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-        let attr_keys = attrs.keys().cloned().collect();
-        let of_a_quantile = dp
-            .quantile_values
-            .iter()
-            .filter(|qv| qv.quantile.is_finite());
-        let (mut quantiles, mut values): (Vec<f64>, Vec<f64>) = of_a_quantile
-            .clone()
-            .filter(|qv| qv.value.is_finite())
-            .map(|qv| (qv.quantile, qv.value))
-            .unzip();
-        if stale {
-            // Every quantile names a series the marker ends, whatever its value.
-            values.clear();
-            for qv in of_a_quantile {
-                if !quantiles.contains(&qv.quantile) {
-                    quantiles.push(qv.quantile);
-                }
+) -> MetricItemV3 {
+    let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+    let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+    merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+    let attr_keys = attrs.keys().cloned().collect();
+    let of_a_quantile = dp
+        .quantile_values
+        .iter()
+        .filter(|qv| qv.quantile.is_finite());
+    let (mut quantiles, mut values): (Vec<f64>, Vec<f64>) = of_a_quantile
+        .clone()
+        .filter(|qv| qv.value.is_finite())
+        .map(|qv| (qv.quantile, qv.value))
+        .unzip();
+    if stale {
+        // Every quantile names a series the marker ends, whatever its value.
+        values.clear();
+        for qv in of_a_quantile {
+            if !quantiles.contains(&qv.quantile) {
+                quantiles.push(qv.quantile);
             }
         }
-        rows.push(MetricItemV3 {
-            id: Uuid::now_v7().to_string(),
-            created_at: created_at.to_string(),
-            project_id: ctx.project_id.clone(),
-            primary_entity_id: ctx.primary_entity_id.clone(),
-            primary_entity_type: Some(ctx.primary_entity_type.clone()),
-            name: metric.name.clone(),
-            aggregation_temporality: None,
-            metric_point_type: Some("Summary".to_string()),
-            time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-            start_time: (dp.start_time_unix_nano > 0)
-                .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-            time_unix_nano: point_time(dp.time_unix_nano, ctx),
-            start_time_unix_nano: (dp.start_time_unix_nano > 0).then_some(dp.start_time_unix_nano),
-            attributes: attrs,
-            attribute_keys: attr_keys,
-            monitor_step_id: String::new(),
-            entity_keys: ctx.entity_keys.clone(),
-            scalar_entity_keys: ctx.scalar_entity_keys.clone(),
-            is_monotonic: None,
-            count: if stale { None } else { Some(dp.count) },
-            sum: if stale {
-                None
-            } else {
-                finite_f64(Some(dp.sum))
-            },
-            value: if stale {
-                None
-            } else {
-                finite_f64(Some(dp.sum))
-            },
-            min: None,
-            max: None,
-            bucket_counts: Vec::new(),
-            explicit_bounds: Vec::new(),
-            scale: Some(0),
-            zero_count: Some(0),
-            positive_offset: Some(0),
-            positive_bucket_counts: Vec::new(),
-            negative_offset: Some(0),
-            negative_bucket_counts: Vec::new(),
-            summary_quantiles: quantiles,
-            summary_values: values,
-            trace_id: None,
-            span_id: None,
-            retention_date: retention_date.to_string(),
-        });
+    }
+    MetricItemV3 {
+        id: Uuid::now_v7().to_string(),
+        created_at: created_at.to_string(),
+        project_id: ctx.project_id.clone(),
+        primary_entity_id: ctx.primary_entity_id.clone(),
+        primary_entity_type: Some(ctx.primary_entity_type.clone()),
+        name: metric.name.clone(),
+        aggregation_temporality: None,
+        metric_point_type: Some("Summary".to_string()),
+        time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+        start_time: (dp.start_time_unix_nano > 0)
+            .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+        time_unix_nano: point_time(dp.time_unix_nano, ctx),
+        start_time_unix_nano: (dp.start_time_unix_nano > 0).then_some(dp.start_time_unix_nano),
+        attributes: attrs,
+        attribute_keys: attr_keys,
+        monitor_step_id: String::new(),
+        entity_keys: ctx.entity_keys.clone(),
+        scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+        is_monotonic: None,
+        count: if stale { None } else { Some(dp.count) },
+        sum: if stale {
+            None
+        } else {
+            finite_f64(Some(dp.sum))
+        },
+        value: if stale {
+            None
+        } else {
+            finite_f64(Some(dp.sum))
+        },
+        min: None,
+        max: None,
+        bucket_counts: Vec::new(),
+        explicit_bounds: Vec::new(),
+        scale: Some(0),
+        zero_count: Some(0),
+        positive_offset: Some(0),
+        positive_bucket_counts: Vec::new(),
+        negative_offset: Some(0),
+        negative_bucket_counts: Vec::new(),
+        summary_quantiles: quantiles,
+        summary_values: values,
+        trace_id: None,
+        span_id: None,
+        retention_date: retention_date.to_string(),
     }
 }
 
